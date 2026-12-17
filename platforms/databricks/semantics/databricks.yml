@@ -1,0 +1,85 @@
+# GAIA Semantics bundle. Needs Core installed first. Deploy, then:  databricks bundle run gaia_semantics_setup -t dev
+# Uninstall: databricks bundle run gaia_semantics_teardown -t dev  (add --params purge to drop its tables), then
+# databricks bundle destroy -t dev
+bundle:
+  name: gaia-semantics
+
+sync:
+  paths: [".", "../config"]
+
+variables:
+  catalog:        { description: "Catalog for GAIA state", default: "main" }
+  gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  chat_endpoint:  { description: "Model serving endpoint for chat" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "" }
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..
+
+x-gaia-params: &params
+  - "--config"
+  - "${workspace.file_path}/config/gaia.yaml"
+  - "--catalog"
+  - "${var.catalog}"
+  - "--schema"
+  - "${var.gaia_schema}"
+  - "--chat-endpoint"
+  - "${var.chat_endpoint}"
+  - "--embed-endpoint"
+  - "${var.embed_endpoint}"
+
+x-gaia-env: &env
+  - environment_key: default
+    spec:
+      client: "2"
+      dependencies:
+        - ../../../dist/*.whl
+        - databricks-sdk>=0.40
+
+resources:
+  jobs:
+    gaia_semantics_setup:
+      name: gaia-semantics-setup
+      tasks:
+        - task_key: setup
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_setup
+            parameters: ["--module", "semantics", "--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+          environment_key: default
+      environments: *env
+
+    gaia_semantics_teardown:
+      name: gaia-semantics-teardown
+      parameters:
+        - { name: purge, default: "false" }
+      tasks:
+        - task_key: teardown
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_teardown
+            parameters: ["--module", "semantics", "--purge-flag", "{{job.parameters.purge}}",
+                         "--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+          environment_key: default
+      environments: *env
+
+    gaia_kpi_discover:
+      name: gaia-kpi-discover                 # weekly: query history, dashboards, existing metric views
+      schedule: { quartz_cron_expression: "0 0 5 ? * MON", timezone_id: "UTC", pause_status: UNPAUSED }
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: discover
+          python_wheel_task: { package_name: gaia, entry_point: semantics_discover, parameters: *params }
+          environment_key: default
+      environments: *env
+
+targets:
+  dev:
+    default: true
+    mode: development
+  customer:
+    mode: production

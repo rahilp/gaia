@@ -1,0 +1,132 @@
+# GAIA Core bundle (spec 14.2). Deploy:  databricks bundle deploy -t dev --var="warehouse_id=..." ...
+# then:                                   databricks bundle run gaia_core_setup -t dev
+bundle:
+  name: gaia-core
+
+sync:
+  paths: [".", "../config"]        # ../config/gaia.yaml is the one config every GAIA bundle reads
+
+variables:
+  catalog:        { description: "Catalog for GAIA state", default: "main" }
+  gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  warehouse_id:   { description: "SQL warehouse for the app" }
+  chat_endpoint:  { description: "Model serving endpoint for chat" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "" }
+  notify_email:   { description: "Who gets job failure emails", default: "" }
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..                 # builds src/gaia into dist/gaia-*.whl
+
+x-gaia-params: &params
+  - "--config"
+  - "${workspace.file_path}/config/gaia.yaml"
+  - "--catalog"
+  - "${var.catalog}"
+  - "--schema"
+  - "${var.gaia_schema}"
+  - "--chat-endpoint"
+  - "${var.chat_endpoint}"
+  - "--embed-endpoint"
+  - "${var.embed_endpoint}"
+
+x-gaia-env: &env
+  - environment_key: default
+    spec:
+      client: "2"
+      dependencies:
+        - ../../../dist/*.whl
+        - databricks-sdk>=0.40
+
+resources:
+  jobs:
+    gaia_core_setup:
+      name: gaia-core-setup
+      tasks:
+        - task_key: setup
+          python_wheel_task: { package_name: gaia, entry_point: core_setup, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_core_discover:
+      name: gaia-core-discover
+      schedule: { quartz_cron_expression: "0 30 2 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: discover
+          python_wheel_task: { package_name: gaia, entry_point: core_discover, parameters: *params }
+          environment_key: default
+        - task_key: profile
+          depends_on: [{ task_key: discover }]
+          python_wheel_task: { package_name: gaia, entry_point: core_profile, parameters: *params }
+          environment_key: default
+        - task_key: infer
+          depends_on: [{ task_key: profile }]
+          python_wheel_task: { package_name: gaia, entry_point: core_infer, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_core_infer:
+      name: gaia-core-infer-meanings          # on demand (the app's "re-run inference")
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: infer
+          python_wheel_task: { package_name: gaia, entry_point: core_infer, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_core_publish:
+      name: gaia-core-publish                 # the app triggers it on approval; also a 15-minute sweep
+      max_concurrent_runs: 1
+      trigger: { periodic: { interval: 15, unit: MINUTES } }
+      tasks:
+        - task_key: publish
+          python_wheel_task: { package_name: gaia, entry_point: core_publish, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_core_drift:
+      name: gaia-core-drift
+      schedule: { quartz_cron_expression: "0 0 4 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: drift
+          python_wheel_task: { package_name: gaia, entry_point: core_drift, parameters: *params }
+          environment_key: default
+      environments: *env
+
+  apps:
+    gaia_app:
+      name: gaia-review
+      description: "GAIA review and approval"
+      source_code_path: ./app          # make app-stage copies the gaia wheel and gaia.yaml here first
+      user_api_scopes: [sql]           # the signed-in user's token, for reading their own data
+      config:                          # inline app.yaml; values from the bundle's variables and resources
+        command: ["streamlit", "run", "app.py", "--server.headless", "true"]
+        env:
+          - { name: GAIA_CONFIG, value: "gaia.yaml" }
+          - { name: GAIA_CATALOG, value: "${var.catalog}" }
+          - { name: GAIA_SCHEMA, value: "${var.gaia_schema}" }
+          - { name: GAIA_CHAT_ENDPOINT, value: "${var.chat_endpoint}" }
+          - { name: GAIA_EMBED_ENDPOINT, value: "${var.embed_endpoint}" }
+          - { name: DATABRICKS_WAREHOUSE_ID, value_from: sql-warehouse }
+          - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }
+          - { name: GAIA_JOB_GAIA_CORE_INFER_MEANINGS, value_from: infer-job }
+          - { name: GAIA_JOB_GAIA_CORE_DRIFT, value_from: drift-job }
+      resources:
+        - name: sql-warehouse
+          sql_warehouse: { id: "${var.warehouse_id}", permission: CAN_USE }
+        - name: publish-job
+          job: { id: "${resources.jobs.gaia_core_publish.id}", permission: CAN_MANAGE_RUN }
+        - name: infer-job
+          job: { id: "${resources.jobs.gaia_core_infer.id}", permission: CAN_MANAGE_RUN }
+        - name: drift-job
+          job: { id: "${resources.jobs.gaia_core_drift.id}", permission: CAN_MANAGE_RUN }
+
+targets:
+  dev:
+    default: true
+    mode: development                 # jobs are prefixed and schedules paused
+  customer:
+    mode: production

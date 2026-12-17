@@ -1,0 +1,52 @@
+{
+  "description": "Output of ``kpi_formula.v1``: a BI measure formula as one Spark SQL aggregate, or ``supported=false``.",
+  "properties": {
+    "filters": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Filters",
+      "type": "array"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    },
+    "sql_expression": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sql Expression"
+    },
+    "supported": {
+      "title": "Supported",
+      "type": "boolean"
+    },
+    "tables": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tables",
+      "type": "array"
+    }
+  },
+  "required": [
+    "supported"
+  ],
+  "title": "KPIFormulaResponse",
+  "type": "object"
+}

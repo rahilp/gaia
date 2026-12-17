@@ -21,7 +21,7 @@ import yaml
 
 from gaia.adapters.base import QueryRecord, Row
 from gaia.domain.assets import AssetRef
-from gaia.domain.contracts import KPIDifferencesResponse
+from gaia.domain.contracts import KPIDifferencesResponse, KPIFormulaResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.llm.gateway import AIFailed, BudgetExceeded
 from gaia.llm.templates import render
@@ -48,6 +48,8 @@ class DiscoverStats:
     ai_failed: int = 0
     pending_ai: int = 0
     invalid_sql: int = 0
+    bi_observations: dict[str, int] = field(default_factory=dict)
+    bi_notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -172,9 +174,68 @@ def collect_metric_views(g: Gaia, assets: list[str], schemas: SchemaCache) -> li
                     base_columns=cols,
                     filters=filters,
                     statement=f"metric view {view.asset_id}",
+                    source="metric_view",
                 )
             )
     return out
+
+
+def collect_bi(
+    g: Gaia, assets: list[str], schemas: SchemaCache, gateway: Any, stats: DiscoverStats
+) -> dict[str, list[KPIObservation]]:
+    """KPIs in BI tools (``g.extras["bi_sources"]``): dashboards' SQL, and Power BI / Tableau measures turned
+    into SQL. A formula the rules can't translate goes to the model once; its answer is parsed like any SQL."""
+    from gaia.readers.bi import measure_records, resolve_asset
+    from gaia.readers.formulas import Translated
+
+    sources = g.extras.get("bi_sources") or []
+
+    def lookup(aid: str) -> dict[str, str] | None:
+        s = schemas.get(aid)
+        return {c.name: c.data_type for c in s.columns} if s else None
+
+    def fallback(m: Any) -> Translated | None:
+        cols: list[str] = []
+        for t in m.tables:
+            aid = resolve_asset(t, assets, g.cfg.semantics.bi_table_map)
+            sch = schemas.get(aid) if aid else None
+            cols += [c.name for c in sch.columns] if sch else []
+        ctx = {
+            "name": m.name,
+            "formula": m.formula,
+            "language": m.language,
+            "tables": m.tables,
+            "columns": cols,
+        }
+        try:
+            resp = gateway.complete_json("kpi_formula", render("kpi_formula", ctx), KPIFormulaResponse)
+        except (AIFailed, BudgetExceeded) as e:
+            stats.errors.append(f"{m.source_ref}: {e}")
+            return None
+        stats.llm_calls += 1
+        if not resp.supported or not resp.sql_expression:
+            return None
+        return Translated(resp.sql_expression, set(resp.tables), list(resp.filters))
+
+    catalogs = Counter(AssetRef.parse(a).catalog for a in assets)
+    default_catalog = catalogs.most_common(1)[0][0] if catalogs else None
+    wanted = {a.lower() for a in assets}
+    out: dict[str, list[KPIObservation]] = defaultdict(list)
+    for source_type, fetch in sources:  # type: ignore[attr-defined]
+        try:
+            records, measures = fetch()
+        except Exception as e:  # one unreachable BI tool never stops discovery
+            stats.errors.append(f"{source_type}: {e}")
+            continue
+        more, notes = measure_records(measures, assets, g.cfg.semantics.bi_table_map, fallback=fallback)
+        stats.bi_notes += notes
+        obs = extract_observations([*records, *more], lookup, default_catalog=default_catalog)
+        for o in obs:
+            o.source = source_type
+        out[source_type] += [o for o in obs if o.base_asset.lower() in wanted]
+    for k, v in out.items():
+        stats.bi_observations[k] = len(v)
+    return dict(out)
 
 
 def write_observations(g: Gaia, obs: list[KPIObservation], source_type: str) -> int:
@@ -278,12 +339,7 @@ def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) 
                     names=dict(Counter(o.name for o in vo).most_common()),
                     grain=dict(Counter(gr for o in vo for gr in o.grain).most_common()),
                     users=len({o.executed_by for o in vo if o.executed_by}),
-                    sources=dict(
-                        Counter(
-                            "metric_view" if o.statement.startswith("metric view ") else "query_history"
-                            for o in vo
-                        )
-                    ),
+                    sources=dict(Counter(o.source for o in vo)),
                     examples=list(dict.fromkeys(o.statement for o in vo))[:2],
                 )
             )
@@ -435,7 +491,10 @@ def discover(g: Gaia, *, run_id: str | None = None) -> DiscoverStats:
     stats.observations = write_observations(g, qh, "query_history")
     stats.metric_view_measures = write_observations(g, mv, "metric_view")
     gateway = g.gateway(run_id=run_id, module="semantics")
-    clusters = group_observations(g, qh + mv, gateway)
+    bi = collect_bi(g, assets, schemas, gateway, stats)
+    for source_type, obs in bi.items():
+        write_observations(g, obs, source_type)
+    clusters = group_observations(g, qh + mv + [o for obs in bi.values() for o in obs], gateway)
     budget_out = False
     for c in clusters:
         if c.usage < g.cfg.semantics.min_usage:

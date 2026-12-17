@@ -151,6 +151,33 @@ rules:
     assert row["proposed_by"] == "user:eng@crunchyfit.example"
 
 
+def test_dqx_export(qg) -> None:
+    import yaml
+
+    from gaia.services.quality.dqx import export_dqx
+
+    text = export_dqx(qg, "gaia_demo.pos.txn_hdr")
+    checks = yaml.safe_load(text)
+    by_name = {c["name"]: c for c in checks}
+    unique = by_name["txn_id_unique"]
+    assert unique["check"] == {"function": "is_unique", "arguments": {"columns": ["TXN_ID"]}}
+    assert unique["criticality"] == "error"
+    row_checks = [c for c in checks if c["check"]["function"] == "sql_expression"]
+    assert row_checks and all(
+        c["check"]["arguments"]["expression"].startswith("NOT coalesce(") for c in row_checks
+    )
+    # only approved rules, and every one is either exported or named as not exported
+    from gaia.services.quality.rules import runnable_rules
+
+    runnable = {r["rule_id"].split(":", 1)[1] for r in runnable_rules(qg.store, "gaia_demo.pos.txn_hdr")}
+    listed = set(by_name) | {
+        line.removeprefix("# not exported: ").split(": ")[0]
+        for line in text.splitlines()
+        if line.startswith("# not exported:")
+    }
+    assert runnable and runnable <= listed
+
+
 def test_zip_blank_injection_opens_one_incident(qg) -> None:
     import generate_demo_data as gen
 

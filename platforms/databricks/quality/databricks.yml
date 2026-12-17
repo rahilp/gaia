@@ -1,0 +1,98 @@
+# GAIA Quality bundle. Needs Core installed first. Deploy, then:  databricks bundle run gaia_quality_setup -t dev
+# Uninstall: databricks bundle run gaia_quality_teardown -t dev  (add --params purge to drop its tables), then
+# databricks bundle destroy -t dev
+bundle:
+  name: gaia-quality
+
+sync:
+  paths: [".", "../config"]
+
+variables:
+  catalog:        { description: "Catalog for GAIA state", default: "main" }
+  gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  chat_endpoint:  { description: "Model serving endpoint for chat" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "" }
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..
+
+x-gaia-params: &params
+  - "--config"
+  - "${workspace.file_path}/config/gaia.yaml"
+  - "--catalog"
+  - "${var.catalog}"
+  - "--schema"
+  - "${var.gaia_schema}"
+  - "--chat-endpoint"
+  - "${var.chat_endpoint}"
+  - "--embed-endpoint"
+  - "${var.embed_endpoint}"
+
+x-gaia-env: &env
+  - environment_key: default
+    spec:
+      client: "2"
+      dependencies:
+        - ../../../dist/*.whl
+        - databricks-sdk>=0.40
+
+resources:
+  jobs:
+    gaia_quality_setup:
+      name: gaia-quality-setup
+      tasks:
+        - task_key: setup
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_setup
+            parameters: ["--module", "quality", "--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+          environment_key: default
+      environments: *env
+
+    gaia_quality_teardown:
+      name: gaia-quality-teardown
+      parameters:
+        - { name: purge, default: "false" }
+      tasks:
+        - task_key: teardown
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_teardown
+            parameters: ["--module", "quality", "--purge-flag", "{{job.parameters.purge}}",
+                         "--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+          environment_key: default
+      environments: *env
+
+    gaia_dq_draft:
+      name: gaia-dq-draft                     # on demand, and after new assets are profiled
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: draft
+          python_wheel_task: { package_name: gaia, entry_point: quality_draft, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_dq_run:
+      name: gaia-dq-run                       # approved rules, no model calls; then the monitor
+      schedule: { quartz_cron_expression: "0 0 6 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: run
+          python_wheel_task: { package_name: gaia, entry_point: quality_run, parameters: *params }
+          environment_key: default
+        - task_key: monitor
+          depends_on: [{ task_key: run }]
+          python_wheel_task: { package_name: gaia, entry_point: quality_monitor, parameters: *params }
+          environment_key: default
+      environments: *env
+
+targets:
+  dev:
+    default: true
+    mode: development
+  customer:
+    mode: production

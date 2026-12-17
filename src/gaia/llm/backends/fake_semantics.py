@@ -112,3 +112,29 @@ def kpi_differences(ctx: dict[str, Any]) -> dict[str, Any]:
         "the owner should confirm it matches how the business reports this KPI.",
         "confidence": round(min(0.9, 0.5 + 0.4 * share), 2),
     }
+
+
+def kpi_formula(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Like a careful model: only formulas whose columns are all listed. Handles ``DIVIDE`` with a fallback
+    argument and ``IFERROR`` around one aggregate, which the rule-based translator leaves out."""
+    import re
+
+    from gaia.readers.formulas import Unsupported, translate_dax
+
+    formula = str(ctx.get("formula") or "")
+    m = re.fullmatch(r"\s*IFERROR\s*\((.*),\s*[^,()]+\)\s*", formula, re.S | re.I)
+    if ctx.get("language") == "dax" and m:
+        try:
+            t = translate_dax(m.group(1))
+        except Unsupported as e:
+            return {"supported": False, "note": str(e)}
+        cols = {c.lower() for c in ctx.get("columns") or []}
+        used = {c.lower() for c in re.findall(r"`([^`]+)`", t.expression)}
+        if used <= cols:
+            return {
+                "supported": True,
+                "sql_expression": t.expression,
+                "filters": t.filters,
+                "tables": sorted(t.tables),
+            }
+    return {"supported": False, "note": "depends on report context or on columns not listed"}

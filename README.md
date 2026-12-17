@@ -9,10 +9,11 @@ the execution path.
 
 | Part | What it does | Status |
 |---|---|---|
-| **Core** | Reads catalog, lineage and query history; infers what every column means with confidence and evidence; one review and approval flow; writes approved meanings back to Unity Catalog; catches drift | **M0 done locally** |
-| Data Quality | Drafts rules, runs approved rules deterministically, scores, explains anomalies | Phase B |
-| Data Mapping | Proposes source-to-target mappings and joins, writes and validates the transform code | Phase B |
-| Semantic Definitions | Finds KPI variants across queries and reports, gets one approved, publishes a metric view | Phase B |
+| **Core** | Reads catalog, lineage and query history; infers what every column means with confidence and evidence; one review and approval flow; writes approved meanings back to Unity Catalog; catches drift | Built |
+| **Data Quality** | Drafts rules, runs approved rules deterministically, scores, explains anomalies; DQX export | Built |
+| **Data Mapping** | Proposes source-to-target mappings and joins, writes and validates the transform code | Built |
+| **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
+| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, four asset bundles, the `gaia-review` app | Built; first dev-workspace run pending ([checklist](docs/INSTALL_DATABRICKS.md#8-checklist-for-the-first-dev-deploy)) |
 
 The full brief is [`docs/GAIA_PRD_and_Build_Spec.md`](docs/GAIA_PRD_and_Build_Spec.md); the build
 plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are in
@@ -23,9 +24,11 @@ plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are
 Needs Python 3.11+ and Java 17+ (for local Spark).
 
 ```bash
-make venv          # .venv with gaia[local,dev]
+make venv          # .venv with gaia[local,dev,databricks,app]
+make jars          # optional: Delta jars, so the Databricks state store is also tested on real Delta tables
 make check         # ruff, mypy, pytest (unit, contract, e2e)
-make demo-local    # generate "Crunchy Fit" demo data, run Core and Quality end to end, score against golden files
+make demo-local    # generate "Crunchy Fit" demo data, run all four parts end to end, score against golden files
+make demo-delta    # the same with GAIA's state in Delta through the Databricks state store (slow)
 ```
 
 Step by step with the CLI:
@@ -54,7 +57,12 @@ $G kpi-show gaia_demo.pos.txn_hdr:revenue          # variants side by side with 
 $G kpi-certify gaia_demo.pos.txn_hdr:revenue --kpi "Gross revenue=v1" --kpi "Net revenue=v2" \
    --as you@x --groups finance-stewards@crunchyfit.example   # owner decision; publishes the metric view
 $G kpi-list && $G glossary                          # glossary-import terms.csv --as you@x
+$G dq-export-dqx gaia_demo.pos.txn_hdr              # approved rules as Databricks Labs DQX checks
+$G app                                              # the review app (Streamlit) on http://localhost:8501
 ```
+
+On Databricks: see [`docs/INSTALL_DATABRICKS.md`](docs/INSTALL_DATABRICKS.md) (grants, `make app-stage`,
+`databricks bundle deploy`, setup and teardown jobs).
 
 ## How it fits together
 

@@ -3,20 +3,98 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
+from typing import Any
 
 from gaia.domain.config import GaiaConfig, load_config
 from gaia.llm.backends.base import ChatBackend
 from gaia.services.container import Gaia
 
 
-def make_backend(cfg: GaiaConfig) -> ChatBackend:
+def make_backend(cfg: GaiaConfig, workspace: Any = None) -> ChatBackend:
     if cfg.llm.backend == "fake":
         from gaia.llm.backends.fake import FakeBackend
 
         return FakeBackend(cfg.llm.fake_responses_dir)
-    raise NotImplementedError(
-        "the databricks LLM backend arrives in milestone M1 (Phase C); use llm.backend: fake locally"
+    from gaia.llm.backends.databricks import DatabricksBackend
+
+    return DatabricksBackend(
+        workspace or _workspace(),
+        cfg.llm.chat_endpoint,
+        cfg.llm.embed_endpoint,
+        response_format=cfg.llm.response_format,
+    )
+
+
+def _workspace() -> Any:
+    from databricks.sdk import WorkspaceClient
+
+    return WorkspaceClient()
+
+
+def _active_spark() -> Any:
+    try:
+        from pyspark.sql import SparkSession
+    except ImportError:
+        return None
+    if os.environ.get("DATABRICKS_RUNTIME_VERSION"):  # a job on Databricks compute: its session
+        return SparkSession.builder.getOrCreate()
+    return SparkSession.getActiveSession()
+
+
+def build_databricks(
+    cfg: GaiaConfig,
+    *,
+    spark: Any = None,
+    workspace: Any = None,
+    user_token: str | None = None,
+    runner: Any = None,
+    backend: ChatBackend | None = None,
+) -> Gaia:
+    """Adapters for a Databricks job (its Spark session) or the app / CLI (a SQL warehouse).
+
+    ``user_token`` is the signed-in user's token in the app: their Unity Catalog permissions then apply
+    to what the app reads (spec 12)."""
+    from gaia.adapters.databricks import (
+        DatabricksContextCollector,
+        DatabricksEngine,
+        DatabricksPublisher,
+        DatabricksRuntime,
+        DeltaStateStore,
+        SparkRunner,
+        WarehouseRunner,
+    )
+    from gaia.adapters.databricks.bi import databricks_bi_sources
+
+    w = workspace or _workspace()
+    if runner is None:
+        spark = spark or _active_spark()
+        if spark is not None:
+            spark.conf.set("spark.sql.session.timeZone", "UTC")
+            runner = SparkRunner(spark)
+        else:
+            wid = cfg.databricks.warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID", "")
+            if not wid:
+                raise SystemExit("no Spark session and no databricks.warehouse_id / DATABRICKS_WAREHOUSE_ID")
+            runner = WarehouseRunner(w.config.host, f"/sql/1.0/warehouses/{wid}", access_token=user_token)
+    runtime = DatabricksRuntime(w)
+    principal = runtime.current_principal()
+    state = f"{cfg.state.catalog}.{cfg.state.schema_}"
+    return Gaia(
+        cfg=cfg,
+        store=DeltaStateStore(runner, cfg.state.catalog, cfg.state.schema_),
+        engine=DatabricksEngine(runner),
+        collector=DatabricksContextCollector(
+            runner,
+            exclude_schemas=[state, cfg.semantics.metric_view_schema],
+            exclude_principals=[principal],
+            lineage_days=cfg.context.query_history_days,
+        ),
+        publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
+        runtime=runtime,
+        llm_backend=backend or make_backend(cfg, w),
+        extras={"runner": runner, "workspace": w, "bi_sources": databricks_bi_sources(cfg, w)},
     )
 
 
@@ -30,6 +108,7 @@ def build_local(
     from gaia.adapters.local import LocalContextCollector, LocalPlatform, LocalPublisher, LocalRuntime
     from gaia.adapters.local.engine import LocalSparkEngine
     from gaia.adapters.local.state import SQLiteStateStore
+    from gaia.readers.sources import file_sources
 
     if platform_path is None:
         platform_path = (
@@ -45,7 +124,7 @@ def build_local(
         publisher=LocalPublisher(platform, engine=engine),
         runtime=LocalRuntime(),
         llm_backend=backend or make_backend(cfg),
-        extras={"platform": platform},
+        extras={"platform": platform, "bi_sources": file_sources(cfg)},
     )
 
 
@@ -55,8 +134,12 @@ def build_from_args(args: argparse.Namespace) -> Gaia:
         cfg.state.catalog = args.catalog
     if getattr(args, "schema", None):
         cfg.state.schema_ = args.schema
+    if getattr(args, "chat_endpoint", None):
+        cfg.llm.chat_endpoint = args.chat_endpoint
+    if getattr(args, "embed_endpoint", None):
+        cfg.llm.embed_endpoint = args.embed_endpoint
     if cfg.adapter == "local":
         if not args.data_dir:
             raise SystemExit("--data-dir is required for the local adapter")
         return build_local(cfg, args.data_dir, args.state or ":memory:")
-    raise NotImplementedError("the databricks adapter arrives in milestone M1 (Phase C)")
+    return build_databricks(cfg)

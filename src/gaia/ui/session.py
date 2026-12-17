@@ -1,0 +1,77 @@
+"""Building GAIA for the app and working out who is signed in (spec 12.2).
+
+On Databricks the app reads and writes GAIA's tables through a SQL warehouse as the app's service principal,
+and attributes every decision to the user the Apps platform forwards in ``X-Forwarded-Email``. Locally (the
+demo) there is no sign-in, so the sidebar picks who to act as.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from typing import Any
+
+from gaia.domain.config import GaiaConfig, load_config
+from gaia.domain.review import Actor
+from gaia.services.container import Gaia
+
+USER_HEADERS = ("X-Forwarded-Email", "X-Forwarded-Preferred-Username", "X-Forwarded-User")
+TOKEN_HEADER = "X-Forwarded-Access-Token"
+
+
+def _get(headers: Mapping[str, str], name: str) -> str | None:
+    for k, v in headers.items():
+        if k.lower() == name.lower() and v:
+            return str(v)
+    return None
+
+
+def config_from_env() -> GaiaConfig:
+    """``GAIA_CONFIG``, else ``gaia.yaml`` next to the app (``make app-stage`` copies it there)."""
+    cfg = load_config(os.environ.get("GAIA_CONFIG") or "gaia.yaml")
+    if os.environ.get("GAIA_CATALOG"):
+        cfg.state.catalog = os.environ["GAIA_CATALOG"]
+    if os.environ.get("GAIA_SCHEMA"):
+        cfg.state.schema_ = os.environ["GAIA_SCHEMA"]
+    if os.environ.get("DATABRICKS_WAREHOUSE_ID"):
+        cfg.databricks.warehouse_id = os.environ["DATABRICKS_WAREHOUSE_ID"]
+    for env, attr in (("GAIA_CHAT_ENDPOINT", "chat_endpoint"), ("GAIA_EMBED_ENDPOINT", "embed_endpoint")):
+        if os.environ.get(env):
+            setattr(cfg.llm, attr, os.environ[env])
+    return cfg
+
+
+def build_app_gaia(cfg: GaiaConfig) -> Gaia:
+    if cfg.adapter == "local":
+        from gaia.factory import build_local
+
+        data = os.environ.get("GAIA_DATA_DIR")
+        if not data:
+            raise SystemExit("GAIA_DATA_DIR is required for the local adapter (gaia ... app sets it)")
+        return build_local(cfg, data, os.environ.get("GAIA_STATE", ".gaia/state.db"))
+    from gaia.factory import build_databricks
+
+    return build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
+
+
+def databricks_actor(headers: Mapping[str, str], groups_for: Any = None) -> Actor:
+    """The signed-in user from the Apps headers. ``groups_for(token)`` lists their groups (for group roles)."""
+    name = next((v for h in USER_HEADERS if (v := _get(headers, h))), None)
+    if not name:
+        raise PermissionError("no signed-in user: open GAIA through its Databricks App URL")
+    groups: list[str] = []
+    token = _get(headers, TOKEN_HEADER)
+    if token and groups_for is not None:
+        try:
+            groups = list(groups_for(token))
+        except Exception:  # groups are a convenience for group-based roles; the user's own name still works
+            groups = []
+    return Actor(name=name, groups=groups)
+
+
+def user_groups(host: str, token: str) -> list[str]:
+    """The signed-in user's groups, read with their own token (user authorization)."""
+    from databricks.sdk import WorkspaceClient
+
+    me = WorkspaceClient(host=host, token=token, auth_type="pat").current_user.me()
+    return sorted(str(g.display) for g in (me.groups or []) if getattr(g, "display", None))

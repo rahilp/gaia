@@ -8,11 +8,12 @@ from gaia.jobs.core import _build, run_job
 from gaia.services.container import Gaia
 from gaia.services.quality.drafting import draft_rules
 from gaia.services.quality.monitor import monitor
+from gaia.services.quality.rules import runnable_rules
 from gaia.services.quality.run import run_quality
 
 
 def job_draft(g: Gaia, *, assets: list[str] | None = None) -> Any:
-    return run_job(g, "quality", "gaia-dq-draft", lambda rid: draft_rules(g, assets, run_id=rid))
+    return run_job(g, "quality", "gaia-dq-draft", lambda rid: draft_rules(g, assets, run_id=rid), notify=True)
 
 
 def job_run(g: Gaia, *, assets: list[str] | None = None) -> Any:
@@ -39,3 +40,25 @@ def run_main(argv: list[str] | None = None) -> None:
 def monitor_main(argv: list[str] | None = None) -> None:
     g, _ = _build(argv)
     print(job_monitor(g))
+
+
+def export_dqx_main(argv: list[str] | None = None) -> None:
+    """Writes ``<out>/<asset>.dqx.yaml`` for each asset with approved rules (``--out`` is a folder)."""
+    import sys
+    from pathlib import Path
+
+    from gaia.services.quality.dqx import export_dqx
+
+    out = "."
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--out" in args:
+        i = args.index("--out")
+        out = args[i + 1]
+        del args[i : i + 2]
+    g, _ = _build(args)
+    folder = Path(out)
+    folder.mkdir(parents=True, exist_ok=True)
+    assets = sorted({r["asset_id"] for r in runnable_rules(g.store)})
+    for a in assets:
+        (folder / f"{a}.dqx.yaml").write_text(export_dqx(g, a))
+    print({"exported": assets, "folder": str(folder)})

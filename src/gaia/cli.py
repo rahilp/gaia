@@ -99,6 +99,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("glossary-import", help="import a glossary CSV (term, definition[, synonyms, owner])")
     p.add_argument("file")
     p.add_argument("--as", dest="actor", required=True)
+    p = sub.add_parser("grants", help="print the grant script for an admin (spec 13.1); runs nothing")
+    p.add_argument("--principal", required=True, help="GAIA's service principal (application id)")
+    p.add_argument("--app-principal", help="the review app's service principal")
+    p.add_argument(
+        "--inspect", action="store_true", help="governed mode: read SHOW GRANTS to list exact REVOKEs"
+    )
+    p = sub.add_parser("teardown", help="uninstall a module (tables kept unless --purge)")
+    p.add_argument("module")
+    p.add_argument("--purge", action="store_true")
+    p = sub.add_parser("dq-export-dqx", help="approved rules as Databricks Labs DQX checks (YAML)")
+    p.add_argument("asset")
+    p = sub.add_parser("app", help="run the review app locally (Streamlit) against this config")
+    p.add_argument("--port", default="8501")
     q = sub.add_parser("queue")
     q.add_argument("--role")
     q.add_argument("--module")
@@ -118,6 +131,16 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--reason", required=True)
     args = ap.parse_args(argv)
 
+    if args.cmd == "grants" and not args.inspect:
+        from gaia.adapters.databricks.grants import grant_script
+        from gaia.domain.config import load_config
+
+        print(
+            grant_script(load_config(args.config), args.principal, app_principal=args.app_principal), end=""
+        )
+        return 0
+    if args.cmd == "app":
+        return _run_app(args)
     if args.state and args.state != ":memory:":
         Path(args.state).parent.mkdir(parents=True, exist_ok=True)
     from gaia.factory import build_from_args
@@ -138,6 +161,14 @@ def main(argv: list[str] | None = None) -> int:
         _print(jobs.job_publish(g))
     elif args.cmd == "drift":
         _print(jobs.job_drift(g))
+    elif args.cmd == "teardown":
+        _print(jobs.job_teardown(g, args.module, purge=args.purge))
+    elif args.cmd == "grants":
+        return _grants_inspect(g, args)
+    elif args.cmd == "dq-export-dqx":
+        from gaia.services.quality.dqx import export_dqx
+
+        print(export_dqx(g, args.asset), end="")
     elif args.cmd.startswith("dq-"):
         return _quality(g, args)
     elif args.cmd.startswith("map-"):
@@ -313,3 +344,47 @@ def _quality(g: Any, args: argparse.Namespace) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _grants_inspect(g: Any, args: argparse.Namespace) -> int:
+    """Governed mode with live grants: SHOW GRANTS on each in-scope schema or catalog (Databricks only)."""
+    from gaia.adapters.databricks.grants import grant_script, scope_targets
+    from gaia.adapters.databricks.sql import quote_name
+
+    runner = g.extras.get("runner")
+    if runner is None:
+        raise SystemExit("--inspect needs the databricks adapter")
+    catalogs, schemas = scope_targets(g.cfg)
+    current: dict[str, list[tuple[str, str]]] = {}
+    for cat in catalogs:
+        rows = runner.query(f"SHOW GRANTS ON CATALOG {quote_name(cat)}")
+        current[f"{cat}.*"] = [
+            (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
+            for r in rows
+        ]
+    for cat, sch in schemas:
+        rows = runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(cat, sch)}")
+        current[f"{cat}.{sch}"] = [
+            (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
+            for r in rows
+        ]
+    print(
+        grant_script(g.cfg, args.principal, app_principal=args.app_principal, current_grants=current), end=""
+    )
+    return 0
+
+
+def _run_app(args: argparse.Namespace) -> int:
+    """``streamlit run`` the review app with this CLI's config and local paths."""
+    import os
+    import subprocess
+
+    import gaia.ui.app as app_module
+
+    env = dict(os.environ, GAIA_CONFIG=str(Path(args.config).resolve()))
+    if args.data_dir:
+        env["GAIA_DATA_DIR"] = str(Path(args.data_dir).resolve())
+    if args.state:
+        env["GAIA_STATE"] = str(Path(args.state).resolve())
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app_module.__file__), "--server.port", args.port]
+    return subprocess.call(cmd, env=env)

@@ -1,0 +1,363 @@
+"""Unity Catalog: the context collector (spec 8.4) and the publisher (spec 8.8) on Databricks.
+
+Table and column details come from ``DESCRIBE TABLE EXTENDED`` (one statement per table, any table type);
+listings, tags, lineage and query history come from ``information_schema`` and the ``system`` tables.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from gaia.adapters.base import QueryRecord, Row
+from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
+from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+
+log = logging.getLogger(__name__)
+
+# What system.query.history shows instead of the text when the reader may not see it.
+REDACTED = "<REDACTED>"
+_TABLE_TYPES = ("MANAGED", "EXTERNAL", "VIEW", "MATERIALIZED_VIEW", "STREAMING_TABLE", "FOREIGN")
+
+
+def _catalogs_in(scope: Scope) -> list[str] | None:
+    """Catalog names the scope can match, or None if a pattern allows any catalog."""
+    names = set()
+    for pattern in scope.include:
+        cat = pattern.split(".", 1)[0]
+        if any(ch in cat for ch in "*?["):
+            return None
+        names.add(cat.lower())
+    return sorted(names)
+
+
+def describe_extended(runner: SqlRunner, asset: AssetRef) -> tuple[list[Row], dict[str, str]]:
+    """Columns (name, data_type, comment) and the detail section (Owner, Comment, Type, ...)."""
+    rows = runner.query(f"DESCRIBE TABLE EXTENDED {quote_name(asset.catalog, asset.schema_, asset.table)}")
+    cols: list[Row] = []
+    detail: dict[str, str] = {}
+    section = "columns"
+    for r in rows:
+        name = str(r.get("col_name") or "").strip()
+        if section == "columns":
+            if not name or name.startswith("#"):
+                section = "detail" if "Detailed" in name else "skip"
+                continue
+            cols.append(r)
+        else:
+            if name.startswith("# Detailed"):
+                section = "detail"
+                continue
+            if section == "detail" and name:
+                detail[name] = str(r.get("data_type") or "")
+    return cols, detail
+
+
+class DatabricksContextCollector:
+    def __init__(
+        self,
+        runner: SqlRunner,
+        *,
+        exclude_schemas: list[str] | None = None,
+        exclude_principals: list[str] | None = None,
+        lineage_days: int = 90,
+    ) -> None:
+        self.runner = runner
+        self.exclude_schemas = {s.lower() for s in exclude_schemas or []}
+        self.exclude_principals = [p for p in exclude_principals or [] if p]
+        self.lineage_days = lineage_days
+
+    def list_assets(self, scope: Scope) -> list[AssetRef]:
+        cats = _catalogs_in(scope)
+        where = ["table_schema <> 'information_schema'"]
+        where.append("table_type IN (" + ", ".join(f"'{t}'" for t in _TABLE_TYPES) + ")")
+        if cats is not None:
+            if not cats:
+                return []
+            where.append("lower(table_catalog) IN (" + ", ".join(string_literal(c) for c in cats) + ")")
+        rows = self.runner.query(
+            "SELECT table_catalog, table_schema, table_name FROM system.information_schema.tables "
+            f"WHERE {' AND '.join(where)}"
+        )
+        out = []
+        for r in rows:
+            a = AssetRef(catalog=r["table_catalog"], schema_=r["table_schema"], table=r["table_name"])
+            if f"{a.catalog}.{a.schema_}".lower() in self.exclude_schemas:
+                continue
+            if scope.matches(a.asset_id):
+                out.append(a)
+        return sorted(out, key=lambda a: a.asset_id)
+
+    def _tags(self, asset: AssetRef) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        table_tags: dict[str, str] = {}
+        col_tags: dict[str, dict[str, str]] = {}
+        args = {"s": asset.schema_, "t": asset.table}
+        cat = quote_name(asset.catalog)
+        try:
+            for r in self.runner.query(
+                f"SELECT tag_name, tag_value FROM {cat}.information_schema.table_tags "
+                "WHERE schema_name = :s AND table_name = :t",
+                args,
+            ):
+                table_tags[r["tag_name"]] = r["tag_value"] or ""
+            for r in self.runner.query(
+                f"SELECT column_name, tag_name, tag_value FROM {cat}.information_schema.column_tags "
+                "WHERE schema_name = :s AND table_name = :t",
+                args,
+            ):
+                col_tags.setdefault(r["column_name"].lower(), {})[r["tag_name"]] = r["tag_value"] or ""
+        except Exception as e:  # no information_schema (e.g. hive_metastore) or no access
+            log.debug("tags unavailable for %s: %s", asset, e)
+        return table_tags, col_tags
+
+    def describe(self, asset: AssetRef) -> TableSchema:
+        cols, detail = describe_extended(self.runner, asset)
+        table_tags, col_tags = self._tags(asset)
+        return TableSchema(
+            asset=asset,
+            columns=[
+                ColumnSchema(
+                    name=str(c["col_name"]),
+                    data_type=str(c.get("data_type") or "string"),
+                    nullable=True,
+                    comment=c.get("comment") or None,
+                    tags=col_tags.get(str(c["col_name"]).lower(), {}),
+                )
+                for c in cols
+            ],
+            comment=detail.get("Comment") or None,
+            owner=detail.get("Owner") or None,
+            tags=table_tags,
+        )
+
+    def _since(self) -> str:
+        return (datetime.now(UTC) - timedelta(days=self.lineage_days)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def lineage(self, asset: AssetRef, hops: int = 1) -> Lineage:
+        """Table and column lineage from ``system.access`` (spec 8.4); empty if lineage isn't readable."""
+        aid = asset.asset_id.lower()
+        up: set[str] = set()
+        down: set[str] = set()
+        f_up, f_down = {aid}, {aid}
+        since = self._since()
+        try:
+            for _ in range(max(1, hops)):
+                rows = self._table_edges(f_up | f_down, since)
+                n_up = {s for s, t in rows if t in f_up and s} - up - {aid}
+                n_down = {t for s, t in rows if s in f_down and t} - down - {aid}
+                up |= n_up
+                down |= n_down
+                f_up, f_down = n_up, n_down
+                if not f_up and not f_down:
+                    break
+            touched = sorted({aid} | up | down)
+            edges = self._column_edges(touched, since)
+        except Exception as e:
+            log.warning("lineage unavailable for %s: %s", asset, e)
+            return Lineage()
+        return Lineage(upstream_tables=sorted(up), downstream_tables=sorted(down), column_edges=edges)
+
+    def _table_edges(self, ids: set[str], since: str) -> list[tuple[str, str]]:
+        if not ids:
+            return []
+        lst = ", ".join(string_literal(i) for i in sorted(ids))
+        rows = self.runner.query(
+            "SELECT DISTINCT lower(source_table_full_name) AS s, lower(target_table_full_name) AS t "
+            "FROM system.access.table_lineage "
+            f"WHERE event_time >= TIMESTAMP {string_literal(since)} "
+            f"AND (lower(source_table_full_name) IN ({lst}) OR lower(target_table_full_name) IN ({lst}))"
+        )
+        return [(r["s"], r["t"]) for r in rows if r["s"] and r["t"]]
+
+    def _column_edges(self, ids: list[str], since: str) -> list[ColumnEdge]:
+        lst = ", ".join(string_literal(i) for i in ids)
+        rows = self.runner.query(
+            "SELECT DISTINCT source_table_full_name AS sa, source_column_name AS sc, "
+            "target_table_full_name AS ta, target_column_name AS tc "
+            "FROM system.access.column_lineage "
+            f"WHERE event_time >= TIMESTAMP {string_literal(since)} "
+            f"AND lower(source_table_full_name) IN ({lst}) AND lower(target_table_full_name) IN ({lst})"
+        )
+        return [
+            ColumnEdge(
+                source_asset=r["sa"], source_column=r["sc"], target_asset=r["ta"], target_column=r["tc"]
+            )
+            for r in rows
+            if r["sa"] and r["sc"] and r["ta"] and r["tc"]
+        ]
+
+    def query_history(self, asset: AssetRef, days: int) -> list[QueryRecord]:
+        """Successful SELECTs that mention the table (spec 8.4). The text is ``<REDACTED>`` unless GAIA's
+        principal may read it (DECISIONS D-041); those rows are dropped."""
+        since = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        params: dict[str, Any] = {
+            "needle": f"{asset.schema_}.{asset.table}".lower(),
+            "tbl": asset.table.lower(),
+        }
+        not_me = ""
+        if self.exclude_principals:
+            names = []
+            for i, p in enumerate(self.exclude_principals):
+                params[f"x{i}"] = p
+                names.append(f":x{i}")
+            not_me = f" AND executed_by NOT IN ({', '.join(names)})"
+        try:
+            rows = self.runner.query(
+                "SELECT statement_text, executed_by, start_time FROM system.query.history "
+                f"WHERE start_time >= TIMESTAMP {string_literal(since)} "
+                "AND statement_type = 'SELECT' AND execution_status = 'FINISHED' "
+                "AND (contains(lower(replace(statement_text, '`', '')), :needle) "
+                "OR contains(lower(statement_text), :tbl))" + not_me + " ORDER BY start_time DESC LIMIT 5000",
+                params,
+            )
+        except Exception as e:
+            log.warning("query history unavailable: %s", e)
+            return []
+        out = []
+        for r in rows:
+            text = r.get("statement_text") or ""
+            if not text or text.strip() == REDACTED:
+                continue
+            out.append(QueryRecord(text, r.get("executed_by"), r.get("start_time")))
+        return out
+
+    def neighbors(self, asset: AssetRef) -> list[AssetRef]:
+        ids: set[str] = set()
+        try:
+            for r in self.runner.query(f"SHOW TABLES IN {quote_name(asset.catalog, asset.schema_)}"):
+                if not r.get("isTemporary"):
+                    ids.add(f"{asset.catalog}.{asset.schema_}.{r['tableName']}".lower())
+        except Exception as e:
+            log.debug("cannot list %s.%s: %s", asset.catalog, asset.schema_, e)
+        lin = self.lineage(asset)
+        ids |= set(lin.upstream_tables) | set(lin.downstream_tables)
+        ids.discard(asset.asset_id.lower())
+        return [AssetRef.parse(i) for i in sorted(ids) if i.count(".") == 2]
+
+
+class DatabricksPublisher:
+    """Writes approved text into Unity Catalog and reads it back for drift (spec 8.8, 11.6)."""
+
+    def __init__(self, runner: SqlRunner, *, metric_view_schema: str = "") -> None:
+        self.runner = runner
+        self.metric_view_schema = metric_view_schema
+
+    @staticmethod
+    def _name(asset: AssetRef) -> str:
+        return quote_name(asset.catalog, asset.schema_, asset.table)
+
+    # comments -------------------------------------------------------------------------------------
+    def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None:
+        lit = string_literal(text)
+        try:
+            self.runner.execute(
+                f"ALTER TABLE {self._name(asset)} ALTER COLUMN {quote_name(column)} COMMENT {lit}"
+            )
+        except Exception as e:
+            if "view" not in str(e).lower():
+                raise
+            # views take column comments through COMMENT ON COLUMN
+            self.runner.execute(f"COMMENT ON COLUMN {self._name(asset)}.{quote_name(column)} IS {lit}")
+
+    def get_column_comment(self, asset: AssetRef, column: str) -> str | None:
+        cols, _ = describe_extended(self.runner, asset)
+        for c in cols:
+            if str(c["col_name"]).lower() == column.lower():
+                return c.get("comment") or None
+        return None
+
+    def set_table_comment(self, asset: AssetRef, text: str) -> None:
+        self.runner.execute(f"COMMENT ON TABLE {self._name(asset)} IS {string_literal(text)}")
+
+    def get_table_comment(self, asset: AssetRef) -> str | None:
+        _, detail = describe_extended(self.runner, asset)
+        return detail.get("Comment") or None
+
+    # tags -----------------------------------------------------------------------------------------
+    def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None:
+        if not tags:
+            return
+        pairs = ", ".join(f"{string_literal(k)} = {string_literal(v)}" for k, v in tags.items())
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} ALTER COLUMN {quote_name(column)} SET TAGS ({pairs})"
+        )
+
+    def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
+        try:
+            rows = self.runner.query(
+                f"SELECT tag_name, tag_value FROM {quote_name(asset.catalog)}.information_schema.column_tags "
+                "WHERE schema_name = :s AND table_name = :t AND lower(column_name) = :c",
+                {"s": asset.schema_, "t": asset.table, "c": column.lower()},
+            )
+        except Exception as e:
+            log.debug("column tags unavailable for %s: %s", asset, e)
+            return {}
+        return {r["tag_name"]: r["tag_value"] or "" for r in rows}
+
+    # metric views ---------------------------------------------------------------------------------
+    def create_metric_view(self, view: AssetRef, yaml_text: str) -> None:
+        if "$$" in yaml_text:
+            raise ValueError("metric view YAML cannot contain $$")
+        self.runner.execute(
+            f"CREATE OR REPLACE VIEW {self._name(view)} WITH METRICS LANGUAGE YAML AS $$\n{yaml_text}\n$$"
+        )
+
+    def get_metric_view(self, view: AssetRef) -> str | None:
+        try:
+            rows = self.runner.query(f"DESCRIBE TABLE EXTENDED {self._name(view)} AS JSON")
+        except Exception as e:
+            if "NOT_FOUND" in str(e) or "not found" in str(e).lower():
+                return None
+            raise
+        if not rows:
+            return None
+        doc = json.loads(next(iter(rows[0].values())))
+        text = doc.get("view_text")
+        return str(text).strip() if text else None
+
+    def list_metric_views(self) -> list[AssetRef]:
+        if not self.metric_view_schema or self.metric_view_schema.count(".") != 1:
+            return []
+        cat, sch = self.metric_view_schema.split(".")
+        try:
+            rows = self.runner.query(
+                f"SELECT table_catalog, table_schema, table_name FROM {quote_name(cat)}.information_schema.tables "
+                "WHERE table_schema = :s AND table_type = 'METRIC_VIEW'",
+                {"s": sch},
+            )
+        except Exception as e:
+            log.warning("cannot list metric views in %s: %s", self.metric_view_schema, e)
+            return []
+        return [
+            AssetRef(catalog=r["table_catalog"], schema_=r["table_schema"], table=r["table_name"])
+            for r in rows
+        ]
+
+    def measure_value(self, view: AssetRef, measure: str) -> Any:
+        rows = self.runner.query(f"SELECT MEASURE({quote_name(measure)}) AS v FROM {self._name(view)}")
+        return rows[0]["v"] if rows else None
+
+    # audit ----------------------------------------------------------------------------------------
+    def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
+        """Best effort, from the Delta history (comment changes are ``CHANGE COLUMN`` / ``SET TBLPROPERTIES``
+        operations), then the Unity Catalog audit log."""
+        ops = ("CHANGE COLUMN", "CHANGE COLUMNS", "SET TBLPROPERTIES", "COMMENT", "ALTER COLUMN")
+        try:
+            for r in self.runner.query(f"DESCRIBE HISTORY {self._name(asset)} LIMIT 50"):
+                if str(r.get("operation") or "").upper() in ops and r.get("userName"):
+                    return str(r["userName"])
+        except Exception as e:
+            log.debug("no Delta history for %s: %s", asset, e)
+        try:
+            rows = self.runner.query(
+                "SELECT user_identity.email AS who FROM system.access.audit "
+                "WHERE service_name = 'unityCatalog' AND action_name IN ('updateTables', 'updateTable') "
+                "AND lower(request_params.full_name_arg) = :n ORDER BY event_time DESC LIMIT 1",
+                {"n": asset.asset_id.lower()},
+            )
+        except Exception as e:
+            log.debug("audit log unavailable: %s", e)
+            return None
+        return str(rows[0]["who"]) if rows and rows[0].get("who") else None

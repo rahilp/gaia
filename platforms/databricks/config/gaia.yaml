@@ -1,0 +1,27 @@
+# GAIA configuration for a Databricks install (spec Appendix A). Every bundle syncs this one file;
+# the jobs read it from ${workspace.file_path}/config/gaia.yaml. Catalog, schema and model endpoints are
+# passed by each bundle from its variables, so set them with --var at deploy time, not here.
+platform: databricks
+adapter: databricks
+state: { catalog: main, schema: gaia }
+scope:
+  include: ["main.*"]          # catalog.schema.table patterns GAIA may read and comment on
+  exclude: ["main.gaia.*"]
+context: { query_history_days: 90, lineage_hops: 1 }
+llm:
+  backend: databricks
+  chat_endpoint: ""            # from --chat-endpoint (bundle variable chat_endpoint)
+  embed_endpoint: ""           # from --embed-endpoint (bundle variable embed_endpoint)
+  max_tokens_per_run: 2000000
+  max_tokens_per_month: 20000000
+  response_format: none        # json_object or json_schema if the endpoint supports it
+privacy: { send_samples: true, mask_pii: true }
+review: { high_confidence: 0.85, owner_threshold: 0.5, bulk_approve_min_confidence: 0.9 }
+publish: { mode: auto_on_approve, comment_template: "{business_name}: {description}", write_tags: false, governed_mode: false }
+quality: { notify_webhook: "" }
+mapping: { target_schema: "", write_mode: table }
+semantics: { metric_view_schema: "" }
+databricks: { warehouse_id: "", notify_webhook: "", app_url: "" }
+roles:
+  - { principal: "gaia-admins", role: admin }
+  - { principal: "data-engineers", role: engineer }

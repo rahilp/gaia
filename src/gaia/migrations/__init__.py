@@ -48,6 +48,19 @@ def list_migrations(dialect: str, module: str) -> list[Migration]:
     return found
 
 
+_CREATE_RE = re.compile(r"CREATE TABLE IF NOT EXISTS \$\{catalog\}\.\$\{schema\}\.(\w+)", re.I)
+
+
+def module_tables(module: str) -> list[str]:
+    """The tables a module's migrations create (for ``teardown --purge``)."""
+    names: list[str] = []
+    for mig in list_migrations("databricks", module):
+        for name in _CREATE_RE.findall(mig.path.read_text()):
+            if name not in names:
+                names.append(name)
+    return names
+
+
 def current_version(store: StateStore, module: str) -> int:
     if not store.table_exists("gaia_install"):
         return 0

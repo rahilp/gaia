@@ -1,6 +1,7 @@
 """Adapter conformance. Every StateStore / Publisher / ContextCollector implementation must pass these.
 
-The Databricks adapters join the parametrization in M1 (they need a workspace, so they're opt-in).
+The Databricks Delta store runs here on local Spark with Delta Lake; the Unity Catalog parts that need a
+workspace are covered with recorded responses in ``test_databricks_adapters.py``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,21 @@ def _sqlite():
     return SQLiteStateStore()
 
 
-STORES = [pytest.param(_sqlite, id="sqlite")]
+def _delta():
+    """The Databricks Delta store on local Spark with the Delta jars (``make jars``); a fresh schema each time."""
+    import uuid
+
+    from gaia.adapters.databricks import DeltaStateStore, SparkRunner
+    from gaia.adapters.local.engine import delta_jars, get_spark
+
+    if not delta_jars():
+        pytest.skip("Delta jars not downloaded (make jars)")
+    store = DeltaStateStore(SparkRunner(get_spark()), "spark_catalog", f"gaia_ct_{uuid.uuid4().hex[:8]}")
+    store.ensure_schema()
+    return store
+
+
+STORES = [pytest.param(_sqlite, id="sqlite"), pytest.param(_delta, id="delta", marks=pytest.mark.spark)]
 
 
 @pytest.fixture(params=STORES)

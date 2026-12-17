@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from dataclasses import dataclass, field
@@ -46,6 +47,8 @@ STOP = {
     "at",
     "no",
 }
+
+log = logging.getLogger(__name__)
 
 
 def tokens(text: str | None) -> set[str]:
@@ -203,7 +206,11 @@ def retrieve(
     k = g.cfg.mapping.candidates_top_k
     targets = project.model.columns
     t_texts = [f"{c.name.replace('_', ' ')}: {c.description or ''}" for c in targets]
-    vecs = gateway.embed(t_texts + [s.text for s in sources])
+    try:
+        vecs = gateway.embed(t_texts + [s.text for s in sources])
+    except Exception as e:  # no embedding endpoint: rank on the other signals (DECISIONS D-045)
+        log.warning("embeddings unavailable, ranking candidates without them: %s", e)
+        vecs = [[0.0] for _ in range(len(t_texts) + len(sources))]
     t_vecs, s_vecs = vecs[: len(targets)], vecs[len(targets) :]
     out: dict[str, list[Candidate]] = {}
     for ti, t in enumerate(targets):

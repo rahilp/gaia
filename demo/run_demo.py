@@ -38,6 +38,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", help="reuse generated data instead of a temp folder")
     ap.add_argument("--state", default=":memory:")
+    ap.add_argument(
+        "--store",
+        choices=["sqlite", "delta"],
+        default="sqlite",
+        help="delta: keep GAIA's state in Delta tables with the Databricks state store (needs make jars)",
+    )
     args = ap.parse_args()
     data = Path(tempfile.mkdtemp(prefix="gaia_demo_"))
     if args.data_dir and (Path(args.data_dir) / "manifest.json").exists():
@@ -45,6 +51,12 @@ def main() -> int:
     if not (data / "manifest.json").exists():
         gen.write(gen.build(date.today(), 42), data, date.today(), 42)
     g = build_local(load_config(ROOT / "demo" / "gaia.local.yaml"), data, args.state)
+    if args.store == "delta":
+        from gaia.adapters.databricks import DeltaStateStore, SparkRunner
+
+        g.store = DeltaStateStore(SparkRunner(g.engine.spark), "spark_catalog", "gaia_state")  # type: ignore[attr-defined]
+        g.store.ensure_schema()
+        print("state store: Delta tables in spark_catalog.gaia_state")
 
     print("== Core: setup, discover, profile, infer")
     job_setup(g, "core")

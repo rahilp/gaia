@@ -1,0 +1,350 @@
+"""Databricks adapters against recorded responses (no workspace) and against local Delta (engine, publisher).
+
+What these cannot prove, and the live checklist in docs/INSTALL_DATABRICKS.md covers: the exact output of
+``system`` tables and ``DESCRIBE ... AS JSON`` on a real workspace, and model endpoint behaviour.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from gaia.adapters.base import ContextCollector, Engine, Publisher, Runtime, StateStore
+from gaia.adapters.databricks import (
+    DatabricksContextCollector,
+    DatabricksEngine,
+    DatabricksPublisher,
+    DatabricksRuntime,
+    DeltaStateStore,
+    WarehouseRunner,
+)
+from gaia.adapters.databricks.sql import split_statements, string_literal
+from gaia.domain import AssetRef, Scope
+from gaia.llm.backends.databricks import DatabricksBackend
+
+
+class FakeRunner:
+    """Answers SQL by the first matching regex; records every statement and its parameters."""
+
+    def __init__(self, answers: list[tuple[str, Any]] | None = None) -> None:
+        self.answers = answers or []
+        self.log: list[tuple[str, dict[str, Any] | None]] = []
+
+    def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        self.log.append((sql, dict(params) if params else None))
+        for pattern, answer in self.answers:
+            if re.search(pattern, sql, re.S):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer(sql, params) if callable(answer) else answer
+        return []
+
+    def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        self.query(sql, params)
+        return 1
+
+
+ASSET = AssetRef.parse("main.crm.mbr_mstr")
+
+DESCRIBE_ROWS = [
+    {"col_name": "MBR_ID", "data_type": "string", "comment": "Member ID: the member's key"},
+    {"col_name": "ZIP", "data_type": "string", "comment": None},
+    {"col_name": "", "data_type": "", "comment": ""},
+    {"col_name": "# Detailed Table Information", "data_type": "", "comment": ""},
+    {"col_name": "Owner", "data_type": "crm-stewards@x.example", "comment": ""},
+    {"col_name": "Comment", "data_type": "Members", "comment": ""},
+]
+
+
+def test_protocols() -> None:
+    r = FakeRunner()
+    assert isinstance(DeltaStateStore(r, "c", "s"), StateStore)
+    assert isinstance(DatabricksEngine(r), Engine)
+    assert isinstance(DatabricksContextCollector(r), ContextCollector)
+    assert isinstance(DatabricksPublisher(r), Publisher)
+    assert isinstance(DatabricksRuntime(SimpleNamespace()), Runtime)
+
+
+def test_split_statements_and_literals() -> None:
+    script = "CREATE TABLE a (x STRING); -- c;omment\nINSERT INTO a VALUES ('a;b', \"c;d\");\nSELECT $$x;y$$"
+    assert list(split_statements(script)) == [
+        "CREATE TABLE a (x STRING)",
+        "INSERT INTO a VALUES ('a;b', \"c;d\")",
+        "SELECT $$x;y$$",
+    ]
+    assert string_literal("it's a \\ test") == "'it\\'s a \\\\ test'"
+
+
+def test_list_assets_filters_scope_and_gaia_schema() -> None:
+    rows = [
+        {"table_catalog": "main", "table_schema": "crm", "table_name": "mbr_mstr"},
+        {"table_catalog": "main", "table_schema": "gaia", "table_name": "gaia_runs"},
+        {"table_catalog": "main", "table_schema": "tmp", "table_name": "scratch"},
+    ]
+    r = FakeRunner([(r"information_schema\.tables", rows)])
+    c = DatabricksContextCollector(r, exclude_schemas=["main.gaia"])
+    got = c.list_assets(Scope(include=["main.*"], exclude=["main.tmp.*"]))
+    assert [a.asset_id for a in got] == ["main.crm.mbr_mstr"]
+    assert "lower(table_catalog) IN ('main')" in r.log[0][0]
+
+
+def test_describe_reads_columns_owner_comment_and_tags() -> None:
+    r = FakeRunner(
+        [
+            (r"DESCRIBE TABLE EXTENDED", DESCRIBE_ROWS),
+            (r"table_tags", [{"tag_name": "domain", "tag_value": "crm"}]),
+            (r"column_tags", [{"column_name": "ZIP", "tag_name": "pii", "tag_value": ""}]),
+        ]
+    )
+    s = DatabricksContextCollector(r).describe(ASSET)
+    assert [c.name for c in s.columns] == ["MBR_ID", "ZIP"]
+    assert s.owner == "crm-stewards@x.example" and s.comment == "Members"
+    assert s.column("ZIP").tags == {"pii": ""} and s.tags == {"domain": "crm"}
+    assert s.column("MBR_ID").comment == "Member ID: the member's key"
+
+
+def test_query_history_drops_redacted_and_own_statements() -> None:
+    rows = [
+        {
+            "statement_text": "SELECT sum(amt) AS revenue FROM main.crm.mbr_mstr",
+            "executed_by": "a@x",
+            "start_time": "t",
+        },
+        {"statement_text": "<REDACTED>", "executed_by": "b@x", "start_time": "t"},
+    ]
+    r = FakeRunner([(r"system\.query\.history", rows)])
+    got = DatabricksContextCollector(r, exclude_principals=["gaia-sp"]).query_history(ASSET, 30)
+    assert [q.executed_by for q in got] == ["a@x"]
+    sql, params = r.log[0]
+    assert "executed_by NOT IN (:x0)" in sql and params["x0"] == "gaia-sp"
+    assert params["needle"] == "crm.mbr_mstr"
+
+
+def test_query_history_unreadable_is_empty() -> None:
+    r = FakeRunner([(r"system\.query\.history", PermissionError("INSUFFICIENT_PERMISSIONS"))])
+    assert DatabricksContextCollector(r).query_history(ASSET, 30) == []
+
+
+def test_lineage_walks_hops_and_reads_column_edges() -> None:
+    def tables(sql: str, _p: Any) -> list[dict[str, str]]:
+        edges = [("main.raw.m", "main.crm.mbr_mstr"), ("main.crm.mbr_mstr", "main.gold.members")]
+        return [{"s": s, "t": t} for s, t in edges]
+
+    cols = [{"sa": "main.raw.m", "sc": "id", "ta": "main.crm.mbr_mstr", "tc": "MBR_ID"}]
+    r = FakeRunner([(r"table_lineage", tables), (r"column_lineage", cols)])
+    lin = DatabricksContextCollector(r).lineage(ASSET, hops=2)
+    assert lin.upstream_tables == ["main.raw.m"] and lin.downstream_tables == ["main.gold.members"]
+    assert lin.column_edges[0].target_column == "MBR_ID"
+
+
+def test_publisher_comment_sql_is_escaped_and_view_fallback() -> None:
+    r = FakeRunner([(r"ALTER TABLE .* ALTER COLUMN", Exception("[EXPECT_TABLE_NOT_VIEW] is a view"))])
+    DatabricksPublisher(r).set_column_comment(ASSET, "ZIP", "Member's ZIP")
+    assert r.log[-1][0] == "COMMENT ON COLUMN `main`.`crm`.`mbr_mstr`.`ZIP` IS 'Member\\'s ZIP'"
+
+
+def test_publisher_metric_view_roundtrip() -> None:
+    yaml_text = "version: 1.1\nsource: main.pos.txn\nmeasures:\n  - name: revenue\n    expr: SUM(AMT)\n"
+    doc = {"table_name": "txn_metrics", "type": "METRIC_VIEW", "view_text": yaml_text}
+    r = FakeRunner(
+        [
+            (r"DESCRIBE TABLE EXTENDED .* AS JSON", [{"json_metadata": json.dumps(doc)}]),
+            (r"SELECT MEASURE\(`revenue`\)", [{"v": 12.5}]),
+            (
+                r"METRIC_VIEW",
+                [{"table_catalog": "main", "table_schema": "metrics", "table_name": "txn_metrics"}],
+            ),
+        ]
+    )
+    p = DatabricksPublisher(r, metric_view_schema="main.metrics")
+    view = AssetRef.parse("main.metrics.txn_metrics")
+    p.create_metric_view(view, yaml_text)
+    assert r.log[0][0].startswith(
+        "CREATE OR REPLACE VIEW `main`.`metrics`.`txn_metrics` WITH METRICS LANGUAGE YAML"
+    )
+    assert p.get_metric_view(view) == yaml_text.strip()
+    assert p.measure_value(view, "revenue") == 12.5
+    assert [v.asset_id for v in p.list_metric_views()] == ["main.metrics.txn_metrics"]
+    with pytest.raises(ValueError):
+        p.create_metric_view(view, "x: $$")
+
+
+def test_publisher_missing_metric_view_is_none() -> None:
+    r = FakeRunner([(r"AS JSON", Exception("[TABLE_OR_VIEW_NOT_FOUND] no such view"))])
+    assert DatabricksPublisher(r).get_metric_view(AssetRef.parse("main.m.v")) is None
+
+
+def test_runtime_triggers_job_by_name() -> None:
+    calls: list[Any] = []
+    jobs = SimpleNamespace(
+        list=lambda name: [SimpleNamespace(job_id=7)] if name == "gaia-core-publish" else [],
+        run_now=lambda job_id, job_parameters: (
+            calls.append((job_id, job_parameters)) or SimpleNamespace(run_id=99)
+        ),
+    )
+    me = SimpleNamespace(
+        user_name="sp-123", display_name="GAIA", id="1", groups=[SimpleNamespace(display="admins")]
+    )
+    w = SimpleNamespace(jobs=jobs, current_user=SimpleNamespace(me=lambda: me))
+    rt = DatabricksRuntime(w)
+    assert rt.current_principal() == "sp-123" and rt.current_groups() == ["admins"]
+    assert rt.trigger_job("gaia-core-publish", {"x": "1"}) == "99" and calls == [(7, {"x": "1"})]
+    assert rt.trigger_job("missing") is None
+
+
+class FakeApi:
+    def __init__(self, responses: list[Any]) -> None:
+        self.responses = responses
+        self.bodies: list[tuple[str, dict[str, Any]]] = []
+
+    def do(self, method: str, path: str, body: dict[str, Any]) -> Any:
+        self.bodies.append((path, body))
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def test_llm_backend_chat_retries_rate_limit_and_reads_usage() -> None:
+    api = FakeApi(
+        [
+            Exception("429 REQUEST_LIMIT_EXCEEDED"),
+            {
+                "choices": [{"message": {"content": '{"a": 1}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                "model": "m",
+            },
+        ]
+    )
+    b = DatabricksBackend(
+        SimpleNamespace(api_client=api), "chat-ep", "emb-ep", response_format="json_schema", backoff_s=0
+    )
+    res = b.chat(
+        purpose="column_meanings", system="s", user="u", json_schema={"type": "object"}, max_tokens=100
+    )
+    assert (res.text, res.input_tokens, res.output_tokens, res.model) == ('{"a": 1}', 10, 3, "m")
+    path, body = api.bodies[-1]
+    assert path == "/serving-endpoints/chat-ep/invocations"
+    assert body["response_format"]["type"] == "json_schema" and body["temperature"] == 0.0
+
+
+def test_llm_backend_embeddings_batched_in_order() -> None:
+    texts = [f"t{i}" for i in range(70)]
+
+    def answer(n: int, offset: int) -> dict[str, Any]:
+        return {"data": [{"index": i, "embedding": [float(offset + i)]} for i in reversed(range(n))]}
+
+    api = FakeApi([answer(64, 0), answer(6, 64)])
+    vecs = DatabricksBackend(SimpleNamespace(api_client=api), "c", "e").embed(texts)
+    assert [v[0] for v in vecs] == [float(i) for i in range(70)]
+
+
+def test_llm_backend_needs_endpoints() -> None:
+    with pytest.raises(ValueError):
+        DatabricksBackend(SimpleNamespace(), "")
+    with pytest.raises(RuntimeError):
+        DatabricksBackend(SimpleNamespace(), "c").embed(["x"])
+
+
+def test_warehouse_runner_uses_user_token() -> None:
+    seen: dict[str, Any] = {}
+
+    class Cur:
+        description = (("v",),)
+
+        def __enter__(self) -> Cur:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any) -> None:
+            seen["sql"], seen["params"] = sql, params
+
+        def fetchall(self) -> list[tuple[int]]:
+            return [(1,)]
+
+    def connect(**kw: Any) -> Any:
+        seen.update(kw)
+        return SimpleNamespace(cursor=Cur, close=lambda: None)
+
+    r = WarehouseRunner(
+        "https://adb-1.azuredatabricks.net/", "/sql/1.0/warehouses/abc", "user-tok", connect=connect
+    )
+    assert r.query("SELECT :x AS v", {"x": 1}) == [{"v": 1}]
+    assert seen["server_hostname"] == "adb-1.azuredatabricks.net" and seen["access_token"] == "user-tok"
+    assert seen["params"] == {"x": 1}
+
+
+# --- local Delta ---------------------------------------------------------------------------------------
+class LocalDeltaRunner:
+    """SparkRunner for open-source Delta, which can't ``CREATE OR REPLACE TABLE ... AS`` with Spark's in-memory
+    catalog ("does not support truncate in batch mode"); Databricks can. Only that statement is translated."""
+
+    _REPLACE = re.compile(r"^CREATE OR REPLACE TABLE (\S+) AS ", re.S)
+
+    def __init__(self, spark: Any) -> None:
+        from gaia.adapters.databricks import SparkRunner
+
+        self.inner = SparkRunner(spark)
+
+    def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        m = self._REPLACE.match(sql)
+        if m:
+            self.inner.query(f"DROP TABLE IF EXISTS {m.group(1)}")
+            sql = f"CREATE TABLE {m.group(1)} AS " + sql[m.end() :]
+        return self.inner.query(sql, params)
+
+    def execute(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        rows = self.query(sql, params)
+        return int(rows[0]["num_affected_rows"]) if rows and "num_affected_rows" in rows[0] else -1
+
+
+@pytest.fixture()
+def delta_runner():
+    from gaia.adapters.local.engine import delta_jars, get_spark
+
+    if not delta_jars():
+        pytest.skip("Delta jars not downloaded (make jars)")
+    return LocalDeltaRunner(get_spark())
+
+
+@pytest.mark.spark
+def test_engine_write_modes_on_delta(delta_runner) -> None:
+    schema = f"gaia_tgt_{uuid.uuid4().hex[:6]}"
+    eng = DatabricksEngine(delta_runner)
+    tgt = AssetRef(catalog="spark_catalog", schema_=schema, table="member")
+    assert not eng.table_exists(tgt)
+    eng.write_target(tgt, "SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b'", "merge", ["id"])
+    assert eng.table_exists(tgt)
+    eng.write_target(tgt, "SELECT 2 AS id, 'B' AS name UNION ALL SELECT 3, 'c'", "merge", ["id"])
+    got = eng.sql(f"SELECT id, name FROM {eng.table_name(tgt)} ORDER BY id")
+    assert got == [{"id": 1, "name": "a"}, {"id": 2, "name": "B"}, {"id": 3, "name": "c"}]
+    eng.write_target(tgt, "SELECT 9 AS id, 'z' AS name", "table", [])
+    assert eng.sql(f"SELECT count(*) AS n FROM {eng.table_name(tgt)}") == [{"n": 1}]
+    view = AssetRef(catalog="spark_catalog", schema_=schema, table="member_v")
+    eng.write_target(view, f"SELECT * FROM {eng.table_name(tgt)}", "view", [])
+    assert eng.table_exists(view)
+
+
+@pytest.mark.spark
+def test_publisher_comments_on_delta(delta_runner) -> None:
+    schema = f"gaia_pub_{uuid.uuid4().hex[:6]}"
+    delta_runner.execute(f"CREATE SCHEMA spark_catalog.{schema}")
+    delta_runner.execute(f"CREATE TABLE spark_catalog.{schema}.t (ZIP STRING, AMT DOUBLE)")
+    t = AssetRef(catalog="spark_catalog", schema_=schema, table="t")
+    p = DatabricksPublisher(delta_runner)
+    assert p.get_column_comment(t, "ZIP") is None
+    p.set_column_comment(t, "ZIP", "ZIP Code: the member's postal code; it's 5 digits \\ text")
+    assert p.get_column_comment(t, "zip") == "ZIP Code: the member's postal code; it's 5 digits \\ text"
+    p.set_table_comment(t, "Members")
+    assert p.get_table_comment(t) == "Members"
+    assert p.get_column_tags(t, "ZIP") == {}  # no information_schema locally: tags read as none
+    p.last_changed_by(t, "ZIP")  # Delta history is readable (user name is empty locally)
+    c = DatabricksContextCollector(delta_runner).describe(t)
+    assert c.column("ZIP").comment.startswith("ZIP Code") and c.comment == "Members"

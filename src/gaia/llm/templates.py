@@ -21,6 +21,7 @@ from gaia.domain.contracts import (
     DQRulesResponse,
     IncidentExplanation,
     KPIDifferencesResponse,
+    KPIFormulaResponse,
     MappingsResponse,
 )
 from gaia.domain.meanings import ColumnMeaningsResponse
@@ -33,6 +34,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "dq_rules": (1, DQRulesResponse),
     "mappings": (1, MappingsResponse),
     "kpi_differences": (1, KPIDifferencesResponse),
+    "kpi_formula": (1, KPIFormulaResponse),
     "dq_incident_explain": (1, IncidentExplanation),
 }
 

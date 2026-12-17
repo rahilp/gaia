@@ -1,0 +1,166 @@
+"""The review app (spec 12) on the local demo: the screen model, then every screen rendered with AppTest."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from gaia.domain import Actor
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.quality import job_draft, job_run
+from gaia.ui.model import AppModel, PublishTrigger, on_approved_hook
+from gaia.ui.session import databricks_actor
+
+ENGINEER = Actor(name="eng@crunchyfit.example", groups=["data-engineers@crunchyfit.example"])
+OWNER = Actor(name="ops-stewards@crunchyfit.example")
+APP = Path(__file__).resolve().parents[2] / "src" / "gaia" / "ui" / "app.py"
+
+
+@pytest.fixture()
+def demo(gaia_local):
+    g = gaia_local
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "quality")
+    job_draft(g, assets=["gaia_demo.erp.cust"])
+    return g
+
+
+def test_screens_follow_installed_modules(demo) -> None:
+    m = AppModel(demo, ENGINEER)
+    assert m.screens() == ["Home", "Review queue", "Review item", "Asset", "Quality", "Settings"]
+
+
+def test_home_and_queue(demo) -> None:
+    m = AppModel(demo, ENGINEER)
+    h = m.home()
+    assert h["assets_in_scope"] == 6 and h["columns"] > 40
+    assert h["pending_by_module"]["core"] > 0 and h["pending_by_module"]["quality"] > 0
+    assert h["ai_calls_month"] > 0
+    mine = AppModel(demo, OWNER).queue(mine=True)
+    assert mine and all(r["assigned_to"] == OWNER.name for r in mine)
+
+
+def test_review_item_actions_attributed_to_user(demo) -> None:
+    m = AppModel(demo, ENGINEER)
+    row = next(r for r in m.queue(module="core") if r["status"] == "proposed")
+    d = m.item("column_meaning", row["item_id"])
+    assert len(d["evidence"]) >= 2 and d["bulk_allowed"]
+    with pytest.raises(ValueError):
+        m.reject("column_meaning", row["item_id"], "  ")
+    m.approve("column_meaning", row["item_id"], note="looks right")
+    after = m.review.get("column_meaning", row["item_id"])
+    assert (
+        after["status"] == "published" and after["reviewer"] == ENGINEER.name
+    )  # local: publishes in-process
+    rule = next(r for r in m.queue(module="quality"))
+    assert m.item("dq_rule", rule["item_id"])["dry_run"]["rows_checked"] is not None
+    with pytest.raises(ValueError):
+        m.bulk_approve("kpi", ["x"])
+
+
+def test_owner_items_need_owner_and_samples_are_masked(demo) -> None:
+    status = next(r for r in AppModel(demo, OWNER).queue(mine=True) if r["title"] == "STATUS")
+    with pytest.raises(PermissionError):
+        AppModel(demo, Actor(name="someone@x.example")).approve("column_meaning", status["item_id"])
+    m = AppModel(demo, ENGINEER)
+    email_col = next(r for r in m.queue(module="core") if r["title"] == "C_EML")
+    samples = m.item("column_meaning", email_col["item_id"])["samples"]
+    # shapes only: letters become a/A, digits 9 (spec 13.2)
+    assert samples and all(set(str(s["value"])) <= set("aA9@._-+ ") for s in samples), samples
+
+
+def _approve_rules(g) -> None:
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    for r in admin.queue(module="quality"):
+        admin.approve("dq_rule", r["item_id"])
+
+
+def test_asset_quality_settings_roles(demo) -> None:
+    _approve_rules(demo)
+    job_run(demo, assets=["gaia_demo.erp.cust"])
+    m = AppModel(demo, ENGINEER)
+    a = m.asset("gaia_demo.erp.cust")
+    assert a["columns"] and "rules" in a and "lineage" in a
+    assert m.quality()["results"]
+    admin = AppModel(demo, Actor(name=demo.admin_principal()))
+    assert admin.is_admin()
+    with pytest.raises(PermissionError):
+        m.add_role("new@x.example", "owner")
+    admin.add_role("new@x.example", "owner", "gaia_demo.crm.*")
+    assert any(r["principal"] == "new@x.example" for r in admin.settings()["roles"])
+    admin.remove_role("new@x.example", "owner", "gaia_demo.crm.*")
+    assert not any(r["principal"] == "new@x.example" for r in admin.settings()["roles"])
+
+
+def test_databricks_hook_triggers_publish_job_once(demo) -> None:
+    demo.cfg.adapter = "databricks"
+    hook = on_approved_hook(demo)
+    assert isinstance(hook, PublishTrigger)
+    hook("column_meaning", {})
+    hook("column_meaning", {})  # debounced
+    assert demo.runtime.triggered == [("gaia-core-publish", None)]
+
+
+def test_identity_from_apps_headers() -> None:
+    a = databricks_actor(
+        {"x-forwarded-email": "ana@x.example", "x-forwarded-access-token": "tok"}, lambda tok: ["stewards"]
+    )
+    assert a.name == "ana@x.example" and a.groups == ["stewards"]
+    with pytest.raises(PermissionError):
+        databricks_actor({})
+
+
+def _screen(name: str) -> None:
+    from gaia.ui.screens import render
+
+    render(name)
+
+
+@pytest.mark.spark
+def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
+    """Streamlit AppTest: each screen runs top to bottom with no exception, on a state file the jobs filled."""
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.factory import build_local
+    from gaia.ui import screens
+
+    state = tmp_path / "state.db"
+    data = demo.engine.data_dir
+    g = build_local(cfg, data, state)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "quality")
+    job_draft(g, assets=["gaia_demo.erp.cust"])
+    _approve_rules(g)
+    job_run(g, assets=["gaia_demo.erp.cust"])
+    monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(data))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+    item = g.store.select("gaia_column_meanings", {"is_current": True}, limit=1)[0]
+    assert "Mapping workbench" not in AppModel(g, ENGINEER).screens()
+    job_setup(g, "mapping")
+    job_setup(g, "semantics")
+    visible = AppModel(g, ENGINEER).screens()
+    assert visible == list(screens.SCREEN_FNS)
+    for name in visible:
+        at = AppTest.from_function(_screen, args=(name,), default_timeout=180)
+        at.session_state["item"] = ("column_meaning", item["meaning_id"])
+        at.run()
+        assert not at.exception, (name, at.exception)
+        assert not at.error, (name, [e.value for e in at.error])
+    home = AppTest.from_function(_screen, args=("Home",), default_timeout=180).run()
+    assert any("Assets in scope" in m.label for m in home.metric)
+    item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
+    item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
+    item_page.run()
+    approve = next(b for b in item_page.button if b.label == "Approve")
+    approve.click().run()
+    assert not item_page.exception
+    screens._gaia.clear()

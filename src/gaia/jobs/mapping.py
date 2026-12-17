@@ -11,12 +11,14 @@ from gaia.services.mapping.propose import propose
 
 
 def job_propose(g: Gaia, *, projects: list[str] | None = None) -> Any:
-    return run_job(g, "mapping", "gaia-map-propose", lambda rid: propose(g, projects, run_id=rid))
+    return run_job(
+        g, "mapping", "gaia-map-propose", lambda rid: propose(g, projects, run_id=rid), notify=True
+    )
 
 
 def job_codegen(g: Gaia, *, projects: list[str] | None = None) -> Any:
     """Generates and validates code; creates nothing in the customer's schema."""
-    return run_job(g, "mapping", "gaia-map-codegen", lambda _rid: codegen(g, projects))
+    return run_job(g, "mapping", "gaia-map-codegen", lambda _rid: codegen(g, projects), notify=True)
 
 
 def propose_main(argv: list[str] | None = None) -> None:

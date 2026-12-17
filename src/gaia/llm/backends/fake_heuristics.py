@@ -283,10 +283,11 @@ def column_meanings(ctx: dict[str, Any]) -> dict[str, Any]:
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from gaia.llm.backends.fake_mapping import mappings
     from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
-    from gaia.llm.backends.fake_semantics import kpi_differences
+    from gaia.llm.backends.fake_semantics import kpi_differences, kpi_formula
 
     return {
         "kpi_differences": kpi_differences,
+        "kpi_formula": kpi_formula,
         "mappings": mappings,
         "column_meanings": column_meanings,
         "dq_rules": dq_rules,

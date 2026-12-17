@@ -91,3 +91,13 @@ class IncidentExplanation(BaseModel):
     likely_cause: str
     suggested_action: str
     proposed_rule: RuleSpec | None = None
+
+
+class KPIFormulaResponse(BaseModel):
+    """Output of ``kpi_formula.v1``: a BI measure formula as one Spark SQL aggregate, or ``supported=false``."""
+
+    supported: bool
+    sql_expression: str | None = None
+    filters: list[str] = Field(default_factory=list)
+    tables: list[str] = Field(default_factory=list)
+    note: str | None = None

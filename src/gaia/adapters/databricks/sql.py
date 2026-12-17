@@ -1,0 +1,189 @@
+"""How the Databricks adapters run SQL.
+
+Jobs run on Databricks compute and use the job's Spark session (``SparkRunner``). The review app has no
+Spark; it uses a SQL warehouse through ``databricks-sql-connector`` (``WarehouseRunner``), optionally with
+the signed-in user's token so Unity Catalog permissions apply to that user (spec 12).
+
+Both take named parameters (``:name``) so values never get spliced into SQL text.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections.abc import Iterator, Mapping
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any, Protocol, runtime_checkable
+
+Row = dict[str, Any]
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def ident(name: str) -> str:
+    """A safe, backtick-quoted identifier part."""
+    if not name or "`" in name or "\x00" in name:
+        raise ValueError(f"bad identifier {name!r}")
+    return f"`{name}`"
+
+
+def plain_ident(name: str) -> str:
+    if not _IDENT.match(name):
+        raise ValueError(f"bad identifier {name!r}")
+    return name
+
+
+def quote_name(*parts: str) -> str:
+    return ".".join(ident(p) for p in parts)
+
+
+def string_literal(text: str) -> str:
+    """A Spark SQL string literal. Backslash is an escape character in Spark SQL by default."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def split_statements(script: str) -> Iterator[str]:
+    """Split a SQL script on ``;`` outside quotes, ``$$`` blocks and ``--`` comments."""
+    buf: list[str] = []
+    i, n = 0, len(script)
+    quote: str | None = None
+    while i < n:
+        ch = script[i]
+        if quote:
+            buf.append(ch)
+            if quote == "$$" and script.startswith("$$", i):
+                buf.append("$")
+                i += 2
+                quote = None
+                continue
+            if ch == "\\" and quote != "$$" and i + 1 < n:
+                buf.append(script[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if script.startswith("--", i):
+            j = script.find("\n", i)
+            i = n if j < 0 else j + 1
+            buf.append("\n")
+            continue
+        if script.startswith("$$", i):
+            quote = "$$"
+            buf.append("$$")
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                yield stmt
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    stmt = "".join(buf).strip()
+    if stmt:
+        yield stmt
+
+
+def normalize_value(v: Any) -> Any:
+    """Values as the shared code expects them (the same shapes the SQLite store returns)."""
+    if isinstance(v, datetime):
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=UTC)  # sessions run in UTC (spec 8.10)
+        return v.astimezone(UTC).isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return float(v)
+    return v
+
+
+@runtime_checkable
+class SqlRunner(Protocol):
+    def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]: ...
+
+    def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:
+        """Run a statement; returns the number of affected rows when the platform reports it, else -1."""
+        ...
+
+
+def _affected(rows: list[Row]) -> int:
+    if rows and "num_affected_rows" in rows[0]:
+        return int(rows[0]["num_affected_rows"] or 0)
+    return -1
+
+
+class SparkRunner:
+    """Runs SQL on a Spark session (jobs on Databricks; local Spark with Delta in tests)."""
+
+    def __init__(self, spark: Any) -> None:
+        self.spark = spark
+        self._lock = threading.RLock()
+
+    def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
+        with self._lock:
+            df = self.spark.sql(sql, args=dict(params)) if params else self.spark.sql(sql)
+            return [
+                {k: normalize_value(v) for k, v in r.asDict(recursive=True).items()} for r in df.collect()
+            ]
+
+    def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:
+        return _affected(self.query(sql, params))
+
+
+class WarehouseRunner:
+    """Runs SQL on a SQL warehouse. ``access_token`` is the signed-in user's token in the app, if set."""
+
+    def __init__(
+        self,
+        server_hostname: str,
+        http_path: str,
+        access_token: str | None = None,
+        connect: Any | None = None,
+    ) -> None:
+        self.server_hostname = server_hostname.removeprefix("https://").rstrip("/")
+        self.http_path = http_path
+        self.access_token = access_token
+        self._connect = connect
+        self._conn: Any = None
+        self._lock = threading.RLock()
+
+    def _connection(self) -> Any:
+        if self._conn is None:
+            connect = self._connect
+            if connect is None:
+                from databricks import sql as dbsql
+
+                connect = dbsql.connect
+            kwargs: dict[str, Any] = {"server_hostname": self.server_hostname, "http_path": self.http_path}
+            if self.access_token:
+                kwargs["access_token"] = self.access_token
+            else:
+                from databricks.sdk.core import Config
+
+                cfg = Config()  # the app's or job's own identity (service principal)
+                kwargs["credentials_provider"] = lambda: cfg.authenticate
+            self._conn = connect(**kwargs)
+        return self._conn
+
+    def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
+        with self._lock, self._connection().cursor() as cur:
+            cur.execute(sql, dict(params) if params else None)
+            if cur.description is None:
+                return []
+            names = [d[0] for d in cur.description]
+            return [
+                {k: normalize_value(v) for k, v in zip(names, row, strict=False)} for row in cur.fetchall()
+            ]
+
+    def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:
+        return _affected(self.query(sql, params))
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None

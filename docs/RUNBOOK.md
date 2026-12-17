@@ -43,6 +43,23 @@ that fails (no `semantics.metric_view_schema`, the view returns a different valu
 outside edit on the same view is waiting for review) leaves the KPI approved with `publish_error` set.
 Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI's owner.
 
+## Module install and uninstall
+
+| Job | When | If it fails |
+|---|---|---|
+| `gaia-<module>-setup` | After deploying a module's bundle | Installs Core first if it's missing. Safe to re-run. |
+| `gaia-<module>-teardown` | To remove a module | Marks it uninstalled and hides its screens and review items; its tables stay. With `purge=true` the tables and the module's migration record are dropped. Core can't be torn down. |
+
+## Review app
+
+- The app runs as the signed-in user (`X-Forwarded-Email`, user token for reads). If everyone shows as
+  `unknown`, check that user authorization is on for the app and `user_api_scopes` includes `sql`.
+- Approvals trigger `gaia-core-publish` after a 20-second pause, so several approvals publish together. If
+  comments don't appear, look at that job's runs, then `publish_error` on the item. The 15-minute sweep
+  retries.
+- Review digests go to `databricks.notify_webhook` after each proposing job. A failed send is logged and
+  never fails the job.
+
 ## Where to look
 
 - `gaia_runs`: every job run, its stats and error.
@@ -51,6 +68,7 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - `gaia_drift_events`: changes made outside GAIA.
 - `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`: rule results (plus `stat:*` monitor rows), scores per asset per run, incidents.
 - `gaia_v_review_queue`: everything waiting for a person.
+- Missing KPI variants from query history: check that statement text isn't `<REDACTED>` (D-041).
 
 ## Budgets
 

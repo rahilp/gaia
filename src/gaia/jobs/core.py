@@ -25,8 +25,10 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def run_job(g: Gaia, module: str, job: str, fn: Callable[[str], T]) -> T:
+def run_job(g: Gaia, module: str, job: str, fn: Callable[[str], T], *, notify: bool = False) -> T:
+    """``notify``: the job proposes review items; afterwards post who has new work (``databricks.notify_webhook``)."""
     run_id = items.new_id()
+    started = items.now()
     g.store.insert(
         "gaia_runs",
         [
@@ -61,6 +63,10 @@ def run_job(g: Gaia, module: str, job: str, fn: Callable[[str], T]) -> T:
         {"status": "succeeded", "ended_at": items.now(), "stats_json": json.dumps(stats, default=str)},
         {"run_id": run_id},
     )
+    if notify:
+        from gaia.services.notify import after_job
+
+        after_job(g, started)
     return result
 
 
@@ -82,7 +88,11 @@ def job_profile(g: Gaia, *, force: bool = False, assets: list[str] | None = None
 
 def job_infer(g: Gaia, *, force: bool = False, assets: list[str] | None = None) -> Any:
     return run_job(
-        g, "core", "gaia-core-infer-meanings", lambda rid: infer_meanings(g, assets, force=force, run_id=rid)
+        g,
+        "core",
+        "gaia-core-infer-meanings",
+        lambda rid: infer_meanings(g, assets, force=force, run_id=rid),
+        notify=True,
     )
 
 
@@ -104,14 +114,45 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--schema")
     ap.add_argument("--data-dir", help="local adapter only")
     ap.add_argument("--state", help="local adapter only")
+    ap.add_argument("--chat-endpoint", help="overrides llm.chat_endpoint (the bundle passes its variable)")
+    ap.add_argument("--embed-endpoint", help="overrides llm.embed_endpoint")
+    ap.add_argument("--module", default="core", help="setup / teardown: which module")
+    ap.add_argument("--purge", action="store_true", help="teardown: also drop the module's tables")
+    ap.add_argument("--purge-flag", default="false", help="teardown from a job parameter: true / false")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     return build_from_args(args), args
 
 
+def job_teardown(g: Gaia, module: str, *, purge: bool = False) -> list[str]:
+    """Spec 14.2: mark a module uninstalled; with ``purge`` also drop its tables (core is never dropped)."""
+    from gaia.migrations import module_tables
+    from gaia.services.discovery import uninstall_module
+
+    uninstall_module(g, module)
+    dropped: list[str] = []
+    if purge:
+        for t in module_tables(module):
+            g.store.execute_script(f"DROP TABLE IF EXISTS {g.store.qualified(t)}")
+            dropped.append(t)
+        # forget the module's migrations so a later setup recreates its tables
+        g.store.delete("gaia_install", {"module": module})
+    run_job(g, module, f"gaia-{module}-teardown", lambda _rid: {"purged": dropped})
+    return dropped
+
+
 def setup_main(argv: list[str] | None = None) -> None:
-    g, _ = _build(argv)
-    print(job_setup(g, "core"))
+    """``core_setup`` / ``gaia_setup --module quality``: creates or upgrades a module's tables."""
+    g, a = _build(argv)
+    if a.module != "core" and "core" not in items.installed_modules(g.store):
+        job_setup(g, "core")
+    print(job_setup(g, a.module))
+
+
+def teardown_main(argv: list[str] | None = None) -> None:
+    g, a = _build(argv)
+    purge = a.purge or str(a.purge_flag).strip().lower() in ("true", "1", "yes")
+    print(job_teardown(g, a.module, purge=purge))
 
 
 def discover_main(argv: list[str] | None = None) -> None:

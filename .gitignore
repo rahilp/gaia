@@ -14,3 +14,7 @@ metastore_db/
 derby.log
 .databricks/
 .env
+.jars/
+platforms/databricks/core/app/*.whl
+platforms/databricks/core/app/requirements.txt
+platforms/databricks/core/app/gaia.yaml

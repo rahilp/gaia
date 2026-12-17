@@ -20,6 +20,14 @@ _SPARK: Any = None
 _SPARK_LOCK = threading.Lock()
 
 
+def delta_jars() -> list[Path]:
+    """Delta Lake jars for local Spark, if present (``make jars`` downloads them to ``.jars/``).
+
+    With them, local Spark runs the Databricks adapters against real Delta tables (contract tests)."""
+    folder = Path(os.environ.get("GAIA_DELTA_JARS", Path(__file__).resolve().parents[4] / ".jars"))
+    return sorted(folder.glob("delta-*.jar")) if folder.is_dir() else []
+
+
 def get_spark() -> Any:
     """One local SparkSession per process (startup is slow; tests share it)."""
     global _SPARK
@@ -28,8 +36,24 @@ def get_spark() -> Any:
             os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
             from pyspark.sql import SparkSession
 
+            builder = SparkSession.builder
+            jars = delta_jars()
+            if jars:
+                import tempfile
+
+                builder = (
+                    builder.config("spark.jars", ",".join(str(j) for j in jars))
+                    .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+                    .config(
+                        "spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+                    )
+                    .config("spark.sql.warehouse.dir", tempfile.mkdtemp(prefix="gaia-wh-"))
+                    # Databricks creates Delta tables by default; match it
+                    .config("spark.sql.sources.default", "delta")
+                    .config("spark.sql.legacy.createHiveTableByDefault", "false")
+                )
             _SPARK = (
-                SparkSession.builder.master("local[2]")
+                builder.master("local[2]")
                 .appName("gaia-local")
                 .config("spark.sql.catalogImplementation", "in-memory")
                 .config("spark.sql.session.timeZone", "UTC")

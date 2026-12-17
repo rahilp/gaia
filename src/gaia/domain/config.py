@@ -41,6 +41,8 @@ class LLMConfig(BaseModel):
     cost_per_1k_input: float = 0.0
     cost_per_1k_output: float = 0.0
     fake_responses_dir: str | None = None
+    # Ask the endpoint for JSON output: none (prompt only), json_object or json_schema (DECISIONS D-044).
+    response_format: Literal["none", "json_object", "json_schema"] = "none"
 
 
 class PrivacyConfig(BaseModel):
@@ -107,6 +109,28 @@ class MappingConfig(BaseModel):
     )
 
 
+class PowerBIConfig(BaseModel):
+    """Not in Appendix A (DECISIONS D-047). Scanner API with a service principal, or an exported scan file."""
+
+    enabled: bool = False
+    workspace_ids: list[str] = Field(default_factory=list)
+    tenant_id: str = ""
+    client_id: str = ""
+    secret_scope: str = ""  # Databricks secret scope / key holding the client secret
+    secret_key: str = ""
+    scan_file: str = ""  # a scanner result exported by an admin, instead of calling the API
+
+
+class TableauConfig(BaseModel):
+    enabled: bool = False
+    server: str = ""
+    site: str = ""
+    pat_name: str = ""
+    secret_scope: str = ""  # Databricks secret scope / key holding the personal access token secret
+    secret_key: str = ""
+    metadata_file: str = ""  # a Metadata API response saved to a file, instead of calling the API
+
+
 class SemanticsConfig(BaseModel):
     metric_view_schema: str = ""
     group_by: Literal["fact_table", "subject_area"] = "fact_table"
@@ -150,6 +174,21 @@ class SemanticsConfig(BaseModel):
     )
     # two names whose embeddings are this close (same table and aggregation) are one KPI
     embedding_merge: float = 0.92
+    # BI sources (spec 11.3). AI/BI dashboards are read on Databricks whenever this is on.
+    aibi_dashboards: bool = True
+    powerbi: PowerBIConfig = Field(default_factory=PowerBIConfig)
+    tableau: TableauConfig = Field(default_factory=TableauConfig)
+    # BI table or datasource name -> catalog.schema.table, when names differ
+    bi_table_map: dict[str, str] = Field(default_factory=dict)
+
+
+class DatabricksConfig(BaseModel):
+    """Not in Appendix A (DECISIONS D-043). Jobs use their own Spark; the app and CLI use a SQL warehouse."""
+
+    warehouse_id: str = ""
+    # notification webhook for review assignments (incidents use quality.notify_webhook)
+    notify_webhook: str = ""
+    app_url: str = ""
 
 
 class RoleGrant(BaseModel):
@@ -173,6 +212,7 @@ class GaiaConfig(BaseModel):
     quality: QualityConfig = Field(default_factory=QualityConfig)
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
+    databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 

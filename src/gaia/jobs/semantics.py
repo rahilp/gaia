@@ -10,7 +10,7 @@ from gaia.services.semantics.discover import discover
 
 
 def job_discover(g: Gaia) -> Any:
-    return run_job(g, "semantics", "gaia-kpi-discover", lambda rid: discover(g, run_id=rid))
+    return run_job(g, "semantics", "gaia-kpi-discover", lambda rid: discover(g, run_id=rid), notify=True)
 
 
 def discover_main(argv: list[str] | None = None) -> None:

@@ -17,11 +17,15 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["pyspark>=3.5,<4", "pandas>=2", "pyarrow>=14", "numpy>=1.26"]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML", "types-requests"]
+databricks = ["databricks-sdk>=0.40", "databricks-sql-connector>=3.4", "requests>=2.31"]
+app = ["streamlit>=1.38", "pandas>=2", "databricks-sdk>=0.40", "databricks-sql-connector>=3.4"]
 
 [project.scripts]
 gaia = "gaia.cli:main"
 core_setup = "gaia.jobs.core:setup_main"
+gaia_setup = "gaia.jobs.core:setup_main"
+gaia_teardown = "gaia.jobs.core:teardown_main"
 core_discover = "gaia.jobs.core:discover_main"
 core_profile = "gaia.jobs.core:profile_main"
 core_infer = "gaia.jobs.core:infer_main"
@@ -30,6 +34,7 @@ core_drift = "gaia.jobs.core:drift_main"
 quality_draft = "gaia.jobs.quality:draft_main"
 quality_run = "gaia.jobs.quality:run_main"
 quality_monitor = "gaia.jobs.quality:monitor_main"
+quality_export_dqx = "gaia.jobs.quality:export_dqx_main"
 mapping_propose = "gaia.jobs.mapping:propose_main"
 mapping_codegen = "gaia.jobs.mapping:codegen_main"
 semantics_discover = "gaia.jobs.semantics:discover_main"
