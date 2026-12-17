@@ -25,7 +25,7 @@ Needs Python 3.11+ and Java 17+ (for local Spark).
 ```bash
 make venv          # .venv with gaia[local,dev]
 make check         # ruff, mypy, pytest (unit, contract, e2e)
-make demo-local    # generate "Crunchy Fit" demo data, run Core end to end, score against golden files
+make demo-local    # generate "Crunchy Fit" demo data, run Core and Quality end to end, score against golden files
 ```
 
 Step by step with the CLI:
@@ -38,6 +38,12 @@ $G queue                                   # everything waiting for review
 $G queue --role owner                      # questions for business owners
 $G approve <item_id> --as you@x --groups data-engineers@crunchyfit.example
 $G drift
+$G setup quality && $G dq-draft            # baseline + AI rules, each with a dry run
+$G queue --module quality
+$G approve <rule_id> --type dq_rule --as you@x --groups data-engineers@crunchyfit.example
+$G dq-run && $G dq-monitor && $G dq-scores && $G dq-incidents
+$G dq-check gaia_demo.pos.txn_hdr          # what a pipeline sees; exit code 2 when an error rule fails
+$G dq-export gaia_demo.pos.txn_hdr > rules.yaml   # Appendix C format; dq-import rules.yaml --as you@x
 ```
 
 ## How it fits together

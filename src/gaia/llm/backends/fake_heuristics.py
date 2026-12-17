@@ -280,6 +280,14 @@ def column_meanings(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"table_summary": f"{ent.capitalize()} records from {table}.", "columns": out}
 
 
-DEFAULT_RESPONDERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
-    "column_meanings": column_meanings
-}
+def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
+
+    return {
+        "column_meanings": column_meanings,
+        "dq_rules": dq_rules,
+        "dq_incident_explain": dq_incident_explain,
+    }
+
+
+DEFAULT_RESPONDERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = _default_responders()

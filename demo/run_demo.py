@@ -1,12 +1,14 @@
 """``make demo-local``: generate demo data, run Core end to end with the fake LLM, score against golden.
 
-Quality, Mapping and Semantics join this run as they're built (Phase B).
+Then Quality: draft rules, approve, run, score, monitor, and an injected ZIP-blank anomaly (spec 9.9).
+Mapping and Semantics join this run as they're built (Phase B).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -17,11 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo")]
 
 import generate_demo_data as gen  # noqa: E402
-from evaluate import score_meanings  # noqa: E402
+from evaluate import score_issues, score_meanings  # noqa: E402
 from gaia.domain import Actor, load_config  # noqa: E402
 from gaia.factory import build_local  # noqa: E402
 from gaia.jobs.core import job_discover, job_drift, job_infer, job_profile, job_setup  # noqa: E402
+from gaia.jobs.quality import job_draft, job_monitor, job_run  # noqa: E402
 from gaia.services.publish import auto_publish_hook  # noqa: E402
+from gaia.services.quality.run import DQCheckFailed, check  # noqa: E402
 from gaia.services.review import ReviewService  # noqa: E402
 
 
@@ -30,7 +34,9 @@ def main() -> int:
     ap.add_argument("--data-dir", help="reuse generated data instead of a temp folder")
     ap.add_argument("--state", default=":memory:")
     args = ap.parse_args()
-    data = Path(args.data_dir) if args.data_dir else Path(tempfile.mkdtemp(prefix="gaia_demo_"))
+    data = Path(tempfile.mkdtemp(prefix="gaia_demo_"))
+    if args.data_dir and (Path(args.data_dir) / "manifest.json").exists():
+        shutil.copytree(args.data_dir, data, dirs_exist_ok=True)  # the anomaly step edits the data
     if not (data / "manifest.json").exists():
         gen.write(gen.build(date.today(), 42), data, date.today(), 42)
     g = build_local(load_config(ROOT / "demo" / "gaia.local.yaml"), data, args.state)
@@ -67,15 +73,77 @@ def main() -> int:
         actor="analyst@crunchyfit.example",
     )
     print("drift:", job_drift(g))
-    calls = g.store.select("gaia_llm_calls")
-    print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
     ok = (
         score.accuracy >= 0.7
         and score.min_evidence_ok == score.total
         and score.ambiguous_to_owner == score.ambiguous_total
     )
     print("\nCORE ACCEPTANCE (8.7):", "PASS" if ok else "FAIL")
-    return 0 if ok else 1
+    q_ok = quality(g, data)
+    calls = g.store.select("gaia_llm_calls")
+    print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
+    return 0 if ok and q_ok else 1
+
+
+def scores_ok(g) -> bool:
+    runs = [r["run_id"] for r in g.store.select("gaia_runs", {"job": "gaia-dq-run"})]
+    pairs = {(s["run_id"], s["asset_id"]) for s in g.store.select("gaia_dq_scores", {"run_id": runs})}
+    return len(pairs) == 6 * len(runs)
+
+
+def quality(g, data: Path) -> bool:
+    print("\n== Quality: setup, draft rules (baseline + model), dry-run each")
+    job_setup(g, "quality")
+    print("draft:", job_draft(g))
+    issues = score_issues(g.store.select("gaia_dq_rules", {"is_current": True}))
+    print("planted issues caught by a proposed rule with a dry-run failure:", issues.as_dict())
+
+    print("\n== Review: an admin approves every proposed rule (a real team reviews them in the app)")
+    rv = ReviewService(g.store)
+    admin = Actor(name="gaia-admin@insightglobal.example")
+    for r in g.store.select("gaia_dq_rules", {"is_current": True, "status": "proposed"}):
+        rv.approve("dq_rule", r["rule_id"], admin, note="demo")
+
+    print("\n== gaia-dq-run x3 (deterministic, no model) + gaia-dq-monitor after each")
+    for _ in range(3):
+        print("run:", job_run(g))
+        job_monitor(g)
+    dq_runs = [r["run_id"] for r in g.store.select("gaia_runs", {"job": "gaia-dq-run"})]
+    dq_calls = len(g.store.select("gaia_llm_calls", {"run_id": dq_runs}))
+    print(f"model calls from gaia-dq-run: {dq_calls}")
+    last = dq_runs[-1]
+    for s in g.store.select("gaia_dq_scores", {"run_id": last}, order_by="asset_id"):
+        print(f"  score {s['asset_id']:<26} overall {s['overall']:.3f}")
+
+    print("\n== Pipeline hook: gaia.quality.check(txn_hdr, fail_on='error')")
+    stopped = False
+    try:
+        check(g, "gaia_demo.pos.txn_hdr", fail_on="error")
+    except DQCheckFailed as e:
+        stopped = True
+        print("pipeline stopped:\n" + e.report.summary())
+
+    print("\n== Anomaly: ZIP blanks raised from 1% to 20%, then the next run and monitor")
+    gen.set_zip_blank_rate(data, 0.20)
+    g.engine.refresh()
+    job_run(g)
+    print("monitor:", job_monitor(g))
+    incidents = g.store.select("gaia_dq_incidents")
+    for i in incidents:
+        print(
+            f"  [{i['kind']}] {i['summary']}\n    cause: {i['likely_cause']}\n    action: {i['suggested_action']}"
+        )
+    ok = (
+        len(issues.caught) >= 8
+        and dq_calls == 0
+        and stopped
+        and len(incidents) == 1
+        and "ZIP" in incidents[0]["summary"]
+        and "20%" in incidents[0]["summary"]
+        and scores_ok(g)
+    )
+    print("\nQUALITY ACCEPTANCE (9.9 #1, #2, #4, #5, #6):", "PASS" if ok else "FAIL")
+    return ok
 
 
 if __name__ == "__main__":

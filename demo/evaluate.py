@@ -77,3 +77,42 @@ def score_meanings(rows: list[dict[str, Any]]) -> MeaningScore:
             else:
                 s.misses.append(f"{key}: got {r['business_name']!r}/{r['semantic_type']}")
     return s
+
+
+@dataclass
+class IssueScore:
+    total: int = 0
+    caught: list[int] = field(default_factory=list)
+    missed: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"total": self.total, "caught": len(self.caught), "missed": self.missed}
+
+
+def _rule_columns(r: dict[str, Any]) -> set[str]:
+    params = json.loads(r.get("params_json") or "{}")
+    cols = {r.get("column_name"), params.get("left"), params.get("right"), params.get("timestamp_column")}
+    cols |= set(params.get("columns") or [])
+    return {str(c).lower() for c in cols if c}
+
+
+def score_issues(rule_rows: list[dict[str, Any]]) -> IssueScore:
+    """Quality 9.9 #1: a planted issue counts as caught when a current rule of a `catch_with` type covers
+    its column and the rule's dry run found failing rows."""
+    golden = yaml.safe_load((GOLDEN / "issues.yaml").read_text())
+    score = IssueScore()
+    for issue in golden["issues"]:
+        score.total += 1
+        hit = [
+            r
+            for r in rule_rows
+            if r["asset_id"].lower() == issue["asset"].lower()
+            and r["rule_type"] in issue["catch_with"]
+            and issue["column"].lower() in _rule_columns(r)
+            and (r.get("dryrun_rows_failed") or 0) > 0
+        ]
+        if hit:
+            score.caught.append(issue["id"])
+        else:
+            score.missed.append(f"#{issue['id']} {issue['asset']}.{issue['column']}: {issue['issue']}")
+    return score

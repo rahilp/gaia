@@ -42,6 +42,28 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--asset", action="append")
     sub.add_parser("publish")
     sub.add_parser("drift")
+    # Quality (spec 9)
+    for name in ("dq-draft", "dq-run"):
+        p = sub.add_parser(name)
+        p.add_argument("--asset", action="append")
+    sub.add_parser("dq-monitor")
+    p = sub.add_parser("dq-check", help="run an asset's approved rules like a pipeline would")
+    p.add_argument("asset")
+    p.add_argument("--fail-on", default="error", choices=["error", "warn", "none"])
+    p = sub.add_parser("dq-export")
+    p.add_argument("asset")
+    p.add_argument("--include-proposed", action="store_true")
+    p = sub.add_parser("dq-import")
+    p.add_argument("file")
+    p.add_argument("--as", dest="actor", required=True)
+    p = sub.add_parser("dq-scores")
+    p.add_argument("--asset")
+    p = sub.add_parser("dq-incidents")
+    p.add_argument("--status", default="open")
+    p = sub.add_parser("dq-incident")
+    p.add_argument("incident_id")
+    p.add_argument("status", choices=["acknowledged", "resolved", "dismissed", "open"])
+    p.add_argument("--as", dest="actor", required=True)
     q = sub.add_parser("queue")
     q.add_argument("--role")
     q.add_argument("--module")
@@ -81,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         _print(jobs.job_publish(g))
     elif args.cmd == "drift":
         _print(jobs.job_drift(g))
+    elif args.cmd.startswith("dq-"):
+        return _quality(g, args)
     else:
         rv = ReviewService(
             g.store,
@@ -108,6 +132,48 @@ def main(argv: list[str] | None = None) -> int:
                 _print({"item_id": iid, "status": rv.get(args.type, iid)["status"]})
         elif args.cmd == "bulk-approve":
             _print(rv.bulk_approve(args.type, args.item_ids, actor))
+    return 0
+
+
+def _quality(g: Any, args: argparse.Namespace) -> int:
+    from gaia.jobs import quality as qjobs
+    from gaia.services.quality import drafting
+    from gaia.services.quality.monitor import set_incident_status
+    from gaia.services.quality.run import DQCheckFailed, check
+
+    if args.cmd == "dq-draft":
+        _print(qjobs.job_draft(g, assets=args.asset))
+    elif args.cmd == "dq-run":
+        _print(qjobs.job_run(g, assets=args.asset))
+    elif args.cmd == "dq-monitor":
+        _print(qjobs.job_monitor(g))
+    elif args.cmd == "dq-check":
+        try:
+            report = check(g, args.asset, fail_on=None if args.fail_on == "none" else args.fail_on)
+        except DQCheckFailed as e:
+            print(e.report.summary())
+            return 2
+        print(report.summary())
+    elif args.cmd == "dq-export":
+        print(drafting.export_yaml(g, args.asset, include_proposed=args.include_proposed), end="")
+    elif args.cmd == "dq-import":
+        _print(drafting.import_yaml(g, Path(args.file).read_text(), args.actor))
+    elif args.cmd == "dq-scores":
+        where = {"asset_id": args.asset} if args.asset else {}
+        for r in g.store.select("gaia_dq_scores", where, order_by="scored_at"):
+            dims = " ".join(
+                f"{k}={r[k]:.3f}" if r[k] is not None else f"{k}=-"
+                for k in ("completeness", "validity", "uniqueness", "consistency", "timeliness", "overall")
+            )
+            print(f"{str(r['scored_at'])[:19]}  {r['asset_id']:<28} {dims}")
+    elif args.cmd == "dq-incidents":
+        for r in g.store.select("gaia_dq_incidents", {"status": args.status}, order_by="opened_at"):
+            print(
+                f"{r['incident_id']}  {r['asset_id']}  {r['kind']}\n  {r['summary']}\n  -> {r['suggested_action']}"
+            )
+    elif args.cmd == "dq-incident":
+        set_incident_status(g, args.incident_id, args.status, args.actor)
+        _print({"incident_id": args.incident_id, "status": args.status})
     return 0
 
 

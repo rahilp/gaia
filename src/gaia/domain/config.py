@@ -80,6 +80,11 @@ class QualityConfig(BaseModel):
         }
     )
     notify_webhook: str = ""
+    # Freshness rule default when load cadence is unknown (spec 9.3).
+    default_freshness_hours: float = 30.0
+    # Runs of history needed before the monitor flags a metric (robust z-scores need a baseline).
+    monitor_min_history: int = 3
+    sample_rows: int = Field(default=5, le=5)
 
 
 class SemanticsConfig(BaseModel):

@@ -67,5 +67,5 @@ I will stop and ask before: touching any workspace other than dev, writing anyth
 | Phase | State | Notes |
 |---|---|---|
 | A. Foundations (M0) | **Done** (2026-12-17) | 60 tests (unit, contract, e2e) pass; ruff and mypy clean; `make demo-local` meets 8.7 acceptance with the fake model (97.8% golden match, every proposal ≥ 2 evidence, both ambiguous columns to owners). |
-| B. Module logic, local | Next | Quality, then Mapping, then Semantics. |
+| B. Module logic, local | **Quality done** (2026-12-17); Mapping next | Quality: baseline + model drafting with dry runs, compiler, one-pass executor, scores, robust-z monitor with explanations, webhook notify, `gaia.quality.check`, YAML import/export, CLI. `make demo-local` meets 9.9 #1, #2, #4, #5, #6 (10/10 planted issues caught; 0 model calls in dq-run; one ZIP incident); 10M rows x 30 rules in one scan (#3) in ~5s locally. #6's UI trend chart and the DQX export come with the Databricks App (Phase D). |
 | C–E | Waiting | Need a dev Databricks workspace, a token and endpoint names. |
