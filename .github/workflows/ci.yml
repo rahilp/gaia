@@ -8,7 +8,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: astral-sh/setup-uv@v5
-      - run: uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev]"
+      - run: uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
+      - run: make jars            # Delta jars, so the Databricks state store tests run on real Delta
       - run: make lint
       - run: make typecheck
       - run: make test
