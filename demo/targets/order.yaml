@@ -1,0 +1,11 @@
+target: order
+description: "One row per point-of-sale transaction, with its location."
+columns:
+  - { name: order_id,      type: string, required: true, business_key: true, description: "Transaction ID" }
+  - { name: customer_id,   type: string, description: "Member who placed the order (CRM member ID)" }
+  - { name: order_date,    type: date,   required: true, description: "Date the customer placed the order" }
+  - { name: ship_date,     type: date,   description: "Date the order shipped" }
+  - { name: gross_amount,  type: double, required: true, description: "Transaction amount before refunds" }
+  - { name: refund_amount, type: double, description: "Refund amount; 0 when there was no refund" }
+  - { name: location_name, type: string, description: "Name of the location where the sale happened" }
+  - { name: region,        type: string, description: "Region of the location" }

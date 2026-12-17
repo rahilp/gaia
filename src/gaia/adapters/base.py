@@ -56,6 +56,15 @@ class Engine(Protocol):
         """SQL identifier to use for ``asset`` inside generated queries."""
         ...
 
+    def table_exists(self, asset: AssetRef) -> bool: ...
+
+    def write_target(self, target: AssetRef, select_sql: str, mode: str, keys: list[str]) -> None:
+        """Create or update a mapping target from ``select_sql`` (``mode``: view, table or merge on ``keys``).
+
+        The only write GAIA makes to customer data, and only for an approved mapping artifact (spec 10.4).
+        """
+        ...
+
 
 @dataclass(frozen=True)
 class QueryRecord:

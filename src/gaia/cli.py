@@ -64,6 +64,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("incident_id")
     p.add_argument("status", choices=["acknowledged", "resolved", "dismissed", "open"])
     p.add_argument("--as", dest="actor", required=True)
+    # Mapping (spec 10)
+    p = sub.add_parser("map-create", help="create or update a mapping project from a target model YAML")
+    p.add_argument("name")
+    p.add_argument("--target", required=True, help="target model YAML (Appendix E.1)")
+    p.add_argument("--source", action="append", required=True)
+    p.add_argument("--as", dest="actor", required=True)
+    for name in ("map-propose", "map-codegen"):
+        p = sub.add_parser(name)
+        p.add_argument("--project", action="append")
+    p = sub.add_parser("map-show")
+    p.add_argument("project")
+    p.add_argument("--code", action="store_true")
     q = sub.add_parser("queue")
     q.add_argument("--role")
     q.add_argument("--module")
@@ -105,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         _print(jobs.job_drift(g))
     elif args.cmd.startswith("dq-"):
         return _quality(g, args)
+    elif args.cmd.startswith("map-"):
+        return _mapping(g, args)
     else:
         rv = ReviewService(
             g.store,
@@ -132,6 +146,38 @@ def main(argv: list[str] | None = None) -> int:
                 _print({"item_id": iid, "status": rv.get(args.type, iid)["status"]})
         elif args.cmd == "bulk-approve":
             _print(rv.bulk_approve(args.type, args.item_ids, actor))
+    return 0
+
+
+def _mapping(g: Any, args: argparse.Namespace) -> int:
+    from gaia.jobs import mapping as mjobs
+    from gaia.services.mapping.project import create_project, load_project
+
+    if args.cmd == "map-create":
+        p = create_project(g, args.name, Path(args.target).read_text(), args.source, args.actor)
+        _print({"project_id": p.project_id, "target": p.entity, "sources": p.sources})
+    elif args.cmd == "map-propose":
+        _print(mjobs.job_propose(g, projects=args.project))
+    elif args.cmd == "map-codegen":
+        _print(mjobs.job_codegen(g, projects=args.project))
+    elif args.cmd == "map-show":
+        p = load_project(g, args.project)
+        print(f"{p.name}: target {p.entity} from {', '.join(p.sources)}")
+        for j in g.store.select("gaia_map_joins", {"project_id": p.project_id, "is_current": True}):
+            print(
+                f"  join  {j['status']:<11} {j['join_type']} {j['condition_sql']}  match {j['expected_match_rate']:.1%}"
+            )
+        for m in g.store.select("gaia_mappings", {"project_id": p.project_id, "is_current": True}):
+            print(
+                f"  map   {m['status']:<11} {m['confidence']:.2f} {m['target_column']:<16} <- "
+                f"{m['transform_type'] or '-'}: {m['transform_expr'] or ''}"
+            )
+        for a in g.store.select("gaia_map_artifacts", {"project_id": p.project_id, "is_current": True}):
+            print(
+                f"  code  {a['status']:<11} validation {a['validation_status']} -> {a['target_object']} ({a['write_mode']})"
+            )
+            if args.code:
+                print(a["code"])
     return 0
 
 

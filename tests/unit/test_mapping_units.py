@@ -1,0 +1,122 @@
+"""Mapping building blocks that need no Spark: target models, expressions, join paths, generated SQL."""
+
+from __future__ import annotations
+
+import pytest
+
+from evaluate import _norm_expr
+from gaia.domain.mapping import load_target_model
+from gaia.services.mapping.candidates import dice, tokens, type_fit
+from gaia.services.mapping.codegen import Plan, notebook, write_statements
+from gaia.services.mapping.project import Project
+from gaia.services.mapping.sqlbuild import ExprError, join_path, qualify_expr
+
+MODEL = """
+target: customer
+description: "One row per member's account"
+columns:
+  - { name: customer_id, type: string, required: true, business_key: true, description: "Member ID" }
+  - { name: member_status, type: string, description: "active, inactive, frozen" }
+  - { name: balance, type: "decimal(12,2)" }
+"""
+COLS = {"m": {"MBR_ID", "STS"}, "a": {"MBR_ID", "ST_CD"}}
+
+
+def test_target_model_parses_and_lists_values() -> None:
+    m = load_target_model(MODEL)
+    assert [c.name for c in m.business_keys] == ["customer_id"]
+    assert m.column("member_status").listed_values() == ["active", "inactive", "frozen"]
+    assert m.column("customer_id").listed_values() == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        MODEL.replace("name: balance", "name: customer_id"),
+        MODEL.replace('"decimal(12,2)"', "blob"),
+        MODEL.replace("name: balance", 'name: "bad name"'),
+    ],
+)
+def test_target_model_rejects_bad_columns(bad: str) -> None:
+    with pytest.raises(ValueError):
+        load_target_model(bad)
+
+
+def test_qualify_expr_qualifies_and_reports_aliases() -> None:
+    sql, used = qualify_expr("CASE STS WHEN 'A' THEN 'active' END", COLS)
+    assert "m.STS" in sql and used == {"m"}
+    sql, used = qualify_expr("COALESCE(a.ST_CD, 'XX')", COLS)
+    assert used == {"a"}
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "MBR_ID",  # ambiguous between two sources
+        "NOPE",  # unknown column
+        "x.STS",  # unknown alias
+        "(SELECT 1)",  # subquery
+        "STS; DROP TABLE t",  # statement
+        "",
+    ],
+)
+def test_qualify_expr_refuses(expr: str) -> None:
+    with pytest.raises(ExprError):
+        qualify_expr(expr, COLS)
+
+
+def test_join_path_orders_and_refuses_unreachable() -> None:
+    joins = [
+        {"left_asset": "c.s.b", "right_asset": "c.s.c", "join_type": "left", "condition_sql": "b.k = c.k"},
+        {"left_asset": "c.s.a", "right_asset": "c.s.b", "join_type": "left", "condition_sql": "a.k = b.k"},
+    ]
+    path = join_path(joins, "c.s.a", {"c.s.c"})
+    assert [j["right_asset"] for j in path] == ["c.s.b", "c.s.c"]
+    assert join_path(joins, "c.s.a", {"c.s.a"}) == []
+    with pytest.raises(ExprError):
+        join_path(joins, "c.s.a", {"c.s.z"})
+
+
+def test_name_scoring_helpers() -> None:
+    assert tokens("Member_Status") == tokens("member status") and "member" in tokens("Member_Status")
+    assert dice({"a", "b"}, {"a", "b"}) == 1.0 and dice(set(), {"a"}) == 0.0
+    assert type_fit("date", "timestamp") > type_fit("date", "boolean")
+
+
+def _plan() -> Plan:
+    model = load_target_model(MODEL)
+    project = Project("p1", "proj", model, ["c.s.m"], "eng")
+    return Plan(
+        project,
+        "c.s.m",
+        "SELECT 1 AS customer_id",
+        "c.curated.customer",
+        [(c.name, c.type, c.description) for c in model.columns],
+        ["customer_id"],
+        [],
+        "SELECT 1 AS customer_id FROM `c`.`s`.`m` AS m",
+    )
+
+
+def test_write_statements_per_mode() -> None:
+    plan = _plan()
+    table = write_statements(plan, "table")
+    assert table[0].startswith("CREATE OR REPLACE TABLE c.curated.customer AS")
+    assert "`c`.`s`.`m`" in table[0]  # the portable SQL, not the engine-local name
+    assert any(s.startswith("COMMENT ON TABLE") and "member\\'s" in s for s in table)
+    assert sum("ALTER COLUMN" in s for s in table) == 2  # balance has no description
+    view = write_statements(plan, "view")
+    assert len(view) == 1 and "CREATE OR REPLACE VIEW" in view[0] and "COMMENT 'Member ID'" in view[0]
+    merge = write_statements(plan, "merge")
+    assert "WHERE 1 = 0" in merge[0] and "ON t.`customer_id` = s.`customer_id`" in merge[1]
+    assert "WHEN NOT MATCHED THEN INSERT *" in merge[1]
+
+
+def test_notebook_keeps_sql_escapes() -> None:
+    nb = notebook(_plan(), "table")
+    assert nb.startswith("# Databricks notebook source") and 'spark.sql(r"""' in nb
+
+
+def test_expression_compare_ignores_aliases_and_spacing() -> None:
+    assert _norm_expr("COALESCE(txn_hdr.RFND_AMT, 0)") == _norm_expr("coalesce(RFND_AMT,0)")
+    assert _norm_expr("COALESCE(RFND_AMT, 1)") != _norm_expr("COALESCE(RFND_AMT, 0)")

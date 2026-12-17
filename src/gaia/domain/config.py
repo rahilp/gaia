@@ -87,6 +87,26 @@ class QualityConfig(BaseModel):
     sample_rows: int = Field(default=5, le=5)
 
 
+class MappingConfig(BaseModel):
+    # Where approved targets are created (``catalog.schema``); required before code generation.
+    target_schema: str = ""
+    write_mode: Literal["view", "table", "merge"] = "table"
+    sample_rows: int = 1000
+    candidates_top_k: int = 5
+    min_candidate_score: float = 0.35
+    # Validation: target row count vs the driving source (after removing rows with no business key).
+    row_count_tolerance: float = 0.05
+    candidate_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "embedding": 0.3,
+            "name": 0.3,
+            "semantic_type": 0.2,
+            "data_type": 0.1,
+            "values": 0.1,
+        }
+    )
+
+
 class SemanticsConfig(BaseModel):
     metric_view_schema: str = ""
     group_by: Literal["fact_table", "subject_area"] = "fact_table"
@@ -111,6 +131,7 @@ class GaiaConfig(BaseModel):
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     publish: PublishConfig = Field(default_factory=PublishConfig)
     quality: QualityConfig = Field(default_factory=QualityConfig)
+    mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)

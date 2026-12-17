@@ -7,6 +7,7 @@ so generated Spark SQL is the same shape it will be on Databricks (only the tabl
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -81,6 +82,35 @@ class LocalSparkEngine:
         if asset.catalog.lower() != self.catalog.lower():
             raise KeyError(f"local engine only serves catalog {self.catalog}, not {asset.asset_id}")
         return f"`{asset.schema_}`.`{asset.table}`"
+
+    def table_exists(self, asset: AssetRef) -> bool:
+        if asset.catalog.lower() != self.catalog.lower():
+            return False
+        return bool(self.spark.catalog.tableExists(f"{asset.schema_}.{asset.table}"))
+
+    def write_target(self, target: AssetRef, select_sql: str, mode: str, keys: list[str]) -> None:
+        """Local stand-in for the Databricks writes: parquet under ``data_dir`` (table, merge) or a view."""
+        name = self.table_name(target)
+        self.spark.sql(f"CREATE DATABASE IF NOT EXISTS `{target.schema_}`")
+        if mode == "view":
+            self.spark.sql(f"CREATE OR REPLACE VIEW {name} AS {select_sql}")
+            return
+        new = self.spark.sql(select_sql)
+        path = self.data_dir / target.schema_ / f"{target.table}.parquet"
+        tmp = path.with_name(path.name + ".tmp")
+        if mode == "merge" and self.table_exists(target):
+            if not keys:
+                raise ValueError("merge needs business keys")
+            old = self.spark.table(name)
+            new = old.join(new.select(*keys), keys, "left_anti").unionByName(new)
+        elif mode not in ("table", "merge"):
+            raise ValueError(f"unknown write mode {mode}")
+        new.write.mode("overwrite").parquet(str(tmp))
+        self.spark.sql(f"DROP TABLE IF EXISTS {name}")
+        if path.exists():
+            shutil.rmtree(path)
+        tmp.rename(path)
+        self.spark.sql(f"CREATE TABLE {name} USING parquet OPTIONS (path '{path.resolve()}')")
 
     def sql(self, query: str) -> list[Row]:
         return [r.asDict(recursive=True) for r in self.spark.sql(query).collect()]

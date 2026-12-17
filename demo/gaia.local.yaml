@@ -12,6 +12,7 @@ llm:
   max_columns_per_call: 60
   max_tokens_per_run: 2000000
   max_tokens_per_month: 20000000
+mapping: { target_schema: gaia_demo.curated, write_mode: table }
 privacy: { send_samples: true, max_sample_values: 20, mask_pii: true, honor_platform_pii_tags: [pii, sensitive] }
 review: { high_confidence: 0.85, owner_threshold: 0.5, close_alternative_gap: 0.15, bulk_approve_min_confidence: 0.9 }
 publish: { mode: auto_on_approve, comment_template: "{business_name}: {description}", write_tags: false }

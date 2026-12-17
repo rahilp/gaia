@@ -44,6 +44,11 @@ $G approve <rule_id> --type dq_rule --as you@x --groups data-engineers@crunchyfi
 $G dq-run && $G dq-monitor && $G dq-scores && $G dq-incidents
 $G dq-check gaia_demo.pos.txn_hdr          # what a pipeline sees; exit code 2 when an error rule fails
 $G dq-export gaia_demo.pos.txn_hdr > rules.yaml   # Appendix C format; dq-import rules.yaml --as you@x
+$G setup mapping && $G map-create crunchy_order --target demo/targets/order.yaml \
+   --source gaia_demo.pos.txn_hdr --source gaia_demo.erp.loc --as you@x
+$G map-propose && $G map-show crunchy_order       # joins with match rates, mappings with confidence
+$G approve <mapping_id> --type mapping --as you@x # likewise map_join; then:
+$G map-codegen && $G map-show crunchy_order --code  # validated code; approve the map_artifact to write it
 ```
 
 ## How it fits together

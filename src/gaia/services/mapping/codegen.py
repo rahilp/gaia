@@ -1,0 +1,428 @@
+"""Code generation and validation (spec 10.4), run by ``gaia-map-codegen``.
+
+When every required target column has an approved mapping, GAIA writes a Spark SQL ``SELECT`` and a thin
+PySpark notebook that writes the target, validates both against the data, and stores them as an artifact
+for review. Nothing is created in the customer's schema here: that happens only when the artifact itself
+is approved (``writer.publish_artifact``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.mapping import TargetModel
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.context import APPROVED
+from gaia.services.mapping.candidates import family
+from gaia.services.mapping.joins import colref
+from gaia.services.mapping.project import Project, list_projects, load_project
+from gaia.services.mapping.propose import mapped_asset
+from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.profiling import _q
+
+log = logging.getLogger(__name__)
+RN = "_gaia_rn"
+_LOAD_HINT = ("load", "ingest", "updated", "modified", "_ts")
+
+
+@dataclass
+class CodegenStats:
+    projects: int = 0
+    generated: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    waiting: dict[str, list[str]] = field(default_factory=dict)
+    failed_validation: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Plan:
+    project: Project
+    driving: str
+    select_sql: str
+    target_object: str
+    columns: list[tuple[str, str, str | None]]  # (name, type, description)
+    business_keys: list[str]
+    warnings: list[str]
+    portable_sql: str = ""  # select_sql with full three-part source names, for the reviewed code
+
+    @property
+    def code_sql(self) -> str:
+        return self.portable_sql or self.select_sql
+
+
+def artifact_id(project: Project) -> str:
+    return f"{project.project_id}:{project.entity.lower()}"
+
+
+def _sql_str(s: str | None) -> str:
+    return "'" + (s or "").replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _current(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
+    return g.store.select(table, {"project_id": project.project_id, "is_current": True})
+
+
+def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
+    """The SELECT for a target, or the list of reasons it can't be generated yet."""
+    model: TargetModel = project.model
+    if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
+        return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
+    maps = {str(m["target_column"]).lower(): m for m in _current(g, "gaia_mappings", project)}
+    waiting = []
+    for c in model.columns:
+        m = maps.get(c.name.lower())
+        ok = m is not None and m["status"] in APPROVED and m["transform_type"] != "unmapped"
+        if c.required and not ok:
+            waiting.append(
+                f"required column {c.name} has no approved mapping ({m['status'] if m else 'none'})"
+            )
+    if waiting:
+        return waiting
+    aliases = project.aliases()
+    alias_asset = {v: k for k, v in aliases.items()}
+    by_alias: dict[str, set[str]] = {}
+    for aid in project.sources:
+        schema = g.collector.describe(AssetRef.parse(aid))
+        by_alias[aliases[aid]] = {c.name for c in schema.columns}
+    exprs: dict[str, str] = {}
+    used: set[str] = set()
+    warnings: list[str] = []
+    driving = None
+    for c in model.columns:
+        m = maps.get(c.name.lower())
+        if (
+            m is None
+            or m["status"] not in APPROVED
+            or m["transform_type"] == "unmapped"
+            or not m["transform_expr"]
+        ):
+            exprs[c.name] = f"CAST(NULL AS {c.type.upper()})"
+            warnings.append(
+                f"{c.name} is not mapped yet ({m['status'] if m else 'no proposal'}); written as NULL"
+            )
+            continue
+        try:
+            q, aliases_used = qualify_expr(str(m["transform_expr"]), by_alias)
+        except ExprError as e:
+            return [f"{c.name}: {e}"]
+        val = items.loads(m.get("validation_json"), {}) or {}
+        rtype = str(val.get("result_type") or "")
+        exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {c.type.upper()})"
+        used |= {alias_asset[a] for a in aliases_used}
+        if c.business_key and driving is None:
+            refs = items.loads(m["source_refs_json"], [])
+            driving = mapped_asset(refs[0]) if refs else None
+    if driving is None:  # no business key: the source most columns come from
+        counts: dict[str, int] = {}
+        for m in maps.values():
+            for r in items.loads(m["source_refs_json"], []) if m["status"] in APPROVED else []:
+                counts[mapped_asset(r)] = counts.get(mapped_asset(r), 0) + 1
+        driving = max(project.sources, key=lambda a: counts.get(a, 0))
+    driving = next(a for a in project.sources if a.lower() == driving.lower())
+    joins = [j for j in _current(g, "gaia_map_joins", project) if j["status"] in APPROVED]
+    try:
+        path = join_path(joins, driving, used - {driving})
+    except (ExprError, StopIteration) as e:
+        return [f"joins: {e or 'no approved join path'}"]
+    keys = [c.name for c in model.business_keys]
+    lines = ["WITH src AS (", "  SELECT"]
+    sel: list[tuple[str, str | None]] = [
+        (f"{exprs[c.name]} AS {_q(c.name)}", c.description) for c in model.columns
+    ]
+    if keys and model.dedupe_business_key:
+        schema = g.collector.describe(AssetRef.parse(driving))
+        ts = next(
+            (
+                col.name
+                for col in schema.columns
+                if col.data_type.lower().startswith("timestamp")
+                and any(h in col.name.lower() for h in _LOAD_HINT)
+            ),
+            None,
+        )
+        order = f"{colref(aliases[driving], ts)} DESC" if ts else ", ".join(exprs[k] for k in keys)
+        sel.append(
+            (
+                f"ROW_NUMBER() OVER (PARTITION BY {', '.join(exprs[k] for k in keys)} ORDER BY {order}) AS {RN}",
+                "one row per business key",
+            )
+        )
+    for i, (expr_sql, note) in enumerate(sel):
+        comma = "," if i < len(sel) - 1 else ""
+        clean = " ".join((note or "").split())
+        lines.append(f"    {expr_sql}{comma}" + (f"  -- {clean}" if clean else ""))
+    lines += ["  " + ln for ln in from_clause(g, project, driving, path).splitlines()]
+    if keys:
+        lines.append("  WHERE " + " AND ".join(f"{exprs[k]} IS NOT NULL" for k in keys))
+    lines.append(")")
+    cols = ", ".join(_q(c.name) for c in model.columns)
+    lines.append(
+        f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if keys and model.dedupe_business_key else "")
+    )
+    target = f"{g.cfg.mapping.target_schema}.{project.entity}"
+    select_sql = "\n".join(lines)
+    portable = select_sql
+    for a in project.sources:
+        ref = AssetRef.parse(a)
+        canon = ".".join(_q(p) for p in (ref.catalog, ref.schema_, ref.table))
+        portable = portable.replace(f"{g.engine.table_name(ref)} AS ", f"{canon} AS ")
+    return Plan(
+        project,
+        driving,
+        select_sql,
+        target,
+        [(c.name, c.type, c.description) for c in model.columns],
+        keys,
+        warnings,
+        portable,
+    )
+
+
+# --- the code people review --------------------------------------------------------------------------
+def write_statements(plan: Plan, mode: str) -> list[str]:
+    """Databricks SQL that writes the target (spec 10.4 write modes)."""
+    obj = plan.target_object
+    model = plan.project.model
+    out: list[str] = []
+    if mode == "view":
+        cols = ", ".join(f"{_q(n)} COMMENT {_sql_str(d)}" if d else _q(n) for n, _, d in plan.columns)
+        out.append(
+            f"CREATE OR REPLACE VIEW {obj} ({cols}) COMMENT {_sql_str(model.description)} AS\n{plan.code_sql}"
+        )
+        return out
+    if mode == "merge":
+        if not plan.business_keys:
+            raise ValueError("merge needs a business key in the target model")
+        on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in plan.business_keys)
+        out.append(f"CREATE TABLE IF NOT EXISTS {obj} AS SELECT * FROM (\n{plan.code_sql}\n) WHERE 1 = 0")
+        out.append(
+            f"MERGE INTO {obj} AS t USING (\n{plan.code_sql}\n) AS s ON {on}\n"
+            "WHEN MATCHED THEN UPDATE SET *\nWHEN NOT MATCHED THEN INSERT *"
+        )
+    else:
+        out.append(f"CREATE OR REPLACE TABLE {obj} AS\n{plan.code_sql}")
+    if model.description:
+        out.append(f"COMMENT ON TABLE {obj} IS {_sql_str(model.description)}")
+    for n, _, d in plan.columns:
+        if d:
+            out.append(f"ALTER TABLE {obj} ALTER COLUMN {_q(n)} COMMENT {_sql_str(d)}")
+    return out
+
+
+def notebook(plan: Plan, mode: str, approver_note: str = "") -> str:
+    stmts = write_statements(plan, mode)
+    # raw strings: SQL literals carry backslash escapes that a plain Python string would eat
+    body = "\n\n".join(
+        f'spark.sql(r"""\n{s.replace(chr(34) * 3, chr(92) + chr(34) * 3)}\n""")' for s in stmts
+    )
+    return (
+        "# Databricks notebook source\n"
+        f"# GAIA generated: target {plan.target_object} from mapping project '{plan.project.name}'.\n"
+        "# Created only after this artifact is approved in GAIA. Do not edit by hand: change the mappings\n"
+        "# in GAIA and regenerate, so the review trail stays complete.\n"
+        f"# Write mode: {mode}.{(' ' + approver_note) if approver_note else ''}\n\n"
+        "# COMMAND ----------\n\n"
+        f"{body}\n"
+    )
+
+
+# --- validation ----------------------------------------------------------------------------------------
+def _explain_ok(g: Gaia, sql: str) -> str | None:
+    try:
+        rows = g.engine.sql(f"EXPLAIN {sql}")
+    except Exception as e:
+        return str(e).splitlines()[0][:300]
+    text = " ".join(str(v) for r in rows for v in r.values())
+    if "AnalysisException" in text or "Error occurred during query planning" in text:
+        return text[:300]
+    return None
+
+
+def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
+    cfg = g.cfg.mapping
+    report: dict[str, Any] = {"select_sql": plan.select_sql, "warnings": list(plan.warnings), "checks": {}}
+    checks: dict[str, Any] = report["checks"]
+    err = _explain_ok(g, plan.select_sql)
+    checks["compiles"] = {"ok": err is None, "error": err}
+    if err:
+        report["status"] = "failed"
+        return report
+    sample = g.engine.sql(
+        f"SELECT COUNT(*) AS n FROM (SELECT * FROM ({plan.select_sql}) q LIMIT {cfg.sample_rows}) s"
+    )[0]
+    checks["sample_run"] = {"ok": True, "rows": int(sample["n"] or 0)}
+    view = f"gaia_validate_{uuid.uuid4().hex[:10]}"
+    g.engine.sql(f"CREATE OR REPLACE TEMP VIEW {view} AS {plan.select_sql}")
+    aggs = ["COUNT(*) AS __n"]
+    for i, (name, _, _) in enumerate(plan.columns):
+        aggs += [
+            f"SUM(CASE WHEN {_q(name)} IS NULL THEN 1 ELSE 0 END) AS n{i}",
+            f"MAX(typeof({_q(name)})) AS t{i}",
+        ]
+    if plan.business_keys:
+        key = ", ".join(_q(k) for k in plan.business_keys)
+        aggs.append(f"COUNT(DISTINCT {key}) AS __keys")
+    full = g.engine.sql(f"SELECT {', '.join(aggs)} FROM {view}")[0]
+    rows = int(full["__n"] or 0)
+    drv = AssetRef.parse(plan.driving)
+    drows = int(g.engine.sql(f"SELECT COUNT(*) AS n FROM {g.engine.table_name(drv)}")[0]["n"] or 0)
+    ratio = rows / drows if drows else 0.0
+    checks["row_count"] = {
+        "ok": abs(1 - ratio) <= cfg.row_count_tolerance,
+        "target_rows": rows,
+        "driving_rows": drows,
+        "driving_source": plan.driving,
+        "ratio": round(ratio, 4),
+        "tolerance": cfg.row_count_tolerance,
+    }
+    required = {c.name for c in plan.project.model.columns if c.required}
+    nulls = {name: int(full.get(f"n{i}") or 0) for i, (name, _, _) in enumerate(plan.columns)}
+    bad_nulls = {k: v for k, v in nulls.items() if k in required and v}
+    checks["required_not_null"] = {"ok": not bad_nulls, "nulls": bad_nulls}
+    mism = {}
+    for i, (name, typ, _) in enumerate(plan.columns):
+        t = str(full.get(f"t{i}") or "void")
+        if t != "void" and family(t) != family(typ):
+            mism[name] = {"expected": typ, "got": t}
+    checks["types"] = {"ok": not mism, "mismatches": mism}
+    if plan.business_keys:
+        keys = int(full.get("__keys") or 0)
+        checks["business_key_unique"] = {"ok": keys == rows, "distinct_keys": keys, "rows": rows}
+    report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
+    # target quality rules, when the Quality module is installed and the target already has approved rules
+    if "quality" in items.installed_modules(g.store):
+        from gaia.services.quality.executor import RuleToRun, evaluate_asset
+        from gaia.services.quality.rules import runnable_rules, spec_from_row
+
+        rules = runnable_rules(g.store, plan.target_object)
+        if rules:
+            asset = AssetRef.parse(plan.target_object)
+            schema = TableSchema(
+                asset=asset, columns=[ColumnSchema(name=n, data_type=t) for n, t, _ in plan.columns]
+            )
+            ev = evaluate_asset(
+                g,
+                asset,
+                [RuleToRun(str(r["rule_id"]), int(r["version"]), spec_from_row(r)) for r in rules],
+                schema=schema,
+                table=view,
+                with_stats=False,
+                with_samples=False,
+            )
+            failed = [r.spec.id for r in ev.results if not r.passed and r.spec.severity == "error"]
+            checks["quality_rules"] = {
+                "ok": not failed,
+                "rules": len(ev.results),
+                "failed_error_rules": failed,
+                "failed_warn_rules": [
+                    r.spec.id for r in ev.results if not r.passed and r.spec.severity == "warn"
+                ],
+            }
+    with contextlib.suppress(Exception):
+        g.engine.sql(f"DROP VIEW IF EXISTS {view}")
+    report["status"] = "passed" if all(c.get("ok") for c in checks.values()) else "failed"
+    return report
+
+
+def inputs_hash(plan: Plan, mode: str) -> str:
+    return hashlib.sha256(json.dumps([plan.select_sql, mode, plan.target_object]).encode()).hexdigest()
+
+
+def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str, Any] | None:
+    stats.projects += 1
+    plan = build_plan(g, project)
+    if isinstance(plan, list):
+        stats.waiting[project.name] = plan
+        return None
+    mode = g.cfg.mapping.write_mode
+    h = inputs_hash(plan, mode)
+    aid = artifact_id(project)
+    cur = items.get_current(g.store, "map_artifact", aid)
+    if (
+        cur is not None
+        and items.loads(cur["validation_report_json"], {}).get("inputs_hash") == h
+        and cur["status"] not in (Status.REJECTED.value,)
+    ):
+        stats.unchanged.append(project.name)
+        return cur
+    report = validate(g, plan)
+    report["inputs_hash"] = h
+    report["business_keys"] = plan.business_keys
+    report["driving_source"] = plan.driving
+    passed = report["status"] == "passed"
+    if not passed:
+        stats.failed_validation.append(project.name)
+    failing = [k for k, v in report["checks"].items() if not v.get("ok")]
+    ev = [
+        f"validation {report['status']}" + (f": {', '.join(failing)}" if failing else ""),
+        f"{report['checks'].get('row_count', {}).get('target_rows', 0):,} rows from "
+        f"{report['checks'].get('row_count', {}).get('driving_rows', 0):,} in {AssetRef.parse(plan.driving).table}",
+    ]
+    ev += plan.warnings[:3]
+    owner = next(
+        (
+            str(a["owner"])
+            for a in g.store.select("gaia_assets", {"asset_id": plan.driving})
+            if a.get("owner")
+        ),
+        g.admin_principal(),
+    )
+    row = {
+        "artifact_id": aid,
+        "project_id": project.project_id,
+        "target_entity": project.entity,
+        "language": "python",
+        "code": notebook(plan, mode),
+        "write_mode": mode,
+        "target_object": plan.target_object,
+        "validation_status": report["status"],
+        "validation_report_json": items.dumps(report),
+        # Artifacts are never bulk-approved; a failed validation goes to a person to decide.
+        "status": (Status.PROPOSED if passed else Status.NEEDS_OWNER).value,
+        "confidence": 0.85 if passed else 0.3,
+        "evidence_json": items.dumps(ev[:5]),
+        "rationale": "Creates the target only after this artifact is approved.",
+        "proposed_by": "gaia:map-codegen",
+        "proposed_at": items.now(),
+        "assigned_role": (Role.ENGINEER if passed else Role.OWNER).value,
+        "assigned_to": None if passed else owner,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    items.add_version(
+        g.store,
+        "map_artifact",
+        cur,
+        row,
+        actor="gaia:map-codegen",
+        actor_type=ActorType.SERVICE,
+        action="propose:codegen",
+    )
+    stats.generated.append(project.name)
+    return row
+
+
+def codegen(g: Gaia, projects: list[str] | None = None) -> CodegenStats:
+    stats = CodegenStats()
+    todo = [load_project(g, p) for p in projects] if projects else list_projects(g)
+    for p in todo:
+        try:
+            generate_project(g, p, stats)
+        except Exception as e:
+            log.exception("codegen failed for %s", p.name)
+            stats.errors.append(f"{p.name}: {e}")
+    return stats

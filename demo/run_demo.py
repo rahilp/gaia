@@ -19,11 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo")]
 
 import generate_demo_data as gen  # noqa: E402
-from evaluate import score_issues, score_meanings  # noqa: E402
-from gaia.domain import Actor, load_config  # noqa: E402
+from evaluate import score_issues, score_joins, score_mappings, score_meanings  # noqa: E402
+from gaia.domain import Actor, AssetRef, load_config  # noqa: E402
 from gaia.factory import build_local  # noqa: E402
 from gaia.jobs.core import job_discover, job_drift, job_infer, job_profile, job_setup  # noqa: E402
+from gaia.jobs.mapping import job_codegen, job_propose  # noqa: E402
 from gaia.jobs.quality import job_draft, job_monitor, job_run  # noqa: E402
+from gaia.services.mapping.project import create_project, list_projects  # noqa: E402
 from gaia.services.publish import auto_publish_hook  # noqa: E402
 from gaia.services.quality.run import DQCheckFailed, check  # noqa: E402
 from gaia.services.review import ReviewService  # noqa: E402
@@ -80,9 +82,10 @@ def main() -> int:
     )
     print("\nCORE ACCEPTANCE (8.7):", "PASS" if ok else "FAIL")
     q_ok = quality(g, data)
+    m_ok = mapping(g)
     calls = g.store.select("gaia_llm_calls")
     print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
-    return 0 if ok and q_ok else 1
+    return 0 if ok and q_ok and m_ok else 1
 
 
 def scores_ok(g) -> bool:
@@ -143,6 +146,84 @@ def quality(g, data: Path) -> bool:
         and scores_ok(g)
     )
     print("\nQUALITY ACCEPTANCE (9.9 #1, #2, #4, #5, #6):", "PASS" if ok else "FAIL")
+    return ok
+
+
+def mapping(g) -> bool:
+    print("\n== Mapping: two projects (customer, order) from CRM, POS and ERP sources")
+    job_setup(g, "mapping")
+    targets = ROOT / "demo" / "targets"
+    create_project(
+        g,
+        "crunchy_customer",
+        (targets / "customer.yaml").read_text(),
+        ["gaia_demo.crm.mbr_mstr", "gaia_demo.crm.mbr_addr", "gaia_demo.erp.cust"],
+        "demo",
+    )
+    create_project(
+        g,
+        "crunchy_order",
+        (targets / "order.yaml").read_text(),
+        ["gaia_demo.pos.txn_hdr", "gaia_demo.erp.loc"],
+        "demo",
+    )
+    print("propose:", job_propose(g))
+    maps = g.store.select("gaia_mappings", {"is_current": True})
+    joins = g.store.select("gaia_map_joins", {"is_current": True})
+    for j in joins:
+        print(f"  join {j['condition_sql']:<40} match {j['expected_match_rate']:.1%}  {j['status']}")
+    required = {}
+    for p in list_projects(g):
+        required[p.entity] = {c.name for c in p.model.columns if c.required}
+    m_score = score_mappings(maps, required)
+    j_score = score_joins(joins)
+    print("mappings vs golden:", json.dumps(m_score.as_dict()))
+    print("joins vs golden:   ", json.dumps(j_score.as_dict()))
+
+    print("\n== Review: an admin approves joins and mappings; GAIA generates and validates code")
+    rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
+    admin = Actor(name="gaia-admin@insightglobal.example")
+    for kind, table, key in (
+        ("map_join", "gaia_map_joins", "join_id"),
+        ("mapping", "gaia_mappings", "mapping_id"),
+    ):
+        for r in g.store.select(table, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner"):
+                rv.approve(kind, r[key], admin, note="demo")
+    print("codegen:", job_codegen(g))
+    arts = g.store.select("gaia_map_artifacts", {"is_current": True})
+    before = {a["target_object"]: g.engine.table_exists(AssetRef.parse(a["target_object"])) for a in arts}
+    validated = all(a["validation_status"] == "passed" for a in arts) and len(arts) == 2
+    for a in arts:
+        checks = json.loads(a["validation_report_json"])["checks"]
+        print(
+            f"  {a['target_object']}: validation {a['validation_status']}, "
+            f"{checks['row_count']['target_rows']:,} rows; exists before approval: {before[a['target_object']]}"
+        )
+
+    print("\n== Approve each artifact (one at a time): GAIA writes the target, then proposes its rules")
+    for a in arts:
+        rv.approve("map_artifact", a["artifact_id"], admin, note="demo")
+    arts = g.store.select("gaia_map_artifacts", {"is_current": True})
+    written = all(
+        a["status"] == "published" and g.engine.table_exists(AssetRef.parse(a["target_object"])) for a in arts
+    )
+    for r in g.store.select("gaia_dq_rules", {"is_current": True, "status": "proposed"}):
+        if r["asset_id"].startswith("gaia_demo.curated."):
+            rv.approve("dq_rule", r["rule_id"], admin, note="demo")
+    run = job_run(g, assets=[a["target_object"] for a in arts])
+    print("target rules run:", run)
+    ok = (
+        m_score.accuracy >= 0.6
+        and not m_score.required_unhandled
+        and not j_score.missed
+        and validated
+        and not any(before.values())
+        and written
+        and run.rules > 0
+        and run.failed == 0
+    )
+    print("\nMAPPING ACCEPTANCE (10.7 #1-#4):", "PASS" if ok else "FAIL")
     return ok
 
 

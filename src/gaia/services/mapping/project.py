@@ -1,0 +1,137 @@
+"""Mapping projects: a target model plus its source assets (spec 10.2)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.enums import ActorType, Status
+from gaia.domain.mapping import TargetModel, load_target_model
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.context import APPROVED
+
+
+@dataclass
+class Project:
+    project_id: str
+    name: str
+    model: TargetModel
+    sources: list[str]  # asset ids
+    created_by: str
+
+    @property
+    def entity(self) -> str:
+        return self.model.target
+
+    def aliases(self) -> dict[str, str]:
+        """asset_id -> SQL alias: the table name, or schema_table when two sources share a table name."""
+        refs = [AssetRef.parse(a) for a in self.sources]
+        tables = [r.table.lower() for r in refs]
+        return {
+            r.asset_id: (
+                r.table.lower()
+                if tables.count(r.table.lower()) == 1
+                else f"{r.schema_.lower()}_{r.table.lower()}"
+            )
+            for r in refs
+        }
+
+
+def create_project(g: Gaia, name: str, target_yaml: str, sources: list[str], actor: str) -> Project:
+    model = load_target_model(target_yaml)
+    known = {str(a["asset_id"]).lower(): str(a["asset_id"]) for a in g.store.select("gaia_assets")}
+    resolved = []
+    for s in sources:
+        if s.lower() not in known:
+            raise ValueError(f"source {s} is not a discovered asset; run discover first")
+        resolved.append(known[s.lower()])
+    if not resolved:
+        raise ValueError("a mapping project needs at least one source")
+    existing = g.store.select("gaia_map_projects", {"name": name})
+    pid = str(existing[0]["project_id"]) if existing else items.new_id()
+    row = {
+        "project_id": pid,
+        "name": name,
+        "target_model_yaml": target_yaml,
+        "sources_json": json.dumps(resolved),
+        "created_by": actor,
+        "created_at": items.now(),
+    }
+    if existing:
+        g.store.update(
+            "gaia_map_projects", {k: v for k, v in row.items() if k != "project_id"}, {"project_id": pid}
+        )
+        g.store.delete("gaia_map_target_columns", {"project_id": pid})
+    else:
+        g.store.insert("gaia_map_projects", [row])
+    g.store.insert(
+        "gaia_map_target_columns",
+        [
+            {
+                "project_id": pid,
+                "target_entity": model.target,
+                "target_column": c.name,
+                "data_type": c.type,
+                "description": c.description,
+                "required": c.required,
+                "is_business_key": c.business_key,
+            }
+            for c in model.columns
+        ],
+    )
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type="map_project",
+        entity_id=pid,
+        action="update" if existing else "create",
+        after={"name": name, "sources": resolved},
+    )
+    return Project(pid, name, model, resolved, actor)
+
+
+def load_project(g: Gaia, project: str) -> Project:
+    rows = g.store.select("gaia_map_projects", {"project_id": project}) or g.store.select(
+        "gaia_map_projects", {"name": project}
+    )
+    if not rows:
+        raise KeyError(f"no mapping project {project}")
+    r = rows[0]
+    return Project(
+        str(r["project_id"]),
+        str(r["name"]),
+        load_target_model(r["target_model_yaml"]),
+        json.loads(r["sources_json"]),
+        str(r["created_by"]),
+    )
+
+
+def list_projects(g: Gaia) -> list[Project]:
+    return [
+        load_project(g, str(r["project_id"])) for r in g.store.select("gaia_map_projects", order_by="name")
+    ]
+
+
+def source_meanings(g: Gaia, asset_id: str) -> dict[str, dict[str, Any]]:
+    """Approved meanings, else current proposals (same rule as Quality drafting, DECISIONS D-013)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True}):
+        if r["status"] in APPROVED or r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value):
+            out[str(r["column_name"]).lower()] = r
+    return out
+
+
+def ensure_meanings(g: Gaia, project: Project, run_id: str | None) -> list[str]:
+    """Spec 10.3 step 1: sources without meanings get inferred first. Returns the assets inferred."""
+    from gaia.services.discovery import profile_assets
+    from gaia.services.meanings import infer_meanings
+
+    missing = [a for a in project.sources if not source_meanings(g, a)]
+    if missing:
+        profile_assets(g, missing, run_id=run_id)
+        infer_meanings(g, missing, run_id=run_id)
+    return missing

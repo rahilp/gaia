@@ -105,7 +105,13 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
     )
 
 
-PUBLISHERS = {"column_meaning": publish_column_meaning}
+def publish_map_artifact(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    from gaia.services.mapping.writer import publish_artifact
+
+    return publish_artifact(g, row, stats)
+
+
+PUBLISHERS = {"column_meaning": publish_column_meaning, "map_artifact": publish_map_artifact}
 
 
 def publish_item(g: Gaia, item_type: str, row: Row) -> Row:
@@ -122,6 +128,8 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
         if item_types and item_type not in item_types:
             continue
         t = items.ITEM_TYPES[item_type]
+        if not g.store.table_exists(t.table):
+            continue  # that module isn't installed
         rows = g.store.select(t.table, {"is_current": True, "status": Status.APPROVED.value})
         batch = g.cfg.publish.batch_size
         for i in range(0, len(rows), batch):

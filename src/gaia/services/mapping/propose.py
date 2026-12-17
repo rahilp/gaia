@@ -1,0 +1,422 @@
+"""Mapping proposals (spec 10.3): candidates, join plan, model decision, sample validation, review rows."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.domain.assets import ColumnSchema
+from gaia.domain.contracts import MappingDecision, MappingsResponse
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.mapping import TargetColumn
+from gaia.domain.review import route_proposal
+from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
+from gaia.llm.templates import render
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
+from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
+from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
+from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.masking import column_is_sensitive, mask_top_values
+
+log = logging.getLogger(__name__)
+PURPOSE = "mappings"
+KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
+
+
+@dataclass
+class MapStats:
+    projects: int = 0
+    sources_inferred: list[str] = field(default_factory=list)
+    joins_proposed: int = 0
+    joins_kept: int = 0
+    unjoined: list[str] = field(default_factory=list)
+    mappings_proposed: int = 0
+    mappings_kept: int = 0
+    unmapped: int = 0
+    blockers: list[str] = field(default_factory=list)
+    invalid_expressions: int = 0
+    llm_calls: int = 0
+    ai_failed: int = 0
+    pending_ai: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def mapping_id(project_id: str, column: str) -> str:
+    return f"{project_id}:{column.lower()}"
+
+
+def driving_source(project: Project, cands: dict[str, list[Candidate]]) -> str:
+    """The source the business key comes from. When the key is equally good in several sources (the same
+    member ID in a master and an address table), the one that best supplies the other columns wins."""
+    tops: dict[str, int] = {}
+    for lst in cands.values():
+        if lst:
+            tops[lst[0].source.asset_id] = tops.get(lst[0].source.asset_id, 0) + 1
+    for c in project.model.business_keys:
+        bk = cands.get(c.name)
+        if bk:
+            best = bk[0].score
+            tied = [x.source.asset_id for x in bk if x.score >= best - 0.01]
+            return max(tied, key=lambda a: (tops.get(a, 0), -project.sources.index(a)))
+    return max(project.sources, key=lambda a: (tops.get(a, 0), -project.sources.index(a)))
+
+
+def collapse_join_keys(cands: dict[str, list[Candidate]], edges: list[JoinEdge], driving: str) -> None:
+    """Both sides of a join key hold the same values, so they aren't real alternatives: keep the side
+    closer to the driving source and note the other in its evidence."""
+    pairs = {}
+    for e in edges:
+        a, b = f"{e.left_asset}.{e.left_column}".lower(), f"{e.right_asset}.{e.right_column}".lower()
+        pairs[b] = a
+        pairs.setdefault(a, "")
+    for t, lst in cands.items():
+        refs = {c.source.ref.lower() for c in lst}
+        keep = []
+        for c in lst:
+            partner = pairs.get(c.source.ref.lower())
+            if partner and partner in refs:
+                kept = next(x for x in lst if x.source.ref.lower() == partner)
+                kept.evidence.append(f"same key as {c.source.ref} (join)")
+                kept.score = max(kept.score, c.score)
+                continue
+            keep.append(c)
+        keep.sort(key=lambda c: (-c.score, c.source.asset_id != driving, c.source.ref))
+        cands[t] = keep
+
+
+def model_context(
+    g: Gaia, project: Project, cands: dict[str, list[Candidate]], driving: str, edges: list[JoinEdge]
+) -> dict[str, Any]:
+    aliases = project.aliases()
+    privacy = g.cfg.privacy
+    cols = []
+    for t in project.model.columns:
+        entries = []
+        for c in cands.get(t.name, []):
+            s, m = c.source, c.source.meaning or {}
+            sensitive = column_is_sensitive(
+                ColumnSchema(name=s.column, data_type=s.data_type),
+                privacy,
+                m.get("semantic_type") if m.get("status") in ("approved", "published") else None,
+            )
+            p = s.profile
+            entries.append(
+                {
+                    "ref": s.ref,
+                    "alias_ref": s.alias_ref,
+                    "asset": s.asset_id,
+                    "business_name": m.get("business_name"),
+                    "description": m.get("description"),
+                    "semantic_type": m.get("semantic_type"),
+                    "data_type": s.data_type,
+                    "null_pct": p.null_pct if p else None,
+                    "distinct_count": p.distinct_count if p else None,
+                    "top_values": mask_top_values(
+                        [v.model_dump() for v in p.top_values[:5]],
+                        sensitive_column=sensitive,
+                        privacy=privacy,
+                    )
+                    if p and privacy.send_samples
+                    else [],
+                    "score": c.score,
+                    "evidence": c.evidence,
+                }
+            )
+        cols.append(
+            {
+                "name": t.name,
+                "data_type": t.type,
+                "description": t.description,
+                "required": t.required,
+                "business_key": t.business_key,
+                "candidates": entries,
+            }
+        )
+    return {
+        "target_entity": project.entity,
+        "description": project.model.description,
+        "driving_source": driving,
+        "sources": [{"asset": a, "alias": aliases[a]} for a in project.sources],
+        "join_plan": [
+            {
+                "left": e.left_asset,
+                "right": e.right_asset,
+                "condition": e.condition(aliases),
+                "join_type": "left",
+                "cardinality": e.cardinality,
+                "expected_match_rate": e.match_rate,
+            }
+            for e in edges
+        ],
+        "min_candidate_score": g.cfg.mapping.min_candidate_score,
+        "columns": cols,
+    }
+
+
+def validate_sample(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    joins: list[dict[str, Any]],
+    sources: list[SourceColumn],
+    target: TargetColumn,
+    expr: str | None,
+) -> dict[str, Any]:
+    """Does it compile, null rate and result type on a sample of the driving source (spec 10.3 step 5)."""
+    if not expr:
+        return {"compiled": False, "error": "no expression"}
+    by_alias: dict[str, set[str]] = {}
+    alias_asset = {}
+    for s in sources:
+        by_alias.setdefault(s.alias, set()).add(s.column)
+        alias_asset[s.alias] = s.asset_id
+    try:
+        qexpr, used = qualify_expr(expr, by_alias)
+        needed = {alias_asset[a] for a in used} - {driving}
+        path = join_path(joins, driving, needed)
+    except ExprError as e:
+        return {"compiled": False, "error": str(e)}
+    n = g.cfg.mapping.sample_rows
+    sql = (
+        f"SELECT COUNT(*) AS n, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS nulls, MAX(typeof(v)) AS t "
+        f"FROM (SELECT {qexpr} AS v {from_clause(g, project, driving, path, sample_rows=n)}) x"
+    )
+    try:
+        row = g.engine.sql(sql)[0]
+    except Exception as e:
+        return {"compiled": False, "error": str(e).splitlines()[0][:300], "expr": qexpr}
+    rows, nulls = int(row["n"] or 0), int(row["nulls"] or 0)
+    rtype = str(row["t"] or "void")
+    return {
+        "compiled": True,
+        "expr": qexpr,
+        "sample_rows": rows,
+        "null_rate": round(nulls / rows, 4) if rows else 0.0,
+        "result_type": rtype,
+        "type_ok": rtype == "void"
+        or type_fit(target.type, rtype) == 1.0
+        or family(target.type) == family(rtype),
+        "joins_used": [str(j["right_asset"]) for j in path],
+    }
+
+
+def _evidence(d: MappingDecision, cands: list[Candidate], val: dict[str, Any]) -> list[str]:
+    ev: list[str] = []
+    top = next((c for c in cands if c.source.ref in d.source_refs), None)
+    if top:
+        ev += top.evidence[:2]
+        ev.append(f"candidate score {top.score:.2f} (rank {cands.index(top) + 1} of {len(cands)})")
+    if val.get("compiled"):
+        ev.append(
+            f"sample of {val['sample_rows']:,} rows: {val['null_rate']:.1%} null, type {val['result_type']}"
+            + ("" if val["type_ok"] else " (needs a cast)")
+        )
+    elif d.transform_type != "unmapped":
+        ev.append(f"expression does not run: {val.get('error')}")
+    if len(ev) < 2:
+        ev.append(f"model: {d.rationale}")
+    return ev[:5]
+
+
+def write_mapping(
+    g: Gaia,
+    project: Project,
+    t: TargetColumn,
+    d: MappingDecision,
+    val: dict[str, Any],
+    cands: list[Candidate],
+    owner: str,
+    proposed_by: str,
+    stats: MapStats,
+) -> None:
+    mid = mapping_id(project.project_id, t.name)
+    cur = items.get_current(g.store, "mapping", mid)
+    if cur is not None and cur["status"] in KEEP:
+        stats.mappings_kept += 1
+        return
+    rv = g.cfg.review
+    conf = d.confidence
+    question = d.question_for_owner
+    unmapped = d.transform_type == "unmapped" or not d.source_refs
+    if not unmapped and not val.get("compiled"):
+        stats.invalid_expressions += 1
+        conf = min(conf, 0.4)
+        question = (
+            question
+            or f"The proposed expression doesn't run ({val.get('error')}). How should {t.name} be filled?"
+        )
+    if unmapped:
+        stats.unmapped += 1
+        if t.required:
+            stats.blockers.append(f"{project.entity}.{t.name}")
+            question = question or f"No source column fits required column {t.name}. Where does it come from?"
+            conf = min(conf, 0.3)
+    alts: list[float] = []  # the model's question covers close calls; candidate scores aren't confidences
+    routing = route_proposal(
+        conf,
+        alts if not unmapped else [],
+        question,
+        high_confidence=rv.high_confidence,
+        owner_threshold=rv.owner_threshold,
+        close_alternative_gap=rv.close_alternative_gap,
+        bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
+    )
+    status = routing.status
+    role = routing.assigned_role
+    if unmapped and t.required:  # a blocker always goes to a person who knows the data
+        status, role = Status.NEEDS_OWNER, Role.OWNER
+    row = {
+        "mapping_id": mid,
+        "project_id": project.project_id,
+        "target_entity": project.entity,
+        "target_column": t.name,
+        "source_refs_json": items.dumps(d.source_refs),
+        "transform_type": d.transform_type,
+        "transform_expr": val.get("expr") or d.transform_expr,
+        "question_for_owner": question,
+        "sample_null_rate": val.get("null_rate"),
+        "sample_type_ok": val.get("type_ok"),
+        "validation_json": items.dumps({**val, "blocker": bool(unmapped and t.required)}),
+        "status": status.value,
+        "confidence": round(conf, 3),
+        "evidence_json": items.dumps(_evidence(d, cands, val)),
+        "rationale": d.rationale,
+        "proposed_by": proposed_by,
+        "proposed_at": items.now(),
+        "assigned_role": role.value,
+        "assigned_to": owner if role == Role.OWNER else None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    items.add_version(
+        g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
+    )
+    stats.mappings_proposed += 1
+
+
+def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: MapStats) -> None:
+    for t in project.model.columns:
+        mid = mapping_id(project.project_id, t.name)
+        cur = items.get_current(g.store, "mapping", mid)
+        if cur is not None and (cur["status"] in KEEP or cur["status"] == status.value):
+            continue
+        row = {
+            "mapping_id": mid,
+            "project_id": project.project_id,
+            "target_entity": project.entity,
+            "target_column": t.name,
+            "source_refs_json": "[]",
+            "transform_type": None,
+            "transform_expr": None,
+            "question_for_owner": None,
+            "sample_null_rate": None,
+            "sample_type_ok": None,
+            "validation_json": None,
+            "status": status.value,
+            "confidence": 0.0,
+            "evidence_json": "[]",
+            "rationale": reason,
+            "proposed_by": "gaia:map-propose",
+            "proposed_at": items.now(),
+            "assigned_role": Role.ENGINEER.value,
+            "assigned_to": None,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        }
+        items.add_version(
+            g.store,
+            "mapping",
+            cur,
+            row,
+            actor="gaia:map-propose",
+            actor_type=ActorType.SERVICE,
+            action=f"mark:{status.value}",
+        )
+        if status == Status.PENDING_AI:
+            stats.pending_ai += 1
+        else:
+            stats.ai_failed += 1
+
+
+def propose_project(
+    g: Gaia, gateway: Gateway, project: Project, stats: MapStats, run_id: str | None = None
+) -> None:
+    stats.projects += 1
+    stats.sources_inferred += ensure_meanings(g, project, run_id)
+    sources = load_sources(g, project)
+    cands = retrieve(g, gateway, project, sources)
+    driving = driving_source(project, cands)
+    owner = next(
+        (str(a["owner"]) for a in g.store.select("gaia_assets", {"asset_id": driving}) if a.get("owner")),
+        g.admin_principal(),
+    )
+    edges, unjoined = plan(g, project, driving)
+    collapse_join_keys(cands, edges, driving)
+    stats.unjoined += unjoined
+    write_joins(g, project, edges, owner, stats)
+    joins = current_joins(g, project)
+    try:
+        resp = gateway.complete_json(
+            PURPOSE, render(PURPOSE, model_context(g, project, cands, driving, edges)), MappingsResponse
+        )
+        stats.llm_calls += 1
+    except BudgetExceeded as e:
+        _mark_all(g, project, Status.PENDING_AI, str(e), stats)
+        stats.errors.append(f"{project.name}: {e}")
+        return
+    except AIFailed as e:
+        _mark_all(g, project, Status.AI_FAILED, str(e), stats)
+        stats.errors.append(f"{project.name}: {e}")
+        return
+    decisions = {d.target_column.lower(): d for d in resp.mappings}
+    proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1"
+    known_refs = {s.ref.lower() for s in sources}
+    for t in project.model.columns:
+        d = decisions.get(t.name.lower()) or MappingDecision(
+            target_column=t.name,
+            transform_type="unmapped",
+            rationale="The model skipped this column.",
+            confidence=0.0,
+        )
+        bad = [r for r in d.source_refs if r.lower() not in known_refs]
+        if bad:  # never accept invented columns
+            d = MappingDecision(
+                target_column=t.name,
+                transform_type="unmapped",
+                confidence=0.0,
+                rationale=f"Model referred to unknown columns {bad}.",
+            )
+        val = (
+            validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+            if d.transform_type != "unmapped"
+            else {}
+        )
+        write_mapping(g, project, t, d, val, cands.get(t.name, []), owner, proposed_by, stats)
+
+
+def propose(g: Gaia, projects: list[str] | None = None, *, run_id: str | None = None) -> MapStats:
+    gateway = g.gateway(run_id=run_id, module="mapping")
+    stats = MapStats()
+    todo = [load_project(g, p) for p in projects] if projects else list_projects(g)
+    for p in todo:
+        try:
+            propose_project(g, gateway, p, stats, run_id)
+        except Exception as e:
+            log.exception("mapping proposal failed for %s", p.name)
+            stats.errors.append(f"{p.name}: {e}")
+    return stats
+
+
+def mapped_asset(ref: str) -> str:
+    return ".".join(ref.split(".")[:3])

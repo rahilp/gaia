@@ -1,0 +1,265 @@
+"""Creates the target object, only for an approved artifact (spec 10.4, acceptance 10.7 #4).
+
+Called by the publisher when a ``map_artifact`` is approved. Afterwards the target's column meanings flow
+back into Core (with lineage evidence), and, when Quality is installed, rules from the target model are
+proposed for the new table.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from gaia.adapters.base import Row
+from gaia.domain.assets import AssetRef
+from gaia.domain.contracts import RuleSpec
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.mapping.project import load_project, source_meanings
+
+WRITER = "gaia:map-writer"
+
+
+class ArtifactNotWritable(RuntimeError):
+    pass
+
+
+def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
+    schema = g.collector.describe(target)
+    if g.store.select("gaia_assets", {"asset_id": target.asset_id}):
+        g.store.update(
+            "gaia_assets",
+            {"schema_hash": schema.schema_hash(), "last_seen_at": items.now(), "in_scope": True},
+            {"asset_id": target.asset_id},
+        )
+        return
+    g.store.insert(
+        "gaia_assets",
+        [
+            {
+                "asset_id": target.asset_id,
+                "catalog_name": target.catalog,
+                "schema_name": target.schema_,
+                "table_name": target.table,
+                "owner": owner,
+                "in_scope": True,
+                "row_count_est": None,
+                "schema_hash": schema.schema_hash(),
+                "last_profiled_at": None,
+                "last_seen_at": items.now(),
+                "meaning_signature": None,
+                "profile_signature": None,
+            }
+        ],
+    )
+
+
+def flow_back_meanings(g: Gaia, project_id: str, target: AssetRef, approver: str) -> list[Row]:
+    """Approved mappings + the target model become approved meanings of the target's columns."""
+    project = load_project(g, project_id)
+    maps = {
+        str(m["target_column"]).lower(): m
+        for m in g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+    }
+    written = []
+    for c in project.model.columns:
+        m = maps.get(c.name.lower())
+        refs = items.loads(m["source_refs_json"], []) if m else []
+        src_meaning: dict[str, Any] = {}
+        if refs:
+            aid, _, col = refs[0].rpartition(".")
+            src_meaning = source_meanings(g, aid).get(col.lower(), {})
+        direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
+        bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
+            "_", " "
+        ).title()
+        stype = (
+            src_meaning.get("semantic_type")
+            if direct
+            else ("category" if c.listed_values() else src_meaning.get("semantic_type"))
+        )
+        if c.business_key:
+            stype = "identifier"
+        ev = [f"target model {project.name}: {c.description or c.name}"]
+        if m:
+            ev.append(
+                f"mapped from {', '.join(refs) or 'nothing'} via {m['transform_type']}"
+                + (f" ({m['transform_expr']})" if m["transform_expr"] else "")
+                + f", mapping approved by {m['reviewer']}"
+            )
+        else:
+            ev.append("no mapping: written as NULL")
+        cur = next(
+            (
+                r
+                for r in g.store.select(
+                    "gaia_column_meanings", {"asset_id": target.asset_id, "is_current": True}
+                )
+                if str(r["column_name"]).lower() == c.name.lower()
+            ),
+            None,
+        )
+        row = {
+            "asset_id": target.asset_id,
+            "column_name": c.name,
+            "data_type": c.type,
+            "business_name": bname,
+            "description": c.description or src_meaning.get("description") or bname,
+            "semantic_type": stype or "other",
+            "unit": src_meaning.get("unit"),
+            "pii": src_meaning.get("pii") or "none",
+            "alternatives_json": "[]",
+            "question_for_owner": None,
+            "status": Status.APPROVED.value,
+            "confidence": 1.0,
+            "evidence_json": items.dumps(ev),
+            "rationale": "From the approved mapping and target model.",
+            "proposed_by": f"mapping:{project.name}",
+            "proposed_at": items.now(),
+            "assigned_role": Role.ENGINEER.value,
+            "assigned_to": None,
+            "reviewer": approver,
+            "reviewed_at": items.now(),
+            "review_note": "approved with the mapping artifact",
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        }
+        if (
+            cur is not None
+            and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+            and cur["business_name"] == row["business_name"]
+            and cur["description"] == row["description"]
+        ):
+            continue
+        written.append(
+            items.add_version(
+                g.store,
+                "column_meaning",
+                cur,
+                row,
+                actor=WRITER,
+                actor_type=ActorType.SERVICE,
+                action="propose:mapping",
+            )
+        )
+    return written
+
+
+def target_rules(project_model: Any) -> list[RuleSpec]:
+    """Quality rules the target model implies: required -> not null, business key -> unique, listed values."""
+    out = []
+    for c in project_model.columns:
+        if c.required:
+            out.append(
+                RuleSpec(
+                    id=f"not_null_{c.name.lower()}",
+                    type="not_null",
+                    column=c.name,
+                    severity="error",
+                    description=f"{c.name} is required by the target model.",
+                )
+            )
+        if c.business_key:
+            out.append(
+                RuleSpec(
+                    id=f"unique_{c.name.lower()}",
+                    type="unique",
+                    column=c.name,
+                    severity="error",
+                    description=f"{c.name} is the business key: one row each.",
+                )
+            )
+        if c.listed_values():
+            out.append(
+                RuleSpec(
+                    id=f"accepted_values_{c.name.lower()}",
+                    type="accepted_values",
+                    column=c.name,
+                    params={"values": c.listed_values()},
+                    severity="warn",
+                    description=f"{c.name} is one of: {', '.join(c.listed_values())}.",
+                )
+            )
+    return out
+
+
+def propose_target_rules(g: Gaia, project_id: str, target: AssetRef, owner: str) -> int:
+    from gaia.services.quality.drafting import DraftStats, manual_drafts, propose
+
+    project = load_project(g, project_id)
+    stats = DraftStats()
+    drafts = manual_drafts(
+        target_rules(project.model), "target_model", f"from target model {project.name}", 0.9
+    )
+    propose(
+        g,
+        target,
+        g.collector.describe(target),
+        drafts,
+        proposed_by=f"mapping:{project.name}",
+        owner=owner,
+        stats=stats,
+    )
+    return stats.proposed
+
+
+def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
+    if row["status"] != Status.APPROVED.value:
+        raise ArtifactNotWritable(f"artifact {row['artifact_id']} is {row['status']}, not approved")
+    report = items.loads(row["validation_report_json"], {})
+    if row["validation_status"] != "passed":
+        raise ArtifactNotWritable(f"artifact {row['artifact_id']} failed validation; regenerate it")
+    target = AssetRef.parse(str(row["target_object"]))
+    try:
+        g.engine.write_target(
+            target, report["select_sql"], str(row["write_mode"]), list(report.get("business_keys") or [])
+        )
+        project = load_project(g, str(row["project_id"]))
+        if project.model.description:
+            g.publisher.set_table_comment(target, project.model.description)
+    except Exception as e:
+        g.store.update(
+            "gaia_map_artifacts",
+            {"publish_error": str(e)[:1000]},
+            {"artifact_id": row["artifact_id"], "version": row["version"]},
+        )
+        if stats is not None:
+            stats.failed += 1
+            stats.errors.append(f"{row['target_object']}: {e}")
+        return row
+    owner = next(
+        (
+            str(a["owner"])
+            for a in g.store.select("gaia_assets", {"asset_id": report.get("driving_source")})
+            if a.get("owner")
+        ),
+        g.admin_principal(),
+    )
+    _register_asset(g, target, owner)
+    from gaia.services.publish import publish_item
+
+    for m in flow_back_meanings(g, str(row["project_id"]), target, str(row.get("reviewer") or WRITER)):
+        publish_item(g, "column_meaning", m)
+    if "quality" in items.installed_modules(g.store):
+        propose_target_rules(g, str(row["project_id"]), target, owner)
+    for h in items.history(g.store, "map_artifact", row["artifact_id"]):
+        if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):
+            items.set_status(
+                g.store, "map_artifact", h, Status.SUPERSEDED, actor=WRITER, actor_type=ActorType.SERVICE
+            )
+    if stats is not None:
+        stats.published += 1
+    return items.set_status(
+        g.store,
+        "map_artifact",
+        row,
+        Status.PUBLISHED,
+        actor=WRITER,
+        actor_type=ActorType.SERVICE,
+        extra={
+            "published_at": items.now(),
+            "published_hash": report.get("inputs_hash"),
+            "publish_error": None,
+        },
+    )

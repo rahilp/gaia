@@ -1,0 +1,10 @@
+target: customer
+description: "One row per customer (gym member) across CRM, POS and ERP."
+columns:
+  - { name: customer_id,   type: string, required: true, business_key: true, description: "Enterprise customer ID: the CRM member ID" }
+  - { name: first_name,    type: string, required: true, description: "Member first name" }
+  - { name: last_name,     type: string, required: true, description: "Member last name" }
+  - { name: email,         type: string, description: "Member email address" }
+  - { name: state_code,    type: string, description: "Two-letter US state of the member's home address" }
+  - { name: member_since,  type: date,   description: "Date the member joined" }
+  - { name: member_status, type: string, description: "active, inactive, frozen, pending" }

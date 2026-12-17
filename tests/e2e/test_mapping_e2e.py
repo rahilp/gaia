@@ -1,0 +1,163 @@
+"""Mapping module end to end on the demo data with the fake LLM (spec 10.7 acceptance criteria)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from evaluate import score_joins, score_mappings
+from gaia.domain import Actor, AssetRef, load_config
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.mapping import job_codegen, job_propose
+from gaia.jobs.quality import job_run
+from gaia.services import items
+from gaia.services.mapping.project import create_project
+from gaia.services.mapping.writer import ArtifactNotWritable, publish_artifact
+from gaia.services.publish import auto_publish_hook
+from gaia.services.review import ReviewService
+
+pytestmark = pytest.mark.spark
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN = Actor(name="gaia-admin@insightglobal.example")
+ENGINEER = Actor(name="eng@crunchyfit.example", groups=["data-engineers@crunchyfit.example"])
+CUSTOMER_SOURCES = ["gaia_demo.crm.mbr_mstr", "gaia_demo.crm.mbr_addr", "gaia_demo.erp.cust"]
+ORDER_SOURCES = ["gaia_demo.pos.txn_hdr", "gaia_demo.erp.loc"]
+
+
+@pytest.fixture(scope="module")
+def mg(tmp_path_factory, demo_data):
+    """Core + Quality + Mapping on a private copy of the demo data (targets get written into it)."""
+    import conftest
+
+    data = tmp_path_factory.mktemp("map_data")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    g = build_local(load_config(conftest.DEMO_CONFIG), data)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "quality")
+    job_setup(g, "mapping")
+    create_project(
+        g, "crunchy_customer", (ROOT / "demo/targets/customer.yaml").read_text(), CUSTOMER_SOURCES, "eng"
+    )
+    create_project(g, "crunchy_order", (ROOT / "demo/targets/order.yaml").read_text(), ORDER_SOURCES, "eng")
+    g.extras["propose_stats"] = job_propose(g)
+    yield g
+    from gaia.adapters.local.engine import LocalSparkEngine
+
+    LocalSparkEngine(demo_data)
+
+
+def review(g) -> ReviewService:
+    return ReviewService(g.store, on_approved=auto_publish_hook(g))
+
+
+def current(g, table: str) -> list[dict]:
+    return g.store.select(table, {"is_current": True})
+
+
+def approve_all(g, item_type: str, table: str, id_col: str) -> None:
+    rv = review(g)
+    for r in current(g, table):
+        if r["status"] in ("proposed", "needs_owner"):
+            rv.approve(item_type, r[id_col], ADMIN)
+
+
+def test_mappings_match_golden_and_required_columns_are_handled(mg) -> None:
+    stats = mg.extras["propose_stats"]
+    assert stats.mappings_proposed == 15 and not stats.invalid_expressions and stats.llm_calls == 2
+    required = {"order": {"order_date", "gross_amount", "order_id"}, "customer": {"customer_id"}}
+    score = score_mappings(current(mg, "gaia_mappings"), required)
+    assert score.accuracy >= 0.6, score.as_dict()
+    assert not score.required_unhandled
+    for m in current(mg, "gaia_mappings"):
+        assert len(json.loads(m["evidence_json"])) >= 2
+        assert m["sample_type_ok"] is not None  # every expression ran on the sample
+
+
+def test_join_plan_finds_golden_keys_with_match_rates(mg) -> None:
+    score = score_joins(current(mg, "gaia_map_joins"))
+    assert score.total == 2 and not score.missed, score.as_dict()
+
+
+def test_nothing_is_created_before_approval(mg) -> None:
+    approve_all(mg, "map_join", "gaia_map_joins", "join_id")
+    approve_all(mg, "mapping", "gaia_mappings", "mapping_id")
+    stats = job_codegen(mg)
+    assert sorted(stats.generated) == ["crunchy_customer", "crunchy_order"] and not stats.failed_validation
+    arts = current(mg, "gaia_map_artifacts")
+    assert len(arts) == 2
+    for a in arts:
+        assert a["status"] == "proposed" and a["validation_status"] == "passed"
+        assert not mg.engine.table_exists(AssetRef.parse(a["target_object"]))
+        with pytest.raises(ArtifactNotWritable):
+            publish_artifact(mg, a)
+        # the reviewed code names sources by their full three-part names and writes comments
+        assert "`gaia_demo`.`" in a["code"] and "ALTER COLUMN" in a["code"]
+    # generated code is never bulk-approved
+    bulk = review(mg).bulk_approve("map_artifact", [a["artifact_id"] for a in arts], ADMIN)
+    assert not bulk.approved and len(bulk.skipped) == 2
+    # unchanged inputs: nothing regenerated
+    assert sorted(job_codegen(mg).unchanged) == ["crunchy_customer", "crunchy_order"]
+
+
+def test_validation_report_checks_rows_keys_and_types(mg) -> None:
+    by_target = {a["target_entity"]: a for a in current(mg, "gaia_map_artifacts")}
+    cust = items.loads(by_target["customer"]["validation_report_json"], {})
+    checks = cust["checks"]
+    assert all(c["ok"] for c in checks.values()), checks
+    assert checks["row_count"]["target_rows"] == 1990  # 10 members with no ID are dropped
+    assert checks["business_key_unique"]["distinct_keys"] == 1990
+    order = items.loads(by_target["order"]["validation_report_json"], {})["checks"]
+    assert order["row_count"]["target_rows"] == 8000  # the 40 duplicate transactions collapse
+
+
+def test_approval_writes_target_flows_meanings_and_target_rules_pass(mg) -> None:
+    rv = review(mg)
+    for a in current(mg, "gaia_map_artifacts"):
+        rv.approve("map_artifact", a["artifact_id"], ADMIN)
+    for a in current(mg, "gaia_map_artifacts"):
+        assert a["status"] == "published", a.get("publish_error")
+        ref = AssetRef.parse(a["target_object"])
+        assert mg.engine.table_exists(ref)
+    n = mg.engine.sql(
+        f"SELECT COUNT(*) AS n FROM {mg.engine.table_name(AssetRef.parse('gaia_demo.curated.order'))}"
+    )
+    assert n[0]["n"] == 8000
+    # approved meanings flow to the target columns, with lineage evidence
+    tm = [m for m in current(mg, "gaia_column_meanings") if m["asset_id"] == "gaia_demo.curated.customer"]
+    assert len(tm) == 7 and all(m["status"] == "published" for m in tm)
+    assert any("mbr_mstr" in e for m in tm for e in json.loads(m["evidence_json"]))
+    # target-model rules are proposed for review, then pass on the written table
+    rules = [r for r in current(mg, "gaia_dq_rules") if r["asset_id"].startswith("gaia_demo.curated.")]
+    assert {r["rule_type"] for r in rules} >= {"not_null", "unique", "accepted_values"}
+    for r in rules:
+        rv.approve("dq_rule", r["rule_id"], ADMIN)
+    run = job_run(mg, assets=["gaia_demo.curated.customer", "gaia_demo.curated.order"])
+    assert run.assets == 2 and run.rules >= 3 and run.failed == 0 and not run.errors, run
+
+
+def test_required_column_with_no_source_blocks_codegen(mg) -> None:
+    target = (
+        (ROOT / "demo/targets/order.yaml")
+        .read_text()
+        .replace(
+            "columns:",
+            "columns:\n  - { name: loyalty_tier, type: string, required: true, description: Loyalty programme tier }",
+            1,
+        )
+    )
+    create_project(
+        mg, "crunchy_order_tier", target.replace("target: order", "target: order_tier"), ORDER_SOURCES, "eng"
+    )
+    job_propose(mg, projects=["crunchy_order_tier"])
+    tier = [m for m in current(mg, "gaia_mappings") if m["target_column"] == "loyalty_tier"]
+    assert len(tier) == 1 and tier[0]["status"] == "needs_owner" and tier[0]["question_for_owner"]
+    stats = job_codegen(mg, projects=["crunchy_order_tier"])
+    assert "crunchy_order_tier" in stats.waiting and not stats.generated

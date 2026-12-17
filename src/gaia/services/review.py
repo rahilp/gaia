@@ -13,6 +13,9 @@ from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
+# Approving these creates or certifies something on the platform, so each needs its own decision.
+NO_BULK = {"map_artifact", "kpi", "kpi_candidate"}
+
 
 class PermissionDenied(PermissionError):
     pass
@@ -263,6 +266,9 @@ class ReviewService:
             roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
             if not roles & {Role.ENGINEER, Role.ADMIN}:
                 res.skipped[iid] = "bulk approve is for engineers"
+                continue
+            if item_type in NO_BULK:
+                res.skipped[iid] = f"{item_type} items are approved one at a time"
                 continue
             if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
                 res.skipped[iid] = f"status {row['status']} / assigned to {row.get('assigned_role')}"
