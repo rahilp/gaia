@@ -32,6 +32,17 @@ error-severity rule fails. Incidents: `gaia dq-incidents`, then `gaia dq-inciden
 The target is written only when a person approves the artifact (never in bulk). Set `mapping.target_schema` first.
 Projects: `gaia map-create NAME --target model.yaml --source cat.sch.tbl ... --as you@x`, then `gaia map-show NAME --code`.
 
+## Semantics jobs
+
+| Job | When | If it fails |
+|---|---|---|
+| `gaia-kpi-discover` | Weekly, or after new dashboards and reports | Statements that don't parse are skipped. KPIs used fewer than `semantics.min_usage` times are listed under `below_min_usage`. If the model fails, the candidate is still written (`ai_failed`, or `pending_ai` when the budget ran out) with its variants, and the next run retries. Certified candidates are kept unless new variants appear. |
+
+KPIs publish when an owner certifies them (`gaia kpi-certify`), through the same publish step as comments. A publish
+that fails (no `semantics.metric_view_schema`, the view returns a different value from the certified SQL, or an
+outside edit on the same view is waiting for review) leaves the KPI approved with `publish_error` set.
+Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI's owner.
+
 ## Where to look
 
 - `gaia_runs`: every job run, its stats and error.

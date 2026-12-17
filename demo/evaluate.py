@@ -226,3 +226,62 @@ def score_joins(rows: list[dict[str, Any]], tolerance: float = 0.05) -> JoinScor
             else:
                 score.found.append(label)
     return score
+
+
+# --- Semantics (spec 11.8) ---------------------------------------------------------------------------
+@dataclass
+class KPIScore:
+    total_variants: int = 0
+    found: list[str] = field(default_factory=list)
+    missed: list[str] = field(default_factory=list)
+    summaries_ok: list[str] = field(default_factory=list)
+    summaries_missing: list[str] = field(default_factory=list)
+
+    @property
+    def recall(self) -> float:
+        return len(self.found) / self.total_variants if self.total_variants else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "variants": self.total_variants,
+            "found": len(self.found),
+            "recall": round(self.recall, 3),
+            "missed": self.missed,
+            "summaries_ok": self.summaries_ok,
+            "summaries_missing": self.summaries_missing,
+        }
+
+
+def score_kpis(candidate_rows: list[dict[str, Any]]) -> KPIScore:
+    """11.8 #1: a planted variant is found when a candidate has a variant with the same expression, filter
+    and time column. 11.8 #2: the candidate's diff summary names every planted difference (rubric words)."""
+    golden = yaml.safe_load((GOLDEN / "kpis.yaml").read_text())["kpis"]
+    score = KPIScore()
+    for kpi, spec in golden.items():
+        holder = None
+        for want in spec["variants"]:
+            score.total_variants += 1
+            hit = None
+            for c in candidate_rows:
+                for v in json.loads(c.get("variants_json") or "[]"):
+                    same_expr = _norm_expr(v["expression"]) == _norm_expr(want["expression"])
+                    want_f = [want["filter"]] if want.get("filter") else []
+                    same_filter = sorted(_norm_expr(f) for f in v["filters"]) == sorted(
+                        _norm_expr(f) for f in want_f
+                    )
+                    same_time = _norm(v.get("time_column")) == _norm(want.get("time_column"))
+                    if same_expr and same_filter and same_time:
+                        hit = c
+            if hit is None:
+                score.missed.append(f"{kpi}.{want['id']}")
+            else:
+                score.found.append(f"{kpi}.{want['id']}")
+                holder = holder or hit
+        summary = str((holder or {}).get("diff_summary") or "").lower()
+        missing = [
+            alts[0] for alts in spec.get("must_mention", []) if not any(a.lower() in summary for a in alts)
+        ]
+        (score.summaries_missing if missing or not summary else score.summaries_ok).append(
+            kpi + (f": missing {missing}" if missing else "")
+        )
+    return score

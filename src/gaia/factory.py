@@ -42,7 +42,7 @@ def build_local(
         store=SQLiteStateStore(state_path),
         engine=engine,
         collector=LocalContextCollector(engine, platform),
-        publisher=LocalPublisher(platform),
+        publisher=LocalPublisher(platform, engine=engine),
         runtime=LocalRuntime(),
         llm_backend=backend or make_backend(cfg),
         extras={"platform": platform},

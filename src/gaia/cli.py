@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,28 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("map-show")
     p.add_argument("project")
     p.add_argument("--code", action="store_true")
+    # Semantics (spec 11)
+    sub.add_parser("kpi-discover", help="find KPI variants in query history and metric views")
+    p = sub.add_parser("kpi-show", help="KPI candidates, or one candidate's variants side by side")
+    p.add_argument("candidate", nargs="?")
+    p = sub.add_parser("kpi-certify", help="owner decision: certify one or more KPIs from a candidate")
+    p.add_argument("candidate")
+    p.add_argument(
+        "--kpi",
+        action="append",
+        required=True,
+        metavar="NAME=VARIANT|SQL",
+        help="e.g. --kpi 'Gross revenue=v1' --kpi 'Net revenue=v2' (repeat to split)",
+    )
+    p.add_argument("--definition", action="append", default=[], metavar="NAME=TEXT")
+    p.add_argument("--note")
+    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--groups", default="")
+    sub.add_parser("kpi-list", help="certified KPIs and where they are published")
+    sub.add_parser("glossary", help="business terms: column meanings, KPIs, imported terms")
+    p = sub.add_parser("glossary-import", help="import a glossary CSV (term, definition[, synonyms, owner])")
+    p.add_argument("file")
+    p.add_argument("--as", dest="actor", required=True)
     q = sub.add_parser("queue")
     q.add_argument("--role")
     q.add_argument("--module")
@@ -119,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         return _quality(g, args)
     elif args.cmd.startswith("map-"):
         return _mapping(g, args)
+    elif args.cmd.startswith(("kpi-", "glossary")):
+        return _semantics(g, args)
     else:
         rv = ReviewService(
             g.store,
@@ -146,6 +171,69 @@ def main(argv: list[str] | None = None) -> int:
                 _print({"item_id": iid, "status": rv.get(args.type, iid)["status"]})
         elif args.cmd == "bulk-approve":
             _print(rv.bulk_approve(args.type, args.item_ids, actor))
+    return 0
+
+
+def _semantics(g: Any, args: argparse.Namespace) -> int:
+    from gaia.jobs import semantics as sjobs
+    from gaia.services import items
+    from gaia.services.publish import auto_publish_hook
+    from gaia.services.review import ReviewService
+    from gaia.services.semantics.decide import KPIChoice, certify
+    from gaia.services.semantics.glossary import GLOSSARY_VIEW, import_glossary
+
+    if args.cmd == "kpi-discover":
+        _print(sjobs.job_discover(g))
+    elif args.cmd == "kpi-show" and not args.candidate:
+        for c in g.store.select("gaia_kpi_candidates", {"is_current": True}, order_by="candidate_id"):
+            print(f"{c['candidate_id']:<40} {c['status']:<11} {c['kpi_name']}: {c['diff_summary'] or ''}")
+    elif args.cmd == "kpi-show":
+        c = items.get_current(g.store, "kpi_candidate", args.candidate)
+        if c is None:
+            raise SystemExit(f"no KPI candidate {args.candidate}")
+        print(f"{c['kpi_name']} on {c['source_asset']} ({c['status']}, owner {c['assigned_to']})")
+        print(f"  differences: {c['diff_summary']}")
+        print(f"  proposed:    {c['proposed_definition']}  [{c['proposed_sql']}]")
+        print(f"  recommended: {c['recommended_variant']}: {c['rationale']}")
+        for v in items.loads(c["variants_json"], []):
+            print(
+                f"  {v['variant_id']:<4} {v['usage_count']:>4} uses  {v['sql']}"
+                f"{'  by ' + v['time_column'] if v.get('time_column') else ''}  names {', '.join(v['names'])}"
+            )
+    elif args.cmd == "kpi-certify":
+        defs = dict(d.split("=", 1) for d in args.definition)
+        choices = []
+        for spec in args.kpi:
+            name, _, how = spec.partition("=")
+            is_variant = bool(re.fullmatch(r"v\d+", how.strip()))
+            choices.append(
+                KPIChoice(
+                    name=name.strip(),
+                    variant=how.strip() if is_variant else None,
+                    expression_sql=None if is_variant or not how.strip() else how.strip(),
+                    definition=defs.get(name.strip()),
+                )
+            )
+        rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
+        actor = Actor(name=args.actor, groups=[x for x in args.groups.split(",") if x])
+        rows = certify(g, rv, args.candidate, actor, choices, note=args.note)
+        _print(
+            [
+                {k: r.get(k) for k in ("kpi_id", "name", "status", "expression_sql", "publish_error")}
+                for r in rows
+            ]
+        )
+    elif args.cmd == "kpi-list":
+        for k in g.store.select("gaia_kpis", {"is_current": True}, order_by="kpi_id"):
+            print(
+                f"{k['kpi_id']:<44} {k['status']:<10} {k['expression_sql']}  owner {k['owner']}"
+                + (f"  ERROR {k['publish_error']}" if k.get("publish_error") else "")
+            )
+    elif args.cmd == "glossary":
+        for r in g.store.select(GLOSSARY_VIEW, order_by="term"):
+            print(f"{r['term']:<28} {r['kind']:<8} {r['used_in'] or '':<40} {r['definition'] or ''}")
+    elif args.cmd == "glossary-import":
+        _print({"imported": import_glossary(g, Path(args.file).read_text(), actor=args.actor)})
     return 0
 
 

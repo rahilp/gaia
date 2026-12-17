@@ -32,6 +32,7 @@ quality_run = "gaia.jobs.quality:run_main"
 quality_monitor = "gaia.jobs.quality:monitor_main"
 mapping_propose = "gaia.jobs.mapping:propose_main"
 mapping_codegen = "gaia.jobs.mapping:codegen_main"
+semantics_discover = "gaia.jobs.semantics:discover_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gaia"]

@@ -30,6 +30,10 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
     )
     if module == "core":
         seed_roles(g)
+    if module == "semantics":
+        from gaia.services.semantics.glossary import refresh_glossary_view
+
+        refresh_glossary_view(g.store)
     items.refresh_queue_view(g.store, items.installed_modules(g.store))
     items.audit(
         g.store,

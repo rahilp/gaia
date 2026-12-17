@@ -19,16 +19,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo")]
 
 import generate_demo_data as gen  # noqa: E402
-from evaluate import score_issues, score_joins, score_mappings, score_meanings  # noqa: E402
+from evaluate import score_issues, score_joins, score_kpis, score_mappings, score_meanings  # noqa: E402
 from gaia.domain import Actor, AssetRef, load_config  # noqa: E402
 from gaia.factory import build_local  # noqa: E402
 from gaia.jobs.core import job_discover, job_drift, job_infer, job_profile, job_setup  # noqa: E402
 from gaia.jobs.mapping import job_codegen, job_propose  # noqa: E402
 from gaia.jobs.quality import job_draft, job_monitor, job_run  # noqa: E402
+from gaia.jobs.semantics import job_discover as kpi_discover  # noqa: E402
 from gaia.services.mapping.project import create_project, list_projects  # noqa: E402
 from gaia.services.publish import auto_publish_hook  # noqa: E402
 from gaia.services.quality.run import DQCheckFailed, check  # noqa: E402
 from gaia.services.review import ReviewService  # noqa: E402
+from gaia.services.semantics.decide import KPIChoice, certify  # noqa: E402
+from gaia.services.semantics.sql import measure_value  # noqa: E402
 
 
 def main() -> int:
@@ -83,9 +86,10 @@ def main() -> int:
     print("\nCORE ACCEPTANCE (8.7):", "PASS" if ok else "FAIL")
     q_ok = quality(g, data)
     m_ok = mapping(g)
+    s_ok = semantics(g)
     calls = g.store.select("gaia_llm_calls")
     print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
-    return 0 if ok and q_ok and m_ok else 1
+    return 0 if ok and q_ok and m_ok and s_ok else 1
 
 
 def scores_ok(g) -> bool:
@@ -224,6 +228,73 @@ def mapping(g) -> bool:
         and run.failed == 0
     )
     print("\nMAPPING ACCEPTANCE (10.7 #1-#4):", "PASS" if ok else "FAIL")
+    return ok
+
+
+def semantics(g) -> bool:
+    import yaml
+
+    print("\n== Semantics: find KPI variants in 200 logged queries; the model explains the differences")
+    job_setup(g, "semantics")
+    print("discover:", kpi_discover(g))
+    cands = g.store.select("gaia_kpi_candidates", {"is_current": True})
+    for c in cands:
+        print(f"  {c['kpi_name']} ({c['source_asset']}) -> {c['assigned_to']}\n    {c['diff_summary']}")
+        for v in json.loads(c["variants_json"]):
+            print(
+                f"      {v['variant_id']} {v['usage_count']:>3} uses  {v['sql']}"
+                + (f"  by {v['time_column']}" if v.get("time_column") else "")
+            )
+    k_score = score_kpis(cands)
+    print("KPI variants vs golden:", json.dumps(k_score.as_dict()))
+
+    print("\n== Owners certify: Finance splits revenue into gross and net; CRM picks status A only")
+    rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
+    fin = Actor(name="cfo@crunchyfit.example", groups=["finance-stewards@crunchyfit.example"])
+    crm = Actor(name="crm-lead@crunchyfit.example", groups=["crm-stewards@crunchyfit.example"])
+    kpis = certify(
+        g,
+        rv,
+        "gaia_demo.pos.txn_hdr:revenue",
+        fin,
+        [
+            KPIChoice("Gross revenue", "v1"),
+            KPIChoice("Net revenue", "v2", definition="Transaction amount minus refunds, by order date."),
+        ],
+    )
+    kpis += certify(g, rv, "gaia_demo.crm.mbr_mstr:active_members", crm, [KPIChoice("Active members", "v1")])
+    same = True
+    for k in kpis:
+        view = AssetRef.parse(
+            f"{g.cfg.semantics.metric_view_schema}.{AssetRef.parse(k['source_asset']).table}_metrics"
+        )
+        mname = k["name"].lower().replace(" ", "_")
+        got = g.publisher.measure_value(view, mname) if k["status"] == "published" else None
+        want = measure_value(g, k["source_asset"], k["expression_sql"])
+        same = same and got is not None and abs(float(got) - float(want)) < 1e-6
+        print(f"  {k['status']:<9} {view.asset_id}#{mname}: metric view {got} vs certified SQL {want}")
+
+    print("\n== Drift: someone edits net_revenue in the metric view by hand")
+    view = AssetRef.parse(f"{g.cfg.semantics.metric_view_schema}.txn_hdr_metrics")
+    spec = yaml.safe_load(g.publisher.get_metric_view(view))
+    for m in spec["measures"]:
+        if m["name"] == "net_revenue":
+            m["expr"] = "SUM(AMT - TAX_AMT)"
+    g.extras["platform"].set_metric_view(
+        view.asset_id, yaml.safe_dump(spec), actor="analyst@crunchyfit.example"
+    )
+    drift = job_drift(g)
+    print("drift:", drift)
+    net = g.store.select("gaia_kpis", {"kpi_id": "gaia_demo.pos.txn_hdr:net_revenue", "is_current": True})[0]
+    print(f"  new proposal for {net['assigned_to']}: {net['expression_sql']} ({net['status']})")
+    ok = (
+        k_score.recall >= 0.85
+        and not k_score.summaries_missing
+        and same
+        and "gaia_demo.metrics.txn_hdr_metrics#net_revenue" in drift.events
+        and net["status"] == "proposed"
+    )
+    print("\nSEMANTICS ACCEPTANCE (11.8 #1-#4):", "PASS" if ok else "FAIL")
     return ok
 
 

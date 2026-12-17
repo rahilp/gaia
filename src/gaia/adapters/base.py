@@ -104,6 +104,21 @@ class Publisher(Protocol):
 
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
 
+    # Unity Catalog metric views (Semantics, spec 11.6)
+    def create_metric_view(self, view: AssetRef, yaml_text: str) -> None:
+        """``CREATE OR REPLACE VIEW <view> WITH METRICS LANGUAGE YAML AS $$<yaml>$$``."""
+        ...
+
+    def get_metric_view(self, view: AssetRef) -> str | None:
+        """The view's YAML as it is now on the platform, or None if it doesn't exist."""
+        ...
+
+    def list_metric_views(self) -> list[AssetRef]: ...
+
+    def measure_value(self, view: AssetRef, measure: str) -> Any:
+        """``SELECT MEASURE(`measure`) FROM view``: the measure with no dimensions."""
+        ...
+
     def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
         """Best effort: who last changed this object (audit log). ``None`` when unknown."""
         ...

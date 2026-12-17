@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import yaml
 
 from gaia.adapters.base import QueryRecord
 from gaia.adapters.local.engine import LocalSparkEngine
@@ -84,9 +87,38 @@ class LocalContextCollector:
 
 
 class LocalPublisher:
-    def __init__(self, platform: LocalPlatform, principal: str = "gaia-local-sp") -> None:
+    def __init__(
+        self,
+        platform: LocalPlatform,
+        principal: str = "gaia-local-sp",
+        engine: LocalSparkEngine | None = None,
+    ) -> None:
         self.platform = platform
         self.principal = principal
+        self.engine = engine
+
+    # metric views: stored as YAML; values computed the way Databricks would for a measure with no grouping
+    def create_metric_view(self, view: AssetRef, yaml_text: str) -> None:
+        self.platform.set_metric_view(view.asset_id, yaml_text, actor=self.principal)
+
+    def get_metric_view(self, view: AssetRef) -> str | None:
+        return self.platform.get_metric_view(view.asset_id)
+
+    def list_metric_views(self) -> list[AssetRef]:
+        return [AssetRef.parse(k) for k in self.platform.list_metric_views()]
+
+    def measure_value(self, view: AssetRef, measure: str) -> Any:
+        """``SELECT MEASURE(m) FROM view`` with no dimensions: the measure over the filtered source."""
+        if self.engine is None:
+            raise RuntimeError("LocalPublisher needs the engine to query metric views")
+        spec = yaml.safe_load(self.get_metric_view(view) or "") or {}
+        m = next((x for x in spec.get("measures") or [] if x.get("name") == measure), None)
+        if m is None:
+            raise KeyError(f"{view.asset_id} has no measure {measure}")
+        src = self.engine.table_name(AssetRef.parse(str(spec["source"])))
+        where = f" WHERE {spec['filter']}" if spec.get("filter") else ""
+        rows = self.engine.sql(f"SELECT {m['expr']} AS v FROM {src} AS source{where}")
+        return rows[0]["v"] if rows else None
 
     def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None:
         self.platform.set_comment(f"{asset.asset_id}.{column}", text, actor=self.principal)

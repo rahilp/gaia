@@ -70,6 +70,8 @@ class LocalSparkEngine:
             if db.name == "default":
                 continue
             for t in self.spark.catalog.listTables(db.name):
+                if t.isTemporary:
+                    continue  # session temp views (e.g. a pipeline check's DataFrame) aren't catalog tables
                 out.append(AssetRef(catalog=self.catalog, schema_=db.name, table=t.name))
         return sorted(out, key=lambda a: a.asset_id)
 

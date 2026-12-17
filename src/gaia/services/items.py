@@ -83,7 +83,7 @@ ITEM_TYPES: dict[str, ItemType] = {
             Module.SEMANTICS,
             "gaia_kpi_candidates",
             "candidate_id",
-            "kpi_name",
+            "source_asset",
             "kpi_name",
             "COALESCE(diff_summary, '')",
             ("proposed_definition", "proposed_sql", "proposed_dimensions_json", "recommended_variant"),

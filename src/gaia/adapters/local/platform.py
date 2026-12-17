@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS uc_comments (object_key TEXT PRIMARY KEY, text TEXT, 
 CREATE TABLE IF NOT EXISTS uc_tags (object_key TEXT, tag_key TEXT, tag_value TEXT, changed_by TEXT,
   changed_at TEXT, PRIMARY KEY (object_key, tag_key));
 CREATE TABLE IF NOT EXISTS uc_audit (object_key TEXT, action TEXT, actor TEXT, at TEXT);
+CREATE TABLE IF NOT EXISTS uc_metric_views (object_key TEXT PRIMARY KEY, yaml_text TEXT, changed_by TEXT,
+  changed_at TEXT);
 """
 
 
@@ -91,6 +93,30 @@ class LocalPlatform:
                 "SELECT actor FROM uc_audit WHERE object_key = ? ORDER BY rowid DESC LIMIT 1", [key.lower()]
             ).fetchone()
         return row[0] if row else None
+
+    # metric views -------------------------------------------------------------------------------
+    def set_metric_view(self, key: str, yaml_text: str, *, actor: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO uc_metric_views VALUES (?,?,?,?) ON CONFLICT(object_key) DO UPDATE SET "
+                "yaml_text=excluded.yaml_text, changed_by=excluded.changed_by, changed_at=excluded.changed_at",
+                [key.lower(), yaml_text, actor, now],
+            )
+            self._db.execute(
+                "INSERT INTO uc_audit VALUES (?,?,?,?)", [key.lower(), "metric_view", actor, now]
+            )
+
+    def get_metric_view(self, key: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT yaml_text FROM uc_metric_views WHERE object_key = ?", [key.lower()]
+            ).fetchone()
+        return row[0] if row else None
+
+    def list_metric_views(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute("SELECT object_key FROM uc_metric_views ORDER BY 1")]
 
     # owners -------------------------------------------------------------------------------------
     def owner_of(self, asset_id: str) -> str | None:

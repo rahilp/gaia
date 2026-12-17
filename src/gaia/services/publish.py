@@ -111,7 +111,17 @@ def publish_map_artifact(g: Gaia, row: Row, stats: PublishStats | None = None) -
     return publish_artifact(g, row, stats)
 
 
-PUBLISHERS = {"column_meaning": publish_column_meaning, "map_artifact": publish_map_artifact}
+def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    from gaia.services.semantics.metricview import publish_kpi as publish
+
+    return publish(g, row, stats)
+
+
+PUBLISHERS = {
+    "column_meaning": publish_column_meaning,
+    "map_artifact": publish_map_artifact,
+    "kpi": publish_kpi,
+}
 
 
 def publish_item(g: Gaia, item_type: str, row: Row) -> Row:

@@ -161,7 +161,11 @@ def check(
     run_id = run_id or f"{CHECK_PREFIX}{uuid.uuid4()}"
     from gaia.services.quality.scoring import score
 
-    ev = evaluate_and_record(g, asset, run_id, table=table, record=record)
+    try:
+        ev = evaluate_and_record(g, asset, run_id, table=table, record=record)
+    finally:
+        if table is not None:
+            g.engine.sql(f"DROP VIEW IF EXISTS {table}")
     report = DQReport(
         asset.asset_id, run_id, ev.row_count, ev.results, score(ev, g.cfg.quality.score_weights)
     )

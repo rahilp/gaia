@@ -80,6 +80,31 @@ def _km(m: dict[str, Any], relation: str) -> KnownMeaning:
     )
 
 
+def _add_glossary_facts(
+    g: Gaia, schema: TableSchema, usage: QueryUsage, known: dict[str, list[KnownMeaning]]
+) -> None:
+    """An imported glossary (Semantics, spec 11.5) is a known fact when its term matches a column's name,
+    comment or query aliases."""
+    from gaia.services.semantics.glossary import glossary_terms, matching_terms
+
+    terms = glossary_terms(g)
+    if not terms:
+        return
+    for col in schema.columns:
+        u = usage.for_column(col.name)
+        hits = matching_terms(terms, col.name, col.comment or "", *u.aliases)
+        for h in hits:
+            known.setdefault(col.name, []).append(
+                KnownMeaning(
+                    source="glossary",
+                    relation="glossary",
+                    business_name=h["term"],
+                    description=h["definition"],
+                    semantic_type="other",
+                )
+            )
+
+
 def build_packet(g: Gaia, asset: AssetRef, schemas: SchemaCache | None = None) -> ContextPacket:
     schemas = schemas or SchemaCache(g)
     schema = schemas.get(asset.asset_id) or g.collector.describe(asset)
@@ -87,6 +112,7 @@ def build_packet(g: Gaia, asset: AssetRef, schemas: SchemaCache | None = None) -
     lineage = g.collector.lineage(asset, g.cfg.context.lineage_hops)
     usage = query_usage(g, asset, schemas)
     known = known_meanings_for(g, asset, schema, approved_meanings(g), lineage)
+    _add_glossary_facts(g, schema, usage, known)
     return ContextPacket(schema_=schema, profile=profile, lineage=lineage, usage=usage, known_meanings=known)
 
 

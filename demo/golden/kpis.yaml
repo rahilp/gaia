@@ -7,8 +7,11 @@ kpis:
       - { id: excluding_tax,         expression: "SUM(AMT - TAX_AMT)",                time_column: C_O_D,  queries: 12 }
       - { id: gross_by_invoice_date, expression: "SUM(AMT)",                          time_column: INV_DT, queries: 8 }
     differences: "Variants differ on whether refunds are subtracted, whether tax is excluded, and whether revenue is dated by order date or invoice date."
+    # reviewer rubric (11.8 #2): the diff summary must name each planted difference (any one word per line)
+    must_mention: [[refund], [tax], [invoice]]
   active_members:
     variants:
       - { id: status_a_only,  expression: "COUNT(DISTINCT MBR_ID)", filter: "MBR_STS_CD = 'A'",         queries: 15 }
       - { id: status_a_or_f,  expression: "COUNT(DISTINCT MBR_ID)", filter: "MBR_STS_CD IN ('A', 'F')", queries: 8 }
     differences: "One variant counts only status A members; the other also counts frozen (F) members as active."
+    must_mention: [["'F'", frozen]]

@@ -110,6 +110,46 @@ class MappingConfig(BaseModel):
 class SemanticsConfig(BaseModel):
     metric_view_schema: str = ""
     group_by: Literal["fact_table", "subject_area"] = "fact_table"
+    # one metric view per source table: <metric_view_schema>.<view_name_template>
+    view_name_template: str = "{table}_metrics"
+    # a KPI needs this many uses (queries, dashboards, metric views) before it becomes a candidate
+    min_usage: int = 3
+    # names that mean the same KPI; keys and values are single words
+    synonyms: dict[str, str] = Field(
+        default_factory=lambda: {
+            "sales": "revenue",
+            "income": "revenue",
+            "turnover": "revenue",
+            "takings": "revenue",
+        }
+    )
+    # words that describe a variant rather than name the KPI (net revenue and revenue are one KPI)
+    modifiers: list[str] = Field(
+        default_factory=lambda: [
+            "net",
+            "gross",
+            "total",
+            "sum",
+            "count",
+            "num",
+            "number",
+            "avg",
+            "average",
+            "ex",
+            "excl",
+            "excluding",
+            "incl",
+            "including",
+            "adjusted",
+            "adj",
+            "all",
+            "by",
+            "of",
+            "per",
+        ]
+    )
+    # two names whose embeddings are this close (same table and aggregation) are one KPI
+    embedding_merge: float = 0.92
 
 
 class RoleGrant(BaseModel):

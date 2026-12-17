@@ -113,4 +113,13 @@ def detect_drift(g: Gaia) -> DriftStats:
         detect_item_drift(g, "column_meaning", row, live)
         stats.drifted += 1
         stats.events.append(f"{row['asset_id']}.{row['column_name']}")
+    if g.store.table_exists("gaia_kpis") and g.cfg.semantics.metric_view_schema:
+        from gaia.services.semantics.metricview import detect_drift as detect_kpi_drift
+
+        stats.checked += len(
+            g.store.select("gaia_kpis", {"is_current": True, "status": Status.PUBLISHED.value})
+        )
+        kpi_events = detect_kpi_drift(g)
+        stats.drifted += len(kpi_events)
+        stats.events.extend(kpi_events)
     return stats

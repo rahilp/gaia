@@ -49,6 +49,11 @@ $G setup mapping && $G map-create crunchy_order --target demo/targets/order.yaml
 $G map-propose && $G map-show crunchy_order       # joins with match rates, mappings with confidence
 $G approve <mapping_id> --type mapping --as you@x # likewise map_join; then:
 $G map-codegen && $G map-show crunchy_order --code  # validated code; approve the map_artifact to write it
+$G setup semantics && $G kpi-discover && $G kpi-show  # KPI variants found in query history, with differences
+$G kpi-show gaia_demo.pos.txn_hdr:revenue          # variants side by side with usage counts
+$G kpi-certify gaia_demo.pos.txn_hdr:revenue --kpi "Gross revenue=v1" --kpi "Net revenue=v2" \
+   --as you@x --groups finance-stewards@crunchyfit.example   # owner decision; publishes the metric view
+$G kpi-list && $G glossary                          # glossary-import terms.csv --as you@x
 ```
 
 ## How it fits together

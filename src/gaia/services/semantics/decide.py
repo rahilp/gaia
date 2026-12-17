@@ -1,0 +1,168 @@
+"""The owner's decision on a KPI candidate (spec 11.4): pick a variant, edit it, or split it into named KPIs.
+
+Approving the candidate goes through the review service (owner role for the source table). Each chosen
+KPI is written to ``gaia_kpis`` as approved, with owner, certified date and version; publishing then
+creates or updates the table's metric view.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from gaia.adapters.base import Row
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.review import Actor
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.review import ReviewService
+from gaia.services.semantics.discover import slug
+from gaia.services.semantics.sql import check_measure, variant_sql
+
+
+@dataclass
+class KPIChoice:
+    """One KPI the owner certifies from a candidate. Give ``variant`` or ``expression_sql``."""
+
+    name: str
+    variant: str | None = None
+    expression_sql: str | None = None
+    definition: str | None = None
+    dimensions: list[Any] | None = None
+
+
+def kpi_id(source_asset: str, name: str) -> str:
+    return f"{source_asset}:{slug(name)}"
+
+
+def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
+    """Accept {"name", "expr", "comment"} or a bare column/expression; name it from the column's meaning."""
+    if isinstance(d, dict):
+        return (
+            {k: str(v) for k, v in d.items() if k in ("name", "expr", "comment") and v}
+            if d.get("expr")
+            else None
+        )
+    expr = str(d).strip()
+    if not expr:
+        return None
+    rows = g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+    m = next((r for r in rows if str(r["column_name"]).lower() == expr.lower()), None)
+    if m is not None:
+        out = {"name": slug(str(m["business_name"])), "expr": str(m["column_name"])}
+        if m.get("description"):
+            out["comment"] = str(m["description"])
+        return out
+    return {"name": slug(re.sub(r"\W+", " ", expr)), "expr": expr}
+
+
+def _default_definition(cand: Row, c: KPIChoice, variants: dict[str, Any]) -> str:
+    """The model's definition describes its recommended variant; any other choice gets a plain one."""
+    if c.variant in (None, cand.get("recommended_variant")) and cand.get("proposed_definition"):
+        return str(cand["proposed_definition"]).strip()
+    v = variants.get(c.variant or "")
+    if v is None:
+        return f"{c.name}: {c.expression_sql}"
+    by = f", dated by {v['time_column']}" if v.get("time_column") else ""
+    return f"{c.name}: {v['sql']}{by}."
+
+
+def certify(
+    g: Gaia,
+    rv: ReviewService,
+    candidate_id: str,
+    actor: Actor,
+    choices: list[KPIChoice],
+    *,
+    note: str | None = None,
+) -> list[Row]:
+    if not choices:
+        raise ValueError("choose at least one KPI to certify")
+    cand = items.get_current(g.store, "kpi_candidate", candidate_id)
+    if cand is None:
+        raise KeyError(f"no KPI candidate {candidate_id}")
+    asset = str(cand["source_asset"])
+    variants = {v["variant_id"]: v for v in items.loads(cand["variants_json"], [])}
+    names = [c.name.strip() for c in choices]
+    if len({slug(n) for n in names}) != len(names):
+        raise ValueError("each KPI needs its own name")
+    # Check everything before anything changes.
+    resolved: list[tuple[KPIChoice, str, list[dict[str, str]]]] = []
+    for c in choices:
+        if c.expression_sql:
+            sql = c.expression_sql
+        elif c.variant:
+            v = variants.get(c.variant)
+            if v is None:
+                raise ValueError(f"{candidate_id} has no variant {c.variant} (it has {', '.join(variants)})")
+            sql = variant_sql(v["expression"], list(v["filters"]))
+        elif cand.get("proposed_sql"):
+            sql = str(cand["proposed_sql"])
+        else:
+            raise ValueError(f"{c.name}: give a variant or the SQL")
+        sql = check_measure(g, asset, sql)
+        dims_in = (
+            c.dimensions
+            if c.dimensions is not None
+            else items.loads(cand.get("proposed_dimensions_json"), [])
+        )
+        if not dims_in and c.variant and variants.get(c.variant, {}).get("time_column"):
+            dims_in = [variants[c.variant]["time_column"]]
+        dims = [d for d in (_dimension(g, asset, x) for x in dims_in or []) if d]
+        resolved.append((c, sql, dims))
+
+    chosen = ", ".join(f"{c.name} = {c.variant or 'custom SQL'}" for c in choices)
+    rv.approve(
+        "kpi_candidate",
+        candidate_id,
+        actor,
+        note=note or f"certified: {chosen}",
+        edits={"recommended_variant": choices[0].variant or cand["recommended_variant"]},
+    )
+    out: list[Row] = []
+    for c, sql, dims in resolved:
+        kid = kpi_id(asset, c.name)
+        current = items.get_current(g.store, "kpi", kid)
+        definition = c.definition or _default_definition(cand, c, variants)
+        row: Row = {
+            "kpi_id": kid,
+            "name": c.name.strip(),
+            "business_definition": definition,
+            "expression_sql": sql,
+            "expression_dax": None,
+            "source_asset": asset,
+            "dimensions_json": items.dumps(dims),
+            "owner": actor.name,
+            "certified_at": items.now(),
+            "status": Status.APPROVED.value,
+            "confidence": 1.0,
+            "evidence_json": items.dumps(
+                [
+                    f"certified by {actor.name} from candidate {cand['kpi_name']}",
+                    f"chosen: {c.variant or 'custom SQL'}"
+                    + (
+                        f" (used {variants[c.variant]['usage_count']} times)" if c.variant in variants else ""
+                    ),
+                    *([str(cand["diff_summary"])] if cand.get("diff_summary") else []),
+                ]
+            ),
+            "rationale": note,
+            "proposed_by": f"candidate:{candidate_id}",
+            "proposed_at": items.now(),
+            "assigned_role": Role.OWNER.value,
+            "assigned_to": actor.name,
+            "reviewer": actor.name,
+            "reviewed_at": items.now(),
+            "review_note": note,
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        }
+        new = items.add_version(
+            g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="certify"
+        )
+        if rv.on_approved:
+            rv.on_approved("kpi", new)
+        out.append(items.get_current(g.store, "kpi", kid) or new)
+    return out

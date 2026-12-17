@@ -1,0 +1,114 @@
+"""Heuristic answer for ``kpi_differences.v1`` in the fake backend. Reads only the prompt context."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_AGG = {"SUM": "Total", "AVG": "Average", "MIN": "Lowest", "MAX": "Highest", "COUNT": "Number of"}
+_IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
+_KEYWORDS = {
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COUNT",
+    "DISTINCT",
+    "COALESCE",
+    "AND",
+    "OR",
+    "IN",
+    "NOT",
+    "NULL",
+    "IS",
+    "FILTER",
+    "WHERE",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+}
+
+
+def _cols(text: str) -> set[str]:
+    return {w for w in _IDENT.findall(re.sub(r"'[^']*'", "", text)) if w.upper() not in _KEYWORDS}
+
+
+def _human(text: str, names: dict[str, str]) -> str:
+    out = re.sub(r"COALESCE\((\w+), 0\)", r"\1", text)
+    return _IDENT.sub(lambda m: names.get(m.group(0), m.group(0)), out)
+
+
+def _phrase(expr: str, names: dict[str, str]) -> str:
+    m = re.match(r"(\w+)\((DISTINCT\s+)?(.*)\)$", expr.strip(), re.IGNORECASE | re.DOTALL)
+    if not m:
+        return _human(expr, names)
+    agg, distinct, inner = m.group(1).upper(), m.group(2), m.group(3)
+    word = "Number of distinct" if agg == "COUNT" and distinct else _AGG.get(agg, agg.title())
+    inner_h = _human(inner, names).replace(" - ", " minus ").replace(" + ", " plus ")
+    return f"{word} {inner_h}" if inner.strip() != "*" else f"{word} rows"
+
+
+def _differences(base: dict[str, Any], v: dict[str, Any], names: dict[str, str]) -> list[str]:
+    out: list[str] = []
+    b_cols, v_cols = _cols(base["expression"]), _cols(v["expression"])
+    for c in sorted(v_cols - b_cols):
+        sub = re.search(rf"-\s*(COALESCE\()?{re.escape(c)}\b", v["expression"])
+        out.append(f"{'subtract' if sub else 'also use'} {names.get(c, c)}")
+    for c in sorted(b_cols - v_cols):
+        out.append(f"leave out {names.get(c, c)}")
+    if not out and base["expression"] != v["expression"]:
+        out.append(f"use {_human(v['expression'], names)}")
+    bf, vf = set(base["filters"]), set(v["filters"])
+    if bf != vf:
+        if vf:
+            out.append("count only rows where " + " and ".join(_human(f, names) for f in sorted(vf)))
+        else:
+            out.append("count every row, with no filter")
+    bt, vt = base.get("time_column"), v.get("time_column")
+    if (bt or "") != (vt or "") and vt:
+        out.append(f"date it by {names.get(vt, vt)}" + (f" instead of {names.get(bt, bt)}" if bt else ""))
+    return out
+
+
+def kpi_differences(ctx: dict[str, Any]) -> dict[str, Any]:
+    variants = ctx.get("variants") or []
+    names = {c: str(m.get("business_name") or c) for c, m in (ctx.get("columns") or {}).items()}
+    base = variants[0]
+    total = sum(int(v["usage_count"]) for v in variants)
+    kpi = str(ctx.get("kpi_name") or "This KPI")
+    head = f"{base['usage_count']} of {total} uses take {_human(base['expression'], names)}"
+    if base["filters"]:
+        head += " where " + " and ".join(_human(f, names) for f in base["filters"])
+    if base.get("time_column"):
+        head += f" by {names.get(base['time_column'], base['time_column'])}"
+    parts = []
+    for v in variants[1:]:
+        d = _differences(base, v, names)
+        if d:
+            parts.append(f"{v['usage_count']} {', '.join(d)}")
+    summary = head + "." + (" " + "; ".join(parts) + "." if parts else " Every use agrees.")
+    definition = f"{kpi}: {_phrase(base['expression'], names)}"
+    if base["filters"]:
+        definition += ", counting only rows where " + " and ".join(_human(f, names) for f in base["filters"])
+    if base.get("time_column"):
+        definition += f", dated by {names.get(base['time_column'], base['time_column'])}"
+    dims: list[str] = []
+    if base.get("time_column"):
+        dims.append(base["time_column"])
+    for v in variants:
+        for gr in v.get("grain") or {}:
+            if "." not in gr and _IDENT.fullmatch(gr) and gr not in dims:
+                dims.append(gr)
+    share = int(base["usage_count"]) / total if total else 1.0
+    return {
+        "diff_summary": summary,
+        "proposed_definition": definition + ".",
+        "proposed_sql": base["sql"],
+        "proposed_dimensions": dims[:4],
+        "recommended_variant": base["variant_id"],
+        "rationale": f"{base['variant_id']} is the most used version ({base['usage_count']} of {total} uses); "
+        "the owner should confirm it matches how the business reports this KPI.",
+        "confidence": round(min(0.9, 0.5 + 0.4 * share), 2),
+    }

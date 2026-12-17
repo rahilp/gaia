@@ -1,0 +1,301 @@
+"""Publish certified KPIs as Unity Catalog metric views (spec 11.6), and catch edits made outside GAIA.
+
+One metric view per source table (``semantics.group_by: fact_table``). Every certified KPI on that table is
+a measure; dimensions are the union of the KPIs' approved dimensions. The YAML template lives only here
+(``build_yaml``) so it is easy to update when the metric view specification changes (DECISIONS D-033).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any
+
+import yaml
+
+from gaia.adapters.base import Row
+from gaia.domain.assets import AssetRef
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.publish import PUBLISHER, PublishStats, text_hash
+from gaia.services.semantics.sql import measure_value
+
+SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
+VIEW_COMMENT = (
+    "KPIs Certified in GAIA. Change them in GAIA, not here: edits made here are flagged for review."
+)
+DRIFT = "gaia:drift"
+DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
+_CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
+
+
+class NotPublishable(RuntimeError):
+    pass
+
+
+def measure_name(kpi_name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", kpi_name.lower()).strip("_")
+
+
+def view_ref(g: Gaia, source_asset: str) -> AssetRef:
+    cfg = g.cfg.semantics
+    if not cfg.metric_view_schema:
+        raise NotPublishable("set semantics.metric_view_schema before publishing KPIs")
+    table = AssetRef.parse(source_asset).table
+    return AssetRef.parse(f"{cfg.metric_view_schema}.{cfg.view_name_template.format(table=table).lower()}")
+
+
+def measure_comment(kpi: Row) -> str:
+    certified = str(kpi.get("certified_at") or items.now())[:10]
+    return f"{kpi['business_definition']} Certified {certified}. Owner: {kpi['owner']}."
+
+
+def measure_entry(kpi: Row) -> dict[str, str]:
+    return {
+        "name": measure_name(str(kpi["name"])),
+        "expr": str(kpi["expression_sql"]),
+        "comment": measure_comment(kpi),
+    }
+
+
+def entry_hash(entry: dict[str, Any] | None) -> str | None:
+    if entry is None:
+        return None
+    keep = {k: str(entry.get(k) or "") for k in ("name", "expr", "comment")}
+    return text_hash(json.dumps(keep, sort_keys=True))
+
+
+def view_kpis(g: Gaia, source_asset: str, including: Row | None = None) -> list[Row]:
+    """Certified KPIs that belong in the view: current and approved or published (plus the one publishing)."""
+    rows = [
+        r
+        for r in g.store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True})
+        if r["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+    ]
+    if including is not None:
+        rows = [r for r in rows if r["kpi_id"] != including["kpi_id"]] + [including]
+    return sorted(rows, key=lambda r: measure_name(str(r["name"])))
+
+
+def build_yaml(source_asset: str, kpis: list[Row]) -> str:
+    dims: dict[str, dict[str, str]] = {}
+    for k in kpis:
+        for d in items.loads(k.get("dimensions_json"), []) or []:
+            if isinstance(d, dict) and d.get("name") and d.get("expr"):
+                dims.setdefault(
+                    str(d["name"]), {k2: str(v) for k2, v in d.items() if k2 in ("name", "expr", "comment")}
+                )
+    owners = sorted({str(k["owner"]) for k in kpis if k.get("owner")})
+    spec: dict[str, Any] = {
+        "version": SPEC_VERSION,
+        "comment": VIEW_COMMENT + (f" Owners: {', '.join(owners)}." if owners else ""),
+        "source": source_asset,
+        "dimensions": list(dims.values()),
+        "measures": [measure_entry(k) for k in kpis],
+    }
+    return str(yaml.safe_dump(spec, sort_keys=False, allow_unicode=True, width=1000))
+
+
+def create_statement(view: AssetRef, yaml_text: str) -> str:
+    """The Databricks statement; the Databricks publisher runs this (spec 11.6, Appendix E.2)."""
+    return f"CREATE OR REPLACE VIEW {view.asset_id}\nWITH METRICS\nLANGUAGE YAML\nAS $$\n{yaml_text}$$"
+
+
+def live_measures(g: Gaia, view: AssetRef) -> dict[str, dict[str, Any]] | None:
+    text = g.publisher.get_metric_view(view)
+    if text is None:
+        return None
+    try:
+        spec = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return {}
+    return {str(m.get("name")): m for m in spec.get("measures") or [] if isinstance(m, dict)}
+
+
+def _close(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is b
+    try:
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-6)
+    except (TypeError, ValueError):
+        return bool(a == b)
+
+
+# --- drift -------------------------------------------------------------------------------------------------
+def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
+    """Record a drift event and propose the platform's version for the owner (spec 8.9 applied to KPIs)."""
+    view = view_ref(g, str(row["source_asset"]))
+    live_text = json.dumps(live, sort_keys=True, default=str) if live is not None else None
+    g.store.insert(
+        "gaia_drift_events",
+        [
+            {
+                "drift_id": items.new_id(),
+                "entity_type": "kpi",
+                "entity_id": row["kpi_id"],
+                "platform_value": live_text,
+                "gaia_value": json.dumps(measure_entry(row), sort_keys=True),
+                "changed_by": g.publisher.last_changed_by(view),
+                "detected_at": items.now(),
+                "status": "open",
+            }
+        ],
+    )
+    if row["status"] == Status.PUBLISHED.value:
+        items.set_status(g.store, "kpi", row, Status.DRIFTED, actor=DRIFT, actor_type=ActorType.SERVICE)
+    who = g.publisher.last_changed_by(view) or "unknown"
+    proposal = dict(row)
+    if live is not None:
+        proposal.update(
+            expression_sql=str(live.get("expr") or row["expression_sql"]),
+            business_definition=_CERT.sub("", str(live.get("comment") or "")).strip()
+            or row["business_definition"],
+        )
+    proposal.update(
+        status=Status.PROPOSED.value,
+        confidence=1.0,
+        evidence_json=items.dumps(
+            [
+                DRIFT_QUESTION,
+                f"in the metric view now: {live.get('expr')!r}" if live else "the measure was removed",
+                f"certified: {row['expression_sql']!r}",
+                f"changed by: {who}",
+            ]
+        ),
+        rationale=DRIFT_QUESTION,
+        proposed_by=f"drift:{who}",
+        proposed_at=items.now(),
+        assigned_role=Role.OWNER.value,
+        assigned_to=row["owner"],
+        reviewer=None,
+        reviewed_at=None,
+        review_note=None,
+        published_at=None,
+        published_hash=None,
+        publish_error=None,
+    )
+    current = items.get_current(g.store, "kpi", row["kpi_id"])
+    return items.add_version(
+        g.store, "kpi", current, proposal, actor=DRIFT, actor_type=ActorType.SERVICE, action="drift_proposal"
+    )
+
+
+def detect_drift(g: Gaia) -> list[str]:
+    """Every published KPI whose measure in its metric view no longer matches what GAIA published."""
+    events: list[str] = []
+    rows = g.store.select("gaia_kpis", {"is_current": True, "status": Status.PUBLISHED.value})
+    views: dict[str, dict[str, dict[str, Any]] | None] = {}
+    for row in rows:
+        view = view_ref(g, str(row["source_asset"]))
+        if view.asset_id not in views:
+            views[view.asset_id] = live_measures(g, view)
+        live = (views[view.asset_id] or {}).get(measure_name(str(row["name"])))
+        if entry_hash(live) == row["published_hash"]:
+            continue
+        detect_kpi_drift(g, row, live)
+        events.append(f"{view.asset_id}#{measure_name(str(row['name']))}")
+    return events
+
+
+# --- publish -----------------------------------------------------------------------------------------------
+def _reviewed(g: Gaia, kpi_id: str, live: dict[str, Any] | None) -> bool:
+    live_text = json.dumps(live, sort_keys=True, default=str) if live is not None else None
+    return any(
+        e["platform_value"] == live_text and e["status"] in ("open", "resolved")
+        for e in g.store.select("gaia_drift_events", {"entity_id": kpi_id})
+    )
+
+
+def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    stats = stats or PublishStats()
+    try:
+        view = view_ref(g, str(row["source_asset"]))
+    except NotPublishable as e:
+        return _fail(g, row, stats, str(e))
+    # Rewriting the view must not overwrite anyone's unreviewed edit, to this KPI or another on the view.
+    pending = [
+        r
+        for r in g.store.select("gaia_kpis", {"source_asset": row["source_asset"], "is_current": True})
+        if r["kpi_id"] != row["kpi_id"]
+        and str(r.get("proposed_by") or "").startswith("drift:")
+        and r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+    ]
+    if pending:
+        stats.blocked_by_drift += 1
+        return _fail(
+            g, row, stats, f"waiting for the owner to review an outside edit to {pending[0]['name']}"
+        )
+    kpis = view_kpis(g, str(row["source_asset"]), including=row)
+    live = live_measures(g, view) or {}
+    for k in kpis:
+        published = [h for h in items.history(g.store, "kpi", k["kpi_id"]) if h.get("published_hash")]
+        if not published:
+            continue
+        mine = live.get(measure_name(str(k["name"])))
+        if entry_hash(mine) == published[-1]["published_hash"] or _reviewed(g, str(k["kpi_id"]), mine):
+            continue
+        stats.blocked_by_drift += 1
+        current = items.get_current(g.store, "kpi", k["kpi_id"]) or k
+        detect_kpi_drift(g, current, mine)
+        return row
+    text = build_yaml(str(row["source_asset"]), kpis)
+    try:
+        g.publisher.create_metric_view(view, text)
+        got = g.publisher.measure_value(view, measure_name(str(row["name"])))
+        want = measure_value(g, str(row["source_asset"]), str(row["expression_sql"]))
+    except Exception as e:
+        return _fail(g, row, stats, str(e))
+    if not _close(got, want):
+        return _fail(g, row, stats, f"metric view returns {got}, the certified SQL returns {want}")
+    entry = measure_entry(row)
+    g.store.update(
+        "gaia_drift_events", {"status": "resolved"}, {"entity_id": row["kpi_id"], "status": "open"}
+    )
+    for h in items.history(g.store, "kpi", row["kpi_id"]):
+        if h["status"] in (Status.PUBLISHED.value, Status.DRIFTED.value) and int(h["version"]) != int(
+            row["version"]
+        ):
+            items.set_status(
+                g.store,
+                "kpi",
+                h,
+                Status.SUPERSEDED,
+                actor=PUBLISHER,
+                actor_type=ActorType.SERVICE,
+                check=False,
+            )
+    g.store.insert(
+        "gaia_kpi_publications",
+        [
+            {
+                "kpi_id": row["kpi_id"],
+                "kpi_version": row["version"],
+                "platform": g.cfg.platform,
+                "object_type": "metric_view",
+                "object_ref": f"{view.asset_id}#{entry['name']}",
+                "published_hash": entry_hash(entry),
+                "published_at": items.now(),
+            }
+        ],
+    )
+    stats.published += 1
+    return items.set_status(
+        g.store,
+        "kpi",
+        row,
+        Status.PUBLISHED,
+        actor=PUBLISHER,
+        actor_type=ActorType.SERVICE,
+        extra={"published_at": items.now(), "published_hash": entry_hash(entry), "publish_error": None},
+    )
+
+
+def _fail(g: Gaia, row: Row, stats: PublishStats, error: str) -> Row:
+    g.store.update(
+        "gaia_kpis", {"publish_error": error[:1000]}, {"kpi_id": row["kpi_id"], "version": row["version"]}
+    )
+    stats.failed += 1
+    stats.errors.append(f"{row['name']}: {error}")
+    return {**row, "publish_error": error[:1000]}
