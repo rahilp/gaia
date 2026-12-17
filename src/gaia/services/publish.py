@@ -1,0 +1,140 @@
+"""Publisher (spec 8.8): writes approved items to the platform catalog."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.adapters.base import Row
+from gaia.domain.assets import AssetRef
+from gaia.domain.enums import ActorType, Status
+from gaia.services import items
+from gaia.services.container import Gaia
+
+log = logging.getLogger(__name__)
+
+PUBLISHER = "gaia:publisher"
+
+
+def text_hash(text: str | None) -> str | None:
+    return None if text is None else hashlib.sha256(text.encode()).hexdigest()
+
+
+def comment_text(template: str, row: Row) -> str:
+    fields = {k: ("" if v is None else v) for k, v in row.items()}
+    return template.format(**fields).strip()
+
+
+@dataclass
+class PublishStats:
+    published: int = 0
+    failed: int = 0
+    blocked_by_drift: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def _last_published_hash(g: Gaia, item_type: str, item_id: str) -> str | None:
+    hist = items.history(g.store, item_type, item_id)
+    for h in reversed(hist):
+        if h.get("published_hash"):
+            return str(h["published_hash"])
+    return None
+
+
+def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    stats = stats or PublishStats()
+    asset = AssetRef.parse(row["asset_id"])
+    text = comment_text(g.cfg.publish.comment_template, row)
+    # Never overwrite a platform value someone changed outside GAIA: that goes through drift first.
+    last_hash = _last_published_hash(g, "column_meaning", row["meaning_id"])
+    if last_hash:
+        live = g.publisher.get_column_comment(asset, row["column_name"])
+        if text_hash(live) != last_hash and text_hash(live) != text_hash(text):
+            # Allowed only when a person already reviewed this exact platform value as a drift proposal
+            # (kept it or restored the approved one).
+            known = [
+                e
+                for e in g.store.select("gaia_drift_events", {"entity_id": row["meaning_id"]})
+                if e["platform_value"] == live and e["status"] in ("open", "resolved")
+            ]
+            if not known:
+                from gaia.services.drift import detect_item_drift
+
+                stats.blocked_by_drift += 1
+                detect_item_drift(g, "column_meaning", row, live)
+                return row
+            g.store.update(
+                "gaia_drift_events",
+                {"status": "resolved"},
+                {"entity_id": row["meaning_id"], "status": "open"},
+            )
+    try:
+        g.publisher.set_column_comment(asset, row["column_name"], text)
+        if g.cfg.publish.write_tags:
+            tags = {"gaia_semantic_type": row.get("semantic_type") or "", "gaia_pii": row.get("pii") or ""}
+            g.publisher.set_column_tags(asset, row["column_name"], {k: v for k, v in tags.items() if v})
+    except Exception as e:
+        g.store.update(
+            "gaia_column_meanings",
+            {"publish_error": str(e)[:1000]},
+            {"meaning_id": row["meaning_id"], "version": row["version"]},
+        )
+        stats.failed += 1
+        stats.errors.append(f"{row['asset_id']}.{row['column_name']}: {e}")
+        return row
+    g.store.update(
+        "gaia_drift_events", {"status": "resolved"}, {"entity_id": row["meaning_id"], "status": "open"}
+    )
+    # The previously published version (if any) is now superseded.
+    for h in items.history(g.store, "column_meaning", row["meaning_id"]):
+        if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):
+            items.set_status(
+                g.store, "column_meaning", h, Status.SUPERSEDED, actor=PUBLISHER, actor_type=ActorType.SERVICE
+            )
+    stats.published += 1
+    return items.set_status(
+        g.store,
+        "column_meaning",
+        row,
+        Status.PUBLISHED,
+        actor=PUBLISHER,
+        actor_type=ActorType.SERVICE,
+        extra={"published_at": items.now(), "published_hash": text_hash(text), "publish_error": None},
+    )
+
+
+PUBLISHERS = {"column_meaning": publish_column_meaning}
+
+
+def publish_item(g: Gaia, item_type: str, row: Row) -> Row:
+    fn = PUBLISHERS.get(item_type)
+    if fn is None:
+        return row  # this item type has nothing to write to the platform (yet)
+    return fn(g, row)
+
+
+def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStats:
+    """The sweep: every current ``approved`` item that isn't published yet (spec 8.10, every 15 minutes)."""
+    stats = PublishStats()
+    for item_type, fn in PUBLISHERS.items():
+        if item_types and item_type not in item_types:
+            continue
+        t = items.ITEM_TYPES[item_type]
+        rows = g.store.select(t.table, {"is_current": True, "status": Status.APPROVED.value})
+        batch = g.cfg.publish.batch_size
+        for i in range(0, len(rows), batch):
+            for r in rows[i : i + batch]:
+                fn(g, r, stats)
+    return stats
+
+
+def auto_publish_hook(g: Gaia) -> Any:
+    """``on_approved`` callback for ReviewService when ``publish.mode = auto_on_approve``."""
+
+    def hook(item_type: str, row: Row) -> None:
+        if g.cfg.publish.mode == "auto_on_approve":
+            publish_item(g, item_type, row)
+
+    return hook

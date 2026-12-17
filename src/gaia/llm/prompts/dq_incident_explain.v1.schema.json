@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "RuleSpec": {
+      "description": "A quality rule in the Appendix C shape.",
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "severity": {
+          "default": "warn",
+          "enum": [
+            "warn",
+            "error"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "not_null",
+            "unique",
+            "unique_combination",
+            "accepted_values",
+            "range",
+            "pattern",
+            "max_length",
+            "not_future",
+            "column_comparison",
+            "referential",
+            "freshness",
+            "row_count_change",
+            "custom_sql"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "title": "RuleSpec",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``dq_incident_explain.v1``.",
+  "properties": {
+    "likely_cause": {
+      "title": "Likely Cause",
+      "type": "string"
+    },
+    "proposed_rule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuleSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "suggested_action": {
+      "title": "Suggested Action",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "likely_cause",
+    "suggested_action"
+  ],
+  "title": "IncidentExplanation",
+  "type": "object"
+}

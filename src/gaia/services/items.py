@@ -1,0 +1,254 @@
+"""Versioned reviewable items: one registry and a few helpers every module uses (spec 8.4)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from gaia.adapters.base import Row, StateStore
+from gaia.domain.enums import ActorType, Module, Status
+from gaia.domain.review import check_transition
+
+
+@dataclass(frozen=True)
+class ItemType:
+    name: str
+    module: Module
+    table: str
+    id_col: str
+    asset_sql: str  # SQL expression for the queue's `asset` column
+    title_sql: str
+    summary_sql: str
+    editable: tuple[str, ...]
+
+
+ITEM_TYPES: dict[str, ItemType] = {
+    t.name: t
+    for t in [
+        ItemType(
+            "column_meaning",
+            Module.CORE,
+            "gaia_column_meanings",
+            "meaning_id",
+            "asset_id",
+            "column_name",
+            "COALESCE(business_name, '') || ': ' || COALESCE(description, '')",
+            ("business_name", "description", "semantic_type", "unit", "pii"),
+        ),
+        ItemType(
+            "dq_rule",
+            Module.QUALITY,
+            "gaia_dq_rules",
+            "rule_id",
+            "asset_id",
+            "rule_type || COALESCE(' on ' || column_name, '')",
+            "COALESCE(description, '')",
+            ("rule_type", "column_name", "params_json", "severity", "description"),
+        ),
+        ItemType(
+            "map_join",
+            Module.MAPPING,
+            "gaia_map_joins",
+            "join_id",
+            "left_asset",
+            "left_asset || ' -> ' || right_asset",
+            "COALESCE(condition_sql, '')",
+            ("join_type", "condition_sql"),
+        ),
+        ItemType(
+            "mapping",
+            Module.MAPPING,
+            "gaia_mappings",
+            "mapping_id",
+            "target_entity",
+            "target_entity || '.' || target_column",
+            "COALESCE(transform_expr, transform_type)",
+            ("source_refs_json", "transform_type", "transform_expr"),
+        ),
+        ItemType(
+            "map_artifact",
+            Module.MAPPING,
+            "gaia_map_artifacts",
+            "artifact_id",
+            "target_object",
+            "target_entity",
+            "COALESCE(validation_status, '')",
+            ("code", "write_mode", "target_object"),
+        ),
+        ItemType(
+            "kpi_candidate",
+            Module.SEMANTICS,
+            "gaia_kpi_candidates",
+            "candidate_id",
+            "kpi_name",
+            "kpi_name",
+            "COALESCE(diff_summary, '')",
+            ("proposed_definition", "proposed_sql", "proposed_dimensions_json", "recommended_variant"),
+        ),
+        ItemType(
+            "kpi",
+            Module.SEMANTICS,
+            "gaia_kpis",
+            "kpi_id",
+            "source_asset",
+            "name",
+            "COALESCE(business_definition, '')",
+            ("name", "business_definition", "expression_sql", "dimensions_json"),
+        ),
+    ]
+}
+
+QUEUE_VIEW = "gaia_v_review_queue"
+
+
+def queue_view_sql(store: StateStore, modules: list[str]) -> str:
+    parts = []
+    for t in ITEM_TYPES.values():
+        if t.module.value not in modules:
+            continue
+        parts.append(
+            f"SELECT '{t.module.value}' AS module, '{t.name}' AS item_type, {t.id_col} AS item_id, "
+            f"version, {t.asset_sql} AS asset, {t.title_sql} AS title, {t.summary_sql} AS summary, "
+            f"confidence, status, assigned_role, assigned_to, proposed_at "
+            f"FROM {store.qualified(t.table)} WHERE is_current = true AND status IN ('proposed', 'needs_owner')"
+        )
+    if not parts:
+        raise ValueError("no installed modules with reviewable items")
+    return " UNION ALL ".join(parts)
+
+
+def refresh_queue_view(store: StateStore, modules: list[str]) -> None:
+    store.create_or_replace_view(QUEUE_VIEW, queue_view_sql(store, modules))
+
+
+def installed_modules(store: StateStore) -> list[str]:
+    if not store.table_exists("gaia_install"):
+        return []
+    return sorted({r["module"] for r in store.select("gaia_install", {"status": "installed"})})
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, default=str)
+
+
+def loads(value: Any, default: Any = None) -> Any:
+    if value in (None, ""):
+        return default
+    if isinstance(value, list | dict):
+        return value
+    return json.loads(value)
+
+
+def audit(
+    store: StateStore,
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    before: Any = None,
+    after: Any = None,
+) -> None:
+    store.insert(
+        "gaia_audit_log",
+        [
+            {
+                "event_id": new_id(),
+                "event_at": now(),
+                "actor": actor,
+                "actor_type": ActorType(actor_type).value,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "action": action,
+                "before_json": dumps(before) if before is not None else None,
+                "after_json": dumps(after) if after is not None else None,
+            }
+        ],
+    )
+
+
+def get_current(store: StateStore, item_type: str, item_id: str) -> Row | None:
+    t = ITEM_TYPES[item_type]
+    rows = store.select(t.table, {t.id_col: item_id, "is_current": True})
+    return rows[0] if rows else None
+
+
+def history(store: StateStore, item_type: str, item_id: str) -> list[Row]:
+    t = ITEM_TYPES[item_type]
+    return store.select(t.table, {t.id_col: item_id}, order_by="version")
+
+
+def set_status(
+    store: StateStore,
+    item_type: str,
+    row: Row,
+    status: Status,
+    *,
+    actor: str,
+    actor_type: ActorType | str = ActorType.USER,
+    extra: Row | None = None,
+    check: bool = True,
+) -> Row:
+    t = ITEM_TYPES[item_type]
+    if check:
+        check_transition(row["status"], status)
+    values: Row = {"status": status.value, **(extra or {})}
+    store.update(t.table, values, {t.id_col: row[t.id_col], "version": row["version"]})
+    after = {**row, **values}
+    audit(
+        store,
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=item_type,
+        entity_id=row[t.id_col],
+        action=f"status:{status.value}",
+        before={"status": row["status"], "version": row["version"]},
+        after={k: after[k] for k in ("status", "version", *values.keys()) if k in after},
+    )
+    return after
+
+
+def add_version(
+    store: StateStore,
+    item_type: str,
+    previous: Row | None,
+    new_row: Row,
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    action: str,
+) -> Row:
+    """Insert ``new_row`` as the current version; the previous current version stays as history."""
+    t = ITEM_TYPES[item_type]
+    if previous is not None:
+        store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
+        new_row[t.id_col] = previous[t.id_col]
+        new_row["version"] = int(previous["version"]) + 1
+    else:
+        new_row.setdefault(t.id_col, new_id())
+        new_row["version"] = 1
+    new_row["is_current"] = True
+    store.insert(t.table, [new_row])
+    audit(
+        store,
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=item_type,
+        entity_id=new_row[t.id_col],
+        action=action,
+        before={"version": previous["version"], "status": previous["status"]} if previous else None,
+        after={k: v for k, v in new_row.items() if k not in ("evidence_json", "alternatives_json")},
+    )
+    return new_row

@@ -1,0 +1,14 @@
+# Golden KPI variants planted in the query log (spec 15.1 / 11.8).
+kpis:
+  revenue:
+    variants:
+      - { id: gross_by_order_date,   expression: "SUM(AMT)",                          time_column: C_O_D,  queries: 30 }
+      - { id: net_of_refunds,        expression: "SUM(AMT - COALESCE(RFND_AMT, 0))", time_column: C_O_D,  queries: 20 }
+      - { id: excluding_tax,         expression: "SUM(AMT - TAX_AMT)",                time_column: C_O_D,  queries: 12 }
+      - { id: gross_by_invoice_date, expression: "SUM(AMT)",                          time_column: INV_DT, queries: 8 }
+    differences: "Variants differ on whether refunds are subtracted, whether tax is excluded, and whether revenue is dated by order date or invoice date."
+  active_members:
+    variants:
+      - { id: status_a_only,  expression: "COUNT(DISTINCT MBR_ID)", filter: "MBR_STS_CD = 'A'",         queries: 15 }
+      - { id: status_a_or_f,  expression: "COUNT(DISTINCT MBR_ID)", filter: "MBR_STS_CD IN ('A', 'F')", queries: 8 }
+    differences: "One variant counts only status A members; the other also counts frozen (F) members as active."

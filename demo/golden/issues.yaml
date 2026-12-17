@@ -1,0 +1,17 @@
+# The 10 planted quality issues (spec 15.1) and the rule types that should catch each one.
+issues:
+  - { id: 1,  asset: gaia_demo.crm.mbr_mstr, column: MBR_ID,   issue: "0.5% null member IDs",          catch_with: [not_null] }
+  - { id: 2,  asset: gaia_demo.pos.txn_hdr,  column: TXN_ID,   issue: "40 duplicate transaction IDs",  catch_with: [unique] }
+  - { id: 3,  asset: gaia_demo.pos.txn_hdr,  column: C_O_D,    issue: "order dates in the future",     catch_with: [not_future] }
+  - { id: 4,  asset: gaia_demo.pos.txn_hdr,  column: SHP_DT,   issue: "ship date before order date",   catch_with: [column_comparison] }
+  - { id: 5,  asset: gaia_demo.crm.mbr_addr, column: ST_CD,    issue: "invalid state codes XX/ZZ/QQ",  catch_with: [accepted_values] }
+  - { id: 6,  asset: gaia_demo.pos.txn_hdr,  column: AMT,      issue: "negative amounts",              catch_with: [range] }
+  - { id: 7,  asset: gaia_demo.pos.txn_hdr,  column: RFND_AMT, issue: "refund greater than amount",    catch_with: [column_comparison, custom_sql] }
+  - { id: 8,  asset: gaia_demo.pos.txn_hdr,  column: LOC_NO,   issue: "orphan locations 901-905",      catch_with: [referential] }
+  - { id: 9,  asset: gaia_demo.crm.mbr_addr, column: ZIP5,     issue: "4-digit ZIP codes",             catch_with: [pattern, max_length] }
+  - { id: 10, asset: gaia_demo.erp.loc,      column: LOAD_TS,  issue: "no load for 10 days",           catch_with: [freshness] }
+anomaly_injection:
+  asset: gaia_demo.crm.mbr_addr
+  column: ZIP5
+  baseline_null_rate: 0.01
+  injected_null_rate: 0.20

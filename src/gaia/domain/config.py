@@ -1,0 +1,117 @@
+"""``gaia.yaml`` (spec 8.2 and Appendix A)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+from gaia.domain.assets import Scope
+
+
+class StateConfig(BaseModel):
+    catalog: str = "main"
+    schema_: str = Field(default="gaia", alias="schema")
+    model_config = {"populate_by_name": True}
+
+
+class ContextConfig(BaseModel):
+    query_history_days: int = 90
+    lineage_hops: int = 1
+
+
+class ProfileConfig(BaseModel):
+    max_rows: int = 5_000_000
+    top_k_values: int = Field(default=20, le=20)
+    # Below this many rows use exact COUNT(DISTINCT); above it, approx_count_distinct (spec 8.5).
+    exact_distinct_max_rows: int = 1_000_000
+
+
+class LLMConfig(BaseModel):
+    backend: Literal["databricks", "fake"] = "databricks"
+    chat_endpoint: str = ""
+    embed_endpoint: str = ""
+    max_columns_per_call: int = 60
+    max_tokens_per_run: int = 2_000_000
+    max_tokens_per_month: int = 20_000_000
+    concurrency: int = 4
+    # Not in Appendix A: USD per 1k tokens, used for the estimated cost in gaia_llm_calls (DECISIONS D-005).
+    cost_per_1k_input: float = 0.0
+    cost_per_1k_output: float = 0.0
+    fake_responses_dir: str | None = None
+
+
+class PrivacyConfig(BaseModel):
+    send_samples: bool = True
+    max_sample_values: int = Field(default=20, le=20)
+    max_value_chars: int = 200
+    mask_pii: bool = True
+    honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive"])
+
+
+class ReviewConfig(BaseModel):
+    high_confidence: float = 0.85
+    owner_threshold: float = 0.5
+    close_alternative_gap: float = 0.15
+    bulk_approve_min_confidence: float = 0.9
+
+
+class PublishConfig(BaseModel):
+    mode: Literal["auto_on_approve", "manual"] = "auto_on_approve"
+    comment_template: str = "{business_name}: {description}"
+    write_tags: bool = False
+    governed_mode: bool = False
+    batch_size: int = 50
+
+
+class QualityConfig(BaseModel):
+    max_dryrun_fail_rate: float = 0.20
+    anomaly_window_runs: int = 14
+    anomaly_z: float = 4.0
+    score_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "completeness": 0.25,
+            "validity": 0.25,
+            "uniqueness": 0.2,
+            "consistency": 0.15,
+            "timeliness": 0.15,
+        }
+    )
+    notify_webhook: str = ""
+
+
+class SemanticsConfig(BaseModel):
+    metric_view_schema: str = ""
+    group_by: Literal["fact_table", "subject_area"] = "fact_table"
+
+
+class RoleGrant(BaseModel):
+    principal: str
+    role: Literal["admin", "engineer", "owner", "viewer"]
+    scope: str = "*"
+
+
+class GaiaConfig(BaseModel):
+    platform: Literal["databricks"] = "databricks"
+    # Which adapter set to use. "local" = SQLite + local Spark, for tests and demos (DECISIONS D-003).
+    adapter: Literal["databricks", "local"] = "databricks"
+    state: StateConfig = Field(default_factory=StateConfig)
+    scope: Scope = Field(default_factory=Scope)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+    profile: ProfileConfig = Field(default_factory=ProfileConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
+    publish: PublishConfig = Field(default_factory=PublishConfig)
+    quality: QualityConfig = Field(default_factory=QualityConfig)
+    semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
+    roles: list[RoleGrant] = Field(default_factory=list)
+    modules: list[str] = Field(default_factory=list)
+
+
+def load_config(path: str | Path) -> GaiaConfig:
+    with open(path) as fh:
+        raw = yaml.safe_load(fh) or {}
+    return GaiaConfig.model_validate(raw)

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gaia"
+version = "0.1.0"
+description = "GAIA: AI-first data modernization accelerator for Databricks (Insight Global Data Solutions)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary - Insight Global" }
+dependencies = [
+  "pydantic>=2.7,<3",
+  "sqlglot>=25",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+local = ["pyspark>=3.5,<4", "pandas>=2", "pyarrow>=14", "numpy>=1.26"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML"]
+
+[project.scripts]
+gaia = "gaia.cli:main"
+core_setup = "gaia.jobs.core:setup_main"
+core_discover = "gaia.jobs.core:discover_main"
+core_profile = "gaia.jobs.core:profile_main"
+core_infer = "gaia.jobs.core:infer_main"
+core_publish = "gaia.jobs.core:publish_main"
+core_drift = "gaia.jobs.core:drift_main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gaia"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["spark: needs a local Spark session (slower)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests", "demo"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+packages = ["gaia"]
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["gaia.domain.*", "gaia.services.*", "gaia.llm.*"]
+disallow_untyped_defs = true

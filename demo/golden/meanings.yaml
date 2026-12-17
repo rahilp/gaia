@@ -1,0 +1,55 @@
+# Expected column meanings for the Crunchy Fit demo (spec 15.1).
+# A proposal matches when its semantic_type is in `types` and its normalized business_name is one of
+# `names` (case, spaces, punctuation ignored). `ambiguous: true` columns must land in needs_owner.
+gaia_demo.crm.mbr_mstr:
+  MBR_ID:     { names: [Member ID], types: [identifier] }
+  FST_NM:     { names: [First Name, Member First Name], types: [name] }
+  LST_NM:     { names: [Last Name, Member Last Name], types: [name] }
+  C_EML:      { names: [Email, Email Address, Member Email], types: [email] }
+  MBR_STS_CD: { names: [Member Status, Member Status Code], types: [code, category] }
+  JN_DT:      { names: [Join Date, Member Join Date, Member Since], types: [date] }
+  HM_LOC_NO:  { names: [Home Location, Home Location Number, Home Club, Home Club ID, Home Location ID], types: [foreign_key] }
+  CUST_NO:    { names: [Customer Number, ERP Customer Number, Customer ID], types: [foreign_key] }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_demo.crm.mbr_addr:
+  MBR_ID:     { names: [Member ID], types: [identifier, foreign_key] }
+  ADDR_LN1:   { names: [Address Line 1, Street Address], types: [address] }
+  CTY:        { names: [City], types: [address] }
+  ST_CD:      { names: [State, State Code], types: [code, address] }
+  ZIP5:       { names: [ZIP Code, Zip, Postal Code], types: [code, address] }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_demo.pos.txn_hdr:
+  TXN_ID:     { names: [Transaction ID], types: [identifier] }
+  MBR_ID:     { names: [Member ID], types: [foreign_key] }
+  LOC_NO:     { names: [Location ID, Location Number, Location], types: [foreign_key] }
+  C_O_D:      { names: [Order Date, Customer Order Date], types: [date] }
+  SHP_DT:     { names: [Ship Date], types: [date] }
+  INV_DT:     { names: [Invoice Date], types: [date] }
+  AMT:        { names: [Amount, Transaction Amount], types: [amount] }
+  TAX_AMT:    { names: [Tax Amount], types: [amount] }
+  RFND_AMT:   { names: [Refund Amount], types: [amount] }
+  PMT_TYP:    { names: [Payment Type], types: [code, category] }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_demo.pos.txn_dtl:
+  TXN_ID:     { names: [Transaction ID], types: [foreign_key, identifier] }
+  LN_NO:      { names: [Line Number], types: [identifier, quantity] }
+  SKU:        { names: [Product SKU, SKU], types: [code, identifier] }
+  QTY:        { names: [Quantity], types: [quantity] }
+  UNIT_PRC:   { names: [Unit Price], types: [amount] }
+  DT1:        { names: [Line Order Date, Order Date], types: [date] }
+  DT2:        { names: [Line Ship Date, Ship Date], types: [date] }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_demo.erp.cust:
+  CUST_NO:    { names: [Customer Number, Customer ID], types: [identifier] }
+  CUST_NM:    { names: [Customer Name], types: [name] }
+  REGION:     { names: [Region], types: [category, code] }
+  OPEN_DT:    { names: [Account Open Date, Open Date], types: [date] }
+  STATUS:     { names: [Customer Status, Account Status], types: [code, category], ambiguous: true }
+  CD2:        { names: [Customer Type, Channel Code], types: [code, category], ambiguous: true }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_demo.erp.loc:
+  LOC_NO:     { names: [Location ID, Location Number, Store ID], types: [identifier] }
+  LOC_NM:     { names: [Location Name, Store Name], types: [name] }
+  REGION:     { names: [Region], types: [category, code] }
+  OPEN_DT:    { names: [Open Date, Location Open Date, Opened On], types: [date] }
+  LOAD_TS:    { names: [Load Timestamp, Load Time], types: [timestamp] }

@@ -1,0 +1,79 @@
+# GAIA
+
+**AI-first data modernization accelerator for Databricks.** Insight Global Data Solutions.
+
+GAIA installs into a customer's own Databricks workspace and does the slow, manual parts of data
+modernization with AI, while people stay in control: **AI drafts, people approve.** Nothing is published
+and no data changes until a named person says yes, and approved rules run as plain code with no AI in
+the execution path.
+
+| Part | What it does | Status |
+|---|---|---|
+| **Core** | Reads catalog, lineage and query history; infers what every column means with confidence and evidence; one review and approval flow; writes approved meanings back to Unity Catalog; catches drift | **M0 done locally** |
+| Data Quality | Drafts rules, runs approved rules deterministically, scores, explains anomalies | Phase B |
+| Data Mapping | Proposes source-to-target mappings and joins, writes and validates the transform code | Phase B |
+| Semantic Definitions | Finds KPI variants across queries and reports, gets one approved, publishes a metric view | Phase B |
+
+The full brief is [`docs/GAIA_PRD_and_Build_Spec.md`](docs/GAIA_PRD_and_Build_Spec.md); the build
+plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are in
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+## Quick start (local, no workspace needed)
+
+Needs Python 3.11+ and Java 17+ (for local Spark).
+
+```bash
+make venv          # .venv with gaia[local,dev]
+make check         # ruff, mypy, pytest (unit, contract, e2e)
+make demo-local    # generate "Crunchy Fit" demo data, run Core end to end, score against golden files
+```
+
+Step by step with the CLI:
+
+```bash
+make demo-data
+G="gaia --config demo/gaia.local.yaml --data-dir demo/data --state .gaia/state.db"
+$G setup && $G discover && $G profile && $G infer
+$G queue                                   # everything waiting for review
+$G queue --role owner                      # questions for business owners
+$G approve <item_id> --as you@x --groups data-engineers@crunchyfit.example
+$G drift
+```
+
+## How it fits together
+
+```
+src/gaia/
+  domain/        pydantic models, review contract, config. No platform code.
+  services/      profiling, context packets, meaning inference, review, publish, drift. No platform code.
+  readers/       query history parsing (sqlglot)
+  llm/           gateway (validation, retry, budgets, call log), prompt templates + JSON schemas, backends
+  adapters/      base protocols; local (SQLite + local Spark + simulated catalog); databricks (M1)
+  migrations/    additive DDL per dialect and module
+  jobs/          job entry points used by the Databricks bundles
+demo/            synthetic messy data generator, golden files, demo runner
+tests/           unit, contract (same suite for every adapter), e2e (local, fake LLM)
+```
+
+Everything platform-specific sits behind `adapters/base.py` (`StateStore`, `Engine`, `ContextCollector`,
+`Publisher`, `Runtime`), so shared logic never imports Databricks or Spark, and a second platform can
+be added later without touching it. A test enforces this.
+
+## Data and model calls
+
+- GAIA runs inside the customer's workspace; model calls go only to the model serving endpoints named in
+  `gaia.yaml` (`llm.chat_endpoint`, `llm.embed_endpoint`). Customers list those endpoints and where they
+  are hosted for their security review.
+- Before any model call, values in PII-tagged or personal-looking columns (names, addresses, emails,
+  phones, ZIP, city) and values that look like emails, phones, SSNs or card numbers are replaced by their
+  pattern shape (`aaaa@aaaa.aaa`). At most 20 values per column, 200 characters each.
+  `privacy.send_samples: false` sends only stats and pattern shapes.
+- Every model call is logged in `gaia_llm_calls` with tokens, latency and estimated cost, and a hash of
+  the prompt, never the prompt itself.
+
+## Local fake model
+
+Tests and the local demo use `llm/backends/fake.py`: canned responses where they exist (recorded from
+a real dev run with `RecordingBackend`), otherwise a deterministic heuristic that reads only the prompt's
+context block. Its accuracy on the demo says the context carries the right evidence; real-model accuracy
+is measured on Databricks in M1.

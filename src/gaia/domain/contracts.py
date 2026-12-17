@@ -1,0 +1,93 @@
+"""Output contracts for the module prompts (Appendix D.2 to D.5).
+
+They live in ``gaia.domain`` so the JSON schema files in ``llm/prompts`` can be generated from one source
+and every module validates model output the same way.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+RuleType = Literal[
+    "not_null",
+    "unique",
+    "unique_combination",
+    "accepted_values",
+    "range",
+    "pattern",
+    "max_length",
+    "not_future",
+    "column_comparison",
+    "referential",
+    "freshness",
+    "row_count_change",
+    "custom_sql",
+]
+Severity = Literal["warn", "error"]
+
+
+class RuleSpec(BaseModel):
+    """A quality rule in the Appendix C shape."""
+
+    id: str
+    type: RuleType
+    column: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    severity: Severity = "warn"
+    description: str | None = None
+
+
+class DraftedRule(RuleSpec):
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class DQRulesResponse(BaseModel):
+    """Output of ``dq_rules.v1``."""
+
+    rules: list[DraftedRule]
+
+
+TransformType = Literal[
+    "direct", "cast", "rename", "concat", "split", "lookup", "derive", "constant", "default", "unmapped"
+]
+
+
+class MappingDecision(BaseModel):
+    target_column: str
+    source_refs: list[str] = Field(default_factory=list)
+    transform_type: TransformType
+    transform_expr: str | None = None
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    question_for_owner: str | None = None
+
+
+class MappingsResponse(BaseModel):
+    """Output of ``mappings.v1``."""
+
+    target_entity: str
+    mappings: list[MappingDecision]
+
+
+class KPIDifferencesResponse(BaseModel):
+    """Output of ``kpi_differences.v1``."""
+
+    diff_summary: str
+    proposed_definition: str
+    proposed_sql: str
+    proposed_dimensions: list[str] = Field(default_factory=list)
+    recommended_variant: str
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class IncidentExplanation(BaseModel):
+    """Output of ``dq_incident_explain.v1``."""
+
+    summary: str
+    likely_cause: str
+    suggested_action: str
+    proposed_rule: RuleSpec | None = None

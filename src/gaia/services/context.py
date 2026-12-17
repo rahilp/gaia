@@ -1,0 +1,163 @@
+"""Build context packets (spec 8.5) and turn them into model-ready, masked prompt context."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from gaia.domain.assets import AssetRef, ContextPacket, KnownMeaning, QueryUsage, TableSchema
+from gaia.domain.config import PrivacyConfig
+from gaia.domain.enums import Status
+from gaia.readers.query_history import analyze_statements
+from gaia.services.container import Gaia
+from gaia.services.masking import column_is_sensitive, mask_top_values
+from gaia.services.profiling import profile_from_rows
+
+APPROVED = [Status.APPROVED.value, Status.PUBLISHED.value]
+
+
+class SchemaCache:
+    """Describe each table once per job; used to qualify columns in query history."""
+
+    def __init__(self, g: Gaia) -> None:
+        self.g = g
+        self._cache: dict[str, TableSchema | None] = {}
+
+    def get(self, asset_id: str) -> TableSchema | None:
+        key = asset_id.lower()
+        if key not in self._cache:
+            try:
+                self._cache[key] = self.g.collector.describe(AssetRef.parse(asset_id))
+            except Exception:
+                self._cache[key] = None
+        return self._cache[key]
+
+    def columns(self, asset_id: str) -> dict[str, str] | None:
+        s = self.get(asset_id)
+        return {c.name: c.data_type for c in s.columns} if s else None
+
+
+def query_usage(g: Gaia, asset: AssetRef, schemas: SchemaCache) -> QueryUsage:
+    records = g.collector.query_history(asset, g.cfg.context.query_history_days)
+    usage = analyze_statements(records, schemas.columns, default_catalog=asset.catalog)
+    return usage.get(asset.asset_id.lower(), QueryUsage())
+
+
+def approved_meanings(g: Gaia) -> list[dict[str, Any]]:
+    return g.store.select("gaia_column_meanings", {"is_current": True, "status": APPROVED})
+
+
+def known_meanings_for(
+    g: Gaia, packet_asset: AssetRef, schema: TableSchema, approved: list[dict[str, Any]], lineage_edges: Any
+) -> dict[str, list[KnownMeaning]]:
+    """Approved meanings of related columns: same column name elsewhere, and upstream via lineage."""
+    by_col: dict[str, list[dict[str, Any]]] = {}
+    for m in approved:
+        by_col.setdefault(str(m["column_name"]).lower(), []).append(m)
+    by_ref = {f"{m['asset_id']}.{m['column_name']}".lower(): m for m in approved}
+    out: dict[str, list[KnownMeaning]] = {}
+    for col in schema.columns:
+        facts: list[KnownMeaning] = []
+        for e in lineage_edges.upstream_of(packet_asset.asset_id, col.name):
+            up = by_ref.get(f"{e.source_asset}.{e.source_column}".lower())
+            if up:
+                facts.append(_km(up, "upstream"))
+        for m in by_col.get(col.name.lower(), []):
+            if str(m["asset_id"]).lower() != packet_asset.asset_id.lower():
+                facts.append(_km(m, "same_column_name"))
+        if facts:
+            out[col.name] = facts[:3]
+    return out
+
+
+def _km(m: dict[str, Any], relation: str) -> KnownMeaning:
+    return KnownMeaning(
+        source=f"{m['asset_id']}.{m['column_name']}",
+        relation=relation,
+        business_name=m["business_name"],
+        description=m["description"] or "",
+        semantic_type=m["semantic_type"] or "other",
+    )
+
+
+def build_packet(g: Gaia, asset: AssetRef, schemas: SchemaCache | None = None) -> ContextPacket:
+    schemas = schemas or SchemaCache(g)
+    schema = schemas.get(asset.asset_id) or g.collector.describe(asset)
+    profile = profile_from_rows(asset, g.store.select("gaia_profiles", {"asset_id": asset.asset_id}))
+    lineage = g.collector.lineage(asset, g.cfg.context.lineage_hops)
+    usage = query_usage(g, asset, schemas)
+    known = known_meanings_for(g, asset, schema, approved_meanings(g), lineage)
+    return ContextPacket(schema_=schema, profile=profile, lineage=lineage, usage=usage, known_meanings=known)
+
+
+def prompt_context(
+    packet: ContextPacket,
+    privacy: PrivacyConfig,
+    columns: list[str] | None = None,
+    approved_types: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The JSON a model sees for one table. Applies masking and sample limits."""
+    approved_types = approved_types or {}
+    wanted = {c.lower() for c in columns} if columns else None
+    asset_id = packet.asset.asset_id
+    cols_out = []
+    for col in packet.schema_.columns:
+        if wanted is not None and col.name.lower() not in wanted:
+            continue
+        prof = packet.profile.column(col.name) if packet.profile else None
+        sensitive = column_is_sensitive(col, privacy, approved_types.get(col.name.lower()))
+        is_string = col.data_type.lower().startswith(("string", "varchar", "char"))
+        entry: dict[str, Any] = {
+            "name": col.name,
+            "data_type": col.data_type,
+            "nullable": col.nullable,
+            "existing_comment": col.comment,
+            "tags": col.tags,
+        }
+        if prof:
+            stats: dict[str, Any] = {
+                "null_pct": prof.null_pct,
+                "distinct_count": prof.distinct_count,
+                "unique_ratio": round(prof.unique_ratio, 4),
+                "type_shares": prof.type_shares,
+            }
+            if not (is_string and (sensitive or not privacy.send_samples)):
+                stats["min"], stats["max"] = prof.min_value, prof.max_value
+            if prof.avg_length is not None:
+                stats["length"] = {"min": prof.min_length, "max": prof.max_length, "avg": prof.avg_length}
+            if prof.quantiles:
+                stats["quantiles"] = prof.quantiles
+            entry["stats"] = stats
+            entry["pattern_shapes"] = [s.model_dump() for s in prof.pattern_shapes]
+            if privacy.send_samples:
+                entry["top_values"] = mask_top_values(
+                    [v.model_dump() for v in prof.top_values], sensitive_column=sensitive, privacy=privacy
+                )
+            entry["values_masked"] = sensitive and privacy.mask_pii
+        u = packet.usage.for_column(col.name)
+        entry["query_usage"] = {
+            "aliases": u.aliases,
+            "expression_aliases": u.expression_aliases,
+            "filters": u.filters,
+            "aggregations": u.aggregations,
+            "group_by_count": u.group_by_count,
+        }
+        entry["lineage_from"] = [
+            f"{e.source_asset}.{e.source_column}" for e in packet.lineage.upstream_of(asset_id, col.name)
+        ]
+        entry["known_meanings"] = [k.model_dump() for k in packet.known_meanings.get(col.name, [])]
+        cols_out.append(entry)
+    return {
+        "table": asset_id,
+        "table_comment": packet.schema_.comment,
+        "row_count": packet.profile.row_count if packet.profile else None,
+        "query_count": packet.usage.query_count,
+        "upstream_tables": packet.lineage.upstream_tables,
+        "downstream_tables": packet.lineage.downstream_tables,
+        "joins_seen": [j.model_dump() for j in packet.usage.joins[:10]],
+        "columns": cols_out,
+    }
+
+
+def packet_size(ctx: dict[str, Any]) -> int:
+    return len(json.dumps(ctx, default=str))

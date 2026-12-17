@@ -1,0 +1,330 @@
+"""Column meaning inference (spec 8.7)."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
+from gaia.domain.review import route_proposal
+from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
+from gaia.llm.templates import render
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+
+log = logging.getLogger(__name__)
+
+PURPOSE = "column_meanings"
+INHERIT_CONFIDENCE = 0.95
+# A current meaning in one of these states is left alone unless the column changed.
+KEEP_STATUSES = {Status.PROPOSED, Status.NEEDS_OWNER, Status.APPROVED, Status.PUBLISHED}
+
+
+@dataclass
+class InferStats:
+    tables: int = 0
+    skipped_cached: int = 0
+    columns_proposed: int = 0
+    columns_inherited: int = 0
+    needs_owner: int = 0
+    ai_failed: int = 0
+    pending_ai: int = 0
+    llm_calls: int = 0
+    budget_exhausted: bool = False
+    errors: list[str] = field(default_factory=list)
+
+
+def _signature(asset_row: dict[str, Any], packet: ContextPacket) -> str:
+    prof = packet.profile.signature() if packet.profile else "noprofile"
+    return f"{packet.schema_.schema_hash()}:{prof}"
+
+
+def _owner_for(g: Gaia, asset_row: dict[str, Any]) -> str:
+    return str(asset_row.get("owner") or g.admin_principal())
+
+
+def _columns_to_infer(schema: TableSchema, current: dict[str, dict[str, Any]], force: bool) -> list[str]:
+    out = []
+    for col in schema.columns:
+        cur = current.get(col.name.lower())
+        if cur is None:
+            out.append(col.name)
+            continue
+        status = Status(cur["status"])
+        if status in (Status.APPROVED, Status.PUBLISHED):
+            if (cur.get("data_type") or "").lower() != col.data_type.lower():
+                out.append(col.name)  # retyped column: propose again, people re-approve
+            continue
+        if (
+            force
+            or status not in KEEP_STATUSES
+            or (cur.get("data_type") or "").lower() != col.data_type.lower()
+        ):
+            out.append(col.name)
+    return out
+
+
+def _base_row(asset_id: str, column: str, data_type: str, proposed_by: str) -> dict[str, Any]:
+    return {
+        "asset_id": asset_id,
+        "column_name": column,
+        "data_type": data_type,
+        "proposed_by": proposed_by,
+        "proposed_at": items.now(),
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+
+
+def inherit_prepass(
+    g: Gaia, packet: ContextPacket, columns: list[str], approved: list[dict[str, Any]]
+) -> dict[str, tuple[dict[str, Any], str]]:
+    """Deterministic matches, no model call: same table+column in another catalog (environment), or a
+    column fed 1:1 by an approved upstream column."""
+    asset = packet.asset
+    by_ref = {f"{m['asset_id']}.{m['column_name']}".lower(): m for m in approved}
+    out: dict[str, tuple[dict[str, Any], str]] = {}
+    for col in columns:
+        for m in approved:
+            aid = str(m["asset_id"]).split(".")
+            if (
+                aid[1:] == [asset.schema_.lower(), asset.table.lower()]
+                and aid[0].lower() != asset.catalog.lower()
+                and str(m["column_name"]).lower() == col.lower()
+            ):
+                out[col] = (
+                    m,
+                    f"inherited from {m['asset_id']}.{m['column_name']} (same table in another environment)",
+                )
+                break
+        if col in out:
+            continue
+        edges = packet.lineage.upstream_of(asset.asset_id, col)
+        if len(edges) == 1:
+            e = edges[0]
+            up = by_ref.get(f"{e.source_asset}.{e.source_column}".lower())
+            if up:
+                out[col] = (up, f"inherited from {e.source_asset}.{e.source_column} (1:1 lineage)")
+    return out
+
+
+def infer_table(
+    g: Gaia,
+    gateway: Gateway,
+    asset_row: dict[str, Any],
+    *,
+    force: bool = False,
+    schemas: SchemaCache | None = None,
+    stats: InferStats | None = None,
+) -> InferStats:
+    stats = stats or InferStats()
+    budget_exhausted = stats.budget_exhausted
+    store, cfg = g.store, g.cfg
+    asset = AssetRef.parse(asset_row["asset_id"])
+    packet = build_packet(g, asset, schemas)
+    sig = _signature(asset_row, packet)
+    current = {
+        str(r["column_name"]).lower(): r
+        for r in store.select("gaia_column_meanings", {"asset_id": asset.asset_id, "is_current": True})
+    }
+    if (
+        not force
+        and asset_row.get("meaning_signature") == sig
+        and all(c.name.lower() in current for c in packet.schema_.columns)
+    ):
+        stats.skipped_cached += 1
+        return stats
+    todo = _columns_to_infer(packet.schema_, current, force)
+    stats.tables += 1
+    owner = _owner_for(g, asset_row)
+    dtypes = {c.name: c.data_type for c in packet.schema_.columns}
+
+    def write(col: str, row: dict[str, Any], action: str, actor_type: ActorType) -> None:
+        items.add_version(
+            store,
+            "column_meaning",
+            current.get(col.lower()),
+            row,
+            actor=row["proposed_by"],
+            actor_type=actor_type,
+            action=action,
+        )
+
+    # 1) deterministic pre-pass
+    approved = store.select("gaia_column_meanings", {"is_current": True, "status": APPROVED})
+    inherited = inherit_prepass(g, packet, todo, approved)
+    for col, (m, why) in inherited.items():
+        row = _base_row(asset.asset_id, col, dtypes[col], "rule:inherit")
+        row.update(
+            business_name=m["business_name"],
+            description=m["description"],
+            semantic_type=m["semantic_type"],
+            unit=m["unit"],
+            pii=m["pii"],
+            alternatives_json="[]",
+            question_for_owner=None,
+            status=Status.PROPOSED.value,
+            confidence=INHERIT_CONFIDENCE,
+            evidence_json=items.dumps([why, f"source status: {m['status']}, version {m['version']}"]),
+            rationale="Deterministic match to an approved meaning; no model call.",
+            assigned_role=Role.ENGINEER.value,
+            assigned_to=None,
+        )
+        write(col, row, "propose:inherit", ActorType.SERVICE)
+        stats.columns_inherited += 1
+    todo = [c for c in todo if c not in inherited]
+
+    # 2) model, in batches of max_columns_per_call
+    approved_types = {
+        str(r["column_name"]).lower(): str(r["semantic_type"])
+        for r in current.values()
+        if r["status"] in APPROVED
+    }
+    size = max(1, cfg.llm.max_columns_per_call)
+    for i in range(0, len(todo), size):
+        batch = todo[i : i + size]
+        if budget_exhausted:
+            _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, "token budget reached", stats)
+            continue
+        ctx = prompt_context(packet, cfg.privacy, batch, approved_types)
+        prompt = render(PURPOSE, ctx)
+        try:
+            resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
+            stats.llm_calls += 1
+        except BudgetExceeded as e:
+            budget_exhausted = True
+            _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, str(e), stats)
+            continue
+        except AIFailed as e:
+            _mark(g, asset.asset_id, batch, dtypes, current, Status.AI_FAILED, str(e), stats)
+            stats.errors.append(str(e))
+            continue
+        got = {p.column_name.lower(): p for p in resp.columns}
+        missing = [c for c in batch if c.lower() not in got]
+        if missing:
+            _mark(
+                g,
+                asset.asset_id,
+                missing,
+                dtypes,
+                current,
+                Status.AI_FAILED,
+                "model skipped the column",
+                stats,
+            )
+        for col in batch:
+            p = got.get(col.lower())
+            if p is None:
+                continue
+            row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
+            write(col, row, "propose:ai", ActorType.AI)
+            stats.columns_proposed += 1
+            if row["status"] == Status.NEEDS_OWNER.value:
+                stats.needs_owner += 1
+    if not budget_exhausted:
+        store.update("gaia_assets", {"meaning_signature": sig}, {"asset_id": asset.asset_id})
+    stats.budget_exhausted = budget_exhausted
+    return stats
+
+
+def _proposal_row(
+    g: Gaia, asset_id: str, col: str, dtype: str, p: ColumnMeaningProposal, template: str, owner: str
+) -> dict[str, Any]:
+    rv = g.cfg.review
+    routing = route_proposal(
+        p.confidence,
+        [a.confidence for a in p.alternatives],
+        p.question_for_owner,
+        high_confidence=rv.high_confidence,
+        owner_threshold=rv.owner_threshold,
+        close_alternative_gap=rv.close_alternative_gap,
+        bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
+    )
+    row = _base_row(asset_id, col, dtype, f"ai:{g.llm_backend.name}:{template}")
+    row.update(
+        business_name=p.business_name,
+        description=p.description,
+        semantic_type=p.semantic_type.value,
+        unit=p.unit,
+        pii=p.pii.value,
+        alternatives_json=items.dumps([a.model_dump() for a in p.alternatives]),
+        question_for_owner=p.question_for_owner,
+        status=routing.status.value,
+        confidence=p.confidence,
+        evidence_json=items.dumps(p.evidence),
+        rationale=None,
+        assigned_role=routing.assigned_role.value,
+        assigned_to=owner if routing.assigned_role == Role.OWNER else None,
+    )
+    return row
+
+
+def _mark(
+    g: Gaia,
+    asset_id: str,
+    cols: list[str],
+    dtypes: dict[str, str],
+    current: dict[str, dict[str, Any]],
+    status: Status,
+    reason: str,
+    stats: InferStats,
+) -> None:
+    for col in cols:
+        cur = current.get(col.lower())
+        if cur is not None and cur["status"] == status.value:
+            continue
+        row = _base_row(asset_id, col, dtypes[col], "gaia:infer")
+        row.update(
+            business_name=None,
+            description=None,
+            semantic_type=None,
+            unit=None,
+            pii=None,
+            alternatives_json="[]",
+            question_for_owner=None,
+            status=status.value,
+            confidence=0.0,
+            evidence_json="[]",
+            rationale=reason,
+            assigned_role=Role.ENGINEER.value,
+            assigned_to=None,
+        )
+        items.add_version(
+            g.store,
+            "column_meaning",
+            cur,
+            row,
+            actor="gaia:infer",
+            actor_type=ActorType.SERVICE,
+            action=f"mark:{status.value}",
+        )
+        if status == Status.PENDING_AI:
+            stats.pending_ai += 1
+        else:
+            stats.ai_failed += 1
+
+
+def infer_meanings(
+    g: Gaia, asset_ids: list[str] | None = None, *, force: bool = False, run_id: str | None = None
+) -> InferStats:
+    gateway = g.gateway(run_id=run_id, module="core")
+    stats = InferStats()
+    schemas = SchemaCache(g)
+    where: dict[str, Any] = {"in_scope": True}
+    if asset_ids:
+        where["asset_id"] = asset_ids
+    for row in g.store.select("gaia_assets", where, order_by="asset_id"):
+        try:
+            infer_table(g, gateway, row, force=force, schemas=schemas, stats=stats)
+        except Exception as e:  # keep going: one bad table must not stop the run
+            log.exception("inference failed for %s", row["asset_id"])
+            stats.errors.append(f"{row['asset_id']}: {e}")
+    return stats

@@ -1,0 +1,23 @@
+# Local demo configuration: SQLite state, local Spark over demo/data, fake LLM.
+platform: databricks
+adapter: local
+state: { catalog: local, schema: gaia }
+scope:
+  include: ["gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"]
+  exclude: ["*.tmp_*", "*._*"]
+context: { query_history_days: 90, lineage_hops: 1 }
+profile: { max_rows: 5000000, top_k_values: 20 }
+llm:
+  backend: fake
+  max_columns_per_call: 60
+  max_tokens_per_run: 2000000
+  max_tokens_per_month: 20000000
+privacy: { send_samples: true, max_sample_values: 20, mask_pii: true, honor_platform_pii_tags: [pii, sensitive] }
+review: { high_confidence: 0.85, owner_threshold: 0.5, close_alternative_gap: 0.15, bulk_approve_min_confidence: 0.9 }
+publish: { mode: auto_on_approve, comment_template: "{business_name}: {description}", write_tags: false }
+roles:
+  - { principal: "gaia-admin@insightglobal.example", role: admin, scope: "*" }
+  - { principal: "data-engineers@crunchyfit.example", role: engineer, scope: "*" }
+  - { principal: "crm-stewards@crunchyfit.example", role: owner, scope: "gaia_demo.crm.*" }
+  - { principal: "finance-stewards@crunchyfit.example", role: owner, scope: "gaia_demo.pos.*" }
+  - { principal: "ops-stewards@crunchyfit.example", role: owner, scope: "gaia_demo.erp.*" }

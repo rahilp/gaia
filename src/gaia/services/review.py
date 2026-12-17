@@ -1,0 +1,275 @@
+"""Review service: the one approval flow every module uses (spec 8.4, 12.1 Review item actions)."""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.adapters.base import Row, StateStore
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.review import Actor
+from gaia.services import items
+from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
+
+
+class PermissionDenied(PermissionError):
+    pass
+
+
+@dataclass
+class BulkResult:
+    approved: list[str] = field(default_factory=list)
+    skipped: dict[str, str] = field(default_factory=dict)
+
+
+OnApproved = Callable[[str, Row], None]
+
+
+class ReviewService:
+    def __init__(
+        self,
+        store: StateStore,
+        *,
+        bulk_min_confidence: float = 0.9,
+        on_approved: OnApproved | None = None,
+    ) -> None:
+        self.store = store
+        self.bulk_min_confidence = bulk_min_confidence
+        self.on_approved = on_approved
+
+    # -- roles ------------------------------------------------------------------------------------
+    def roles_for(self, actor: Actor, asset: str | None) -> set[Role]:
+        out: set[Role] = set()
+        principals = {p.lower() for p in actor.principals}
+        for r in self.store.select("gaia_roles"):
+            if str(r["principal"]).lower() not in principals:
+                continue
+            pattern = str(r.get("scope_pattern") or "*").lower()
+            if asset is None or fnmatch.fnmatch(str(asset).lower(), pattern):
+                out.add(Role(r["role"]))
+        return out
+
+    def _require(self, actor: Actor, row: Row, item_type: str, *, action: str) -> set[Role]:
+        t = ITEM_TYPES[item_type]
+        asset = row.get(t.asset_sql) if t.asset_sql in row else None
+        roles = self.roles_for(actor, asset)
+        if Role.ADMIN in roles:
+            return roles
+        assigned = Role(row.get("assigned_role") or Role.ENGINEER.value)
+        status = Status(row["status"])
+        if action == "send_to_owner":
+            ok = Role.ENGINEER in roles
+        elif assigned == Role.OWNER or status == Status.NEEDS_OWNER:
+            ok = Role.OWNER in roles
+        else:
+            ok = Role.ENGINEER in roles
+        if not ok:
+            raise PermissionDenied(
+                f"{actor.name} can't {action} {item_type} {row[t.id_col]} on {asset}: needs the "
+                f"{'owner' if assigned == Role.OWNER or status == Status.NEEDS_OWNER else 'engineer'} role for it"
+            )
+        return roles
+
+    # -- reads ------------------------------------------------------------------------------------
+    def queue(
+        self,
+        *,
+        module: str | None = None,
+        role: str | None = None,
+        assigned_to: str | None = None,
+        min_confidence: float | None = None,
+        asset_like: str | None = None,
+    ) -> list[Row]:
+        where: dict[str, Any] = {}
+        if module:
+            where["module"] = module
+        if role:
+            where["assigned_role"] = role
+        if assigned_to:
+            where["assigned_to"] = assigned_to
+        rows = self.store.select(QUEUE_VIEW, where or None)
+        if min_confidence is not None:
+            rows = [r for r in rows if float(r["confidence"] or 0) >= min_confidence]
+        if asset_like:
+            rows = [r for r in rows if fnmatch.fnmatch(str(r["asset"]).lower(), asset_like.lower())]
+        return sorted(rows, key=lambda r: (-float(r["confidence"] or 0), str(r["asset"]), str(r["title"])))
+
+    def get(self, item_type: str, item_id: str) -> Row:
+        row = items.get_current(self.store, item_type, item_id)
+        if row is None:
+            raise KeyError(f"no current {item_type} {item_id}")
+        return row
+
+    # -- actions ----------------------------------------------------------------------------------
+    def approve(
+        self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None, edits: Row | None = None
+    ) -> Row:
+        row = self.get(item_type, item_id)
+        self._require(actor, row, item_type, action="approve")
+        if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
+            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
+        if edits:
+            t = ITEM_TYPES[item_type]
+            bad = set(edits) - set(t.editable)
+            if bad:
+                raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
+            new = {k: v for k, v in row.items()}
+            new.update(edits)
+            new.update(stamp)
+            new.update(
+                status=Status.APPROVED.value,
+                proposed_by=f"user:{actor.name}",
+                proposed_at=items.now(),
+                published_at=None,
+                published_hash=None,
+                publish_error=None,
+            )
+            result = items.add_version(
+                self.store,
+                item_type,
+                row,
+                new,
+                actor=actor.name,
+                actor_type=ActorType.USER,
+                action="edit_and_approve",
+            )
+        else:
+            result = items.set_status(
+                self.store, item_type, row, Status.APPROVED, actor=actor.name, extra=stamp
+            )
+        if self.on_approved:
+            self.on_approved(item_type, result)
+        return result
+
+    def reject(self, item_type: str, item_id: str, actor: Actor, *, reason: str) -> Row:
+        if not reason or not reason.strip():
+            raise ValueError("a reason is required to reject")
+        row = self.get(item_type, item_id)
+        self._require(actor, row, item_type, action="reject")
+        result = items.set_status(
+            self.store,
+            item_type,
+            row,
+            Status.REJECTED,
+            actor=actor.name,
+            extra={"reviewer": actor.name, "reviewed_at": items.now(), "review_note": reason},
+        )
+        restored = self._restore_after_drift_reject(item_type, row, actor)
+        return restored or result
+
+    def _restore_after_drift_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
+        """Rejecting a drift proposal means "restore the approved value": re-approve the drifted version."""
+        if int(row["version"]) < 2:
+            return None
+        prev = [
+            h
+            for h in items.history(self.store, item_type, row[ITEM_TYPES[item_type].id_col])
+            if int(h["version"]) == int(row["version"]) - 1
+        ]
+        if not prev or prev[0]["status"] != Status.DRIFTED.value:
+            return None
+        restore = dict(prev[0])
+        restore.update(
+            status=Status.APPROVED.value,
+            reviewer=actor.name,
+            reviewed_at=items.now(),
+            review_note="restored the approved value after drift",
+            published_at=None,
+            published_hash=None,
+            publish_error=None,
+            proposed_by=f"user:{actor.name}",
+            proposed_at=items.now(),
+        )
+        current = items.get_current(self.store, item_type, row[ITEM_TYPES[item_type].id_col])
+        new = items.add_version(
+            self.store,
+            item_type,
+            current,
+            restore,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action="restore_after_drift",
+        )
+        if self.on_approved:
+            self.on_approved(item_type, new)
+        return new
+
+    def send_to_owner(
+        self, item_type: str, item_id: str, actor: Actor, *, owner: str, note: str | None = None
+    ) -> Row:
+        row = self.get(item_type, item_id)
+        self._require(actor, row, item_type, action="send_to_owner")
+        return items.set_status(
+            self.store,
+            item_type,
+            row,
+            Status.NEEDS_OWNER,
+            actor=actor.name,
+            extra={"assigned_role": Role.OWNER.value, "assigned_to": owner, "review_note": note},
+        )
+
+    def reassign(self, item_type: str, item_id: str, actor: Actor, *, assigned_to: str, role: Role) -> Row:
+        row = self.get(item_type, item_id)
+        roles = self.roles_for(actor, None)
+        if not roles & {Role.ADMIN, Role.ENGINEER}:
+            raise PermissionDenied(f"{actor.name} can't reassign items")
+        t = ITEM_TYPES[item_type]
+        self.store.update(
+            t.table,
+            {"assigned_to": assigned_to, "assigned_role": role.value},
+            {t.id_col: item_id, "version": row["version"]},
+        )
+        items.audit(
+            self.store,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            entity_type=item_type,
+            entity_id=item_id,
+            action="reassign",
+            before={"assigned_to": row["assigned_to"], "assigned_role": row["assigned_role"]},
+            after={"assigned_to": assigned_to, "assigned_role": role.value},
+        )
+        return self.get(item_type, item_id)
+
+    def add_note(self, item_type: str, item_id: str, actor: Actor, *, note: str) -> Row:
+        row = self.get(item_type, item_id)
+        t = ITEM_TYPES[item_type]
+        stamp = f"[{items.now():%Y-%m-%d %H:%M} {actor.name}] {note}"
+        merged = f"{row['review_note']}\n{stamp}" if row.get("review_note") else stamp
+        self.store.update(t.table, {"review_note": merged}, {t.id_col: item_id, "version": row["version"]})
+        items.audit(
+            self.store,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            entity_type=item_type,
+            entity_id=item_id,
+            action="note",
+            after={"note": note},
+        )
+        return self.get(item_type, item_id)
+
+    def bulk_approve(self, item_type: str, item_ids: list[str], actor: Actor) -> BulkResult:
+        """Engineers only, and only items at or above ``bulk_approve_min_confidence`` (spec 8.4)."""
+        res = BulkResult()
+        for iid in item_ids:
+            try:
+                row = self.get(item_type, iid)
+            except KeyError as e:
+                res.skipped[iid] = str(e)
+                continue
+            roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+            if not roles & {Role.ENGINEER, Role.ADMIN}:
+                res.skipped[iid] = "bulk approve is for engineers"
+                continue
+            if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
+                res.skipped[iid] = f"status {row['status']} / assigned to {row.get('assigned_role')}"
+                continue
+            if float(row["confidence"] or 0) < self.bulk_min_confidence:
+                res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
+                continue
+            self.approve(item_type, iid, actor, note="bulk approve")
+            res.approved.append(iid)
+        return res

@@ -1,0 +1,26 @@
+# Golden mapping: three sources (CRM, POS, ERP) to `customer` and `order` targets (spec 10.7).
+targets:
+  customer:
+    joins:
+      - { left: gaia_demo.crm.mbr_mstr.MBR_ID, right: gaia_demo.crm.mbr_addr.MBR_ID, type: left, expected_match_rate: 0.995 }
+    columns:
+      customer_id:   { sources: [gaia_demo.crm.mbr_mstr.MBR_ID], transform: direct }
+      first_name:    { sources: [gaia_demo.crm.mbr_mstr.FST_NM], transform: direct }
+      last_name:     { sources: [gaia_demo.crm.mbr_mstr.LST_NM], transform: direct }
+      email:         { sources: [gaia_demo.crm.mbr_mstr.C_EML],  transform: direct }
+      state_code:    { sources: [gaia_demo.crm.mbr_addr.ST_CD],  transform: direct }
+      member_since:  { sources: [gaia_demo.crm.mbr_mstr.JN_DT],  transform: direct }
+      member_status: { sources: [gaia_demo.crm.mbr_mstr.MBR_STS_CD], transform: lookup,
+                       expr: "CASE MBR_STS_CD WHEN 'A' THEN 'active' WHEN 'I' THEN 'inactive' WHEN 'F' THEN 'frozen' WHEN 'P' THEN 'pending' END" }
+  order:
+    joins:
+      - { left: gaia_demo.pos.txn_hdr.LOC_NO, right: gaia_demo.erp.loc.LOC_NO, type: left, expected_match_rate: 0.99 }
+    columns:
+      order_id:      { sources: [gaia_demo.pos.txn_hdr.TXN_ID],   transform: direct }
+      customer_id:   { sources: [gaia_demo.pos.txn_hdr.MBR_ID],   transform: direct }
+      order_date:    { sources: [gaia_demo.pos.txn_hdr.C_O_D],    transform: direct }
+      ship_date:     { sources: [gaia_demo.pos.txn_hdr.SHP_DT],   transform: direct }
+      gross_amount:  { sources: [gaia_demo.pos.txn_hdr.AMT],      transform: direct }
+      refund_amount: { sources: [gaia_demo.pos.txn_hdr.RFND_AMT], transform: default, expr: "COALESCE(RFND_AMT, 0)" }
+      location_name: { sources: [gaia_demo.erp.loc.LOC_NM],       transform: lookup }
+      region:        { sources: [gaia_demo.erp.loc.REGION],       transform: lookup }

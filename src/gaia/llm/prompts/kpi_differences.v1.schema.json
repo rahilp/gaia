@@ -1,0 +1,48 @@
+{
+  "description": "Output of ``kpi_differences.v1``.",
+  "properties": {
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "diff_summary": {
+      "title": "Diff Summary",
+      "type": "string"
+    },
+    "proposed_definition": {
+      "title": "Proposed Definition",
+      "type": "string"
+    },
+    "proposed_dimensions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Proposed Dimensions",
+      "type": "array"
+    },
+    "proposed_sql": {
+      "title": "Proposed Sql",
+      "type": "string"
+    },
+    "rationale": {
+      "title": "Rationale",
+      "type": "string"
+    },
+    "recommended_variant": {
+      "title": "Recommended Variant",
+      "type": "string"
+    }
+  },
+  "required": [
+    "diff_summary",
+    "proposed_definition",
+    "proposed_sql",
+    "recommended_variant",
+    "rationale",
+    "confidence"
+  ],
+  "title": "KPIDifferencesResponse",
+  "type": "object"
+}

@@ -1,0 +1,125 @@
+"""Local context collector, publisher and runtime."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from gaia.adapters.base import QueryRecord
+from gaia.adapters.local.engine import LocalSparkEngine
+from gaia.adapters.local.platform import LocalPlatform
+from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+
+
+class LocalContextCollector:
+    def __init__(self, engine: LocalSparkEngine, platform: LocalPlatform) -> None:
+        self.engine = engine
+        self.platform = platform
+
+    def list_assets(self, scope: Scope) -> list[AssetRef]:
+        return [a for a in self.engine.assets() if scope.matches(a.asset_id)]
+
+    def describe(self, asset: AssetRef) -> TableSchema:
+        cols = []
+        for name, dtype, nullable in self.engine.columns(asset):
+            key = f"{asset.asset_id}.{name}"
+            cols.append(
+                ColumnSchema(
+                    name=name,
+                    data_type=dtype,
+                    nullable=nullable,
+                    comment=self.platform.get_comment(key),
+                    tags=self.platform.get_tags(key),
+                )
+            )
+        return TableSchema(
+            asset=asset,
+            columns=cols,
+            comment=self.platform.get_comment(asset.asset_id),
+            owner=self.platform.owner_of(asset.asset_id),
+            tags=self.platform.get_tags(asset.asset_id),
+        )
+
+    def lineage(self, asset: AssetRef, hops: int = 1) -> Lineage:
+        aid = asset.asset_id.lower()
+        edges = [ColumnEdge.model_validate(e) for e in self.platform.lineage.get("column_edges", [])]
+        tables = [
+            (e["source"].lower(), e["target"].lower()) for e in self.platform.lineage.get("table_edges", [])
+        ]
+        up: set[str] = set()
+        down: set[str] = set()
+        frontier_up, frontier_down = {aid}, {aid}
+        for _ in range(max(1, hops)):
+            frontier_up = {s for s, t in tables if t in frontier_up} - up
+            frontier_down = {t for s, t in tables if s in frontier_down} - down
+            up |= frontier_up
+            down |= frontier_down
+        touched = {aid} | up | down
+        return Lineage(
+            upstream_tables=sorted(up),
+            downstream_tables=sorted(down),
+            column_edges=[
+                e for e in edges if e.target_asset.lower() in touched and e.source_asset.lower() in touched
+            ],
+        )
+
+    def query_history(self, asset: AssetRef, days: int) -> list[QueryRecord]:
+        needle = f"{asset.schema_}.{asset.table}".lower()
+        since = datetime.now(UTC) - timedelta(days=days)
+        out = []
+        for q in self.platform.query_history:
+            if needle not in q["statement_text"].lower():
+                continue
+            ts = q.get("start_time")
+            if ts and datetime.fromisoformat(ts) < since:
+                continue
+            out.append(QueryRecord(q["statement_text"], q.get("executed_by"), ts))
+        return out
+
+    def neighbors(self, asset: AssetRef) -> list[AssetRef]:
+        lin = self.lineage(asset)
+        ids = {a.asset_id.lower() for a in self.engine.assets() if a.schema_ == asset.schema_}
+        ids |= set(lin.upstream_tables) | set(lin.downstream_tables)
+        ids.discard(asset.asset_id.lower())
+        return [AssetRef.parse(i) for i in sorted(ids)]
+
+
+class LocalPublisher:
+    def __init__(self, platform: LocalPlatform, principal: str = "gaia-local-sp") -> None:
+        self.platform = platform
+        self.principal = principal
+
+    def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None:
+        self.platform.set_comment(f"{asset.asset_id}.{column}", text, actor=self.principal)
+
+    def get_column_comment(self, asset: AssetRef, column: str) -> str | None:
+        return self.platform.get_comment(f"{asset.asset_id}.{column}")
+
+    def set_table_comment(self, asset: AssetRef, text: str) -> None:
+        self.platform.set_comment(asset.asset_id, text, actor=self.principal)
+
+    def get_table_comment(self, asset: AssetRef) -> str | None:
+        return self.platform.get_comment(asset.asset_id)
+
+    def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None:
+        for k, v in tags.items():
+            self.platform.set_tag(f"{asset.asset_id}.{column}", k, v, actor=self.principal)
+
+    def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
+        return self.platform.get_tags(f"{asset.asset_id}.{column}")
+
+    def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
+        key = f"{asset.asset_id}.{column}" if column else asset.asset_id
+        return self.platform.last_actor(key)
+
+
+class LocalRuntime:
+    def __init__(self, principal: str = "gaia-local-sp") -> None:
+        self.principal = principal
+        self.triggered: list[tuple[str, dict[str, str] | None]] = []
+
+    def current_principal(self) -> str:
+        return self.principal
+
+    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
+        self.triggered.append((job_name, params))
+        return None

@@ -1,0 +1,95 @@
+"""Versioned, additive migrations per store dialect and module.
+
+Layout: ``migrations/<dialect>/<module>/NNNN_description.sql`` (DECISIONS D-004). SQL files use
+``${catalog}`` and ``${schema}`` placeholders; the store decides how to qualify names.
+
+The SQLite files are generated from the Databricks ones by ``tools/gen_sqlite_migrations.py`` and a
+unit test checks they stay in sync.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from gaia import __version__
+from gaia.adapters.base import StateStore
+
+MIGRATIONS_DIR = Path(__file__).parent
+_FILE_RE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+
+
+@dataclass(frozen=True)
+class Migration:
+    module: str
+    number: int
+    path: Path
+
+    @property
+    def name(self) -> str:
+        return self.path.stem
+
+
+def list_migrations(dialect: str, module: str) -> list[Migration]:
+    folder = MIGRATIONS_DIR / dialect / module
+    if not folder.is_dir():
+        raise FileNotFoundError(f"no migrations for dialect={dialect} module={module}")
+    found = []
+    for p in folder.iterdir():
+        m = _FILE_RE.match(p.name)
+        if m:
+            found.append(Migration(module, int(m.group(1)), p))
+    found.sort(key=lambda m: m.number)
+    numbers = [m.number for m in found]
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise ValueError(f"migrations for {module} must be numbered 0001.. without gaps: {numbers}")
+    return found
+
+
+def current_version(store: StateStore, module: str) -> int:
+    if not store.table_exists("gaia_install"):
+        return 0
+    rows = store.select("gaia_install", {"module": module})
+    return max((int(r["migration_version"] or 0) for r in rows), default=0)
+
+
+def apply_migrations(store: StateStore, module: str, *, actor: str = "gaia-setup") -> list[str]:
+    """Apply pending migrations for ``module`` in order. Safe to run again."""
+    applied: list[str] = []
+    have = current_version(store, module)
+    for mig in list_migrations(store.dialect, module):
+        if mig.number <= have:
+            continue
+        store.execute_script(mig.path.read_text())
+        applied.append(mig.name)
+        have = mig.number
+    if applied or not store.select("gaia_install", {"module": module}):
+        _record(store, module, have, actor)
+    return applied
+
+
+def _record(store: StateStore, module: str, version: int, actor: str) -> None:
+    now = datetime.now(UTC)
+    if store.select("gaia_install", {"module": module}):
+        store.update(
+            "gaia_install",
+            {"migration_version": version, "version": __version__, "status": "installed"},
+            {"module": module},
+        )
+    else:
+        store.insert(
+            "gaia_install",
+            [
+                {
+                    "module": module,
+                    "version": __version__,
+                    "status": "installed",
+                    "config_json": None,
+                    "installed_by": actor,
+                    "installed_at": now,
+                    "migration_version": version,
+                }
+            ],
+        )

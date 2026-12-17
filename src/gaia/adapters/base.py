@@ -1,0 +1,109 @@
+"""Adapter protocols. Shared logic talks only to these; each platform implements them.
+
+The contract test suite in ``tests/contract`` runs against every implementation.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+from gaia.domain.assets import AssetRef, Lineage, Scope, TableSchema
+
+Row = dict[str, Any]
+
+
+@runtime_checkable
+class StateStore(Protocol):
+    """GAIA's own tables. ``where`` maps column -> value; a list or tuple value means IN."""
+
+    dialect: str
+
+    def execute_script(self, sql: str) -> None: ...
+
+    def insert(self, table: str, rows: Sequence[Row]) -> None: ...
+
+    def select(
+        self,
+        table: str,
+        where: Row | None = None,
+        *,
+        order_by: str | None = None,
+        limit: int | None = None,
+    ) -> list[Row]: ...
+
+    def update(self, table: str, values: Row, where: Row) -> int: ...
+
+    def delete(self, table: str, where: Row) -> int: ...
+
+    def create_or_replace_view(self, name: str, select_sql: str) -> None: ...
+
+    def table_exists(self, name: str) -> bool: ...
+
+    def qualified(self, name: str) -> str:
+        """The SQL name of a GAIA table (``catalog.schema.table`` on Databricks)."""
+        ...
+
+
+@runtime_checkable
+class Engine(Protocol):
+    """Runs read-only Spark SQL against customer data (profiling, dry runs, validation)."""
+
+    def sql(self, query: str) -> list[Row]: ...
+
+    def table_name(self, asset: AssetRef) -> str:
+        """SQL identifier to use for ``asset`` inside generated queries."""
+        ...
+
+
+@dataclass(frozen=True)
+class QueryRecord:
+    statement_text: str
+    executed_by: str | None = None
+    start_time: str | None = None
+
+
+@runtime_checkable
+class ContextCollector(Protocol):
+    def list_assets(self, scope: Scope) -> list[AssetRef]: ...
+
+    def describe(self, asset: AssetRef) -> TableSchema: ...
+
+    def lineage(self, asset: AssetRef, hops: int = 1) -> Lineage: ...
+
+    def query_history(self, asset: AssetRef, days: int) -> list[QueryRecord]:
+        """Raw statements that reference ``asset``. Parsing into usage is shared code."""
+        ...
+
+    def neighbors(self, asset: AssetRef) -> list[AssetRef]: ...
+
+
+@runtime_checkable
+class Publisher(Protocol):
+    """Writes approved items into the platform catalog and reads them back for drift."""
+
+    def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None: ...
+
+    def get_column_comment(self, asset: AssetRef, column: str) -> str | None: ...
+
+    def set_table_comment(self, asset: AssetRef, text: str) -> None: ...
+
+    def get_table_comment(self, asset: AssetRef) -> str | None: ...
+
+    def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None: ...
+
+    def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
+
+    def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
+        """Best effort: who last changed this object (audit log). ``None`` when unknown."""
+        ...
+
+
+@runtime_checkable
+class Runtime(Protocol):
+    """Job runtime helpers: identity of the job and triggering other jobs."""
+
+    def current_principal(self) -> str: ...
+
+    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None: ...

@@ -1,0 +1,151 @@
+"""SQLite state store for local runs and tests."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+from collections.abc import Sequence
+from datetime import date, datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from gaia.adapters.base import Row
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _ident(name: str) -> str:
+    if not _IDENT.match(name):
+        raise ValueError(f"bad identifier {name!r}")
+    return name
+
+
+def _to_db(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, dict | list):
+        return json.dumps(value, default=str)
+    return value
+
+
+class SQLiteStateStore:
+    dialect = "sqlite"
+
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        self.path = str(path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute(
+            "PRAGMA journal_mode=WAL" if self.path != ":memory:" else "PRAGMA foreign_keys=OFF"
+        )
+
+    # -- helpers -----------------------------------------------------------------------------------
+    @staticmethod
+    def _where(where: Row | None) -> tuple[str, list[Any]]:
+        if not where:
+            return "", []
+        clauses, params = [], []
+        for col, val in where.items():
+            _ident(col)
+            if isinstance(val, list | tuple | set | frozenset):
+                vals = [_to_db(v) for v in val]
+                if not vals:
+                    clauses.append("1 = 0")
+                    continue
+                clauses.append(f"{col} IN ({', '.join('?' for _ in vals)})")
+                params.extend(vals)
+            elif val is None:
+                clauses.append(f"{col} IS NULL")
+            else:
+                clauses.append(f"{col} = ?")
+                params.append(_to_db(val))
+        return " WHERE " + " AND ".join(clauses), params
+
+    # -- StateStore --------------------------------------------------------------------------------
+    def execute_script(self, sql: str) -> None:
+        with self._lock:
+            self._conn.executescript(sql)
+
+    def insert(self, table: str, rows: Sequence[Row]) -> None:
+        if not rows:
+            return
+        _ident(table)
+        cols = list(rows[0].keys())
+        for c in cols:
+            _ident(c)
+        sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                self._conn.executemany(sql, [[_to_db(r.get(c)) for c in cols] for r in rows])
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def select(
+        self,
+        table: str,
+        where: Row | None = None,
+        *,
+        order_by: str | None = None,
+        limit: int | None = None,
+    ) -> list[Row]:
+        _ident(table)
+        clause, params = self._where(where)
+        sql = f"SELECT * FROM {table}{clause}"
+        if order_by:
+            for part in order_by.split(","):
+                bits = part.strip().split()
+                _ident(bits[0])
+                if len(bits) > 1 and bits[1].upper() not in ("ASC", "DESC"):
+                    raise ValueError(order_by)
+            sql += f" ORDER BY {order_by}"
+        if limit is not None:
+            sql += f" LIMIT {int(limit)}"
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def update(self, table: str, values: Row, where: Row) -> int:
+        _ident(table)
+        sets = ", ".join(f"{_ident(c)} = ?" for c in values)
+        clause, params = self._where(where)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE {table} SET {sets}{clause}", [_to_db(v) for v in values.values()] + params
+            )
+            return cur.rowcount
+
+    def delete(self, table: str, where: Row) -> int:
+        _ident(table)
+        clause, params = self._where(where)
+        with self._lock:
+            return self._conn.execute(f"DELETE FROM {table}{clause}", params).rowcount
+
+    def create_or_replace_view(self, name: str, select_sql: str) -> None:
+        _ident(name)
+        with self._lock:
+            self._conn.executescript(f"DROP VIEW IF EXISTS {name}; CREATE VIEW {name} AS {select_sql};")
+
+    def table_exists(self, name: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?", [name]
+            ).fetchone()
+        return row is not None
+
+    def qualified(self, name: str) -> str:
+        return _ident(name)
+
+    def raw_query(self, sql: str, params: Sequence[Any] = ()) -> list[Row]:
+        """Local-only escape hatch for tests and the demo report."""
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, list(params)).fetchall()]
