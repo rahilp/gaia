@@ -21,8 +21,8 @@ Every job runs the `gaia` wheel on serverless compute and reads `platforms/datab
 - System schemas `system.access` and `system.query` enabled.
 - A catalog for GAIA's state (default `main`; GAIA creates schema `gaia`).
 - A SQL warehouse for the review app.
-- One chat and one embedding model serving endpoint that the customer has approved. GAIA never picks a
-  model itself.
+- One chat and one embedding model serving endpoint that the customer has approved. The defaults are
+  Databricks-hosted (section 2).
 - A service principal that runs GAIA's jobs.
 - The Databricks CLI (a version with bundle `apps` and `config` support) and `uv` on the machine you
   deploy from.
@@ -33,8 +33,12 @@ Edit `platforms/databricks/config/gaia.yaml`:
 
 - `scope.include` / `scope.exclude`: what GAIA may read. The grant script needs a fixed catalog in every
   include pattern.
-- `llm.chat_endpoint`, `llm.embed_endpoint`, `llm.response_format`. Use `json_schema` only if the
-  endpoint supports structured output; `none` works everywhere, because GAIA validates and retries anyway.
+- `llm.chat_endpoint`, `llm.embed_endpoint`: the defaults are Databricks-hosted pay-per-token endpoints,
+  `databricks-claude-sonnet-5-5` for chat and `databricks-gte-large-en` for embeddings (D-053). Check
+  under **Serving** that the workspace's cloud and region offer them, and that the customer approves them.
+  The bundle variables `chat_endpoint` and `embed_endpoint` override them.
+- `llm.response_format`: keep `none` with Claude endpoints. The latest ones return HTTP 400 when a chat
+  call sets `response_format`. GAIA validates and retries the JSON itself.
 - `mapping.target_schema`: where approved mapping code may create tables.
 - `semantics.metric_view_schema`: where certified KPIs are published as metric views.
 - `publish.write_tags`, `publish.governed_mode`.
@@ -85,7 +89,7 @@ cd platforms/databricks/core
 ```
 
 ```bash
-databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="warehouse_id=<id>" --var="chat_endpoint=<chat>" --var="embed_endpoint=<embed>"
+databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="warehouse_id=<id>"
 ```
 
 ```bash
@@ -104,7 +108,7 @@ cd ../quality
 ```
 
 ```bash
-databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="chat_endpoint=<chat>" --var="embed_endpoint=<embed>"
+databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia"
 ```
 
 ```bash
@@ -174,7 +178,8 @@ against a real workspace:
 - [ ] `DESCRIBE TABLE EXTENDED ... AS JSON` returns `view_text` for metric views.
 - [ ] `CREATE OR REPLACE VIEW ... WITH METRICS LANGUAGE YAML` accepts GAIA's YAML (version 1.1,
       `dimensions`), and `SELECT MEASURE(...)` matches the certified SQL.
-- [ ] The model endpoints answer, and `response_format` works as configured.
+- [ ] The model endpoints answer with `response_format: none`. Also check whether they're reached by
+      endpoint name or only as `system.ai.*` model services through the Unity Gateway.
 - [ ] The app receives `X-Forwarded-Email` and `X-Forwarded-Access-Token`, and the user's groups map to
       GAIA roles.
 - [ ] An approval in the app triggers `gaia-core-publish`, and the comment shows up in Catalog Explorer.

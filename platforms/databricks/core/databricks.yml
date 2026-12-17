@@ -10,8 +10,8 @@ variables:
   catalog:        { description: "Catalog for GAIA state", default: "main" }
   gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
   warehouse_id:   { description: "SQL warehouse for the app" }
-  chat_endpoint:  { description: "Model serving endpoint for chat" }
-  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "" }
+  chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
   notify_email:   { description: "Who gets job failure emails", default: "" }
 
 artifacts:

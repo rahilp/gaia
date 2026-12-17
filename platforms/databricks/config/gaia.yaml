@@ -10,11 +10,12 @@ scope:
 context: { query_history_days: 90, lineage_hops: 1 }
 llm:
   backend: databricks
-  chat_endpoint: ""            # from --chat-endpoint (bundle variable chat_endpoint)
-  embed_endpoint: ""           # from --embed-endpoint (bundle variable embed_endpoint)
+  chat_endpoint: databricks-claude-sonnet-5-5   # Databricks-hosted; the bundle variable chat_endpoint overrides it
+  embed_endpoint: databricks-gte-large-en       # Databricks-hosted; the bundle variable embed_endpoint overrides it
   max_tokens_per_run: 2000000
   max_tokens_per_month: 20000000
-  response_format: none        # json_object or json_schema if the endpoint supports it
+  response_format: none        # keep "none" for Claude endpoints: the latest ones reject response_format on
+                               # chat calls (HTTP 400). GAIA validates and retries the JSON itself.
 privacy: { send_samples: true, mask_pii: true }
 review: { high_confidence: 0.85, owner_threshold: 0.5, bulk_approve_min_confidence: 0.9 }
 publish: { mode: auto_on_approve, comment_template: "{business_name}: {description}", write_tags: false, governed_mode: false }
