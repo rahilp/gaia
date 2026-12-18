@@ -37,6 +37,7 @@ def test_screens_follow_installed_modules(demo) -> None:
         "Review queue",
         "Review item",
         "Asset",
+        "Column meanings",
         "Quality",
         "Settings",
         "Help",
@@ -241,3 +242,22 @@ def test_settings_saved_in_the_app_override_the_file(demo) -> None:
     )
     svc.reset(demo.store, "quality", "a", ["notify_webhook"])
     assert svc.saved(demo.store)["quality"] == {"anomaly_z": 5.0}
+
+
+def test_guided_steps_follow_the_work(demo) -> None:
+    """D-062: each module's steps show what's done, and confident items are approved from the list."""
+    m = AppModel(demo, ENGINEER)
+    titles = [s.title for s in m.steps("core")]
+    assert titles[:3] == ["Choose tables", "Find and describe", "Review meanings"]
+    job_discover(demo)
+    job_profile(demo)
+    job_infer(demo)
+    steps = {s.key: s for s in m.steps("core")}
+    assert steps["scope"].done and steps["find"].done and not steps["review"].done
+    waiting = m.waiting(["column_meaning"])
+    assert waiting and waiting[0]["business_name"]  # full proposal fields, not just the queue summary
+    thr = demo.cfg.review.bulk_approve_min_confidence
+    confident = sum(1 for r in waiting if float(r["confidence"] or 0) >= thr)
+    res = m.approve_confident("column_meaning")
+    assert len(res.approved) == confident
+    assert m.item_counts("column_meaning")["waiting"] == len(waiting) - confident

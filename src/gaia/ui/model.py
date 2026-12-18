@@ -32,6 +32,7 @@ SCREENS = [
     "Review queue",
     "Review item",
     "Asset",
+    "Column meanings",
     "Quality",
     "Mapping workbench",
     "KPI library",
@@ -40,6 +41,21 @@ SCREENS = [
 ]
 MODULE_SCREENS = {"Quality": "quality", "Mapping workbench": "mapping", "KPI library": "semantics"}
 PUBLISH_JOB = "gaia-core-publish"
+WAITING = ("proposed", "needs_owner")
+DONE = ("approved", "published")
+# Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
+# versions to choose between), so lists only link to them.
+INLINE_APPROVE = {"column_meaning", "dq_rule", "mapping", "map_join", "kpi"}
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step of a module's guided flow (D-062). ``done`` drives the progress bar and which step opens."""
+
+    key: str
+    title: str
+    done: bool
+    status: str
 
 
 @dataclass(frozen=True)
@@ -444,6 +460,175 @@ class AppModel:
         from gaia.services.semantics.decide import certify
 
         return certify(self.g, self.review, candidate_id, self.actor, choices, note=note)
+
+    # -- Guided flows (D-062) ------------------------------------------------------------------------
+    def last_run(self, job: str) -> Row | None:
+        rows = self.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
+        return rows[0] if rows else None
+
+    def item_counts(self, item_type: str) -> dict[str, int]:
+        """Current items of one type by stage: waiting for a person, approved, published, rejected."""
+        t = ITEM_TYPES[item_type]
+        if not self.g.store.table_exists(t.table):
+            return {"total": 0, "waiting": 0, "approved": 0, "published": 0, "rejected": 0, "high": 0}
+        rows = self.g.store.select(t.table, {"is_current": True})
+        by = Counter(str(r.get("status")) for r in rows)
+        thr = self.g.cfg.review.bulk_approve_min_confidence
+        high = sum(
+            1
+            for r in rows
+            if r.get("status") in WAITING
+            and float(r.get("confidence") or 0) >= thr
+            and item_type not in NO_BULK
+        )
+        return {
+            "total": len(rows),
+            "waiting": by["proposed"] + by["needs_owner"],
+            "approved": by["approved"],
+            "published": by["published"],
+            "rejected": by["rejected"],
+            "high": high,
+        }
+
+    def waiting(self, item_types: list[str], asset_like: str | None = None, mine: bool = False) -> list[Row]:
+        """Items waiting for this user, most confident first, with every field of the proposal."""
+        q = [r for r in self.queue(asset_like=asset_like, mine=mine) if r["item_type"] in item_types]
+        out: list[Row] = []
+        for item_type in item_types:
+            ids = [r["item_id"] for r in q if r["item_type"] == item_type]
+            if not ids:
+                continue
+            t = ITEM_TYPES[item_type]
+            full = {r[t.id_col]: r for r in self.g.store.select(t.table, {t.id_col: ids, "is_current": True})}
+            for r in q:
+                if r["item_type"] == item_type and r["item_id"] in full:
+                    out.append({**full[r["item_id"]], **r})
+        return sorted(out, key=lambda r: -float(r.get("confidence") or 0))
+
+    def approve_confident(self, item_type: str, asset_like: str | None = None) -> Any:
+        """Approve every waiting item of a type at or above the bulk-approve confidence (engineers)."""
+        thr = self.g.cfg.review.bulk_approve_min_confidence
+        ids = [
+            r["item_id"]
+            for r in self.waiting([item_type], asset_like)
+            if float(r.get("confidence") or 0) >= thr
+        ]
+        return self.bulk_approve(item_type, ids)
+
+    def steps(self, module: str) -> list[Step]:
+        s = self.g.store
+
+        def ran(job: str) -> bool:
+            r = self.last_run(job)
+            return bool(r and r["status"] == "succeeded")
+
+        if module == "core":
+            assets = len(s.select("gaia_assets", {"in_scope": True}))
+            c = self.item_counts("column_meaning")
+            drift = (
+                len(s.select("gaia_drift_events", {"status": "open"}))
+                if s.table_exists("gaia_drift_events")
+                else 0
+            )
+            return [
+                Step("scope", "Choose tables", assets > 0, f"{assets} tables in scope"),
+                Step(
+                    "find",
+                    "Find and describe",
+                    c["total"] > 0,
+                    f"{c['total']} columns described" if c["total"] else "Not run yet",
+                ),
+                Step(
+                    "review",
+                    "Review meanings",
+                    c["total"] > 0 and c["waiting"] == 0,
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                ),
+                Step(
+                    "publish",
+                    "Publish to the catalog",
+                    c["published"] > 0 and c["approved"] == 0,
+                    f"{c['published']} published, {c['approved']} ready",
+                ),
+                Step(
+                    "sync", "Keep in sync", c["published"] > 0 and drift == 0, f"{drift} changed outside GAIA"
+                ),
+            ]
+        if module == "quality":
+            c = self.item_counts("dq_rule")
+            q = self.quality()
+            failing = sum(
+                1 for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")
+            )
+            open_inc = sum(1 for i in q["incidents"] if i["status"] in ("open", "acknowledged"))
+            checked = bool(q["results"])
+            return [
+                Step(
+                    "draft",
+                    "Draft rules",
+                    c["total"] > 0,
+                    f"{c['total']} rules drafted" if c["total"] else "Not run yet",
+                ),
+                Step(
+                    "review",
+                    "Review rules",
+                    c["total"] > 0 and c["waiting"] == 0,
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                ),
+                Step("run", "Run checks", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "fix",
+                    "Fix what fails",
+                    checked and failing == 0 and open_inc == 0,
+                    f"{failing} rules failing, {open_inc} open incidents",
+                ),
+            ]
+        if module == "mapping":
+            projects = len(self.mapping_projects())
+            mp, jn, art = (self.item_counts(t) for t in ("mapping", "map_join", "map_artifact"))
+            waiting = mp["waiting"] + jn["waiting"]
+            built = art["approved"] + art["published"]
+            return [
+                Step("project", "Describe the target", projects > 0, f"{projects} projects"),
+                Step(
+                    "propose",
+                    "Propose mappings",
+                    mp["total"] > 0,
+                    f"{mp['total']} mappings, {jn['total']} joins" if mp["total"] else "Not run yet",
+                ),
+                Step(
+                    "review",
+                    "Review mappings and joins",
+                    mp["total"] > 0 and waiting == 0,
+                    f"{waiting} waiting",
+                ),
+                Step(
+                    "code",
+                    "Generate code",
+                    art["total"] > 0,
+                    f"{art['total']} tables" if art["total"] else "Not run yet",
+                ),
+                Step(
+                    "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
+                ),
+            ]
+        if module == "semantics":
+            cand, kpi = self.item_counts("kpi_candidate"), self.item_counts("kpi")
+            found = cand["total"] > 0 or ran("gaia-kpi-discover")
+            certified = kpi["approved"] + kpi["published"]
+            return [
+                Step("find", "Find KPIs", found, f"{cand['total']} KPIs found" if found else "Not run yet"),
+                Step(
+                    "choose",
+                    "Choose official versions",
+                    found and cand["waiting"] == 0,
+                    f"{cand['waiting']} waiting",
+                ),
+                Step(
+                    "library", "KPI library", certified > 0 and kpi["waiting"] == 0, f"{certified} certified"
+                ),
+            ]
+        raise ValueError(f"unknown module {module}")
 
     # -- Settings ----------------------------------------------------------------------------------
     def settings(self) -> dict[str, Any]:

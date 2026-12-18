@@ -119,5 +119,32 @@ CSS = f"""
   .gaia-dot.todo {{ background: #FDE7EF; color: {PRIMARY}; }}
   .gaia-step b {{ color: {INK}; font-weight: 600; }}
   .gaia-step span {{ color: {MUTED}; font-size: 0.9rem; }}
+  /* Guided flow: numbered steps across the top of a module page (D-062) */
+  .gaia-wizard {{ display: flex; gap: 0; margin: 0.4rem 0 1.4rem 0; }}
+  .gaia-ws {{ flex: 1; position: relative; padding-right: 12px; }}
+  .gaia-ws:not(:last-child)::after {{ content: ""; position: absolute; top: 17px; left: 44px; right: 8px;
+      height: 2px; background: {BORDER}; }}
+  .gaia-ws.done:not(:last-child)::after {{ background: #9BDDB5; }}
+  .gaia-wn {{ width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center;
+      justify-content: center; font-weight: 700; font-size: 0.95rem; background: {SURFACE};
+      color: {MUTED}; border: 2px solid {BORDER}; position: relative; z-index: 1; }}
+  .gaia-ws.done .gaia-wn {{ background: #E3F7EC; color: #15803D; border-color: #9BDDB5; }}
+  .gaia-ws.current .gaia-wn {{ background: {GRADIENT}; color: #fff; border: none;
+      box-shadow: 0 6px 16px rgba(227, 48, 111, 0.35); }}
+  .gaia-wt {{ margin-top: 8px; font-weight: 600; color: {INK}; font-size: 0.95rem; line-height: 1.25; }}
+  .gaia-ws.todo .gaia-wt {{ color: {MUTED}; }}
+  .gaia-wd {{ color: {MUTED}; font-size: 0.82rem; margin-top: 2px; }}
+  .gaia-stepno {{ color: {PRIMARY}; font-weight: 600; font-size: 0.8rem; letter-spacing: 0.14em;
+      text-transform: uppercase; }}
+  .gaia-steptitle {{ font-size: 1.45rem; font-weight: 700; color: {INK}; margin: 2px 0 4px 0; }}
+  .gaia-why {{ color: {MUTED}; font-size: 0.98rem; margin-bottom: 0.6rem; }}
+  .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; }}
+  .gaia-card-main {{ color: {INK}; margin: 2px 0; }}
+  .gaia-meta {{ color: {MUTED}; font-size: 0.84rem; }}
+  .gaia-chip {{ display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 0.78rem;
+      font-weight: 600; margin-right: 6px; background: {SURFACE}; color: {MUTED}; border: 1px solid {BORDER}; }}
+  .gaia-chip.hi {{ background: #E3F7EC; color: #15803D; border-color: #BFE9CF; }}
+  .gaia-chip.mid {{ background: #FFF6DB; color: #8A6100; border-color: #F5E2A6; }}
+  .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
 </style>
 """

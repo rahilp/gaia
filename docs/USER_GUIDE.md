@@ -16,72 +16,68 @@ You only ever need this app. Everything runs from here.
 
 Your roles show under your name in the sidebar. Ask an admin if one is missing.
 
-## First steps after install
+## How each module works
 
-1. **Settings → Scope**: list the tables GAIA should look at, for example `sales.*.*`.
-2. **Settings → People & roles**: give your engineers and table owners their roles. Groups work too.
-3. **Run → Find and describe tables**: GAIA finds the tables, profiles them and proposes a meaning for every
-   column. This also runs every night on its own.
-4. **Review queue**: approve, edit or reject what GAIA drafted. Approved meanings appear as column comments in
-   Catalog Explorer within a few minutes.
+Every module page (**Column meanings**, **Data quality**, **Mapping**, **KPI library**) is a short set of
+numbered steps. The steps across the top show what's done (✓) and where you are. The page opens on the first
+step that still needs you. Each step says what it's for and has one main button. Use **Next** and **Back** to move
+between steps.
 
-The **Home** page shows a checklist of these steps and where you are.
+You approve and reject right on the step: every item is a card with **Approve**, **Reject** and **Details**.
+Engineers also get **Approve all confident …**, which approves every item GAIA is at least 90% sure of (you can
+change that number in Settings). Generated code and KPI versions open on their own page, because you need to
+read the code or compare the versions first.
 
-## Reviewing
+The **Review queue** has the same cards for everything in every module, one type at a time.
 
-The **Review queue** lists everything waiting for a person. Filter by module, role, confidence or table.
+## Column meanings
 
-Open an item to see:
+1. **Choose tables**: list the tables GAIA should look at, for example `sales.*`. Admins edit the list right here.
+2. **Find and describe**: GAIA finds the tables, profiles them and proposes a meaning for every column. It also
+   runs every night on its own.
+3. **Review meanings**: approve, fix (open **Details**) or reject each one. Columns GAIA isn't sure about go to
+   the table's owner.
+4. **Publish to the catalog**: approved meanings become column comments in Catalog Explorer within minutes.
+   **Publish now** does it right away.
+5. **Keep in sync**: if someone edits a comment outside GAIA, the table's owner decides whether to keep it.
+
+## Reviewing one item
+
+**Details** (or **Review item**) shows everything about one proposal:
 
 - **The proposal**: for a column, its proposed meaning, the kind of value and whether it's personal data.
-- **The evidence**: why GAIA thinks so, for example the column's values, how queries use it, or its
-  lineage. Every proposal has at least two pieces of evidence.
+- **The evidence**: why GAIA thinks so, for example the column's values, how queries use it, or its lineage.
 - **Masked samples**: personal data is masked before you or the model see it.
 
-Then choose:
-
-- **Approve**: publish as it is.
-- **Edit and approve**: change the wording first. GAIA keeps its original draft as history.
-- **Reject**: with a reason, so the next draft can do better.
-- **Send to owner**: when only the business owner can answer.
-
-Engineers can **bulk-approve** the most confident drafts. Generated code, KPIs and KPI choices are always
-approved one at a time.
+Then **Approve**, **Edit and approve** (GAIA keeps its original as history), **Reject** with a reason, or
+**Send to owner** when only the business owner can answer.
 
 ## Data quality
 
-**Data quality → Draft quality rules** proposes rules for each table, such as "Order Date is never in the
-future". Each draft shows a dry run on today's data, for example "would fail 0.5% of rows (40 rows)". A rule
-that would fail more than 20% of rows is flagged: either the data has a problem or the rule is wrong.
-
-Approved rules run every day with no AI calls. GAIA scores each table and opens an **incident** when something
-jumps, for example "Blanks in ZIP Code jumped from 1% to 20%". The incident goes to the table's owner and,
-if set up, to your Teams or Slack channel.
+1. **Draft rules**: GAIA proposes rules for each table, such as "Order Date is never in the future", and
+   test-runs each on today's data.
+2. **Review rules**: each card says how many rows the rule would fail today. A rule that fails more than 20% is
+   flagged: either the data has a problem or the rule is wrong. Only approved rules run.
+3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
+4. **Fix what fails**: scores, failing rules and incidents. GAIA opens an incident when something jumps, for
+   example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner.
 
 ## Mapping
 
-Use **Mapping → New mapping project** when you need a new target table built from your sources:
-
-1. Name the project, pick the source tables, and list the target columns: name, type, whether it's required,
-   and which columns form the business key.
-2. Click **Create project and propose mappings**. GAIA proposes which source column feeds each target
-   column and how to join the sources, each checked on a sample of the data.
-3. Review the mappings and joins in the queue.
-4. Click **Generate code**. GAIA writes the SQL and checks it: row counts, required columns, types and
-   unique keys.
-5. Approve the generated code. Only then does GAIA create the table. It then publishes the new table's
-   column meanings and proposes quality rules for it.
+1. **Describe the target**: name the project, pick the source tables, and list the target columns (name, type,
+   required, business key).
+2. **Propose mappings**: GAIA proposes which source column feeds each target column and how to join the sources.
+3. **Review mappings and joins**: approve each one, or open **Details** to change a transform.
+4. **Generate code**: GAIA writes the SQL and checks row counts, required columns, types and unique keys.
+5. **Approve and build**: read the code and approve it. Only then does GAIA create the table.
 
 ## KPIs
 
-**KPI library → Find KPIs now** reads past queries and dashboards for totals and counts like "revenue",
-groups the different versions of each KPI and says how they differ. For example: "30 of 70 uses take
-SUM(Amount); 20 subtract refunds; 8 use invoice date instead of order date."
-
-The KPI's owner picks a version, edits it, or splits it into several KPIs (Gross revenue, Net revenue).
-Certified KPIs are published as a Databricks metric view, and GAIA checks that the view returns the same
-numbers as the approved SQL. If someone edits the view outside GAIA, it comes back to the owner to keep or
-undo.
+1. **Find KPIs**: GAIA reads past queries and dashboards and groups the different versions of each KPI, for
+   example "30 of 70 uses take SUM(Amount); 20 subtract refunds; 8 use invoice date".
+2. **Choose official versions**: the owner certifies one version, or several to keep them as separate KPIs
+   (Gross revenue, Net revenue).
+3. **KPI library**: certified KPIs, published as Databricks metric views.
 
 ## Running jobs
 

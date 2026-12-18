@@ -5,7 +5,9 @@ Layout only: what to show and every action live in ``gaia.ui.model.AppModel``.
 
 from __future__ import annotations
 
+import html
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -312,65 +314,25 @@ def _runs_table(rows: list[dict[str, Any]]) -> None:
 
 def review_queue() -> None:
     m = _model()
-    _header("Work", "Review queue", "Everything GAIA drafted that is waiting for a person.")
-    f = st.columns([1, 1, 1.2, 1.4, 1])
-    module = f[0].selectbox("Module", ["(all)", *m.installed()])
-    role = f[1].selectbox("For", ["(anyone)", "engineer", "owner"])
-    conf = f[2].slider("Confidence at least", 0.0, 1.0, 0.0, 0.05)
-    asset = f[3].text_input("Table", "", placeholder="e.g. crm or pos.txn_hdr")
-    f[4].markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
-    mine = f[4].toggle("Only mine")
-    rows = m.queue(
-        module=None if module == "(all)" else module,
-        role=None if role == "(anyone)" else role,
-        min_confidence=conf or None,
-        asset_like=(asset if "*" in asset else f"*{asset}*") if asset else None,
-        mine=mine,
-    )
+    _header("Work", "Review queue", "Everything GAIA drafted that is waiting for a person, in one place.")
+    f = st.columns([2, 1], vertical_alignment="bottom")
+    asset = f[0].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
+    mine = f[1].toggle("Only what's assigned to me")
+    like = (asset if "*" in asset else f"*{asset}*") if asset else None
+    rows = m.queue(asset_like=like, mine=mine)
     if not rows:
-        st.info("Nothing to review with these filters.", icon=":material/task_alt:")
+        st.success("Nothing is waiting for review.", icon=":material/task_alt:")
         return
-    st.caption(
-        f"{len(rows)} items, most confident first. Select one to open it, or several to approve together."
+    counts = Counter(r["item_type"] for r in rows)
+    order = [t for t in ITEM_TYPES if counts.get(t)]
+    labels = {t: f"{PLURAL[t][0].upper()}{PLURAL[t][1:]} ({counts[t]})" for t in order}
+    pick = (
+        st.segmented_control(
+            "What to review", order, format_func=lambda t: labels[t], default=order[0], key="queue_type"
+        )
+        or order[0]
     )
-    df = _df(rows, ["item_type", "asset", "title", "summary", "confidence", "assigned_role", "assigned_to"])
-    df["item_type"] = df["item_type"].map(lambda t: ITEM_LABELS.get(t, str(t).replace("_", " ").capitalize()))
-    df["asset"] = df["asset"].map(lambda a: str(a).split(".", 1)[-1] if str(a).count(".") == 2 else a)
-    df["assigned_to"] = df["assigned_to"].fillna("")
-    picked = st.dataframe(
-        df,
-        hide_index=True,
-        width="stretch",
-        on_select="rerun",
-        selection_mode="multi-row",
-        key="queue_table",
-        column_config={
-            "item_type": st.column_config.TextColumn("Type", width="medium"),
-            "asset": st.column_config.TextColumn("Table", width="small"),
-            "title": st.column_config.TextColumn("Item", width="small"),
-            "summary": st.column_config.TextColumn("Proposal", width="large"),
-            "confidence": st.column_config.ProgressColumn(
-                "Confidence", min_value=0.0, max_value=1.0, format="%.2f"
-            ),
-            "assigned_role": st.column_config.TextColumn("For", width="small"),
-            "assigned_to": st.column_config.TextColumn("Assigned to", width="small"),
-        },
-    )
-    sel = [rows[i] for i in picked.selection.rows] if picked and picked.selection else []
-    a, b = st.columns(2)
-    if len(sel) == 1 and a.button("Open selected item", type="primary", icon=":material/open_in_new:"):
-        _open_item(sel[0]["item_type"], sel[0]["item_id"])
-    if m.can_bulk():
-        thr = m.g.cfg.review.bulk_approve_min_confidence
-        types = {r["item_type"] for r in sel}
-        if (
-            sel
-            and len(types) == 1
-            and b.button(f"Bulk approve {len(sel)} selected (only those at or above {thr:.2f})")
-        ):
-            res = _guard(m.bulk_approve, types.pop(), [r["item_id"] for r in sel])
-            if res:
-                st.write(f"Approved {len(res.approved)}; skipped: {res.skipped or 'none'}")
+    _review_list(m, [pick], f"queue_{pick}", asset_like=like, mine=mine)
 
 
 ITEM_LABELS = {
@@ -593,51 +555,6 @@ def asset_view() -> None:
         )
 
 
-def quality() -> None:
-    m = _model()
-    _header("Modules", "Data quality", "Rules, scores and incidents for the tables in scope.")
-    c = st.columns([1, 1, 3])
-    with c[0]:
-        _run_button(m, "gaia-dq-draft", "Draft quality rules")
-    with c[1]:
-        _run_button(m, "gaia-dq-run", "Run approved rules")
-    q = m.quality()
-    if q["trend"]:
-        with st.container(border=True):
-            st.markdown("**Quality score trend**")
-            _trend(q["trend"])
-    st.subheader("Latest rule results")
-    rules = [
-        r for r in q["results"] if not str(r.get("rule_id") or "").startswith("stat:")
-    ]  # stats: monitoring only
-    df = _df(rules, ["asset_id", "rule_id", "passed", "rows_checked", "rows_failed", "fail_rate"])
-    if not df.empty:
-        df["passed"] = df["passed"].map(
-            lambda v: "✅ Passed" if v in (1, True) else "❌ Failed" if v in (0, False) else ""
-        )
-        df["asset_id"] = df["asset_id"].map(lambda a: str(a).split(".", 1)[-1])
-        df["rule_id"] = df["rule_id"].map(lambda r: str(r).split(":", 1)[-1].replace("_", " "))
-    _table(
-        df,
-        empty="No approved rules have run yet.",
-        column_config={
-            "fail_rate": st.column_config.NumberColumn("Fail rate", format="percent"),
-        },
-    )
-    st.subheader("Incidents")
-    for inc in q["incidents"]:
-        with st.expander(f"[{inc['status']}] {inc['asset_id']}: {inc.get('summary') or inc['kind']}"):
-            st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
-            st.write(f"Suggested action: {inc.get('suggested_action') or '-'}")
-            st.caption(f"Assignee: {inc.get('assignee') or '-'} | opened {inc.get('opened_at')}")
-            cols = st.columns(3)
-            for col, status in zip(cols, ("acknowledged", "resolved", "dismissed"), strict=True):
-                if inc["status"] != status and col.button(
-                    status.capitalize(), key=f"{inc['incident_id']}_{status}"
-                ):
-                    _guard(m.set_incident, inc["incident_id"], status)
-
-
 def run_screen() -> None:
     m = _model()
     _header("Work", "Run", "Start any GAIA job now. They also run on their own schedule.")
@@ -710,115 +627,552 @@ def _new_mapping_project(m: Any) -> None:
             _start(m, "gaia-map-propose", "Propose mappings")
 
 
+# --- guided flows (D-062) -----------------------------------------------------------------------------
+PLURAL = {
+    "column_meaning": "column meanings",
+    "dq_rule": "quality rules",
+    "mapping": "mappings",
+    "map_join": "joins",
+    "map_artifact": "generated code",
+    "kpi": "KPIs",
+    "kpi_candidate": "KPI versions",
+}
+
+
+SINGULAR = {
+    "column_meaning": "column meaning",
+    "dq_rule": "quality rule",
+    "mapping": "mapping",
+    "map_join": "join",
+    "kpi": "KPI",
+}
+
+
+def _short(asset: Any) -> str:
+    a = str(asset or "")
+    return a.split(".", 1)[-1] if a.count(".") == 2 else a
+
+
+def _conf_chip(conf: Any) -> str:
+    c = float(conf or 0)
+    cls = "hi" if c >= 0.85 else "mid" if c >= 0.6 else "lo"
+    return f'<span class="gaia-chip {cls}">{c:.0%} confident</span>'
+
+
+def _card(r: dict[str, Any]) -> str:
+    """One waiting item in words: what it is, what GAIA proposes, and the facts that help decide."""
+    e = html.escape
+    t = r["item_type"]
+    meta: list[str] = []
+    if t == "column_meaning":
+        title = f"{r.get('column_name')} <span class='gaia-meta'>in {e(_short(r.get('asset_id')))}</span>"
+        main = f"<b>{e(str(r.get('business_name') or ''))}</b>: {e(str(r.get('description') or ''))}"
+        meta.append(f"Kind of value: {e(str(r.get('semantic_type') or '-'))}")
+        if r.get("pii") not in (None, "", "none"):
+            meta.append(f"Personal data: {e(str(r['pii']))}")
+    elif t == "dq_rule":
+        title = e(str(r.get("description") or r.get("rule_type") or ""))
+        col = f" on {r['column_name']}" if r.get("column_name") else ""
+        main = (
+            f"{e(str(r.get('rule_type') or '').replace('_', ' '))}{e(col)} in {e(_short(r.get('asset_id')))}"
+        )
+        meta.append(f"Severity: {e(str(r.get('severity') or '-'))}")
+        rate = r.get("dryrun_fail_rate")
+        if rate is not None and not r.get("dryrun_rows_failed"):
+            meta.append(f"Passes on today's data ({r.get('dryrun_rows_checked')} rows checked)")
+        elif rate is not None:
+            meta.append(
+                f"Would fail {float(rate):.1%} of rows today ({r.get('dryrun_rows_failed')} of {r.get('dryrun_rows_checked')})"
+                + (" · likely a data issue or a wrong rule" if float(rate) > 0.2 else "")
+            )
+    elif t == "mapping":
+        title = e(f"{r.get('target_entity')}.{r.get('target_column')}")
+        main = f"<code>{e(str(r.get('transform_expr') or r.get('transform_type') or ''))}</code>"
+        srcs = json.loads(r.get("source_refs_json") or "[]")
+        if srcs:
+            meta.append("From " + e(", ".join(str(x) for x in srcs)))
+    elif t == "map_join":
+        title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
+        main = f"<code>{e(str(r.get('condition_sql') or ''))}</code>"
+        meta.append(f"{e(str(r.get('join_type') or ''))} join")
+        if r.get("expected_match_rate") is not None:
+            meta.append(f"{float(r['expected_match_rate']):.1%} of rows match")
+    elif t == "map_artifact":
+        title = f"Code for {e(str(r.get('target_entity') or ''))}"
+        main = f"Writes {e(str(r.get('target_object') or ''))}"
+        meta.append(f"Checks: {e(str(r.get('validation_status') or '-'))}")
+    elif t == "kpi_candidate":
+        title = e(str(r.get("kpi_name") or ""))
+        main = e(str(r.get("diff_summary") or ""))
+    else:
+        title = e(str(r.get("name") or r.get("title") or ""))
+        main = e(str(r.get("business_definition") or r.get("summary") or ""))
+    who = r.get("assigned_to") or ("the table owner" if r.get("assigned_role") == "owner" else "")
+    if who:
+        meta.append(f"For {e(str(who))}")
+    if r.get("question_for_owner"):
+        meta.append("Question: " + e(str(r["question_for_owner"])))
+    return (
+        f'<div class="gaia-card-title">{title}</div><div class="gaia-card-main">{main}</div>'
+        f'<div class="gaia-meta">{_conf_chip(r.get("confidence"))}{" · ".join(meta)}</div>'
+    )
+
+
+def _done(msg: str) -> None:
+    st.toast(msg, icon=":material/check_circle:")
+    st.rerun()
+
+
+def _review_list(
+    m: AppModel,
+    item_types: list[str],
+    key: str,
+    *,
+    asset_like: str | None = None,
+    mine: bool = False,
+    page_size: int = 8,
+) -> None:
+    """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones."""
+    from gaia.ui.model import INLINE_APPROVE, NO_BULK
+
+    rows = m.waiting(item_types, asset_like, mine)
+    if not rows:
+        st.success("Nothing is waiting for you here. ", icon=":material/task_alt:")
+        return
+    thr = m.g.cfg.review.bulk_approve_min_confidence
+    if m.can_bulk():
+        bulk = [
+            (t, sum(1 for r in rows if r["item_type"] == t and float(r.get("confidence") or 0) >= thr))
+            for t in item_types
+            if t not in NO_BULK
+        ]
+        bulk = [(t, n) for t, n in bulk if n]
+        if bulk:
+            cols = st.columns(len(bulk) + 1)
+            for i, (t, n) in enumerate(bulk):
+                if cols[i].button(
+                    f"Approve all {n} confident {PLURAL[t]}"
+                    if n > 1
+                    else f"Approve the confident {SINGULAR[t]}",
+                    key=f"{key}_bulk_{t}",
+                    type="primary",
+                    icon=":material/done_all:",
+                ):
+                    res = _guard(m.approve_confident, t, asset_like)
+                    if res:
+                        _done(f"Approved {len(res.approved)} {PLURAL[t]}.")
+            st.caption(
+                f"Confident means {thr:.0%} or more. Everything you approve is logged, and you can still change it later."
+            )
+    pages = max(1, -(-len(rows) // page_size))
+    page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
+    start = page * page_size
+    for r in rows[start : start + page_size]:
+        t, iid = r["item_type"], r["item_id"]
+        with st.container(border=True):
+            c = st.columns([4.6, 1.3, 1.3, 1], vertical_alignment="center")
+            c[0].markdown(_card(r), unsafe_allow_html=True)
+            if t in INLINE_APPROVE:
+                if c[1].button("Approve", key=f"{key}_ok_{iid}", type="primary", width="stretch") and _guard(
+                    m.approve, t, iid
+                ):
+                    _done("Approved.")
+                with c[2].popover("Reject", width="stretch"):
+                    reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
+                    if st.button("Reject", key=f"{key}_no_{iid}") and _guard(m.reject, t, iid, reason):
+                        _done("Rejected.")
+                if c[3].button("Details", key=f"{key}_open_{iid}", type="tertiary"):
+                    _open_item(t, iid)
+            elif c[1].button(
+                "Review", key=f"{key}_open_{iid}", type="primary", icon=":material/open_in_new:"
+            ):
+                _open_item(t, iid)
+    if pages > 1:
+        a, b, c2 = st.columns([1, 2, 1], vertical_alignment="center")
+        if a.button("← Previous", key=f"{key}_prev", disabled=page == 0):
+            st.session_state[f"{key}_page"] = page - 1
+            st.rerun()
+        b.markdown(
+            f"<div style='text-align:center' class='gaia-meta'>{start + 1}–{min(start + page_size, len(rows))} of {len(rows)}</div>",
+            unsafe_allow_html=True,
+        )
+        if c2.button("Next →", key=f"{key}_next", disabled=page >= pages - 1):
+            st.session_state[f"{key}_page"] = page + 1
+            st.rerun()
+
+
+def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
+    """Numbered steps across the top; the open step's instructions and actions below; Back and Next."""
+    key = f"wizard_{module}"
+    first_open = next((i for i, s in enumerate(steps) if not s.done), len(steps) - 1)
+    idx = min(int(st.session_state.get(key, first_open)), len(steps) - 1)
+    parts = []
+    for i, s in enumerate(steps):
+        cls = "current" if i == idx else "done" if s.done else "todo"
+        mark = "&#10003;" if s.done and i != idx else str(i + 1)
+        parts.append(
+            f'<div class="gaia-ws {cls}"><div class="gaia-wn">{mark}</div>'
+            f'<div class="gaia-wt">{html.escape(s.title)}</div><div class="gaia-wd">{html.escape(s.status)}</div></div>'
+        )
+    st.markdown(f'<div class="gaia-wizard">{"".join(parts)}</div>', unsafe_allow_html=True)
+    step = steps[idx]
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="gaia-stepno">Step {idx + 1} of {len(steps)}</div>'
+            f'<div class="gaia-steptitle">{html.escape(step.title)}</div>',
+            unsafe_allow_html=True,
+        )
+        panels[step.key]()
+    a, _, b = st.columns([1, 3, 1])
+    if idx > 0 and a.button(f"← {steps[idx - 1].title}", key=f"{key}_back", width="stretch"):
+        st.session_state[key] = idx - 1
+        st.rerun()
+    if idx < len(steps) - 1 and b.button(
+        f"Next: {steps[idx + 1].title} →",
+        key=f"{key}_fwd",
+        width="stretch",
+        type="primary" if step.done else "secondary",
+    ):
+        st.session_state[key] = idx + 1
+        st.rerun()
+
+
+def _why(text: str) -> None:
+    st.markdown(f'<div class="gaia-why">{text}</div>', unsafe_allow_html=True)
+
+
+def _last_run_line(m: AppModel, job: str) -> None:
+    r = m.last_run(job)
+    if not r:
+        st.caption("Not run yet.")
+        return
+    status = {"succeeded": "✅ finished", "failed": "❌ failed", "running": "⏳ running"}.get(
+        str(r["status"]), str(r["status"])
+    )
+    st.caption(f"Last run: {status} · started {str(r['started_at'])[:16].replace('T', ' ')} UTC")
+    if r["status"] == "failed" and r.get("error"):
+        with st.expander("What went wrong"):
+            st.code(str(r["error"])[-1500:])
+
+
+def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
+    """A step whose action is a job: the button, then what to expect."""
+    _last_run_line(m, job)
+    if not m.can_run_jobs():
+        st.info("An engineer or admin starts this. It also runs on its own schedule.")
+        return
+    a, b = st.columns([1.2, 1])
+    if a.button(label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:", width="stretch"):
+        _start(m, job, label)
+    if b.button("Refresh", key=f"wiz_refresh_{job}", icon=":material/refresh:", width="stretch"):
+        st.rerun()
+    st.caption(note or "Jobs run in the background and take a few minutes. Press Refresh to see the result.")
+
+
+# Column meanings (Core) -------------------------------------------------------------------------------
+def column_meanings() -> None:
+    m = _model()
+    _header("Modules", "Column meanings", "Give every column a plain business meaning, approved by people.")
+
+    def scope() -> None:
+        _why(
+            "GAIA only looks at the tables you choose. A pattern like <code>crm.*</code> takes a whole schema; "
+            "<code>pos.txn_hdr</code> takes one table."
+        )
+        sc = m.g.cfg.scope
+        if m.is_admin():
+            with st.form("wiz_scope"):
+                inc = st.text_area("Include (one pattern per line)", "\n".join(sc.include))
+                exc = st.text_area("Leave out (one pattern per line)", "\n".join(sc.exclude))
+                if st.form_submit_button("Save tables", type="primary") and _guard(
+                    m.save_settings, "scope", {"include": _lines(inc), "exclude": _lines(exc)}
+                ):
+                    _reload()
+        else:
+            st.markdown("**Included:** " + ", ".join(f"`{p}`" for p in sc.include))
+            st.caption("An admin changes this here or in Settings.")
+        names = m.assets()
+        if names:
+            st.caption(
+                f"{len(names)} tables found so far: "
+                + ", ".join(_short(a) for a in names[:12])
+                + (" …" if len(names) > 12 else "")
+            )
+
+    def find() -> None:
+        _why(
+            "GAIA reads each table's columns, profiles the data, and looks at how past queries use each column. "
+            "Then it proposes a business meaning for every column. Nothing changes in your catalog yet."
+        )
+        _job_step(m, "gaia-core-discover", "Find and describe tables")
+
+    def review() -> None:
+        _why(
+            "Approve the meanings that are right, open <b>Details</b> to fix one that's close, and reject the wrong ones. "
+            "Columns GAIA isn't sure about go to the table's owner."
+        )
+        _review_list(m, ["column_meaning"], "wiz_core")
+
+    def publish() -> None:
+        _why(
+            "Approved meanings become column comments in Unity Catalog, so everyone sees them in Catalog Explorer. "
+            "GAIA publishes on its own within minutes of an approval; use this to publish right away."
+        )
+        c = m.item_counts("column_meaning")
+        a, b = st.columns(2)
+        a.metric("Ready to publish", c["approved"])
+        b.metric("Published", c["published"])
+        _job_step(m, "gaia-core-publish", "Publish now")
+
+    def sync() -> None:
+        _why(
+            "If someone edits a comment outside GAIA, the table's owner decides: keep the new text or restore the "
+            "approved one. GAIA checks every day."
+        )
+        _job_step(m, "gaia-core-drift", "Check for outside changes now")
+
+    _wizard(
+        "core",
+        m.steps("core"),
+        {"scope": scope, "find": find, "review": review, "publish": publish, "sync": sync},
+    )
+
+
+# Data quality ---------------------------------------------------------------------------------------------
+def quality() -> None:
+    m = _model()
+    _header("Modules", "Data quality", "Agree on how good data looks, then check it every day.")
+
+    def draft() -> None:
+        _why(
+            "GAIA proposes checks for each table: blanks, duplicates, impossible values, broken links between tables. "
+            "It test-runs every rule on today's data so you can see how many rows would fail."
+        )
+        _job_step(m, "gaia-dq-draft", "Draft quality rules")
+
+    def review() -> None:
+        _why(
+            "Approve the rules that describe how your data should be. A rule that fails many rows today is either a "
+            "real data problem or a wrong rule; the card says which looks more likely. Only approved rules run."
+        )
+        _review_list(m, ["dq_rule"], "wiz_dq")
+
+    def run() -> None:
+        _why("Approved rules run every day without AI. Run them now to see today's results.")
+        c = m.item_counts("dq_rule")
+        st.metric("Approved rules", c["approved"] + c["published"])
+        _job_step(m, "gaia-dq-run", "Run approved rules")
+
+    def fix() -> None:
+        _why(
+            "What failed in the latest run, and incidents GAIA opened for sudden changes. Acknowledge, then resolve."
+        )
+        _quality_results(m)
+
+    _wizard("quality", m.steps("quality"), {"draft": draft, "review": review, "run": run, "fix": fix})
+
+
+def _quality_results(m: AppModel) -> None:
+    q = m.quality()
+    if q["trend"]:
+        st.markdown("**Quality score trend**")
+        _trend(q["trend"])
+    st.markdown("**Latest rule results**")
+    rules = [r for r in q["results"] if not str(r.get("rule_id") or "").startswith("stat:")]
+    df = _df(rules, ["asset_id", "rule_id", "passed", "rows_checked", "rows_failed", "fail_rate"])
+    if not df.empty:
+        df["passed"] = df["passed"].map(
+            lambda v: "✅ Passed" if v in (1, True) else "❌ Failed" if v in (0, False) else ""
+        )
+        df["asset_id"] = df["asset_id"].map(_short)
+        df["rule_id"] = df["rule_id"].map(lambda r: str(r).split(":", 1)[-1].replace("_", " "))
+    _table(
+        df,
+        empty="No approved rules have run yet.",
+        column_config={"fail_rate": st.column_config.NumberColumn("Fail rate", format="percent")},
+    )
+    st.markdown("**Incidents**")
+    if not q["incidents"]:
+        st.caption("No incidents.")
+    for inc in q["incidents"]:
+        with st.expander(f"[{inc['status']}] {_short(inc['asset_id'])}: {inc.get('summary') or inc['kind']}"):
+            st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
+            st.write(f"Suggested action: {inc.get('suggested_action') or '-'}")
+            st.caption(f"Assignee: {inc.get('assignee') or '-'} | opened {inc.get('opened_at')}")
+            cols = st.columns(3)
+            for col, status in zip(cols, ("acknowledged", "resolved", "dismissed"), strict=True):
+                if inc["status"] != status and col.button(
+                    status.capitalize(), key=f"{inc['incident_id']}_{status}"
+                ):
+                    _guard(m.set_incident, inc["incident_id"], status)
+
+
+# Mapping ----------------------------------------------------------------------------------------------------
 def mapping_workbench() -> None:
     m = _model()
-    _header("Modules", "Mapping", "Describe a target table; GAIA proposes how to fill it from your sources.")
-    projects = m.mapping_projects()
-    if m.can_run_jobs():
-        with st.expander("New mapping project", expanded=not projects):
-            _new_mapping_project(m)
-    if not projects:
-        if not m.can_run_jobs():
-            st.info("No mapping projects yet. An engineer creates them here.")
-        return
-    c = st.columns([1, 1, 3])
-    with c[0]:
-        _run_button(m, "gaia-map-propose", "Propose mappings again")
-    names = {p["name"]: p["project_id"] for p in projects}
-    pid = names[st.selectbox("Project", list(names))]
-    w = m.mapping_workbench(pid)
-    st.subheader("Target columns and proposed sources")
-    by_col = {(r["target_entity"], r["target_column"]): r for r in w["mappings"]}
-    rows = []
-    for t in w["targets"]:
-        mp = by_col.get((t["target_entity"], t["target_column"]), {})
-        rows.append(
-            {
-                **{k: t[k] for k in ("target_entity", "target_column", "required")},
-                "transform": mp.get("transform_expr") or mp.get("transform_type"),
-                "status": mp.get("status"),
-                "confidence": mp.get("confidence"),
-                "mapping_id": mp.get("mapping_id"),
-            }
-        )
-    _table(_df(rows), hide_index=True)
-    st.subheader("Join plan")
-    _table(
-        _df(
-            w["joins"],
-            ["left_asset", "right_asset", "join_type", "condition_sql", "expected_match_rate", "status"],
-        ),
-        hide_index=True,
+    _header(
+        "Modules", "Mapping", "Describe the table you need; GAIA works out how to fill it from your sources."
     )
-    st.subheader("Generated code")
-    for art in w["artifacts"]:
-        with st.expander(
-            f"{art['target_entity']} -> {art['target_object']} [{art['status']}, validation {art.get('validation_status')}]"
-        ):
-            st.json(json.loads(art.get("validation_report_json") or "{}"))
-            st.code(art.get("code") or "", language="python")
-            if art["status"] in ("proposed", "needs_owner") and st.button(
-                "Review this artifact", key=f"art_{art['artifact_id']}"
-            ):
-                _open_item("map_artifact", art["artifact_id"])
-    _run_button(m, "gaia-map-codegen", "Generate code now")
+    projects = m.mapping_projects()
+
+    def project() -> None:
+        _why(
+            "Name the target table, say what one row means, list its columns, and pick the source tables. "
+            "GAIA uses this to propose where each column comes from."
+        )
+        if projects:
+            st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
+        if m.can_run_jobs():
+            with st.expander("New mapping project", expanded=not projects):
+                _new_mapping_project(m)
+        elif not projects:
+            st.info("An engineer creates mapping projects.")
+
+    def propose() -> None:
+        _why(
+            "GAIA proposes a source and transform for every target column, and how to join the source tables."
+        )
+        _job_step(m, "gaia-map-propose", "Propose mappings")
+
+    def review() -> None:
+        _why(
+            "Approve each column's source and each join. Required columns GAIA couldn't map go to their owner. "
+            "Open <b>Details</b> to change a transform before approving."
+        )
+        _review_list(m, ["mapping", "map_join"], "wiz_map")
+        if projects:
+            with st.expander("See the whole target table"):
+                names = {p["name"]: p["project_id"] for p in projects}
+                w = m.mapping_workbench(names[st.selectbox("Project", list(names), key="wiz_map_proj")])
+                by_col = {(r["target_entity"], r["target_column"]): r for r in w["mappings"]}
+                rows = []
+                for t in w["targets"]:
+                    mp = by_col.get((t["target_entity"], t["target_column"]), {})
+                    rows.append(
+                        {
+                            **{k: t[k] for k in ("target_entity", "target_column", "required")},
+                            "transform": mp.get("transform_expr") or mp.get("transform_type"),
+                            "status": mp.get("status"),
+                            "confidence": mp.get("confidence"),
+                        }
+                    )
+                _table(_df(rows), hide_index=True)
+
+    def code() -> None:
+        _why(
+            "Once mappings and joins are approved, GAIA writes the transform code and checks it: row counts, "
+            "required columns, types and unique keys."
+        )
+        _job_step(m, "gaia-map-codegen", "Generate code")
+
+    def build() -> None:
+        _why(
+            "Read the generated code and approve it. Only then does GAIA create the table. Code is approved one table "
+            "at a time, never in bulk."
+        )
+        _review_list(m, ["map_artifact"], "wiz_build")
+        for p in projects:
+            for art in m.mapping_workbench(p["project_id"])["artifacts"]:
+                with st.expander(f"{art['target_entity']} → {art['target_object']} ({art['status']})"):
+                    st.code(art.get("code") or "", language="python")
+
+    _wizard(
+        "mapping",
+        m.steps("mapping"),
+        {"project": project, "propose": propose, "review": review, "code": code, "build": build},
+    )
 
 
+# KPIs -------------------------------------------------------------------------------------------------------
 def kpi_library() -> None:
+    m = _model()
+    _header("Modules", "KPI library", "One agreed definition for every KPI.")
+    lib = m.kpi_library()
+
+    def find() -> None:
+        _why(
+            "GAIA finds KPIs in query history, dashboards and reports, and groups the different ways people "
+            "calculate the same one, like revenue by order date versus invoice date."
+        )
+        _job_step(m, "gaia-kpi-discover", "Find KPIs")
+
+    def choose() -> None:
+        _why(
+            "For each KPI, compare the versions side by side and certify the official one. Pick several to keep "
+            "them as separate, clearly named KPIs."
+        )
+        if not lib["candidates"]:
+            st.success("Nothing is waiting for you here.", icon=":material/task_alt:")
+        for cand in lib["candidates"]:
+            _certify(m, cand)
+
+    def library() -> None:
+        _why("Certified KPIs, published to the catalog as metric views so every tool uses the same numbers.")
+        _review_list(m, ["kpi"], "wiz_kpi")
+        _table(
+            _df(
+                lib["kpis"],
+                ["name", "business_definition", "expression_sql", "source_asset", "owner", "status"],
+            ),
+            hide_index=True,
+            empty="No certified KPIs yet.",
+        )
+
+    _wizard("semantics", m.steps("semantics"), {"find": find, "choose": choose, "library": library})
+
+
+def _certify(m: AppModel, cand: dict[str, Any]) -> None:
     from gaia.services.semantics.decide import KPIChoice
 
-    m = _model()
-    _header("Modules", "KPI library", "Every version of each KPI found in queries, and the certified ones.")
-    _run_button(m, "gaia-kpi-discover", "Find KPIs now")
-    lib = m.kpi_library()
-    st.subheader("Certified KPIs")
-    _table(
-        _df(
-            lib["kpis"],
-            [
-                "name",
-                "business_definition",
-                "expression_sql",
-                "source_asset",
-                "owner",
-                "status",
-                "published_at",
-            ],
-        ),
-        hide_index=True,
-    )
-    st.subheader("Waiting for an owner")
-    for cand in lib["candidates"]:
-        with st.expander(
-            f"{cand['kpi_name']} ({cand.get('source_asset')}), assigned to {cand.get('assigned_to')}"
+    with st.container(border=True):
+        st.markdown(
+            f"**{cand['kpi_name']}** <span class='gaia-meta'>· {_short(cand.get('source_asset'))}</span>",
+            unsafe_allow_html=True,
+        )
+        st.write(cand.get("diff_summary") or "")
+        variants = json.loads(cand.get("variants_json") or "[]")
+        _table(
+            pd.DataFrame(
+                [
+                    {
+                        "Version": v.get("variant_id"),
+                        "Calculation": v.get("expression"),
+                        "Dated by": v.get("time_column"),
+                        "Filters": ", ".join(v.get("filters") or []),
+                        "Used in queries": v.get("usage_count"),
+                        "People using it": v.get("users"),
+                    }
+                    for v in variants
+                ]
+            ),
+            hide_index=True,
+        )
+        ids = [str(v["variant_id"]) for v in variants if v.get("variant_id")]
+        chosen = st.multiselect(
+            "Certify which versions (pick several to keep them apart)",
+            ids,
+            default=[cand.get("recommended_variant")] if cand.get("recommended_variant") in ids else [],
+            key=f"v_{cand['candidate_id']}",
+        )
+        st.caption(
+            f"GAIA recommends {cand.get('recommended_variant')}: {cand.get('proposed_definition') or ''}"
+        )
+        choices = []
+        for v in chosen:
+            name = st.text_input(
+                f"Name for {v}",
+                cand["kpi_name"] if len(chosen) == 1 else "",
+                key=f"n_{cand['candidate_id']}_{v}",
+            )
+            definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
+            if name:
+                choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
+        if (
+            choices
+            and st.button("Certify", key=f"c_{cand['candidate_id']}", type="primary")
+            and _guard(m.certify, cand["candidate_id"], choices)
         ):
-            st.write(cand.get("diff_summary") or "")
-            variants = json.loads(cand.get("variants_json") or "[]")
-            _table(_df(variants), hide_index=True)
-            st.write(
-                f"Recommended: {cand.get('recommended_variant')}. Proposed definition: {cand.get('proposed_definition')}"
-            )
-            ids = [str(v.get("variant")) for v in variants if v.get("variant")]
-            chosen = st.multiselect(
-                "Certify which variants (pick several to split)",
-                ids,
-                default=[cand.get("recommended_variant")] if cand.get("recommended_variant") in ids else [],
-                key=f"v_{cand['candidate_id']}",
-            )
-            choices = []
-            for v in chosen:
-                name = st.text_input(
-                    f"Name for {v}",
-                    cand["kpi_name"] if len(chosen) == 1 else "",
-                    key=f"n_{cand['candidate_id']}_{v}",
-                )
-                definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
-                if name:
-                    choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-            if choices and st.button("Certify", key=f"c_{cand['candidate_id']}", type="primary"):
-                _guard(m.certify, cand["candidate_id"], choices)
-    st.subheader("Published")
-    _table(_df(lib["publications"]), hide_index=True)
+            _done("Certified.")
 
 
 def _lines(text: str) -> list[str]:
@@ -1132,6 +1486,7 @@ SCREEN_FNS = {
     "Review queue": review_queue,
     "Review item": review_item,
     "Asset": asset_view,
+    "Column meanings": column_meanings,
     "Quality": quality,
     "Mapping workbench": mapping_workbench,
     "KPI library": kpi_library,
@@ -1156,6 +1511,7 @@ NAV = {
     ],
     "Browse": [("Asset", ":material/table_chart:")],
     "Modules": [
+        ("Column meanings", ":material/description:"),
         ("Quality", ":material/verified:"),
         ("Mapping workbench", ":material/account_tree:"),
         ("KPI library", ":material/monitoring:"),
