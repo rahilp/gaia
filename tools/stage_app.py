@@ -30,6 +30,10 @@ def main() -> int:
         old.unlink()
     shutil.copy2(wheels[0], APP / wheels[0].name)
     shutil.copy2(CONFIG, APP / "gaia.yaml")
+    from gaia.ui.theme import config_toml
+
+    (APP / ".streamlit").mkdir(exist_ok=True)
+    (APP / ".streamlit" / "config.toml").write_text(config_toml())
     (APP / "requirements.txt").write_text("\n".join([f"./{wheels[0].name}", *APP_DEPS]) + "\n")
     print(f"staged {wheels[0].name} and gaia.yaml in {APP.relative_to(ROOT)}")
     return 0

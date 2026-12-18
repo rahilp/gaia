@@ -197,7 +197,13 @@ def test_publisher_missing_metric_view_is_none() -> None:
 def test_runtime_triggers_job_by_name() -> None:
     calls: list[Any] = []
     jobs = SimpleNamespace(
-        list=lambda name: [SimpleNamespace(job_id=7)] if name == "gaia-core-publish" else [],
+        list=lambda name=None: (
+            [SimpleNamespace(job_id=7)]
+            if name == "gaia-core-publish"
+            else [SimpleNamespace(job_id=8, settings=SimpleNamespace(name="[dev ana] gaia-dq-draft"))]
+            if name is None
+            else []
+        ),
         run_now=lambda job_id, job_parameters: (
             calls.append((job_id, job_parameters)) or SimpleNamespace(run_id=99)
         ),
@@ -209,6 +215,7 @@ def test_runtime_triggers_job_by_name() -> None:
     rt = DatabricksRuntime(w)
     assert rt.current_principal() == "sp-123" and rt.current_groups() == ["admins"]
     assert rt.trigger_job("gaia-core-publish", {"x": "1"}) == "99" and calls == [(7, {"x": "1"})]
+    assert rt.trigger_job("gaia-dq-draft") == "99" and calls[-1] == (8, None)  # dev-mode prefix
     assert rt.trigger_job("missing") is None
 
 

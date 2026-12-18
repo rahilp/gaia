@@ -18,3 +18,4 @@ derby.log
 platforms/databricks/core/app/*.whl
 platforms/databricks/core/app/requirements.txt
 platforms/databricks/core/app/gaia.yaml
+platforms/databricks/core/app/.streamlit/

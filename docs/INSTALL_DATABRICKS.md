@@ -1,159 +1,177 @@
 # Installing GAIA on Databricks
 
-> **Status:** built and tested against local Delta and mocked Databricks APIs only. It has **not** been
-> deployed to a real workspace yet. Run the checklist at the end on a **dev** workspace before any
-> customer install (spec 14.3).
+This guide takes you from nothing to a working GAIA in about an hour. You need a Databricks admin for
+steps 1 and 4. Everything after step 6 is done in the GAIA app.
 
-GAIA ships as four Databricks Asset Bundles that share one config file:
+> **Status:** deployed and run end to end on a Databricks Free Edition test workspace (December 2026). Not
+> yet installed at a customer. Do a dev install first (spec 14.3).
 
-| Bundle | Folder | Jobs | Other resources |
-|---|---|---|---|
-| Core | `platforms/databricks/core` | `gaia-core-setup`, `gaia-core-discover` (daily 02:30 UTC: discover, profile, infer), `gaia-core-infer-meanings`, `gaia-core-publish` (every 15 min, and on approval), `gaia-core-drift` (daily) | App `gaia-review` |
-| Quality | `platforms/databricks/quality` | `gaia-quality-setup`, `gaia-quality-teardown`, `gaia-dq-draft`, `gaia-dq-run` (daily 06:00 UTC: run, then monitor) | |
-| Mapping | `platforms/databricks/mapping` | `gaia-mapping-setup`, `gaia-mapping-teardown`, `gaia-map-propose`, `gaia-map-codegen` | |
-| Semantics | `platforms/databricks/semantics` | `gaia-semantics-setup`, `gaia-semantics-teardown`, `gaia-kpi-discover` (weekly) | |
+## What gets installed
 
-Every job runs the `gaia` wheel on serverless compute and reads `platforms/databricks/config/gaia.yaml`.
+GAIA ships as four Databricks Asset Bundles that share one config file. Install Core first, then the
+modules you want.
 
-## 1. Prerequisites (platform admin)
+| Bundle | Folder | What it adds |
+|---|---|---|
+| Core | `platforms/databricks/core` | The `gaia-review` app, and jobs to find, describe and publish tables (`gaia-core-*`). |
+| Quality | `platforms/databricks/quality` | Quality rules, scores and incidents (`gaia-dq-*`). |
+| Mapping | `platforms/databricks/mapping` | Source-to-target mappings and generated code (`gaia-map-*`). |
+| Semantics | `platforms/databricks/semantics` | KPI discovery and metric views (`gaia-kpi-*`). |
 
-- Unity Catalog, serverless jobs and Databricks Apps enabled on the workspace.
-- System schemas `system.access` and `system.query` enabled.
-- A catalog for GAIA's state (default `main`; GAIA creates schema `gaia`).
-- A SQL warehouse for the review app.
-- One chat and one embedding model serving endpoint that the customer has approved. The defaults are
-  Databricks-hosted (section 2).
-- A service principal that runs GAIA's jobs.
-- The Databricks CLI (a version with bundle `apps` and `config` support) and `uv` on the machine you
-  deploy from.
+Every job runs the `gaia` Python wheel on serverless compute.
 
-## 2. Configure
+## Step 1. Check the workspace (Databricks admin)
 
-Edit `platforms/databricks/config/gaia.yaml`:
+- [ ] Unity Catalog, serverless jobs and Databricks Apps are enabled.
+- [ ] System schemas `system.access` and `system.query` are enabled.
+- [ ] A catalog for GAIA's own tables exists (default `main`; GAIA creates the schema `gaia` in it).
+- [ ] A SQL warehouse exists for the app. Note its id (SQL Warehouses → the warehouse → Overview).
+- [ ] A chat and an embedding model endpoint are listed under **Serving**, and the customer approves them.
+      The defaults are `databricks-claude-sonnet-5-5` and `databricks-gte-large-en` (D-053).
 
-- `scope.include` / `scope.exclude`: what GAIA may read. The grant script needs a fixed catalog in every
-  include pattern.
-- `llm.chat_endpoint`, `llm.embed_endpoint`: the defaults are Databricks-hosted pay-per-token endpoints,
-  `databricks-claude-sonnet-5-5` for chat and `databricks-gte-large-en` for embeddings (D-053). Check
-  under **Serving** that the workspace's cloud and region offer them, and that the customer approves them.
-  The bundle variables `chat_endpoint` and `embed_endpoint` override them.
-- `llm.response_format`: keep `none` with Claude endpoints. The latest ones return HTTP 400 when a chat
-  call sets `response_format`. GAIA validates and retries the JSON itself.
-- `mapping.target_schema`: where approved mapping code may create tables.
-- `semantics.metric_view_schema`: where certified KPIs are published as metric views.
-- `publish.write_tags`, `publish.governed_mode`.
-- `databricks.notify_webhook`: optional; a Teams or Slack webhook for review digests.
-- `semantics.powerbi` / `semantics.tableau`: optional BI readers (section 7).
+## Step 2. Set up your machine
 
-Secrets never go in this file. GAIA reads them from a Databricks secret scope.
+On the computer you install from:
 
-## 3. Grants (an admin reviews and runs them)
+- [ ] The [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html), signed in to the
+      workspace: `databricks auth login --host https://<workspace-url>`.
+- [ ] Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
+- [ ] This repository: `git clone https://github.com/rahilp/gaia && cd gaia`.
+- [ ] GAIA's command-line tool: `make venv`, then use it as `.venv/bin/gaia`.
 
-GAIA never grants permissions itself. Print the script, review it and run it as a metastore or catalog
-admin:
+## Step 3. Set the install defaults
 
-```bash
-gaia --config platforms/databricks/config/gaia.yaml grants --principal <gaia-service-principal> --app-principal <app-service-principal>
+Open `platforms/databricks/config/gaia.yaml` and set the few things GAIA needs before the app exists:
+
+```yaml
+state: { catalog: main, schema: gaia }          # where GAIA keeps its own tables
+scope:
+  include: ["sales.*.*"]                        # the tables GAIA may read (needs a fixed catalog)
+roles:
+  - { principal: "data-platform-admins", role: admin, scope: "*" }   # a group or user who will run GAIA
 ```
 
-The script covers:
+Everything else (thresholds, budgets, notifications, more roles, scope changes) is set later on the app's
+**Settings** page. Secrets never go in this file; GAIA reads them from a Databricks secret scope.
 
-1. GAIA's own schema.
-2. Read access and `MODIFY` on in-scope data, so GAIA can set comments. `APPLY TAG` is added if
-   `write_tags` is on.
-3. Read access to the system tables.
-4. The mapping target schema.
-5. The metric view schema.
-6. A note about permissions that aren't SQL grants: `CAN QUERY` on the model endpoints and `CAN USE` on
-   the warehouse.
-7. Only in governed mode: `REVOKE` statements, so that only GAIA changes comments. Add `--inspect` to
-   build these from the current `SHOW GRANTS` output instead of a template.
+## Step 4. Grant access (Databricks admin)
 
-**Query history:** `system.query.history` shows statement text as `<REDACTED>` unless the reader is an
-account admin or a member of the account group `databricks_pii_access`. Without that group, GAIA still
-works, but it learns nothing from past queries. That means fewer aliases for column meanings and no KPI
-variants from query history (DECISIONS D-041).
+GAIA never grants permissions itself. Print the grant script, review it, and have a metastore or catalog
+admin run it:
 
-## 4. Deploy
+```bash
+.venv/bin/gaia --config platforms/databricks/config/gaia.yaml grants --principal <user or service principal that runs the jobs>
+```
 
-From the repo root:
+It covers GAIA's own schema, read access and `MODIFY` on in-scope tables (so GAIA can set comments), the
+system tables, and the mapping and metric view schemas. It also lists the two permissions that aren't SQL
+grants: **Can Query** on the model endpoints and **Can Use** on the warehouse. After step 5 you rerun it
+with `--app-principal` to cover the app.
+
+**Query history:** `system.query.history` shows query text as `<REDACTED>` unless the reader is an account
+admin or in the account group `databricks_pii_access`. Without it, GAIA still works but learns nothing from
+past queries (D-041).
+
+## Step 5. Deploy Core and the app
+
+From the repository root:
 
 ```bash
 make app-stage
 ```
-
-This builds the wheel and copies it, with `gaia.yaml`, next to the app.
 
 ```bash
 cd platforms/databricks/core
 ```
 
 ```bash
-databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="warehouse_id=<id>"
+databricks bundle deploy -t customer --var="catalog=<catalog>" --var="gaia_schema=gaia" --var="warehouse_id=<warehouse id>"
 ```
 
 ```bash
-databricks bundle run gaia_core_setup -t dev
+databricks bundle run gaia_core_setup -t customer --var="catalog=<catalog>" --var="gaia_schema=gaia" --var="warehouse_id=<warehouse id>"
 ```
 
 ```bash
-databricks bundle run gaia_app -t dev
+databricks bundle run gaia_app -t customer --var="catalog=<catalog>" --var="gaia_schema=gaia" --var="warehouse_id=<warehouse id>"
 ```
 
-The last command starts the review app. Then, for each module you want, deploy it and run its setup job.
-Quality is shown; mapping and semantics work the same way.
+Pass `bundle run` the same `--var`s as `bundle deploy`. The last command prints the app's URL. Add `--var="chat_endpoint=<name>"` (and `embed_endpoint`) to deploy
+with different models; you can also change them later in the app.
+
+Now find the app's service principal (Compute → Apps → gaia-review → Authorization, or
+`databricks apps get gaia-review`). Note its **application id**, then print the grant script again with
+`--app-principal <application id>` and have the admin run the new lines. They give the app read access to
+in-scope tables and to GAIA's schema.
+
+Use `-t dev` instead of `-t customer` for a trial: Databricks then prefixes job names and pauses schedules.
+
+## Step 6. Deploy the modules
+
+For each module you want (Quality shown; Mapping and Semantics are the same):
 
 ```bash
 cd ../quality
 ```
 
 ```bash
-databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="app_principal=<app SP application id>"
-```
-
-`app_principal` is the application id of the `gaia-review` app's service principal (Compute → Apps →
-gaia-review → Authorization, or `databricks apps get gaia-review`). It lets the app's Run buttons start this
-module's jobs.
-
-```bash
-databricks bundle run gaia_quality_setup -t dev
-```
-
-Use `-t customer` for a production install. In `dev` mode Databricks prefixes job names and pauses
-schedules. The app finds its jobs through the job ids the bundle passes in (`GAIA_JOB_*`), so the
-prefixes don't matter.
-
-## 5. First run
-
-1. Run `gaia-core-discover`. It discovers, profiles and proposes column meanings.
-2. Open the `gaia-review` app. Engineers bulk-approve high-confidence items, and owners review their own.
-3. Approved items are published by `gaia-core-publish`. The app triggers it within about 20 seconds;
-   otherwise the 15-minute sweep picks them up.
-4. Run `gaia-dq-draft`, `gaia-map-propose` or `gaia-kpi-discover` for the modules you installed.
-
-The app uses the signed-in user's identity. Approvals are recorded under their email address, and roles
-come from their workspace groups (spec 12).
-
-## 6. Uninstall a module
-
-```bash
-databricks bundle run gaia_quality_teardown -t dev
-```
-
-This keeps the module's tables. To drop them too:
-
-```bash
-databricks bundle run gaia_quality_teardown -t dev --params purge=true
+databricks bundle deploy -t customer --var="catalog=<catalog>" --var="gaia_schema=gaia" --var="app_principal=<app application id>"
 ```
 
 ```bash
-databricks bundle destroy -t dev
+databricks bundle run gaia_quality_setup -t customer --var="catalog=<catalog>" --var="gaia_schema=gaia" --var="app_principal=<app application id>"
 ```
 
-Core can't be uninstalled while modules use it. Purging also clears the module's migration record, so a
-later setup recreates its tables.
+`app_principal` lets the app's Run buttons start the module's jobs. The module's screens appear in the app
+once its setup job has run.
 
-## 7. Optional BI readers (Semantics)
+## Step 7. Finish in the app
+
+Open the app URL from step 5. Then:
+
+1. **Settings**: check scope, models and budgets; add your engineers and table owners under **People &
+   roles**; add a Teams or Slack webhook under **Notifications** if you want one.
+2. **Run → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.
+3. **Review queue**: engineers approve the confident drafts, owners answer their own. Approved column
+   meanings appear in Catalog Explorer within minutes.
+
+The [user guide](USER_GUIDE.md) (also on the app's **Help** page) covers day-to-day use.
+
+## Updating GAIA
+
+Pull the new version, run `make app-stage`, then run each `bundle deploy` again with the same `--var`s and
+`databricks bundle run gaia_app -t customer`. Setup jobs are safe to rerun; they only add what's missing.
+Settings changed in the app are kept.
+
+## Uninstalling a module
+
+```bash
+databricks bundle run gaia_quality_teardown -t customer
+```
+
+This keeps the module's tables. To drop them too, add `--params purge=true`. Then remove the jobs:
+
+```bash
+databricks bundle destroy -t customer
+```
+
+Core can't be uninstalled while modules use it.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| The app says PERMISSION_DENIED | Rerun the grant script with `--app-principal` (step 5) and have the admin run it. |
+| "Couldn't start" on a Run button | The module was deployed without `app_principal` (step 6). Deploy it again with it. |
+| No column meanings after discovery | Check the job's run on the app's Run page, then **Settings → Scope**. |
+| GAIA learns nothing from past queries | Query history is redacted for GAIA's principal (step 4). |
+| Comments don't show up in Catalog Explorer | Look at Home → Recent jobs for a failed publish job. |
+
+**Free Edition** has no `system.query.history` and no account console. For a test there, load the demo data
+(below) and set **Settings → Scope → Query history table** to `gaia_demo.raw.query_history`. The app can't
+read `system.access` lineage on Free Edition, so lineage shows an error on the table page there.
+
+## Optional: BI readers (Semantics)
 
 KPI discovery also reads measures from BI tools:
 
@@ -169,7 +187,7 @@ KPI discovery also reads measures from BI tools:
 translates simple DAX and Tableau formulas directly. For anything else it asks the model (prompt
 `kpi_formula`), and the result goes through owner review like every KPI.
 
-## 8. Demo data for a dev workspace (explicit, dev only)
+## Optional: demo data for a dev workspace
 
 A new dev or trial workspace has no tables, lineage or query history for GAIA to work on. The **Crunchy
 Fit** demo fixes that, and it only ever arrives when you ask for it (D-054):
@@ -214,7 +232,7 @@ databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data
 databricks bundle destroy -t dev
 ```
 
-## 9. Checklist for the first dev deploy
+## Appendix: first-deploy checklist
 
 Each of these was built from Databricks documentation and tested with mocks or local Delta, but not
 against a real workspace:
@@ -235,6 +253,6 @@ against a real workspace:
 - [ ] `ALTER TABLE ... ALTER COLUMN ... COMMENT` and `SET TAGS` work with the granted privileges.
 - [ ] `DESCRIBE HISTORY` / `system.access.audit` name who changed a comment outside GAIA.
 - [ ] Power BI scanner and Tableau Metadata API calls work, if they are configured.
-- [ ] `gaia-demo-load` (Section 8) creates the demo catalog, the CTAS tables show lineage in Catalog Explorer,
+- [ ] `gaia-demo-load` (demo data section) creates the demo catalog, the CTAS tables show lineage in Catalog Explorer,
       and the replayed queries appear in `system.query.history`.
 - [ ] The demo catalog acceptance checks (spec 14.1, M1–M4) pass with the real model.

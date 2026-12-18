@@ -19,6 +19,7 @@ from gaia.domain.assets import AssetRef, ColumnSchema
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.review import Actor
 from gaia.services import items
+from gaia.services import settings as settings_svc
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.masking import column_is_sensitive, mask_top_values
@@ -35,6 +36,7 @@ SCREENS = [
     "Mapping workbench",
     "KPI library",
     "Settings",
+    "Help",
 ]
 MODULE_SCREENS = {"Quality": "quality", "Mapping workbench": "mapping", "KPI library": "semantics"}
 PUBLISH_JOB = "gaia-core-publish"
@@ -458,7 +460,22 @@ class AppModel:
             },
             "budgets": {"per_run": cfg.llm.max_tokens_per_run, "per_month": cfg.llm.max_tokens_per_month},
             "publish": cfg.publish.model_dump(),
+            "saved": settings_svc.saved(self.g.store),
+            "cfg": cfg,
         }
+
+    def save_settings(self, section: str, values: dict[str, Any]) -> bool:
+        """Change settings from the app. Admins only; validated, audited, and used by every job from its next run."""
+        if not self.is_admin():
+            raise PermissionError("only admins change settings")
+        self.g.cfg = settings_svc.save(self.g.store, self.g.cfg, section, values, self.actor.name)
+        return True
+
+    def reset_settings(self, section: str, keys: list[str] | None = None) -> bool:
+        if not self.is_admin():
+            raise PermissionError("only admins change settings")
+        settings_svc.reset(self.g.store, section, self.actor.name, keys)
+        return True
 
     def add_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

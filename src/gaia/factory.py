@@ -9,6 +9,7 @@ from typing import Any
 
 from gaia.domain.config import GaiaConfig, load_config
 from gaia.llm.backends.base import ChatBackend
+from gaia.services import settings
 from gaia.services.container import Gaia
 
 
@@ -81,9 +82,11 @@ def build_databricks(
     runtime = DatabricksRuntime(w)
     principal = runtime.current_principal()
     state = f"{cfg.state.catalog}.{cfg.state.schema_}"
+    store = DeltaStateStore(runner, cfg.state.catalog, cfg.state.schema_)
+    cfg = settings.effective(cfg, store)  # settings changed in the app win over gaia.yaml (D-059)
     return Gaia(
         cfg=cfg,
-        store=DeltaStateStore(runner, cfg.state.catalog, cfg.state.schema_),
+        store=store,
         engine=DatabricksEngine(runner),
         collector=DatabricksContextCollector(
             runner,
@@ -117,9 +120,11 @@ def build_local(
         )
     engine = LocalSparkEngine(data_dir)
     platform = LocalPlatform(data_dir, platform_path)
+    store = SQLiteStateStore(state_path)
+    cfg = settings.effective(cfg, store)
     return Gaia(
         cfg=cfg,
-        store=SQLiteStateStore(state_path),
+        store=store,
         engine=engine,
         collector=LocalContextCollector(engine, platform),
         publisher=LocalPublisher(platform, engine=engine),

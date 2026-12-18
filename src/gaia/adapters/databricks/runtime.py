@@ -34,6 +34,12 @@ class DatabricksRuntime:
         job_id: int | None = int(os.environ[env_key]) if os.environ.get(env_key, "").isdigit() else None
         if job_id is None:
             jobs = list(self.w.jobs.list(name=job_name))
+            if not jobs:  # development mode prefixes names: "[dev someone] gaia-dq-draft"
+                jobs = [
+                    j
+                    for j in self.w.jobs.list()
+                    if str(getattr(getattr(j, "settings", None), "name", "") or "").endswith(f"] {job_name}")
+                ]
             if not jobs:
                 log.warning("job %s is not deployed; skipped", job_name)
                 return None

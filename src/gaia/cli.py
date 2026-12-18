@@ -378,13 +378,24 @@ def _run_app(args: argparse.Namespace) -> int:
     """``streamlit run`` the review app with this CLI's config and local paths."""
     import os
     import subprocess
+    from importlib.util import find_spec
 
-    import gaia.ui.app as app_module
+    from gaia.ui.theme import env as theme_env
 
-    env = dict(os.environ, GAIA_CONFIG=str(Path(args.config).resolve()))
+    env = dict(os.environ, **theme_env(), GAIA_CONFIG=str(Path(args.config).resolve()))
     if args.data_dir:
         env["GAIA_DATA_DIR"] = str(Path(args.data_dir).resolve())
     if args.state:
         env["GAIA_STATE"] = str(Path(args.state).resolve())
-    cmd = [sys.executable, "-m", "streamlit", "run", str(app_module.__file__), "--server.port", args.port]
+    spec = find_spec("gaia.ui.app")  # the file path only: importing gaia.ui.app would run the app
+    assert spec is not None and spec.origin
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        spec.origin,
+        "--server.port",
+        args.port,
+    ]
     return subprocess.call(cmd, env=env)

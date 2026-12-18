@@ -13,7 +13,7 @@ the execution path.
 | **Data Quality** | Drafts rules, runs approved rules deterministically, scores, explains anomalies; DQX export | Built |
 | **Data Mapping** | Proposes source-to-target mappings and joins, writes and validates the transform code | Built |
 | **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
-| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, four asset bundles, the `gaia-review` app | Built; first dev-workspace run pending ([checklist](docs/INSTALL_DATABRICKS.md#9-checklist-for-the-first-dev-deploy); demo data for a dev workspace: [Section 8](docs/INSTALL_DATABRICKS.md#8-demo-data-for-a-dev-workspace-explicit-dev-only)) |
+| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, four asset bundles, the `gaia-review` app | Deployed end to end on a test workspace ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
 
 The full brief is [`docs/GAIA_PRD_and_Build_Spec.md`](docs/GAIA_PRD_and_Build_Spec.md); the build
 plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are in

@@ -31,7 +31,16 @@ def demo(gaia_local):
 
 def test_screens_follow_installed_modules(demo) -> None:
     m = AppModel(demo, ENGINEER)
-    assert m.screens() == ["Home", "Run", "Review queue", "Review item", "Asset", "Quality", "Settings"]
+    assert m.screens() == [
+        "Home",
+        "Run",
+        "Review queue",
+        "Review item",
+        "Asset",
+        "Quality",
+        "Settings",
+        "Help",
+    ]
 
 
 def test_home_and_queue(demo) -> None:
@@ -156,7 +165,7 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
         assert not at.exception, (name, at.exception)
         assert not at.error, (name, [e.value for e in at.error])
     home = AppTest.from_function(_screen, args=("Home",), default_timeout=180).run()
-    assert any("Assets in scope" in m.label for m in home.metric)
+    assert any("Tables in scope" in m.label for m in home.metric)
     item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
     item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
     item_page.run()
@@ -202,3 +211,33 @@ def test_mapping_project_from_the_app_form(demo) -> None:
     assert any(x["project_id"] == p["project_id"] for x in m.mapping_projects())
     with pytest.raises(PermissionError):
         AppModel(demo, OWNER).create_mapping_project("x", text, ["gaia_demo.erp.cust"])
+
+
+def test_settings_saved_in_the_app_override_the_file(demo) -> None:
+    from gaia.services import settings as svc
+
+    admin = AppModel(demo, Actor(name=demo.admin_principal()))
+    with pytest.raises(PermissionError):
+        AppModel(demo, ENGINEER).save_settings("review", {"owner_threshold": 0.6})
+    with pytest.raises(ValueError):
+        admin.save_settings("state", {"catalog": "x"})  # not editable in the app
+    with pytest.raises(ValueError):
+        admin.save_settings("review", {"owner_threshold": "lots"})  # invalid value
+    admin.save_settings("scope", {"include": ["gaia_demo.erp.*"]})
+    admin.save_settings("review", {"owner_threshold": 0.6})
+    assert demo.cfg.scope.include == ["gaia_demo.erp.*"] and demo.cfg.review.owner_threshold == 0.6
+    # a job started later builds its config from the file plus the saved settings
+    fresh = svc.effective(
+        demo.cfg.model_copy(update={"scope": demo.cfg.scope.model_copy(update={"include": ["*"]})}),
+        demo.store,
+    )
+    assert fresh.scope.include == ["gaia_demo.erp.*"]
+    audit = demo.store.select("gaia_audit_log", {"entity_type": "settings"})
+    assert {a["entity_id"] for a in audit} == {"scope", "review"}
+    admin.reset_settings("scope")
+    assert "scope" not in svc.saved(demo.store) and "review" in svc.saved(demo.store)
+    svc.save(
+        demo.store, demo.cfg, "quality", {"anomaly_z": 5.0, "notify_webhook": "https://hooks.example/x"}, "a"
+    )
+    svc.reset(demo.store, "quality", "a", ["notify_webhook"])
+    assert svc.saved(demo.store)["quality"] == {"anomaly_z": 5.0}

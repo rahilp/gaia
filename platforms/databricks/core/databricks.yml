@@ -8,6 +8,7 @@ sync:
   include:                         # staged by make app-stage; git ignores them, so list them here
     - app/*.whl
     - app/requirements.txt
+    - app/.streamlit/config.toml
     - app/gaia.yaml
 
 variables:
