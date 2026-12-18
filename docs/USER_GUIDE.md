@@ -46,6 +46,30 @@ read the code or compare the versions first.
 
 The **Review queue** has the same cards for everything in every module, one type at a time.
 
+## Business rules
+
+**Business rules** (under Browse) is one library of the rules the business runs on, such as "Members with
+status A or F count as active". Each rule has:
+
+- a **statement** in the business owner's words, and
+- its **SQL**, with named inputs in braces (`{status} IN ('A', 'F')`), each tied to a business term and the
+  column that carries it.
+
+A rule needs **two approvals**: the business owner (or a steward) approves the statement, then an engineer
+approves the SQL. Until both are in, nothing can use it.
+
+Mappings, row filters, KPIs and quality checks use a rule by name: write `RULE('active-member')` in their
+SQL. Each rule card lists everything that uses it. A **validation** rule (what the data must satisfy) also
+becomes a Quality check on its table, proposed for an engineer.
+
+To change a rule, use **Change this rule**. The change is a new version and needs both approvals again.
+Then every mapping, KPI and quality check that uses the rule goes back to review, and generated code changes
+only after each of them is approved again.
+
+Gaia can draft rules for you: paste legacy SQL, a stored procedure or workshop notes under **Draft from code
+or notes**, or use **Find in query history** to turn conditions analysts keep writing into rules. People
+approve every one.
+
 ## Column meanings
 
 1. **Choose tables**: list the tables Gaia should look at, for example `sales.*`. Admins edit the list right here.

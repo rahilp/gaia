@@ -119,3 +119,26 @@ class KPIFormulaResponse(BaseModel):
     filters: list[str] = Field(default_factory=list)
     tables: list[str] = Field(default_factory=list)
     note: str | None = None
+
+
+class DraftedRuleInput(BaseModel):
+    name: str
+    term: str | None = None
+    column: str | None = None
+
+
+class DraftedBusinessRule(BaseModel):
+    name: str
+    statement: str
+    rule_type: Literal["derivation", "classification", "filter", "precedence", "code_map", "validation"]
+    expression_sql: str | None = None
+    inputs: list[DraftedRuleInput] = Field(default_factory=list)
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    source_excerpt: str | None = None
+
+
+class BusinessRulesResponse(BaseModel):
+    """Output of ``business_rules.v1``."""
+
+    rules: list[DraftedBusinessRule]

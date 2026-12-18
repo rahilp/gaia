@@ -153,7 +153,7 @@ ITEM_TYPES: dict[str, ItemType] = {
             Module.CORE,
             "gaia_business_rules",
             "rule_id",
-            "COALESCE(owner, '')",
+            "asset_id",
             "name",
             "COALESCE(statement, '')",
             ("name", "statement", "rule_type", "expression_sql", "effective_from", "effective_to"),

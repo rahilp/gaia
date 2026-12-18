@@ -35,6 +35,7 @@ SCREENS = [
     "Review item",
     "Asset",
     "Glossary",
+    "Business rules",
     "Column meanings",
     "Quality",
     "Mapping workbench",
@@ -386,6 +387,11 @@ class AppModel:
             detail["validation"] = _loads(row.get("validation_report_json"), {}) or {}
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
+        elif item_type == "business_rule":
+            detail["rule"] = self.rule_approvals(row)
+            detail["uses"] = self.rule_uses(item_id)
+        if item_type != "business_rule":
+            detail["rules"] = self.rules_used_by(item_type, item_id)
         return detail
 
     def drift_for(self, item_type: str, item_id: str) -> Row | None:
@@ -1440,6 +1446,106 @@ class AppModel:
             entity_id=f"{principal}:{role}:{scope}",
             action="grant",
         )
+
+    # -- business rules (spec 10.9) -------------------------------------------------------------------
+    def business_rules(self) -> list[Row]:
+        from gaia.services.business_rules import library
+
+        return library(self.g.store)
+
+    def can_edit_rules(self) -> bool:
+        return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
+
+    def rule_approvals(self, row: Row) -> dict[str, Any]:
+        from gaia.services.business_rules import pending_half
+
+        half = pending_half(row) if row["status"] in ("proposed", "needs_owner") else None
+        roles = self.review.roles_for(self.actor, row.get("asset_id"))
+        need = Role.OWNER if half == "statement" else Role.ENGINEER
+        return {
+            "pending": half,
+            "can_approve": bool(half) and bool(roles & {Role.ADMIN, need}),
+            "statement": (row.get("statement_approved_by"), row.get("statement_approved_at")),
+            "sql": (row.get("sql_approved_by"), row.get("sql_approved_at")),
+            "inputs": _loads(row.get("inputs_json"), []) or [],
+        }
+
+    def rule_uses(self, rule_id: str) -> list[dict[str, Any]]:
+        from gaia.services.business_rules import impact
+
+        return [
+            {
+                "what": u.label,
+                "name": u.title,
+                "status": u.status,
+                "rule_version": u.usage.get("rule_version"),
+                "state": u.usage.get("state"),
+                "item_type": u.usage.get("used_by_type"),
+                "item_id": u.usage.get("used_by_id"),
+            }
+            for u in impact(self.g.store, rule_id)
+        ]
+
+    def rules_used_by(self, item_type: str, item_id: str) -> list[str]:
+        from gaia.services.business_rules import CONSUMERS, names_for
+
+        used_by = next((k for k, v in CONSUMERS.items() if v[0] == item_type), None)
+        if used_by is None or not self.g.store.table_exists("gaia_rule_usage"):
+            return []
+        return names_for(self.g.store, used_by, item_id)
+
+    def propose_business_rule(
+        self,
+        name: str,
+        statement: str,
+        rule_type: str,
+        expression_sql: str,
+        inputs: list[dict[str, Any]],
+        owner: str = "",
+    ) -> Row:
+        from gaia.domain.business_rules import BusinessRule, RuleInput
+        from gaia.services.business_rules import propose_rule
+        from gaia.services.ownership import reviewer_for
+
+        if not self.can_edit_rules():
+            raise PermissionError("only admins, engineers and owners add business rules")
+        if not name.strip():
+            raise ValueError("Give the rule a name.")
+        rule = BusinessRule(
+            name=name.strip(),
+            statement=statement.strip(),
+            rule_type=rule_type,
+            expression_sql=expression_sql.strip() or None,
+            inputs=[
+                RuleInput(
+                    name=str(i["name"]).strip(),
+                    term=str(i.get("term") or "").strip() or None,
+                    column=str(i.get("column") or "").strip() or None,
+                )
+                for i in inputs
+                if str(i.get("name") or "").strip()
+            ],
+            owner=owner.strip() or None,
+            origin="typed",
+        )
+        row = propose_rule(
+            self.g.store, rule, actor=self.actor.name, confidence=1.0, evidence=["typed by a person"]
+        )
+        if row.get("asset_id") and not rule.owner:
+            row["assigned_to"] = reviewer_for(self.g, str(row["asset_id"]))
+            self.g.store.update(
+                "gaia_business_rules",
+                {"assigned_to": row["assigned_to"]},
+                {"rule_id": row["rule_id"], "version": row["version"]},
+            )
+        return row
+
+    def draft_business_rules(self, origin: str, text: str = "") -> Any:
+        from gaia.services.rule_drafting import draft_rules
+
+        if not self.can_edit_rules():
+            raise PermissionError("only admins, engineers and owners draft business rules")
+        return draft_rules(self.g, origin=origin, text=text, actor=self.actor.name)
 
     def remove_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

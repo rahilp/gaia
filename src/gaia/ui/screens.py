@@ -221,6 +221,8 @@ BUSY = {
     "reset_settings": "Restoring the defaults…",
     "create_mapping_project": "Creating the project and starting proposals…",
     "start_job": "Starting the job…",
+    "propose_business_rule": "Saving the rule…",
+    "draft_business_rules": "Reading it and drafting rules…",
 }
 
 
@@ -817,6 +819,15 @@ def review_item() -> None:
     if d.get("validation"):
         st.markdown("**Validation**")
         _validation(d["validation"])
+    if d.get("rules"):
+        st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
+    if d.get("rule"):
+        st.markdown(_rule_halves(row))
+        if d["rule"]["inputs"]:
+            _table(_df(d["rule"]["inputs"], ["name", "term", "column"]), hide_index=True)
+    if d.get("uses"):
+        st.markdown("**Everything that uses this rule**")
+        _table(_df(d["uses"], ["what", "name", "status", "rule_version"]), hide_index=True)
     if d.get("drift"):
         dr = d["drift"]
         st.markdown("**Changed outside Gaia**")
@@ -945,6 +956,231 @@ def glossary() -> None:
             if st.button("Remove term") and _guard(m.delete_term, pick) is not None:
                 _RUN.clear()
                 st.rerun()
+
+
+RULE_TYPE = {
+    "classification": "Classification (puts rows in a group)",
+    "filter": "Filter (which rows are in scope)",
+    "derivation": "Derivation (computes a value)",
+    "validation": "Validation (what the data must satisfy)",
+    "code_map": "Code map",
+    "precedence": "Precedence (which system wins)",
+}
+RULE_ORIGIN = {
+    "existing_code": "existing code",
+    "query_history": "query history",
+    "workshop_notes": "workshop notes",
+    "ai_proposed": "AI proposal",
+    "typed": "typed by a person",
+}
+
+
+def _rule_halves(r: dict[str, Any]) -> str:
+    def half(label: str, who: Any, when: Any, waiting: str) -> str:
+        if who:
+            return f"✅ {label} approved by {who} ({str(when)[:10]})"
+        return f"⏳ {label}: waiting for {waiting}"
+
+    return "  \n".join(
+        [
+            half(
+                "Statement",
+                r.get("statement_approved_by"),
+                r.get("statement_approved_at"),
+                "the business owner",
+            ),
+            half("SQL", r.get("sql_approved_by"), r.get("sql_approved_at"), "an engineer"),
+        ]
+    )
+
+
+def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
+    rid = str(r["rule_id"])
+    status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
+    with st.expander(
+        f"**{r['name']}** · {status} · used in {r['uses']} place{'s' if r['uses'] != 1 else ''}"
+    ):
+        st.markdown(f"> {r['statement']}")
+        if r.get("expression_sql"):
+            st.code(str(r["expression_sql"]), language="sql")
+        inputs = json.loads(r.get("inputs_json") or "[]")
+        if inputs:
+            _table(
+                _df(inputs, ["name", "term", "column"]).rename(
+                    columns={"name": "Input", "term": "Business term", "column": "Column"}
+                ),
+                hide_index=True,
+            )
+        st.caption(
+            f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {RULE_ORIGIN.get(str(r.get('origin')), r.get('origin'))}"
+            + (f" · owner {r['owner']}" if r.get("owner") else "")
+            + f" · version {r['version']}"
+        )
+        st.markdown(_rule_halves(r))
+        uses = m.rule_uses(rid)
+        if uses:
+            st.markdown("**Used by**")
+            _table(
+                _df(
+                    [{**u, "status": ITEM_STATUS.get(str(u["status"]), u["status"])} for u in uses],
+                    ["what", "name", "status", "rule_version"],
+                ).rename(
+                    columns={
+                        "what": "What",
+                        "name": "Name",
+                        "status": "Status",
+                        "rule_version": "Rule version",
+                    }
+                ),
+                hide_index=True,
+            )
+        if r["status"] in ("proposed", "needs_owner"):
+            ap = m.rule_approvals(r)
+            if ap["can_approve"]:
+                label = "Approve the statement" if ap["pending"] == "statement" else "Approve the SQL"
+                if (
+                    st.button(label, key=f"br_ok_{rid}", type="primary")
+                    and _guard(m.approve, "business_rule", rid) is not None
+                ):
+                    st.rerun()
+            elif ap["pending"]:
+                st.caption(
+                    "Waiting for the business owner or a steward."
+                    if ap["pending"] == "statement"
+                    else "Waiting for an engineer."
+                )
+            if st.button("Open for review", key=f"br_open_{rid}"):
+                _open_item("business_rule", rid)
+        elif r["status"] in ("approved", "published") and m.can_edit_rules():
+            with st.popover("Change this rule", width="stretch"):
+                st.caption(
+                    "A change is a new version. It needs both approvals again; then everything that uses the "
+                    "rule goes back to review, and code changes only after each is approved."
+                )
+                with st.form(f"br_change_{rid}", border=False):
+                    stmt = st.text_area("Statement", value=str(r["statement"]), height=80)
+                    sql = st.text_area("SQL", value=str(r.get("expression_sql") or ""), height=80)
+                    note = st.text_input("Why")
+                    if st.form_submit_button("Save as a new version", type="primary"):
+                        edits = {"statement": stmt, "expression_sql": sql}
+                        if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
+                            st.rerun()
+
+
+def business_rules_screen() -> None:
+    m = _model()
+    _header(
+        "Browse",
+        "Business rules",
+        "One definition of each business rule, used everywhere: mappings, row filters, KPIs and quality checks.",
+    )
+    rules = m.business_rules()
+    c = st.columns([3, 2], vertical_alignment="bottom")
+    q = c[0].text_input("Search", placeholder="Rule, statement or column", key="br_q")
+    show = (
+        c[1].segmented_control("Show", ["All", "Waiting", "Approved"], default="All", key="br_show") or "All"
+    )
+    ql = q.strip().lower()
+    shown = [
+        r
+        for r in rules
+        if (
+            not ql
+            or ql
+            in " ".join(
+                str(r.get(k) or "") for k in ("name", "statement", "expression_sql", "inputs_json")
+            ).lower()
+        )
+        and (
+            show == "All"
+            or (show == "Waiting" and r["status"] in ("proposed", "needs_owner"))
+            or (show == "Approved" and r["status"] in ("approved", "published"))
+        )
+    ]
+    if not rules:
+        st.info(
+            "No business rules yet. Add one below, or let Gaia draft them from code, notes or query history.",
+            icon=":material/gavel:",
+        )
+    else:
+        st.caption(f"{len(shown)} of {len(rules)} rules")
+    for r in shown:
+        _rule_card(m, r)
+    if not m.can_edit_rules():
+        return
+    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+    add, draft, hist = st.tabs(["Add a rule", "Draft from code or notes", "Find in query history"])
+    with add, st.form("br_add", border=False):
+        a = st.columns([2, 2, 1])
+        name = a[0].text_input("Name", placeholder="Active member")
+        rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k])
+        owner = a[2].text_input("Business owner (optional)")
+        stmt = st.text_area(
+            "Statement, in the business owner's words",
+            placeholder="Members with status A or F count as active.",
+            height=70,
+        )
+        sql = st.text_area(
+            "SQL, with named inputs in braces", placeholder="{status} IN ('A', 'F')", height=70
+        )
+        st.caption("Inputs: each name in braces, the business term, and the column that carries it.")
+        inputs = st.data_editor(
+            pd.DataFrame([{"name": "", "term": "", "column": ""}]),
+            num_rows="dynamic",
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "name": st.column_config.TextColumn("Input", help="The name in braces, e.g. status"),
+                "term": st.column_config.TextColumn("Business term", help="e.g. Member status"),
+                "column": st.column_config.TextColumn("Column", help="catalog.schema.table.column"),
+            },
+            key="br_inputs",
+        )
+        st.caption("The business owner approves the statement first, then an engineer approves the SQL.")
+        if st.form_submit_button("Propose the rule", type="primary"):
+            rows = inputs.fillna("").to_dict("records")
+            if _guard(m.propose_business_rule, name, stmt, rtype, sql, rows, owner) is not None:
+                st.rerun()
+    with draft:
+        st.caption(
+            "Paste legacy SQL, a stored procedure, an ETL job or workshop notes. Gaia drafts the rules it states; "
+            "people approve every one."
+        )
+        kind = st.radio(
+            "What is it?",
+            ["existing_code", "workshop_notes"],
+            format_func=lambda k: {"existing_code": "Code", "workshop_notes": "Notes or a transcript"}[k],
+            horizontal=True,
+        )
+        text = st.text_area("Paste it here", height=160, key="br_text")
+        if st.button("Draft rules", type="primary", key="br_draft"):
+            res = _guard(m.draft_business_rules, kind, text)
+            if res is not None:
+                _draft_result(res)
+    with hist:
+        st.caption(
+            "Gaia looks for conditions analysts write again and again in their queries (the same CASE or "
+            "filter) and drafts a rule for each."
+        )
+        if st.button("Find repeated logic", type="primary", key="br_hist"):
+            res = _guard(m.draft_business_rules, "query_history")
+            if res is not None:
+                _draft_result(res)
+
+
+def _draft_result(res: Any) -> None:
+    if res.proposed:
+        st.success(
+            f"Drafted {len(res.proposed)} rule{'s' if len(res.proposed) != 1 else ''}. Review them above."
+        )
+    elif res.errors:
+        st.error("The model couldn't draft rules: " + "; ".join(res.errors))
+    else:
+        st.info("No new rules found.")
+    if res.skipped:
+        with st.expander(f"Skipped ({len(res.skipped)})"):
+            for s in res.skipped:
+                st.write(s)
 
 
 def asset_view() -> None:
@@ -1437,6 +1673,15 @@ def _card(r: dict[str, Any]) -> str:
         title = e(str(r.get("kpi_name") or ""))
         sub = [e(table)]
         body = e(str(r.get("diff_summary") or ""))
+    elif t == "business_rule":
+        title = e(str(r.get("name") or ""))
+        sub = [e(RULE_TYPE.get(str(r.get("rule_type")), str(r.get("rule_type") or "")).split(" (")[0])]
+        if r.get("expression_sql"):
+            sub.append(_raw(r["expression_sql"]))
+        body = e(str(r.get("statement") or ""))
+        meta.append(
+            "Needs the statement approved" if not r.get("statement_approved_by") else "Needs the SQL approved"
+        )
     else:
         title = e(str(r.get("name") or r.get("title") or ""))
         body = e(str(r.get("business_definition") or r.get("summary") or ""))
@@ -2933,6 +3178,7 @@ SCREEN_FNS = {
     "Review item": review_item,
     "Asset": asset_view,
     "Glossary": glossary,
+    "Business rules": business_rules_screen,
     "Column meanings": column_meanings,
     "Quality": quality,
     "Mapping workbench": mapping_workbench,
@@ -2956,7 +3202,11 @@ NAV = {
         ("Review item", ":material/fact_check:"),
         ("Run", ":material/play_circle:"),
     ],
-    "Browse": [("Asset", ":material/table_chart:"), ("Glossary", ":material/menu_book:")],
+    "Browse": [
+        ("Asset", ":material/table_chart:"),
+        ("Glossary", ":material/menu_book:"),
+        ("Business rules", ":material/gavel:"),
+    ],
     "Modules": [
         ("Column meanings", ":material/description:"),
         ("Quality", ":material/verified:"),

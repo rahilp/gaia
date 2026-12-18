@@ -11,11 +11,11 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor
-from gaia.services import items
+from gaia.services import business_rules, items
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate"}
+NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule"}
 
 
 class PermissionDenied(PermissionError):
@@ -119,9 +119,12 @@ class ReviewService:
         self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None, edits: Row | None = None
     ) -> Row:
         row = self.get(item_type, item_id)
-        self._require(actor, row, item_type, action="approve")
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
             raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        if item_type == "business_rule":
+            return self._approve_rule(row, actor, note, edits)
+        self._require(actor, row, item_type, action="approve")
+        business_rules.check_usable(self.store, item_type, {**row, **(edits or {})})
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if edits:
             t = ITEM_TYPES[item_type]
@@ -152,8 +155,26 @@ class ReviewService:
             result = items.set_status(
                 self.store, item_type, row, Status.APPROVED, actor=actor.name, extra=stamp
             )
+        business_rules.after_item_approved(self.store, item_type, result)
         if self.on_approved:
             self.on_approved(item_type, result)
+        return result
+
+    def _approve_rule(self, row: Row, actor: Actor, note: str | None, edits: Row | None) -> Row:
+        """Business rules need two approvals: the owner's statement, then an engineer's SQL (spec 10.9)."""
+        if edits:
+            raise ValueError("Edit a business rule before it's approved by rejecting it with what to change.")
+        roles = self.roles_for(actor, row.get("asset_id"))
+        try:
+            result = business_rules.approve_half(self.store, row, actor.name, roles, note)
+        except PermissionError as e:
+            raise PermissionDenied(str(e)) from e
+        if result["status"] == Status.APPROVED.value:
+            if int(result["version"]) > 1:
+                business_rules.apply_rule_change(self.store, result, actor.name)
+            business_rules.compile_validation(self.store, result, actor.name)
+            if self.on_approved:
+                self.on_approved("business_rule", result)
         return result
 
     # -- after a decision (D-075): change, retire or reopen ---------------------------------------
@@ -171,6 +192,8 @@ class ReviewService:
         if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
             raise ValueError("Only approved or published items can be changed. Review this one instead.")
         self._require(actor, row, item_type, action="approve")
+        if item_type == "business_rule":  # a changed rule needs both approvals again
+            return business_rules.change_rule(self.store, item_id, edits, actor.name, note)
         t = ITEM_TYPES[item_type]
         bad = set(edits) - set(t.editable)
         if bad:
@@ -194,6 +217,7 @@ class ReviewService:
             },
             "change",
         )
+        business_rules.after_item_approved(self.store, item_type, result)
         if self.on_approved:
             self.on_approved(item_type, result)
         return result

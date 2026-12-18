@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from gaia.domain.contracts import (
+    BusinessRulesResponse,
     DQRulesResponse,
     IncidentExplanation,
     KPIDifferencesResponse,
@@ -36,6 +37,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "kpi_differences": (1, KPIDifferencesResponse),
     "kpi_formula": (1, KPIFormulaResponse),
     "dq_incident_explain": (1, IncidentExplanation),
+    "business_rules": (1, BusinessRulesResponse),
 }
 
 GUARDRAIL = (
