@@ -33,7 +33,7 @@ from gaia.services.mapping.candidates import cosine, dice, tokens
 from gaia.services.semantics.sql import SQLCheckError, check_measure, variant_sql
 
 PURPOSE = "kpi_differences"
-GAIA_MARK = "Certified in GAIA"
+GAIA_MARK = "certified in gaia"  # matched case-insensitively: older views say "Certified in GAIA"
 
 
 @dataclass
@@ -152,7 +152,7 @@ def collect_metric_views(g: Gaia, assets: list[str], schemas: SchemaCache) -> li
             spec = yaml.safe_load(text) or {}
         except yaml.YAMLError:
             continue
-        if GAIA_MARK in str(spec.get("comment") or ""):
+        if GAIA_MARK in str(spec.get("comment") or "").lower():
             continue
         source = wanted.get(str(spec.get("source") or "").lower())
         if not source:

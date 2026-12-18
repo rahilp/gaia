@@ -88,6 +88,10 @@ Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **R
 If a KPI can't publish, the Publish step says why in one sentence. Use **Fix and publish again** to change the
 calculation or the columns it's broken down by, or **Remove from the library** if it isn't needed.
 
+To change a certified KPI, open the **Library** step and click **Edit** on its card. Saving makes a new version,
+publishes it again, and updates the metric view in the catalog. Don't edit metric views in Databricks: Gaia
+flags those changes for review.
+
 ## Running jobs
 
 The **Run** page starts any Gaia job now. Jobs also run on their own (times in UTC):

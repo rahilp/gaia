@@ -23,9 +23,7 @@ from gaia.services.publish import PUBLISHER, PublishStats, text_hash
 from gaia.services.semantics.sql import measure_value
 
 SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
-VIEW_COMMENT = (
-    "KPIs Certified in GAIA. Change them in GAIA, not here: edits made here are flagged for review."
-)
+VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
 _CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")

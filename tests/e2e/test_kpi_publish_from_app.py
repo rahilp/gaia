@@ -142,3 +142,38 @@ def test_a_kpi_that_failed_to_publish_can_be_fixed_or_removed(kg) -> None:
             m.withdraw_kpi(kpi["kpi_id"], "not needed")
     else:
         assert m.withdraw_kpi(kpi["kpi_id"], "not needed")["status"] == "rejected"
+
+
+def test_a_published_kpi_can_be_edited_from_the_library(kg) -> None:
+    from gaia.services.semantics.discover import GAIA_MARK
+    from gaia.services.semantics.metricview import VIEW_COMMENT, publish_kpi
+
+    m = AppModel(kg, FINANCE)
+    if items.get_current(kg.store, "kpi_candidate", REVENUE)["status"] in ("proposed", "needs_owner"):
+        m.approve("kpi_candidate", REVENUE)
+    kpi = next(
+        k
+        for k in m.kpi_library()["kpis"]
+        if k["status"] in ("approved", "published") and k["source_asset"].endswith("txn_hdr")
+    )
+    if kpi["status"] == "approved":
+        publish_kpi(kg, items.get_current(kg.store, "kpi", kpi["kpi_id"]))
+    assert items.get_current(kg.store, "kpi", kpi["kpi_id"])["status"] == "published"
+    edited = m.fix_kpi(kpi["kpi_id"], str(kpi["expression_sql"]), [], "Edited from the library", "clarify")
+    assert int(edited["version"]) > int(kpi["version"])
+    assert edited["business_definition"] == "Edited from the library"
+    current = items.get_current(kg.store, "kpi", kpi["kpi_id"])
+    if current["status"] == "approved":
+        current = publish_kpi(kg, current)
+    assert current["status"] == "published" and not current.get("publish_error")
+    assert GAIA_MARK in VIEW_COMMENT.lower() and GAIA_MARK in "KPIs Certified in GAIA".lower()
+
+
+@pytest.mark.parametrize(
+    ("rest", "note"),
+    [(" (order date)", True), (" (location) – optional", True), ("", True), (" + 1", False), (" - 1", False)],
+)
+def test_text_after_a_column_name_is_a_note_only_when_it_looks_like_one(rest, note) -> None:
+    from gaia.services.semantics.decide import _is_note
+
+    assert _is_note(rest) is note

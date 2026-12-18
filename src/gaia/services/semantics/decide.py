@@ -57,7 +57,7 @@ def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
     by_name = {str(r.get("business_name") or "").lower(): str(r["column_name"]) for r in rows}
     column = (
         cols.get(expr.lower().strip("`"))
-        or (cols.get(lead.group(1).lower()) if lead and re.search(r"\(.*\)\s*$|\s-\s", expr) else None)
+        or (cols.get(lead.group(1).lower()) if lead and _is_note(expr[lead.end() :]) else None)
         or cols.get(by_name.get(expr.lower(), "").lower())
     )
     if column:
@@ -71,6 +71,12 @@ def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
     except Exception:
         return None
     return {"name": slug(re.sub(r"\W+", " ", expr)), "expr": expr}
+
+
+def _is_note(rest: str) -> bool:
+    """What follows a column name is a note ("(order date)", "– optional"), not more of an expression."""
+    rest = rest.strip()
+    return not rest or (rest[0] in "(–—-:,;" and not re.match(r"-\s*\d", rest))
 
 
 def clean_dimensions(g: Gaia, asset: str, dims: list[Any]) -> list[dict[str, str]]:

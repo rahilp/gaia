@@ -720,7 +720,7 @@ class AppModel:
         return {
             "waiting": [k for k in approved if not k.get("publish_error")],
             "failed": [
-                {**k, "reason": publish_reason(str(k["publish_error"])), "dims": self._clean_dims(k)}
+                {**k, "reason": publish_reason(str(k["publish_error"])), "dims": self.kpi_dims(k)}
                 for k in approved
                 if k.get("publish_error")
             ],
@@ -739,7 +739,8 @@ class AppModel:
         ]
         return " · ".join(parts)
 
-    def _clean_dims(self, k: Row) -> list[str]:
+    def kpi_dims(self, k: Row) -> list[str]:
+        """The KPI's breakdown columns, as Databricks will build them."""
         from gaia.services.semantics.decide import clean_dimensions
 
         stored = items.loads(k.get("dimensions_json"), []) or []

@@ -1464,14 +1464,11 @@ def kpi_library() -> None:
     def library() -> None:
         _why("Certified KPIs, published to the catalog as metric views so every tool uses the same numbers.")
         _review_list(m, ["kpi"], "wiz_kpi")
-        _table(
-            _df(
-                lib["kpis"],
-                ["name", "business_definition", "expression_sql", "source_asset", "owner", "status"],
-            ),
-            hide_index=True,
-            empty="No certified KPIs yet.",
-        )
+        live = [k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")]
+        if not live:
+            st.caption("No certified KPIs yet.")
+        for k in live:
+            _library_kpi(m, k, lib["publishing"]["views"].get(str(k["source_asset"]), ""))
 
     def publish() -> None:
         pub = lib["publishing"]
@@ -1538,6 +1535,32 @@ def kpi_library() -> None:
     )
 
 
+def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
+    """Change a KPI's calculation, breakdown or definition. Saved as a new version, then published again."""
+    kid = str(k["kpi_id"])
+    cols = m.kpi_columns(str(k["source_asset"]))
+    dims: list[str] = list(k["dims"]) if k.get("dims") is not None else m.kpi_dims(k)
+    with st.form(f"{key}_{kid}", border=False):
+        sql = st.text_input(
+            "Calculation", str(k["expression_sql"]), help="An aggregate over the table, like SUM(AMT)."
+        )
+        picked = st.multiselect(
+            "Break it down by",
+            list(cols),
+            [d for d in dims if d in cols],
+            format_func=lambda c: cols.get(c, c),
+            help="Only columns of the table. Gaia leaves out anything Databricks can't build.",
+        )
+        definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
+        note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
+        saved = st.form_submit_button(button, type="primary")
+    if saved and _guard(m.fix_kpi, kid, sql, picked, definition, note) is not None:
+        if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+            m.start_job(PUBLISH_JOB)
+        _RUN.clear()
+        st.rerun()
+
+
 def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
     """A KPI that didn't publish: why, and what to do about it (fix and publish again, or remove it)."""
     kid = str(k["kpi_id"])
@@ -1549,28 +1572,9 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         st.error(k["reason"], icon=":material/error:")
         with st.expander("Technical details"):
             st.code(str(k["publish_error"])[:4000], language=None)
-        dims = k["dims"]
-        cols = m.kpi_columns(str(k["source_asset"]))
         fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
-        with fix, st.form(f"fix_{kid}", border=False):
-            sql = st.text_input("Calculation", str(k["expression_sql"]))
-            picked = st.multiselect(
-                "Break it down by",
-                list(cols),
-                [d for d in dims if d in cols],
-                format_func=lambda c: cols.get(c, c),
-                help="Only columns of the table. Gaia leaves out anything Databricks can't build.",
-            )
-            definition = st.text_area(
-                "Business definition", str(k.get("business_definition") or ""), height=80
-            )
-            note = st.text_input("Note (optional)", key=f"fixnote_{kid}")
-            saved = st.form_submit_button("Save and publish again", type="primary")
-            if saved and _guard(m.fix_kpi, kid, sql, picked, definition, note) is not None:
-                if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
-                    m.start_job(PUBLISH_JOB)
-                _RUN.clear()
-                st.rerun()
+        with fix:
+            _kpi_form(m, k, "fix", "Save and publish again")
         with remove:
             st.caption("It leaves the KPI library and stops blocking anything. Its candidate history stays.")
             reason = st.text_input("Why", key=f"wd_{kid}")
@@ -1580,6 +1584,37 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
             ):
                 _RUN.clear()
                 st.rerun()
+
+
+KPI_STATUS = {
+    "approved": "Certified · publishing",
+    "published": "Published",
+    "drifted": "Changed outside Gaia",
+}
+
+
+def _library_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
+    dims = m.kpi_dims(k)
+    cols = m.kpi_columns(str(k["source_asset"])) if dims else {}
+    status = KPI_STATUS.get(str(k["status"]), str(k["status"]).capitalize())
+    if k.get("publish_error"):
+        status = "Couldn't publish (see Publish)"
+    with st.container(border=True):
+        st.markdown(
+            f"<div class='gaia-card-title'>{k['name']}</div>"
+            f"<div class='gaia-card-sub'>{status} &nbsp;·&nbsp; {view or _short(k['source_asset'])}"
+            f" &nbsp;·&nbsp; v{k['version']} &nbsp;·&nbsp; owner {k.get('owner') or '—'}</div>"
+            f"<div class='gaia-card-main'>{k.get('business_definition') or ''}</div>"
+            f"<div class='gaia-card-meta'><span class='gaia-raw'>{k['expression_sql']}</span>"
+            + (f"<span>by {', '.join(cols.get(d, d) for d in dims)}</span>" if dims else "")
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        with st.expander("Edit"):
+            st.caption(
+                "Saving makes a new version and publishes it again. The metric view in the catalog follows."
+            )
+            _kpi_form(m, k, "edit", "Save changes")
 
 
 def _certify(m: AppModel, cand: dict[str, Any]) -> None:
