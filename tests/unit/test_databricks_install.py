@@ -138,7 +138,6 @@ def test_build_databricks_needs_a_warehouse_without_spark(monkeypatch) -> None:
 
 def test_core_setup_creates_the_state_schema(store) -> None:
     import conftest
-
     from gaia.jobs.core import job_setup
     from gaia.services.container import Gaia
 
