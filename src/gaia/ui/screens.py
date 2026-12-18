@@ -18,7 +18,7 @@ from gaia.domain.enums import Role
 from gaia.domain.review import Actor
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui.model import AppModel
+from gaia.ui.model import PUBLISH_JOB, AppModel
 from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
 from gaia.ui.theme import CHART_COLORS
 from gaia.ui.theme import PRIMARY as PRIMARY_COLOR
@@ -1308,7 +1308,68 @@ def kpi_library() -> None:
             empty="No certified KPIs yet.",
         )
 
-    _wizard("semantics", m.steps("semantics"), {"find": find, "choose": choose, "library": library})
+    def publish() -> None:
+        pub = lib["publishing"]
+        _why(
+            "A certified KPI becomes a measure in a metric view in the catalog, so Databricks SQL, dashboards "
+            "and Genie all use the same calculation."
+            + (
+                " GAIA publishes on its own a few minutes after you certify."
+                if pub["mode"] == "auto_on_approve"
+                else " Publishing is manual here: press Publish now when you're ready."
+            )
+        )
+        if pub["blocked"]:
+            st.error(pub["blocked"], icon=":material/block:")
+        a, b, c = st.columns(3)
+        a.metric("Waiting to publish", len(pub["waiting"]))
+        b.metric("Published", len(pub["published"]))
+        c.metric("Couldn't publish", len(pub["failed"]))
+
+        def rows(ks: list[dict[str, Any]], extra: str | None = None) -> pd.DataFrame:
+            return pd.DataFrame(
+                [
+                    {
+                        "Name": k["name"],
+                        "Metric view": pub["views"].get(str(k["source_asset"]), ""),
+                        "Certified": str(k.get("certified_at") or "")[:16].replace("T", " "),
+                        **(
+                            {
+                                extra: k.get("publish_error")
+                                if extra == "Why"
+                                else str(k.get("published_at") or "")[:16].replace("T", " ")
+                            }
+                            if extra
+                            else {}
+                        ),
+                    }
+                    for k in ks
+                ]
+            )
+
+        if pub["failed"]:
+            st.markdown("**Couldn't publish**")
+            _table(rows(pub["failed"], "Why"), hide_index=True)
+        if pub["waiting"]:
+            st.markdown("**Waiting to publish**")
+            _table(rows(pub["waiting"]), hide_index=True)
+        if not pub["blocked"]:
+            _job_step(
+                m,
+                PUBLISH_JOB,
+                "Publish now",
+                "Publishes everything approved: KPIs, column meanings and built tables. It takes a few minutes; "
+                "press Refresh to see the result.",
+            )
+        if pub["published"]:
+            st.markdown("**Published**")
+            _table(rows(pub["published"], "Published"), hide_index=True)
+
+    _wizard(
+        "semantics",
+        m.steps("semantics"),
+        {"find": find, "choose": choose, "library": library, "publish": publish},
+    )
 
 
 def _certify(m: AppModel, cand: dict[str, Any]) -> None:
@@ -1319,6 +1380,12 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             f"**{cand['kpi_name']}** <span class='gaia-meta'>· {_short(cand.get('source_asset'))}</span>",
             unsafe_allow_html=True,
         )
+        if cand.get("unfinished"):
+            st.warning(
+                "This was approved, but no version was certified, so there is no KPI to publish yet. "
+                "Pick the version below and press Certify.",
+                icon=":material/info:",
+            )
         st.write(cand.get("diff_summary") or "")
         variants = json.loads(cand.get("variants_json") or "[]")
         _table(

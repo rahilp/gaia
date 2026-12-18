@@ -76,8 +76,13 @@ Then **Approve**, **Edit and approve** (GAIA keeps its original as history), **R
 1. **Find KPIs**: GAIA reads past queries and dashboards and groups the different versions of each KPI, for
    example "30 of 70 uses take SUM(Amount); 20 subtract refunds; 8 use invoice date".
 2. **Choose official versions**: the owner certifies one version, or several to keep them as separate KPIs
-   (Gross revenue, Net revenue).
-3. **KPI library**: certified KPIs, published as Databricks metric views.
+   (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
+   review item page) certifies GAIA's recommended version under the KPI's name.
+3. **KPI library**: certified KPIs and anything still waiting for you.
+4. **Publish**: each certified KPI becomes a measure in a Databricks metric view
+   (`<metric view schema>.<table>_metrics`). GAIA publishes on its own a few minutes after you certify;
+   this step shows what is **waiting to publish**, what is **published** (and where), and anything that
+   **couldn't publish**, with the reason. Engineers and admins can press **Publish now**.
 
 ## Running jobs
 

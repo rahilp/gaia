@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev check jars wheel app-stage bundle-validate
+.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -53,3 +53,6 @@ demo-load-dev:  ## DEV ONLY: deploy the separate gaia-demo bundle and load Crunc
 
 demo-drop-dev:  ## DEV ONLY: drop the demo catalog (only if it carries the GAIA demo marker)
 	cd platforms/databricks/demo && databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data
+
+demo-reset-dev:  ## DEV ONLY: tear GAIA and the demo out of a test workspace and install both again (needs WAREHOUSE_ID)
+	$(PY) tools/demo_reset.py --warehouse-id "$(WAREHOUSE_ID)" --confirm "$(CONFIRM)"

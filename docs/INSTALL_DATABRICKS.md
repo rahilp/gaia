@@ -241,6 +241,28 @@ Then add the demo to GAIA's scope in `platforms/databricks/config/gaia.yaml`, fo
 `scope.include: ["gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"]`, and run the grant script
 for that catalog.
 
+### Resetting a demo workspace to a fresh install
+
+To start a demo from the beginning, `tools/demo_reset.py` removes everything GAIA and the demo put in the
+workspace and installs both again, the way a customer install goes (D-066):
+
+1. **Teardown:** destroys the semantics, mapping, quality and core bundles (the review app and every GAIA
+   job), drops GAIA's schema (only if every table in it is a `gaia_*` table, including `gaia_install`), and
+   drops the demo catalog (only if it carries the demo marker). Nothing else is touched.
+2. **Install:** loads the demo, deploys Core and runs its setup, runs the grant script for you and for the
+   new app's service principal, deploys and sets up the three modules, and starts the app.
+
+```bash
+export DATABRICKS_HOST=https://<workspace> DATABRICKS_TOKEN=<token>
+make demo-reset-dev WAREHOUSE_ID=<warehouse id> CONFIRM=reset-demo
+```
+
+It refuses to run without `CONFIRM=reset-demo`. Use `--teardown-only` or `--skip-teardown` (calling the
+script directly) to do just one half. Your `platforms/databricks/config/gaia.yaml` is kept, so scope and
+the query-history stand-in carry over. All review history, approvals and settings changed in the app are
+deleted. Takes about 20 to 30 minutes on Free Edition, mostly serverless job start-up. **Dev and demo
+workspaces only.**
+
 Remove it when you're done (also only if the catalog carries the marker):
 
 ```bash

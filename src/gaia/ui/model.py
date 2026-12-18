@@ -315,6 +315,17 @@ class AppModel:
     def approve(
         self, item_type: str, item_id: str, *, note: str | None = None, edits: Row | None = None
     ) -> Row:
+        if item_type == "kpi_candidate":
+            # Approving a KPI found by GAIA means certifying its recommended version (D-065); a bare
+            # approval would leave nothing to publish.
+            from gaia.services.semantics.decide import KPIChoice
+
+            cand = items.get_current(self.g.store, "kpi_candidate", item_id)
+            if cand is None:
+                raise KeyError(f"no KPI candidate {item_id}")
+            variant = (edits or {}).get("recommended_variant") or cand.get("recommended_variant")
+            self.certify(item_id, [KPIChoice(name=str(cand["kpi_name"]), variant=variant)], note=note)
+            return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
         return self.review.approve(item_type, item_id, self.actor, note=note, edits=edits or None)
 
     def reject(self, item_type: str, item_id: str, reason: str) -> Row:
@@ -574,12 +585,51 @@ class AppModel:
     # -- KPI library -------------------------------------------------------------------------------
     def kpi_library(self) -> dict[str, Any]:
         s = self.g.store
+        kpis = s.select("gaia_kpis", {"is_current": True}, order_by="name")
         return {
-            "kpis": s.select("gaia_kpis", {"is_current": True}, order_by="name"),
-            "candidates": s.select(
-                "gaia_kpi_candidates", {"is_current": True, "status": ["proposed", "needs_owner"]}
-            ),
+            "kpis": kpis,
+            "candidates": [
+                *s.select("gaia_kpi_candidates", {"is_current": True, "status": ["proposed", "needs_owner"]}),
+                *self.unfinished_candidates(kpis),
+            ],
             "publications": s.select("gaia_kpi_publications", order_by="published_at DESC"),
+            "publishing": self.kpi_publishing(kpis),
+        }
+
+    def unfinished_candidates(self, kpis: list[Row] | None = None) -> list[Row]:
+        """Candidates approved without a version being certified, so no KPI came of them (D-065)."""
+        if kpis is None:
+            kpis = self.g.store.select("gaia_kpis", {"is_current": True})
+        made = {str(k.get("proposed_by") or "").removeprefix("candidate:") for k in kpis}
+        rows = self.g.store.select("gaia_kpi_candidates", {"is_current": True, "status": "approved"})
+        return [{**r, "unfinished": True} for r in rows if r["candidate_id"] not in made]
+
+    def kpi_publishing(self, kpis: list[Row] | None = None) -> dict[str, Any]:
+        """Where each certified KPI stands on its way to the catalog."""
+        if kpis is None:
+            kpis = self.g.store.select("gaia_kpis", {"is_current": True})
+        approved = [k for k in kpis if k["status"] == "approved"]
+        try:
+            from gaia.services.semantics.metricview import NotPublishable, view_ref
+
+            views = {str(k["source_asset"]): view_ref(self.g, str(k["source_asset"])).asset_id for k in kpis}
+            blocked = ""
+        except NotPublishable:
+            views, blocked = (
+                {},
+                (
+                    "GAIA doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
+                    "Settings → Mapping & KPIs (catalog.schema, for example main.gaia_metrics), or in gaia.yaml "
+                    "under semantics: metric_view_schema."
+                ),
+            )
+        return {
+            "waiting": [k for k in approved if not k.get("publish_error")],
+            "failed": [k for k in approved if k.get("publish_error")],
+            "published": [k for k in kpis if k["status"] == "published"],
+            "views": views,
+            "blocked": blocked,
+            "mode": self.g.cfg.publish.mode,
         }
 
     def certify(self, candidate_id: str, choices: list[Any], note: str | None = None) -> list[Row]:
@@ -740,6 +790,7 @@ class AppModel:
             ]
         if module == "semantics":
             cand, kpi = self.item_counts("kpi_candidate"), self.item_counts("kpi")
+            cand["waiting"] += len(self.unfinished_candidates())
             found = cand["total"] > 0 or ran("gaia-kpi-discover")
             certified = kpi["approved"] + kpi["published"]
             return [
@@ -752,6 +803,12 @@ class AppModel:
                 ),
                 Step(
                     "library", "KPI library", certified > 0 and kpi["waiting"] == 0, f"{certified} certified"
+                ),
+                Step(
+                    "publish",
+                    "Publish",
+                    kpi["published"] > 0 and kpi["approved"] == 0,
+                    f"{kpi['approved']} waiting · {kpi['published']} published",
                 ),
             ]
         raise ValueError(f"unknown module {module}")

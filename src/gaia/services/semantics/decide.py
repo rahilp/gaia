@@ -113,13 +113,17 @@ def certify(
         resolved.append((c, sql, dims))
 
     chosen = ", ".join(f"{c.name} = {c.variant or 'custom SQL'}" for c in choices)
-    rv.approve(
-        "kpi_candidate",
-        candidate_id,
-        actor,
-        note=note or f"certified: {chosen}",
-        edits={"recommended_variant": choices[0].variant or cand["recommended_variant"]},
-    )
+    if cand["status"] == Status.APPROVED.value:
+        # Approved earlier without a version being chosen (D-065): finish it, with the same permission check.
+        rv._require(actor, cand, "kpi_candidate", action="approve")
+    else:
+        rv.approve(
+            "kpi_candidate",
+            candidate_id,
+            actor,
+            note=note or f"certified: {chosen}",
+            edits={"recommended_variant": choices[0].variant or cand["recommended_variant"]},
+        )
     out: list[Row] = []
     for c, sql, dims in resolved:
         kid = kpi_id(asset, c.name)
