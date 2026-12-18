@@ -52,6 +52,10 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 
 ## Review app
 
+- Engineers and admins start any job from the app's **Run** screen (or the buttons on Quality, Mapping and
+  KPI library). Each start is in the audit log. "Couldn't start" means the job isn't deployed, or the module
+  bundle was deployed without `app_principal`.
+
 - The app runs as the signed-in user (`X-Forwarded-Email`, user token for reads). If everyone shows as
   `unknown`, check that user authorization is on for the app and `user_api_scopes` includes `sql`.
 - Approvals trigger `gaia-core-publish` after a 20-second pause, so several approvals publish together. If

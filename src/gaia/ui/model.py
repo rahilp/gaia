@@ -27,6 +27,7 @@ from gaia.services.review import NO_BULK, ReviewService
 
 SCREENS = [
     "Home",
+    "Run",
     "Review queue",
     "Review item",
     "Asset",
@@ -37,6 +38,74 @@ SCREENS = [
 ]
 MODULE_SCREENS = {"Quality": "quality", "Mapping workbench": "mapping", "KPI library": "semantics"}
 PUBLISH_JOB = "gaia-core-publish"
+
+
+@dataclass(frozen=True)
+class RunnableJob:
+    """A GAIA job people start from the app (the Run screen and buttons on module screens)."""
+
+    job: str
+    module: str
+    label: str
+    what: str
+
+
+RUNNABLE_JOBS = [
+    RunnableJob(
+        "gaia-core-discover",
+        "core",
+        "Find and describe tables",
+        "Discovers in-scope tables, profiles them and proposes column meanings.",
+    ),
+    RunnableJob(
+        "gaia-core-infer-meanings",
+        "core",
+        "Re-run column meanings",
+        "Proposes meanings again for columns that changed, failed or ran out of budget.",
+    ),
+    RunnableJob(
+        PUBLISH_JOB,
+        "core",
+        "Publish approved items",
+        "Writes approved meanings, rules and KPIs to the catalog now.",
+    ),
+    RunnableJob(
+        "gaia-core-drift",
+        "core",
+        "Check for outside changes",
+        "Finds comments and KPIs changed outside GAIA and sends them to their owners.",
+    ),
+    RunnableJob(
+        "gaia-dq-draft",
+        "quality",
+        "Draft quality rules",
+        "Proposes rules for in-scope tables, each with a test run on today's data.",
+    ),
+    RunnableJob(
+        "gaia-dq-run",
+        "quality",
+        "Run approved rules",
+        "Runs approved rules (no AI), scores tables and looks for anomalies.",
+    ),
+    RunnableJob(
+        "gaia-map-propose",
+        "mapping",
+        "Propose mappings",
+        "Proposes source columns and joins for every mapping project.",
+    ),
+    RunnableJob(
+        "gaia-map-codegen",
+        "mapping",
+        "Generate code",
+        "Writes and checks the transform code once mappings and joins are approved.",
+    ),
+    RunnableJob(
+        "gaia-kpi-discover",
+        "semantics",
+        "Find KPIs",
+        "Finds KPI versions in query history, dashboards and reports.",
+    ),
+]
 
 
 def _loads(v: Any, default: Any = None) -> Any:
@@ -270,9 +339,38 @@ class AppModel:
         return out
 
     def rerun_inference(self) -> str | None:
-        if not self.roles() & {Role.ADMIN, Role.ENGINEER}:
-            raise PermissionError("engineers and admins can start inference")
-        return self.g.runtime.trigger_job("gaia-core-infer-meanings")
+        return self.start_job("gaia-core-infer-meanings")
+
+    # -- Run ---------------------------------------------------------------------------------------
+    def can_run_jobs(self) -> bool:
+        return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
+
+    def runnable_jobs(self) -> list[RunnableJob]:
+        mods = {"core", *self.installed()}
+        return [j for j in RUNNABLE_JOBS if j.module in mods]
+
+    def start_job(self, job: str) -> str | None:
+        """Start a GAIA job now. Engineers and admins only; recorded in the audit log.
+
+        Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
+        if not self.can_run_jobs():
+            raise PermissionError("engineers and admins can start GAIA jobs")
+        if job not in {j.job for j in self.runnable_jobs()}:
+            raise ValueError(f"{job} isn't a GAIA job for an installed module")
+        run_id = self.g.runtime.trigger_job(job)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=job,
+            action="start",
+            after={"run_id": run_id},
+        )
+        return run_id
+
+    def recent_runs(self, limit: int = 25) -> list[Row]:
+        return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
 
     # -- Quality -----------------------------------------------------------------------------------
     def quality_trend(self) -> dict[str, list[tuple[str, float | None]]]:
@@ -312,9 +410,22 @@ class AppModel:
         }
 
     def generate_code(self) -> str | None:
-        if not self.roles() & {Role.ADMIN, Role.ENGINEER}:
-            raise PermissionError("engineers and admins can generate code")
-        return self.g.runtime.trigger_job("gaia-map-codegen")
+        return self.start_job("gaia-map-codegen")
+
+    def mapping_sources(self) -> list[str]:
+        """Tables a mapping project can use: discovered, in-scope assets."""
+        return sorted(str(a["asset_id"]) for a in self.g.store.select("gaia_assets", {"in_scope": True}))
+
+    def create_mapping_project(self, name: str, target_yaml: str, sources: list[str]) -> Row:
+        """Create (or update) a mapping project from the app. Engineers and admins only."""
+        from gaia.services.mapping.project import create_project
+
+        if not self.can_run_jobs():
+            raise PermissionError("engineers and admins can create mapping projects")
+        if not name.strip():
+            raise ValueError("give the project a name")
+        p = create_project(self.g, name.strip(), target_yaml, sources, self.actor.name)
+        return {"project_id": p.project_id, "name": p.name}
 
     # -- KPI library -------------------------------------------------------------------------------
     def kpi_library(self) -> dict[str, Any]:
@@ -387,3 +498,31 @@ class AppModel:
             entity_id=f"{principal}:{role}:{scope}",
             action="revoke",
         )
+
+
+TARGET_TYPES = ["string", "int", "bigint", "double", "decimal(18,2)", "date", "timestamp", "boolean"]
+
+
+def target_yaml_from_rows(target: str, description: str, rows: list[dict[str, Any]]) -> str:
+    """The target model YAML (as ``gaia map-create`` takes it) from the app's column grid."""
+    import yaml
+
+    cols = []
+    for r in rows:
+        name = str(r.get("name") or "").strip()
+        if not name:
+            continue
+        col: dict[str, Any] = {"name": name, "type": str(r.get("type") or "string")}
+        if r.get("required"):
+            col["required"] = True
+        if r.get("business_key"):
+            col["business_key"] = True
+        if str(r.get("description") or "").strip():
+            col["description"] = str(r["description"]).strip()
+        cols.append(col)
+    if not target.strip():
+        raise ValueError("name the target table")
+    if not cols:
+        raise ValueError("add at least one target column")
+    doc = {"target": target.strip(), "description": description.strip(), "columns": cols}
+    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)

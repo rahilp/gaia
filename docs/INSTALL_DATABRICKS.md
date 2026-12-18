@@ -108,8 +108,12 @@ cd ../quality
 ```
 
 ```bash
-databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia"
+databricks bundle deploy -t dev --var="catalog=<cat>" --var="gaia_schema=gaia" --var="app_principal=<app SP application id>"
 ```
+
+`app_principal` is the application id of the `gaia-review` app's service principal (Compute → Apps →
+gaia-review → Authorization, or `databricks apps get gaia-review`). It lets the app's Run buttons start this
+module's jobs.
 
 ```bash
 databricks bundle run gaia_quality_setup -t dev

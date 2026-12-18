@@ -12,6 +12,8 @@ variables:
   gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
   embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
+  app_principal:
+    description: "Application id of the gaia-review app's service principal, so the app can start this module's jobs"
 
 artifacts:
   gaia_wheel:
@@ -70,6 +72,8 @@ resources:
 
     gaia_dq_draft:
       name: gaia-dq-draft                     # on demand, and after new assets are profiled
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       max_concurrent_runs: 1
       tasks:
         - task_key: draft
@@ -79,6 +83,8 @@ resources:
 
     gaia_dq_run:
       name: gaia-dq-run                       # approved rules, no model calls; then the monitor
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       schedule: { quartz_cron_expression: "0 0 6 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
       max_concurrent_runs: 1
       tasks:

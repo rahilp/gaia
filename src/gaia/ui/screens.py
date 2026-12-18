@@ -321,8 +321,7 @@ def asset_view() -> None:
         ),
         hide_index=True,
     )
-    if m.roles() & {Role.ADMIN, Role.ENGINEER} and st.button("Re-run inference"):
-        _guard(m.rerun_inference)
+    _run_button(m, "gaia-core-infer-meanings", "Re-run column meanings")
     st.subheader("Lineage neighbours")
     st.json(a["lineage"])
     if "rules" in a:
@@ -360,6 +359,11 @@ def asset_view() -> None:
 def quality() -> None:
     m = _model()
     st.title("Quality")
+    c = st.columns(2)
+    with c[0]:
+        _run_button(m, "gaia-dq-draft", "Draft quality rules")
+    with c[1]:
+        _run_button(m, "gaia-dq-run", "Run approved rules")
     q = m.quality()
     if q["trend"]:
         frames = [
@@ -385,13 +389,87 @@ def quality() -> None:
                     _guard(m.set_incident, inc["incident_id"], status)
 
 
+def run_screen() -> None:
+    m = _model()
+    st.title("Run")
+    if not m.can_run_jobs():
+        st.info("Engineers and admins start GAIA's jobs. They also run on their own schedule.")
+    else:
+        st.caption(
+            "Each one runs as a Databricks job in the background. Results show up in the queue and screens."
+        )
+        for j in m.runnable_jobs():
+            c = st.columns([3, 1])
+            c[0].markdown(f"**{j.label}**  \n{j.what}")
+            if c[1].button("Run now", key=f"run_{j.job}"):
+                _start(m, j.job, j.label)
+    st.subheader("Recent runs")
+    st.dataframe(_df(m.recent_runs(), ["job", "status", "started_at", "ended_at", "error"]), hide_index=True)
+
+
+def _start(m: Any, job: str, label: str) -> None:
+    try:
+        run_id = m.start_job(job)
+    except (PermissionDenied, PermissionError, ValueError) as e:
+        st.error(str(e))
+        return
+    if run_id:
+        st.success(f"Started: {label}. It runs in the background; see Recent runs on the Run screen.")
+    else:
+        st.warning(f"Couldn't start {label}: the job isn't deployed, or the app isn't allowed to run it.")
+
+
+def _run_button(m: Any, job: str, label: str) -> None:
+    if m.can_run_jobs() and st.button(label, key=f"btn_{job}"):
+        _start(m, job, label)
+
+
+def _new_mapping_project(m: Any) -> None:
+    from gaia.ui.model import TARGET_TYPES, target_yaml_from_rows
+
+    st.markdown("Describe the table you want, pick the source tables, and GAIA proposes how to fill it.")
+    name = st.text_input("Project name", key="np_name")
+    target = st.text_input("Target table name", key="np_target")
+    desc = st.text_input("What one row of the target means", key="np_desc")
+    sources = st.multiselect("Source tables", m.mapping_sources(), key="np_sources")
+    st.markdown("**Target columns**")
+    grid = st.data_editor(
+        pd.DataFrame(
+            [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}]
+        ),
+        num_rows="dynamic",
+        hide_index=True,
+        key="np_cols",
+        column_config={
+            "type": st.column_config.SelectboxColumn("type", options=TARGET_TYPES),
+            "business_key": st.column_config.CheckboxColumn("business key"),
+        },
+    )
+    if st.button("Create project and propose mappings", type="primary"):
+        try:
+            text = target_yaml_from_rows(target, desc, grid.to_dict("records"))
+        except ValueError as e:
+            st.error(str(e))
+            return
+        if _guard(m.create_mapping_project, name, text, sources):
+            st.success(f"Created {name}.")
+            _start(m, "gaia-map-propose", "Propose mappings")
+
+
 def mapping_workbench() -> None:
     m = _model()
     st.title("Mapping workbench")
     projects = m.mapping_projects()
+    if m.can_run_jobs():
+        with st.expander("New mapping project", expanded=not projects):
+            _new_mapping_project(m)
     if not projects:
-        st.info("No mapping projects. Create one with `gaia map-create` and run gaia-map-propose.")
+        if not m.can_run_jobs():
+            st.info("No mapping projects yet. An engineer creates them here.")
         return
+    c = st.columns(2)
+    with c[0]:
+        _run_button(m, "gaia-map-propose", "Propose mappings again")
     names = {p["name"]: p["project_id"] for p in projects}
     pid = names[st.selectbox("Project", list(names))]
     w = m.mapping_workbench(pid)
@@ -429,8 +507,7 @@ def mapping_workbench() -> None:
                 "Review this artifact", key=f"art_{art['artifact_id']}"
             ):
                 _open_item("map_artifact", art["artifact_id"])
-    if st.button("Generate code now"):
-        _guard(m.generate_code)
+    _run_button(m, "gaia-map-codegen", "Generate code now")
 
 
 def kpi_library() -> None:
@@ -438,6 +515,7 @@ def kpi_library() -> None:
 
     m = _model()
     st.title("KPI library")
+    _run_button(m, "gaia-kpi-discover", "Find KPIs now")
     lib = m.kpi_library()
     st.subheader("Certified KPIs")
     st.dataframe(
@@ -524,6 +602,7 @@ def settings() -> None:
 
 SCREEN_FNS = {
     "Home": home,
+    "Run": run_screen,
     "Review queue": review_queue,
     "Review item": review_item,
     "Asset": asset_view,

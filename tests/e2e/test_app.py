@@ -31,7 +31,7 @@ def demo(gaia_local):
 
 def test_screens_follow_installed_modules(demo) -> None:
     m = AppModel(demo, ENGINEER)
-    assert m.screens() == ["Home", "Review queue", "Review item", "Asset", "Quality", "Settings"]
+    assert m.screens() == ["Home", "Run", "Review queue", "Review item", "Asset", "Quality", "Settings"]
 
 
 def test_home_and_queue(demo) -> None:
@@ -164,3 +164,41 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     approve.click().run()
     assert not item_page.exception
     screens._gaia.clear()
+
+
+def test_jobs_start_from_the_app_and_are_audited(demo) -> None:
+    m = AppModel(demo, ENGINEER)
+    assert {j.job for j in m.runnable_jobs()} >= {"gaia-core-discover", "gaia-dq-draft"}
+    assert "gaia-map-propose" not in {j.job for j in m.runnable_jobs()}  # mapping not installed
+    assert m.start_job("gaia-dq-draft")
+    assert ("gaia-dq-draft", None) in demo.runtime.triggered
+    audit = demo.store.select("gaia_audit_log", {"entity_type": "job", "entity_id": "gaia-dq-draft"})
+    assert audit and audit[0]["actor"] == ENGINEER.name
+    with pytest.raises(ValueError):
+        m.start_job("gaia-map-propose")
+    with pytest.raises(PermissionError):
+        AppModel(demo, OWNER).start_job("gaia-dq-draft")
+
+
+def test_mapping_project_from_the_app_form(demo) -> None:
+    from gaia.ui.model import target_yaml_from_rows
+
+    job_setup(demo, "mapping")
+    m = AppModel(demo, ENGINEER)
+    assert "gaia_demo.erp.cust" in m.mapping_sources()
+    text = target_yaml_from_rows(
+        "customer",
+        "One row per customer",
+        [
+            {"name": "customer_id", "type": "string", "required": True, "business_key": True},
+            {"name": "email", "type": "string", "description": "Contact email"},
+            {"name": "", "type": "string"},
+        ],
+    )
+    with pytest.raises(ValueError):
+        target_yaml_from_rows("customer", "", [{"name": ""}])
+    p = m.create_mapping_project("Customer 360", text, ["gaia_demo.erp.cust", "gaia_demo.crm.mbr_addr"])
+    assert p["name"] == "Customer 360"
+    assert any(x["project_id"] == p["project_id"] for x in m.mapping_projects())
+    with pytest.raises(PermissionError):
+        AppModel(demo, OWNER).create_mapping_project("x", text, ["gaia_demo.erp.cust"])

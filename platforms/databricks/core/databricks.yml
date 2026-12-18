@@ -116,12 +116,15 @@ resources:
           - { name: GAIA_CHAT_ENDPOINT, value: "${var.chat_endpoint}" }
           - { name: GAIA_EMBED_ENDPOINT, value: "${var.embed_endpoint}" }
           - { name: DATABRICKS_WAREHOUSE_ID, value_from: sql-warehouse }
+          - { name: GAIA_JOB_GAIA_CORE_DISCOVER, value_from: discover-job }
           - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }
           - { name: GAIA_JOB_GAIA_CORE_INFER_MEANINGS, value_from: infer-job }
           - { name: GAIA_JOB_GAIA_CORE_DRIFT, value_from: drift-job }
       resources:
         - name: sql-warehouse
           sql_warehouse: { id: "${var.warehouse_id}", permission: CAN_USE }
+        - name: discover-job
+          job: { id: "${resources.jobs.gaia_core_discover.id}", permission: CAN_MANAGE_RUN }
         - name: publish-job
           job: { id: "${resources.jobs.gaia_core_publish.id}", permission: CAN_MANAGE_RUN }
         - name: infer-job

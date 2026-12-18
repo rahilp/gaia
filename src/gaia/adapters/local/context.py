@@ -154,4 +154,4 @@ class LocalRuntime:
 
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
         self.triggered.append((job_name, params))
-        return None
+        return f"local-{len(self.triggered)}"
