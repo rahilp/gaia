@@ -1,0 +1,70 @@
+# GAIA demo data bundle: DEV ONLY (decision D-054). Not part of a GAIA install.
+#
+# The four install bundles (core, quality, mapping, semantics) never create demo tables. This bundle is
+# separate, has no customer target and no schedule, and its jobs refuse to run unless you confirm:
+#
+#   databricks bundle deploy -t dev --var="warehouse_id=..."
+#   databricks bundle run gaia_demo_load -t dev --params confirm=load-demo-data
+#   databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data     # removes it again
+bundle:
+  name: gaia-demo
+
+variables:
+  demo_catalog: { description: "Catalog the demo is written to (created by the loader)", default: "gaia_demo" }
+  warehouse_id: { description: "SQL warehouse used to replay the planted queries" }
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..
+
+x-env: &env
+  - environment_key: default
+    spec:
+      client: "2"
+      dependencies:
+        - ../../../dist/*.whl
+        - databricks-sdk>=0.40
+
+resources:
+  jobs:
+    gaia_demo_load:
+      name: gaia-demo-load
+      description: "DEV ONLY. Writes the Crunchy Fit demo into its own catalog. Needs confirm=load-demo-data."
+      max_concurrent_runs: 1
+      parameters:
+        - { name: confirm, default: "" }       # empty = the job refuses
+      tasks:
+        - task_key: load
+          python_wheel_task:
+            package_name: gaia
+            entry_point: demo_load
+            parameters:
+              - "--catalog"
+              - "${var.demo_catalog}"
+              - "--warehouse-id"
+              - "${var.warehouse_id}"
+              - "--confirm"
+              - "{{job.parameters.confirm}}"
+          environment_key: default
+      environments: *env
+
+    gaia_demo_drop:
+      name: gaia-demo-drop
+      description: "DEV ONLY. Drops the demo catalog, only if it carries the GAIA demo marker. Needs confirm=drop-demo-data."
+      max_concurrent_runs: 1
+      parameters:
+        - { name: confirm, default: "" }
+      tasks:
+        - task_key: drop
+          python_wheel_task:
+            package_name: gaia
+            entry_point: demo_drop
+            parameters: ["--catalog", "${var.demo_catalog}", "--confirm", "{{job.parameters.confirm}}"]
+          environment_key: default
+      environments: *env
+
+targets:
+  dev:                                       # deliberately the only target: no customer deploys
+    default: true
+    mode: development

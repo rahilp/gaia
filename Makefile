@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta check jars wheel app-stage bundle-validate
+.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev check jars wheel app-stage bundle-validate
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -45,3 +45,11 @@ demo-delta:  ## the same demo with GAIA's state in Delta tables through the Data
 	$(PY) demo/run_demo.py --store delta
 
 check: lint typecheck test
+
+demo-load-dev:  ## DEV ONLY: deploy the separate gaia-demo bundle and load Crunchy Fit (needs WAREHOUSE_ID)
+	$(MAKE) wheel
+	cd platforms/databricks/demo && databricks bundle deploy -t dev --var="warehouse_id=$(WAREHOUSE_ID)" \
+	  && databricks bundle run gaia_demo_load -t dev --params confirm=load-demo-data
+
+demo-drop-dev:  ## DEV ONLY: drop the demo catalog (only if it carries the GAIA demo marker)
+	cd platforms/databricks/demo && databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data

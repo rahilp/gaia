@@ -1,0 +1,308 @@
+"""Load the "Crunchy Fit" demo dataset into a Databricks **dev** workspace, on request only (D-054).
+
+This is never part of a GAIA install. It runs only from the separate ``gaia-demo`` bundle (which has no
+customer target and no schedule), and only when the run passes ``confirm=load-demo-data``.
+
+What it does, in a catalog of its own (default ``gaia_demo``):
+
+1. Creates the catalog, or reuses it only if it carries the GAIA demo marker comment. A catalog without
+   the marker is never touched.
+2. Writes the crm, pos and erp tables. ``crm.mbr_mstr`` and ``erp.loc`` are built with CTAS from
+   ``raw.*`` extracts so Unity Catalog records real table and column lineage.
+3. Applies the planted platform metadata: the one existing column comment, the PII tag, and steward
+   tags on each schema (stand-ins for owners, which must be real principals).
+4. Replays the planted query log on a SQL warehouse so ``system.query.history`` has the KPI variants and
+   join paths GAIA learns from.
+
+``drop_main`` removes the catalog again, and only if it carries the marker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Protocol
+
+from gaia.adapters.databricks.sql import quote_name, string_literal
+
+log = logging.getLogger(__name__)
+
+CONFIRM_LOAD = "load-demo-data"
+CONFIRM_DROP = "drop-demo-data"
+MARKER = "GAIA demo data (Crunchy Fit). Created by gaia-demo-load; drop it with gaia-demo-drop."
+SCHEMAS = ("raw", "crm", "pos", "erp")
+
+
+class Target(Protocol):
+    """Where the demo goes. ``SparkTarget`` on Databricks; a fake in tests."""
+
+    def sql(self, statement: str) -> list[dict[str, Any]]: ...
+
+    def write_table(self, full_name: str, table: Any) -> None:
+        """Overwrite ``catalog.schema.table`` with a pyarrow table."""
+        ...
+
+
+class DemoRefused(RuntimeError):
+    """The loader refused to act (no confirmation, or a catalog it doesn't own)."""
+
+
+@dataclass
+class LoadSummary:
+    catalog: str
+    tables: dict[str, int] = field(default_factory=dict)
+    lineage_tables: list[str] = field(default_factory=list)
+    queries_replayed: int = 0
+    queries_failed: int = 0
+
+
+# ---- safety --------------------------------------------------------------------------------------
+
+
+def catalog_state(t: Target, catalog: str) -> str:
+    """``missing``, ``demo`` (has the marker) or ``other`` (exists, not ours)."""
+    names = {str(next(iter(r.values()))) for r in t.sql(f"SHOW CATALOGS LIKE {string_literal(catalog)}")}
+    if catalog not in names:
+        return "missing"
+    rows = t.sql(f"DESCRIBE CATALOG EXTENDED {quote_name(catalog)}")
+    return "demo" if any(MARKER in str(v) for r in rows for v in r.values()) else "other"
+
+
+def _require(confirm: str, expected: str, action: str) -> None:
+    if confirm != expected:
+        raise DemoRefused(
+            f"Refusing to {action}: this writes demo tables and must be asked for explicitly. "
+            f"Run it with confirm={expected}."
+        )
+
+
+# ---- plan ----------------------------------------------------------------------------------------
+
+
+@dataclass
+class LineageBuild:
+    """A table built by CTAS from a raw extract, so lineage is real."""
+
+    target: str  # schema.table
+    raw: str  # schema.table
+    raw_columns: dict[str, str]  # target column -> raw column
+
+
+def lineage_builds(lineage: dict[str, Any], catalog: str) -> list[LineageBuild]:
+    builds: dict[str, LineageBuild] = {}
+    prefix = f"{catalog}."
+    for e in lineage["column_edges"]:
+        target = e["target_asset"].removeprefix(prefix)
+        raw = e["source_asset"].removeprefix(prefix)
+        b = builds.setdefault(target, LineageBuild(target=target, raw=raw, raw_columns={}))
+        b.raw_columns[e["target_column"]] = e["source_column"]
+    return list(builds.values())
+
+
+def ctas_sql(catalog: str, b: LineageBuild, columns: Sequence[str]) -> str:
+    select = ", ".join(
+        f"{quote_name(b.raw_columns[c])} AS {quote_name(c)}" if c in b.raw_columns else quote_name(c)
+        for c in columns
+    )
+    return (
+        f"CREATE OR REPLACE TABLE {quote_name(catalog, *b.target.split('.'))} AS "
+        f"SELECT {select} FROM {quote_name(catalog, *b.raw.split('.'))}"
+    )
+
+
+def metadata_sql(catalog: str, meta: dict[str, Any]) -> list[str]:
+    out = []
+    for pattern, steward in meta.get("owners", {}).items():
+        schema = pattern.removeprefix(f"{catalog}.").removesuffix(".*")
+        out.append(
+            f"ALTER SCHEMA {quote_name(catalog, schema)} SET TAGS "
+            f"({string_literal('steward')} = {string_literal(steward)})"
+        )
+    for col, comment in meta.get("column_comments", {}).items():
+        _, schema, table, column = col.split(".")
+        out.append(
+            f"ALTER TABLE {quote_name(catalog, schema, table)} ALTER COLUMN {quote_name(column)} "
+            f"COMMENT {string_literal(comment)}"
+        )
+    for col, tags in meta.get("column_tags", {}).items():
+        _, schema, table, column = col.split(".")
+        pairs = ", ".join(f"{string_literal(k)} = {string_literal(v)}" for k, v in tags.items())
+        out.append(
+            f"ALTER TABLE {quote_name(catalog, schema, table)} ALTER COLUMN {quote_name(column)} SET TAGS ({pairs})"
+        )
+    return out
+
+
+# ---- load / drop ---------------------------------------------------------------------------------
+
+
+def load(
+    t: Target,
+    *,
+    catalog: str,
+    confirm: str,
+    as_of: date,
+    seed: int = 42,
+    replay: Callable[[str], None] | None = None,
+) -> LoadSummary:
+    """Write the demo into ``catalog``. ``replay`` runs one query (on a SQL warehouse); ``None`` skips it."""
+    import pyarrow as pa
+
+    from gaia.demo import generator as gen
+
+    _require(confirm, CONFIRM_LOAD, "load demo data")
+    state = catalog_state(t, catalog)
+    if state == "other":
+        raise DemoRefused(
+            f"Catalog {catalog!r} already exists and isn't a GAIA demo catalog. Pick another name with "
+            f"--catalog; the loader never writes into a catalog it didn't create."
+        )
+    if state == "missing":
+        try:
+            t.sql(f"CREATE CATALOG {quote_name(catalog)}")
+        except Exception as e:
+            raise RuntimeError(
+                f"Couldn't create catalog {catalog!r} ({e}). If the workspace needs a managed location, "
+                f"create the catalog yourself, then run: COMMENT ON CATALOG `{catalog}` IS '{MARKER}'"
+            ) from e
+    t.sql(f"COMMENT ON CATALOG {quote_name(catalog)} IS {string_literal(MARKER)}")
+    for s in SCHEMAS:
+        t.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_name(catalog, s)}")
+
+    ds = gen.build(as_of, seed)
+    summary = LoadSummary(catalog=catalog)
+    builds = {b.target: b for b in lineage_builds(gen.build_lineage(catalog), catalog)}
+
+    def arrow(name: str, rename: dict[str, str] | None = None) -> Any:
+        cols = ds.tables[name]
+        types = ds.types[name]
+        rename = rename or {}
+        return pa.table({rename.get(c, c): pa.array(v, type=types[c]) for c, v in cols.items()})
+
+    for name, cols in ds.tables.items():
+        rows = len(next(iter(cols.values())))
+        if name in builds:
+            b = builds[name]
+            t.write_table(f"{catalog}.{b.raw}", arrow(name, b.raw_columns))
+            t.sql(ctas_sql(catalog, b, list(cols)))
+            summary.lineage_tables.append(name)
+        else:
+            t.write_table(f"{catalog}.{name}", arrow(name))
+        summary.tables[name] = rows
+        log.info("wrote %s.%s (%d rows)", catalog, name, rows)
+
+    for stmt in metadata_sql(catalog, gen.build_platform_metadata(catalog)):
+        t.sql(stmt)
+
+    if replay is not None:
+        for q in gen.build_queries(as_of, seed, catalog):
+            try:
+                replay(q["statement_text"])
+                summary.queries_replayed += 1
+            except Exception as e:
+                summary.queries_failed += 1
+                log.warning("replay failed: %s", e)
+    return summary
+
+
+def drop(t: Target, *, catalog: str, confirm: str) -> bool:
+    """Drop ``catalog`` if, and only if, it carries the demo marker. Returns whether it dropped."""
+    _require(confirm, CONFIRM_DROP, "drop the demo catalog")
+    state = catalog_state(t, catalog)
+    if state == "missing":
+        return False
+    if state != "demo":
+        raise DemoRefused(f"Catalog {catalog!r} isn't a GAIA demo catalog; not dropping it.")
+    t.sql(f"DROP CATALOG {quote_name(catalog)} CASCADE")
+    return True
+
+
+# ---- Databricks wiring ---------------------------------------------------------------------------
+
+
+class SparkTarget:
+    def __init__(self, spark: Any) -> None:
+        self.spark = spark
+
+    def sql(self, statement: str) -> list[dict[str, Any]]:
+        return [r.asDict() for r in self.spark.sql(statement).collect()]
+
+    def write_table(self, full_name: str, table: Any) -> None:
+        df = self.spark.createDataFrame(table.to_pandas())
+        (
+            df.write.mode("overwrite")
+            .option("overwriteSchema", "true")
+            .saveAsTable(quote_name(*full_name.split(".")))
+        )
+
+
+def warehouse_replayer(warehouse_id: str) -> Callable[[str], None]:
+    """Run each query on a SQL warehouse so it lands in ``system.query.history`` like an analyst's."""
+    from databricks.sdk import WorkspaceClient
+
+    w = WorkspaceClient()
+
+    def run(statement: str) -> None:
+        r = w.statement_execution.execute_statement(
+            statement=statement, warehouse_id=warehouse_id, wait_timeout="30s"
+        )
+        while r.status and r.status.state and r.status.state.value in ("PENDING", "RUNNING"):
+            time.sleep(1)
+            r = w.statement_execution.get_statement(r.statement_id or "")
+        state = r.status.state.value if r.status and r.status.state else "UNKNOWN"
+        if state != "SUCCEEDED":
+            err = r.status.error.message if r.status and r.status.error else state
+            raise RuntimeError(err)
+
+    return run
+
+
+def _args(argv: list[str] | None, confirm_word: str) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="GAIA demo data (dev only)")
+    ap.add_argument("--catalog", default="gaia_demo")
+    ap.add_argument("--confirm", default="", help=f"must be {confirm_word!r}")
+    ap.add_argument("--as-of", default="")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--warehouse-id", default="", help="SQL warehouse for the query replay")
+    ap.add_argument("--skip-queries", action="store_true")
+    return ap.parse_args(argv)
+
+
+def _spark() -> Any:
+    from pyspark.sql import SparkSession
+
+    return SparkSession.builder.getOrCreate()
+
+
+def load_main(argv: list[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO)
+    a = _args(argv, CONFIRM_LOAD)
+    replay = None
+    if not a.skip_queries:
+        if not a.warehouse_id:
+            raise SystemExit("--warehouse-id is required for the query replay (or pass --skip-queries)")
+        replay = warehouse_replayer(a.warehouse_id)
+    s = load(
+        SparkTarget(_spark()),
+        catalog=a.catalog,
+        confirm=a.confirm,
+        as_of=date.fromisoformat(a.as_of) if a.as_of else date.today(),
+        seed=a.seed,
+        replay=replay,
+    )
+    print(
+        f"GAIA demo loaded into {s.catalog}: {len(s.tables)} tables, lineage via {s.lineage_tables}, "
+        f"{s.queries_replayed} queries replayed ({s.queries_failed} failed). Add '{s.catalog}.*' to "
+        f"scope.include in gaia.yaml so GAIA reads it."
+    )
+
+
+def drop_main(argv: list[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO)
+    a = _args(argv, CONFIRM_DROP)
+    dropped = drop(SparkTarget(_spark()), catalog=a.catalog, confirm=a.confirm)
+    print(f"Dropped {a.catalog}" if dropped else f"{a.catalog} doesn't exist; nothing to drop")

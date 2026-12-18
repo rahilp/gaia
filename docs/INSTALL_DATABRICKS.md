@@ -165,7 +165,42 @@ KPI discovery also reads measures from BI tools:
 translates simple DAX and Tableau formulas directly. For anything else it asks the model (prompt
 `kpi_formula`), and the result goes through owner review like every KPI.
 
-## 8. Checklist for the first dev deploy
+## 8. Demo data for a dev workspace (explicit, dev only)
+
+A new dev or trial workspace has no tables, lineage or query history for GAIA to work on. The **Crunchy
+Fit** demo fixes that, and it only ever arrives when you ask for it (D-054):
+
+- It is **not** part of any install. The core, quality, mapping and semantics bundles never create it.
+- It lives in its own bundle, `platforms/databricks/demo`, which has **only a `dev` target and no
+  schedule**, so it can't be deployed with `-t customer`.
+- Its jobs **refuse to run** without a confirmation parameter, and only ever write into their own catalog
+  (default `gaia_demo`), recognized by a marker comment. A catalog without the marker is never touched.
+
+```bash
+make wheel
+cd platforms/databricks/demo
+databricks bundle deploy -t dev --var="warehouse_id=<your warehouse id>"
+databricks bundle run gaia_demo_load -t dev --params confirm=load-demo-data
+```
+
+What you get: `gaia_demo.crm`, `.pos` and `.erp` tables with the planted quality issues, `gaia_demo.raw`
+extracts that `crm.mbr_mstr` and `erp.loc` are built from (so lineage is real), one existing column
+comment, a PII tag, steward tags on each schema, and about 250 replayed analyst queries (the KPI variants
+and join paths) in `system.query.history`. Query history can take a while to show up; run GAIA's
+discovery after it does.
+
+Then add the demo to GAIA's scope in `platforms/databricks/config/gaia.yaml`, for example
+`scope.include: ["gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"]`, and run the grant script
+for that catalog.
+
+Remove it when you're done (also only if the catalog carries the marker):
+
+```bash
+databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data
+databricks bundle destroy -t dev
+```
+
+## 9. Checklist for the first dev deploy
 
 Each of these was built from Databricks documentation and tested with mocks or local Delta, but not
 against a real workspace:
@@ -186,4 +221,6 @@ against a real workspace:
 - [ ] `ALTER TABLE ... ALTER COLUMN ... COMMENT` and `SET TAGS` work with the granted privileges.
 - [ ] `DESCRIBE HISTORY` / `system.access.audit` name who changed a comment outside GAIA.
 - [ ] Power BI scanner and Tableau Metadata API calls work, if they are configured.
+- [ ] `gaia-demo-load` (Section 8) creates the demo catalog, the CTAS tables show lineage in Catalog Explorer,
+      and the replayed queries appear in `system.query.history`.
 - [ ] The demo catalog acceptance checks (spec 14.1, M1–M4) pass with the real model.
