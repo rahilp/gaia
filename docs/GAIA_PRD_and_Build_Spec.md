@@ -1,7 +1,7 @@
 # GAIA: Product Requirements and Build Spec
 
 **AI-first data modernization accelerator for Databricks**
-Version 0.2 · December 17, 2026 · Scope: Databricks only · Owner: Rahil, Director of Data Solutions, Insight Global
+Version 0.3 · December 18, 2026 · Scope: Databricks only · Owner: Rahil, Director of Data Solutions, Insight Global
 Status: draft for a build agent to implement and test
 
 > **For the build agent.** This document is the whole brief. Read Sections 1 to 5 for intent and principles, then build in the order of Section 14. **v1 targets Databricks only; do not build anything for Microsoft Fabric.** Keep platform code behind the adapter interfaces in Section 6 so another platform can be added later without touching the shared logic. Every module has acceptance criteria. Where this spec names a platform API, command or syntax, treat it as the intended approach and **check it against the current platform documentation before you code against it**: Databricks and Fabric change often, and several features named here are in preview. When the docs disagree with this spec, follow the docs and note the change in `docs/DECISIONS.md`. Stop and ask a human at the points listed in Section 14.3.
@@ -530,7 +530,7 @@ Given messy sources and a target model (for example a clean `customer` or `order
 
 ### 10.6 Out of scope for v1 (planned v2)
 
-Entity resolution (matching duplicate customers or products across sources), survivorship rules, and dbt model output.
+Entity resolution (matching duplicate customers or products across sources, with key crosswalks) and dbt model output. Survivorship moved into v1.1 as precedence rules (10.8 #6). Incremental loads, SCD history and deletes are built by the planned Pipelines module from what the mapping records (10.8 #10).
 
 ### 10.7 Acceptance criteria (Mapping)
 
@@ -538,6 +538,73 @@ Entity resolution (matching duplicate customers or products across sources), sur
 2. The join plan finds the golden join keys with expected match rates within 5 points of actual.
 3. Generated SQL compiles and passes validation; the created target table passes its approved quality rules (when Quality is installed).
 4. No object is created in a customer schema before the artifact is approved.
+
+### 10.8 Mapping v1.1: everything a complete table mapping needs
+
+A real table mapping is more than matching columns. Standard source-to-target mapping practice has **table-level rules** (how the whole target is assembled) and **column-level rules** (how each field is filled), plus checks and sign-off. v1 covers the core path: many source tables joined into one target, column transforms, dedupe on the business key, validation and approval. v1.1 fills in the rest. Each item keeps the review contract: AI proposes, people approve, nothing is created before approval.
+
+**Table-level**
+
+| # | Capability | What GAIA does | v1 today |
+|---|---|---|---|
+| 1 | **Target from an existing table** | Import columns, types, comments and declared keys from a Unity Catalog table as the target model. Write modes `merge` and `append` load into it in place. | Target defined in the app form or YAML only |
+| 2 | **Grain, declared and checked** | Every source and the target state what one row means ("one row per order line"). AI proposes it from keys and profiling; people confirm. GAIA blocks a mapping whose grain doesn't fit and proposes a filter, an aggregation or a dedupe. | Implicit: target grain = driving table |
+| 3 | **Composite and conditional joins** | Multi-column keys (`company_code` + `customer_no`), inner or left chosen per join with the row impact shown, join filters (only the primary address), and a **fan-out guard**: if a join multiplies rows, it's blocked until someone picks a filter, aggregation or dedupe. | Single-column equality, left joins only |
+| 4 | **Row filters** | Which source rows are in scope: test records, soft deletes, statuses, date ranges. AI proposes from profiling ("3% of rows look like test customers"); people approve. | None, except dropping null business keys |
+| 5 | **Combining systems (union)** | Several systems feed one target (two ERPs both hold customers): one branch per source system, each with its own column mappings and joins, stacked with a `_source_system` column. Key collisions are handled by prefixing keys with the system code or by a crosswalk table. | Not supported |
+| 6 | **Precedence (survivorship)** | When the same entity comes from several systems, which value wins, per column: system of record, most recent, most complete. The business owner approves the precedence rules. | Latest row within one source only |
+| 7 | **Aggregation** | When the target is coarser than the sources (daily sales by club from transaction lines): group-by keys and aggregate expressions, proposed when the grains differ. | Not supported |
+| 8 | **Keys** | Business key (exists), plus surrogate key generation (hash of business key and source system, or an identity column). Key crosswalks for entity resolution stay in v2. | Business key only |
+| 9 | **Audit columns** | A standard, configurable set on every target: `_source_system`, `_source_tables`, `_loaded_at`, `_batch_id`, `_record_hash` (for change detection). | None |
+| 10 | **Load pattern and history (declared here, built by the planned Pipelines module)** | The mapping records full or incremental load, the watermark column, SCD type 1 or 2, and delete handling. The Pipelines module turns that into Lakeflow declarative pipeline code (AUTO CDC for SCD 1 and 2). Check current Databricks docs before building. | Full rebuild only |
+
+**Column-level**
+
+| # | Capability | What GAIA does | v1 today |
+|---|---|---|---|
+| 11 | **More transform types** | Add `conditional` (CASE on other columns), `standardize` (trim, case, date formats to ISO), `convert` (units, currency via a rate table), `parse` (from JSON or delimited strings), `code_map` (via a reference table, item 12). All still compile to Spark SQL. | direct, cast, rename, concat, split, lookup, derive, constant, default |
+| 12 | **Reference (code) mapping tables** | Code translations live in governed reference tables (source system, source code, target value, effective dates), not inline CASE statements, so one change fixes every mapping that uses it. AI proposes the crosswalk from observed values. Every code map has an explicit default for unknown codes and a Quality rule that alerts when an unmapped code shows up. | Inline CASE in the column expression |
+| 13 | **Null and default policy** | Explicit per column: keep null, use a default, or reject the row. Required columns must choose. | Defaults only |
+| 14 | **Type, length and precision checks** | Flag truncation (source longer than target), precision loss and time zone handling for timestamps before approval. | Type check only |
+
+**Checks, sign-off and change**
+
+| # | Capability | What GAIA does | v1 today |
+|---|---|---|---|
+| 15 | **Reconciliation** | Beyond row counts: sums of key amounts source vs target by period, distinct key counts, and a row-by-row comparison of a sample of keys. Results go in the validation report; out of tolerance blocks approval. | Row count vs driving source |
+| 16 | **Mapping document export** | A standard source-to-target mapping spec (XLSX and markdown): one row per target column with source tables and columns, types, the transform in plain English and SQL, business rules applied, default, null policy, owner and approval status, plus sheets for joins, filters, precedence and business rules. For customer sign-off and audits. | None |
+| 17 | **Change impact** | When a source schema changes (Core's `schema_hash`), list the affected mappings and re-propose them. Generated code isn't redeployed until it's approved again. | None |
+
+### 10.9 Business rules: where they live
+
+Mapping logic carries two kinds of rules:
+- **Transformation rules:** how a value is decided. "Net revenue is amount minus refunds." "Members with status A or F count as active." "If two systems disagree on the address, the CRM wins."
+- **Validation rules:** what the data must satisfy. "Ship date can't be before order date." These already live in the Quality module (`gaia_dq_rules`).
+
+In v1, transformation logic lives inside each column mapping (`transform_expr` plus its rationale). That works, but when the same rule is written into five mappings it drifts. v1.1 makes business rules first-class.
+
+**The business rules library** (`gaia_business_rules`, review contract):
+- `rule_id`, `name`, `statement` (plain English, in the business owner's words), `rule_type` (`derivation`, `classification`, `filter`, `precedence`, `code_map`, `validation`), `expression_sql` with named inputs, `inputs` (business terms and the columns that carry them), `owner` (the business owner), `effective_from` and `effective_to`, `origin` (existing code, query history, workshop notes, AI-proposed, or typed by a person), and `version`.
+- **Two approvals:** the business owner approves the statement; an engineer approves the SQL.
+- **Used by reference, not copied:** mappings, row filters, precedence rules and code maps point to rules by id (`gaia_rule_usage`). Codegen expands the rule's SQL. Change a rule once and GAIA lists every mapping, KPI and quality check that uses it, routes them for re-approval, and regenerates the code.
+- **One library for the whole accelerator:** the Semantic Definitions module uses the same rules for KPI filters ("active member"), and validation-type rules compile into `gaia_dq_rules` for the Quality module. One definition, used everywhere.
+- **Where rules come from:** AI drafts them from existing code the customer points at (legacy SQL, stored procedures, ETL jobs), from patterns in query history (the same CASE or filter written many times), and from workshop notes and transcripts. People approve every one.
+- **Where people see them:** the mapping document export has a Business rules sheet, the review queue shows each rule with everywhere it's used, and generated table and column comments name the rules that shaped them.
+
+### 10.10 New module tables (v1.1)
+
+`gaia_map_branches` (one per source system in a union), `gaia_map_filters`, `gaia_map_precedence`, `gaia_map_aggregations`, `gaia_ref_tables` and `gaia_ref_values`, `gaia_business_rules`, `gaia_rule_usage`. All reviewable rows follow the review contract (8.4). Migrations are additive.
+
+### 10.11 Acceptance criteria (Mapping v1.1)
+
+1. **Two ERPs, one customer table:** on a second demo ERP with overlapping customers and a composite key, GAIA proposes a union with `_source_system`, a precedence rule per conflicting column, and composite joins; the result has no duplicate business keys and reconciles to the sources.
+2. **Fan-out caught:** a demo join that would multiply rows is blocked with a proposed fix.
+3. **Grain mismatch caught:** mapping order lines into an order-header target is flagged, and an aggregation is proposed.
+4. **Existing target:** pointing at an existing table imports its schema and loads with `merge` after approval.
+5. **Reference table:** member status codes come from a reference table; a new unmapped code triggers the Quality alert and the default value.
+6. **One rule, many uses:** changing the "active member" rule lists every mapping, KPI and quality check that uses it and regenerates them only after re-approval.
+7. **Export:** the mapping document export opens in Excel with one row per target column and sheets for joins, filters, precedence and business rules.
+8. **Reconciliation:** the validation report shows row counts, amount sums by month and a sample row comparison, and blocks approval when out of tolerance.
 
 ## 11. Module: Semantic Definitions (KPI library and column definitions)
 
