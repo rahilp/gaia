@@ -76,3 +76,69 @@ def test_missing_metric_view_schema_says_what_to_set(kg) -> None:
         kg.cfg = kg.cfg.model_copy(
             update={"semantics": sem.model_copy(update={"metric_view_schema": "gaia_demo.metrics"})}
         )
+
+
+def test_model_dimension_notes_resolve_and_junk_is_dropped(kg) -> None:
+    """The test workspace's Revenue view failed on a dimension the model wrote as "C_O_D (order date)"."""
+    from gaia.services.semantics.decide import clean_dimensions
+
+    dims = clean_dimensions(
+        kg,
+        "gaia_demo.pos.txn_hdr",
+        ["C_O_D (order date)", "not a column at all", "c_o_d", "DATE_TRUNC('month', C_O_D)"],
+    )
+    exprs = [d["expr"] for d in dims]
+    assert exprs[0] == "C_O_D" and "not a column at all" not in exprs
+    assert "DATE_TRUNC('month', C_O_D)" in exprs and exprs.count("C_O_D") == 1
+
+
+def test_a_kpi_that_failed_to_publish_can_be_fixed_or_removed(kg) -> None:
+    from gaia.services.semantics.metricview import publish_kpi
+
+    m = AppModel(kg, FINANCE)
+    kpi = next(
+        k for k in kg.store.select("gaia_kpis", {"is_current": True}) if k["source_asset"].endswith("txn_hdr")
+    )
+    bad = {
+        **kpi,
+        "dimensions_json": items.dumps([{"name": "c_o_d_order_date", "expr": "C_O_D (order date)"}]),
+    }
+    kg.store.update(
+        "gaia_kpis",
+        {"dimensions_json": bad["dimensions_json"], "status": "approved"},
+        {"kpi_id": kpi["kpi_id"], "version": kpi["version"]},
+    )
+    error = (
+        "[PARSE_SYNTAX_ERROR] Syntax error at or near 'date': extra input 'date'. SQLSTATE: 42601\n"
+        "== SQL of METRIC VIEW gaia_demo.metrics.txn_hdr_metrics [dimensions.`c_o_d_order_date`.expr] ==\n"
+        "C_O_D (order date)\n"
+        "JVM stacktrace: ..."
+    )
+    kg.store.update(
+        "gaia_kpis", {"publish_error": error}, {"kpi_id": kpi["kpi_id"], "version": kpi["version"]}
+    )
+    failed = m.kpi_library()["publishing"]["failed"]
+    assert (
+        failed
+        and "dimension “C_O_D (order date)”" in failed[0]["reason"]
+        and "SQLSTATE" not in failed[0]["reason"]
+    )
+    # publishing again cleans the stored dimension instead of failing on it
+    row = publish_kpi(kg, items.get_current(kg.store, "kpi", kpi["kpi_id"]))
+    assert not row.get("publish_error"), row.get("publish_error")
+    # Fix: a new version with checked SQL and real columns
+    fixed = m.fix_kpi(
+        kpi["kpi_id"], str(kpi["expression_sql"]), ["C_O_D", "junk"], "Revenue after refunds", "fix"
+    )
+    assert int(fixed["version"]) > int(kpi["version"]) and fixed["publish_error"] in (None, "")
+    assert [d["expr"] for d in items.loads(fixed["dimensions_json"], [])] == ["C_O_D"]
+    with pytest.raises(ValueError):
+        m.fix_kpi(kpi["kpi_id"], "C_O_D", [], "")  # not an aggregate
+    with pytest.raises(PermissionError):
+        AppModel(kg, CRM).fix_kpi(kpi["kpi_id"], str(kpi["expression_sql"]), [], "")
+    current = items.get_current(kg.store, "kpi", kpi["kpi_id"])
+    if current["status"] == "published":
+        with pytest.raises(ValueError, match="published"):
+            m.withdraw_kpi(kpi["kpi_id"], "not needed")
+    else:
+        assert m.withdraw_kpi(kpi["kpi_id"], "not needed")["status"] == "rejected"

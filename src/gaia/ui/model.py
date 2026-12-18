@@ -69,6 +69,31 @@ class RunnableJob:
     what: str
 
 
+def publish_reason(error: str) -> str:
+    """A platform error as one sentence a reviewer can act on."""
+    import re
+
+    first = error.strip().splitlines()[0] if error.strip() else "unknown error"
+    dim = re.search(r"\[dimensions\.`?([\w]+)`?\.expr\]", error)
+    measure = re.search(r"\[measures\.`?([\w]+)`?\.expr\]", error)
+    text = re.sub(r"^\[[A-Z_]+\]\s*", "", first)
+    text = re.sub(r"\s*SQLSTATE: \w+\.?", "", text).strip()
+    shown = re.search(r"==\n(.+)\n", error)
+    if dim:
+        what = shown.group(1).strip() if shown else dim.group(1)
+        return (
+            f"Databricks couldn't read the dimension “{what}”: {text[:1].lower() + text[1:].rstrip('.')}. "
+            "Pick the columns to break it down by below, then publish again."
+        )
+    if measure:
+        return f"Databricks couldn't read the calculation for “{measure.group(1).replace('_', ' ')}” ({text}). Fix it below."
+    if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
+        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
+    if error.startswith("metric view returns"):
+        return f"The published view gives a different number than the certified calculation: {error}."
+    return text[:300]
+
+
 RUNNABLE_JOBS = [
     RunnableJob(
         "gaia-core-discover",
@@ -694,12 +719,65 @@ class AppModel:
             )
         return {
             "waiting": [k for k in approved if not k.get("publish_error")],
-            "failed": [k for k in approved if k.get("publish_error")],
+            "failed": [
+                {**k, "reason": publish_reason(str(k["publish_error"])), "dims": self._clean_dims(k)}
+                for k in approved
+                if k.get("publish_error")
+            ],
             "published": [k for k in kpis if k["status"] == "published"],
             "views": views,
             "blocked": blocked,
             "mode": self.g.cfg.publish.mode,
         }
+
+    def _publish_line(self, kpi: dict[str, int]) -> str:
+        failed = len(self.kpi_publishing()["failed"]) if kpi["approved"] else 0
+        parts = [
+            *([f"{failed} couldn't publish"] if failed else []),
+            *([f"{kpi['approved'] - failed} waiting"] if kpi["approved"] - failed else []),
+            f"{kpi['published']} published",
+        ]
+        return " · ".join(parts)
+
+    def _clean_dims(self, k: Row) -> list[str]:
+        from gaia.services.semantics.decide import clean_dimensions
+
+        stored = items.loads(k.get("dimensions_json"), []) or []
+        return [d["expr"] for d in clean_dimensions(self.g, str(k["source_asset"]), stored)]
+
+    def kpi_columns(self, asset: str) -> dict[str, str]:
+        """Column -> label ("Order Date (C_O_D)") for picking dimensions."""
+        from gaia.services.semantics.sql import measure_columns
+
+        names = {
+            str(r["column_name"]).lower(): str(r.get("business_name") or "")
+            for r in self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+        }
+        return {
+            c: f"{names[c.lower()]} ({c})" if names.get(c.lower()) else c
+            for c in sorted(measure_columns(self.g, asset))
+        }
+
+    def fix_kpi(
+        self, kpi_id: str, expression_sql: str, dimensions: list[str], definition: str, note: str = ""
+    ) -> Row:
+        from gaia.services.semantics.decide import fix_kpi
+
+        return fix_kpi(
+            self.g,
+            self.review,
+            kpi_id,
+            self.actor,
+            expression_sql=expression_sql,
+            dimensions=dimensions,
+            definition=definition,
+            note=note,
+        )
+
+    def withdraw_kpi(self, kpi_id: str, reason: str) -> Row:
+        from gaia.services.semantics.decide import withdraw_kpi
+
+        return withdraw_kpi(self.g, self.review, kpi_id, self.actor, reason)
 
     def certify(self, candidate_id: str, choices: list[Any], note: str | None = None) -> list[Row]:
         from gaia.services.semantics.decide import certify
@@ -895,7 +973,7 @@ class AppModel:
                     "publish",
                     "Publish",
                     kpi["published"] > 0 and kpi["approved"] == 0,
-                    f"{kpi['approved']} waiting · {kpi['published']} published",
+                    self._publish_line(kpi),
                 ),
             ]
         raise ValueError(f"unknown module {module}")

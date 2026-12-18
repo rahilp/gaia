@@ -240,7 +240,19 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         current = items.get_current(g.store, "kpi", k["kpi_id"]) or k
         detect_kpi_drift(g, current, mine)
         return row
-    text = build_yaml(str(row["source_asset"]), kpis)
+    from gaia.services.semantics.decide import clean_dimensions
+
+    asset = str(row["source_asset"])
+    kpis = [  # stored dimensions Databricks can't build (older model output) are left out, not fatal
+        {
+            **k,
+            "dimensions_json": items.dumps(
+                clean_dimensions(g, asset, items.loads(k.get("dimensions_json"), []))
+            ),
+        }
+        for k in kpis
+    ]
+    text = build_yaml(asset, kpis)
     try:
         g.publisher.create_metric_view(view, text)
         got = g.publisher.measure_value(view, measure_name(str(row["name"])))

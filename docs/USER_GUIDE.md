@@ -84,6 +84,10 @@ Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **R
    this step shows what is **waiting to publish**, what is **published** (and where), and anything that
    **couldn't publish**, with the reason. Engineers and admins can press **Publish now**.
 
+
+If a KPI can't publish, the Publish step says why in one sentence. Use **Fix and publish again** to change the
+calculation or the columns it's broken down by, or **Remove from the library** if it isn't needed.
+
 ## Running jobs
 
 The **Run** page starts any Gaia job now. Jobs also run on their own (times in UTC):

@@ -12,13 +12,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.adapters.base import Row
+from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import check_measure, variant_sql
+from gaia.services.semantics.sql import check_measure, measure_columns, variant_sql
 
 
 @dataclass
@@ -37,24 +38,49 @@ def kpi_id(source_asset: str, name: str) -> str:
 
 
 def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
-    """Accept {"name", "expr", "comment"} or a bare column/expression; name it from the column's meaning."""
+    """A dimension Databricks can build: a column of the table (named from its meaning) or an expression that
+    runs on it. Model output like "C_O_D (order date)" resolves to C_O_D; anything else is dropped."""
     if isinstance(d, dict):
-        return (
-            {k: str(v) for k, v in d.items() if k in ("name", "expr", "comment") and v}
-            if d.get("expr")
-            else None
-        )
+        if not d.get("expr"):
+            return None
+        base = _dimension(g, asset, d["expr"])
+        if base is None:
+            return None
+        named = {k: str(v) for k, v in d.items() if k in ("name", "comment") and v}
+        return {**base, **named, "expr": base["expr"]}
     expr = str(d).strip()
     if not expr:
         return None
     rows = g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
-    m = next((r for r in rows if str(r["column_name"]).lower() == expr.lower()), None)
-    if m is not None:
-        out = {"name": slug(str(m["business_name"])), "expr": str(m["column_name"])}
-        if m.get("description"):
+    cols = {c.lower(): c for c in measure_columns(g, asset)}
+    lead = re.match(r"\s*`?([A-Za-z_][\w]*)`?", expr)
+    by_name = {str(r.get("business_name") or "").lower(): str(r["column_name"]) for r in rows}
+    column = (
+        cols.get(expr.lower().strip("`"))
+        or (cols.get(lead.group(1).lower()) if lead and re.search(r"\(.*\)\s*$|\s-\s", expr) else None)
+        or cols.get(by_name.get(expr.lower(), "").lower())
+    )
+    if column:
+        m = next((r for r in rows if str(r["column_name"]).lower() == column.lower()), None)
+        out = {"name": slug(str(m["business_name"])) if m else slug(column), "expr": column}
+        if m and m.get("description"):
             out["comment"] = str(m["description"])
         return out
+    try:  # an expression over the table's columns, e.g. DATE_TRUNC('month', order_date)
+        g.engine.sql(f"SELECT {expr} AS d FROM {g.engine.table_name(AssetRef.parse(asset))} LIMIT 0")
+    except Exception:
+        return None
     return {"name": slug(re.sub(r"\W+", " ", expr)), "expr": expr}
+
+
+def clean_dimensions(g: Gaia, asset: str, dims: list[Any]) -> list[dict[str, str]]:
+    """Only dimensions Databricks can build, without duplicates."""
+    out: dict[str, dict[str, str]] = {}
+    for x in dims or []:
+        d = _dimension(g, asset, x)
+        if d and d["name"] not in out:
+            out[d["name"]] = d
+    return list(out.values())
 
 
 def _default_definition(cand: Row, c: KPIChoice, variants: dict[str, Any]) -> str:
@@ -109,7 +135,7 @@ def certify(
         )
         if not dims_in and c.variant and variants.get(c.variant, {}).get("time_column"):
             dims_in = [variants[c.variant]["time_column"]]
-        dims = [d for d in (_dimension(g, asset, x) for x in dims_in or []) if d]
+        dims = clean_dimensions(g, asset, list(dims_in or []))
         resolved.append((c, sql, dims))
 
     chosen = ", ".join(f"{c.name} = {c.variant or 'custom SQL'}" for c in choices)
@@ -170,3 +196,63 @@ def certify(
             rv.on_approved("kpi", new)
         out.append(items.get_current(g.store, "kpi", kid) or new)
     return out
+
+
+def fix_kpi(
+    g: Gaia,
+    rv: ReviewService,
+    kpi: str,
+    actor: Actor,
+    *,
+    expression_sql: str,
+    dimensions: list[Any],
+    definition: str,
+    note: str = "",
+) -> Row:
+    """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again."""
+    current = items.get_current(g.store, "kpi", kpi)
+    if current is None:
+        raise ValueError(f"no KPI {kpi}")
+    rv._require(actor, current, "kpi", action="approve")
+    asset = str(current["source_asset"])
+    sql = check_measure(g, asset, expression_sql)
+    dims = clean_dimensions(g, asset, dimensions)
+    row: Row = {
+        **current,
+        "expression_sql": sql,
+        "dimensions_json": items.dumps(dims),
+        "business_definition": definition.strip() or current["business_definition"],
+        "status": Status.APPROVED.value,
+        "reviewer": actor.name,
+        "reviewed_at": items.now(),
+        "review_note": note or "fixed after a failed publish",
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    new = items.add_version(
+        g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="fix"
+    )
+    if rv.on_approved:
+        rv.on_approved("kpi", new)
+    return items.get_current(g.store, "kpi", kpi) or new
+
+
+def withdraw_kpi(g: Gaia, rv: ReviewService, kpi: str, actor: Actor, reason: str) -> Row:
+    """Take a certified KPI that hasn't published out of the library, so it stops blocking anything."""
+    current = items.get_current(g.store, "kpi", kpi)
+    if current is None:
+        raise ValueError(f"no KPI {kpi}")
+    if current["status"] == Status.PUBLISHED.value:
+        raise ValueError("this KPI is published; change it with Fix instead")
+    rv._require(actor, current, "kpi", action="approve")
+    return items.set_status(
+        g.store,
+        "kpi",
+        current,
+        Status.REJECTED,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        extra={"review_note": reason or "withdrawn", "reviewer": actor.name, "reviewed_at": items.now()},
+        check=False,
+    )

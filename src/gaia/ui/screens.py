@@ -193,6 +193,8 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 
 BUSY = {
+    "fix_kpi": "Checking the calculation and saving…",
+    "withdraw_kpi": "Removing…",
     "approve": "Approving…",
     "approve_confident": "Approving the confident items…",
     "bulk_approve": "Approving the confident items…",
@@ -1512,7 +1514,8 @@ def kpi_library() -> None:
 
         if pub["failed"]:
             st.markdown("**Couldn't publish**")
-            _table(rows(pub["failed"], "Why"), hide_index=True)
+            for k in pub["failed"]:
+                _failed_kpi(m, k, pub["views"].get(str(k["source_asset"]), ""))
         if pub["waiting"]:
             st.markdown("**Waiting to publish**")
             _table(rows(pub["waiting"]), hide_index=True)
@@ -1533,6 +1536,50 @@ def kpi_library() -> None:
         m.steps("semantics"),
         {"find": find, "choose": choose, "library": library, "publish": publish},
     )
+
+
+def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
+    """A KPI that didn't publish: why, and what to do about it (fix and publish again, or remove it)."""
+    kid = str(k["kpi_id"])
+    with st.container(border=True):
+        st.markdown(
+            f"<div class='gaia-card-title'>{k['name']}</div><div class='gaia-card-sub'>{view or _short(k['source_asset'])}</div>",
+            unsafe_allow_html=True,
+        )
+        st.error(k["reason"], icon=":material/error:")
+        with st.expander("Technical details"):
+            st.code(str(k["publish_error"])[:4000], language=None)
+        dims = k["dims"]
+        cols = m.kpi_columns(str(k["source_asset"]))
+        fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
+        with fix, st.form(f"fix_{kid}", border=False):
+            sql = st.text_input("Calculation", str(k["expression_sql"]))
+            picked = st.multiselect(
+                "Break it down by",
+                list(cols),
+                [d for d in dims if d in cols],
+                format_func=lambda c: cols.get(c, c),
+                help="Only columns of the table. Gaia leaves out anything Databricks can't build.",
+            )
+            definition = st.text_area(
+                "Business definition", str(k.get("business_definition") or ""), height=80
+            )
+            note = st.text_input("Note (optional)", key=f"fixnote_{kid}")
+            saved = st.form_submit_button("Save and publish again", type="primary")
+            if saved and _guard(m.fix_kpi, kid, sql, picked, definition, note) is not None:
+                if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+                    m.start_job(PUBLISH_JOB)
+                _RUN.clear()
+                st.rerun()
+        with remove:
+            st.caption("It leaves the KPI library and stops blocking anything. Its candidate history stays.")
+            reason = st.text_input("Why", key=f"wd_{kid}")
+            if (
+                st.button("Remove KPI", key=f"wdb_{kid}", disabled=not reason.strip())
+                and _guard(m.withdraw_kpi, kid, reason) is not None
+            ):
+                _RUN.clear()
+                st.rerun()
 
 
 def _certify(m: AppModel, cand: dict[str, Any]) -> None:
