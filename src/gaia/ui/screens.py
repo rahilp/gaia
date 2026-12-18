@@ -172,6 +172,33 @@ def review_queue() -> None:
                 st.write(f"Approved {len(res.approved)}; skipped: {res.skipped or 'none'}")
 
 
+# Plain labels for proposal fields; anything else is shown with its name tidied up.
+FIELD_LABELS = {
+    "business_name": "Proposed meaning",
+    "semantic_type": "Kind of value",
+    "pii": "Personal data",
+    "expression": "Expression",
+}
+
+
+def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str:
+    """What is being reviewed, in words: for a column meaning, the column itself."""
+    kind = item_type.replace("_", " ").capitalize()
+    if item_type == "column_meaning" and row.get("column_name"):
+        return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
+    return f"{kind}: {asset or ''}"
+
+
+def _show_fields(fields: dict[str, Any]) -> None:
+    for k, v in fields.items():
+        label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
+        if isinstance(v, dict | list):
+            st.markdown(f"**{label}:**")
+            st.json(v)
+        else:
+            st.markdown(f"**{label}:** {'-' if v in (None, '') else v}")
+
+
 def review_item() -> None:
     m = _model()
     st.title("Review item")
@@ -190,13 +217,13 @@ def review_item() -> None:
         st.error(str(e))
         return
     row = d["row"]
-    st.subheader(f"{item_type}: {d['asset'] or ''}")
+    st.subheader(_item_heading(item_type, row, d["asset"]))
     c = st.columns(3)
     c[0].metric("Confidence", f"{float(row.get('confidence') or 0):.2f}")
     c[1].metric("Status", row["status"])
     c[2].metric("Assigned", f"{row.get('assigned_role') or '-'}: {row.get('assigned_to') or '-'}")
     st.markdown("**Proposal**")
-    st.json({k: row.get(k) for k in d["editable"]})
+    _show_fields({k: row.get(k) for k in d["editable"]})
     if row.get("question_for_owner"):
         st.warning(f"Question for the owner: {row['question_for_owner']}")
     if row.get("rationale"):
