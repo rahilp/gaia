@@ -6,6 +6,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,17 @@ def main() -> int:
         cmd = ["uv", "build", "--wheel", "-o", str(dist), str(ROOT)]
     else:
         cmd = [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(dist), str(ROOT)]
-    subprocess.run(cmd, check=True)
+    # Each staged build gets its own local version (0.1.0+b<timestamp>). With a fixed version the app's
+    # environment sees GAIA as already installed and keeps serving the old code after a redeploy.
+    pyproject = ROOT / "pyproject.toml"
+    original = pyproject.read_text()
+    base = next(ln.split('"')[1] for ln in original.splitlines() if ln.startswith("version = "))
+    stamped = original.replace(f'version = "{base}"', f'version = "{base}+b{time.strftime("%Y%m%d%H%M%S")}"', 1)
+    try:
+        pyproject.write_text(stamped)
+        subprocess.run(cmd, check=True)
+    finally:
+        pyproject.write_text(original)
     wheels = sorted(dist.glob("gaia-*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"expected one gaia wheel in dist/, found {wheels}")
