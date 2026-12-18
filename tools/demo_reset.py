@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -40,11 +41,16 @@ def cli(bundle: str, *args: str, check: bool = True) -> subprocess.CompletedProc
     return r
 
 
+def app_principal() -> str:
+    r = subprocess.run(["databricks", "apps", "get", APP, "-o", "json"], text=True, capture_output=True)
+    return json.loads(r.stdout).get("service_principal_client_id", "") if r.returncode == 0 else ""
+
+
 def set_thumbnail(app_name: str) -> None:
     """Listing image shown on the app's overview page."""
     image = base64.b64encode((BUNDLES / "core" / "app-thumbnail.png").read_bytes()).decode()
     body = ROOT / ".thumbnail.json"
-    body.write_text(json.dumps({"image": image}))
+    body.write_text(json.dumps({"app_thumbnail": {"thumbnail": image}}))
     try:
         subprocess.run(
             ["databricks", "apps", "update-app-thumbnail", app_name, "--json", f"@{body}"], check=False
@@ -130,6 +136,7 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
         ).stdout
     )
     sp = app.get("service_principal_client_id") or ""
+    os.environ["BUNDLE_VAR_app_principal"] = sp  # noqa: SIM112 (bundle variable names are case-sensitive)
     if not sp:
         raise SystemExit("the app has no service principal yet; rerun with --skip-teardown")
     print(f"  app service principal: {sp}")
@@ -140,6 +147,10 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
 
     cfg = load_config(ROOT / "platforms" / "databricks" / "config" / "gaia.yaml")
     me = sql.w.current_user.me().user_name or ""
+    # Mapping and KPI output schemas in the demo catalog must exist before their grants.
+    for target in (cfg.mapping.target_schema, cfg.semantics.metric_view_schema):
+        if target and target.split(".")[0] == a.demo_catalog:
+            sql.run(f"CREATE SCHEMA IF NOT EXISTS {target}")
     script = grant_script(cfg, me, app_principal=sp)
     code = "\n".join(ln for ln in script.splitlines() if not ln.strip().startswith("--"))
     stmts = [x.strip() for x in code.split(";") if x.strip().upper().startswith("GRANT")]
@@ -184,6 +195,14 @@ def main() -> int:
     from gaia.demo.load import MARKER
 
     cat, schema = a.state.split(".")
+    # Every bundle command (destroy included) needs its required variables.
+    os.environ.update(
+        BUNDLE_VAR_catalog=cat,
+        BUNDLE_VAR_gaia_schema=schema,
+        BUNDLE_VAR_warehouse_id=a.warehouse_id,
+        BUNDLE_VAR_chat_endpoint=a.chat_endpoint,
+        BUNDLE_VAR_app_principal=app_principal() or "none",
+    )
     sql = Sql(a.warehouse_id)
     if not a.skip_teardown:
         teardown(sql, a.state, a.demo_catalog, MARKER)

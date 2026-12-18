@@ -246,7 +246,7 @@ for that catalog.
 After the first deploy, set the image shown on the app's page (needs CAN MANAGE on the app):
 
 ```bash
-python3 -c "import base64,json;print(json.dumps({'image':base64.b64encode(open('platforms/databricks/core/app-thumbnail.png','rb').read()).decode()}))" > /tmp/thumb.json
+python3 -c "import base64,json;print(json.dumps({'app_thumbnail':{'thumbnail':base64.b64encode(open('platforms/databricks/core/app-thumbnail.png','rb').read()).decode()}}))" > /tmp/thumb.json
 databricks apps update-app-thumbnail gaia-review --json @/tmp/thumb.json
 ```
 
