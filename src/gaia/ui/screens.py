@@ -1,4 +1,4 @@
-"""GAIA review app screens (spec 12.1), Streamlit. ``gaia/ui/app.py`` is the entry point.
+"""Gaia review app screens (spec 12.1), Streamlit. ``gaia/ui/app.py`` is the entry point.
 
 Layout only: what to show and every action live in ``gaia.ui.model.AppModel``.
 """
@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -18,13 +19,13 @@ from gaia.domain.enums import Role
 from gaia.domain.review import Actor
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui.model import PUBLISH_JOB, AppModel
+from gaia.ui import brand
+from gaia.ui.model import PUBLISH_JOB, RUNNABLE_JOBS, AppModel
 from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
 from gaia.ui.theme import CHART_COLORS
-from gaia.ui.theme import PRIMARY as PRIMARY_COLOR
 
 
-@st.cache_resource(show_spinner="Connecting to GAIA...")
+@st.cache_resource(show_spinner="Connecting to Gaia...")
 def _gaia() -> Any:
     return build_app_gaia(config_from_env())
 
@@ -126,6 +127,10 @@ def _table(
     df = df.astype(object).where(df.notna(), "")
     cfg: dict[str, Any] = {}
     for c in df.columns:
+        if c.endswith("_at"):
+            df[c] = df[c].map(_when)
+        elif c in WORD_COLUMNS:
+            df[c] = df[c].map(lambda v: str(v).replace("_", " ").capitalize() if v != "" else v)
         if c in RATE_COLUMNS:
             df[c] = pd.to_numeric(df[c], errors="coerce")
             cfg[c] = st.column_config.ProgressColumn(_label(c), min_value=0.0, max_value=1.0, format="%.2f")
@@ -135,6 +140,15 @@ def _table(
     kw.setdefault("hide_index", True)
     kw.setdefault("width", "stretch")
     return st.dataframe(df, column_config=cfg, **kw)
+
+
+WORD_COLUMNS = {"status", "semantic_type", "severity", "rule_type", "pii", "join_type", "transform_type"}
+
+
+def _when(v: Any) -> str:
+    """ISO timestamp -> ``2026-12-18 11:03`` (UTC)."""
+    s = str(v or "")
+    return s[:16].replace("T", " ") if len(s) >= 16 and s[4] == "-" else s
 
 
 def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240) -> None:
@@ -153,7 +167,21 @@ def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240)
     df["asset"] = df["asset"].map(lambda a: str(a).split(".", 1)[-1])
     trend = df.pivot_table(index="when", columns="asset", values="overall", aggfunc="last")
     colors: list[Any] = (CHART_COLORS * (len(trend.columns) // len(CHART_COLORS) + 1))[: len(trend.columns)]
-    st.line_chart(trend, height=height, y_label="score", x_label=x_label, color=colors)
+    trend = trend * 100
+    long = trend.reset_index().melt(id_vars="when", var_name="table", value_name="score").dropna()
+    chart = (
+        alt.Chart(long)
+        .mark_line(point=True, strokeWidth=2.5)
+        .encode(
+            x=alt.X("when:O", title=x_label or None, axis=alt.Axis(labelAngle=0)),
+            y=alt.Y("score:Q", title="Score", scale=alt.Scale(domain=[0, 105], nice=False)),
+            color=alt.Color(
+                "table:N", title=None, scale=alt.Scale(range=colors), legend=alt.Legend(orient="bottom")
+            ),
+        )
+        .properties(height=height)
+    )
+    st.altair_chart(chart, use_container_width=True)
 
 
 def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFrame:
@@ -163,9 +191,26 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
     return df
 
 
+BUSY = {
+    "approve": "Approving…",
+    "approve_confident": "Approving the confident items…",
+    "bulk_approve": "Approving the confident items…",
+    "reject": "Rejecting…",
+    "send_to_owner": "Sending to the owner…",
+    "ask": "Adding your note…",
+    "certify": "Certifying…",
+    "save_settings": "Saving…",
+    "reset_settings": "Restoring the defaults…",
+    "create_mapping_project": "Creating the project and starting proposals…",
+    "start_job": "Starting the job…",
+}
+
+
 def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run an action under a spinner and report the outcome."""
     try:
-        out = fn(*args, **kwargs)
+        with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
+            out = fn(*args, **kwargs)
     except (PermissionDenied, PermissionError) as e:
         st.error(f"Not allowed: {e}")
         return None
@@ -190,94 +235,164 @@ def _step(done: bool, title: str, detail: str) -> str:
     )
 
 
+def _gauge(value: float | None, label: str, text: str, sub: str, color: str) -> str:
+    """A 240-degree dial in CSS (st.html strips SVG)."""
+    deg = 240 * max(0.0, min(1.0, value or 0.0))
+    ring = (
+        f"conic-gradient(from 240deg, {color}99 0deg, {color} {deg:.1f}deg, "
+        f"#EEEDF3 {deg:.1f}deg 240deg, transparent 240deg)"
+    )
+    return (
+        f'<div class="cc-inst"><div class="cc-dial" style="background:{ring}">'
+        f'<div class="cc-dial-in"><div class="cc-val">{text}</div>'
+        f'<div class="cc-unit">{html.escape(sub)}</div></div></div>'
+        f'<div class="cc-label">{html.escape(label)}</div></div>'
+    )
+
+
+GOOD, WARN, BAD = "#16A34A", "#E59E0B", "#E3306F"
+
+
+def _tone(v: float | None, good: float, ok: float, *, reverse: bool = False) -> str:
+    if v is None:
+        return "#A7A3BF"
+    if reverse:
+        return GOOD if v < ok else WARN if v < good else BAD
+    return GOOD if v >= good else WARN if v >= ok else BAD
+
+
+def _ago(ts: Any) -> str:
+    try:
+        t = pd.to_datetime(str(ts), utc=True)
+    except (ValueError, TypeError):
+        return ""
+    mins = int((pd.Timestamp.now(tz="UTC") - t).total_seconds() // 60)
+    return (
+        "just now"
+        if mins < 1
+        else f"{mins} min ago"
+        if mins < 60
+        else f"{mins // 60} h ago"
+        if mins < 1440
+        else f"{mins // 1440} d ago"
+    )
+
+
+LIGHT = {"ok": "All good", "attention": "Needs you", "alert": "Alert", "idle": "Not started", "off": "Off"}
+
+
 def home() -> None:
     m = _model()
-    _header("Overview", "Home", "Where things stand, and what needs you next.")
-    h = m.home()
-    pending = sum(h["pending_by_module"].values())
-    c = st.columns(4)
-    c[0].metric("Tables in scope", h["assets_in_scope"])
-    c[1].metric(
-        "Columns approved",
-        f"{h['pct_columns_approved']:.0f}%",
-        f"{h['columns_approved']} of {h['columns']}",
-        delta_color="off",
-        delta_arrow="off",
-    )
-    c[2].metric(
-        "Waiting for review", pending, f"{h['assigned_to_me']} for you", delta_color="off", delta_arrow="off"
-    )
-    if "open_incidents" in h:
-        c[3].metric("Open quality incidents", h["open_incidents"])
+    c = m.command()
+    alerts = [x for x in c["modules"] if x["state"] == "alert"]
+    needs = [x for x in c["modules"] if x["state"] == "attention"]
+    if alerts:
+        headline = f"{len(alerts)} {'area needs' if len(alerts) == 1 else 'areas need'} attention now"
+    elif needs or c["pending"]:
+        headline = (
+            f"{c['pending']:,} decisions are waiting" if c["pending"] else "A few steps are waiting for you"
+        )
     else:
-        c[3].metric("AI tokens this month", f"{h['ai_tokens_month']:,}")
-
+        headline = "Everything is in order"
+    health = c["health"]
+    delta = c["health_delta"]
+    trend = (
+        ""
+        if delta is None
+        else (
+            "No change" if abs(delta) < 0.0005 else f"{'▲' if delta > 0 else '▼'} {abs(delta) * 100:.1f} pts"
+        )
+    )
+    mods = "".join(
+        f'<a class="cc-mod {x["state"]}" href="./{x["screen"].lower().replace(" ", "-")}" target="_self">'
+        f'<span class="cc-led"></span><span class="cc-mname">{html.escape(x["name"])}</span>'
+        f'<span class="cc-mstate">{LIGHT[x["state"]]}</span>'
+        f'<span class="cc-mline">{html.escape(x["line"])}</span></a>'
+        for x in c["modules"]
+    )
+    bars = "".join(
+        f'<div class="cc-bar"><span>{MODULE_LABEL.get(k, k)}</span><i style="width:{100 * v / max(c["pending"], 1):.0f}%"></i><b>{v}</b></div>'
+        for k, v in sorted(c["pending_by_module"].items(), key=lambda kv: -kv[1])
+    )
+    now = pd.Timestamp.now(tz="UTC").strftime("%H:%M UTC")
+    running = (
+        f'<span class="cc-run"><span class="cc-spin"></span>{c["running"]} job{"s" if c["running"] != 1 else ""} running</span>'
+        if c["running"]
+        else ""
+    )
+    st.html(
+        f"""
+<div class="cc">
+  <div class="cc-top">
+    <div>
+      <div class="cc-eyebrow">Command center</div>
+      <div class="cc-head">{html.escape(headline)}</div>
+      <div class="cc-subhead">{c["assets_in_scope"]} tables in scope · {c["columns"]:,} columns described ·
+        {c.get("open_incidents", 0)} open incidents</div>
+    </div>
+    <div class="cc-live">{running}<span class="cc-pulse"></span>Live · {now}</div>
+  </div>
+  <div class="cc-grid">
+    {_gauge(health, "Data health", f"{health * 100:.0f}" if health is not None else "–", trend or "quality score", _tone(health, 0.9, 0.75))}
+    {_gauge(c["coverage"], "Meanings approved", f"{c['coverage'] * 100:.0f}%", f"{c['columns_approved']} of {c['columns']} columns", _tone(c["coverage"], 0.8, 0.4))}
+    <div class="cc-inst cc-queue">
+      <div class="cc-big">{c["pending"]:,}</div>
+      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]} for you</b></div>
+      <div class="cc-bars">{bars or '<div class="cc-unit2">Nothing waiting</div>'}</div>
+      <div class="cc-label">Decisions</div>
+    </div>
+    {_gauge(c["budget_used"], "AI budget this month", f"{c['budget_used'] * 100:.0f}%", f"{c['ai_tokens_month']:,} tokens", _tone(c["budget_used"], 0.9, 0.7, reverse=True))}
+  </div>
+  <div class="cc-mods">{mods}</div>
+</div>"""
+    )
+    nxt = c["next"]
     left, right = st.columns([3, 2], gap="large")
     with left, st.container(border=True):
-        st.markdown("**What to do next**")
-        steps = [
-            _step(
-                h["assets_in_scope"] > 0,
-                "Find your tables",
-                f"{h['assets_in_scope']} tables found."
-                if h["assets_in_scope"]
-                else "Start discovery on the Run page.",
-            ),
-            _step(
-                h["columns"] > 0,
-                "Let GAIA describe every column",
-                f"{h['columns']} columns have a proposed meaning."
-                if h["columns"]
-                else "Runs after discovery.",
-            ),
-            _step(
-                h["columns"] > 0 and pending == 0,
-                "Review what GAIA drafted",
-                f"{pending} items are waiting, {h['assigned_to_me']} of them for you."
-                if pending
-                else "Nothing waiting right now.",
-            ),
-            _step(
-                h["columns_approved"] > 0,
-                "Publish to the catalog",
-                f"{h['columns_approved']} approved meanings are in Catalog Explorer."
-                if h["columns_approved"]
-                else "Approved items publish automatically.",
-            ),
-        ]
-        st.markdown("".join(steps), unsafe_allow_html=True)
-        b = st.columns(2)
-        if pending and "Review queue" in PAGES:
-            b[0].page_link(
-                PAGES["Review queue"],
-                label="Open the review queue",
-                icon=":material/inbox:",
+        st.markdown('<div class="gaia-stepno">Your next move</div>', unsafe_allow_html=True)
+        if nxt:
+            step = nxt.get("step")
+            st.markdown(
+                f'<div class="cc-next">{html.escape(step.title if step else nxt["name"])}</div>'
+                f'<div class="gaia-why">{html.escape(nxt["name"])} · {html.escape(nxt["line"])}</div>',
+                unsafe_allow_html=True,
             )
-        if m.can_run_jobs() and "Run" in PAGES:
-            b[1].page_link(PAGES["Run"], label="Run a job", icon=":material/play_circle:")
-    with right, st.container(border=True):
-        st.markdown("**Waiting for review, by module**")
-        if h["pending_by_module"]:
-            st.bar_chart(
-                pd.Series(h["pending_by_module"], name="items"),
-                height=220,
-                color=PRIMARY_COLOR,
-                horizontal=True,
-            )
+            if nxt["screen"] in PAGES and st.button(
+                f"Go to {nxt['screen']}", type="primary", icon=":material/arrow_forward:"
+            ):
+                st.switch_page(PAGES[nxt["screen"]])
         else:
-            st.caption("Nothing waiting.")
-        st.caption(
-            f"AI this month: {h['ai_calls_month']} calls, {h['ai_tokens_month']:,} of "
-            f"{h['ai_budget_month']:,} tokens."
+            st.markdown('<div class="cc-next">You\'re all caught up</div>', unsafe_allow_html=True)
+            st.caption("Gaia keeps checking on its schedule and will put anything new in front of you.")
+        st.markdown('<div class="gaia-stepno" style="margin-top:18px">Activity</div>', unsafe_allow_html=True)
+        feed = "".join(
+            f'<div class="cc-feed"><span class="cc-fdot {str(r["status"]).lower()}"></span>'
+            f'<span class="cc-fjob">{html.escape(JOB_TITLES.get(str(r["job"]), str(r["job"])))}</span>'
+            f'<span class="cc-fwhen">{STATUS_WORD.get(str(r["status"]).lower(), str(r["status"]))} · {_ago(r.get("started_at"))}</span></div>'
+            for r in c["recent_runs"][:6]
         )
-    if h.get("quality_trend"):
-        with st.container(border=True):
-            st.markdown("**Quality score trend**")
-            _trend(h["quality_trend"])
-    with st.container(border=True):
-        st.markdown("**Recent jobs**")
-        _runs_table(h["recent_runs"])
+        st.markdown(feed or '<div class="gaia-meta">No jobs have run yet.</div>', unsafe_allow_html=True)
+    with right, st.container(border=True):
+        st.markdown('<div class="gaia-stepno">Data health over time</div>', unsafe_allow_html=True)
+        if c.get("quality_trend"):
+            _trend(c["quality_trend"], height=260)
+        else:
+            st.caption("Appears after the first quality checks run.")
 
+
+JOB_TITLES = {
+    **{j.job: j.label for j in RUNNABLE_JOBS},
+    "gaia-core-setup": "Set up Core",
+    "gaia-core-profile": "Profile tables",
+    "gaia-quality-setup": "Set up Data quality",
+    "gaia-mapping-setup": "Set up Mapping",
+    "gaia-semantics-setup": "Set up KPIs",
+}
+
+STATUS_WORD = {"succeeded": "Finished", "failed": "Failed", "running": "Running", "partial": "Partly done"}
+
+
+MODULE_LABEL = {"core": "Meanings", "quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
 
 STATUS_LABEL = {
     "SUCCEEDED": "✅ Succeeded",
@@ -314,7 +429,7 @@ def _runs_table(rows: list[dict[str, Any]]) -> None:
 
 def review_queue() -> None:
     m = _model()
-    _header("Work", "Review queue", "Everything GAIA drafted that is waiting for a person, in one place.")
+    _header("Work", "Review queue", "Everything Gaia drafted that is waiting for a person, in one place.")
     f = st.columns([2, 1], vertical_alignment="bottom")
     asset = f[0].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
     mine = f[1].toggle("Only what's assigned to me")
@@ -388,7 +503,7 @@ def review_item() -> None:
                     st.rerun()
             else:
                 st.markdown(
-                    "**Nothing is waiting for review.** New drafts appear here after GAIA's next run."
+                    "**Nothing is waiting for review.** New drafts appear here after Gaia's next run."
                 )
     with st.expander("Open an item by its id"):
         t = st.selectbox("Type", list(ITEM_TYPES), index=list(ITEM_TYPES).index(current[0]) if current else 0)
@@ -445,12 +560,12 @@ def review_item() -> None:
         st.json(d["validation"])
     if d.get("drift"):
         dr = d["drift"]
-        st.markdown("**Changed outside GAIA**")
+        st.markdown("**Changed outside Gaia**")
         a, b = st.columns(2)
         a.text_area("Now on the platform", dr.get("platform_value") or "", disabled=True)
-        b.text_area("Approved in GAIA", dr.get("gaia_value") or "", disabled=True)
+        b.text_area("Approved in Gaia", dr.get("gaia_value") or "", disabled=True)
         st.caption(
-            f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores GAIA's."
+            f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
         )
     if row["status"] not in ("proposed", "needs_owner"):
         st.info("This item isn't waiting for a decision.")
@@ -492,7 +607,7 @@ def review_item() -> None:
 
 def asset_view() -> None:
     m = _model()
-    _header("Browse", "Tables", "What GAIA knows about each table: columns, meanings, lineage and rules.")
+    _header("Browse", "Tables", "What Gaia knows about each table: columns, meanings, lineage and rules.")
     assets = m.assets()
     if not assets:
         st.info("No assets in scope yet. Run gaia-core-discover.")
@@ -500,9 +615,15 @@ def asset_view() -> None:
     aid = st.selectbox("Table", assets)
     a = m.asset(aid)
     info = a["asset"]
-    st.caption(
-        f"Owner: {info.get('owner') or 'unknown'} | rows (est.): {info.get('row_count_est') or '-'} | last profiled: {info.get('last_profiled_at') or '-'}"
-    )
+    rows = info.get("row_count_est")
+    facts = [
+        f"Owner: {info.get('owner') or 'unknown'}",
+        f"About {int(rows):,} rows" if rows not in (None, "") else "Rows not counted yet",
+        f"Profiled {_when(info.get('last_profiled_at'))} UTC"
+        if info.get("last_profiled_at")
+        else "Not profiled yet",
+    ]
+    st.caption("  ·  ".join(facts))
     st.subheader("Columns")
     _table(
         _df(
@@ -522,7 +643,10 @@ def asset_view() -> None:
         with col, st.container(border=True):
             st.markdown(f"**{title}**")
             names = [x if isinstance(x, str) else str(x.get("asset_id") or x) for x in lin.get(key) or []]
-            st.markdown("\n".join(f"- `{n}`" for n in names) if names else "None found.")
+            if names:
+                st.markdown("\n".join(f"- `{n}`" for n in names))
+            else:
+                st.caption("None found.")
     if "rules" in a:
         st.subheader("Rules")
         _table(
@@ -557,9 +681,9 @@ def asset_view() -> None:
 
 def run_screen() -> None:
     m = _model()
-    _header("Work", "Run", "Start any GAIA job now. They also run on their own schedule.")
+    _header("Work", "Run", "Start any Gaia job now. They also run on their own schedule.")
     if not m.can_run_jobs():
-        st.info("Engineers and admins start GAIA's jobs. They also run on their own schedule.")
+        st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
     else:
         names = {"core": "Core", "quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
         jobs = m.runnable_jobs()
@@ -580,7 +704,8 @@ def run_screen() -> None:
 
 def _start(m: Any, job: str, label: str) -> None:
     try:
-        run_id = m.start_job(job)
+        with st.spinner(f"Starting {label}…"):
+            run_id = m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
         st.error(str(e))
         return
@@ -625,7 +750,7 @@ def _new_mapping_project(m: AppModel) -> None:
         [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}],
     )
     ss.setdefault("np_grid", 0)
-    st.markdown("Describe the table you want and pick its sources. GAIA proposes how to fill every column.")
+    st.markdown("Describe the table you want and pick its sources. Gaia proposes how to fill every column.")
     name = st.text_input("Project name", key="np_name", placeholder="e.g. Customer 360")
     opts = {o["asset_id"]: o for o in m.mapping_source_options()}
     sources = st.multiselect(
@@ -634,11 +759,11 @@ def _new_mapping_project(m: AppModel) -> None:
         format_func=lambda a: _source_label(opts[a]),
         key="np_sources",
         placeholder="Search tables by name…",
-        help="Tables GAIA has found in scope. Quality is the latest data quality score; meanings shows how many "
+        help="Tables Gaia has found in scope. Quality is the latest data quality score; meanings shows how many "
         "columns already have an approved meaning, which makes proposals better.",
     )
     if not opts:
-        st.caption("GAIA hasn't found any tables yet. Run Column meanings → Find and describe first.")
+        st.caption("Gaia hasn't found any tables yet. Run Column meanings → Find and describe first.")
     st.markdown("**Target table**")
     build, paste = st.tabs(["Build it", "Paste or upload YAML"])
     with paste:
@@ -732,7 +857,7 @@ def _new_mapping_project(m: AppModel) -> None:
             ss["np_grid"] = ss.get("np_grid", 0) + 1
             if res["run_id"]:
                 st.toast(
-                    f"Created {res['name']}. GAIA is proposing mappings.", icon=":material/check_circle:"
+                    f"Created {res['name']}. Gaia is proposing mappings.", icon=":material/check_circle:"
                 )
             else:
                 ss["np_not_deployed"] = True
@@ -743,7 +868,7 @@ STATE_TEXT = {
     "not_started": ("Not proposed yet.", "info"),
     "not_deployed": ("", "warning"),
     "queued": ("⏳ Waiting to start. Jobs usually start within a minute.", "info"),
-    "running": ("⏳ Proposing: GAIA is reading the sources and matching columns.", "info"),
+    "running": ("⏳ Proposing: Gaia is reading the sources and matching columns.", "info"),
     "done": ("✅ Done. The proposals are below and in Review mappings and joins.", "success"),
     "failed": ("❌ Proposing failed.", "error"),
 }
@@ -756,7 +881,7 @@ def _propose_progress(m: AppModel, pid: str) -> None:
         stt = m.propose_status(pid)
         text, kind = STATE_TEXT.get(stt["state"], (stt["state"], "info"))
         if stt["state"] == "not_deployed":
-            text = "Project saved, but GAIA couldn't start proposing. " + str(stt.get("detail") or "")
+            text = "Project saved, but Gaia couldn't start proposing. " + str(stt.get("detail") or "")
         getattr(st, kind)(text)
         if stt["state"] == "failed" and stt.get("detail"):
             with st.expander("What went wrong"):
@@ -820,62 +945,99 @@ def _conf_chip(conf: Any) -> str:
     return f'<span class="gaia-chip {cls}">{c:.0%} confident</span>'
 
 
+RULE_KIND = {
+    "not_null": "Required",
+    "unique": "Unique",
+    "accepted_values": "Allowed values",
+    "range": "Range",
+    "pattern": "Pattern",
+    "freshness": "Freshness",
+    "referential": "Must exist in",
+    "unique_combination": "Unique together",
+    "max_length": "Length",
+    "not_future": "Not in the future",
+    "column_comparison": "Compare columns",
+    "row_count_change": "Row count",
+    "custom_sql": "Business rule",
+}
+
+
+def _raw(text: Any) -> str:
+    return f"<span class='gaia-raw'>{html.escape(str(text))}</span>"
+
+
 def _card(r: dict[str, Any]) -> str:
-    """One waiting item in words: what it is, what GAIA proposes, and the facts that help decide."""
+    """Review card: business title, technical names, proposal, facts (D-068)."""
     e = html.escape
     t = r["item_type"]
     meta: list[str] = []
+    sub: list[str] = []
+    body = ""
+    table = _short(r.get("asset_id"))
     if t == "column_meaning":
-        title = f"{r.get('column_name')} <span class='gaia-meta'>in {e(_short(r.get('asset_id')))}</span>"
-        main = f"<b>{e(str(r.get('business_name') or ''))}</b>: {e(str(r.get('description') or ''))}"
+        title = e(str(r.get("business_name") or r.get("column_name") or ""))
+        sub = [_raw(r.get("column_name")), e(table)]
+        body = e(str(r.get("description") or ""))
         meta.append(f"Kind of value: {e(str(r.get('semantic_type') or '-'))}")
         if r.get("pii") not in (None, "", "none"):
             meta.append(f"Personal data: {e(str(r['pii']))}")
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
-        col = f" on {r['column_name']}" if r.get("column_name") else ""
-        main = (
-            f"{e(str(r.get('rule_type') or '').replace('_', ' '))}{e(col)} in {e(_short(r.get('asset_id')))}"
+        kind = RULE_KIND.get(
+            str(r.get("rule_type")), str(r.get("rule_type") or "").replace("_", " ").capitalize()
         )
+        sub = [e(kind)]
+        if r.get("column_name"):
+            label = r.get("column_label")
+            sub.append(f"{e(str(label))} {_raw(r['column_name'])}" if label else _raw(r["column_name"]))
+        sub.append(e(table))
         meta.append(f"Severity: {e(str(r.get('severity') or '-'))}")
         rate = r.get("dryrun_fail_rate")
         if rate is not None and not r.get("dryrun_rows_failed"):
-            meta.append(f"Passes on today's data ({r.get('dryrun_rows_checked')} rows checked)")
+            meta.append(f"Passes on today's data ({int(r.get('dryrun_rows_checked') or 0):,} rows checked)")
         elif rate is not None:
             meta.append(
-                f"Would fail {float(rate):.1%} of rows today ({r.get('dryrun_rows_failed')} of {r.get('dryrun_rows_checked')})"
+                f"Would fail {float(rate):.1%} of rows today "
+                f"({int(r.get('dryrun_rows_failed') or 0):,} of {int(r.get('dryrun_rows_checked') or 0):,})"
                 + (" · likely a data issue or a wrong rule" if float(rate) > 0.2 else "")
             )
     elif t == "mapping":
         title = e(f"{r.get('target_entity')}.{r.get('target_column')}")
-        main = f"<code>{e(str(r.get('transform_expr') or r.get('transform_type') or ''))}</code>"
+        body = f"<code>{e(str(r.get('transform_expr') or r.get('transform_type') or ''))}</code>"
         srcs = json.loads(r.get("source_refs_json") or "[]")
         if srcs:
-            meta.append("From " + e(", ".join(str(x) for x in srcs)))
+            sub = ["From " + ", ".join(_raw(x) for x in srcs)]
     elif t == "map_join":
         title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
-        main = f"<code>{e(str(r.get('condition_sql') or ''))}</code>"
-        meta.append(f"{e(str(r.get('join_type') or ''))} join")
+        body = f"<code>{e(str(r.get('condition_sql') or ''))}</code>"
+        sub = [f"{e(str(r.get('join_type') or '').capitalize())} join"]
         if r.get("expected_match_rate") is not None:
             meta.append(f"{float(r['expected_match_rate']):.1%} of rows match")
     elif t == "map_artifact":
         title = f"Code for {e(str(r.get('target_entity') or ''))}"
-        main = f"Writes {e(str(r.get('target_object') or ''))}"
+        sub = ["Writes " + _raw(r.get("target_object") or "")]
         meta.append(f"Checks: {e(str(r.get('validation_status') or '-'))}")
     elif t == "kpi_candidate":
         title = e(str(r.get("kpi_name") or ""))
-        main = e(str(r.get("diff_summary") or ""))
+        sub = [e(table)]
+        body = e(str(r.get("diff_summary") or ""))
     else:
         title = e(str(r.get("name") or r.get("title") or ""))
-        main = e(str(r.get("business_definition") or r.get("summary") or ""))
+        body = e(str(r.get("business_definition") or r.get("summary") or ""))
     who = r.get("assigned_to") or ("the table owner" if r.get("assigned_role") == "owner" else "")
     if who:
         meta.append(f"For {e(str(who))}")
     if r.get("question_for_owner"):
         meta.append("Question: " + e(str(r["question_for_owner"])))
+    dot = " &nbsp;·&nbsp; "
     return (
-        f'<div class="gaia-card-title">{title}</div><div class="gaia-card-main">{main}</div>'
-        f'<div class="gaia-meta">{_conf_chip(r.get("confidence"))}{" · ".join(meta)}</div>'
+        "<div class='gaia-card'>"
+        f"<div class='gaia-card-title'>{title}</div>"
+        + (f"<div class='gaia-card-sub'>{dot.join(x for x in sub if x)}</div>" if sub else "")
+        + (f"<div class='gaia-card-main'>{body}</div>" if body else "")
+        + f"<div class='gaia-card-meta'>{_conf_chip(r.get('confidence'))}"
+        + "".join(f"<span>{x}</span>" for x in meta)
+        + "</div></div>"
     )
 
 
@@ -1037,7 +1199,7 @@ def column_meanings() -> None:
 
     def scope() -> None:
         _why(
-            "GAIA only looks at the tables you choose. A pattern like <code>crm.*</code> takes a whole schema; "
+            "Gaia only looks at the tables you choose. A pattern like <code>crm.*</code> takes a whole schema; "
             "<code>pos.txn_hdr</code> takes one table."
         )
         sc = m.g.cfg.scope
@@ -1062,7 +1224,7 @@ def column_meanings() -> None:
 
     def find() -> None:
         _why(
-            "GAIA reads each table's columns, profiles the data, and looks at how past queries use each column. "
+            "Gaia reads each table's columns, profiles the data, and looks at how past queries use each column. "
             "Then it proposes a business meaning for every column. Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
@@ -1070,14 +1232,14 @@ def column_meanings() -> None:
     def review() -> None:
         _why(
             "Approve the meanings that are right, open <b>Details</b> to fix one that's close, and reject the wrong ones. "
-            "Columns GAIA isn't sure about go to the table's owner."
+            "Columns Gaia isn't sure about go to the table's owner."
         )
         _review_list(m, ["column_meaning"], "wiz_core")
 
     def publish() -> None:
         _why(
             "Approved meanings become column comments in Unity Catalog, so everyone sees them in Catalog Explorer. "
-            "GAIA publishes on its own within minutes of an approval; use this to publish right away."
+            "Gaia publishes on its own within minutes of an approval; use this to publish right away."
         )
         c = m.item_counts("column_meaning")
         a, b = st.columns(2)
@@ -1087,8 +1249,8 @@ def column_meanings() -> None:
 
     def sync() -> None:
         _why(
-            "If someone edits a comment outside GAIA, the table's owner decides: keep the new text or restore the "
-            "approved one. GAIA checks every day."
+            "If someone edits a comment outside Gaia, the table's owner decides: keep the new text or restore the "
+            "approved one. Gaia checks every day."
         )
         _job_step(m, "gaia-core-drift", "Check for outside changes now")
 
@@ -1106,7 +1268,7 @@ def quality() -> None:
 
     def draft() -> None:
         _why(
-            "GAIA proposes checks for each table: blanks, duplicates, impossible values, broken links between tables. "
+            "Gaia proposes checks for each table: blanks, duplicates, impossible values, broken links between tables. "
             "It test-runs every rule on today's data so you can see how many rows would fail."
         )
         _job_step(m, "gaia-dq-draft", "Draft quality rules")
@@ -1126,7 +1288,7 @@ def quality() -> None:
 
     def fix() -> None:
         _why(
-            "What failed in the latest run, and incidents GAIA opened for sudden changes. Acknowledge, then resolve."
+            "What failed in the latest run, and incidents Gaia opened for sudden changes. Acknowledge, then resolve."
         )
         _quality_results(m)
 
@@ -1172,7 +1334,7 @@ def _quality_results(m: AppModel) -> None:
 def mapping_workbench() -> None:
     m = _model()
     _header(
-        "Modules", "Mapping", "Describe the table you need; GAIA works out how to fill it from your sources."
+        "Modules", "Mapping", "Describe the table you need; Gaia works out how to fill it from your sources."
     )
     projects = m.mapping_projects()
     ss = st.session_state
@@ -1184,7 +1346,7 @@ def mapping_workbench() -> None:
         pid = st.selectbox("Project", list(names), format_func=lambda i: names[i], key="map_project")
     if ss.pop("np_not_deployed", False):
         st.warning(
-            "Project saved, but GAIA couldn't start proposing: the Mapping jobs aren't deployed, or the app "
+            "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "
             "isn't allowed to run them. Deploy the Mapping bundle with app_principal set, then press "
             "Propose for this project.",
             icon=":material/warning:",
@@ -1193,7 +1355,7 @@ def mapping_workbench() -> None:
     def project() -> None:
         _why(
             "Name the target table, say what one row means, list its columns, and pick the source tables. "
-            "GAIA uses this to propose where each column comes from. Nothing is created in your schemas yet."
+            "Gaia uses this to propose where each column comes from. Nothing is created in your schemas yet."
         )
         if not m.can_create_mapping_project():
             st.info("Engineers and admins create mapping projects." if not projects else "")
@@ -1217,7 +1379,7 @@ def mapping_workbench() -> None:
 
     def propose() -> None:
         _why(
-            "GAIA proposes a source and transform for every target column, and how to join the source tables."
+            "Gaia proposes a source and transform for every target column, and how to join the source tables."
         )
         if pid:
             _propose_progress(m, pid)
@@ -1226,7 +1388,7 @@ def mapping_workbench() -> None:
 
     def review() -> None:
         _why(
-            "Approve each column's source and each join. Required columns GAIA couldn't map go to their owner. "
+            "Approve each column's source and each join. Required columns Gaia couldn't map go to their owner. "
             "Open <b>Details</b> to change a transform before approving."
         )
         _review_list(m, ["mapping", "map_join"], "wiz_map")
@@ -1250,14 +1412,14 @@ def mapping_workbench() -> None:
 
     def code() -> None:
         _why(
-            "Once mappings and joins are approved, GAIA writes the transform code and checks it: row counts, "
+            "Once mappings and joins are approved, Gaia writes the transform code and checks it: row counts, "
             "required columns, types and unique keys."
         )
         _job_step(m, "gaia-map-codegen", "Generate code")
 
     def build() -> None:
         _why(
-            "Read the generated code and approve it. Only then does GAIA create the table. Code is approved one table "
+            "Read the generated code and approve it. Only then does Gaia create the table. Code is approved one table "
             "at a time, never in bulk."
         )
         _review_list(m, ["map_artifact"], "wiz_build")
@@ -1281,7 +1443,7 @@ def kpi_library() -> None:
 
     def find() -> None:
         _why(
-            "GAIA finds KPIs in query history, dashboards and reports, and groups the different ways people "
+            "Gaia finds KPIs in query history, dashboards and reports, and groups the different ways people "
             "calculate the same one, like revenue by order date versus invoice date."
         )
         _job_step(m, "gaia-kpi-discover", "Find KPIs")
@@ -1314,7 +1476,7 @@ def kpi_library() -> None:
             "A certified KPI becomes a measure in a metric view in the catalog, so Databricks SQL, dashboards "
             "and Genie all use the same calculation."
             + (
-                " GAIA publishes on its own a few minutes after you certify."
+                " Gaia publishes on its own a few minutes after you certify."
                 if pub["mode"] == "auto_on_approve"
                 else " Publishing is manual here: press Publish now when you're ready."
             )
@@ -1412,7 +1574,7 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             key=f"v_{cand['candidate_id']}",
         )
         st.caption(
-            f"GAIA recommends {cand.get('recommended_variant')}: {cand.get('proposed_definition') or ''}"
+            f"Gaia recommends {cand.get('recommended_variant')}: {cand.get('proposed_definition') or ''}"
         )
         choices = []
         for v in chosen:
@@ -1455,7 +1617,7 @@ def _settings_form(m: Any, section: str, title: str, saved: dict[str, Any], body
 
 
 def _reload() -> None:
-    """Settings changed: rebuild GAIA with them on the next run of the script."""
+    """Settings changed: rebuild Gaia with them on the next run of the script."""
     _gaia.clear()
     _RUN.clear()
     st.rerun()
@@ -1463,7 +1625,7 @@ def _reload() -> None:
 
 def settings() -> None:
     m = _model()
-    _header("Admin", "Settings", "Everything GAIA does is configured here. Changes apply from the next run.")
+    _header("Admin", "Settings", "Everything Gaia does is configured here. Changes apply from the next run.")
     s = m.settings()
     cfg = s["cfg"]
     saved = s["saved"]
@@ -1484,7 +1646,7 @@ def settings() -> None:
     )
     with tabs[0]:
         st.caption(
-            "Which tables GAIA looks at. Patterns like `sales.*.*` or `crm.customers.*`, one per line."
+            "Which tables Gaia looks at. Patterns like `sales.*.*` or `crm.customers.*`, one per line."
         )
 
         def scope() -> dict[str, Any]:
@@ -1554,7 +1716,7 @@ def settings() -> None:
                 "comment_template": st.text_input("Catalog comment format", cfg.publish.comment_template),
                 "write_tags": st.toggle("Also write tags", cfg.publish.write_tags),
                 "governed_mode": st.toggle(
-                    "Governed mode: only GAIA changes comments", cfg.publish.governed_mode
+                    "Governed mode: only Gaia changes comments", cfg.publish.governed_mode
                 ),
             }
 
@@ -1580,7 +1742,7 @@ def settings() -> None:
                     "Structured output",
                     fmts,
                     fmts.index(cfg.llm.response_format),
-                    help="Keep 'none' for Claude endpoints. GAIA checks the JSON itself.",
+                    help="Keep 'none' for Claude endpoints. Gaia checks the JSON itself.",
                 ),
             }
 
@@ -1721,7 +1883,6 @@ def settings() -> None:
 def _guide() -> str:
     """The user guide: packaged in the wheel, or docs/USER_GUIDE.md in a source checkout."""
     from importlib.resources import files
-    from pathlib import Path
 
     packaged = files("gaia.ui").joinpath("USER_GUIDE.md")
     if packaged.is_file():
@@ -1731,7 +1892,8 @@ def _guide() -> str:
 
 
 def help_screen() -> None:
-    _header("Admin", "Help", "How to use GAIA, screen by screen.")
+    st.markdown(f'<div class="gaia-brand">{brand.mark(36)}</div>', unsafe_allow_html=True)
+    _header("Admin", "Help", "How to use Gaia, screen by screen.")
     text = _guide()
     body = text.split("\n", 1)[1] if text.startswith("# ") else text  # the page header replaces the H1
     st.markdown(body)
@@ -1789,18 +1951,22 @@ def _sidebar(m: AppModel) -> None:
         )
 
 
-def main() -> None:
-    from gaia.ui.theme import CSS
+def page_config() -> dict[str, Any]:
+    """Browser tab title and icon (D-067)."""
+    return {"page_title": brand.PAGE_TITLE, "page_icon": brand.page_icon(), "layout": "wide"}
 
-    st.set_page_config(page_title="GAIA", page_icon=":material/hub:", layout="wide")
-    st.markdown(CSS, unsafe_allow_html=True)
-    here = Path(__file__).parent
-    st.logo(str(here / "logo.svg"), size="large", icon_image=str(here / "icon.svg"))
+
+def main() -> None:
+    from gaia.ui.theme import CSS, brand_css, busy_css, command_css
+
+    st.set_page_config(**page_config())
+    st.markdown(CSS + brand_css() + busy_css() + command_css(), unsafe_allow_html=True)
     _RUN.clear()
     try:
         m = _model()
         visible = set(m.screens())
     except PermissionError as e:
+        st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
         st.error(str(e))
         return
     _sidebar(m)

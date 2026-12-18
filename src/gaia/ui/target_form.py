@@ -113,7 +113,7 @@ def check_target(text: str) -> TargetCheck:
         check.warnings.append(
             Issue(
                 "columns",
-                "No column is marked as a business key. Without one GAIA can't tell when two source rows are the "
+                "No column is marked as a business key. Without one Gaia can't tell when two source rows are the "
                 "same record, so duplicates can't be removed. Tick business key on the column that identifies a "
                 "row (for example customer_id).",
             )

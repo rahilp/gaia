@@ -81,7 +81,7 @@ CSS = f"""
   }}
   .stButton button[data-testid="stBaseButton-secondary"] {{ border-radius: 999px; font-weight: 500; }}
   /* stat cards with the brand dots */
-  [data-testid="stMetric"] {{
+  [data-testid="stMetric"] {{ min-height: 138px;
     background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 16px; padding: 18px 20px;
     box-shadow: 0 1px 2px rgba(17, 17, 17, 0.04);
   }}
@@ -138,15 +138,149 @@ CSS = f"""
       text-transform: uppercase; }}
   .gaia-steptitle {{ font-size: 1.45rem; font-weight: 700; color: {INK}; margin: 2px 0 4px 0; }}
   .gaia-why {{ color: {MUTED}; font-size: 0.98rem; margin-bottom: 0.6rem; }}
-  .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; }}
-  .gaia-card-main {{ color: {INK}; margin: 2px 0; }}
+  /* review cards (D-068) */
+  .gaia-card {{ padding: 2px 2px 4px; }}
+  .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; line-height: 1.4; }}
+  .gaia-card-sub {{ color: {MUTED}; font-size: 0.86rem; line-height: 1.45; margin-top: 3px; }}
+  .gaia-card-main {{ color: {INK}; font-size: 0.92rem; line-height: 1.5; margin-top: 8px; }}
+  .gaia-card-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 9px;
+      color: {MUTED}; font-size: 0.8rem; line-height: 1.4; }}
+  .gaia-meta .gaia-chip {{ margin-right: 6px; }}
+  .gaia-raw {{ font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.8rem; color: #6B6880;
+      background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 5px; padding: 0 5px; }}
+  .gaia-card-main code {{ font-size: 0.82rem; }}
   .gaia-meta {{ color: {MUTED}; font-size: 0.84rem; }}
-  .gaia-chip {{ display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 0.78rem;
-      font-weight: 600; margin-right: 6px; background: {SURFACE}; color: {MUTED}; border: 1px solid {BORDER}; }}
+  .gaia-chip {{ display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 10px;
+      font-size: 0.75rem; line-height: 1.4; font-weight: 600; background: {SURFACE}; color: {MUTED};
+      border: 1px solid {BORDER}; }}
   .gaia-chip.hi {{ background: #E3F7EC; color: #15803D; border-color: #BFE9CF; }}
   .gaia-chip.mid {{ background: #FFF6DB; color: #8A6100; border-color: #F5E2A6; }}
   .gaia-err {{ color: #B0124A; background: #FDE7EF; border-radius: 8px; padding: 6px 10px; margin: 4px 0;
       font-size: 0.9rem; }}
   .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
+</style>
+"""
+
+
+def brand_css() -> str:
+    """Logo in the sidebar header, icon on the collapsed sidebar (D-067).
+
+    CSS because app content in the sidebar renders below the navigation, not in the header.
+    """
+    from gaia.ui import brand
+
+    # collapsed, the expand button sits on the white page header: use the light-background icon
+    logo, icon = "gaia-logo-reversed.svg", "gaia-icon.svg"
+    return f"""
+<style>
+  [data-testid="stSidebarHeader"] {{ align-items: center; }}
+  [data-testid="stSidebarHeader"]::before {{
+    content: ""; display: block; flex: none; height: {brand.SIDEBAR_LOGO_PX}px;
+    aspect-ratio: {brand.aspect(logo):.4f}; margin-right: auto;
+    background: url("{brand.data_uri(logo)}") left center / contain no-repeat;
+  }}
+  div:has(> [data-testid="stExpandSidebarButton"]) {{ align-items: center; gap: 12px; }}
+  div:has(> [data-testid="stExpandSidebarButton"])::before {{
+    content: ""; display: block; flex: none; height: {brand.COLLAPSED_ICON_PX}px;
+    aspect-ratio: {brand.aspect(icon):.4f};
+    background: url("{brand.data_uri(icon)}") center / contain no-repeat;
+  }}
+  .gaia-brand {{ margin: 0.2rem 0 1.4rem; }}
+</style>
+"""
+
+
+def busy_css() -> str:
+    """Progress bar and no extra clicks while a script run is in progress (D-068)."""
+    run = '.stApp[data-test-script-state="running"]'
+    return f"""
+<style>
+  @keyframes gaia-busy {{ 0% {{ transform: translateX(-100%); }} 100% {{ transform: translateX(250%); }} }}
+  @keyframes gaia-show {{ to {{ opacity: 1; }} }}
+  {run}::after {{
+    content: ""; position: fixed; top: 0; left: 0; z-index: 1000002; height: 3px; width: 40%;
+    background: {GRADIENT}; border-radius: 0 3px 3px 0; opacity: 0;
+    animation: gaia-busy 1.1s ease-in-out infinite, gaia-show 0.15s ease 0.25s forwards;
+  }}
+  {run} .stButton button, {run} .stFormSubmitButton button, {run} .stDownloadButton button {{
+    pointer-events: none; cursor: progress;
+  }}
+  {run} .stButton button[kind="primary"], {run} .stFormSubmitButton button[kind="primaryFormSubmit"] {{
+    opacity: 0.72; transition: opacity 0.15s ease 0.25s;
+  }}
+  {run} {{ cursor: progress; }}
+</style>
+"""
+
+
+def command_css() -> str:
+    """Home's command center (D-069). Light, on the app's own surfaces."""
+    return f"""
+<style>
+  .cc {{ background: linear-gradient(180deg, #FFFFFF 0%, {SURFACE} 100%); border: 1px solid {BORDER};
+    border-radius: 22px; padding: 26px 28px 22px; box-shadow: 0 1px 2px rgba(17,17,17,.04), 0 12px 32px rgba(23,20,42,.06);
+    position: relative; overflow: hidden; }}
+  .cc::before {{ content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: {GRADIENT}; }}
+  .cc-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }}
+  .cc-eyebrow {{ color: {PRIMARY}; font-size: .74rem; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }}
+  .cc-head {{ font-size: 1.9rem; font-weight: 700; color: {INK}; line-height: 1.2; margin-top: 4px; letter-spacing: -.01em; }}
+  .cc-subhead {{ color: {MUTED}; font-size: .92rem; margin-top: 6px; }}
+  .cc-live {{ display: flex; align-items: center; gap: 8px; color: {MUTED}; font-size: .8rem; white-space: nowrap;
+    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 999px; padding: 6px 12px; }}
+  .cc-pulse {{ width: 8px; height: 8px; border-radius: 50%; background: #16A34A; box-shadow: 0 0 0 0 rgba(22,163,74,.5);
+    animation: cc-pulse 2s infinite; }}
+  @keyframes cc-pulse {{ 70% {{ box-shadow: 0 0 0 8px rgba(22,163,74,0); }} 100% {{ box-shadow: 0 0 0 0 rgba(22,163,74,0); }} }}
+  .cc-run {{ display: inline-flex; align-items: center; gap: 6px; color: {INK}; font-weight: 500; margin-right: 6px;
+    padding-right: 10px; border-right: 1px solid {BORDER}; }}
+  .cc-spin {{ width: 10px; height: 10px; border: 2px solid {BORDER}; border-top-color: {PRIMARY}; border-radius: 50%;
+    animation: cc-spin .8s linear infinite; }}
+  @keyframes cc-spin {{ to {{ transform: rotate(360deg); }} }}
+  .cc-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }}
+  .cc-inst {{ background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 18px; padding: 14px 14px 12px;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between; min-height: 196px; }}
+  .cc-dial {{ width: 138px; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; margin-top: 4px;
+    -webkit-mask: radial-gradient(circle, transparent 0 0, #000 0); }}
+  .cc-dial-in {{ width: 112px; aspect-ratio: 1; border-radius: 50%; background: #FFFFFF; display: flex;
+    flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 8px; }}
+  .cc-val {{ font-size: 1.85rem; font-weight: 700; color: {INK}; line-height: 1; letter-spacing: -.02em; }}
+  .cc-unit {{ color: {MUTED}; font-size: .7rem; line-height: 1.3; margin-top: 6px; }}
+  .cc-label {{ color: {INK}; font-weight: 600; font-size: .86rem; margin-top: 2px; }}
+  .cc-queue {{ align-items: stretch; }}
+  .cc-big {{ font-size: 2.6rem; font-weight: 700; color: {INK}; line-height: 1; margin-top: 6px; letter-spacing: -.02em; }}
+  .cc-unit2 {{ color: {MUTED}; font-size: .78rem; margin-top: 4px; }}
+  .cc-unit2 b {{ color: {PRIMARY}; font-weight: 600; }}
+  .cc-bars {{ margin-top: 10px; display: grid; gap: 5px; }}
+  .cc-bar {{ display: grid; grid-template-columns: 82px 1fr 26px; align-items: center; gap: 8px; font-size: .74rem; color: {MUTED}; }}
+  .cc-bar i {{ display: block; height: 6px; border-radius: 6px; background: {GRADIENT}; min-width: 4px; }}
+  .cc-bar b {{ color: {INK}; font-weight: 600; text-align: right; }}
+  .cc-queue .cc-label {{ align-self: center; }}
+  .cc-mods {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }}
+  .cc-mod {{ display: grid; grid-template-columns: 12px 1fr auto; column-gap: 10px; row-gap: 4px; align-items: center;
+    align-content: start;
+    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 14px; padding: 12px 14px; text-decoration: none !important;
+    transition: border-color .15s, box-shadow .15s, transform .15s; }}
+  .cc-mod:hover {{ border-color: #D9D6E6; box-shadow: 0 6px 16px rgba(23,20,42,.07); transform: translateY(-1px); }}
+  .cc-led {{ width: 10px; height: 10px; border-radius: 50%; background: #C9C6D6; }}
+  .cc-mod.ok .cc-led {{ background: #16A34A; box-shadow: 0 0 0 3px rgba(22,163,74,.15); }}
+  .cc-mod.attention .cc-led {{ background: #E59E0B; box-shadow: 0 0 0 3px rgba(229,158,11,.18); }}
+  .cc-mod.alert .cc-led {{ background: {PRIMARY}; box-shadow: 0 0 0 3px rgba(227,48,111,.18); animation: cc-pulse-r 1.6s infinite; }}
+  @keyframes cc-pulse-r {{ 50% {{ box-shadow: 0 0 0 6px rgba(227,48,111,.06); }} }}
+  .cc-mname {{ color: {INK}; font-weight: 600; font-size: .9rem; }}
+  .cc-mstate {{ color: {MUTED}; font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }}
+  .cc-mod.attention .cc-mstate {{ color: #B7791F; }}
+  .cc-mod.alert .cc-mstate {{ color: {PRIMARY}; }}
+  .cc-mod.ok .cc-mstate {{ color: #15803D; }}
+  .cc-mline {{ grid-column: 2 / 4; color: {MUTED}; font-size: .8rem; line-height: 1.35; }}
+  .cc-next {{ font-size: 1.35rem; font-weight: 700; color: {INK}; margin: 4px 0 2px; }}
+  .cc-feed {{ display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; padding: 8px 0;
+    border-bottom: 1px solid {BORDER}; font-size: .88rem; }}
+  .cc-feed:last-child {{ border-bottom: none; }}
+  .cc-fdot {{ width: 8px; height: 8px; border-radius: 50%; background: #C9C6D6; }}
+  .cc-fdot.succeeded {{ background: #16A34A; }}
+  .cc-fdot.failed {{ background: {PRIMARY}; }}
+  .cc-fdot.running {{ background: #E59E0B; animation: cc-pulse 2s infinite; }}
+  .cc-fjob {{ color: {INK}; font-weight: 500; }}
+  .cc-fwhen {{ color: {MUTED}; font-size: .8rem; }}
+  @media (max-width: 900px) {{ .cc-grid, .cc-mods {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
 </style>
 """

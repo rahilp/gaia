@@ -108,7 +108,7 @@ resources:
   apps:
     gaia_app:
       name: gaia-review
-      description: "GAIA review and approval"
+      description: "Gaia by Insight Global: review and approve AI-drafted column meanings, quality rules, mappings and KPIs"
       source_code_path: ./app          # make app-stage copies the gaia wheel and gaia.yaml here first
       user_api_scopes: [sql]           # the signed-in user's token, for reading their own data
       config:                          # inline app.yaml; values from the bundle's variables and resources

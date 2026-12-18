@@ -166,7 +166,9 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
         assert not at.exception, (name, at.exception)
         assert not at.error, (name, [e.value for e in at.error])
     home = AppTest.from_function(_screen, args=("Home",), default_timeout=180).run()
-    assert any("Tables in scope" in m.label for m in home.metric)
+    panel = " ".join(str(e.proto) for e in home.get("html"))
+    assert "Command center" in panel or "COMMAND CENTER" in panel.upper()
+    assert "Data health" in panel and "Decisions" in panel
     item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
     item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
     item_page.run()

@@ -241,7 +241,16 @@ Then add the demo to GAIA's scope in `platforms/databricks/config/gaia.yaml`, fo
 `scope.include: ["gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"]`, and run the grant script
 for that catalog.
 
-### Resetting a demo workspace to a fresh install
+### App listing image
+
+After the first deploy, set the image shown on the app's page (needs CAN MANAGE on the app):
+
+```bash
+python3 -c "import base64,json;print(json.dumps({'image':base64.b64encode(open('platforms/databricks/core/app-thumbnail.png','rb').read()).decode()}))" > /tmp/thumb.json
+databricks apps update-app-thumbnail gaia-review --json @/tmp/thumb.json
+```
+
+## Resetting a demo workspace to a fresh install
 
 To start a demo from the beginning, `tools/demo_reset.py` removes everything GAIA and the demo put in the
 workspace and installs both again, the way a customer install goes (D-066):

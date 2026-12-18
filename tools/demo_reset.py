@@ -1,24 +1,16 @@
-"""DEV ONLY: put a demo workspace back to a fresh install (D-066).
+"""Dev only (D-066): reset a demo workspace to a fresh install.
 
-Tears down everything GAIA and the demo put in the workspace, then installs it again the way a customer
-install goes, so a demo can start from the beginning:
+Teardown: destroy the four bundles, drop GAIA's schema (only gaia_* tables) and the demo catalog (only
+with its marker). Install: load the demo, deploy Core and its setup, run the grants for the new app
+principal, deploy the modules, start the app. Requires --confirm reset-demo.
 
-  teardown  the review app and every GAIA job (bundle destroy for semantics, mapping, quality, core),
-            GAIA's own schema (only if it holds nothing but GAIA tables), and the demo catalog (only if it
-            carries the demo marker)
-  install   load the demo catalog, deploy Core and run its setup, run the grant script for the new app's
-            service principal, deploy and set up the three modules, start the app
-
-It never touches anything else, and it refuses to run without --confirm reset-demo. Run it with the
-Databricks CLI on PATH and DATABRICKS_HOST / DATABRICKS_TOKEN set, from the repo root:
-
-  .venv/bin/python tools/demo_reset.py --warehouse-id <id> --chat-endpoint databricks-gpt-oss-120b \\
-      --confirm reset-demo                    # add --teardown-only to stop after the teardown
+  .venv/bin/python tools/demo_reset.py --warehouse-id <id> --chat-endpoint <endpoint> --confirm reset-demo
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import subprocess
 import sys
@@ -46,6 +38,19 @@ def cli(bundle: str, *args: str, check: bool = True) -> subprocess.CompletedProc
     if check and r.returncode:
         raise SystemExit(f"failed: {' '.join(cmd)}")
     return r
+
+
+def set_thumbnail(app_name: str) -> None:
+    """Listing image shown on the app's overview page."""
+    image = base64.b64encode((BUNDLES / "core" / "app-thumbnail.png").read_bytes()).decode()
+    body = ROOT / ".thumbnail.json"
+    body.write_text(json.dumps({"image": image}))
+    try:
+        subprocess.run(
+            ["databricks", "apps", "update-app-thumbnail", app_name, "--json", f"@{body}"], check=False
+        )
+    finally:
+        body.unlink(missing_ok=True)
 
 
 class Sql:
@@ -158,6 +163,7 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
 
     step("Start the review app")
     cli("core", "run", "gaia_app", "-t", "customer", *core_vars)
+    set_thumbnail(APP)
     print(f"\nDone. Open {app.get('url')}")
 
 

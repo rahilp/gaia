@@ -102,7 +102,7 @@ def test_missing_target_schema_says_what_to_set(g) -> None:
 
 
 def test_unknown_source_is_refused(g) -> None:
-    with pytest.raises(ValueError, match="isn't a table GAIA has found"):
+    with pytest.raises(ValueError, match="isn't a table Gaia has found"):
         AppModel(g, ENGINEER).create_mapping_project("x", CUSTOMER_YAML, ["gaia_demo.crm.nope"])
     assert not g.runtime.triggered
 

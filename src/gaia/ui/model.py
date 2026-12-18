@@ -61,7 +61,7 @@ class Step:
 
 @dataclass(frozen=True)
 class RunnableJob:
-    """A GAIA job people start from the app (the Run screen and buttons on module screens)."""
+    """A Gaia job people start from the app (the Run screen and buttons on module screens)."""
 
     job: str
     module: str
@@ -92,7 +92,7 @@ RUNNABLE_JOBS = [
         "gaia-core-drift",
         "core",
         "Check for outside changes",
-        "Finds comments and KPIs changed outside GAIA and sends them to their owners.",
+        "Finds comments and KPIs changed outside Gaia and sends them to their owners.",
     ),
     RunnableJob(
         "gaia-dq-draft",
@@ -220,6 +220,70 @@ class AppModel:
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
         return out
 
+    def command(self) -> dict[str, Any]:
+        """Home's at-a-glance view: health, coverage, budget, each module's state and the next move."""
+        h = self.home()
+        latest = [
+            pts[-1][1] for pts in (h.get("quality_trend") or {}).values() if pts and pts[-1][1] is not None
+        ]
+        prev = [
+            pts[-2][1]
+            for pts in (h.get("quality_trend") or {}).values()
+            if len(pts) > 1 and pts[-2][1] is not None
+        ]
+        health = sum(latest) / len(latest) if latest else None
+        health_prev = sum(prev) / len(prev) if prev else None
+        budget = h["ai_budget_month"] or 0
+        runs = h["recent_runs"]
+        installed = set(self.installed())
+        modules: list[dict[str, Any]] = []
+        for key, name, screen in (
+            ("core", "Meanings", "Column meanings"),
+            ("quality", "Data quality", "Quality"),
+            ("mapping", "Mapping", "Mapping workbench"),
+            ("semantics", "KPIs", "KPI library"),
+        ):
+            if key not in installed:
+                modules.append(
+                    {"key": key, "name": name, "screen": screen, "state": "off", "line": "Not installed"}
+                )
+                continue
+            steps = self.steps(key)
+            todo = next((s for s in steps if not s.done), None)
+            failed = any(r["status"] == "failed" for r in runs[:5] if str(r.get("module") or "") == key) or (
+                key == "quality" and h.get("open_incidents", 0) > 0
+            )
+            state = (
+                "alert" if failed else "ok" if todo is None else "idle" if todo is steps[0] else "attention"
+            )
+            line = (
+                f"{h.get('open_incidents', 0)} open incidents"
+                if key == "quality" and h.get("open_incidents")
+                else "Last job failed"
+                if failed
+                else "All done"
+                if todo is None
+                else f"{todo.title} · {todo.status}"
+            )
+            modules.append(
+                {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo}
+            )
+        order = {"alert": 0, "attention": 1, "idle": 2}
+        nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
+        return {
+            **h,
+            "pending": sum(h["pending_by_module"].values()),
+            "health": health,
+            "health_delta": (health - health_prev)
+            if health is not None and health_prev is not None
+            else None,
+            "coverage": h["pct_columns_approved"] / 100.0,
+            "budget_used": (h["ai_tokens_month"] / budget) if budget else 0.0,
+            "running": sum(1 for r in runs if r["status"] == "running"),
+            "modules": modules,
+            "next": nxt,
+        }
+
     def _me(self) -> set[str]:
         return {p.lower() for p in self.actor.principals}
 
@@ -316,7 +380,7 @@ class AppModel:
         self, item_type: str, item_id: str, *, note: str | None = None, edits: Row | None = None
     ) -> Row:
         if item_type == "kpi_candidate":
-            # Approving a KPI found by GAIA means certifying its recommended version (D-065); a bare
+            # Approving a KPI found by Gaia means certifying its recommended version (D-065); a bare
             # approval would leave nothing to publish.
             from gaia.services.semantics.decide import KPIChoice
 
@@ -380,13 +444,13 @@ class AppModel:
         return [j for j in RUNNABLE_JOBS if j.module in mods]
 
     def start_job(self, job: str, params: dict[str, str] | None = None) -> str | None:
-        """Start a GAIA job now. Engineers and admins only; recorded in the audit log.
+        """Start a Gaia job now. Engineers and admins only; recorded in the audit log.
 
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
         if not self.can_run_jobs():
-            raise PermissionError("engineers and admins can start GAIA jobs")
+            raise PermissionError("engineers and admins can start Gaia jobs")
         if job not in {j.job for j in self.runnable_jobs()}:
-            raise ValueError(f"{job} isn't a GAIA job for an installed module")
+            raise ValueError(f"{job} isn't a Gaia job for an installed module")
         run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
         items.audit(
             self.g.store,
@@ -444,7 +508,7 @@ class AppModel:
 
     # -- New mapping project (D-063) ---------------------------------------------------------------
     def can_create_mapping_project(self) -> bool:
-        """The same roles that start GAIA's jobs: creating a project starts ``gaia-map-propose``."""
+        """The same roles that start Gaia's jobs: creating a project starts ``gaia-map-propose``."""
         return self.can_run_jobs()
 
     def mapping_sources(self) -> list[str]:
@@ -486,7 +550,7 @@ class AppModel:
         schema = (self.g.cfg.mapping.target_schema or "").strip()
         if not schema:
             raise ValueError(
-                "GAIA doesn't know where to create mapped tables yet. An admin sets the target schema in "
+                "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
                 "Settings → Mapping & KPIs → Target schema (catalog.schema, for example main.gaia_targets), "
                 "or in gaia.yaml under mapping: target_schema."
             )
@@ -494,7 +558,7 @@ class AppModel:
 
     def create_mapping_project(self, name: str, target_yaml: str, sources: list[str]) -> dict[str, Any]:
         """Create (or update) a mapping project the way ``gaia map-create`` does, then start
-        ``gaia-map-propose`` for it. Writes GAIA state only: nothing is created in the customer's schemas
+        ``gaia-map-propose`` for it. Writes Gaia state only: nothing is created in the customer's schemas
         until generated code is approved."""
         from gaia.services.mapping.project import create_project
         from gaia.ui.target_form import check_target
@@ -516,7 +580,7 @@ class AppModel:
             if "not a discovered asset" in str(e):
                 bad = str(e).split("source ", 1)[-1].split(" is not", 1)[0]
                 raise ValueError(
-                    f"{bad} isn't a table GAIA has found. Pick tables from the list, or add its schema to the "
+                    f"{bad} isn't a table Gaia has found. Pick tables from the list, or add its schema to the "
                     "scope and run Find and describe tables first."
                 ) from e
             raise
@@ -539,7 +603,7 @@ class AppModel:
 
     def propose_status(self, project_id: str) -> dict[str, Any]:
         """The latest propose run for a project: ``not_started``, ``not_deployed``, ``queued``, ``running``,
-        ``done`` or ``failed`` (with the error). The platform's run state comes first; GAIA's own run
+        ``done`` or ``failed`` (with the error). The platform's run state comes first; Gaia's own run
         record fills in the error text and covers the local adapter."""
         s = self.g.store
         asks = s.select(
@@ -569,7 +633,7 @@ class AppModel:
             if str(r.get("started_at") or "") >= str(ask["event_at"])[:19]
         ]
         if after:
-            first = after[-1]  # the earliest GAIA run since the request
+            first = after[-1]  # the earliest Gaia run since the request
             if first["status"] == "failed":
                 out["state"] = "failed"
                 out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
@@ -618,7 +682,7 @@ class AppModel:
             views, blocked = (
                 {},
                 (
-                    "GAIA doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
+                    "Gaia doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
                     "Settings → Mapping & KPIs (catalog.schema, for example main.gaia_metrics), or in gaia.yaml "
                     "under semantics: metric_view_schema."
                 ),
@@ -679,7 +743,25 @@ class AppModel:
             for r in q:
                 if r["item_type"] == item_type and r["item_id"] in full:
                     out.append({**full[r["item_id"]], **r})
+        names = self.approved_names({str(r.get("asset_id")) for r in out if r.get("asset_id")})
+        for r in out:
+            if r.get("column_name"):
+                r["column_label"] = names.get((str(r.get("asset_id")), str(r["column_name"]).lower()))
         return sorted(out, key=lambda r: -float(r.get("confidence") or 0))
+
+    def approved_names(self, asset_ids: set[str]) -> dict[tuple[str, str], str]:
+        """(asset_id, column) -> approved business name."""
+        if not asset_ids:
+            return {}
+        rows = self.g.store.select(
+            "gaia_column_meanings",
+            {"asset_id": sorted(asset_ids), "is_current": True, "status": ["approved", "published"]},
+        )
+        return {
+            (str(r["asset_id"]), str(r["column_name"]).lower()): str(r["business_name"])
+            for r in rows
+            if r.get("business_name")
+        }
 
     def approve_confident(self, item_type: str, asset_like: str | None = None) -> Any:
         """Approve every waiting item of a type at or above the bulk-approve confidence (engineers)."""
@@ -727,7 +809,7 @@ class AppModel:
                     f"{c['published']} published, {c['approved']} ready",
                 ),
                 Step(
-                    "sync", "Keep in sync", c["published"] > 0 and drift == 0, f"{drift} changed outside GAIA"
+                    "sync", "Keep in sync", c["published"] > 0 and drift == 0, f"{drift} changed outside Gaia"
                 ),
             ]
         if module == "quality":
