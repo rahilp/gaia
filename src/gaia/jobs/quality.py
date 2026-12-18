@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from gaia.jobs.core import _build, run_job
+from gaia.jobs.core import _build, job_scope, run_job
 from gaia.services.container import Gaia
 from gaia.services.quality.drafting import draft_rules
 from gaia.services.quality.monitor import monitor
@@ -28,13 +28,13 @@ def job_monitor(g: Gaia, *, dq_run_id: str | None = None, sender: Any = None) ->
 
 
 def draft_main(argv: list[str] | None = None) -> None:
-    g, _ = _build(argv)
-    print(job_draft(g))
+    g, a = _build(argv)
+    print(job_draft(g, assets=job_scope(a)[0]))
 
 
 def run_main(argv: list[str] | None = None) -> None:
-    g, _ = _build(argv)
-    print(job_run(g))
+    g, a = _build(argv)
+    print(job_run(g, assets=job_scope(a)[0]))
 
 
 def monitor_main(argv: list[str] | None = None) -> None:

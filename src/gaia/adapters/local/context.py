@@ -106,6 +106,9 @@ class LocalPublisher:
     def get_metric_view(self, view: AssetRef) -> str | None:
         return self.platform.get_metric_view(view.asset_id)
 
+    def drop_metric_view(self, view: AssetRef) -> None:
+        self.platform.drop_metric_view(view.asset_id)
+
     def list_metric_views(self) -> list[AssetRef]:
         return [AssetRef.parse(k) for k in self.platform.list_metric_views()]
 

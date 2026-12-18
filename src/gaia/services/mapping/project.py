@@ -111,9 +111,52 @@ def load_project(g: Gaia, project: str) -> Project:
 
 
 def list_projects(g: Gaia) -> list[Project]:
+    """Active projects (archived ones are skipped by the scheduled jobs)."""
     return [
-        load_project(g, str(r["project_id"])) for r in g.store.select("gaia_map_projects", order_by="name")
+        load_project(g, str(r["project_id"]))
+        for r in g.store.select("gaia_map_projects", order_by="name")
+        if r.get("status") != "archived"
     ]
+
+
+def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str) -> int:
+    """Archive (status "archived") or restore (None) a project. Archiving rejects its waiting proposals,
+    which can be reopened; tables Gaia already wrote stay as they are."""
+    if not g.store.select("gaia_map_projects", {"project_id": project_id}):
+        raise KeyError(f"no mapping project {project_id}")
+    g.store.update("gaia_map_projects", {"status": status}, {"project_id": project_id})
+    closed = 0
+    if status == "archived":
+        for item_type, table in (
+            ("mapping", "gaia_mappings"),
+            ("map_join", "gaia_map_joins"),
+            ("map_artifact", "gaia_map_artifacts"),
+        ):
+            for r in g.store.select(table, {"project_id": project_id, "is_current": True}):
+                if r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value):
+                    items.set_status(
+                        g.store,
+                        item_type,
+                        r,
+                        Status.REJECTED,
+                        actor=actor,
+                        extra={
+                            "reviewer": actor,
+                            "reviewed_at": items.now(),
+                            "review_note": "project archived",
+                        },
+                    )
+                    closed += 1
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type="map_project",
+        entity_id=project_id,
+        action="archive" if status == "archived" else "restore",
+        after={"closed_proposals": closed},
+    )
+    return closed
 
 
 def source_meanings(g: Gaia, asset_id: str) -> dict[str, dict[str, Any]]:

@@ -158,6 +158,8 @@ The [user guide](USER_GUIDE.md) (also on the app's **Help** page) covers day-to-
 
 Pull the new version, run `make app-stage`, then run each `bundle deploy` again with the same `--var`s and
 `databricks bundle run gaia_app -t customer`. Setup jobs are safe to rerun; they only add what's missing.
+Rerun the setup job of each module whose release notes add a migration (for example `gaia_core_setup` in
+Core, `gaia_mapping_setup` in Mapping), or use **Settings → Modules → Install** in the app.
 Settings changed in the app are kept.
 
 ## Uninstalling a module

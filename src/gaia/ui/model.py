@@ -34,6 +34,7 @@ SCREENS = [
     "Review queue",
     "Review item",
     "Asset",
+    "Glossary",
     "Column meanings",
     "Quality",
     "Mapping workbench",
@@ -41,7 +42,12 @@ SCREENS = [
     "Settings",
     "Help",
 ]
-MODULE_SCREENS = {"Quality": "quality", "Mapping workbench": "mapping", "KPI library": "semantics"}
+MODULE_SCREENS = {
+    "Quality": "quality",
+    "Mapping workbench": "mapping",
+    "KPI library": "semantics",
+    "Glossary": "semantics",
+}
 PUBLISH_JOB = "gaia-core-publish"
 WAITING = ("proposed", "needs_owner")
 DONE = ("approved", "published")
@@ -435,6 +441,35 @@ class AppModel:
             raise ValueError("a reason is required to reject")
         return self.review.reject(item_type, item_id, self.actor, reason=reason)
 
+    # -- after a decision (D-075) --------------------------------------------------------------------
+    def change_item(self, item_type: str, item_id: str, edits: Row, note: str | None = None) -> Row:
+        if item_type == "kpi":
+            k = self.review.get("kpi", item_id)
+            dims = edits.get("dimensions_json", k.get("dimensions_json"))
+            return self.fix_kpi(
+                item_id,
+                str(edits.get("expression_sql", k["expression_sql"])),
+                [d.get("expr", d) if isinstance(d, dict) else d for d in items.loads(dims, []) or []],
+                str(edits.get("business_definition", k.get("business_definition") or "")),
+                note or "",
+            )
+        return self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+
+    def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
+        row = self.review.retire(item_type, item_id, self.actor, reason=reason)
+        hook = self.review.on_approved
+        if self.g.cfg.adapter == "databricks":
+            if hook is not None:
+                hook(item_type, row)  # starts the publish job, which withdraws it
+        else:
+            from gaia.services.publish import withdraw_retired
+
+            withdraw_retired(self.g)
+        return row
+
+    def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
+        return self.review.reopen(item_type, item_id, self.actor, note=note)
+
     def send_to_owner(self, item_type: str, item_id: str, owner: str, note: str | None = None) -> Row:
         return self.review.send_to_owner(item_type, item_id, self.actor, owner=owner, note=note)
 
@@ -526,7 +561,84 @@ class AppModel:
     def set_incident(self, incident_id: str, status: str) -> None:
         from gaia.services.quality.monitor import set_incident_status
 
+        self._quality_guard()
         set_incident_status(self.g, incident_id, status, self.actor.name)
+
+    def assign_incident(self, incident_id: str, assignee: str) -> None:
+        self._quality_guard()
+        if not assignee.strip():
+            raise ValueError("Pick who should handle it.")
+        self.g.store.update("gaia_dq_incidents", {"assignee": assignee.strip()}, {"incident_id": incident_id})
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="dq_incident",
+            entity_id=incident_id,
+            action="assign",
+            after={"assignee": assignee.strip()},
+        )
+
+    def _quality_guard(self) -> None:
+        if not self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
+            raise PermissionError("admins, engineers and owners work on data quality")
+
+    # rule files and hand-written rules (Appendix C); proposals still go through review
+    def export_rules(self, asset: str, include_proposed: bool = False) -> str:
+        from gaia.services.quality.drafting import export_yaml
+
+        return export_yaml(self.g, asset, include_proposed=include_proposed)
+
+    def export_dqx(self, asset: str) -> str:
+        from gaia.services.quality.dqx import export_dqx
+
+        return export_dqx(self.g, asset)
+
+    def rule_tables(self) -> list[str]:
+        return sorted(
+            {str(r["asset_id"]) for r in self.g.store.select("gaia_dq_rules", {"is_current": True})}
+        )
+
+    def import_rules(self, yaml_text: str) -> dict[str, Any]:
+        from gaia.services.quality.drafting import import_yaml
+
+        self._quality_guard()
+        stats = import_yaml(self.g, yaml_text, self.actor.name)
+        return {"proposed": stats.proposed, "invalid": stats.invalid, "errors": stats.errors}
+
+    def write_rule(
+        self,
+        asset: str,
+        rule_type: str,
+        column: str,
+        params: dict[str, Any],
+        severity: str,
+        description: str,
+    ) -> dict[str, Any]:
+        """A rule written by hand: test-run on today's data, then reviewed like any other."""
+        import yaml
+
+        from gaia.services.quality.rules import slug
+
+        name = slug(f"{rule_type}_{column}" if column else rule_type) + "_manual"
+        rule: dict[str, Any] = {"id": name, "type": rule_type, "severity": severity}
+        if column:
+            rule["column"] = column
+        if params:
+            rule["params"] = params
+        if description.strip():
+            rule["description"] = description.strip()
+        return self.import_rules(yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False))
+
+    def table_columns(self, asset: str) -> list[str]:
+        rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+        return sorted({str(r["column_name"]) for r in rows}, key=str.lower)
+
+    def run_for_table(self, job: str, asset: str, *, force: bool = False) -> str | None:
+        """Start a per-table job: re-run meanings, draft rules, or check rules for one table."""
+        if asset not in self.assets():
+            raise ValueError(f"{asset} isn't a table Gaia has found.")
+        return self.start_job(job, {"asset": asset, "force": "true" if force else "false"})
 
     # -- Mapping -----------------------------------------------------------------------------------
     def mapping_projects(self) -> list[Row]:
@@ -541,8 +653,21 @@ class AppModel:
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
         }
 
-    def generate_code(self) -> str | None:
-        return self.start_job("gaia-map-codegen")
+    def generate_code(self, project_id: str | None = None) -> str | None:
+        return self.start_job("gaia-map-codegen", {"project": project_id} if project_id else None)
+
+    def set_project_archived(self, project_id: str, archived: bool) -> int:
+        from gaia.services.mapping.project import set_project_status
+
+        if not self.can_create_mapping_project():
+            raise PermissionError("engineers and admins archive mapping projects")
+        return set_project_status(self.g, project_id, "archived" if archived else None, self.actor.name)
+
+    def project(self, project_id: str) -> Row:
+        rows = self.g.store.select("gaia_map_projects", {"project_id": project_id})
+        if not rows:
+            raise KeyError(f"no mapping project {project_id}")
+        return rows[0]
 
     # -- New mapping project (D-063) ---------------------------------------------------------------
     def can_create_mapping_project(self) -> bool:
@@ -822,9 +947,21 @@ class AppModel:
             "high": high,
         }
 
-    def waiting(self, item_types: list[str], asset_like: str | None = None, mine: bool = False) -> list[Row]:
+    def waiting(
+        self,
+        item_types: list[str],
+        asset_like: str | None = None,
+        mine: bool = False,
+        *,
+        role: str | None = None,
+        min_confidence: float | None = None,
+    ) -> list[Row]:
         """Items waiting for this user, most confident first, with every field of the proposal."""
-        q = [r for r in self.queue(asset_like=asset_like, mine=mine) if r["item_type"] in item_types]
+        q = [
+            r
+            for r in self.queue(asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence)
+            if r["item_type"] in item_types
+        ]
         out: list[Row] = []
         for item_type in item_types:
             ids = [r["item_id"] for r in q if r["item_type"] == item_type]
@@ -1167,6 +1304,52 @@ class AppModel:
             after={"job": job, "run_id": run_id},
         )
         return run_id
+
+    # -- glossary (spec 11.5) ------------------------------------------------------------------------
+    def glossary(self) -> list[Row]:
+        from gaia.services.semantics.glossary import GLOSSARY_VIEW, refresh_glossary_view
+
+        if not self.g.store.table_exists(GLOSSARY_VIEW):
+            refresh_glossary_view(self.g.store)
+        return self.g.store.select(GLOSSARY_VIEW, order_by="term")
+
+    def can_edit_glossary(self) -> bool:
+        return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
+
+    def _glossary_guard(self) -> None:
+        if not self.can_edit_glossary():
+            raise PermissionError("only admins, engineers and owners change the glossary")
+
+    def import_glossary(self, csv_text: str) -> int:
+        from gaia.services.semantics.glossary import import_glossary
+
+        self._glossary_guard()
+        return import_glossary(self.g, csv_text, actor=self.actor.name, source="app import")
+
+    def save_term(self, term: str, definition: str, synonyms: str = "", owner: str = "") -> int:
+        """Add or replace one business term (same path as a one-row CSV import)."""
+        import csv
+        import io
+
+        if not term.strip() or not definition.strip():
+            raise ValueError("A term needs a name and a definition.")
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["term", "definition", "synonyms", "owner"])
+        w.writerow([term.strip(), definition.strip(), synonyms.strip(), owner.strip()])
+        return self.import_glossary(buf.getvalue())
+
+    def delete_term(self, term: str) -> None:
+        self._glossary_guard()
+        self.g.store.delete("gaia_glossary_terms", {"term": term})
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="glossary_term",
+            entity_id=term,
+            action="delete",
+        )
 
     # -- business ownership (D-074) -----------------------------------------------------------------
     def ownership(self) -> dict[str, Any]:

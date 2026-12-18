@@ -114,6 +114,10 @@ class LocalPlatform:
             ).fetchone()
         return row[0] if row else None
 
+    def drop_metric_view(self, key: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM uc_metric_views WHERE object_key = ?", [key.lower()])
+
     def list_metric_views(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute("SELECT object_key FROM uc_metric_views ORDER BY 1")]

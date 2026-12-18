@@ -120,6 +120,8 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--purge", action="store_true", help="teardown: also drop the module's tables")
     ap.add_argument("--purge-flag", default="false", help="teardown from a job parameter: true / false")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--asset", default="", help="one table (catalog.schema.table); empty means all in scope")
+    ap.add_argument("--force-flag", default="false", help="--force from a job parameter: true / false")
     ap.add_argument("--project", default="", help="mapping jobs: one project (id or name); empty means all")
     args = ap.parse_args(argv)
     return build_from_args(args), args
@@ -161,14 +163,22 @@ def discover_main(argv: list[str] | None = None) -> None:
     print(job_discover(g))
 
 
+def job_scope(a: argparse.Namespace) -> tuple[list[str] | None, bool]:
+    """(assets, force) from the job's parameters: one table or all, and whether to redo decided work."""
+    asset = str(getattr(a, "asset", "") or "").strip()
+    return ([asset] if asset else None), bool(a.force) or str(a.force_flag).lower() == "true"
+
+
 def profile_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
-    print(job_profile(g, force=a.force))
+    assets, force = job_scope(a)
+    print(job_profile(g, force=force, assets=assets))
 
 
 def infer_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
-    print(job_infer(g, force=a.force))
+    assets, force = job_scope(a)
+    print(job_infer(g, force=force, assets=assets))
 
 
 def publish_main(argv: list[str] | None = None) -> None:

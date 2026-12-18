@@ -77,11 +77,18 @@ resources:
       environments: *env
 
     gaia_core_infer:
-      name: gaia-core-infer-meanings          # on demand (the app's "re-run inference")
+      name: gaia-core-infer-meanings          # on demand (the app's "re-run inference"), one table or all
       max_concurrent_runs: 1
+      parameters:
+        - { name: asset, default: "" }
+        - { name: force, default: "false" }
       tasks:
         - task_key: infer
-          python_wheel_task: { package_name: gaia, entry_point: core_infer, parameters: *params }
+          python_wheel_task: { package_name: gaia, entry_point: core_infer,
+                               parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
+                         "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
+                         "--embed-endpoint", "${var.embed_endpoint}",
+                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}"] }
           environment_key: default
       environments: *env
 

@@ -99,9 +99,17 @@ resources:
       permissions:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       max_concurrent_runs: 1
+      parameters:
+        - { name: project, default: "" }   # one project, or empty for all
       tasks:
         - task_key: codegen
-          python_wheel_task: { package_name: gaia, entry_point: mapping_codegen, parameters: *params }
+          python_wheel_task:
+            package_name: gaia
+            entry_point: mapping_codegen
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}",
+                         "--chat-endpoint", "${var.chat_endpoint}", "--embed-endpoint", "${var.embed_endpoint}",
+                         "--project", "{{job.parameters.project}}"]
           environment_key: default
       environments: *env
 

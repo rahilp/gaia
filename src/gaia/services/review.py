@@ -156,6 +156,82 @@ class ReviewService:
             self.on_approved(item_type, result)
         return result
 
+    # -- after a decision (D-075): change, retire or reopen ---------------------------------------
+    def _next_version(self, row: Row, item_type: str, actor: Actor, values: Row, action: str) -> Row:
+        new = {**row, **values, "reviewer": actor.name, "reviewed_at": items.now()}
+        return items.add_version(
+            self.store, item_type, row, new, actor=actor.name, actor_type=ActorType.USER, action=action
+        )
+
+    def change(
+        self, item_type: str, item_id: str, actor: Actor, *, edits: Row, note: str | None = None
+    ) -> Row:
+        """A new approved version of something already approved or published; it publishes again."""
+        row = self.get(item_type, item_id)
+        if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
+            raise ValueError("Only approved or published items can be changed. Review this one instead.")
+        self._require(actor, row, item_type, action="approve")
+        t = ITEM_TYPES[item_type]
+        bad = set(edits) - set(t.editable)
+        if bad:
+            raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
+        edits = {k: v for k, v in edits.items() if v != row.get(k)}
+        if not edits:
+            raise ValueError("Nothing changed.")
+        result = self._next_version(
+            row,
+            item_type,
+            actor,
+            {
+                **edits,
+                "status": Status.APPROVED.value,
+                "proposed_by": f"user:{actor.name}",
+                "proposed_at": items.now(),
+                "review_note": note,
+                "published_at": None,
+                "published_hash": None,
+                "publish_error": None,
+            },
+            "change",
+        )
+        if self.on_approved:
+            self.on_approved(item_type, result)
+        return result
+
+    def retire(self, item_type: str, item_id: str, actor: Actor, *, reason: str) -> Row:
+        """Stop using an approved item: rules stop running, KPIs leave their metric view."""
+        if not reason or not reason.strip():
+            raise ValueError("Say why it's being retired.")
+        row = self.get(item_type, item_id)
+        if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value, Status.DRIFTED.value):
+            raise ValueError("Only approved or published items can be retired.")
+        self._require(actor, row, item_type, action="approve")
+        return self._next_version(
+            row, item_type, actor, {"status": Status.RETIRED.value, "review_note": reason.strip()}, "retire"
+        )
+
+    def reopen(self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None) -> Row:
+        """Put a rejected or retired item back in the queue for a fresh decision."""
+        row = self.get(item_type, item_id)
+        if row["status"] not in (Status.REJECTED.value, Status.RETIRED.value):
+            raise ValueError("Only rejected or retired items can be reopened.")
+        roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+        if not roles & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
+            raise PermissionDenied(f"{actor.name} can't reopen items on this table")
+        status = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        return self._next_version(
+            row,
+            item_type,
+            actor,
+            {
+                "status": status.value,
+                "review_note": note,
+                "proposed_by": f"user:{actor.name}",
+                "proposed_at": items.now(),
+            },
+            "reopen",
+        )
+
     def reject(self, item_type: str, item_id: str, actor: Actor, *, reason: str) -> Row:
         if not reason or not reason.strip():
             raise ValueError("a reason is required to reject")

@@ -113,6 +113,10 @@ class Publisher(Protocol):
         """The view's YAML as it is now on the platform, or None if it doesn't exist."""
         ...
 
+    def drop_metric_view(self, view: AssetRef) -> None:
+        """``DROP VIEW IF EXISTS``: used when the last KPI on a view is retired."""
+        ...
+
     def list_metric_views(self) -> list[AssetRef]: ...
 
     def measure_value(self, view: AssetRef, measure: str) -> Any:

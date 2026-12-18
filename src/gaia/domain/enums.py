@@ -15,6 +15,7 @@ class Status(StrEnum):
     PUBLISHED = "published"
     DRIFTED = "drifted"
     SUPERSEDED = "superseded"
+    RETIRED = "retired"
     AI_FAILED = "ai_failed"
     PENDING_AI = "pending_ai"
 

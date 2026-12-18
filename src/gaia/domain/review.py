@@ -40,6 +40,7 @@ TRANSITIONS: dict[Status, frozenset[Status]] = {
     Status.PENDING_AI: frozenset({Status.PROPOSED, Status.NEEDS_OWNER, Status.AI_FAILED}),
     Status.REJECTED: frozenset(),
     Status.SUPERSEDED: frozenset(),
+    Status.RETIRED: frozenset(),
 }
 
 

@@ -32,6 +32,7 @@ class PublishStats:
     published: int = 0
     failed: int = 0
     blocked_by_drift: int = 0
+    withdrawn: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -145,6 +146,28 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
         for i in range(0, len(rows), batch):
             for r in rows[i : i + batch]:
                 fn(g, r, stats)
+    withdraw_retired(g, stats)
+    return stats
+
+
+def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats:
+    """Take retired items off the platform (D-075). Idempotent: safe to run on every sweep."""
+    stats = stats or PublishStats()
+    if g.store.table_exists("gaia_column_meanings"):
+        for r in g.store.select("gaia_column_meanings", {"is_current": True, "status": Status.RETIRED.value}):
+            last = _last_published_hash(g, "column_meaning", r["meaning_id"])
+            asset = AssetRef.parse(r["asset_id"])
+            # only clear a comment that is still exactly what Gaia wrote
+            if last and text_hash(g.publisher.get_column_comment(asset, r["column_name"])) == last:
+                try:
+                    g.publisher.set_column_comment(asset, r["column_name"], "")
+                    stats.withdrawn += 1
+                except Exception as e:
+                    stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {e}")
+    if g.store.table_exists("gaia_kpis"):
+        from gaia.services.semantics.metricview import withdraw_kpis
+
+        withdraw_kpis(g, stats)
     return stats
 
 

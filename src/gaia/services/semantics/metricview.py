@@ -309,3 +309,37 @@ def _fail(g: Gaia, row: Row, stats: PublishStats, error: str) -> Row:
     stats.failed += 1
     stats.errors.append(f"{row['name']}: {error}")
     return {**row, "publish_error": error[:1000]}
+
+
+def withdraw_kpis(g: Gaia, stats: Any) -> None:
+    """Rebuild each metric view that still has a retired KPI's measure; drop it if none are left."""
+    from gaia.services.semantics.decide import clean_dimensions
+
+    retired = g.store.select("gaia_kpis", {"is_current": True, "status": Status.RETIRED.value})
+    for asset in sorted({str(r["source_asset"]) for r in retired}):
+        try:
+            view = view_ref(g, asset)
+        except NotPublishable:
+            continue
+        live = live_measures(g, view)
+        gone = {measure_name(str(r["name"])) for r in retired if r["source_asset"] == asset}
+        if not live or not gone & set(live):
+            continue
+        keep = view_kpis(g, asset)
+        try:
+            if keep:
+                kpis = [
+                    {
+                        **k,
+                        "dimensions_json": items.dumps(
+                            clean_dimensions(g, asset, items.loads(k.get("dimensions_json"), []))
+                        ),
+                    }
+                    for k in keep
+                ]
+                g.publisher.create_metric_view(view, build_yaml(asset, kpis))
+            else:
+                g.publisher.drop_metric_view(view)
+            stats.withdrawn += 1
+        except Exception as e:
+            stats.errors.append(f"{view.asset_id}: {e}")

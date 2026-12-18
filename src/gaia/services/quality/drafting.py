@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 PURPOSE = "dq_rules"
 FLAG_LABEL = "likely data issue or wrong rule"
 # Re-drafting never replaces a rule people already decided on with the same check.
-DECIDED = {Status.APPROVED.value, Status.PUBLISHED.value}
+DECIDED = {Status.APPROVED.value, Status.PUBLISHED.value, Status.RETIRED.value}  # never redrafted
 REPLACEABLE = {
     Status.PROPOSED.value,
     Status.NEEDS_OWNER.value,

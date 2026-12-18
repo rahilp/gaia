@@ -70,6 +70,25 @@ use **Owner / reassign** to send it to the business owner's stewards, hand it to
 question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
 until a steward decides.
 
+**Review queue filters**: narrow the queue by who it's waiting for (engineers or business owners), a minimum
+confidence, or **Only mine**.
+
+### Changing a decision later
+
+Nothing approved is final. Open an approved or published item:
+
+- **Change it**: edit the fields and save. Gaia keeps the old version as history, saves a new approved version
+  and publishes it again.
+- **Retire it**: say why. Gaia stops using it: a retired meaning's column comment is cleared (unless someone
+  changed it since), a retired rule stops running, and a retired KPI is removed from its metric view.
+- **Reopen**: a rejected or retired item goes back into the queue for a fresh decision.
+
+## Glossary
+
+**Glossary** (under Browse) lists business terms, synonyms and abbreviations Gaia uses when it reads column
+names. Search and filter it, add or edit one term, import a CSV (`term,kind,expansion,definition`), or remove
+a term. KPI owners, engineers and admins can edit it; changes are audited.
+
 ## Data quality
 
 1. **Draft rules**: Gaia proposes rules for each table, such as "Order Date is never in the future", and
@@ -78,7 +97,15 @@ until a steward decides.
    flagged: either the data has a problem or the rule is wrong. Only approved rules run.
 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for
-   example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner.
+   example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
+   to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it.
+
+More tools in Data quality:
+
+- **One table**: draft or run rules for a single table, optionally redrafting rules it already has.
+- **Write a rule**: add a rule by hand (pick the table, column and kind of check). It goes to review like any
+  other.
+- **Rule files**: download approved rules as YAML or as Databricks DQX checks, or import a YAML file of rules.
 
 ## Mapping
 
@@ -88,6 +115,10 @@ until a steward decides.
 3. **Review mappings and joins**: approve each one, or open **Details** to change a transform.
 4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys.
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
+
+**Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
+what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
+generation to one project.
 
 ## KPIs
 
@@ -124,6 +155,9 @@ The **Run** page starts any Gaia job now. Jobs also run on their own (times in U
 
 Recent runs and their status are listed under the buttons and on Home. A job that fails shows its error
 there.
+
+The **Tables** page can re-run meanings for one table (**Redo approved meanings too** replaces approved ones),
+and opens any column's meaning or rule for review.
 
 ## Settings
 

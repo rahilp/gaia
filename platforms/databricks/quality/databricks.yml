@@ -79,9 +79,16 @@ resources:
       permissions:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       max_concurrent_runs: 1
+      parameters:
+        - { name: asset, default: "" }
+        - { name: force, default: "false" }
       tasks:
         - task_key: draft
-          python_wheel_task: { package_name: gaia, entry_point: quality_draft, parameters: *params }
+          python_wheel_task: { package_name: gaia, entry_point: quality_draft,
+                               parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
+                         "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
+                         "--embed-endpoint", "${var.embed_endpoint}",
+                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}"] }
           environment_key: default
       environments: *env
 
@@ -91,9 +98,16 @@ resources:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       schedule: { quartz_cron_expression: "0 0 6 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
       max_concurrent_runs: 1
+      parameters:
+        - { name: asset, default: "" }
+        - { name: force, default: "false" }
       tasks:
         - task_key: run
-          python_wheel_task: { package_name: gaia, entry_point: quality_run, parameters: *params }
+          python_wheel_task: { package_name: gaia, entry_point: quality_run,
+                               parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
+                         "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
+                         "--embed-endpoint", "${var.embed_endpoint}",
+                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}"] }
           environment_key: default
         - task_key: monitor
           depends_on: [{ task_key: run }]

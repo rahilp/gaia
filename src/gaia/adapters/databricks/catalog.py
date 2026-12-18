@@ -312,6 +312,9 @@ class DatabricksPublisher:
             f"CREATE OR REPLACE VIEW {self._name(view)} WITH METRICS LANGUAGE YAML AS $$\n{yaml_text}\n$$"
         )
 
+    def drop_metric_view(self, view: AssetRef) -> None:
+        self.runner.execute(f"DROP VIEW IF EXISTS {self._name(view)}")
+
     def get_metric_view(self, view: AssetRef) -> str | None:
         try:
             rows = self.runner.query(f"DESCRIBE TABLE EXTENDED {self._name(view)} AS JSON")

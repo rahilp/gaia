@@ -28,5 +28,5 @@ def propose_main(argv: list[str] | None = None) -> None:
 
 
 def codegen_main(argv: list[str] | None = None) -> None:
-    g, _ = _build(argv)
-    print(job_codegen(g))
+    g, a = _build(argv)
+    print(job_codegen(g, projects=[a.project] if a.project.strip() else None))
