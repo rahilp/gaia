@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -151,6 +153,11 @@ class LocalRuntime:
 
     def current_principal(self) -> str:
         return self.principal
+
+    def secret(self, scope: str, key: str) -> str:
+        """Locally a secret comes from GAIA_SECRET_<SCOPE>_<KEY>."""
+        name = "GAIA_SECRET_" + re.sub(r"[^A-Z0-9]", "_", f"{scope}_{key}".upper())
+        return os.environ.get(name, "")
 
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
         self.triggered.append((job_name, params))

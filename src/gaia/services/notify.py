@@ -11,6 +11,7 @@ from typing import Any
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.quality.notify import Sender, post_json
+from gaia.services.settings import resolve_secret
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def review_digest(g: Gaia, since: str) -> str | None:
 
 
 def notify_review(g: Gaia, since: str, *, sender: Sender | None = None) -> bool:
-    url = g.cfg.databricks.notify_webhook
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
     if not url:
         return False
     text = review_digest(g, since)

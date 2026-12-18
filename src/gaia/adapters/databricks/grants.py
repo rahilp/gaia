@@ -132,6 +132,18 @@ def grant_script(
     return "\n".join(lines) + "\n"
 
 
+def scope_grant_script(
+    cfg: GaiaConfig, principal: str, patterns: list[str], *, app_principal: str | None = None
+) -> str:
+    """Only the in-scope data grants for ``patterns`` (e.g. a catalog or schema just added to scope)."""
+    part = cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"include": patterns})})
+    lines = grant_script(part, principal, app_principal=app_principal).splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("-- 2."))
+    end = next(i for i, ln in enumerate(lines) if ln.startswith("-- Views:"))
+    head = [f"-- Grants for the new scope ({', '.join(patterns)}). Review, then run as a catalog admin."]
+    return "\n".join(head + lines[start + 1 : end]) + "\n"
+
+
 def governed_mode_revokes(
     cfg: GaiaConfig, principal: str, current_grants: Mapping[str, Iterable[tuple[str, str]]] | None
 ) -> list[str]:

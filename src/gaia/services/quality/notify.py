@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from gaia.services.container import Gaia
+from gaia.services.settings import resolve_secret
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ def message(inc: dict[str, Any]) -> str:
 
 
 def notify_incident(g: Gaia, inc: dict[str, Any], *, sender: Sender | None = None) -> bool:
-    url = g.cfg.quality.notify_webhook
+    url = resolve_secret(g.runtime, g.cfg.quality.notify_webhook)
     if not url:
         return False
     try:

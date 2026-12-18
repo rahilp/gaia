@@ -45,6 +45,8 @@ resources:
   jobs:
     gaia_mapping_setup:
       name: gaia-mapping-setup
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       tasks:
         - task_key: setup
           python_wheel_task:
@@ -57,6 +59,8 @@ resources:
 
     gaia_mapping_teardown:
       name: gaia-mapping-teardown
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       parameters:
         - { name: purge, default: "false" }
       tasks:

@@ -143,8 +143,11 @@ failed with the error. Nothing is created in your schemas until someone approves
 
 Open the app URL from step 5. Then:
 
-1. **Settings**: check scope, models and budgets; add your engineers and table owners under **People &
-   roles**; add a Teams or Slack webhook under **Notifications** if you want one.
+1. **Settings**: check scope, models and budgets, and **Test connection** on the model endpoints. Add your
+   engineers and table owners under **People & roles**. For notifications, store each webhook URL in a
+   Databricks secret scope, give the job principal READ on it, and enter the reference
+   (`{{secrets/<scope>/<key>}}`) under **Notifications**. All later setting changes happen here, versioned,
+   with no redeploy; `gaia.yaml` stays the install default.
 2. **Run → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.
 3. **Review queue**: engineers approve the confident drafts, owners answer their own. Approved column
    meanings appear in Catalog Explorer within minutes.
@@ -158,6 +161,8 @@ Pull the new version, run `make app-stage`, then run each `bundle deploy` again 
 Settings changed in the app are kept.
 
 ## Uninstalling a module
+
+Admins can do this on **Settings → Modules** (keep or delete the module's tables). From the command line:
 
 ```bash
 databricks bundle run gaia_quality_teardown -t customer

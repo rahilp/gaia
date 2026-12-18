@@ -119,6 +119,7 @@ resources:
           - { name: GAIA_SCHEMA, value: "${var.gaia_schema}" }
           - { name: GAIA_CHAT_ENDPOINT, value: "${var.chat_endpoint}" }
           - { name: GAIA_EMBED_ENDPOINT, value: "${var.embed_endpoint}" }
+          - { name: GAIA_JOB_PRINCIPAL, value: "${workspace.current_user.userName}" }   # jobs run as the installer
           - { name: DATABRICKS_WAREHOUSE_ID, value_from: sql-warehouse }
           - { name: GAIA_JOB_GAIA_CORE_DISCOVER, value_from: discover-job }
           - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }

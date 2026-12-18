@@ -231,3 +231,68 @@ def load_config(path: str | Path) -> GaiaConfig:
     with open(path) as fh:
         raw = yaml.safe_load(fh) or {}
     return GaiaConfig.model_validate(raw)
+
+
+# -- Settings changed in the app (D-059, D-071) ---------------------------------------------------------
+
+# section -> fields an admin may change in the app (None: every field of the section). ``state``,
+# ``platform`` and ``adapter`` are deploy-time only: the app needs them to find its own tables.
+EDITABLE: dict[str, set[str] | None] = {
+    "scope": None,
+    "context": {"query_history_days", "lineage_hops", "query_history_table"},
+    "llm": {
+        "chat_endpoint",
+        "embed_endpoint",
+        "max_tokens_per_run",
+        "max_tokens_per_month",
+        "concurrency",
+        "response_format",
+        "cost_per_1k_input",
+        "cost_per_1k_output",
+    },
+    "privacy": {"send_samples", "mask_pii", "max_sample_values", "honor_platform_pii_tags"},
+    "review": None,
+    "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
+    "quality": {
+        "max_dryrun_fail_rate",
+        "anomaly_window_runs",
+        "anomaly_z",
+        "notify_webhook",
+        "default_freshness_hours",
+        "monitor_min_history",
+        "score_weights",
+    },
+    "mapping": {"target_schema", "write_mode", "sample_rows", "row_count_tolerance", "candidate_weights"},
+    "semantics": {
+        "metric_view_schema",
+        "group_by",
+        "view_name_template",
+        "min_usage",
+        "aibi_dashboards",
+        "powerbi",
+        "tableau",
+        "bi_table_map",
+    },
+    "databricks": {"notify_webhook", "app_url"},
+}
+# Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.
+SECRET_FIELDS = {("databricks", "notify_webhook"), ("quality", "notify_webhook")}
+
+
+def with_overrides(cfg: GaiaConfig, overrides: dict[str, dict[str, object]]) -> GaiaConfig:
+    """``cfg`` (gaia.yaml) with the app's saved overrides on top. Every job, the CLI and the app use this."""
+    raw = cfg.model_dump(by_alias=True)
+    for section, values in overrides.items():
+        allowed = EDITABLE.get(section, set())
+        if allowed is not None and not allowed:
+            continue
+        for k, v in values.items():
+            if allowed is None or k in allowed:
+                raw.setdefault(section, {})[k] = v
+    return GaiaConfig.model_validate(raw)
+
+
+def load_effective_config(
+    path: str | Path, overrides: dict[str, dict[str, object]] | None = None
+) -> GaiaConfig:
+    return with_overrides(load_config(path), overrides or {})

@@ -83,7 +83,7 @@ def build_databricks(
     principal = runtime.current_principal()
     state = f"{cfg.state.catalog}.{cfg.state.schema_}"
     store = DeltaStateStore(runner, cfg.state.catalog, cfg.state.schema_)
-    cfg = settings.effective(cfg, store)  # settings changed in the app win over gaia.yaml (D-059)
+    file_cfg, cfg = cfg, settings.effective(cfg, store)  # settings changed in the app win (D-059, D-071)
     return Gaia(
         cfg=cfg,
         store=store,
@@ -98,7 +98,12 @@ def build_databricks(
         publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
         runtime=runtime,
         llm_backend=backend or make_backend(cfg, w),
-        extras={"runner": runner, "workspace": w, "bi_sources": databricks_bi_sources(cfg, w)},
+        extras={
+            "runner": runner,
+            "workspace": w,
+            "bi_sources": databricks_bi_sources(cfg, w),
+            "file_cfg": file_cfg,
+        },
     )
 
 
@@ -121,7 +126,7 @@ def build_local(
     engine = LocalSparkEngine(data_dir)
     platform = LocalPlatform(data_dir, platform_path)
     store = SQLiteStateStore(state_path)
-    cfg = settings.effective(cfg, store)
+    file_cfg, cfg = cfg, settings.effective(cfg, store)
     return Gaia(
         cfg=cfg,
         store=store,
@@ -130,7 +135,7 @@ def build_local(
         publisher=LocalPublisher(platform, engine=engine),
         runtime=LocalRuntime(),
         llm_backend=backend or make_backend(cfg),
-        extras={"platform": platform, "bi_sources": file_sources(cfg)},
+        extras={"platform": platform, "bi_sources": file_sources(cfg), "file_cfg": file_cfg},
     )
 
 

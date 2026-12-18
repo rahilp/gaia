@@ -180,7 +180,12 @@ class AppModel:
 
     def screens(self) -> list[str]:
         mods = set(self.installed())
-        return [s for s in SCREENS if s not in MODULE_SCREENS or MODULE_SCREENS[s] in mods]
+        admin = self.is_admin()
+        return [
+            s
+            for s in SCREENS
+            if (s not in MODULE_SCREENS or MODULE_SCREENS[s] in mods) and (s != "Settings" or admin)
+        ]
 
     def roles(self, asset: str | None = None) -> set[Role]:
         return self.review.roles_for(self.actor, asset)
@@ -895,37 +900,186 @@ class AppModel:
             ]
         raise ValueError(f"unknown module {module}")
 
-    # -- Settings ----------------------------------------------------------------------------------
+    # -- Settings (admins only, D-071) --------------------------------------------------------------
+    def _admin(self) -> None:
+        if not self.is_admin():
+            raise PermissionError("only admins see and change settings")
+
+    def setup_done(self) -> bool:
+        """Core setup has run: Gaia's own tables exist."""
+        try:
+            return self.g.store.table_exists("gaia_install") and bool(self.g.store.select("gaia_install"))
+        except Exception:
+            return False
+
     def settings(self) -> dict[str, Any]:
+        self._admin()
         cfg = self.g.cfg
         return {
             "installed": self.g.store.select("gaia_install"),
             "roles": self.g.store.select("gaia_roles", order_by="role"),
-            "scope": cfg.scope.model_dump(),
-            "thresholds": cfg.review.model_dump(),
-            "endpoints": {
-                "chat": cfg.llm.chat_endpoint,
-                "embeddings": cfg.llm.embed_endpoint,
-                "backend": cfg.llm.backend,
-            },
-            "budgets": {"per_run": cfg.llm.max_tokens_per_run, "per_month": cfg.llm.max_tokens_per_month},
-            "publish": cfg.publish.model_dump(),
             "saved": settings_svc.saved(self.g.store),
+            "waiting_grants": settings_svc.waiting_for_grants(self.g.store),
+            "deploy_only": {
+                "Gaia's own catalog": cfg.state.catalog,
+                "Gaia's own schema": cfg.state.schema_,
+                "Platform": cfg.platform,
+            },
             "cfg": cfg,
         }
 
-    def save_settings(self, section: str, values: dict[str, Any]) -> bool:
-        """Change settings from the app. Admins only; validated, audited, and used by every job from its next run."""
-        if not self.is_admin():
-            raise PermissionError("only admins change settings")
-        self.g.cfg = settings_svc.save(self.g.store, self.g.cfg, section, values, self.actor.name)
+    def save_settings(self, section: str, values: dict[str, Any], note: str = "") -> bool:
+        """Validated, versioned, audited; every job uses it from its next run."""
+        self._admin()
+        self.g.cfg = settings_svc.save(self.g.store, self.base_cfg, section, values, self.actor.name, note)
         return True
 
-    def reset_settings(self, section: str, keys: list[str] | None = None) -> bool:
-        if not self.is_admin():
-            raise PermissionError("only admins change settings")
-        settings_svc.reset(self.g.store, section, self.actor.name, keys)
+    def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
+        self._admin()
+        settings_svc.reset(self.g.store, section, self.actor.name, keys, note)
+        self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
         return True
+
+    @property
+    def base_cfg(self) -> Any:
+        """gaia.yaml as installed, before the app's overrides."""
+        return self.g.extras.get("file_cfg") or self.g.cfg
+
+    def settings_history(self, section: str | None = None) -> list[dict[str, Any]]:
+        self._admin()
+        return settings_svc.history(self.g.store, section)
+
+    def revert_settings(self, section: str, version: int, note: str = "") -> bool:
+        self._admin()
+        self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
+        return True
+
+    def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
+        """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""
+        self._admin()
+        from gaia.domain.assets import Scope
+
+        new = Scope(include=include, exclude=exclude)
+        known = [str(r["asset_id"]) for r in self.g.store.select("gaia_assets")]
+        now_in = {a for a in known if self.g.cfg.scope.matches(a)}
+        try:
+            listed = {a.asset_id for a in self.g.collector.list_assets(new)}
+            readable = True
+        except Exception:  # the app can't see the new catalog or schema yet
+            listed, readable = {a for a in known if new.matches(a)}, False
+        added = sorted(listed - now_in)
+        dropped = sorted(a for a in now_in if not new.matches(a))
+        seen = {".".join(a.split(".")[:2]) for a in known}
+        new_schemas = sorted(
+            {
+                ".".join(p.split(".")[:2])
+                for p in include
+                if p not in self.g.cfg.scope.include
+                and len(p.split(".")) >= 2
+                and not any(ch in ".".join(p.split(".")[:2]) for ch in "*?[")
+            }
+            - seen
+        )
+        new_catalogs = sorted(
+            {p.split(".")[0] for p in include if p not in self.g.cfg.scope.include}
+            - {a.split(".")[0] for a in known}
+        )
+        return {
+            "added": added,
+            "dropped": dropped,
+            "readable": readable,
+            "needs_grants": new_schemas
+            or [c for c in new_catalogs if not any(s.startswith(c + ".") for s in new_schemas)],
+            "new_patterns": [p for p in include if p not in self.g.cfg.scope.include],
+        }
+
+    def save_scope(self, include: list[str], exclude: list[str], note: str = "") -> dict[str, Any]:
+        """Save the scope; schemas Gaia can't read yet are flagged "waiting for grants"."""
+        preview = self.scope_preview(include, exclude)
+        self.save_settings("scope", {"include": include, "exclude": exclude}, note)
+        waiting = sorted(set(settings_svc.waiting_for_grants(self.g.store)) | set(preview["needs_grants"]))
+        settings_svc.set_waiting(self.g.store, waiting, self.actor.name)
+        return preview
+
+    def check_scope_grants(self) -> list[str]:
+        """A waiting schema passes once Gaia's jobs have discovered a table in it. Returns what still waits."""
+        self._admin()
+        known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
+        cats = {k.split(".")[0] for k in known}
+        still = [w for w in settings_svc.waiting_for_grants(self.g.store) if w not in known and w not in cats]
+        settings_svc.set_waiting(self.g.store, still, self.actor.name)
+        return still
+
+    def job_principal(self) -> str:
+        import os
+
+        return os.environ.get("GAIA_JOB_PRINCIPAL") or self.g.runtime.current_principal()
+
+    def grant_script(self, patterns: list[str] | None = None) -> str:
+        """The grants for Gaia's principals and the current scope (or only ``patterns``). Runs nothing."""
+        self._admin()
+        from gaia.adapters.databricks.grants import grant_script, scope_grant_script
+
+        app_sp = self.g.runtime.current_principal() if self.g.cfg.adapter == "databricks" else None
+        if patterns:
+            return scope_grant_script(self.g.cfg, self.job_principal(), patterns, app_principal=app_sp)
+        return grant_script(self.g.cfg, self.job_principal(), app_principal=app_sp)
+
+    def test_endpoints(self, chat: str, embed: str) -> dict[str, str]:
+        """Call each model endpoint once with a tiny request. Endpoint -> "ok" or the error."""
+        self._admin()
+        from gaia.factory import make_backend
+
+        cfg = self.g.cfg.model_copy(
+            update={"llm": self.g.cfg.llm.model_copy(update={"chat_endpoint": chat, "embed_endpoint": embed})}
+        )
+        out: dict[str, str] = {}
+        try:
+            backend = make_backend(cfg, self.g.extras.get("workspace"))
+        except Exception as e:
+            return {chat or "chat": f"can't connect: {e}"}
+        if backend.name == "fake":
+            return {chat or "chat": "ok (local demo model, no endpoint to call)"}
+        try:
+            backend.chat(purpose="ping", system="Reply with {}", user="ping", json_schema=None, max_tokens=8)
+            out[chat] = "ok"
+        except Exception as e:
+            out[chat] = f"failed: {str(e)[:300]}"
+        if embed:
+            try:
+                backend.embed(["ping"])
+                out[embed] = "ok"
+            except Exception as e:
+                out[embed] = f"failed: {str(e)[:300]}"
+        return out
+
+    def module_action(self, module: str, action: str, purge: bool = False, confirm: str = "") -> str | None:
+        """Install (its setup job) or uninstall (its teardown job, keeping or dropping its tables)."""
+        self._admin()
+        if module not in ("quality", "mapping", "semantics"):
+            raise ValueError(
+                "only Quality, Mapping and KPIs are installed or removed here; Core is set up at deploy"
+            )
+        if action == "install":
+            job, params = f"gaia-{module}-setup", None
+        elif action == "uninstall":
+            expected = f"purge {module}" if purge else module
+            if confirm.strip().lower() != expected:
+                raise ValueError(f'type "{expected}" to confirm')
+            job, params = f"gaia-{module}-teardown", {"purge": "true" if purge else "false"}
+        else:
+            raise ValueError(f"unknown action {action}")
+        run_id = self.g.runtime.trigger_job(job, params)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="module",
+            entity_id=module,
+            action=f"{action}{' purge' if purge else ''}",
+            after={"job": job, "run_id": run_id},
+        )
+        return run_id
 
     def add_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

@@ -101,22 +101,26 @@ there.
 
 ## Settings
 
-Admins change everything on the **Settings** page. Changes apply from the next run of each job.
+Only admins see the **Settings** page. Every change is saved as a new version with a note, and each job
+uses it from its next run, with no redeploy.
 
 | Tab | What it controls |
 |---|---|
-| Scope | Which tables Gaia looks at, and how much query history and lineage it reads. |
+| Scope | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
 | Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. |
-| AI models & budgets | The chat and embedding model endpoints, and token budgets per run and per month. |
+| AI models | Chat and embedding endpoints, with **Test connection**, and the AI budget per run and per month. |
 | Privacy | Whether sample values go to the model, and masking of personal data. |
-| Quality | Anomaly sensitivity and when a draft rule is flagged. |
-| Mapping & KPIs | Where mapped tables and metric views are written. |
-| Notifications | Teams or Slack webhooks for review digests and quality incidents. |
+| Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
+| Mapping & KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, and the BI tools Gaia reads. |
+| Notifications | Teams or Slack webhooks, as Databricks secret references like `{{secrets/gaia/teams_webhook}}`. Gaia never stores the webhook itself. |
 | People & roles | Who is an admin, engineer or owner, and for which tables. |
-| Modules | Which modules are installed. |
+| Modules | Install or remove Data quality, Mapping and KPIs. Removing asks you to type the module name; deleting its tables too asks for `purge <module>`. |
+| Grants | The grant script for the current scope, to copy or download. Gaia runs nothing itself. |
+| History | Who changed what and when, what each version changed, and one-click revert to any version. |
 
-Every change is recorded in the audit log with who made it. **Reset to defaults** goes back to the values set
-at install.
+Gaia's own catalog and schema are set at deploy time, because the app needs them to start. They're shown
+under **Modules**, read only. **Reset to defaults** goes back to the install values. Every change is in the
+audit log.
 
 ## Questions
 

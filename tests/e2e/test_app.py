@@ -39,9 +39,9 @@ def test_screens_follow_installed_modules(demo) -> None:
         "Asset",
         "Column meanings",
         "Quality",
-        "Settings",
         "Help",
     ]
+    assert "Settings" in AppModel(demo, Actor(name=demo.admin_principal())).screens()
 
 
 def test_home_and_queue(demo) -> None:
@@ -158,8 +158,8 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     job_setup(g, "mapping")
     job_setup(g, "semantics")
     visible = AppModel(g, ENGINEER).screens()
-    assert visible == list(screens.SCREEN_FNS)
-    for name in visible:
+    assert visible == [s for s in screens.SCREEN_FNS if s != "Settings"]
+    for name in [*visible, "Settings"]:
         at = AppTest.from_function(_screen, args=(name,), default_timeout=180)
         at.session_state["item"] = ("column_meaning", item["meaning_id"])
         at.run()
@@ -240,7 +240,7 @@ def test_settings_saved_in_the_app_override_the_file(demo) -> None:
     admin.reset_settings("scope")
     assert "scope" not in svc.saved(demo.store) and "review" in svc.saved(demo.store)
     svc.save(
-        demo.store, demo.cfg, "quality", {"anomaly_z": 5.0, "notify_webhook": "https://hooks.example/x"}, "a"
+        demo.store, demo.cfg, "quality", {"anomaly_z": 5.0, "notify_webhook": "{{secrets/gaia/hook}}"}, "a"
     )
     svc.reset(demo.store, "quality", "a", ["notify_webhook"])
     assert svc.saved(demo.store)["quality"] == {"anomaly_z": 5.0}

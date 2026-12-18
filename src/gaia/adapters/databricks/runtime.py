@@ -25,6 +25,11 @@ class DatabricksRuntime:
         me = self.w.current_user.me()
         return sorted(g.display for g in (me.groups or []) if getattr(g, "display", None))
 
+    def secret(self, scope: str, key: str) -> str:
+        from gaia.adapters.databricks.bi import secret
+
+        return secret(self.w, scope, key)
+
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
         """Run the job named ``job_name`` now. Returns the run id, or None if no such job is deployed.
 

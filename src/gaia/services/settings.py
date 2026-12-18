@@ -1,151 +1,238 @@
-"""Settings managed in the review app (D-059).
+"""Settings managed in the review app (D-059, D-071).
 
-``gaia.yaml`` holds the install-time defaults. Admins change settings in the app; each change is stored per
-section in ``gaia_settings`` and merged over the file whenever a job or the app starts, so the file never has
-to be edited after install. Where GAIA keeps its own state (catalog, schema), the adapter and the platform
-can't be changed this way: settings live in that state.
+``gaia.yaml`` holds the install defaults. Each change an admin saves is a new version of its section in
+``gaia_settings`` (section = key; value_json holds every field the app overrides in that section). The latest
+version of each section is merged over the file whenever a job, the CLI or the app starts.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+from pydantic import ValidationError
 
 from gaia.adapters.base import StateStore
 from gaia.domain import ActorType
-from gaia.domain.config import GaiaConfig
+from gaia.domain.config import EDITABLE, SECRET_FIELDS, GaiaConfig, with_overrides
 from gaia.services import items
 
 TABLE = "gaia_settings"
+SECRET_REF = re.compile(r"^\{\{\s*secrets/([\w.\-]+)/([\w.\-]+)\s*\}\}$")
+# Internal sections that aren't config: they ride along in the same table but are never merged.
+SCOPE_GRANTS = "_scope_grants"
 
-# section -> fields an admin may change in the app (None: every field of the section)
-EDITABLE: dict[str, set[str] | None] = {
-    "scope": None,
-    "context": {"query_history_days", "lineage_hops", "query_history_table"},
-    "llm": {
-        "chat_endpoint",
-        "embed_endpoint",
-        "max_tokens_per_run",
-        "max_tokens_per_month",
-        "concurrency",
-        "response_format",
-        "cost_per_1k_input",
-        "cost_per_1k_output",
-    },
-    "privacy": {"send_samples", "mask_pii", "max_sample_values", "honor_platform_pii_tags"},
-    "review": None,
-    "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
-    "quality": {
-        "max_dryrun_fail_rate",
-        "anomaly_window_runs",
-        "anomaly_z",
-        "notify_webhook",
-        "default_freshness_hours",
-        "monitor_min_history",
-    },
-    "mapping": {"target_schema", "write_mode", "sample_rows", "row_count_tolerance"},
-    "semantics": {"metric_view_schema", "group_by", "view_name_template", "min_usage"},
-    "databricks": {"notify_webhook", "app_url"},
-}
+__all__ = ["EDITABLE", "SECRET_REF", "TABLE"]
+
+
+def _rows(store: StateStore, section: str | None = None) -> list[dict[str, Any]]:
+    if not store.table_exists(TABLE):
+        return []
+    rows = store.select(TABLE, {"section": section} if section else None)
+    for r in rows:
+        r["version"] = int(r.get("version") or 0)
+    return sorted(rows, key=lambda r: (str(r["section"]), r["version"], str(r.get("updated_at") or "")))
+
+
+def _latest(store: StateStore) -> dict[str, dict[str, Any]]:
+    latest: dict[str, dict[str, Any]] = {}
+    for r in _rows(store):
+        latest[str(r["section"])] = r
+    return latest
 
 
 def saved(store: StateStore) -> dict[str, dict[str, Any]]:
-    """Section -> the values saved in the app (only the fields that were changed)."""
-    if not store.table_exists(TABLE):
-        return {}
+    """Section -> the values the app overrides now (latest version of each section)."""
     out: dict[str, dict[str, Any]] = {}
-    for r in store.select(TABLE):
+    for section, r in _latest(store).items():
+        if section.startswith("_"):
+            continue
         try:
-            out[str(r["section"])] = json.loads(r["value_json"])
+            values = json.loads(r["value_json"])
         except (TypeError, ValueError):
             continue
+        if values:
+            out[section] = values
     return out
-
-
-def merge(cfg: GaiaConfig, overrides: dict[str, dict[str, Any]]) -> GaiaConfig:
-    raw = cfg.model_dump(by_alias=True)
-    for section, values in overrides.items():
-        allowed = EDITABLE.get(section, set())
-        if allowed is not None and not allowed:
-            continue
-        for k, v in values.items():
-            if allowed is None or k in allowed:
-                raw.setdefault(section, {})[k] = v
-    return GaiaConfig.model_validate(raw)
 
 
 def effective(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
     """``cfg`` with the app's saved settings applied. A store that can't be read yet leaves ``cfg`` as is."""
     try:
-        return merge(cfg, saved(store))
+        return with_overrides(cfg, saved(store))
     except Exception:  # before setup, or unreadable: the file's settings still work
         return cfg
 
 
-def save(store: StateStore, cfg: GaiaConfig, section: str, values: dict[str, Any], actor: str) -> GaiaConfig:
-    """Validate and save one section. Returns the new effective config; raises ValueError if invalid."""
+def plain_errors(e: ValidationError, section: str) -> dict[str, str]:
+    """Field -> a sentence a person can act on."""
+    out: dict[str, str] = {}
+    for err in e.errors():
+        loc = [str(x) for x in err.get("loc", ())]
+        field = loc[1] if len(loc) > 1 and loc[0] == section else ".".join(loc)
+        msg = str(err.get("msg", "isn't valid"))
+        msg = msg.removeprefix("Value error, ").removeprefix("Input should be ")
+        if err.get("type", "").startswith(("greater", "less")):
+            msg = f"must be {msg}"
+        elif err.get("type") == "literal_error":
+            msg = f"must be one of {msg}"
+        elif err.get("type", "").endswith("_parsing") or err.get("type", "").endswith("_type"):
+            msg = f"must be {msg}"
+        out[field] = f"{field.replace('_', ' ').capitalize()} {msg}."
+    return out
+
+
+class SettingsError(ValueError):
+    """Invalid settings; ``fields`` maps each field to a plain-English message."""
+
+    def __init__(self, message: str, fields: dict[str, str] | None = None) -> None:
+        super().__init__(message)
+        self.fields = fields or {}
+
+
+def check(cfg: GaiaConfig, store: StateStore, section: str, values: dict[str, Any]) -> GaiaConfig:
+    """Validate ``values`` for ``section`` without saving. Returns the config they would give."""
     if section not in EDITABLE:
-        raise ValueError(f"{section} settings can't be changed in the app")
+        raise SettingsError(f"{section} settings can't be changed in the app")
     allowed = EDITABLE[section]
     bad = set(values) - allowed if allowed is not None else set()
     if bad:
-        raise ValueError(f"these {section} settings can't be changed in the app: {', '.join(sorted(bad))}")
+        raise SettingsError(f"these {section} settings can't be changed in the app: {', '.join(sorted(bad))}")
+    for sec, field in SECRET_FIELDS:
+        v = str(values.get(field, "") or "").strip() if sec == section else ""
+        if v and not SECRET_REF.match(v):
+            msg = (
+                "Enter a secret reference like {{secrets/gaia/teams_webhook}}, not the webhook itself. "
+                "Store the URL in a Databricks secret scope first."
+            )
+            raise SettingsError(msg, {field: msg})
     current = saved(store)
-    before = current.get(section, {})
-    after = {**before, **values}
     try:
-        new_cfg = merge(cfg, {**current, section: after})
-    except Exception as e:  # pydantic ValidationError -> a message the app can show
-        raise ValueError(f"invalid {section} settings: {e}") from e
-    store.delete(TABLE, {"section": section})
+        return with_overrides(cfg, {**current, section: {**current.get(section, {}), **values}})
+    except ValidationError as e:
+        fields = plain_errors(e, section)
+        raise SettingsError(" ".join(fields.values()) or str(e), fields) from e
+
+
+def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, note: str) -> int:
+    version = max((r["version"] for r in _rows(store, section)), default=0) + 1
     store.insert(
         TABLE,
         [
             {
                 "section": section,
-                "value_json": json.dumps(after),
+                "value_json": json.dumps(values, sort_keys=True),
                 "updated_by": actor,
                 "updated_at": items.now(),
+                "version": version,
+                "note": note,
             }
         ],
     )
+    return version
+
+
+def _audit(store: StateStore, actor: str, section: str, action: str, before: Any, after: Any) -> None:
     items.audit(
         store,
         actor=actor,
         actor_type=ActorType.USER,
         entity_type="settings",
         entity_id=section,
-        action="update",
+        action=action,
         before=before,
         after=after,
     )
+
+
+def save(
+    store: StateStore, cfg: GaiaConfig, section: str, values: dict[str, Any], actor: str, note: str = ""
+) -> GaiaConfig:
+    """Validate and save one section as a new version. Returns the new effective config."""
+    new_cfg = check(cfg, store, section, values)
+    before = saved(store).get(section, {})
+    after = {**before, **values}
+    _write(store, section, after, actor, note)
+    _audit(store, actor, section, "update", before, after)
     return new_cfg
 
 
-def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None) -> None:
-    """Back to the install defaults in gaia.yaml: a whole section, or only ``keys`` of it."""
+def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None, note: str = "") -> None:
+    """Back to the gaia.yaml defaults: a whole section, or only ``keys`` of it. Saved as a new version."""
     before = saved(store).get(section, {})
     after = {k: v for k, v in before.items() if keys is not None and k not in keys}
-    store.delete(TABLE, {"section": section})
-    if after:
-        store.insert(
-            TABLE,
-            [
-                {
-                    "section": section,
-                    "value_json": json.dumps(after),
-                    "updated_by": actor,
-                    "updated_at": items.now(),
-                }
-            ],
-        )
-    items.audit(
-        store,
-        actor=actor,
-        actor_type=ActorType.USER,
-        entity_type="settings",
-        entity_id=section,
-        action="reset",
-        before=before,
-        after=after,
-    )
+    _write(store, section, after, actor, note or "back to install defaults")
+    _audit(store, actor, section, "reset", before, after)
+
+
+def history(store: StateStore, section: str | None = None) -> list[dict[str, Any]]:
+    """Every saved version, newest first, with what changed from the version before it."""
+    out: list[dict[str, Any]] = []
+    prev: dict[str, dict[str, Any]] = {}
+    for r in _rows(store, section):
+        sec = str(r["section"])
+        if sec.startswith("_"):
+            continue
+        try:
+            values = json.loads(r["value_json"])
+        except (TypeError, ValueError):
+            values = {}
+        out.append({**r, "values": values, "changes": diff(prev.get(sec, {}), values)})
+        prev[sec] = values
+    return list(reversed(out))
+
+
+def diff(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    """Field-level changes: [{field, before, after}], None meaning "install default"."""
+    return [
+        {"field": k, "before": before.get(k), "after": after.get(k)}
+        for k in sorted(set(before) | set(after))
+        if before.get(k) != after.get(k)
+    ]
+
+
+def revert(
+    store: StateStore, cfg: GaiaConfig, section: str, version: int, actor: str, note: str = ""
+) -> GaiaConfig:
+    """Make ``version`` of ``section`` current again, as a new version (history is never rewritten)."""
+    rows = [r for r in _rows(store, section) if r["version"] == int(version)]
+    if not rows:
+        raise SettingsError(f"{section} has no version {version}")
+    target = json.loads(rows[-1]["value_json"] or "{}")
+    current = saved(store)
+    try:
+        new_cfg = with_overrides(cfg, {**current, section: target})
+    except ValidationError as e:
+        raise SettingsError(f"version {version} is no longer valid: {e}") from e
+    before = current.get(section, {})
+    _write(store, section, target, actor, note or f"reverted to version {version}")
+    _audit(store, actor, section, "revert", before, target)
+    return new_cfg
+
+
+# -- Scope that waits for grants -----------------------------------------------------------------------
+
+
+def waiting_for_grants(store: StateStore) -> list[str]:
+    """catalog.schema entries added to scope that Gaia's jobs haven't been able to read yet."""
+    r = _latest(store).get(SCOPE_GRANTS)
+    try:
+        return list(json.loads(r["value_json"]).get("waiting", [])) if r else []
+    except (TypeError, ValueError):
+        return []
+
+
+def set_waiting(store: StateStore, schemas: list[str], actor: str) -> None:
+    if sorted(schemas) == sorted(waiting_for_grants(store)):
+        return
+    _write(store, SCOPE_GRANTS, {"waiting": sorted(set(schemas))}, actor, "scope grants")
+
+
+def resolve_secret(runtime: Any, value: str) -> str:
+    """A ``{{secrets/scope/key}}`` reference -> its value through the runtime; anything else unchanged."""
+    m = SECRET_REF.match(str(value or "").strip())
+    if not m:
+        return value
+    get = getattr(runtime, "secret", None)
+    return str(get(m.group(1), m.group(2)) or "") if get else ""
