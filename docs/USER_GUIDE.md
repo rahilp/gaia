@@ -16,6 +16,22 @@ You only ever need this app. Everything runs from here.
 
 Your roles show under your name in the sidebar. Ask an admin if one is missing.
 
+### Business owners and stewards
+
+Gaia follows the usual data-governance split:
+
+- **Business domain**: a business unit or subject area (Finance, Members, Operations) and the tables in it.
+- **Accountable owner**: one named person, usually a business leader, who answers for the domain's data and
+  signs off on what it means. They don't need Databricks or Gaia access. A department can't be the owner,
+  because someone has to be accountable.
+- **Stewards**: the people or Databricks groups who decide in Gaia for the owner, day to day. Using a group
+  means the work doesn't stop when one person is away.
+
+Admins set these in **Settings → Business owners**. Decisions that need the business go to the domain's
+stewards, and the review page shows the accountable owner. If the owner agreed by email or in a meeting, the
+steward ticks **"<owner> agreed outside Gaia"** before approving, and the sign-off is kept in the history.
+A table with no domain goes to its catalog owner, then to the Gaia admin.
+
 ## How each module works
 
 Every module page (**Column meanings**, **Data quality**, **Mapping**, **KPI library**) is a short set of
@@ -50,7 +66,9 @@ The **Review queue** has the same cards for everything in every module, one type
 - **Masked samples**: personal data is masked before you or the model see it.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
-**Send to owner** when only the business owner can answer.
+use **Owner / reassign** to send it to the business owner's stewards, hand it to someone else, or add a
+question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
+until a steward decides.
 
 ## Data quality
 
@@ -121,7 +139,8 @@ uses it from its next run, with no redeploy.
 | Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
 | Mapping & KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, and the BI tools Gaia reads. |
 | Notifications | Teams or Slack webhooks, as Databricks secret references like `{{secrets/gaia/teams_webhook}}`. Gaia never stores the webhook itself. |
-| People & roles | Who is an admin, engineer or owner, and for which tables. |
+| Business owners | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |
+| People & roles | Who is an admin, engineer or owner, and for which tables. Domain stewards get the owner role for their domain automatically. |
 | Modules | Install or remove Data quality, Mapping and KPIs. Removing asks you to type the module name; deleting its tables too asks for `purge <module>`. |
 | Grants | The grant script for the current scope, to copy or download. Gaia runs nothing itself. |
 | History | Who changed what and when, what each version changed, and one-click revert to any version. |

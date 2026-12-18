@@ -200,6 +200,7 @@ BUSY = {
     "bulk_approve": "Approving the confident items…",
     "reject": "Rejecting…",
     "send_to_owner": "Sending to the owner…",
+    "reassign": "Reassigning…",
     "ask": "Adding your note…",
     "certify": "Certifying…",
     "save_settings": "Saving…",
@@ -397,6 +398,26 @@ STATUS_WORD = {"succeeded": "Finished", "failed": "Failed", "running": "Running"
 
 MODULE_LABEL = {"core": "Meanings", "quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
 
+KIND_LABEL = {
+    "column_meaning": "Column meaning",
+    "dq_rule": "Quality rule",
+    "map_join": "Join",
+    "mapping": "Column mapping",
+    "map_artifact": "Generated code",
+    "kpi_candidate": "KPI found",
+    "kpi": "Certified KPI",
+}
+
+ITEM_STATUS = {
+    "proposed": "Waiting for review",
+    "needs_owner": "Waiting for the business owner",
+    "approved": "Approved",
+    "published": "Published",
+    "rejected": "Rejected",
+    "drifted": "Changed outside Gaia",
+    "superseded": "Replaced by a newer version",
+}
+
 STATUS_LABEL = {
     "SUCCEEDED": "✅ Succeeded",
     "FAILED": "❌ Failed",
@@ -509,7 +530,12 @@ def review_item() -> None:
                     "**Nothing is waiting for review.** New drafts appear here after Gaia's next run."
                 )
     with st.expander("Open an item by its id"):
-        t = st.selectbox("Type", list(ITEM_TYPES), index=list(ITEM_TYPES).index(current[0]) if current else 0)
+        t = st.selectbox(
+            "Kind",
+            list(ITEM_TYPES),
+            index=list(ITEM_TYPES).index(current[0]) if current else 0,
+            format_func=lambda k: KIND_LABEL.get(k, k.replace("_", " ").capitalize()),
+        )
         i = st.text_input("Item id", current[1] if current else "")
         if st.button("Open") and i:
             st.session_state["item"] = current = (t, i.strip())
@@ -523,13 +549,39 @@ def review_item() -> None:
         return
     row = d["row"]
     st.subheader(_item_heading(item_type, row, d["asset"]))
-    c = st.columns(3)
-    c[0].metric("Confidence", f"{float(row.get('confidence') or 0):.2f}")
-    c[1].metric("Status", row["status"])
-    who = row.get("assigned_to") or {"engineer": "Engineers", "owner": "Table owner"}.get(
-        str(row.get("assigned_role") or ""), "Anyone"
+    own = m.owner_of(str(d["asset"]))
+    owner_call = row["status"] == "needs_owner" or row.get("assigned_role") == "owner"
+    who = row.get("assigned_to") or ("Engineers" if not owner_call else own.reviewer)
+    facts = [
+        ("Confidence", f"{float(row.get('confidence') or 0):.0%}", ""),
+        (
+            "Status",
+            ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize()),
+            "",
+        ),
+        ("Waiting for", str(who).split("@")[0].replace(".", " ").replace("-", " ").title(), str(who))
+        if "@" in str(who)
+        else ("Waiting for", str(who), ""),
+    ]
+    if owner_call and own.owner:
+        extra = f"{own.domain}" + (f" · {own.owner_email}" if own.owner_email else "")
+        facts.append(("Business owner", own.owner, extra))
+    esc = html.escape
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(
+            f"<div><span>{esc(k)}</span><b>{esc(v)}</b>"
+            + (f"<small>{esc(x)}</small>" if x else "")
+            + "</div>"
+            for k, v, x in facts
+        )
+        + "</div>"
     )
-    c[2].metric("Waiting for", who)
+    if owner_call and not own.owner:
+        st.caption(
+            "No business domain covers this table yet, so it goes to the table's catalog owner. "
+            "Admins set domains, owners and stewards in Settings → Business owners."
+        )
     st.markdown("**Proposal**")
     _show_fields({k: row.get(k) for k in d["editable"]})
     if row.get("question_for_owner"):
@@ -575,6 +627,16 @@ def review_item() -> None:
         return
     st.divider()
     note = st.text_input("Note (optional)")
+    if owner_call and own.owner:
+        signed = st.checkbox(
+            f"{own.owner} agreed outside Gaia",
+            help="Record the owner's sign-off when they decided by email, chat or in a meeting.",
+        )
+        if signed:
+            how = st.text_input("How they agreed", placeholder="Email on Dec 18")
+            note = (
+                f"Owner sign-off: {own.owner}" + (f" ({how})" if how else "") + (f". {note}" if note else "")
+            )
     a, b, c2, d2 = st.columns(4)
     if a.button("Approve", type="primary"):
         _guard(m.approve, item_type, item_id, note=note or None)
@@ -591,11 +653,26 @@ def review_item() -> None:
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item"):
             _guard(m.reject, item_type, item_id, reason)
-    with d2.popover("Send to owner / ask"):
-        owner = st.text_input("Owner", row.get("assigned_to") or "", key="owner")
-        if st.button("Send to owner"):
-            _guard(m.send_to_owner, item_type, item_id, owner, note or None)
-        q = st.text_input("Question", key="question")
+    with d2.popover("Owner / reassign"):
+        options = list(dict.fromkeys([own.reviewer, *m.reviewers()]))
+        pick = st.selectbox(
+            "Who decides",
+            [*options, "Someone else…"],
+            index=options.index(str(row["assigned_to"])) if row.get("assigned_to") in options else 0,
+            help="Domain stewards and people with the owner role. They need access to this app.",
+        )
+        if pick == "Someone else…":
+            pick = st.text_input("Databricks user or group", key="owner_other")
+        if row["status"] == "needs_owner":
+            if st.button("Reassign", type="primary") and pick:
+                _guard(m.reassign, item_type, item_id, pick)
+                _RUN.clear()
+                st.rerun()
+        elif st.button("Send to the owner", type="primary") and pick:
+            _guard(m.send_to_owner, item_type, item_id, pick, note or None)
+            _RUN.clear()
+            st.rerun()
+        q = st.text_input("Question for the owner", key="question")
         if st.button("Add question") and q:
             _guard(m.ask, item_type, item_id, q)
     with st.expander("History"):
@@ -1853,6 +1930,7 @@ SECTION_LABEL = {
     "mapping": "Mapping",
     "semantics": "KPIs and BI tools",
     "databricks": "Review notifications",
+    "ownership": "Business owners",
 }
 
 
@@ -1934,6 +2012,62 @@ def _finish_setup() -> None:
     st.caption("Everyone else: ask your Gaia admin to finish setup.")
 
 
+def _owners_tab(m: Any) -> None:
+    o = m.ownership()
+    st.markdown(
+        "Group tables into **business domains**. Each domain names the **accountable owner** (the business "
+        "leader answerable for the data, who doesn't need Databricks) and its **stewards** (the people or "
+        "Databricks groups who decide in Gaia for that owner). Owner decisions go to the stewards."
+    )
+    covered = o["tables"] - len(o["uncovered"])
+    st.caption(
+        f"{covered} of {o['tables']} tables have a domain. Tables without one go to their catalog owner, "
+        "then to the Gaia admin. Put more specific patterns first: the first match wins."
+    )
+    rows = [
+        {**d, "tables": ", ".join(d["tables"]), "stewards": ", ".join(d["stewards"])} for d in o["domains"]
+    ] or [{"name": "", "tables": "", "owner": "", "owner_email": "", "stewards": ""}]
+    with st.form("owners", border=False):
+        edited = st.data_editor(
+            pd.DataFrame(rows, columns=["name", "tables", "owner", "owner_email", "stewards"]),
+            num_rows="dynamic",
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "name": st.column_config.TextColumn(
+                    "Domain", help="Business unit or data domain, like Finance."
+                ),
+                "tables": st.column_config.TextColumn(
+                    "Tables", help="Comma-separated patterns, like gaia_demo.pos.*", width="medium"
+                ),
+                "owner": st.column_config.TextColumn(
+                    "Accountable owner", help="Name and title, like Dana Lee, VP Finance."
+                ),
+                "owner_email": st.column_config.TextColumn("Owner email"),
+                "stewards": st.column_config.TextColumn(
+                    "Stewards",
+                    help="Databricks users or groups who decide in Gaia, comma-separated.",
+                    width="medium",
+                ),
+            },
+        )
+        note = st.text_input("Note (optional)", key="owners_note", placeholder="Why this change")
+        saved = st.form_submit_button("Save domains", type="primary")
+    if saved:
+        try:
+            with st.spinner("Saving domains…"):
+                moved = m.save_ownership(edited.fillna("").to_dict("records"), note)
+        except settings_svc.SettingsError as e:
+            st.error("Check the domains: " + "; ".join(e.fields.values() or [str(e)]))
+        except (PermissionError, ValueError) as e:
+            st.error(str(e))
+        else:
+            st.success(f"Saved. {moved} waiting decision(s) moved to their stewards." if moved else "Saved.")
+    if o["uncovered"]:
+        with st.expander(f"Tables without a domain ({len(o['uncovered'])})"):
+            st.code("\n".join(o["uncovered"]), language=None)
+
+
 def settings() -> None:
     m = _model()
     _header("Admin", "Settings", "Everything Gaia does is set here. Jobs use a change from their next run.")
@@ -1953,6 +2087,7 @@ def settings() -> None:
             "Quality",
             "Mapping & KPIs",
             "Notifications",
+            "Business owners",
             "People & roles",
             "Modules",
             "Grants",
@@ -2195,6 +2330,8 @@ def settings() -> None:
 
         _settings_form(m, "quality", "Quality incidents", saved, incidents, key="quality_notify")
     with tabs[7]:
+        _owners_tab(m)
+    with tabs[8]:
         _table(
             _df(s["roles"], ["principal", "role", "scope_pattern", "created_by"]),
             hide_index=True,
@@ -2222,9 +2359,9 @@ def settings() -> None:
                 _RUN.clear()
                 st.rerun()
         st.caption("Roles from the install file come back on each setup; roles granted here stay.")
-    with tabs[8]:
-        _modules_tab(m, s)
     with tabs[9]:
+        _modules_tab(m, s)
+    with tabs[10]:
         st.caption(
             f"Grants for Gaia's jobs ({m.job_principal()}) and the review app, for the current scope. "
             "Review them, then run them as a metastore or catalog admin. Gaia runs nothing itself."
@@ -2232,7 +2369,7 @@ def settings() -> None:
         script = m.grant_script()
         st.code(script, language="sql")
         st.download_button("Download grant script", script, "gaia_grants.sql", "text/plain")
-    with tabs[10]:
+    with tabs[11]:
         _history_tab(m)
 
 

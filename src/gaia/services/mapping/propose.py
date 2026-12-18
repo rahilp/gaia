@@ -20,6 +20,7 @@ from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joi
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
 from gaia.services.masking import column_is_sensitive, mask_top_values
+from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
 PURPOSE = "mappings"
@@ -357,10 +358,7 @@ def propose_project(
     sources = load_sources(g, project)
     cands = retrieve(g, gateway, project, sources)
     driving = driving_source(project, cands)
-    owner = next(
-        (str(a["owner"]) for a in g.store.select("gaia_assets", {"asset_id": driving}) if a.get("owner")),
-        g.admin_principal(),
-    )
+    owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)
     stats.unjoined += unjoined

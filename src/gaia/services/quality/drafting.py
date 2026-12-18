@@ -17,6 +17,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
 from gaia.services.masking import column_is_sensitive, mask_value
+from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
 from gaia.services.quality.baseline import Draft, baseline_rules
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
@@ -273,7 +274,7 @@ def draft_table(
             d.rule.id = f"{d.rule.id}_{n + 1}"
     stats.baseline += len(kept)
     stats.ai += len(ai)
-    owner = str(asset_row.get("owner") or g.admin_principal())
+    owner = reviewer_for(g, asset.asset_id)
     proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1" if ai else "rule:baseline"
     # baseline and AI rules are written with their own proposer
     propose(g, asset, schema, kept, proposed_by="rule:baseline", owner=owner, stats=stats)
@@ -340,14 +341,7 @@ def import_yaml(g: Gaia, text: str, actor: str) -> DraftStats:
             stats.errors.append(f"{d.rule.id}: {err}")
             continue
         drafts.append(d)
-    owner = next(
-        (
-            str(a.get("owner"))
-            for a in g.store.select("gaia_assets", {"asset_id": asset.asset_id})
-            if a.get("owner")
-        ),
-        g.admin_principal(),
-    )
+    owner = reviewer_for(g, asset.asset_id)
     propose(
         g,
         asset,

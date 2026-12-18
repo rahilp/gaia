@@ -139,6 +139,13 @@ CSS = f"""
   .gaia-steptitle {{ font-size: 1.45rem; font-weight: 700; color: {INK}; margin: 2px 0 4px 0; }}
   .gaia-why {{ color: {MUTED}; font-size: 0.98rem; margin-bottom: 0.6rem; }}
   /* review cards (D-068) */
+  .gaia-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px;
+      margin: 4px 0 8px; font-family: inherit; }}
+  .gaia-facts > div {{ border: 1px solid {BORDER}; border-radius: 12px; padding: 12px 16px; background: {SURFACE}; }}
+  .gaia-facts span {{ display: block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em;
+      text-transform: uppercase; color: {MUTED}; margin-bottom: 6px; }}
+  .gaia-facts b {{ display: block; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }}
+  .gaia-facts small {{ display: block; margin-top: 3px; color: {MUTED}; font-size: 0.8rem; overflow-wrap: anywhere; }}
   .gaia-card {{ padding: 2px 2px 4px; }}
   .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; line-height: 1.4; }}
   .gaia-card-sub {{ color: {MUTED}; font-size: 0.86rem; line-height: 1.45; margin-top: 3px; }}

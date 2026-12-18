@@ -30,6 +30,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.candidates import cosine, dice, tokens
+from gaia.services.ownership import reviewer_for
 from gaia.services.semantics.sql import SQLCheckError, check_measure, variant_sql
 
 PURPOSE = "kpi_differences"
@@ -390,8 +391,7 @@ def model_context(g: Gaia, c: Cluster) -> dict[str, Any]:
 
 
 def _owner(g: Gaia, asset: str) -> str:
-    rows = g.store.select("gaia_assets", {"asset_id": asset})
-    return str((rows[0].get("owner") if rows else None) or g.admin_principal())
+    return reviewer_for(g, asset)
 
 
 def _variants_hash(variants: list[dict[str, Any]]) -> str:

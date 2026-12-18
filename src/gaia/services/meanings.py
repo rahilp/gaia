@@ -15,6 +15,7 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ def _signature(asset_row: dict[str, Any], packet: ContextPacket) -> str:
 
 
 def _owner_for(g: Gaia, asset_row: dict[str, Any]) -> str:
-    return str(asset_row.get("owner") or g.admin_principal())
+    return reviewer_for(g, str(asset_row["asset_id"]))
 
 
 def _columns_to_infer(schema: TableSchema, current: dict[str, dict[str, Any]], force: bool) -> list[str]:

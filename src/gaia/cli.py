@@ -180,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             g.store,
             bulk_min_confidence=g.cfg.review.bulk_approve_min_confidence,
             on_approved=auto_publish_hook(g),
+            domains=lambda: g.cfg.ownership.domains,
         )
         if args.cmd == "queue":
             rows = rv.queue(module=args.module, role=args.role, min_confidence=args.min_confidence)
@@ -245,7 +246,7 @@ def _semantics(g: Any, args: argparse.Namespace) -> int:
                     definition=defs.get(name.strip()),
                 )
             )
-        rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
+        rv = ReviewService(g.store, on_approved=auto_publish_hook(g), domains=lambda: g.cfg.ownership.domains)
         actor = Actor(name=args.actor, groups=[x for x in args.groups.split(",") if x])
         rows = certify(g, rv, args.candidate, actor, choices, note=args.note)
         _print(

@@ -23,6 +23,7 @@ from gaia.services import settings as settings_svc
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.masking import column_is_sensitive, mask_top_values
+from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, ReviewService
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
@@ -186,6 +187,12 @@ def on_approved_hook(g: Gaia) -> Any:
     return auto_publish_hook(g)
 
 
+def _split(v: Any) -> list[str]:
+    if isinstance(v, list | tuple):
+        return [str(x).strip() for x in v if str(x).strip()]
+    return [x.strip() for x in str(v or "").replace("\n", ",").split(",") if x.strip()]
+
+
 @dataclass
 class AppModel:
     g: Gaia
@@ -197,6 +204,7 @@ class AppModel:
             self.g.store,
             bulk_min_confidence=self.g.cfg.review.bulk_approve_min_confidence,
             on_approved=on_approved_hook(self.g),
+            domains=lambda: self.g.cfg.ownership.domains,
         )
 
     # -- who and what ------------------------------------------------------------------------------
@@ -1159,6 +1167,70 @@ class AppModel:
             after={"job": job, "run_id": run_id},
         )
         return run_id
+
+    # -- business ownership (D-074) -----------------------------------------------------------------
+    def ownership(self) -> dict[str, Any]:
+        """Domains, plus the in-scope tables no domain covers yet."""
+        domains = [d.model_dump() for d in self.g.cfg.ownership.domains]
+        uncovered = [a for a in self.assets() if domain_for(self.g, a) is None]
+        return {"domains": domains, "uncovered": uncovered, "tables": len(self.assets())}
+
+    def owner_of(self, asset: str) -> Ownership:
+        return owner_for(self.g, asset)
+
+    def save_ownership(self, domains: list[dict[str, Any]], note: str = "") -> int:
+        """Save the domains, then send waiting items to their domain's stewards. Returns how many moved."""
+        clean = [
+            {
+                "name": str(d.get("name") or "").strip(),
+                "tables": _split(d.get("tables")),
+                "owner": str(d.get("owner") or "").strip(),
+                "owner_email": str(d.get("owner_email") or "").strip() or None,
+                "stewards": _split(d.get("stewards")),
+            }
+            for d in domains
+            if any(str(v or "").strip() for v in d.values())
+        ]
+        need = {
+            "name": "a domain name",
+            "tables": "table patterns",
+            "owner": "an accountable owner",
+            "stewards": "stewards",
+        }
+        for i, d in enumerate(clean, 1):
+            missing = [label for k, label in need.items() if not d[k]]
+            if missing:
+                raise ValueError(f"Row {i} ({d['name'] or 'unnamed'}) needs {' and '.join(missing)}.")
+        names = [str(d["name"]).lower() for d in clean]
+        if len(names) != len(set(names)):
+            raise ValueError("Each domain needs its own name.")
+        self.save_settings("ownership", {"domains": clean}, note)
+        return self.route_to_stewards()
+
+    def route_to_stewards(self) -> int:
+        """Reassign waiting owner decisions whose domain stewards changed."""
+        moved = 0
+        for r in self.review.queue():
+            if r["status"] != "needs_owner" and r.get("assigned_role") != "owner":
+                continue
+            want = owner_for(self.g, str(r["asset"])).reviewer
+            if r.get("assigned_to") != want:
+                self.review.reassign(
+                    r["item_type"], r["item_id"], self.actor, assigned_to=want, role=Role.OWNER
+                )
+                moved += 1
+        return moved
+
+    def reassign(self, item_type: str, item_id: str, to: str) -> Row:
+        if not to.strip():
+            raise ValueError("Pick who should decide.")
+        return self.review.reassign(item_type, item_id, self.actor, assigned_to=to.strip(), role=Role.OWNER)
+
+    def reviewers(self) -> list[str]:
+        """People and groups who can decide for owners: domain stewards and owner-role holders."""
+        out = {s for d in self.g.cfg.ownership.domains for s in d.stewards}
+        out |= {str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "owner"})}
+        return sorted(out, key=str.lower)
 
     def add_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

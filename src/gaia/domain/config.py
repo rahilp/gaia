@@ -201,6 +201,20 @@ class DatabricksConfig(BaseModel):
     app_url: str = ""
 
 
+class Domain(BaseModel):
+    """A business data domain (D-074): who is accountable for its tables, and who decides in Gaia for them."""
+
+    name: str = Field(min_length=1)
+    tables: list[str] = Field(min_length=1)
+    owner: str = Field(min_length=1)
+    owner_email: str | None = None
+    stewards: list[str] = Field(min_length=1)
+
+
+class OwnershipConfig(BaseModel):
+    domains: list[Domain] = Field(default_factory=list)
+
+
 class RoleGrant(BaseModel):
     principal: str
     role: Literal["admin", "engineer", "owner", "viewer"]
@@ -223,6 +237,7 @@ class GaiaConfig(BaseModel):
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
+    ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -252,6 +267,7 @@ EDITABLE: dict[str, set[str] | None] = {
     },
     "privacy": {"send_samples", "mask_pii", "max_sample_values", "honor_platform_pii_tags"},
     "review": None,
+    "ownership": None,
     "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
     "quality": {
         "max_dryrun_fail_rate",

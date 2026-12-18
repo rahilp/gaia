@@ -27,6 +27,7 @@ from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
 
 log = logging.getLogger(__name__)
@@ -369,14 +370,7 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
         f"{report['checks'].get('row_count', {}).get('driving_rows', 0):,} in {AssetRef.parse(plan.driving).table}",
     ]
     ev += plan.warnings[:3]
-    owner = next(
-        (
-            str(a["owner"])
-            for a in g.store.select("gaia_assets", {"asset_id": plan.driving})
-            if a.get("owner")
-        ),
-        g.admin_principal(),
-    )
+    owner = reviewer_for(g, plan.driving)
     row = {
         "artifact_id": aid,
         "project_id": project.project_id,

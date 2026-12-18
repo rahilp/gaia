@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
+from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor
 from gaia.services import items
@@ -37,10 +38,12 @@ class ReviewService:
         *,
         bulk_min_confidence: float = 0.9,
         on_approved: OnApproved | None = None,
+        domains: Callable[[], list[Domain]] | None = None,
     ) -> None:
         self.store = store
         self.bulk_min_confidence = bulk_min_confidence
         self.on_approved = on_approved
+        self.domains = domains or (lambda: [])
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None) -> set[Role]:
@@ -52,6 +55,12 @@ class ReviewService:
             pattern = str(r.get("scope_pattern") or "*").lower()
             if asset is None or fnmatch.fnmatch(str(asset).lower(), pattern):
                 out.add(Role(r["role"]))
+        # domain stewards review their domain's tables (D-074)
+        for d in self.domains():
+            if {s.lower() for s in d.stewards} & principals and (
+                asset is None or any(fnmatch.fnmatch(str(asset).lower(), p.lower()) for p in d.tables)
+            ):
+                out.add(Role.OWNER)
         return out
 
     def _require(self, actor: Actor, row: Row, item_type: str, *, action: str) -> set[Role]:

@@ -9,6 +9,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.ownership import reviewer_for
 from gaia.services.publish import comment_text, text_hash
 
 DRIFT = "gaia:drift"
@@ -61,8 +62,7 @@ def detect_item_drift(g: Gaia, item_type: str, row: Row, live_value: str | None)
         check=row["status"] == Status.PUBLISHED.value,
     )
     name, desc = _split_comment(g.cfg.publish.comment_template, live_value, row["business_name"])
-    asset_rows = g.store.select("gaia_assets", {"asset_id": row["asset_id"]})
-    owner = (asset_rows[0].get("owner") if asset_rows else None) or g.admin_principal()
+    owner = reviewer_for(g, row["asset_id"])
     proposal = dict(row)
     proposal.update(
         business_name=name,
