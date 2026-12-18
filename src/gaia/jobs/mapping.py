@@ -22,8 +22,9 @@ def job_codegen(g: Gaia, *, projects: list[str] | None = None) -> Any:
 
 
 def propose_main(argv: list[str] | None = None) -> None:
-    g, _ = _build(argv)
-    print(job_propose(g))
+    """``--project`` comes from the job parameter the app sets when it creates a project (D-063)."""
+    g, a = _build(argv)
+    print(job_propose(g, projects=[a.project] if a.project.strip() else None))
 
 
 def codegen_main(argv: list[str] | None = None) -> None:

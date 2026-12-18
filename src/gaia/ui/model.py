@@ -25,6 +25,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.masking import column_is_sensitive, mask_top_values
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, ReviewService
+from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
 SCREENS = [
     "Home",
@@ -367,7 +368,7 @@ class AppModel:
         mods = {"core", *self.installed()}
         return [j for j in RUNNABLE_JOBS if j.module in mods]
 
-    def start_job(self, job: str) -> str | None:
+    def start_job(self, job: str, params: dict[str, str] | None = None) -> str | None:
         """Start a GAIA job now. Engineers and admins only; recorded in the audit log.
 
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
@@ -375,7 +376,7 @@ class AppModel:
             raise PermissionError("engineers and admins can start GAIA jobs")
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a GAIA job for an installed module")
-        run_id = self.g.runtime.trigger_job(job)
+        run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -383,7 +384,7 @@ class AppModel:
             entity_type="job",
             entity_id=job,
             action="start",
-            after={"run_id": run_id},
+            after={"run_id": run_id, **({"params": params} if params else {})},
         )
         return run_id
 
@@ -430,20 +431,145 @@ class AppModel:
     def generate_code(self) -> str | None:
         return self.start_job("gaia-map-codegen")
 
+    # -- New mapping project (D-063) ---------------------------------------------------------------
+    def can_create_mapping_project(self) -> bool:
+        """The same roles that start GAIA's jobs: creating a project starts ``gaia-map-propose``."""
+        return self.can_run_jobs()
+
     def mapping_sources(self) -> list[str]:
         """Tables a mapping project can use: discovered, in-scope assets."""
         return sorted(str(a["asset_id"]) for a in self.g.store.select("gaia_assets", {"in_scope": True}))
 
-    def create_mapping_project(self, name: str, target_yaml: str, sources: list[str]) -> Row:
-        """Create (or update) a mapping project from the app. Engineers and admins only."""
-        from gaia.services.mapping.project import create_project
+    def mapping_source_options(self) -> list[dict[str, Any]]:
+        """Each discovered table with what helps choose it: its description from the catalog, its owner,
+        size, how many of its columns have an approved meaning, and its latest quality score."""
+        s = self.g.store
+        scores: dict[str, float] = {}
+        if s.table_exists("gaia_dq_scores"):
+            for r in s.select("gaia_dq_scores", order_by="scored_at"):
+                if r.get("overall") is not None:
+                    scores[str(r["asset_id"])] = float(r["overall"])
+        meanings = Counter(
+            (str(r["asset_id"]), r["status"] in ("approved", "published"))
+            for r in s.select("gaia_column_meanings", {"is_current": True})
+        )
+        out = []
+        for a in s.select("gaia_assets", {"in_scope": True}, order_by="asset_id"):
+            aid = str(a["asset_id"])
+            done, todo = meanings[(aid, True)], meanings[(aid, False)]
+            out.append(
+                {
+                    "asset_id": aid,
+                    "business_name": str(a.get("table_comment") or "").strip(),
+                    "owner": a.get("owner"),
+                    "rows": a.get("row_count_est"),
+                    "quality": scores.get(aid),
+                    "meanings_ready": f"{done} of {done + todo}" if done + todo else None,
+                }
+            )
+        return out
 
-        if not self.can_run_jobs():
-            raise PermissionError("engineers and admins can create mapping projects")
+    def target_location(self, target: str) -> str:
+        """Where the approved code will create the target. Raises ValueError, saying exactly what to set,
+        when ``mapping.target_schema`` isn't configured."""
+        schema = (self.g.cfg.mapping.target_schema or "").strip()
+        if not schema:
+            raise ValueError(
+                "GAIA doesn't know where to create mapped tables yet. An admin sets the target schema in "
+                "Settings → Mapping & KPIs → Target schema (catalog.schema, for example main.gaia_targets), "
+                "or in gaia.yaml under mapping: target_schema."
+            )
+        return f"{schema}.{target}" if target else f"{schema}.<target name>"
+
+    def create_mapping_project(self, name: str, target_yaml: str, sources: list[str]) -> dict[str, Any]:
+        """Create (or update) a mapping project the way ``gaia map-create`` does, then start
+        ``gaia-map-propose`` for it. Writes GAIA state only: nothing is created in the customer's schemas
+        until generated code is approved."""
+        from gaia.services.mapping.project import create_project
+        from gaia.ui.target_form import check_target
+
+        if not self.can_create_mapping_project():
+            raise PermissionError("engineers and admins create mapping projects")
         if not name.strip():
-            raise ValueError("give the project a name")
-        p = create_project(self.g, name.strip(), target_yaml, sources, self.actor.name)
-        return {"project_id": p.project_id, "name": p.name}
+            raise ValueError("Give the project a name.")
+        check = check_target(target_yaml)
+        if not check.ok:
+            raise ValueError(" ".join(i.message for i in check.errors))
+        assert check.model is not None
+        self.target_location(check.model.target)  # blocks creation until target_schema is set
+        if not sources:
+            raise ValueError("Pick at least one source table.")
+        try:
+            p = create_project(self.g, name.strip(), target_yaml, sources, self.actor.name)
+        except ValueError as e:
+            if "not a discovered asset" in str(e):
+                bad = str(e).split("source ", 1)[-1].split(" is not", 1)[0]
+                raise ValueError(
+                    f"{bad} isn't a table GAIA has found. Pick tables from the list, or add its schema to the "
+                    "scope and run Find and describe tables first."
+                ) from e
+            raise
+        run_id = self.propose_project(p.project_id)
+        return {"project_id": p.project_id, "name": p.name, "run_id": run_id}
+
+    def propose_project(self, project_id: str) -> str | None:
+        """Start ``gaia-map-propose`` for one project and remember the run on the project's audit trail."""
+        run_id = self.start_job("gaia-map-propose", {"project": project_id})
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="map_project",
+            entity_id=project_id,
+            action="propose_requested",
+            after={"run_id": run_id, "job": "gaia-map-propose"},
+        )
+        return run_id
+
+    def propose_status(self, project_id: str) -> dict[str, Any]:
+        """The latest propose run for a project: ``not_started``, ``not_deployed``, ``queued``, ``running``,
+        ``done`` or ``failed`` (with the error). The platform's run state comes first; GAIA's own run
+        record fills in the error text and covers the local adapter."""
+        s = self.g.store
+        asks = s.select(
+            "gaia_audit_log",
+            {"entity_type": "map_project", "entity_id": project_id, "action": "propose_requested"},
+            order_by="event_at DESC",
+            limit=1,
+        )
+        if not asks:
+            return {"state": "not_started"}
+        ask = asks[0]
+        run_id = (_loads(ask.get("after_json"), {}) or {}).get("run_id")
+        if not run_id:
+            return {
+                "state": "not_deployed",
+                "detail": "The gaia-map-propose job isn't deployed, or the app isn't allowed to run it. "
+                "Deploy the Mapping bundle (platforms/databricks/mapping) with app_principal set.",
+            }
+        out: dict[str, Any] = {"state": "queued", "run_id": run_id, "requested_at": ask["event_at"]}
+        run_status = getattr(self.g.runtime, "run_status", None)
+        platform = run_status(run_id) if callable(run_status) else None
+        if platform:
+            out.update(platform)
+        after = [
+            r
+            for r in s.select("gaia_runs", {"job": "gaia-map-propose"}, order_by="started_at DESC", limit=5)
+            if str(r.get("started_at") or "") >= str(ask["event_at"])[:19]
+        ]
+        if after:
+            first = after[-1]  # the earliest GAIA run since the request
+            if first["status"] == "failed":
+                out["state"] = "failed"
+                out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
+            elif not platform:
+                out["state"] = {"running": "running", "succeeded": "done"}.get(str(first["status"]), "queued")
+        return out
+
+    def project_proposals(self, project_id: str) -> list[Row]:
+        """The project's current mappings and joins, as they land."""
+        w = self.mapping_workbench(project_id)
+        return [*w["mappings"], *w["joins"]]
 
     # -- KPI library -------------------------------------------------------------------------------
     def kpi_library(self) -> dict[str, Any]:
@@ -702,29 +828,10 @@ class AppModel:
         )
 
 
-TARGET_TYPES = ["string", "int", "bigint", "double", "decimal(18,2)", "date", "timestamp", "boolean"]
-
-
 def target_yaml_from_rows(target: str, description: str, rows: list[dict[str, Any]]) -> str:
-    """The target model YAML (as ``gaia map-create`` takes it) from the app's column grid."""
-    import yaml
-
-    cols = []
-    for r in rows:
-        name = str(r.get("name") or "").strip()
-        if not name:
-            continue
-        col: dict[str, Any] = {"name": name, "type": str(r.get("type") or "string")}
-        if r.get("required"):
-            col["required"] = True
-        if r.get("business_key"):
-            col["business_key"] = True
-        if str(r.get("description") or "").strip():
-            col["description"] = str(r["description"]).strip()
-        cols.append(col)
+    """Kept for callers of the first version of the form; the form now uses ``gaia.ui.target_form``."""
     if not target.strip():
         raise ValueError("name the target table")
-    if not cols:
+    if not any(str(r.get("name") or "").strip() for r in rows):
         raise ValueError("add at least one target column")
-    doc = {"target": target.strip(), "description": description.strip(), "columns": cols}
-    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    return yaml_from_rows(target, description, rows)

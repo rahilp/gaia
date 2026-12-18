@@ -155,3 +155,7 @@ class LocalRuntime:
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
         self.triggered.append((job_name, params))
         return f"local-{len(self.triggered)}"
+
+    def run_status(self, run_id: str) -> dict[str, str] | None:
+        """Locally nothing runs a triggered job; GAIA's own run records give the state."""
+        return None

@@ -28,7 +28,9 @@ def main() -> int:
     pyproject = ROOT / "pyproject.toml"
     original = pyproject.read_text()
     base = next(ln.split('"')[1] for ln in original.splitlines() if ln.startswith("version = "))
-    stamped = original.replace(f'version = "{base}"', f'version = "{base}+b{time.strftime("%Y%m%d%H%M%S")}"', 1)
+    stamped = original.replace(
+        f'version = "{base}"', f'version = "{base}+b{time.strftime("%Y%m%d%H%M%S")}"', 1
+    )
     try:
         pyproject.write_text(stamped)
         subprocess.run(cmd, check=True)

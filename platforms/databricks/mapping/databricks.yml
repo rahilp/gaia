@@ -75,9 +75,18 @@ resources:
       permissions:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       max_concurrent_runs: 1
+      queue: { enabled: true }         # a project created while another proposes waits its turn
+      parameters:
+        - { name: project, default: "" }   # set by the app for a new project; empty = every project
       tasks:
         - task_key: propose
-          python_wheel_task: { package_name: gaia, entry_point: mapping_propose, parameters: *params }
+          python_wheel_task:
+            package_name: gaia
+            entry_point: mapping_propose
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}",
+                         "--chat-endpoint", "${var.chat_endpoint}", "--embed-endpoint", "${var.embed_endpoint}",
+                         "--project", "{{job.parameters.project}}"]
           environment_key: default
       environments: *env
 

@@ -49,3 +49,24 @@ class DatabricksRuntime:
         if run_id is None and getattr(waiter, "response", None) is not None:
             run_id = waiter.response.run_id
         return str(run_id) if run_id is not None else None
+
+    def run_status(self, run_id: str) -> dict[str, str] | None:
+        """A job run's state in plain terms: queued, running, done or failed (with the platform's message)."""
+        if not str(run_id).isdigit():
+            return None
+        try:
+            run = self.w.jobs.get_run(run_id=int(run_id))
+        except Exception as e:  # the app may not be allowed to read the run; the caller falls back
+            log.warning("couldn't read run %s: %s", run_id, e)
+            return None
+        state = getattr(run, "state", None)
+        life = str(getattr(getattr(state, "life_cycle_state", None), "value", "") or "")
+        result = str(getattr(getattr(state, "result_state", None), "value", "") or "")
+        message = str(getattr(state, "state_message", "") or "")
+        if life in ("QUEUED", "PENDING", "BLOCKED", "WAITING_FOR_RETRY"):
+            return {"state": "queued"}
+        if life in ("RUNNING", "TERMINATING"):
+            return {"state": "running"}
+        if result == "SUCCESS":
+            return {"state": "done"}
+        return {"state": "failed", "detail": message or f"{life} {result}".strip()}

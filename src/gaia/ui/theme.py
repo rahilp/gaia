@@ -145,6 +145,8 @@ CSS = f"""
       font-weight: 600; margin-right: 6px; background: {SURFACE}; color: {MUTED}; border: 1px solid {BORDER}; }}
   .gaia-chip.hi {{ background: #E3F7EC; color: #15803D; border-color: #BFE9CF; }}
   .gaia-chip.mid {{ background: #FFF6DB; color: #8A6100; border-color: #F5E2A6; }}
+  .gaia-err {{ color: #B0124A; background: #FDE7EF; border-radius: 8px; padding: 6px 10px; margin: 4px 0;
+      font-size: 0.9rem; }}
   .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
 </style>
 """

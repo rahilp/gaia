@@ -595,36 +595,199 @@ def _run_button(m: Any, job: str, label: str) -> None:
         _start(m, job, label)
 
 
-def _new_mapping_project(m: Any) -> None:
-    from gaia.ui.model import TARGET_TYPES, target_yaml_from_rows
+def _source_label(o: dict[str, Any]) -> str:
+    parts = [_short(o["asset_id"])]
+    if o.get("business_name"):
+        parts[0] += f" — {o['business_name']}"
+    extra = []
+    if o.get("quality") is not None:
+        extra.append(f"quality {float(o['quality']):.0%}")
+    if o.get("meanings_ready"):
+        extra.append(f"meanings {o['meanings_ready']}")
+    if o.get("rows"):
+        extra.append(f"{int(o['rows']):,} rows")
+    return parts[0] + (f"  ·  {' · '.join(extra)}" if extra else "")
 
-    st.markdown("Describe the table you want, pick the source tables, and GAIA proposes how to fill it.")
-    name = st.text_input("Project name", key="np_name")
-    target = st.text_input("Target table name", key="np_target")
-    desc = st.text_input("What one row of the target means", key="np_desc")
-    sources = st.multiselect("Source tables", m.mapping_sources(), key="np_sources")
-    st.markdown("**Target columns**")
-    grid = st.data_editor(
-        pd.DataFrame(
-            [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}]
-        ),
-        num_rows="dynamic",
-        hide_index=True,
-        key="np_cols",
-        column_config={
-            "type": st.column_config.SelectboxColumn("type", options=TARGET_TYPES),
-            "business_key": st.column_config.CheckboxColumn("business key"),
-        },
+
+def _issues(messages: list[str]) -> None:
+    for msg in messages:
+        st.markdown(f'<div class="gaia-err">{html.escape(msg)}</div>', unsafe_allow_html=True)
+
+
+def _new_mapping_project(m: AppModel) -> None:
+    """D-063: the project form. The builder and the YAML are one target model: the YAML view always shows
+    what the builder holds, and pasted or uploaded YAML loads into the builder."""
+    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, rows_from_model, yaml_from_rows
+
+    ss = st.session_state
+    ss.setdefault(
+        "np_rows",
+        [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}],
     )
-    if st.button("Create project and propose mappings", type="primary"):
-        try:
-            text = target_yaml_from_rows(target, desc, grid.to_dict("records"))
-        except ValueError as e:
-            st.error(str(e))
-            return
-        if _guard(m.create_mapping_project, name, text, sources):
-            st.success(f"Created {name}.")
-            _start(m, "gaia-map-propose", "Propose mappings")
+    ss.setdefault("np_grid", 0)
+    st.markdown("Describe the table you want and pick its sources. GAIA proposes how to fill every column.")
+    name = st.text_input("Project name", key="np_name", placeholder="e.g. Customer 360")
+    opts = {o["asset_id"]: o for o in m.mapping_source_options()}
+    sources = st.multiselect(
+        "Source tables",
+        list(opts),
+        format_func=lambda a: _source_label(opts[a]),
+        key="np_sources",
+        placeholder="Search tables by name…",
+        help="Tables GAIA has found in scope. Quality is the latest data quality score; meanings shows how many "
+        "columns already have an approved meaning, which makes proposals better.",
+    )
+    if not opts:
+        st.caption("GAIA hasn't found any tables yet. Run Column meanings → Find and describe first.")
+    st.markdown("**Target table**")
+    build, paste = st.tabs(["Build it", "Paste or upload YAML"])
+    with paste:
+        up = st.file_uploader("Upload a target model (.yaml)", type=["yaml", "yml"], key="np_upload")
+        pasted = st.text_area(
+            "Or paste it here",
+            key="np_paste",
+            height=220,
+            placeholder="target: customer\ndescription: One row per customer\ncolumns:\n"
+            "  - { name: customer_id, type: string, required: true, business_key: true }",
+        )
+        source_text = up.getvalue().decode("utf-8", "replace") if up is not None else pasted
+        if st.button("Load into the builder", key="np_load", disabled=not source_text.strip()):
+            chk = check_target(source_text)
+            if chk.model is not None and chk.ok:
+                ss["np_rows"] = rows_from_model(chk.model)
+                ss["np_target"] = chk.model.target
+                ss["np_desc"] = chk.model.description or ""
+                ss["np_grid"] += 1
+                st.rerun()
+            ss["np_paste_errors"] = [i.message for i in chk.errors]
+        _issues(ss.pop("np_paste_errors", []))
+        st.caption("Same format as `gaia map-create` reads (see demo/targets/customer.yaml).")
+    with build:
+        target = st.text_input("Target table name", key="np_target", placeholder="e.g. customer")
+        slot_target = st.container()
+        desc = st.text_input("What one row means", key="np_desc", placeholder="e.g. One row per customer")
+        grid = st.data_editor(
+            pd.DataFrame(ss["np_rows"], columns=COLUMNS),
+            num_rows="dynamic",
+            hide_index=True,
+            width="stretch",
+            key=f"np_cols_{ss['np_grid']}",
+            column_config={
+                "name": st.column_config.TextColumn("Column", required=True),
+                "type": st.column_config.SelectboxColumn("Type", options=TARGET_TYPES, required=True),
+                "required": st.column_config.CheckboxColumn("Required"),
+                "business_key": st.column_config.CheckboxColumn("Business key"),
+                "description": st.column_config.TextColumn("Description", width="large"),
+            },
+        )
+        slot_cols = st.container()
+    rows = grid.to_dict("records")
+    text = yaml_from_rows(target, desc, rows)
+    touched = bool(target.strip()) or any(str(r.get("name") or "").strip() for r in rows)
+    chk = check_target(text)
+    if touched:
+        with slot_target:
+            _issues(chk.at("target"))
+        with slot_cols:
+            _issues(chk.at("columns") + chk.at("column"))
+            for w in chk.warnings:
+                st.warning(w.message, icon=":material/key:")
+    with paste, st.expander("The target as YAML (what the builder holds now)"):
+        st.code(text, language="yaml")
+        st.download_button("Download", text, file_name=f"{target or 'target'}.yaml", key="np_dl")
+    st.markdown("**Where it will be created**")
+    location_ok = True
+    try:
+        loc = m.target_location(target.strip() if chk.ok else "")
+        st.markdown(
+            f"`{loc}` <span class='gaia-meta'>· created only when you approve the generated code</span>",
+            unsafe_allow_html=True,
+        )
+    except ValueError as e:
+        location_ok = False
+        st.error(str(e), icon=":material/block:")
+    missing = []
+    if not name.strip():
+        missing.append("a project name")
+    if not sources:
+        missing.append("at least one source table")
+    if not chk.ok:
+        missing.append("a valid target table")
+    if missing and location_ok:
+        st.caption("To create the project, add " + ", ".join(missing) + ".")
+    if st.button(
+        "Create project and propose mappings",
+        type="primary",
+        key="np_create",
+        disabled=bool(missing) or not location_ok,
+        icon=":material/add:",
+    ):
+        res = _guard(m.create_mapping_project, name, text, sources)
+        if res:
+            ss["map_project"] = res["project_id"]
+            ss["np_open"] = False
+            ss["wizard_mapping"] = 1  # on to "Propose mappings", where its progress shows
+            for k in ("np_name", "np_sources", "np_target", "np_desc", "np_rows", "np_paste"):
+                ss.pop(k, None)
+            ss["np_grid"] = ss.get("np_grid", 0) + 1
+            if res["run_id"]:
+                st.toast(
+                    f"Created {res['name']}. GAIA is proposing mappings.", icon=":material/check_circle:"
+                )
+            else:
+                ss["np_not_deployed"] = True
+            st.rerun()
+
+
+STATE_TEXT = {
+    "not_started": ("Not proposed yet.", "info"),
+    "not_deployed": ("", "warning"),
+    "queued": ("⏳ Waiting to start. Jobs usually start within a minute.", "info"),
+    "running": ("⏳ Proposing: GAIA is reading the sources and matching columns.", "info"),
+    "done": ("✅ Done. The proposals are below and in Review mappings and joins.", "success"),
+    "failed": ("❌ Proposing failed.", "error"),
+}
+
+
+def _propose_progress(m: AppModel, pid: str) -> None:
+    """The project's propose run, refreshed every few seconds while it's queued or running."""
+
+    def body() -> None:
+        stt = m.propose_status(pid)
+        text, kind = STATE_TEXT.get(stt["state"], (stt["state"], "info"))
+        if stt["state"] == "not_deployed":
+            text = "Project saved, but GAIA couldn't start proposing. " + str(stt.get("detail") or "")
+        getattr(st, kind)(text)
+        if stt["state"] == "failed" and stt.get("detail"):
+            with st.expander("What went wrong"):
+                st.code(str(stt["detail"]))
+        rows = m.project_proposals(pid)
+        if rows:
+            df = pd.DataFrame(
+                [
+                    {
+                        "What": f"{r['target_entity']}.{r['target_column']}"
+                        if r.get("target_column")
+                        else f"Join {_short(r.get('left_asset'))} → {_short(r.get('right_asset'))}",
+                        "Proposal": r.get("transform_expr")
+                        or r.get("transform_type")
+                        or r.get("condition_sql"),
+                        "Confidence": r.get("confidence"),
+                        "Status": r.get("status"),
+                    }
+                    for r in rows
+                ]
+            )
+            _table(df, hide_index=True)
+        if stt["state"] in ("done", "failed", "not_started") and m.can_run_jobs():
+            label = "Propose for this project" if stt["state"] == "not_started" else "Propose again"
+            if st.button(label, key=f"repropose_{pid}", icon=":material/play_arrow:") and _guard(
+                m.propose_project, pid
+            ):
+                st.rerun()
+
+    live = m.propose_status(pid)["state"] in ("queued", "running")
+    st.fragment(body, run_every=5 if live else None)()
 
 
 # --- guided flows (D-062) -----------------------------------------------------------------------------
@@ -637,8 +800,6 @@ PLURAL = {
     "kpi": "KPIs",
     "kpi_candidate": "KPI versions",
 }
-
-
 SINGULAR = {
     "column_meaning": "column meaning",
     "dq_rule": "quality rule",
@@ -1014,25 +1175,54 @@ def mapping_workbench() -> None:
         "Modules", "Mapping", "Describe the table you need; GAIA works out how to fill it from your sources."
     )
     projects = m.mapping_projects()
+    ss = st.session_state
+    pid: str | None = None
+    if projects:
+        names = {p["project_id"]: p["name"] for p in projects}
+        if ss.get("map_project") not in names:
+            ss["map_project"] = projects[0]["project_id"]
+        pid = st.selectbox("Project", list(names), format_func=lambda i: names[i], key="map_project")
+    if ss.pop("np_not_deployed", False):
+        st.warning(
+            "Project saved, but GAIA couldn't start proposing: the Mapping jobs aren't deployed, or the app "
+            "isn't allowed to run them. Deploy the Mapping bundle with app_principal set, then press "
+            "Propose for this project.",
+            icon=":material/warning:",
+        )
 
     def project() -> None:
         _why(
             "Name the target table, say what one row means, list its columns, and pick the source tables. "
-            "GAIA uses this to propose where each column comes from."
+            "GAIA uses this to propose where each column comes from. Nothing is created in your schemas yet."
         )
-        if projects:
-            st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
-        if m.can_run_jobs():
-            with st.expander("New mapping project", expanded=not projects):
-                _new_mapping_project(m)
-        elif not projects:
-            st.info("An engineer creates mapping projects.")
+        if not m.can_create_mapping_project():
+            st.info("Engineers and admins create mapping projects." if not projects else "")
+            if projects:
+                st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
+            return
+        if not projects:
+            _new_mapping_project(m)
+            return
+        st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
+        if not ss.get("np_open"):
+            if st.button("New mapping project", icon=":material/add:", type="primary"):
+                ss["np_open"] = True
+                st.rerun()
+            return
+        with st.container(border=True):
+            _new_mapping_project(m)
+            if st.button("Cancel", key="np_cancel"):
+                ss["np_open"] = False
+                st.rerun()
 
     def propose() -> None:
         _why(
             "GAIA proposes a source and transform for every target column, and how to join the source tables."
         )
-        _job_step(m, "gaia-map-propose", "Propose mappings")
+        if pid:
+            _propose_progress(m, pid)
+        else:
+            st.info("Create a project first.")
 
     def review() -> None:
         _why(

@@ -120,6 +120,7 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--purge", action="store_true", help="teardown: also drop the module's tables")
     ap.add_argument("--purge-flag", default="false", help="teardown from a job parameter: true / false")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--project", default="", help="mapping jobs: one project (id or name); empty means all")
     args = ap.parse_args(argv)
     return build_from_args(args), args
 

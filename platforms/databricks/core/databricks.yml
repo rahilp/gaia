@@ -14,6 +14,9 @@ sync:
 variables:
   catalog:        { description: "Catalog for GAIA state", default: "main" }
   gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  map_propose_job_id:
+    description: "Optional: job id of gaia-map-propose (Mapping bundle). 'auto' = the app finds it by name"
+    default: "auto"
   warehouse_id:   { description: "SQL warehouse for the app" }
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
   embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
@@ -121,6 +124,10 @@ resources:
           - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }
           - { name: GAIA_JOB_GAIA_CORE_INFER_MEANINGS, value_from: infer-job }
           - { name: GAIA_JOB_GAIA_CORE_DRIFT, value_from: drift-job }
+          # Module jobs live in their own bundles, which install after Core, so the app can't list them as
+          # resources (value_from only sees this bundle). Pass the id if you have it; otherwise the app finds
+          # the job by name, dev-mode prefix included (D-046, D-063).
+          - { name: GAIA_JOB_GAIA_MAP_PROPOSE, value: "${var.map_propose_job_id}" }
       resources:
         - name: sql-warehouse
           sql_warehouse: { id: "${var.warehouse_id}", permission: CAN_USE }

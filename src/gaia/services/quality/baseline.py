@@ -16,6 +16,8 @@ CODE_TYPES = {"code", "category", "flag"}
 MEASURE_TYPES = {"amount", "quantity", "percentage"}
 BASELINE_CONFIDENCE = 0.9
 _SPECIAL = set(".^$*+?()[]{}|\\/")
+_CODE_NAME = re.compile(r"(^|_)(cd|code|sts|stat|status|type|typ|flag|flg|ind)($|_)", re.IGNORECASE)
+_NOT_CODE = KEY_TYPES | DATE_TYPES | MEASURE_TYPES | {"name", "address", "email", "phone", "free_text"}
 _LOAD_NAME = re.compile(r"load|ingest|updated|upd_|modified|etl|_ts$", re.IGNORECASE)
 
 
@@ -113,7 +115,12 @@ def baseline_rules(
                     [f"profile: {p.distinct_count:,} distinct of {non_null:,} non-null rows", mean_ev],
                 )
             )
-        if st in CODE_TYPES and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
+        # A code is a short list of values. Trust the meaning when it says so; otherwise a column with a
+        # code-like name and few values is still a code (D-064), so it gets "one of these values",
+        # never a pattern like "A" that only describes the shape of one letter.
+        looks_code = st not in _NOT_CODE and bool(_CODE_NAME.search(col.name)) and 0 < p.distinct_count <= 20
+        is_code = st in CODE_TYPES or looks_code
+        if is_code and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
             values = sorted(v.value for v in p.top_values if v.value is not None)
             out.append(
                 Draft(
@@ -152,13 +159,15 @@ def baseline_rules(
         if (
             dtype.startswith(("string", "varchar", "char"))
             and st not in {"name", "address", "free_text", "email"} | DATE_TYPES
+            and not is_code
             and p.pattern_shapes
             and non_null
             and (p.max_length or 0) <= 30
         ):
             top = p.pattern_shapes[0]
             share = top.count / non_null
-            if share >= 0.99 and top.value:
+            # a shape of one or two characters ("A", "99") says nothing useful
+            if share >= 0.99 and top.value and len(top.value) > 2:
                 out.append(
                     Draft(
                         _mk(

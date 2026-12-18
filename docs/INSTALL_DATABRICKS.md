@@ -125,6 +125,20 @@ databricks bundle run gaia_quality_setup -t customer --var="catalog=<catalog>" -
 `app_principal` lets the app's Run buttons start the module's jobs. The module's screens appear in the app
 once its setup job has run.
 
+**How the app finds module jobs.** Core's jobs are resources of the app, so their ids reach it through
+`value_from` (`GAIA_JOB_GAIA_CORE_*`). Module jobs live in their own bundles, which install after Core, and
+`value_from` only sees resources of the same bundle. So the app finds them by name instead, including the
+`[dev <user>]` prefix of `-t dev`. If you prefer a fixed id, deploy Core with
+`--var="map_propose_job_id=<job id>"`; the app then sets `GAIA_JOB_GAIA_MAP_PROPOSE` and skips the lookup
+(D-046, D-063).
+
+**Mapping projects from the app.** Engineers and admins create mapping projects on **Mapping → Describe the
+target**: pick source tables, build the target's columns (or paste or upload the same YAML that
+`gaia map-create` reads), and check where the table will be created (`mapping.target_schema`, which must be
+set first). Creating a project only writes GAIA's own tables. It then starts `gaia-map-propose` for that
+project (the job's `project` parameter), and the page shows the run as it goes: queued, running, done or
+failed with the error. Nothing is created in your schemas until someone approves the generated code.
+
 ## Step 7. Finish in the app
 
 Open the app URL from step 5. Then:
@@ -163,6 +177,8 @@ Core can't be uninstalled while modules use it.
 |---|---|
 | The app says PERMISSION_DENIED | Rerun the grant script with `--app-principal` (step 5) and have the admin run it. |
 | "Couldn't start" on a Run button | The module was deployed without `app_principal` (step 6). Deploy it again with it. |
+| "Project saved, but GAIA couldn't start proposing" | The Mapping bundle isn't deployed, or was deployed without `app_principal` (step 6). |
+| The mapping form says GAIA doesn't know where to create tables | Set **Settings → Mapping & KPIs → Target schema** (`catalog.schema`). |
 | No column meanings after discovery | Check the job's run on the app's Run page, then **Settings → Scope**. |
 | GAIA learns nothing from past queries | Query history is redacted for GAIA's principal (step 4). |
 | Comments don't show up in Catalog Explorer | Look at Home → Recent jobs for a failed publish job. |
