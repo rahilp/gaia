@@ -11,8 +11,9 @@ What it does, in a catalog of its own (default ``gaia_demo``):
    ``raw.*`` extracts so Unity Catalog records real table and column lineage.
 3. Applies the planted platform metadata: the one existing column comment, the PII tag, and steward
    tags on each schema (stand-ins for owners, which must be real principals).
-4. Replays the planted query log on a SQL warehouse so ``system.query.history`` has the KPI variants and
-   join paths GAIA learns from.
+4. Writes the planted query log to ``raw.query_history`` (same columns as ``system.query.history``) and
+   replays it on a SQL warehouse. Workspaces without ``system.query.history`` (Free Edition) point
+   ``context.query_history_table`` at the stand-in (D-055).
 
 ``drop_main`` removes the catalog again, and only if it carries the marker.
 """
@@ -35,6 +36,27 @@ CONFIRM_LOAD = "load-demo-data"
 CONFIRM_DROP = "drop-demo-data"
 MARKER = "GAIA demo data (Crunchy Fit). Created by gaia-demo-load; drop it with gaia-demo-drop."
 SCHEMAS = ("raw", "crm", "pos", "erp")
+HISTORY_TABLE = "raw.query_history"  # stand-in for system.query.history (D-055)
+
+
+def history_arrow(queries: Sequence[dict[str, Any]]) -> Any:
+    """The planted query log with the system.query.history columns GAIA reads."""
+    from datetime import datetime
+
+    import pyarrow as pa
+
+    n = len(queries)
+    return pa.table(
+        {
+            "statement_text": pa.array([q["statement_text"] for q in queries], pa.string()),
+            "executed_by": pa.array([q["executed_by"] for q in queries], pa.string()),
+            "start_time": pa.array(
+                [datetime.fromisoformat(str(q["start_time"])) for q in queries], pa.timestamp("us", tz="UTC")
+            ),
+            "statement_type": pa.array(["SELECT"] * n, pa.string()),
+            "execution_status": pa.array(["FINISHED"] * n, pa.string()),
+        }
+    )
 
 
 class Target(Protocol):
@@ -56,6 +78,8 @@ class LoadSummary:
     catalog: str
     tables: dict[str, int] = field(default_factory=dict)
     lineage_tables: list[str] = field(default_factory=list)
+    history_table: str = ""
+    history_rows: int = 0
     queries_replayed: int = 0
     queries_failed: int = 0
 
@@ -198,8 +222,13 @@ def load(
     for stmt in metadata_sql(catalog, gen.build_platform_metadata(catalog)):
         t.sql(stmt)
 
+    queries = gen.build_queries(as_of, seed, catalog)
+    summary.history_table = f"{catalog}.{HISTORY_TABLE}"
+    t.write_table(summary.history_table, history_arrow(queries))
+    summary.history_rows = len(queries)
+
     if replay is not None:
-        for q in gen.build_queries(as_of, seed, catalog):
+        for q in queries:
             try:
                 replay(q["statement_text"])
                 summary.queries_replayed += 1
@@ -296,8 +325,10 @@ def load_main(argv: list[str] | None = None) -> None:
     )
     print(
         f"GAIA demo loaded into {s.catalog}: {len(s.tables)} tables, lineage via {s.lineage_tables}, "
-        f"{s.queries_replayed} queries replayed ({s.queries_failed} failed). Add '{s.catalog}.*' to "
-        f"scope.include in gaia.yaml so GAIA reads it."
+        f"{s.queries_replayed} queries replayed ({s.queries_failed} failed), {s.history_rows} in "
+        f"{s.history_table}. Add '{s.catalog}.*' to scope.include in gaia.yaml so GAIA reads it. If the "
+        f"workspace has no system.query.history (Free Edition), also set "
+        f"context.query_history_table: {s.history_table}"
     )
 
 

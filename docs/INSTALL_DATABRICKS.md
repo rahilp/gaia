@@ -185,9 +185,19 @@ databricks bundle run gaia_demo_load -t dev --params confirm=load-demo-data
 
 What you get: `gaia_demo.crm`, `.pos` and `.erp` tables with the planted quality issues, `gaia_demo.raw`
 extracts that `crm.mbr_mstr` and `erp.loc` are built from (so lineage is real), one existing column
-comment, a PII tag, steward tags on each schema, and about 250 replayed analyst queries (the KPI variants
-and join paths) in `system.query.history`. Query history can take a while to show up; run GAIA's
-discovery after it does.
+comment, a PII tag, steward tags on each schema, and 200 planted analyst queries (the KPI variants and
+join paths). The queries are replayed on the warehouse so they appear in `system.query.history`, and also
+written to `gaia_demo.raw.query_history`, a table with the same columns. Query history can take a while
+to show up; run GAIA's discovery after it does.
+
+**Free Edition has no `system.query.history`.** There, point GAIA at the stand-in (D-055):
+
+```yaml
+context: { query_history_days: 90, lineage_hops: 1, query_history_table: gaia_demo.raw.query_history }
+```
+
+Leave `query_history_table` empty on every real install. GAIA skips that table when it lists tables, so
+the query log is never described or reviewed as data.
 
 Then add the demo to GAIA's scope in `platforms/databricks/config/gaia.yaml`, for example
 `scope.include: ["gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"]`, and run the grant script

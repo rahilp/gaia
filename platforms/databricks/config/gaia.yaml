@@ -7,7 +7,11 @@ state: { catalog: main, schema: gaia }
 scope:
   include: ["main.*"]          # catalog.schema.table patterns GAIA may read and comment on
   exclude: ["main.gaia.*"]
-context: { query_history_days: 90, lineage_hops: 1 }
+context:
+  query_history_days: 90
+  lineage_hops: 1
+  query_history_table: ""      # empty = system.query.history. Test workspaces without it (Free Edition) only:
+                               # gaia_demo.raw.query_history, the demo loader's stand-in (D-055)
 llm:
   backend: databricks
   chat_endpoint: databricks-claude-sonnet-5-5   # Databricks-hosted; the bundle variable chat_endpoint overrides it

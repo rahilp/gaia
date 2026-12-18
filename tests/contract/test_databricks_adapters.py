@@ -125,6 +125,21 @@ def test_query_history_drops_redacted_and_own_statements() -> None:
     assert params["needle"] == "crm.mbr_mstr"
 
 
+def test_query_history_from_a_stand_in_table_and_it_is_not_an_asset() -> None:
+    hist = [{"statement_text": "SELECT 1 FROM crm.mbr_mstr", "executed_by": "a", "start_time": None}]
+    tables = [
+        {"table_catalog": "dev_demo", "table_schema": "crm", "table_name": "mbr_mstr"},
+        {"table_catalog": "dev_demo", "table_schema": "raw", "table_name": "query_history"},
+    ]
+    r = FakeRunner(
+        [(r"FROM `dev_demo`\.`raw`\.`query_history`", hist), (r"information_schema\.tables", tables)]
+    )
+    c = DatabricksContextCollector(r, history_table="dev_demo.raw.query_history")
+    assert [q.statement_text for q in c.query_history(ASSET, 30)] == ["SELECT 1 FROM crm.mbr_mstr"]
+    assert all("system.query.history" not in sql for sql, _ in r.log)
+    assert [a.asset_id for a in c.list_assets(Scope(include=["dev_demo.*"]))] == ["dev_demo.crm.mbr_mstr"]
+
+
 def test_query_history_unreadable_is_empty() -> None:
     r = FakeRunner([(r"system\.query\.history", PermissionError("INSUFFICIENT_PERMISSIONS"))])
     assert DatabricksContextCollector(r).query_history(ASSET, 30) == []

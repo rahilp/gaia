@@ -90,6 +90,7 @@ def build_databricks(
             exclude_schemas=[state, cfg.semantics.metric_view_schema],
             exclude_principals=[principal],
             lineage_days=cfg.context.query_history_days,
+            history_table=cfg.context.query_history_table,
         ),
         publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
         runtime=runtime,

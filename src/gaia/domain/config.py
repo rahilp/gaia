@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from gaia.domain.assets import Scope
 
@@ -20,6 +20,16 @@ class StateConfig(BaseModel):
 class ContextConfig(BaseModel):
     query_history_days: int = 90
     lineage_hops: int = 1
+    # Read query history from this table instead of system.query.history (D-055). Test workspaces only:
+    # Free Edition has no system.query.history, so the demo loader writes a stand-in with the same columns.
+    query_history_table: str = ""
+
+    @field_validator("query_history_table")
+    @classmethod
+    def _three_part(cls, v: str) -> str:
+        if v and len(v.split(".")) != 3:
+            raise ValueError("context.query_history_table must be catalog.schema.table")
+        return v
 
 
 class ProfileConfig(BaseModel):

@@ -86,6 +86,19 @@ def test_load_builds_demo_with_lineage_metadata_and_replay() -> None:
     assert any("COMMENT 'Store name'" in x for x in t.statements)
     assert replayed and all("dev_demo." in q for q in replayed)
     assert s.queries_replayed == len(replayed) and s.queries_failed == 0
+    # the stand-in query history (D-055) has the system table's columns and every planted query
+    hist = t.tables["dev_demo.raw.query_history"]
+    assert s.history_table == "dev_demo.raw.query_history" and s.history_rows == hist.num_rows == len(
+        replayed
+    )
+    assert hist.column_names == [
+        "statement_text",
+        "executed_by",
+        "start_time",
+        "statement_type",
+        "execution_status",
+    ]
+    assert str(hist.schema.field("start_time").type) == "timestamp[us, tz=UTC]"
 
 
 def test_reload_into_existing_demo_catalog_is_allowed() -> None:

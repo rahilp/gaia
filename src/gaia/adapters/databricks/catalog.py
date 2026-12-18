@@ -63,11 +63,17 @@ class DatabricksContextCollector:
         exclude_schemas: list[str] | None = None,
         exclude_principals: list[str] | None = None,
         lineage_days: int = 90,
+        history_table: str = "",
     ) -> None:
         self.runner = runner
         self.exclude_schemas = {s.lower() for s in exclude_schemas or []}
         self.exclude_principals = [p for p in exclude_principals or [] if p]
         self.lineage_days = lineage_days
+        # A stand-in for system.query.history with the same columns (D-055); empty = the system table.
+        self.history_source = (
+            quote_name(*history_table.split(".")) if history_table else "system.query.history"
+        )
+        self.history_table = history_table.lower()
 
     def list_assets(self, scope: Scope) -> list[AssetRef]:
         cats = _catalogs_in(scope)
@@ -85,6 +91,8 @@ class DatabricksContextCollector:
         for r in rows:
             a = AssetRef(catalog=r["table_catalog"], schema_=r["table_schema"], table=r["table_name"])
             if f"{a.catalog}.{a.schema_}".lower() in self.exclude_schemas:
+                continue
+            if a.asset_id.lower() == self.history_table:  # the query log is context, not data to describe
                 continue
             if scope.matches(a.asset_id):
                 out.append(a)
@@ -205,7 +213,7 @@ class DatabricksContextCollector:
             not_me = f" AND executed_by NOT IN ({', '.join(names)})"
         try:
             rows = self.runner.query(
-                "SELECT statement_text, executed_by, start_time FROM system.query.history "
+                f"SELECT statement_text, executed_by, start_time FROM {self.history_source} "
                 f"WHERE start_time >= TIMESTAMP {string_literal(since)} "
                 "AND statement_type = 'SELECT' AND execution_status = 'FINISHED' "
                 "AND (contains(lower(replace(statement_text, '`', '')), :needle) "
