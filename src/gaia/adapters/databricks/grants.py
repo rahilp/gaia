@@ -76,6 +76,16 @@ def grant_script(
             f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
             f"GRANT MODIFY{tag} ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
+    if app_principal:
+        ap = _principal(app_principal)
+        lines.append("-- the review app reads in-scope data (read only) for masked samples and dry runs")
+        for cat in catalogs:
+            lines.append(f"GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG {quote_name(cat)} TO {ap};")
+        for cat, sch in schemas:
+            lines += [
+                f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
+                f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
+            ]
     lines += [
         "-- Views: comments on a view need its ownership; transfer it only if you want GAIA to comment views.",
         "",
@@ -83,6 +93,14 @@ def grant_script(
         f"GRANT USE CATALOG ON CATALOG system TO {sp};",
         f"GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO {sp};",
         f"GRANT USE SCHEMA, SELECT ON SCHEMA system.query TO {sp};",
+    ]
+    if app_principal:
+        lines += [
+            "-- the review app shows lineage on the asset page",
+            f"GRANT USE CATALOG ON CATALOG system TO {_principal(app_principal)};",
+            f"GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO {_principal(app_principal)};",
+        ]
+    lines += [
         "-- system.query.history shows statement text as <REDACTED> unless the reader is an account admin or",
         "-- in the account group databricks_pii_access. Add the service principal to that group in the account",
         "-- console if GAIA should learn from query history (DECISIONS D-041).",

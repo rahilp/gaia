@@ -35,6 +35,11 @@ def test_grant_script_covers_every_section() -> None:
     text = grant_script(cfg, "gaia-sp", app_principal="gaia-app")
     assert f"GRANT ALL PRIVILEGES ON SCHEMA `{cfg.state.catalog}`.`{cfg.state.schema_}` TO `gaia-sp`;" in text
     assert "GRANT USE SCHEMA, SELECT, MODIFY ON SCHEMA" in text and "TO `gaia-app`;" in text
+    # the app reads in-scope data and lineage, never writes it
+    assert "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `gaia-app`;" in text
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA `crm`.`core` TO `gaia-app`;" in text
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO `gaia-app`;" in text
+    assert "MODIFY ON CATALOG `sales` TO `gaia-app`" not in text
     assert "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `gaia-sp`;" in text
     assert "GRANT USE SCHEMA, SELECT ON SCHEMA `crm`.`core` TO `gaia-sp`;" in text
     assert "SELECT ON SCHEMA system.query TO `gaia-sp`;" in text and "databricks_pii_access" in text
