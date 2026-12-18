@@ -50,15 +50,33 @@ class DQRulesResponse(BaseModel):
     rules: list[DraftedRule]
 
 
-TransformType = Literal[
+TransformTypeV1 = Literal[
     "direct", "cast", "rename", "concat", "split", "lookup", "derive", "constant", "default", "unmapped"
+]
+# v1.1 #11 adds five types; ``mappings.v1`` keeps the v1 list so its prompt and schema don't change.
+TransformType = Literal[
+    "direct",
+    "cast",
+    "rename",
+    "concat",
+    "split",
+    "lookup",
+    "derive",
+    "constant",
+    "default",
+    "conditional",
+    "standardize",
+    "convert",
+    "parse",
+    "code_map",
+    "unmapped",
 ]
 
 
 class MappingDecision(BaseModel):
     target_column: str
     source_refs: list[str] = Field(default_factory=list)
-    transform_type: TransformType
+    transform_type: TransformTypeV1
     transform_expr: str | None = None
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
