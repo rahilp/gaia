@@ -17,6 +17,7 @@ artifacts:
   gaia_wheel:
     type: whl
     path: ../../..
+    build: uv build --wheel -o dist   # pyproject.toml project; no setup.py
 
 x-env: &env
   - environment_key: default

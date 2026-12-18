@@ -5,6 +5,10 @@ bundle:
 
 sync:
   paths: [".", "../config"]        # ../config/gaia.yaml is the one config every GAIA bundle reads
+  include:                         # staged by make app-stage; git ignores them, so list them here
+    - app/*.whl
+    - app/requirements.txt
+    - app/gaia.yaml
 
 variables:
   catalog:        { description: "Catalog for GAIA state", default: "main" }
@@ -18,6 +22,7 @@ artifacts:
   gaia_wheel:
     type: whl
     path: ../../..                 # builds src/gaia into dist/gaia-*.whl
+    build: uv build --wheel -o dist   # pyproject.toml project; no setup.py
 
 x-gaia-params: &params
   - "--config"
@@ -130,3 +135,5 @@ targets:
     mode: development                 # jobs are prefixed and schedules paused
   customer:
     mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}   # restricted: the installing principal

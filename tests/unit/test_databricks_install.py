@@ -134,3 +134,24 @@ def test_build_databricks_needs_a_warehouse_without_spark(monkeypatch) -> None:
     monkeypatch.setattr(factory, "_active_spark", lambda: None)
     with pytest.raises(SystemExit):
         factory.build_databricks(_cfg(), workspace=_Workspace(), backend=object())  # type: ignore[arg-type]
+
+
+def test_core_setup_creates_the_state_schema(store) -> None:
+    import conftest
+
+    from gaia.jobs.core import job_setup
+    from gaia.services.container import Gaia
+
+    calls: list[str] = []
+    store.ensure_schema = lambda: calls.append("schema")  # type: ignore[attr-defined]
+    g = Gaia(
+        cfg=load_config(conftest.DEMO_CONFIG),
+        store=store,
+        engine=None,
+        collector=None,  # type: ignore[arg-type]
+        publisher=None,
+        runtime=None,
+        llm_backend=None,
+    )
+    job_setup(g, "core")
+    assert calls == ["schema"]

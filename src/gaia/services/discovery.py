@@ -20,6 +20,11 @@ log = logging.getLogger(__name__)
 
 def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str]:
     """Create or upgrade a module's tables, register it, refresh the review queue view."""
+    if module == "core":
+        # A store with its own schema (Delta) creates it if the principal may; the grant script also does.
+        ensure = getattr(g.store, "ensure_schema", None)
+        if callable(ensure):
+            ensure()
     if module != "core" and "core" not in items.installed_modules(g.store):
         raise RuntimeError(f"install core before {module}")
     applied = apply_migrations(g.store, module, actor=actor)
