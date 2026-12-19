@@ -102,7 +102,7 @@ def test_append_flow_reads_only_new_rows_and_late_ones(g) -> None:
             name="order_line",
             layer="silver",
             kind="streaming_table",
-            flows=[Flow(name="erp2_lines", sql="SELECT * FROM gaia_demo.erp2.ord_line")],
+            flows=[Flow(name="erp2_lines", sql="SELECT * FROM STREAM(gaia_demo.erp2.ord_line)")],
         )
     )
     ref = ops.deploy(s, {}, "dev")
@@ -164,7 +164,7 @@ def test_change_feed_scd1_keeps_latest_by_sequence(g) -> None:
             flows=[
                 Flow(
                     name="erp2_cust",
-                    sql=f"SELECT {CUST_COLS}, IS_DELETED, UPDATED_TS FROM gaia_demo.erp2.cust_hdr",
+                    sql=f"SELECT {CUST_COLS}, IS_DELETED, UPDATED_TS FROM STREAM(gaia_demo.erp2.cust_hdr)",
                 )
             ],
             keys=["COMPANY_CODE", "CUST_NO"],
