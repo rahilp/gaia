@@ -154,6 +154,17 @@ class LocalPipelineOps:
 
     def _reset(self, ref: DeployedRef, spec: PipelineSpec, d: Dataset) -> None:
         shutil.rmtree(self.checkpoint(ref, d.name), ignore_errors=True)
+        # Its streams may read through temp views; on Databricks those offsets belong to this table's flows.
+        todo, seen = list(d.upstreams()), set()
+        while todo:
+            n = todo.pop()
+            if n in seen or not any(x.name == n for x in spec.datasets):
+                continue
+            seen.add(n)
+            up = spec.dataset(n)
+            if up.kind == "temp_view":
+                shutil.rmtree(self.checkpoint(ref, n), ignore_errors=True)
+                todo += up.upstreams()
         for name in (d.name, d.quarantine_name()):
             asset = self.asset(spec, name)
             if self.engine.table_exists(asset):
