@@ -158,6 +158,7 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     assert "Mapping workbench" not in AppModel(g, ENGINEER).screens()
     job_setup(g, "mapping")
     job_setup(g, "semantics")
+    job_setup(g, "pipelines")
     visible = AppModel(g, ENGINEER).screens()
     assert visible == [s for s in screens.SCREEN_FNS if s != "Settings"]
     for name in [*visible, "Settings"]:

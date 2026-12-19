@@ -34,7 +34,7 @@ A table with no domain goes to its catalog owner, then to the Gaia admin.
 
 ## How each module works
 
-Every module page (**Column meanings**, **Data quality**, **Mapping**, **KPI library**) is a short set of
+Every module page (**Column meanings**, **Data quality**, **Mapping**, **Pipelines**, **KPI library**) is a short set of
 numbered steps. The steps across the top show what's done (✓) and where you are. The page opens on the first
 step that still needs you. Each step says what it's for and has one main button. Use **Next** and **Back** to move
 between steps.
@@ -227,6 +227,41 @@ table), `parse` (a field from JSON or a delimited string) and `code_map` (a refe
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.
 
+## Pipelines
+
+Pipelines turns approved mappings into production Lakeflow pipelines, with your quality rules checked on every
+load. It needs Mapping. Pick a pipeline at the top (one per subject area, such as Customers or Orders), then:
+
+1. **Draft pipelines**: Gaia writes the pipeline code from the approved mappings and lists where each source's
+   data comes from: already in Unity Catalog, a file drop (loaded with Auto Loader), or not landed yet (with
+   the landing table it expects). Engineers approve the sources. Nothing is deployed.
+2. **Review code and checks**: **What changed** shows the difference from the approved version; **Code** shows
+   every file and **Download the bundle** gives the whole Databricks Asset Bundle as a zip; **Checks** lists
+   the rules applied on every load and what happens to a failing row (kept aside in a quarantine table by
+   default, or dropped, or stop the load); **Schedule and cost** shows the schedule, the monthly cost alert and
+   the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
+   business key, different history rules) needs the business owner first, then an engineer.
+3. **Test in dev**: **Test without writing data** deploys the definition to dev, validates it and estimates the
+   cost. Once the code is approved, **Deploy to dev and run** deploys it, runs it once and reconciles row counts
+   with what Mapping checked.
+4. **Release to production**: what happens depends on how your team releases code. With Git, **Approve and open
+   the pull request** opens a pull request with the approvals, test results and cost in its description, and your
+   CI/CD releases it (or Gaia deploys the merged commit, if set up that way, and only if it is the approved
+   code). Without Git, **Approve and deploy to prod** deploys it. The table lists every deployment and pull
+   request.
+5. **Run and watch**: runs (rows loaded, kept aside and dropped, cost, errors), incidents for failed runs and the
+   cost alert (at 80% and 100% of the monthly cap; Gaia never stops a pipeline over cost), and code changed
+   outside Gaia (**Restore the approved code** or **Keep the edit**). If a source column the pipeline reads
+   disappears, Gaia pauses the schedule before the next run and Mapping proposes a remap; once you've approved
+   it, press **Resume the schedule**.
+
+**Full refresh** (on Run and watch) rebuilds tables from scratch. Gaia never does this on its own. An engineer
+picks the tables and says why; tables that keep history (SCD type 2) lose anything the sources no longer hold,
+so the business owner must first press **Accept losing history** (a second person).
+
+Actions that change a pipeline (promote, full refresh, restore, keep, resume) are approved on this page and
+carried out by the `gaia-pipe-act` job a moment later; **Approved actions** shows each one and its result.
+
 ## KPIs
 
 1. **Find KPIs**: Gaia reads past queries and dashboards and groups the different versions of each KPI, for
@@ -259,6 +294,8 @@ The **Run** page starts any Gaia job now. Jobs also run on their own (times in U
 | Check for outside changes | Every day |
 | Run approved quality rules | Every day at 06:00 |
 | Find KPIs | Every week |
+| Collect pipeline runs | Every 6 hours, and after each scheduled update |
+| Check deployed pipeline code | Every day at 03:40 |
 
 Recent runs and their status are listed under the buttons and on Home. A job that fails shows its error
 there.

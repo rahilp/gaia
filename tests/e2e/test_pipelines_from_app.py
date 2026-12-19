@@ -1,0 +1,157 @@
+"""Pipelines slice 9: the Pipelines screen. Approvals are recorded in the app; gaia-pipe-act carries them out."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from gaia.domain import Actor, load_config
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.mapping import job_codegen
+from gaia.jobs.pipelines import job_act, job_deploy, job_validate
+from gaia.services import items
+from gaia.services.mapping.codegen import artifact_id
+from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.propose import propose
+from gaia.services.pipelines import release, requests
+from gaia.services.pipelines.draft import draft, pipeline_id
+from gaia.services.review import ReviewService
+from gaia.ui.model import AppModel
+
+pytestmark = pytest.mark.spark
+
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
+ENGINEER = Actor(name="eng@insightglobal.example", groups=[])
+OWNER = Actor(name="owner@insightglobal.example", groups=[])
+ACCOUNT = """target: erp2_account_app
+write_mode: merge
+load: {scd_type: 2}
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: cust_no, type: string, required: true, business_key: true}
+  - {name: cust_name, type: string}
+"""
+PID = pipeline_id("General")
+TABLE = "erp2_account_app"
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory, demo_data):
+    import conftest
+
+    data = tmp_path_factory.mktemp("pipe_app")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    cfg = load_config(conftest.DEMO_CONFIG)
+    cfg.scope.include.append("gaia_demo.erp2.*")
+    cfg.pipelines.prod_schema = "gaia_demo.curated_prod_app"
+    state = data / "state.db"
+    g = build_local(cfg, data, state)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    for m in ("quality", "mapping", "pipelines"):
+        job_setup(g, m)
+    now = items.now()
+    g.store.insert(
+        "gaia_roles",
+        [
+            {
+                "principal": a.name,
+                "principal_type": "user",
+                "role": r,
+                "scope_pattern": "*",
+                "created_by": "t",
+                "created_at": now,
+            }
+            for a, r in ((ENGINEER, "engineer"), (OWNER, "owner"))
+        ],
+    )
+    create_project(g, "app_account", ACCOUNT, ["gaia_demo.erp2.cust_hdr"], "eng")
+    assert not propose(g, ["app_account"]).errors
+    rs = ReviewService(g.store)
+    for t, k, i in (("gaia_map_joins", "map_join", "join_id"), ("gaia_mappings", "mapping", "mapping_id")):
+        for r in g.store.select(t, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
+                rs.approve(k, r[i], ADMIN)
+    job_codegen(g)
+    rs.approve("map_artifact", artifact_id(load_project(g, "app_account")), ADMIN)
+    draft(g, ["app_account"])
+    return g, state
+
+
+def test_review_test_deploy_and_promote_from_the_app(app) -> None:
+    g, _ = app
+    m = AppModel(g, ENGINEER)
+    assert "Pipelines" in m.screens()
+    assert PID in [p["pipeline_id"] for p in m.pipelines()]
+    d = m.pipeline(PID)
+    assert d["artifact"]["status"] == "proposed" and d["expectations"] and d["mode"] == "gaia"
+    assert any(f.endswith(".sql") for f in m.pipeline_files(PID))
+    assert m.pipeline_export(PID)[:2] == b"PK"
+    assert [s.done for s in m.steps("pipelines")][:2] == [True, False]
+
+    assert m.start_pipeline_job("gaia-pipe-validate", PID)
+    assert g.runtime.triggered[-1] == ("gaia-pipe-validate", {"pipeline": PID})
+    job_validate(g, pipeline=PID)
+    m.approve("pipeline_artifact", f"{PID}:code", note="reads well")
+    job_deploy(g, pipeline=PID)
+    assert "dev" in m.pipeline(PID)["deployed"]
+
+    with pytest.raises(PermissionError):
+        AppModel(g, OWNER).request_pipeline_action(PID, "promote")
+    assert m.request_pipeline_action(PID, "promote", {"note": "go"})
+    assert g.runtime.triggered[-1] == ("gaia-pipe-act", {"pipeline": PID})
+    (req,) = requests.pending(g, PID)
+    assert req["requested_by"] == ENGINEER.name
+    assert "prod" not in release.deployed(g, PID)  # the app itself deploys nothing
+    job_act(g, pipeline=PID)
+    d = m.pipeline(PID)
+    assert "prod" in d["deployed"] and d["requests"][0]["status"] == "done"
+    acts = {a["action"] for a in g.store.select("gaia_audit_log", {"actor": ENGINEER.name})}
+    assert {"request:promote", "approve:promotion:gaia"} <= acts
+
+
+def test_full_refresh_from_the_app_needs_the_owner_for_history(app) -> None:
+    g, _ = app
+    eng, owner = AppModel(g, ENGINEER), AppModel(g, OWNER)
+    assert not eng.can_approve_history_loss() and owner.can_approve_history_loss()
+    with pytest.raises(ValueError):
+        eng.request_pipeline_action(PID, "full_refresh", {"datasets": []})
+    eng.request_pipeline_action(PID, "full_refresh", {"datasets": [TABLE], "note": "rebuild"})
+    with pytest.raises(SystemExit, match="history"):
+        job_act(g, pipeline=PID)
+    assert requests.recent(g, PID)[0]["status"] == "failed"
+    owner.approve_refresh_history(PID, [TABLE], "snapshot restored")
+    eng.request_pipeline_action(PID, "full_refresh", {"datasets": [TABLE], "note": "rebuild"})
+    assert job_act(g, pipeline=PID).done
+
+
+def test_pipelines_screen_renders_every_step(app, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    g, state = app
+    monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(g.engine.data_dir))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+    try:
+        for step in range(5):
+            at = AppTest.from_function(_screen, default_timeout=180)
+            at.session_state["wizard_pipelines"] = step
+            at.run()
+            assert not at.exception, (step, at.exception)
+            assert not at.error, (step, [e.value for e in at.error])
+    finally:
+        screens._gaia.clear()
+
+
+def _screen() -> None:
+    from gaia.ui.screens import render
+
+    render("Pipelines")
