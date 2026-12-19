@@ -54,7 +54,7 @@ def _actor(g: Any) -> Actor:
     return Actor(name=who, groups=[x.strip() for x in groups_txt.split(",") if x.strip()])
 
 
-_RUN: dict[str, AppModel] = {}  # this script run's model (Streamlit re-executes the script on each rerun)
+_RUN: dict[str, Any] = {}  # this script run's model (Streamlit re-executes the script on each rerun)
 
 
 def _accent(title: str) -> str:
@@ -322,7 +322,10 @@ LIGHT = {"ok": "All good", "attention": "Needs you", "alert": "Alert", "idle": "
 
 
 def home() -> None:
+    from gaia.ui.intent import intent_panel
+
     m = _model()
+    intent_panel(m)
     c = m.command()
     alerts = [x for x in c["modules"] if x["state"] == "alert"]
     needs = [x for x in c["modules"] if x["state"] == "attention"]
@@ -4279,6 +4282,9 @@ def _sidebar(m: AppModel) -> None:
             + "</div>",
             unsafe_allow_html=True,
         )
+        from gaia.ui.intent import focus_switcher
+
+        focus_switcher(m)
 
 
 def page_config() -> dict[str, Any]:

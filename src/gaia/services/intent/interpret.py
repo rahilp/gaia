@@ -29,7 +29,10 @@ def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goa
     else:
         goal = _by_keywords(parsed.clean_text, res)
     goal.text = text.strip()
-    goal.title = goal.title or (goal.summary or parsed.clean_text)[:80]
+    lead = f"{parsed.slash.value.capitalize()} " if parsed.slash else ""
+    goal.title = goal.title or (goal.summary or lead + parsed.clean_text)[:80]
+    if parsed.slash and not goal.summary:
+        goal.summary = goal.title
     goal.ambiguous = {k: v for k, v in res.ambiguous.items() if not any(o in goal.objects for o in v)}
     goal.unknown = [*res.unknown, *res.gone]
     goal.out_of_scope = res.out_of_scope
