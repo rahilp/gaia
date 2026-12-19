@@ -123,6 +123,8 @@ class ReviewService:
             raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
         if item_type == "business_rule":
             return self._approve_rule(row, actor, note, edits)
+        if item_type == "pipeline_artifact" and "owner" in items.loads(row.get("approvals_needed_json"), []):
+            return self._approve_impact(row, actor, note)
         self._require(actor, row, item_type, action="approve")
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
@@ -186,6 +188,30 @@ class ReviewService:
             if self.on_approved:
                 self.on_approved("business_rule", result)
         return result
+
+    def _approve_impact(self, row: Row, actor: Actor, note: str | None) -> Row:
+        """A breaking pipeline change: the business owner (or a steward, or an admin) accepts the impact first;
+        an engineer then approves the code and migration plan (spec 12.9)."""
+        roles = self.roles_for(actor, None)
+        if not roles & {Role.OWNER, Role.ADMIN}:
+            raise PermissionDenied("A breaking change needs the business owner's approval first.")
+        need = [n for n in items.loads(row.get("approvals_needed_json"), []) if n != "owner"]
+        ev = [*items.loads(row.get("evidence_json"), []), f"impact approved by {actor.name}"]
+        return items.set_status(
+            self.store,
+            "pipeline_artifact",
+            row,
+            Status.PROPOSED,
+            actor=actor.name,
+            extra={
+                "approvals_needed_json": items.dumps(need),
+                "assigned_role": Role.ENGINEER.value,
+                "assigned_to": None,
+                "review_note": note,
+                "evidence_json": items.dumps(ev),
+            },
+            check=False,
+        )
 
     # -- after a decision (D-075): change, retire or reopen ---------------------------------------
     def _next_version(self, row: Row, item_type: str, actor: Actor, values: Row, action: str) -> Row:

@@ -44,6 +44,8 @@ pipelines_validate = "gaia.jobs.pipelines:validate_main"
 pipelines_deploy = "gaia.jobs.pipelines:deploy_main"
 pipelines_release = "gaia.jobs.pipelines:release_main"
 pipelines_harvest = "gaia.jobs.pipelines:harvest_main"
+pipelines_drift = "gaia.jobs.pipelines:drift_main"
+pipelines_precheck = "gaia.jobs.pipelines:precheck_main"
 demo_load = "gaia.demo.load:load_main"            # dev only, separate gaia-demo bundle (D-054)
 demo_drop = "gaia.demo.load:drop_main"
 

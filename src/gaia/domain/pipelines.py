@@ -19,8 +19,17 @@ _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 Layer = Literal["bronze", "staging", "silver", "gold", "quarantine", "validation"]
 # temp_view: pipeline-private view; materialized_view: full recompute; streaming_table: append flows;
 # auto_cdc: change feed with a sequence column; auto_cdc_snapshot: compare successive snapshots;
-# files: Auto Loader bronze table.
-Kind = Literal["temp_view", "materialized_view", "streaming_table", "auto_cdc", "auto_cdc_snapshot", "files"]
+# files: Auto Loader bronze table; merge_task: a SQL job task that checks, then writes a table the pipeline
+# can't own (``sql_job`` style, 12.6).
+Kind = Literal[
+    "temp_view",
+    "materialized_view",
+    "streaming_table",
+    "auto_cdc",
+    "auto_cdc_snapshot",
+    "files",
+    "merge_task",
+]
 Action = Literal["warn", "quarantine", "drop", "fail"]
 RESET_ALLOWED = "pipelines.reset.allowed"
 
@@ -111,6 +120,7 @@ class PipelineSpec(BaseModel):
     post_update_rules: list[str] = Field(
         default_factory=list
     )  # dataset rules gaia-dq-run checks after each update
+    outputs: dict[str, list[ColumnDef]] = Field(default_factory=dict)  # target columns, for change classes
 
     model_config = {"populate_by_name": True}
 

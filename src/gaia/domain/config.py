@@ -163,6 +163,8 @@ class PipelinesConfig(BaseModel):
     monthly_cost_alert: float = 500.0
     dbu_price: float = 0.7  # estimate only; billing data wins when it is readable
     error_action: Literal["quarantine", "drop", "fail", "warn"] = "quarantine"  # decision 2
+    # sql_job: every target loads through SQL job tasks (a jobs-first customer). Existing tables always do.
+    style: Literal["sdp", "sql_job"] = "sdp"
     external_sources: list[ExternalSource] = Field(default_factory=list)
     file_drops: list[FileDrop] = Field(default_factory=list)
 

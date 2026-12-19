@@ -97,7 +97,7 @@ def test_runs_are_harvested_once(hv) -> None:
 def test_expectations_become_quality_results(hv) -> None:
     g = hv
     ref = release.deployed(g, PID)["dev"]
-    uid = g.pipeline_ops.start_update(ref, full_refresh=["order_line_hv"])  # reread every line, with rules
+    g.pipeline_ops.start_update(ref, full_refresh=["order_line_hv"])  # reread every line, with rules
     assert harvest(g, PID).runs == 1
     res = [
         r

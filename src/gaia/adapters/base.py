@@ -178,6 +178,12 @@ class PipelineOps(Protocol):
 
     def delete(self, ref: DeployedRef) -> None: ...
 
+    def find(
+        self, spec: PipelineSpec, env: str
+    ) -> DeployedRef | None: ...  # one deployed by someone else's CI
+
+    def set_paused(self, ref: DeployedRef, paused: bool) -> None: ...  # the scheduled job, not the pipeline
+
 
 class GitOps(Protocol):
     """The customer's repository, for promotion with ``prod_deploy: git`` (spec 12.8). Branches only:

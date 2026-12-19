@@ -61,7 +61,7 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
             if st.state not in TERMINAL:
                 stats.skipped_running += 1
                 continue
-            if not _is_run(evs):
+            if not _is_run(evs) and not ref.platform_id.startswith("job:"):
                 continue  # validate-only updates aren't runs
             _record(g, spec, ref, st, evs, stats, actor=actor)
     _cost_cap(g, spec, stats, actor=actor)

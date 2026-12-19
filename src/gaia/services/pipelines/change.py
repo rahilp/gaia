@@ -1,0 +1,144 @@
+"""Change classes (spec 12.9): a redraft is *compatible* (regenerate, approve, redeploy) or *breaking* (needs a
+migration plan and approvals by the technical owner and the business owner)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from gaia.domain.pipelines import ColumnDef, Dataset, PipelineSpec
+
+# Wider types to the right; moving left within a family narrows the column.
+_FAMILIES = [
+    ["tinyint", "smallint", "int", "bigint", "decimal", "float", "double"],
+    ["date", "timestamp_ntz", "timestamp"],
+]
+
+
+@dataclass
+class Change:
+    change_class: str  # new | unchanged | compatible | breaking
+    reasons: list[str] = field(default_factory=list)
+    breaking: list[str] = field(default_factory=list)
+    migration: list[str] = field(default_factory=list)
+
+    def approvals(self) -> list[str]:
+        return ["owner", "engineer"] if self.change_class == "breaking" else ["engineer"]
+
+
+def _base(t: str) -> str:
+    t = t.lower().strip()
+    return {"integer": "int", "long": "bigint", "short": "smallint", "byte": "tinyint"}.get(
+        t, re.sub(r"\(.*", "", t)
+    )
+
+
+def _decimal(t: str) -> tuple[int, int] | None:
+    m = re.match(r"decimal\((\d+)\s*,\s*(\d+)\)", t.lower().replace(" ", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def narrows(old: str, new: str) -> bool:
+    if old.lower() == new.lower():
+        return False
+    a, b = _base(old), _base(new)
+    if a == b == "decimal":
+        o, n = _decimal(old), _decimal(new)
+        return bool(o and n and (n[0] - n[1] < o[0] - o[1] or n[1] < o[1]))
+    if b == "string":
+        return False
+    for fam in _FAMILIES:
+        if a in fam and b in fam:
+            return fam.index(b) < fam.index(a)
+    return a != b  # a different family: values may not convert
+
+
+def _targets(spec: PipelineSpec) -> dict[str, Dataset]:
+    return {d.name: d for d in spec.published() if d.layer not in ("validation", "quarantine")}
+
+
+def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool = True) -> Change:
+    if old is None:
+        return Change("new", ["first version"])
+    out = Change("compatible")
+    was, now = _targets(old), _targets(new)
+    for name in sorted(set(was) - set(now)):
+        out.breaking.append(f"{name} is no longer built (its table stays, but stops loading)")
+    for name in sorted(set(now) - set(was)):
+        out.reasons.append(f"new table {name}")
+    for name in sorted(set(was) & set(now)):
+        o, n = was[name], now[name]
+        if o.keys != n.keys:
+            out.breaking.append(
+                f"{name}: business key {', '.join(o.keys) or '(none)'} → {', '.join(n.keys) or '(none)'}"
+            )
+        if o.kind != n.kind:
+            out.breaking.append(f"{name}: load changes from {o.kind} to {n.kind} (grain or load pattern)")
+        if o.scd_type != n.scd_type:
+            out.breaking.append(f"{name}: history changes from SCD type {o.scd_type} to {n.scd_type}")
+        if (o.sequence_by or "") != (n.sequence_by or ""):
+            out.breaking.append(
+                f"{name}: sequence column {o.sequence_by or '(none)'} → {n.sequence_by or '(none)'}"
+            )
+        oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
+        nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
+        if oc and nc:
+            for c in sorted(set(oc) - set(nc)):
+                out.breaking.append(f"{name}: column {oc[c].name} removed (readers of this table may use it)")
+            for c in sorted(set(nc) - set(oc)):
+                out.reasons.append(f"{name}: new column {nc[c].name}")
+            for c in sorted(set(oc) & set(nc)):
+                if narrows(oc[c].type, nc[c].type):
+                    out.breaking.append(
+                        f"{name}: column {oc[c].name} narrows from {oc[c].type} to {nc[c].type}"
+                    )
+                elif oc[c].type.lower() != nc[c].type.lower():
+                    out.reasons.append(
+                        f"{name}: column {oc[c].name} widens from {oc[c].type} to {nc[c].type}"
+                    )
+                elif oc[c].comment != nc[c].comment:
+                    out.reasons.append(f"{name}: comment on {oc[c].name} changed")
+        oe = {(e.name, e.expr, e.action) for e in o.expectations}
+        ne = {(e.name, e.expr, e.action) for e in n.expectations}
+        if oe != ne:
+            out.reasons.append(
+                f"{name}: expectations changed ({len(ne - oe)} new or edited, {len(oe - ne)} removed)"
+            )
+        if o.comment != n.comment:
+            out.reasons.append(f"{name}: table comment changed")
+    if old.schedule != new.schedule or old.timezone != new.timezone:
+        out.reasons.append(f"schedule {old.schedule} → {new.schedule}")
+    if out.breaking:
+        out.change_class = "breaking"
+        out.migration = migration_plan(old, new, out.breaking)
+    elif not out.reasons:
+        out.change_class = "compatible" if code_changed else "unchanged"
+        if code_changed:
+            out.reasons.append("generated SQL changed (mapping, rule or template)")
+    return out
+
+
+def migration_plan(old: PipelineSpec, new: PipelineSpec, breaking: list[str]) -> list[str]:
+    """What a person approves with a breaking change: how existing rows move, and what history is lost."""
+    plan: list[str] = []
+    was, now = _targets(old), _targets(new)
+    for name in sorted({b.split(":", 1)[0].split(" ", 1)[0] for b in breaking}):
+        o, n = was.get(name), now.get(name)
+        if n is None:
+            plan.append(
+                f"{name}: leave the table as it is (no more loads) or drop it after its readers move."
+            )
+            continue
+        if o is not None and o.scd_type == 2 and not o.resettable():
+            plan.append(
+                f"{name}: keeps SCD type 2 history. A full refresh would rebuild it from what the sources hold "
+                "today and lose older versions; backfill from a copy of the table instead, then approve the "
+                "full refresh explicitly (two approvals)."
+            )
+        else:
+            plan.append(f"{name}: full refresh after deploy (rebuilds the table from its sources).")
+    return plan
+
+
+def outputs(columns: list[tuple[str, str, str | None]]) -> list[ColumnDef]:
+    return [ColumnDef(name=n, type=t, comment=d or "") for n, t, d in columns]

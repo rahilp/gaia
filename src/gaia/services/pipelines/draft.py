@@ -28,7 +28,7 @@ from gaia.services.mapping.codegen import Plan, artifact_id, build_plan, inputs_
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
-from gaia.services.pipelines import ingest, render
+from gaia.services.pipelines import change, ingest, render
 from gaia.services.profiling import _q
 
 DELETE_HINT = re.compile(r"delet|purg|remov|active", re.I)  # a filter that leaves deleted rows out
@@ -373,6 +373,74 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         project_ids=[t.project.project_id for t in targets],
         configuration={"gaia.pipeline_id": pipeline_id(area)},
         post_update_rules=sorted(set(extra["post_update_rules"])),
+        outputs={
+            t.project.model.target: change.outputs(t.plan.columns)
+            for t in targets
+            if any(d.name == t.project.model.target for d in datasets)
+        },
+    )
+    return spec, extra
+
+
+def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
+    """``sql_job`` style (12.6): tables a pipeline can't own (existing tables) or a jobs-first customer. Each
+    target is a check task (blocking rules stop the job before anything is written) and a write task running
+    the mapping's SELECT as a MERGE or INSERT."""
+    area_jobs = f"{area} jobs"
+    first = AssetRef.parse(targets[0].plan.target_object)
+    schema = g.cfg.pipelines.dev_schema or f"{first.catalog}.{first.schema_}"
+    catalog, sch = schema.split(".", 1)
+    extra: dict[str, Any] = {
+        "expectations": 0,
+        "dataset_rules": 0,
+        "problems": [],
+        "notes": [],
+        "post_update_rules": [],
+    }
+    datasets: list[Dataset] = []
+    for t in targets:
+        if t.mode not in ("merge", "append"):
+            extra["problems"].append(f"{t.project.name}: write mode {t.mode} isn't supported by SQL jobs")
+            continue
+        exps, ds_rules = expectations(g, t)
+        blocking = [e.model_copy(update={"action": "fail"}) for e in exps if e.action != "warn"]
+        extra["expectations"] += len(blocking)
+        extra["dataset_rules"] += len(ds_rules)
+        extra["post_update_rules"] += ds_rules
+        datasets.append(
+            Dataset(
+                name=t.project.model.target,
+                layer="silver",
+                kind="merge_task",
+                sql=t.plan.code_sql,
+                keys=t.plan.business_keys,
+                expectations=blocking,
+                target=t.plan.target_object,
+                comment=t.project.model.description or "",
+                properties={"gaia.write_mode": t.mode},
+            )
+        )
+    extra["notes"].append(
+        "SQL job: blocking rules stop the job before the write; warnings are reported only."
+    )
+    sources = [a for t in targets for a in t.project.sources]
+    extra["sources"] = ingest.advise(g, catalog, sch, sources, {d.name.lower() for d in datasets})
+    p = g.cfg.pipelines
+    spec = PipelineSpec(
+        pipeline_id=pipeline_id(area_jobs),
+        name=f"gaia_{slug(area_jobs)}",
+        subject_area=area,
+        catalog=catalog,
+        schema_=sch,
+        datasets=datasets,
+        style="sql_job",
+        schedule=p.schedule,
+        timezone=p.timezone,
+        run_as=p.run_as_dev,
+        project_ids=[t.project.project_id for t in targets],
+        configuration={"gaia.pipeline_id": pipeline_id(area_jobs)},
+        post_update_rules=sorted(set(extra["post_update_rules"])),
+        outputs={t.project.model.target: change.outputs(t.plan.columns) for t in targets},
     )
     return spec, extra
 
@@ -468,23 +536,33 @@ def draft(g: Gaia, projects: list[str], *, actor: str = ACTOR) -> DraftStats:
         advice = ingest.advise(g, land.catalog, land.schema_, [], set(), landing=True)
         stats.flagged += [f"{a.asset_id}: {a.gaps[0]}" for a in advice if a.gaps]
         (stats.pipelines if save(g, land, actor=actor, sources=advice) else stats.unchanged).append(land.name)
-    for area, targets in groups.items():
-        pid = pipeline_id(area)
-        spec, extra = build_spec(g, area, targets)
-        clash = owned_elsewhere(g, pid, [d.target for d in spec.published() if d.target])
-        if clash or not spec.published():
-            stats.refused[area] = clash + extra["problems"] or ["nothing to build"]
-            continue
-        stats.expectations += extra["expectations"]
-        stats.dataset_rules += extra["dataset_rules"]
-        if extra["problems"]:
-            stats.waiting.update({area: extra["problems"]})
-        stats.flagged += [f"{a.asset_id}: {a.gaps[0]}" for a in extra["sources"] if a.gaps]
-        if save(g, spec, actor=actor, notes=extra["notes"], sources=extra["sources"]):
-            stats.pipelines.append(spec.name)
-        else:
-            stats.unchanged.append(spec.name)
+    for area, all_targets in groups.items():
+        jobs = [
+            t for t in all_targets if t.project.model.existing_table or g.cfg.pipelines.style == "sql_job"
+        ]
+        sdp = [t for t in all_targets if t not in jobs]
+        for style, targets in (("sdp", sdp), ("sql_job", jobs)):
+            if targets:
+                _draft_area(g, area, targets, style, stats, actor)
     return stats
+
+
+def _draft_area(g: Gaia, area: str, targets: list[Target], style: str, stats: DraftStats, actor: str) -> None:
+    spec, extra = build_spec(g, area, targets) if style == "sdp" else build_job_spec(g, area, targets)
+    pid = spec.pipeline_id
+    clash = owned_elsewhere(g, pid, [d.target for d in spec.published() if d.target])
+    if clash or not spec.published():
+        stats.refused[spec.subject_area] = clash + extra["problems"] or ["nothing to build"]
+        return
+    stats.expectations += extra["expectations"]
+    stats.dataset_rules += extra["dataset_rules"]
+    if extra["problems"]:
+        stats.waiting.update({area: extra["problems"]})
+    stats.flagged += [f"{a.asset_id}: {a.gaps[0]}" for a in extra["sources"] if a.gaps]
+    if save(g, spec, actor=actor, notes=extra["notes"], sources=extra["sources"]):
+        stats.pipelines.append(spec.name)
+    else:
+        stats.unchanged.append(spec.name)
 
 
 def header(spec: PipelineSpec, version: int) -> str:
@@ -509,7 +587,17 @@ def save(
     if cur is not None and cur["code_hash"] == h and cur["status"] not in (Status.REJECTED.value,):
         return False
     p = g.cfg.pipelines
+    ch = change.classify(baseline(g, pid), spec)
     review = _review_fields(Role.ENGINEER)
+    art_review = (
+        review
+        if ch.change_class != "breaking"
+        else {
+            **review,
+            "status": Status.NEEDS_OWNER.value,
+            "assigned_role": Role.OWNER.value,
+        }
+    )
     items.add_version(
         g.store,
         "pipeline",
@@ -558,13 +646,18 @@ def save(
             "diff_text": diff(old_files, files),
             "validation_report_json": items.dumps({}),
             "cost_estimate_json": items.dumps({}),
-            "change_class": "new" if prev is None else "compatible",
-            "change_reasons_json": items.dumps([]),
-            "approvals_needed_json": items.dumps(["engineer"]),
+            "change_class": "new" if prev is None else ch.change_class,
+            "change_reasons_json": items.dumps(ch.breaking + ch.reasons),
+            "approvals_needed_json": items.dumps(ch.approvals()),
             "confidence": 0.8,
-            "evidence_json": items.dumps([f"{len(files)} SQL files"]),
-            "rationale": "Approve to deploy to dev and validate.",
-            **review,
+            "evidence_json": items.dumps([f"{len(files)} SQL files", *ch.breaking, *ch.migration][:12]),
+            "rationale": (
+                "Breaking change: the business owner approves the impact, then an engineer the code and "
+                "migration plan."
+                if ch.change_class == "breaking"
+                else "Approve to deploy to dev and validate."
+            ),
+            **art_review,
         },
         actor=actor,
         actor_type=ActorType.SERVICE,
@@ -594,6 +687,19 @@ def save(
     save_expectations(g, spec, actor=actor)
     save_sources(g, spec.pipeline_id, sources or [], actor=actor)
     return True
+
+
+def baseline(g: Gaia, pid: str) -> PipelineSpec | None:
+    """What a redraft is compared with: the spec of the newest approved code (else the newest draft)."""
+    arts = [
+        a
+        for a in items.history(g.store, "pipeline_artifact", f"{pid}:code")
+        if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+    ]
+    versions = {int(r["version"]): r for r in items.history(g.store, "pipeline", pid)}
+    row = versions.get(int(max(arts, key=lambda a: int(a["version"]))["pipeline_version"])) if arts else None
+    row = row or items.get_current(g.store, "pipeline", pid)
+    return PipelineSpec.model_validate_json(row["spec_json"]) if row and row.get("spec_json") else None
 
 
 def save_sources(g: Gaia, pid: str, advice: list[ingest.SourceAdvice], *, actor: str) -> None:
