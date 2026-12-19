@@ -21,6 +21,7 @@ Status: draft for a build agent to implement and test
 9. Module: Data Quality
 10. Module: Data Mapping
 11. Module: Semantic Definitions (KPI library and column definitions)
+12. Module: Pipelines, in its own file: [`GAIA_Pipelines_Module_Spec.md`](GAIA_Pipelines_Module_Spec.md) ("12.x" references mean that file; the sections below keep their numbers)
 12. User interface
 13. Security, privacy and cost controls
 14. Build plan, milestones and acceptance tests
