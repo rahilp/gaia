@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -148,6 +149,8 @@ class PipelinesConfig(BaseModel):
     prod_deploy: Literal["git", "git_then_gaia", "gaia"] | None = None
     git_remote: str = ""  # e.g. https://github.com/acme/data-pipelines
     release_branch: str = "main"
+    # A reference only, never a value: {{secrets/<scope>/<key>}} holding a token that may open pull requests.
+    git_token_secret: str = ""
     # Decision 5: bundle files live in the customer's workspace.
     workspace_path: str = "/Workspace/Shared/gaia/pipelines"
     dev_schema: str = ""  # catalog.schema targets land in for dev; defaults to mapping.target_schema
@@ -165,6 +168,15 @@ class PipelinesConfig(BaseModel):
 
     def deploy_mode(self) -> str:
         return self.prod_deploy or ("git" if self.git_remote else "gaia")
+
+    @field_validator("git_token_secret")
+    @classmethod
+    def _secret_ref(cls, v: str) -> str:
+        if v and not re.fullmatch(r"\{\{secrets/[^/{}]+/[^/{}]+\}\}", v.strip()):
+            raise ValueError(
+                "git_token_secret must be a secret reference like {{secrets/scope/key}}, not a token"
+            )
+        return v.strip()
 
 
 class PowerBIConfig(BaseModel):
@@ -331,6 +343,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "prod_deploy",
         "git_remote",
         "release_branch",
+        "git_token_secret",
         "workspace_path",
         "dev_schema",
         "prod_schema",

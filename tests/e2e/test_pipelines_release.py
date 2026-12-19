@@ -1,0 +1,190 @@
+"""Pipelines slice 6: validate-only runs, dev deploy after approval, promotion in each mode, export."""
+
+from __future__ import annotations
+
+import io
+import shutil
+import zipfile
+
+import pytest
+import yaml
+
+from gaia.domain import Actor, load_config
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.mapping import job_codegen
+from gaia.services import items
+from gaia.services.mapping.codegen import artifact_id
+from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.propose import propose
+from gaia.services.pipelines import bundle, release
+from gaia.services.pipelines.draft import draft, load_spec
+from gaia.services.review import ReviewService
+
+pytestmark = pytest.mark.spark
+
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
+ANALYST = Actor(name="analyst@insightglobal.example", groups=[])
+LINES = """target: order_line_rel
+description: One row per ERP2 order line, as it arrives.
+write_mode: append
+load: {mode: incremental, watermark: loaded_at}
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: order_no, type: string, required: true, business_key: true}
+  - {name: line_no, type: int, required: true, business_key: true}
+  - {name: qty, type: int}
+  - {name: line_amt, type: double}
+"""
+
+
+@pytest.fixture(scope="module")
+def rel(tmp_path_factory, demo_data):
+    import conftest
+
+    data = tmp_path_factory.mktemp("pipe_release")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    cfg = load_config(conftest.DEMO_CONFIG)
+    cfg.scope.include.append("gaia_demo.erp2.*")
+    g = build_local(cfg, data)
+    for step in (
+        lambda: job_setup(g, "core"),
+        lambda: job_discover(g),
+        lambda: job_profile(g),
+        lambda: job_infer(g),
+    ):
+        step()
+    job_setup(g, "mapping")
+    job_setup(g, "pipelines")
+    create_project(g, "rel_lines", LINES, ["gaia_demo.erp2.ord_line"], "eng")
+    assert not propose(g, ["rel_lines"]).errors
+    rs = ReviewService(g.store)
+    for t, k, i in (("gaia_map_joins", "map_join", "join_id"), ("gaia_mappings", "mapping", "mapping_id")):
+        for r in g.store.select(t, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
+                rs.approve(k, r[i], ADMIN)
+    job_codegen(g)
+    rs.approve("map_artifact", artifact_id(load_project(g, "rel_lines")), ADMIN)
+    draft(g, ["rel_lines"])
+    pid = next(
+        r["pipeline_id"]
+        for r in g.store.select("gaia_pipeline_datasets")
+        if r["dataset"] == "order_line_rel" and r["pipeline_id"] != "pl:landing"
+    )
+    spec = load_spec(g, pid)
+    g.cfg.pipelines.prod_schema = f"{spec.catalog}.curated_prod"
+    return g, rs, pid
+
+
+def _deployments(g, pid, env):
+    return g.store.select("gaia_pipeline_deployments", {"pipeline_id": pid, "env": env})
+
+
+def test_validate_before_approval_stores_report_and_cost(rel) -> None:
+    g, _, pid = rel
+    out = release.validate(g, pid)
+    assert out.ok, out.messages
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    report = items.loads(art["validation_report_json"], {})
+    est = items.loads(art["cost_estimate_json"], {})
+    assert report["ok"] and "order_line_rel" in report["datasets"]
+    assert (
+        est["runs_per_month"] == 30
+        and est["monthly_estimate"] > 0
+        and est["monthly_cap"] == g.cfg.pipelines.monthly_cost_alert
+    )
+    assert art["status"] == "proposed"  # validating approves nothing
+    assert not _deployments(g, pid, "dev")  # and isn't a deployment
+
+
+def test_nothing_deploys_without_approval(rel) -> None:
+    g, rs, pid = rel
+    with pytest.raises(release.ReleaseError, match="approves it"):
+        release.deploy_dev(g, pid)
+    with pytest.raises(release.ReleaseError):
+        release.promote(g, pid, ADMIN)
+    rs.approve("pipeline_artifact", f"{pid}:code", ADMIN)
+    out = release.deploy_dev(g, pid, timeout_s=60)
+    assert out.ok and out.update_id
+    assert any("same as the approved mapping" in m for m in out.messages), out.messages
+    (dep,) = _deployments(g, pid, "dev")
+    assert dep["result"] == "deployed" and dep["approved_by"] == ADMIN.name
+    assert release.deployed(g, pid)["dev"].code_hash == dep["code_hash"]
+
+
+def test_only_an_engineer_promotes(rel) -> None:
+    g, _, pid = rel
+    with pytest.raises(PermissionError):
+        release.promote(g, pid, ANALYST)
+
+
+def test_git_mode_opens_a_pr_and_never_deploys_prod(rel) -> None:
+    g, _, pid = rel
+    g.cfg.pipelines.prod_deploy = "git"
+    out = release.promote(g, pid, ADMIN, note="sprint 12")
+    assert out.action == "pr_opened" and out.pr_url
+    git = g.extras["git_ops"]
+    pr = git._pr(out.pr_url)[1]
+    assert pr["base"] == "main" and pr["branch"].startswith("gaia/") and pr["branch"] != "main"
+    assert "Promotion approved by admin@insightglobal.example: sprint 12" in pr["body"]
+    assert "Dev validation: passed" in pr["body"]
+    assert release.sync_release(g, pid).action == "waiting_for_merge"
+    git.merge(out.pr_url)
+    assert release.sync_release(g, pid).action == "merged"
+    assert "prod" not in release.deployed(g, pid)
+    assert not [d for d in _deployments(g, pid, "prod") if d["result"] == "deployed"]
+
+
+def test_git_then_gaia_deploys_only_the_approved_merge(rel) -> None:
+    g, _, pid = rel
+    g.cfg.pipelines.prod_deploy = "git_then_gaia"
+    git = g.extras["git_ops"]
+    out = release.promote(g, pid, ADMIN)
+    path = next(p for p in git_files(git, out.pr_url) if p.endswith(".sql"))
+    git.merge(out.pr_url, edit={path: "-- hand edit\nSELECT 1"})
+    refused = release.sync_release(g, pid)
+    assert refused.action == "refused" and "isn't the approved code" in refused.messages[0]
+    assert "prod" not in release.deployed(g, pid)
+
+    out = release.promote(g, pid, ADMIN)
+    git.merge(out.pr_url)
+    done = release.sync_release(g, pid)
+    assert done.action == "released", done.messages
+    prod = release.deployed(g, pid)["prod"]
+    spec, files = g.pipeline_ops.current_spec(prod)
+    assert spec.schema_ == "curated_prod"
+    assert "databricks.yml" in files
+
+
+def git_files(git, url):
+    pr = git._pr(url)[1]
+    d = git.root / "branches" / pr["branch"].replace("/", "__")
+    return [str(p.relative_to(d)) for p in d.rglob("*") if p.is_file()]
+
+
+def test_gaia_mode_deploys_prod_after_promotion(rel) -> None:
+    g, _, pid = rel
+    g.cfg.pipelines.prod_deploy = "gaia"
+    before = len(_deployments(g, pid, "prod"))
+    out = release.promote(g, pid, ADMIN)
+    assert out.action == "released"
+    rows = _deployments(g, pid, "prod")
+    assert len(rows) == before + 1
+    assert sum(r["result"] == "deployed" for r in rows) == 2  # git_then_gaia's release, then this one
+    audit = [a["action"] for a in g.store.select("gaia_audit_log") if a["entity_id"] == f"{pid}:code"]
+    assert "approve:promotion:gaia" in audit
+
+
+def test_export_bundle_has_two_targets_with_different_catalogs(rel) -> None:
+    g, _, pid = rel
+    g.cfg.pipelines.prod_schema = "prod_cat.sales"
+    z = zipfile.ZipFile(io.BytesIO(release.export(g, pid)))
+    names = z.namelist()
+    root = bundle.folder(load_spec(g, pid))
+    assert f"{root}/databricks.yml" in names and any(n.endswith(".sql") for n in names)
+    doc = yaml.safe_load(z.read(f"{root}/databricks.yml").decode().split("\n", 2)[2])
+    t = doc["targets"]
+    assert t["dev"]["variables"]["catalog"] != t["prod"]["variables"]["catalog"] == "prod_cat"
+    job = next(iter(doc["resources"]["jobs"].values()))
+    assert [x["task_key"] for x in job["tasks"]] == ["refresh", "checks", "harvest"]
+    assert doc["variables"]["gaia_checks_job"]["lookup"] == {"job": "gaia-pipe-checks"}

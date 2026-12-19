@@ -177,3 +177,16 @@ class PipelineOps(Protocol):
     def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]: ...  # for drift
 
     def delete(self, ref: DeployedRef) -> None: ...
+
+
+class GitOps(Protocol):
+    """The customer's repository, for promotion with ``prod_deploy: git`` (spec 12.8). Branches only:
+    never a push to the release branch."""
+
+    def open_pull_request(
+        self, branch: str, base: str, files: dict[str, str], title: str, body: str
+    ) -> str: ...  # the pull request URL
+
+    def pull_request_state(self, url: str) -> tuple[str, str | None]: ...  # (open|merged|closed, merge sha)
+
+    def files_at(self, ref: str, folder: str) -> dict[str, str]: ...  # path under folder -> text
