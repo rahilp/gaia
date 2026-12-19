@@ -133,3 +133,18 @@ def drift_main(argv: list[str] | None = None) -> None:
 
 def precheck_main(argv: list[str] | None = None) -> None:
     _one(argv, job_precheck)
+
+
+def job_act(g: Gaia, *, pipeline: str = "") -> Any:
+    """Carries out actions people approved in the app: promote, full refresh, restore, unpause (D-093)."""
+    from gaia.services.pipelines.requests import carry_out
+
+    stats = run_job(g, "pipelines", "gaia-pipe-act", lambda _rid: carry_out(g, pipeline))
+    if stats.failed:
+        raise SystemExit("; ".join(stats.failed.values()))
+    return stats
+
+
+def act_main(argv: list[str] | None = None) -> None:
+    g, a = _build(argv)
+    print(job_act(g, pipeline=a.pipeline))

@@ -12,8 +12,9 @@ the execution path.
 | **Core** | Reads catalog, lineage and query history; infers what every column means with confidence and evidence; one review and approval flow; writes approved meanings back to Unity Catalog; catches drift | Built |
 | **Data Quality** | Drafts rules, runs approved rules deterministically, scores, explains anomalies; DQX export | Built |
 | **Data Mapping** | Proposes source-to-target mappings and joins, writes and validates the transform code | Built |
+| **Pipelines** | Turns approved mappings into Lakeflow Spark Declarative Pipelines with quality checks on every load; dev deploy, promotion through your Git and CI/CD, run harvest, drift and cost alerts ([spec](docs/GAIA_Pipelines_Module_Spec.md)) | Built (local simulator); not yet deployed to the test workspace |
 | **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
-| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, four asset bundles, the `gaia-review` app | Deployed end to end on a test workspace ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
+| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, five asset bundles, the `gaia-review` app | Deployed end to end on a test workspace ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
 
 The full brief is [`docs/GAIA_PRD_and_Build_Spec.md`](docs/GAIA_PRD_and_Build_Spec.md); the build
 plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are in

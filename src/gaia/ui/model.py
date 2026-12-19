@@ -39,6 +39,7 @@ SCREENS = [
     "Column meanings",
     "Quality",
     "Mapping workbench",
+    "Pipelines",
     "KPI library",
     "Settings",
     "Help",
@@ -46,10 +47,12 @@ SCREENS = [
 MODULE_SCREENS = {
     "Quality": "quality",
     "Mapping workbench": "mapping",
+    "Pipelines": "pipelines",
     "KPI library": "semantics",
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
+PIPELINE_INCIDENTS = {"pipeline_failed", "cost_cap", "schema_change_blocked"}
 WAITING = ("proposed", "needs_owner")
 DONE = ("approved", "published")
 # Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
@@ -75,6 +78,7 @@ class RunnableJob:
     module: str
     label: str
     what: str
+    per_pipeline: bool = False  # started from the Pipelines screen with the pipeline's id
 
 
 def publish_reason(error: str) -> str:
@@ -150,6 +154,52 @@ RUNNABLE_JOBS = [
         "mapping",
         "Generate code",
         "Writes and checks the transform code once mappings and joins are approved.",
+    ),
+    RunnableJob(
+        "gaia-pipe-draft",
+        "pipelines",
+        "Draft pipelines",
+        "Turns approved mappings into pipeline code and checks, one pipeline per subject area. Deploys nothing.",
+    ),
+    RunnableJob(
+        "gaia-pipe-harvest",
+        "pipelines",
+        "Collect pipeline runs",
+        "Reads every deployed pipeline's runs into Gaia: rows, quality results, costs and incidents.",
+    ),
+    RunnableJob(
+        "gaia-pipe-drift",
+        "pipelines",
+        "Check deployed pipeline code",
+        "Compares the code running in each environment with the approved code.",
+    ),
+    RunnableJob(
+        "gaia-pipe-validate",
+        "pipelines",
+        "Test the pipeline",
+        "Deploys the definition to dev and checks it without writing data; estimates cost.",
+        per_pipeline=True,
+    ),
+    RunnableJob(
+        "gaia-pipe-deploy",
+        "pipelines",
+        "Deploy to dev",
+        "Deploys the approved code to dev, runs it once and reconciles row counts.",
+        per_pipeline=True,
+    ),
+    RunnableJob(
+        "gaia-pipe-release",
+        "pipelines",
+        "Check the release",
+        "Follows the promotion pull request and records when it merges.",
+        per_pipeline=True,
+    ),
+    RunnableJob(
+        "gaia-pipe-act",
+        "pipelines",
+        "Carry out approved actions",
+        "Promotes, refreshes, restores or resumes a pipeline after a person approved it.",
+        per_pipeline=True,
     ),
     RunnableJob(
         "gaia-kpi-discover",
@@ -575,6 +625,92 @@ class AppModel:
 
     def recent_runs(self, limit: int = 25) -> list[Row]:
         return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
+
+    # -- Pipelines (spec 12) -----------------------------------------------------------------------
+    def pipelines(self) -> list[Row]:
+        s = self.g.store
+        if not s.table_exists("gaia_pipelines"):
+            return []
+        return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
+
+    def pipeline(self, pid: str) -> dict[str, Any]:
+        """Everything the Pipelines screen shows for one pipeline."""
+        from gaia.services.pipelines import drift, release, requests
+
+        s = self.g.store
+        row = items.get_current(s, "pipeline", pid) or {}
+        art = items.get_current(s, "pipeline_artifact", f"{pid}:code")
+        cur = {"pipeline_id": pid, "is_current": True}
+        incidents = [
+            i
+            for i in (
+                s.select("gaia_dq_incidents", order_by="opened_at DESC")
+                if s.table_exists("gaia_dq_incidents")
+                else []
+            )
+            if i.get("kind") in PIPELINE_INCIDENTS
+            and (
+                pid in {str(i.get("rule_id")), str(i.get("asset_id"))}
+                or pid in str(i.get("run_id") or "")
+                or str(i.get("summary") or "").startswith(str(row.get("name") or "\0"))
+            )
+        ]
+        return {
+            "row": row,
+            "artifact": art,
+            "expectations": s.select("gaia_pipeline_expectations", cur, order_by="dataset"),
+            "sources": s.select("gaia_pipeline_sources", cur, order_by="asset_id"),
+            "datasets": s.select(
+                "gaia_pipeline_datasets",
+                {"pipeline_id": pid, "pipeline_version": int(row.get("version") or 0)},
+                order_by="dataset",
+            ),
+            "deployed": release.deployed(self.g, pid) if row else {},
+            "deployments": s.select(
+                "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
+            ),
+            "runs": s.select(
+                "gaia_pipeline_runs", {"pipeline_id": pid}, order_by="started_at DESC", limit=30
+            ),
+            "incidents": incidents,
+            "paused": any(
+                i["kind"] == "schema_change_blocked" and i["status"] != "resolved" for i in incidents
+            ),
+            "drift": drift.open_events(self.g, pid) if s.table_exists("gaia_drift_events") else [],
+            "requests": requests.recent(self.g, pid) if s.table_exists(requests.TABLE) else [],
+            "mode": self.g.cfg.pipelines.deploy_mode(),
+        }
+
+    def pipeline_files(self, pid: str) -> dict[str, str]:
+        art = items.get_current(self.g.store, "pipeline_artifact", f"{pid}:code")
+        return dict(_loads(art.get("files_json"), {}) or {}) if art else {}
+
+    def pipeline_export(self, pid: str, env: str = "dev") -> bytes:
+        """The bundle as a zip; reading code deploys nothing."""
+        from gaia.services.pipelines.release import export
+
+        return export(self.g, pid, env=env)
+
+    def start_pipeline_job(self, job: str, pid: str) -> str | None:
+        return self.start_job(job, {"pipeline": pid})
+
+    def request_pipeline_action(
+        self, pid: str, kind: str, params: dict[str, Any] | None = None
+    ) -> str | None:
+        """Record the approval, then start gaia-pipe-act to carry it out (D-093). Returns the run id."""
+        from gaia.services.pipelines.requests import request
+
+        request(self.g, pid, kind, self.actor, params)
+        return self.start_pipeline_job("gaia-pipe-act", pid)
+
+    def approve_refresh_history(self, pid: str, datasets: list[str], note: str = "") -> None:
+        """The business owner's half of a full refresh that loses history."""
+        from gaia.services.pipelines.release import approve_full_refresh
+
+        approve_full_refresh(self.g, pid, datasets, self.actor, note=note)
+
+    def can_approve_history_loss(self) -> bool:
+        return bool(self.roles() & {Role.OWNER, Role.ADMIN})
 
     # -- Quality -----------------------------------------------------------------------------------
     def quality_trend(self) -> dict[str, list[tuple[str, float | None]]]:
@@ -1211,6 +1347,43 @@ class AppModel:
                 Step(
                     "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
                 ),
+            ]
+        if module == "pipelines":
+            pls = self.pipelines()
+            art = self.item_counts("pipeline_artifact")
+            exp = self.item_counts("pipeline_expectation")
+            waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline_source")["waiting"]
+            from gaia.services.pipelines.release import deployed
+
+            refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
+            in_dev = sum(1 for r in refs.values() if "dev" in r)
+            released = sum(
+                1
+                for p in pls
+                if "prod" in refs[p["pipeline_id"]]
+                or s.select("gaia_pipeline_deployments", {"pipeline_id": p["pipeline_id"], "env": "prod"})
+            )
+            runs = len(s.select("gaia_pipeline_runs", limit=1)) if s.table_exists("gaia_pipeline_runs") else 0
+            return [
+                Step(
+                    "build", "Draft pipelines", bool(pls), f"{len(pls)} pipelines" if pls else "Not run yet"
+                ),
+                Step(
+                    "review",
+                    "Review code and checks",
+                    bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
+                    f"{waiting} waiting",
+                ),
+                Step(
+                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} in dev"
+                ),
+                Step(
+                    "release",
+                    "Release to production",
+                    bool(pls) and released == len(pls),
+                    f"{released} released",
+                ),
+                Step("watch", "Run and watch", runs > 0, "Runs collected" if runs else "No runs yet"),
             ]
         if module == "semantics":
             cand, kpi = self.item_counts("kpi_candidate"), self.item_counts("kpi")

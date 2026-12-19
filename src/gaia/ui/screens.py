@@ -23,7 +23,7 @@ from gaia.services import settings as settings_svc
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand
-from gaia.ui.model import PUBLISH_JOB, RUNNABLE_JOBS, AppModel
+from gaia.ui.model import DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
 from gaia.ui.theme import CHART_COLORS
 
@@ -427,12 +427,21 @@ JOB_TITLES = {
     "gaia-quality-setup": "Set up Data quality",
     "gaia-mapping-setup": "Set up Mapping",
     "gaia-semantics-setup": "Set up KPIs",
+    "gaia-pipelines-setup": "Set up Pipelines",
+    "gaia-pipe-checks": "Pipeline checks",
+    "gaia-pipe-precheck": "Pipeline source check",
 }
 
 STATUS_WORD = {"succeeded": "Finished", "failed": "Failed", "running": "Running", "partial": "Partly done"}
 
 
-MODULE_LABEL = {"core": "Meanings", "quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
+MODULE_LABEL = {
+    "core": "Meanings",
+    "quality": "Data quality",
+    "mapping": "Mapping",
+    "pipelines": "Pipelines",
+    "semantics": "KPIs",
+}
 
 KIND_LABEL = {
     "column_meaning": "Column meaning",
@@ -448,6 +457,10 @@ KIND_LABEL = {
     "map_aggregation": "Aggregation",
     "ref_table": "Reference table",
     "business_rule": "Business rule",
+    "pipeline": "Pipeline settings",
+    "pipeline_source": "Pipeline source",
+    "pipeline_expectation": "Pipeline check",
+    "pipeline_artifact": "Pipeline code",
 }
 
 ITEM_STATUS = {
@@ -671,6 +684,10 @@ ITEM_LABELS = {
     "map_aggregation": "Aggregation",
     "ref_table": "Reference table",
     "business_rule": "Business rule",
+    "pipeline": "Pipeline settings",
+    "pipeline_source": "Pipeline source",
+    "pipeline_expectation": "Pipeline check",
+    "pipeline_artifact": "Pipeline code",
 }
 
 # Plain labels for proposal fields; anything else is shown with its name tidied up.
@@ -697,6 +714,13 @@ FIELD_LABELS = {
     "recommended_variant": "Recommended version",
     "business_definition": "Business definition",
     "expression_sql": "Calculation (SQL)",
+    "schedule": "Schedule (Quartz cron)",
+    "timezone": "Time zone",
+    "monthly_cost_alert": "Monthly cost alert ($)",
+    "run_as_json": "Runs as (JSON)",
+    "ingestion_path": "How the data arrives",
+    "landing_table": "Landing table",
+    "action": "When a row fails",
     "dimensions_json": "Break it down by (JSON)",
 }
 
@@ -1501,8 +1525,8 @@ def run_screen() -> None:
     if not m.can_run_jobs():
         st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
     else:
-        names = {"core": "Core", "quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
-        jobs = m.runnable_jobs()
+        names = {"core": "Core", **{k: v for k, v in MODULE_LABEL.items() if k != "core"}}
+        jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
         for mod in dict.fromkeys(j.module for j in jobs):
             st.markdown(f"**{names.get(mod, mod)}**")
             group = [j for j in jobs if j.module == mod]
@@ -1839,6 +1863,10 @@ PLURAL = {
     "map_aggregation": "aggregations",
     "ref_table": "reference tables",
     "business_rule": "business rules",
+    "pipeline": "pipeline settings",
+    "pipeline_source": "pipeline sources",
+    "pipeline_expectation": "pipeline checks",
+    "pipeline_artifact": "pipeline code",
 }
 SINGULAR = {
     "column_meaning": "column meaning",
@@ -1852,6 +1880,10 @@ SINGULAR = {
     "map_aggregation": "aggregation",
     "ref_table": "reference table",
     "business_rule": "business rule",
+    "pipeline": "pipeline's settings",
+    "pipeline_source": "pipeline source",
+    "pipeline_expectation": "pipeline check",
+    "pipeline_artifact": "pipeline code",
 }
 
 
@@ -1982,6 +2014,31 @@ def _card(r: dict[str, Any]) -> str:
         title = e(str(r.get("kpi_name") or ""))
         sub = [e(table)]
         body = e(str(r.get("diff_summary") or ""))
+    elif t == "pipeline_expectation":
+        title = e(str(r.get("description") or r.get("expectation_name") or ""))
+        sub = [_raw(r.get("expectation_name")), e(str(r.get("dataset") or ""))]
+        body = f"<code>{e(str(r.get('expectation_sql') or ''))}</code>"
+        meta.append(
+            f"When a row fails: {e(PIPE_ACTION.get(str(r.get('action')), str(r.get('action') or '')))}"
+        )
+    elif t == "pipeline_source":
+        title = e(_short(r.get("asset_id")))
+        sub = [e(INGEST_LABEL.get(str(r.get("ingestion_path")), str(r.get("ingestion_path") or "")))]
+        if r.get("landing_table"):
+            sub.append("Lands in " + _raw(r["landing_table"]))
+        body = e("; ".join(json.loads(r.get("gaps_json") or "[]")))
+    elif t == "pipeline":
+        title = e(str(r.get("name") or ""))
+        sub = [e(str(r.get("subject_area") or "")), e(str(r.get("style") or ""))]
+        meta.append(f"Schedule: {e(str(r.get('schedule') or '-'))} {e(str(r.get('timezone') or ''))}")
+        if r.get("monthly_cost_alert"):
+            meta.append(f"Cost alert at ${float(r['monthly_cost_alert']):,.0f} a month")
+    elif t == "pipeline_artifact":
+        title = f"Code v{e(str(r.get('pipeline_version') or ''))} for {e(str(r.get('pipeline_id') or ''))}"
+        sub = [e(CHANGE_LABEL.get(str(r.get("change_class") or "new"), str(r.get("change_class") or "")))]
+        body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
+        if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
+            meta.append("Breaking change: the business owner approves first, then an engineer")
     elif t == "business_rule":
         title = e(str(r.get("name") or ""))
         sub = [e(RULE_TYPE.get(str(r.get("rule_type")), str(r.get("rule_type") or "")).split(" (")[0])]
@@ -3508,6 +3565,409 @@ def help_screen() -> None:
     st.markdown(body)
 
 
+# Pipelines (spec 12) ---------------------------------------------------------------------------------
+PIPE_ACTION = {
+    "quarantine": "Keep it aside in a quarantine table",
+    "drop": "Drop it",
+    "fail": "Stop the load",
+    "warn": "Load it and count it",
+}
+INGEST_LABEL = {
+    "unity_catalog": "Already in Unity Catalog",
+    "auto_loader": "File drop (Auto Loader)",
+    "lakeflow_connect": "Managed connector (later release)",
+    "flag": "Not landed yet",
+}
+CHANGE_LABEL = {
+    "new": "First version",
+    "compatible": "Compatible change",
+    "unchanged": "Same tables, new code",
+    "breaking": "Breaking change",
+    "drift": "Edit kept from the workspace",
+}
+DEPLOY_MODE = {
+    "git": "Your CI/CD releases to production. Approving a promotion opens a pull request; Gaia never deploys to prod.",
+    "git_then_gaia": "Approving a promotion opens a pull request. Once it merges, Gaia deploys exactly the approved code.",
+    "gaia": "There's no Git here: Gaia deploys to production once an engineer approves the promotion.",
+}
+REQUEST_STATE = {"pending": "⏳ Waiting to run", "done": "✅ Done", "failed": "❌ Failed"}
+
+
+def _pipe_job(m: AppModel, job: str, label: str, pid: str, *, disabled: bool = False, help: str = "") -> None:
+    if not m.can_run_jobs():
+        return
+    if st.button(label, key=f"pj_{job}_{pid}", type="primary", disabled=disabled, help=help or None):
+        try:
+            with st.spinner(f"Starting {label.lower()}…"):
+                run_id = m.start_pipeline_job(job, pid)
+        except (PermissionDenied, PermissionError, ValueError) as e:
+            st.error(str(e))
+            return
+        if run_id:
+            st.success(f"Started: {label}. It runs in the background; press Refresh in a minute.")
+        else:
+            st.warning(
+                "Couldn't start it: the Pipelines jobs aren't deployed, or the app isn't allowed to run them."
+            )
+
+
+def _pipe_request(m: AppModel, pid: str, kind: str, params: dict[str, Any], done: str) -> None:
+    try:
+        with st.spinner("Recording your approval…"):
+            run_id = m.request_pipeline_action(pid, kind, params)
+    except Exception as e:  # role and state checks explain themselves
+        st.error(str(e))
+        return
+    if run_id:
+        _done(done)
+    st.warning(
+        "Approved and recorded, but the gaia-pipe-act job couldn't start. It runs the next time it's started."
+    )
+
+
+def _pipe_report(art: dict[str, Any] | None) -> None:
+    rep = json.loads((art or {}).get("validation_report_json") or "{}")
+    est = json.loads((art or {}).get("cost_estimate_json") or "{}")
+    if not rep and not est:
+        st.caption("Not tested yet.")
+        return
+    a, b, c = st.columns(3)
+    a.metric("Dev check", "Passed" if rep.get("ok") else "Not passed" if rep else "-")
+    if rep.get("first_run"):
+        b.metric("First run", str(rep["first_run"].get("state", "-")).capitalize())
+    if est:
+        c.metric(
+            "Estimated cost",
+            f"${float(est.get('monthly_estimate') or 0):,.0f}/mo",
+            help=f"Cap ${float(est.get('monthly_cap') or 0):,.0f}/mo. {est.get('basis') or ''}",
+        )
+    _issues([str(x) for x in rep.get("errors", [])])
+    for line in rep.get("reconciliation", []):
+        st.caption(f"Reconciliation: {line}")
+
+
+def pipelines_screen() -> None:
+    m = _model()
+    _header(
+        "Modules",
+        "Pipelines",
+        "Turn approved mappings into production pipelines, with your quality rules checked on every load.",
+    )
+    pls = m.pipelines()
+    pid: str | None = None
+    if pls:
+        names = {p["pipeline_id"]: f"{p.get('subject_area') or p['name']}  ({p['name']})" for p in pls}
+        if st.session_state.get("pipe_pick") not in names:
+            st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
+        pid = st.selectbox("Pipeline", list(names), format_func=lambda i: names[i], key="pipe_pick")
+    d = m.pipeline(pid) if pid else None
+    art = d["artifact"] if d else None
+    approved = bool(art and art.get("status") in DONE)
+
+    def need_pipeline() -> bool:
+        if not d:
+            st.info("Draft pipelines first (step 1).", icon=":material/info:")
+        return d is not None
+
+    def build() -> None:
+        _why(
+            "Gaia turns approved mappings into pipeline code: one pipeline per subject area, from the targets' "
+            "business domain. Approved quality rules become checks on every load. Nothing is deployed yet."
+        )
+        _job_step(m, "gaia-pipe-draft", "Draft pipelines")
+        if not d:
+            return
+        st.markdown("**Where the data comes from**")
+        st.caption(
+            "Sources already in Unity Catalog are read directly; file drops load through Auto Loader. "
+            "Anything else needs a landing table first."
+        )
+        df = _df(d["sources"], ["asset_id", "ingestion_path", "landing_table", "status"])
+        if not df.empty:
+            df["asset_id"] = df["asset_id"].map(_short)
+            df["ingestion_path"] = df["ingestion_path"].map(lambda v: INGEST_LABEL.get(str(v), v))
+        _table(df, empty="No sources recorded for this pipeline.")
+        _review_list(m, ["pipeline_source"], "wiz_psrc")
+
+    def review() -> None:
+        if not need_pipeline():
+            return
+        assert d is not None and pid is not None
+        _why(
+            "Read what changed, check the rules applied on every load and the schedule, then approve the code. "
+            "Breaking changes (a removed column, a new key, history rules) need the business owner first."
+        )
+        if art:
+            st.markdown(
+                f"**Code v{art.get('pipeline_version')}** · "
+                f"{CHANGE_LABEL.get(str(art.get('change_class') or 'new'), art.get('change_class'))} · "
+                f"{ITEM_STATUS.get(str(art.get('status')), str(art.get('status')))}"
+            )
+            for r in json.loads(art.get("change_reasons_json") or "[]"):
+                st.caption(f"• {r}")
+        diff_tab, code_tab, checks_tab, sched_tab = st.tabs(
+            ["What changed", "Code", "Checks", "Schedule and cost"]
+        )
+        with diff_tab:
+            if art and art.get("diff_text"):
+                with st.container(height=440, border=False):
+                    st.code(str(art["diff_text"]), language="diff")
+            else:
+                st.caption("First version: everything is new. See the Code tab.")
+        with code_tab:
+            files = m.pipeline_files(pid)
+            if files:
+                f = st.selectbox("File", sorted(files), key=f"pfile_{pid}")
+                with st.container(height=440, border=False):
+                    st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
+                st.download_button(
+                    "Download the bundle (.zip)",
+                    m.pipeline_export(pid),
+                    file_name=f"{pid.split(':')[-1]}.zip",
+                    icon=":material/download:",
+                )
+            else:
+                st.caption("No code yet.")
+        with checks_tab:
+            st.caption(
+                "Rows that break an error-level rule are kept aside in a quarantine table by default, so data "
+                "keeps flowing and nothing slips through quietly. Change the action on any check before approving."
+            )
+            _review_list(m, ["pipeline_expectation"], "wiz_pexp")
+            df = _df(
+                d["expectations"], ["dataset", "expectation_name", "expectation_sql", "action", "status"]
+            )
+            if not df.empty:
+                df["action"] = df["action"].map(lambda v: PIPE_ACTION.get(str(v), v))
+            _table(df, empty="No checks on this pipeline.")
+        with sched_tab:
+            row = d["row"]
+            a, b = st.columns(2)
+            a.metric("Schedule", str(row.get("schedule") or "-"), help=str(row.get("timezone") or ""))
+            b.metric("Cost alert", f"${float(row.get('monthly_cost_alert') or 0):,.0f}/mo")
+            st.caption("Alerts at 80% and 100% of the monthly cap. Gaia never stops a pipeline over cost.")
+            _review_list(m, ["pipeline"], "wiz_pset")
+            _pipe_report(art)
+        if art and art.get("status") in WAITING:
+            with st.container(border=True):
+                st.markdown("**Approve this code**")
+                note = st.text_input("Note (optional)", key=f"pnote_{pid}")
+                c1, c2 = st.columns(2)
+                if c1.button(
+                    "Approve code", key=f"papprove_{pid}", type="primary", icon=":material/check:"
+                ) and _guard(m.approve, "pipeline_artifact", art["artifact_id"], note=note or None):
+                    _done("Approved. Test it in dev next.")
+                reason = c2.text_input("Reason to reject", key=f"preason_{pid}")
+                if c2.button("Reject", key=f"preject_{pid}", disabled=not reason.strip()) and _guard(
+                    m.reject, "pipeline_artifact", art["artifact_id"], reason
+                ):
+                    _done("Rejected.")
+
+    def dev() -> None:
+        if not need_pipeline():
+            return
+        assert d is not None and pid is not None
+        _why(
+            "First a check that writes nothing: Gaia deploys the definition to dev, validates it and estimates "
+            "the cost. Once the code is approved, deploy it to dev and run it once; Gaia reconciles row counts."
+        )
+        a, b, c = st.columns(3)
+        with a:
+            _pipe_job(m, "gaia-pipe-validate", "Test without writing data", pid)
+        with b:
+            _pipe_job(
+                m,
+                "gaia-pipe-deploy",
+                "Deploy to dev and run",
+                pid,
+                disabled=not approved,
+                help="Approve the code first.",
+            )
+        if c.button("Refresh", key=f"pref_dev_{pid}", icon=":material/refresh:"):
+            st.rerun()
+        if not m.can_run_jobs():
+            st.info("An engineer or admin tests and deploys pipelines.")
+        _pipe_report(art)
+        ref = d["deployed"].get("dev")
+        if ref:
+            same = art is not None and ref.code_hash == art.get("code_hash")
+            st.caption(
+                f"In dev: {'this version' if same else 'an older version'} (workspace pipeline {ref.platform_id})."
+            )
+
+    def release() -> None:
+        if not need_pipeline():
+            return
+        assert d is not None and pid is not None
+        _why(DEPLOY_MODE.get(d["mode"], ""))
+        ref = d["deployed"].get("dev")
+        ready = approved and ref is not None and art is not None and ref.code_hash == art.get("code_hash")
+        if m.can_run_jobs():
+            with st.container(border=True):
+                st.markdown("**Promote to production**")
+                if not ready:
+                    st.caption("Approve the code and run this version in dev first.")
+                note = st.text_input("Note for the release (optional)", key=f"prnote_{pid}")
+                label = (
+                    "Approve and deploy to prod"
+                    if d["mode"] == "gaia"
+                    else "Approve and open the pull request"
+                )
+                if st.button(label, key=f"promote_{pid}", type="primary", disabled=not ready):
+                    _pipe_request(
+                        m, pid, "promote", {"note": note}, "Promotion approved. Gaia is carrying it out."
+                    )
+        rows = d["deployments"]
+        df = _df(rows, ["env", "result", "release_state", "pr_url", "deployed_by", "deployed_at"])
+        _table(
+            df,
+            empty="Not deployed anywhere yet.",
+            column_config={"pr_url": st.column_config.LinkColumn("Pull request")},
+        )
+        if any(r.get("pr_url") and r.get("release_state") in ("pending", "merged") for r in rows):
+            _pipe_job(m, "gaia-pipe-release", "Check the pull request now", pid)
+            st.caption("Gaia also checks it on a schedule.")
+
+    def watch() -> None:
+        if not need_pipeline():
+            return
+        assert d is not None and pid is not None
+        _why(
+            "Every run comes back into Gaia: rows loaded, rows kept aside, check results, cost and failures."
+        )
+        if d["paused"]:
+            st.warning(
+                "Paused: a source column this pipeline reads is gone. Approve the remap in Mapping, approve the "
+                "regenerated code, then resume.",
+                icon=":material/pause_circle:",
+            )
+            if m.can_run_jobs() and st.button("Resume the schedule", key=f"unpause_{pid}", type="primary"):
+                _pipe_request(m, pid, "unpause", {}, "Resuming once the source check passes.")
+        c1, _ = st.columns([1, 4])
+        with c1:
+            if st.button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
+                st.rerun()
+        st.markdown("**Runs**")
+        runs = d["runs"]
+        df = _df(
+            runs,
+            [
+                "env",
+                "state",
+                "started_at",
+                "duration_s",
+                "rows_upserted",
+                "rows_quarantined",
+                "rows_dropped",
+                "cost_estimate",
+                "error",
+            ],
+        )
+        if not df.empty:
+            df["state"] = df["state"].map(lambda v: str(v).capitalize())
+            df["duration_s"] = pd.to_numeric(df["duration_s"], errors="coerce").map(
+                lambda v: "" if pd.isna(v) else f"{v / 60:.1f} min" if v >= 60 else f"{v:.0f} s"
+            )
+            df["cost_estimate"] = pd.to_numeric(df["cost_estimate"], errors="coerce").map(
+                lambda v: "" if pd.isna(v) else f"${v:,.2f}"
+            )
+            df = df.rename(
+                columns={
+                    "duration_s": "duration",
+                    "rows_upserted": "rows_loaded",
+                    "rows_quarantined": "rows_kept_aside",
+                }
+            )
+        _table(df, empty="No runs collected yet. Runs are collected every 6 hours, or from the Run screen.")
+        st.markdown("**Incidents**")
+        if not d["incidents"]:
+            st.caption("No incidents.")
+        for inc in d["incidents"]:
+            label = INCIDENT_STATUS.get(str(inc["status"]), str(inc["status"]).capitalize())
+            with st.expander(f"{label} · {inc.get('summary') or inc['kind']}"):
+                st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
+                st.write(f"What to do: {inc.get('suggested_action') or '-'}")
+                cols = st.columns(4)
+                for i, nxt in enumerate(INCIDENT_NEXT.get(str(inc["status"]), [])):
+                    if cols[i].button(
+                        INCIDENT_ACTION[nxt], key=f"pinc_{inc['incident_id']}_{nxt}"
+                    ) and _guard(m.set_incident, inc["incident_id"], nxt):
+                        st.rerun()
+        if d["drift"]:
+            st.markdown("**Changed outside Gaia**")
+            for ev in d["drift"]:
+                env = str(ev["entity_id"]).rsplit("@", 1)[-1]
+                with st.container(border=True):
+                    st.markdown(f"Someone edited the code running in **{env}**.")
+                    if m.can_run_jobs():
+                        a, b = st.columns(2)
+                        git_prod = env == "prod" and d["mode"] == "git"
+                        if a.button(
+                            "Restore the approved code",
+                            key=f"restore_{ev['drift_id']}",
+                            disabled=git_prod,
+                            help="In git mode, revert the change in your repository." if git_prod else None,
+                        ):
+                            _pipe_request(m, pid, "restore", {"drift_id": ev["drift_id"]}, "Restoring.")
+                        if b.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
+                            _pipe_request(m, pid, "keep", {"drift_id": ev["drift_id"]}, "Keeping the edit.")
+        _full_refresh(m, pid, d)
+        if d["requests"]:
+            st.markdown("**Approved actions**")
+            df = _df(d["requests"], ["kind", "requested_by", "requested_at", "status", "result"])
+            if not df.empty:
+                df["kind"] = df["kind"].map(lambda v: str(v).replace("_", " ").capitalize())
+                df["status"] = df["status"].map(lambda v: REQUEST_STATE.get(str(v), v))
+            _table(df)
+
+    _wizard(
+        "pipelines",
+        m.steps("pipelines"),
+        {"build": build, "review": review, "dev": dev, "release": release, "watch": watch},
+    )
+
+
+def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
+    tables = [
+        r for r in d["datasets"] if r.get("kind") not in ("temp_view",) and r.get("layer") != "validation"
+    ]
+    if not tables or not (m.can_run_jobs() or m.can_approve_history_loss()):
+        return
+    with st.expander("Full refresh (rebuild tables from scratch)"):
+        st.caption(
+            "Gaia never does this on its own. Tables that keep history lose anything the sources no longer hold, "
+            "so they also need the business owner's approval, from a second person."
+        )
+        locked = {str(r["dataset"]) for r in tables if not r.get("resettable")}
+        pick = st.multiselect(
+            "Tables",
+            [str(r["dataset"]) for r in tables],
+            format_func=lambda n: n + ("  (keeps history)" if n in locked else ""),
+            key=f"fr_pick_{pid}",
+        )
+        env = st.radio("Where", ["dev", "prod"], horizontal=True, key=f"fr_env_{pid}")
+        note = st.text_input("Why", key=f"fr_note_{pid}")
+        a, b = st.columns(2)
+        losing = sorted(set(pick) & locked)
+        if (
+            losing
+            and m.can_approve_history_loss()
+            and a.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
+            and _guard(m.approve_refresh_history, pid, losing, note)
+        ):
+            _done("Recorded. An engineer can run the refresh now.")
+        if m.can_run_jobs() and b.button(
+            "Run the full refresh", key=f"fr_run_{pid}", type="primary", disabled=not pick or not note.strip()
+        ):
+            _pipe_request(
+                m,
+                pid,
+                "full_refresh",
+                {"datasets": pick, "env": env, "note": note},
+                "Full refresh requested.",
+            )
+
+
 SCREEN_FNS = {
     "Home": home,
     "Run": run_screen,
@@ -3519,6 +3979,7 @@ SCREEN_FNS = {
     "Column meanings": column_meanings,
     "Quality": quality,
     "Mapping workbench": mapping_workbench,
+    "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
     "Settings": settings,
     "Help": help_screen,
@@ -3548,6 +4009,7 @@ NAV = {
         ("Column meanings", ":material/description:"),
         ("Quality", ":material/verified:"),
         ("Mapping workbench", ":material/account_tree:"),
+        ("Pipelines", ":material/conveyor_belt:"),
         ("KPI library", ":material/monitoring:"),
     ],
     "Admin": [("Settings", ":material/tune:"), ("Help", ":material/help:")],

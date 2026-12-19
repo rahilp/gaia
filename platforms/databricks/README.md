@@ -1,6 +1,6 @@
 # Databricks bundles
 
-One Declarative Automation Bundle per module (`core`, `quality`, `mapping`, `semantics`), each sharing
+One Declarative Automation Bundle per module (`core`, `quality`, `mapping`, `semantics`, `pipelines`), each sharing
 the `gaia` wheel. Built in Phase C / milestone M1 after checking the current bundle reference; see
 `docs/INSTALL_DATABRICKS.md` and spec Section 14.2.
 
@@ -20,3 +20,7 @@ The app (Core bundle) starts GAIA's jobs as its own service principal (D-046, D-
 - `gaia-map-propose` takes a `project` job parameter. The app sets it when someone creates a mapping project,
   so only that project is proposed; empty (the schedule, or Run) means every project. The job is queued, so a
   second project waits for the first.
+- The Pipelines jobs `gaia-pipe-validate`, `-deploy`, `-release` and `-act` take a `pipeline` parameter, which
+  the Pipelines screen sets. Actions that change a deployed pipeline are approved in the app, stored in
+  `gaia_pipeline_requests`, and carried out by `gaia-pipe-act`; the app holds no rights on pipelines or Git
+  (D-093).

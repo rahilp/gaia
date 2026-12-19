@@ -8,7 +8,7 @@ steps 1 and 4. Everything after step 6 is done in the GAIA app.
 
 ## What gets installed
 
-GAIA ships as four Databricks Asset Bundles that share one config file. Install Core first, then the
+GAIA ships as five Databricks Asset Bundles that share one config file. Install Core first, then the
 modules you want.
 
 | Bundle | Folder | What it adds |
@@ -17,6 +17,7 @@ modules you want.
 | Quality | `platforms/databricks/quality` | Quality rules, scores and incidents (`gaia-dq-*`). |
 | Mapping | `platforms/databricks/mapping` | Source-to-target mappings and generated code (`gaia-map-*`). |
 | Semantics | `platforms/databricks/semantics` | KPI discovery and metric views (`gaia-kpi-*`). |
+| Pipelines | `platforms/databricks/pipelines` | Lakeflow pipelines built from approved mappings (`gaia-pipe-*`). Needs Mapping. |
 
 Every job runs the `gaia` Python wheel on serverless compute.
 
@@ -108,7 +109,8 @@ Use `-t dev` instead of `-t customer` for a trial: Databricks then prefixes job 
 
 ## Step 6. Deploy the modules
 
-For each module you want (Quality shown; Mapping and Semantics are the same):
+For each module you want (Quality shown; Mapping, Semantics and Pipelines are the same; install Mapping
+before Pipelines):
 
 ```bash
 cd ../quality
@@ -131,6 +133,12 @@ once its setup job has run.
 `[dev <user>]` prefix of `-t dev`. If you prefer a fixed id, deploy Core with
 `--var="map_propose_job_id=<job id>"`; the app then sets `GAIA_JOB_GAIA_MAP_PROPOSE` and skips the lookup
 (D-046, D-063).
+
+**Pipelines from the app.** The Pipelines screen records approvals (promotion, full refresh, restore or keep
+after drift, resume) in `gaia_pipeline_requests` and starts `gaia-pipe-act` with the pipeline's id; the job,
+running as GAIA's service principal, carries them out. The app itself never deploys, refreshes or opens a pull
+request, so it needs no rights on pipelines or on your Git host. Its Test, Deploy and Check buttons start
+`gaia-pipe-validate`, `gaia-pipe-deploy` and `gaia-pipe-release` the same way (D-093).
 
 **Mapping projects from the app.** Engineers and admins create mapping projects on **Mapping → Describe the
 target**: pick source tables, build the target's columns (or paste or upload the same YAML that
