@@ -358,6 +358,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "error_action",
         "external_sources",
         "file_drops",
+        "style",
     },
     "mapping": {
         "target_schema",

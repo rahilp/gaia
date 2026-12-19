@@ -2936,18 +2936,19 @@ def _settings_form(
 ) -> None:
     """One settings section: fields, a note, Save, inline errors, and a reset to the install defaults.
 
-    ``extra(values)`` runs for a second submit button (e.g. Test connection) without saving."""
+    Not an st.form, so a toggle shows or hides the fields that depend on it straight away.
+    ``extra(values)`` runs for a second button (e.g. Test connection) without saving."""
     key = key or section
     errs: dict[str, str] = st.session_state.get(f"errs_{key}", {})
-    with st.form(f"settings_{key}", border=True):
+    with st.container(border=True):
         st.markdown(f"**{title}**")
         values = body()
         for msg in errs.values():
             st.error(msg)
         c = st.columns([3, 1, 1], vertical_alignment="bottom")
         note = c[0].text_input("Note (optional)", key=f"note_{key}", placeholder="Why this change")
-        test = c[1].form_submit_button(extra[0]) if extra else False
-        ok = c[2].form_submit_button("Save", type="primary")
+        test = c[1].button(extra[0], key=f"test_{key}") if extra else False
+        ok = c[2].button("Save", type="primary", key=f"save_{key}")
     if test and extra:
         extra[1](values)
     if ok:
@@ -2987,6 +2988,62 @@ def _weights(label: str, current: dict[str, float], key: str) -> dict[str, float
         )
         for i, (k, v) in enumerate(current.items())
     }
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _option_list(kind: str, arg: str = "") -> list[str]:
+    return _model().options(kind, arg)
+
+
+def _pick(
+    label: str,
+    kind: str,
+    current: str,
+    key: str,
+    *,
+    arg: str = "",
+    blank: str | None = None,
+    help: str | None = None,
+    where: Any = None,
+) -> str:
+    """A dropdown of names read from the workspace. You can still type a name it doesn't list, and it
+    falls back to a text box when nothing can be listed. ``blank`` labels an empty choice."""
+    where = where or st
+    try:
+        opts = _option_list(kind, arg)
+    except Exception:
+        opts = []
+    if not opts:
+        return str(where.text_input(label, current, key=key, help=help)).strip()
+    choices = list(dict.fromkeys(([""] if blank is not None else []) + ([current] if current else []) + opts))
+    picked = where.selectbox(
+        label,
+        choices,
+        index=choices.index(current) if current in choices else 0,
+        key=key,
+        help=help,
+        accept_new_options=True,
+        format_func=lambda x: x or (blank or ""),
+    )
+    return str(picked or "").strip()
+
+
+SECRET_RE = re.compile(r"^\{\{secrets/([^/{}]+)/([^/{}]+)\}\}$")
+
+
+def _secret_ref(label: str, current: str, key: str, *, where: Any = None) -> str:
+    """Pick a secret scope and key; saves only the reference {{secrets/scope/key}}, never the value."""
+    where = where or st
+    m = SECRET_RE.match(current or "")
+    scope0, key0 = (m.group(1), m.group(2)) if m else ("", "")
+    c = where.columns(2)
+    scope = _pick(f"{label}: secret scope", "secret_scopes", scope0, f"{key}_scope", blank="None", where=c[0])
+    if not scope:
+        return ""
+    name = _pick(
+        "Secret key", "secret_keys", key0 if scope == scope0 else "", f"{key}_key", arg=scope, where=c[1]
+    )
+    return f"{{{{secrets/{scope}/{name}}}}}" if name else ""
 
 
 SECRET_HELP = (
@@ -3048,7 +3105,7 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
 
 def _modules_tab(m: Any, s: dict[str, Any]) -> None:
     installed = {r["module"]: r for r in s["installed"]}
-    names = {"quality": "Data quality", "mapping": "Mapping", "semantics": "KPIs"}
+    names = {"mapping": "Mapping", "quality": "Data quality", "pipelines": "Pipelines", "semantics": "KPIs"}
     st.caption("Core is set up when Gaia is deployed. The other modules can be added or removed here.")
     for mod, label in names.items():
         row = installed.get(mod)
@@ -3198,8 +3255,13 @@ def _owners_tab(m: Any) -> None:
         "then to the Gaia admin. Put more specific patterns first: the first match wins."
     )
     rows = [
-        {**d, "tables": ", ".join(d["tables"]), "stewards": ", ".join(d["stewards"])} for d in o["domains"]
-    ] or [{"name": "", "tables": "", "owner": "", "owner_email": "", "stewards": ""}]
+        {**d, "tables": ", ".join(d["tables"]), "stewards": list(d["stewards"])} for d in o["domains"]
+    ] or [{"name": "", "tables": "", "owner": "", "owner_email": "", "stewards": []}]
+    try:
+        people = _option_list("principals")
+    except Exception:
+        people = []
+    people = sorted({*people, *(s for d in o["domains"] for s in d["stewards"])}, key=str.lower)
     with st.form("owners", border=False):
         edited = st.data_editor(
             pd.DataFrame(rows, columns=["name", "tables", "owner", "owner_email", "stewards"]),
@@ -3217,9 +3279,11 @@ def _owners_tab(m: Any) -> None:
                     "Accountable owner", help="Name and title, like Dana Lee, VP Finance."
                 ),
                 "owner_email": st.column_config.TextColumn("Owner email"),
-                "stewards": st.column_config.TextColumn(
+                "stewards": st.column_config.MultiselectColumn(
                     "Stewards",
-                    help="Databricks users or groups who decide in Gaia, comma-separated.",
+                    help="Databricks users or groups who decide in Gaia.",
+                    options=people,
+                    accept_new_options=True,
                     width="medium",
                 ),
             },
@@ -3241,6 +3305,130 @@ def _owners_tab(m: Any) -> None:
             st.code("\n".join(o["uncovered"]), language=None)
 
 
+SCHEDULES = {
+    "0 0 5 * * ?": "Every day at 05:00",
+    "0 0 * * * ?": "Every hour",
+    "0 0 */6 * * ?": "Every 6 hours",
+    "0 0 5 ? * MON-FRI": "Weekdays at 05:00",
+    "0 0 5 ? * MON": "Mondays at 05:00",
+}
+PROD_MODE = {
+    "auto": "Automatic: Git if a repository is set, else Gaia",
+    "git": "Pull request; your CI/CD releases",
+    "git_then_gaia": "Pull request; Gaia deploys the merged code",
+    "gaia": "No Git: Gaia deploys after approval",
+}
+TIMEZONES = [
+    "UTC", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+    "America/Toronto", "America/Sao_Paulo", "Europe/London", "Europe/Paris", "Europe/Berlin",
+    "Asia/Kolkata", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney",
+]  # fmt: skip
+
+
+def _pipelines_settings(m: Any, cfg: Any, saved: dict[str, Any]) -> None:
+    def body() -> dict[str, Any]:
+        p = cfg.pipelines
+        modes: list[str] = list(PROD_MODE)
+        mode = st.selectbox(
+            "How code reaches production",
+            modes,
+            modes.index(p.prod_deploy or "auto"),
+            key="pl_mode",
+            format_func=lambda x: PROD_MODE[x],
+        )
+        out: dict[str, Any] = {
+            "prod_deploy": None if mode == "auto" else mode,
+            "git_remote": p.git_remote,
+            "release_branch": p.release_branch,
+            "git_token_secret": p.git_token_secret,
+        }
+        if mode != "gaia":
+            c = st.columns([3, 1])
+            out["git_remote"] = c[0].text_input(
+                "Git repository",
+                p.git_remote,
+                key="pl_git",
+                placeholder="https://github.com/acme/data-pipelines",
+            )
+            out["release_branch"] = c[1].text_input("Release branch", p.release_branch, key="pl_branch")
+            if out["git_remote"]:  # a token only matters once there is a repository
+                out["git_token_secret"] = _secret_ref(
+                    "Token that opens pull requests", p.git_token_secret, "pl_tok"
+                )
+        g2 = st.columns(2)
+        out["dev_schema"] = _pick(
+            "Dev tables go to",
+            "schemas",
+            p.dev_schema,
+            "pl_dev",
+            blank="Same as Mapping's schema",
+            where=g2[0],
+        )
+        out["prod_schema"] = _pick(
+            "Production tables go to", "schemas", p.prod_schema, "pl_prod", blank="Not set", where=g2[1]
+        )
+        out["run_as_dev"] = _pick(
+            "Dev runs as (service principal)",
+            "service_principals",
+            p.run_as_dev,
+            "pl_rdev",
+            blank="The deployer",
+            where=g2[0],
+        )
+        out["run_as_prod"] = _pick(
+            "Production runs as (service principal)",
+            "service_principals",
+            p.run_as_prod,
+            "pl_rprod",
+            blank="The deployer",
+            where=g2[1],
+        )
+        scheds = list(dict.fromkeys([p.schedule, *SCHEDULES]))
+        out["schedule"] = g2[0].selectbox(
+            "Schedule",
+            scheds,
+            scheds.index(p.schedule),
+            key="pl_sched",
+            accept_new_options=True,
+            format_func=lambda x: SCHEDULES.get(x, f"Custom (Quartz): {x}"),
+            help="Pick one, or type a Quartz cron expression.",
+        )
+        zones = list(dict.fromkeys([p.timezone, *TIMEZONES]))
+        out["timezone"] = g2[1].selectbox(
+            "Time zone", zones, zones.index(p.timezone), key="pl_tz", accept_new_options=True
+        )
+        actions: list[str] = list(PIPE_ACTION)
+        out["error_action"] = g2[0].selectbox(
+            "When a row breaks an error rule",
+            actions,
+            actions.index(p.error_action),
+            key="pl_err",
+            format_func=lambda x: PIPE_ACTION[x],
+        )
+        styles: list[str] = ["sdp", "sql_job"]
+        out["style"] = g2[1].selectbox(
+            "Build as",
+            styles,
+            styles.index(p.style),
+            key="pl_style",
+            format_func=lambda x: {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}[x],
+        )
+        out["monthly_cost_alert"] = float(
+            g2[0].number_input(
+                "Alert at monthly cost (USD)", 0.0, None, float(p.monthly_cost_alert), 50.0, key="pl_cost"
+            )
+        )
+        out["dbu_price"] = float(
+            g2[1].number_input(
+                "Price per DBU (USD, estimate)", 0.0, None, float(p.dbu_price), 0.05, key="pl_dbu"
+            )
+        )
+        out["workspace_path"] = st.text_input("Bundle files live in", p.workspace_path, key="pl_path")
+        return out
+
+    _settings_form(m, "pipelines", "Pipelines", saved, body)
+
+
 def settings() -> None:
     m = _model()
     _header("Admin", "Settings", "Everything Gaia does is set here. Jobs use a change from their next run.")
@@ -3259,6 +3447,7 @@ def settings() -> None:
             "Privacy",
             "Quality",
             "Mapping & KPIs",
+            "Pipelines",
             "Notifications",
             "Business owners",
             "People & roles",
@@ -3277,9 +3466,13 @@ def settings() -> None:
                     c[0].number_input("Days of query history to read", 1, 365, cfg.context.query_history_days)
                 ),
                 "lineage_hops": int(c[1].number_input("Lineage hops", 0, 3, cfg.context.lineage_hops)),
-                "query_history_table": st.text_input(
-                    "Query history table (leave empty for system.query.history)",
+                "query_history_table": _pick(
+                    "Query history table",
+                    "tables",
                     cfg.context.query_history_table,
+                    "ctx_qh",
+                    blank="system.query.history (default)",
+                    help="Leave on the default unless your query history is copied to another table.",
                 ),
             }
 
@@ -3340,8 +3533,17 @@ def settings() -> None:
             c = st.columns(2)
             fmts = ["none", "json_object", "json_schema"]
             return {
-                "chat_endpoint": c[0].text_input("Chat model endpoint", cfg.llm.chat_endpoint),
-                "embed_endpoint": c[1].text_input("Embedding model endpoint", cfg.llm.embed_endpoint),
+                "chat_endpoint": _pick(
+                    "Chat model endpoint", "chat_endpoints", cfg.llm.chat_endpoint, "llm_chat", where=c[0]
+                ),
+                "embed_endpoint": _pick(
+                    "Embedding model endpoint",
+                    "embed_endpoints",
+                    cfg.llm.embed_endpoint,
+                    "llm_embed",
+                    blank="None",
+                    where=c[1],
+                ),
                 "max_tokens_per_run": int(
                     c[0].number_input(
                         "AI budget per run (tokens)", 1000, None, cfg.llm.max_tokens_per_run, 100000
@@ -3367,22 +3569,35 @@ def settings() -> None:
                 (st.success if outcome.startswith("ok") else st.error)(f"{name}: {outcome}")
 
         _settings_form(m, "llm", "Models and AI budget", saved, llm, extra=("Test connection", test))
-        st.caption("Endpoint names are on the workspace's Serving page. Test before saving.")
+        st.caption("The lists come from the workspace's Serving page. Test before saving.")
     with tabs[3]:
 
         def privacy() -> dict[str, Any]:
-            return {
-                "send_samples": st.toggle("Send sample values to the model", cfg.privacy.send_samples),
-                "mask_pii": st.toggle("Mask personal data before sending", cfg.privacy.mask_pii),
-                "max_sample_values": int(
-                    st.number_input("Sample values per column", 0, 20, cfg.privacy.max_sample_values)
-                ),
-                "honor_platform_pii_tags": _lines(
-                    st.text_area(
-                        "Tags that mark a column as personal", "\n".join(cfg.privacy.honor_platform_pii_tags)
-                    )
+            pv = cfg.privacy
+            send = st.toggle("Send sample values to the model", pv.send_samples, key="pv_send")
+            tags = list(pv.honor_platform_pii_tags)
+            out: dict[str, Any] = {
+                "send_samples": send,
+                "mask_pii": pv.mask_pii,
+                "max_sample_values": pv.max_sample_values,
+                "honor_platform_pii_tags": st.multiselect(
+                    "Tags that mark a column as personal",
+                    list(dict.fromkeys([*tags, "pii", "sensitive", "confidential", "personal_data"])),
+                    tags,
+                    accept_new_options=True,
+                    key="pv_tags",
+                    help="Columns with these Unity Catalog tags are treated as personal data.",
                 ),
             }
+            if send:
+                c = st.columns(2)
+                out["mask_pii"] = c[0].toggle("Mask personal data before sending", pv.mask_pii, key="pv_mask")
+                out["max_sample_values"] = int(
+                    c[1].number_input("Sample values per column", 0, 20, pv.max_sample_values, key="pv_n")
+                )
+            else:
+                st.caption("Only column names and statistics go to the model.")
+            return out
 
         _settings_form(m, "privacy", "Privacy", saved, privacy)
     with tabs[4]:
@@ -3413,8 +3628,12 @@ def settings() -> None:
         def mapping_s() -> dict[str, Any]:
             modes = ["table", "view", "merge"]
             return {
-                "target_schema": st.text_input(
-                    "Write mapped tables to (catalog.schema)", cfg.mapping.target_schema
+                "target_schema": _pick(
+                    "Write mapped tables to",
+                    "schemas",
+                    cfg.mapping.target_schema,
+                    "map_schema",
+                    blank="Not set",
                 ),
                 "write_mode": st.radio(
                     "Write as", modes, modes.index(cfg.mapping.write_mode), horizontal=True
@@ -3431,80 +3650,117 @@ def settings() -> None:
 
         def semantics_s() -> dict[str, Any]:
             sem = cfg.semantics
+            pb, tb = sem.powerbi, sem.tableau
             out: dict[str, Any] = {
-                "metric_view_schema": st.text_input(
-                    "Publish metric views to (catalog.schema)", sem.metric_view_schema
+                "metric_view_schema": _pick(
+                    "Publish metric views to",
+                    "schemas",
+                    sem.metric_view_schema,
+                    "sem_schema",
+                    blank="Not set",
                 ),
                 "min_usage": int(
-                    st.number_input("Uses before a query pattern counts as a KPI", 1, 100, sem.min_usage)
+                    st.number_input(
+                        "Uses before a query pattern counts as a KPI", 1, 100, sem.min_usage, key="sem_use"
+                    )
                 ),
-                "aibi_dashboards": st.toggle("Read AI/BI dashboards", sem.aibi_dashboards),
+                "aibi_dashboards": False,
+                "powerbi": {**pb.model_dump(), "enabled": False},
+                "tableau": {**tb.model_dump(), "enabled": False},
             }
-            st.markdown("<div class='gaia-tag'>Power BI</div>", unsafe_allow_html=True)
-            pb = sem.powerbi
+            bi = st.toggle(
+                "Read KPI definitions from BI tools",
+                sem.aibi_dashboards or pb.enabled or tb.enabled,
+                key="sem_bi",
+                help="Gaia compares the KPIs in your reports with the ones it finds in query history.",
+            )
+            if not bi:
+                return out
             c = st.columns(3)
-            out["powerbi"] = {
-                **pb.model_dump(),
-                "enabled": c[0].toggle("Read Power BI", pb.enabled),
-                "tenant_id": c[1].text_input("Tenant id", pb.tenant_id),
-                "client_id": c[2].text_input("Client id", pb.client_id),
-                "workspace_ids": _lines(
-                    c[0].text_area("Workspace ids", "\n".join(pb.workspace_ids), height=80)
-                ),
-                "secret_scope": c[1].text_input(
-                    "Secret scope (client secret)", pb.secret_scope, key="pb_scope"
-                ),
-                "secret_key": c[2].text_input("Secret key", pb.secret_key, key="pb_key"),
-            }
-            st.markdown("<div class='gaia-tag'>Tableau</div>", unsafe_allow_html=True)
-            tb = sem.tableau
-            c = st.columns(3)
-            out["tableau"] = {
-                **tb.model_dump(),
-                "enabled": c[0].toggle("Read Tableau", tb.enabled),
-                "server": c[1].text_input("Server", tb.server),
-                "site": c[2].text_input("Site", tb.site),
-                "pat_name": c[0].text_input("Access token name", tb.pat_name),
-                "secret_scope": c[1].text_input("Secret scope (token)", tb.secret_scope, key="tb_scope"),
-                "secret_key": c[2].text_input("Secret key", tb.secret_key, key="tb_key"),
-            }
+            out["aibi_dashboards"] = c[0].toggle("AI/BI dashboards", sem.aibi_dashboards, key="sem_aibi")
+            pb_on = c[1].toggle("Power BI", pb.enabled, key="pb_on")
+            tb_on = c[2].toggle("Tableau", tb.enabled, key="tb_on")
+            if pb_on:
+                st.markdown("<div class='gaia-tag'>Power BI</div>", unsafe_allow_html=True)
+                pc = st.columns(2)
+                ref = _secret_ref(
+                    "Client secret",
+                    f"{{{{secrets/{pb.secret_scope}/{pb.secret_key}}}}}" if pb.secret_scope else "",
+                    "pb_secret",
+                )
+                m_ = SECRET_RE.match(ref)
+                out["powerbi"] = {
+                    **pb.model_dump(),
+                    "enabled": True,
+                    "tenant_id": pc[0].text_input("Tenant id", pb.tenant_id, key="pb_tenant"),
+                    "client_id": pc[1].text_input("Client id", pb.client_id, key="pb_client"),
+                    "workspace_ids": _lines(
+                        st.text_area(
+                            "Workspace ids (one per line)",
+                            "\n".join(pb.workspace_ids),
+                            height=80,
+                            key="pb_ws",
+                        )
+                    ),
+                    "secret_scope": m_.group(1) if m_ else "",
+                    "secret_key": m_.group(2) if m_ else "",
+                }
+            if tb_on:
+                st.markdown("<div class='gaia-tag'>Tableau</div>", unsafe_allow_html=True)
+                c = st.columns(3)
+                server = c[0].text_input(
+                    "Server", tb.server, key="tb_server", placeholder="https://tableau.acme.com"
+                )
+                site = c[1].text_input("Site", tb.site, key="tb_site")
+                pat = c[2].text_input("Access token name", tb.pat_name, key="tb_pat")
+                ref = _secret_ref(
+                    "Token",
+                    f"{{{{secrets/{tb.secret_scope}/{tb.secret_key}}}}}" if tb.secret_scope else "",
+                    "tb_secret",
+                )
+                m_ = SECRET_RE.match(ref)
+                out["tableau"] = {
+                    **tb.model_dump(),
+                    "enabled": True,
+                    "server": server,
+                    "site": site,
+                    "pat_name": pat,
+                    "secret_scope": m_.group(1) if m_ else "",
+                    "secret_key": m_.group(2) if m_ else "",
+                }
             return out
 
         _settings_form(m, "semantics", "KPIs and BI tools", saved, semantics_s)
     with tabs[6]:
+        _pipelines_settings(m, cfg, saved)
+    with tabs[7]:
         st.caption(
             "Webhooks are secrets. Store the URL in a Databricks secret scope, give Gaia's job principal READ on it, "
             "and enter only the reference here."
         )
 
         def notify() -> dict[str, Any]:
-            return {
-                "notify_webhook": st.text_input(
-                    "Teams or Slack webhook for review digests",
-                    cfg.databricks.notify_webhook,
-                    help=SECRET_HELP,
-                    placeholder="{{secrets/gaia/teams_webhook}}",
-                ),
-                "app_url": st.text_input("Link to this app (used in messages)", cfg.databricks.app_url),
-            }
+            hook = _secret_ref("Review digest webhook", cfg.databricks.notify_webhook, "nt_review")
+            out = {"notify_webhook": hook, "app_url": cfg.databricks.app_url}
+            if hook:
+                out["app_url"] = st.text_input(
+                    "Link to this app (used in messages)", cfg.databricks.app_url, key="nt_url"
+                )
+            else:
+                st.caption(
+                    "No digest is sent. Pick the secret that holds a Teams or Slack webhook to turn it on."
+                )
+            return out
 
         _settings_form(m, "databricks", "Review notifications", saved, notify)
 
         def incidents() -> dict[str, Any]:
-            return {
-                "notify_webhook": st.text_input(
-                    "Teams or Slack webhook for quality incidents",
-                    cfg.quality.notify_webhook,
-                    help=SECRET_HELP,
-                    placeholder="{{secrets/gaia/incident_webhook}}",
-                    key="q_hook",
-                )
-            }
+            return {"notify_webhook": _secret_ref("Incident webhook", cfg.quality.notify_webhook, "q_hook")}
 
         _settings_form(m, "quality", "Quality incidents", saved, incidents, key="quality_notify")
-    with tabs[7]:
-        _owners_tab(m)
     with tabs[8]:
+        _owners_tab(m)
+    with tabs[9]:
         _table(
             _df(s["roles"], ["principal", "role", "scope_pattern", "created_by"]),
             hide_index=True,
@@ -3513,9 +3769,9 @@ def settings() -> None:
         with st.form("add_role", border=True):
             st.markdown("**Grant a role**")
             c = st.columns(3)
-            who = c[0].text_input("User or group")
+            who = _pick("User or group", "principals", "", "role_who", where=c[0])
             role = c[1].selectbox("Role", [r.value for r in Role])
-            scope_p = c[2].text_input("Tables (pattern)", "*")
+            scope_p = c[2].text_input("Tables (pattern)", "*", help="Like sales.*.* or * for everything.")
             if st.form_submit_button("Grant", type="primary") and who:
                 _guard(m.add_role, who, role, scope_p)
                 _RUN.clear()
@@ -3532,9 +3788,9 @@ def settings() -> None:
                 _RUN.clear()
                 st.rerun()
         st.caption("Roles from the install file come back on each setup; roles granted here stay.")
-    with tabs[9]:
-        _modules_tab(m, s)
     with tabs[10]:
+        _modules_tab(m, s)
+    with tabs[11]:
         st.caption(
             f"Grants for Gaia's jobs ({m.job_principal()}) and the review app, for the current scope. "
             "Review them, then run them as a metastore or catalog admin. Gaia runs nothing itself."
@@ -3542,7 +3798,7 @@ def settings() -> None:
         script = m.grant_script()
         st.code(script, language="sql")
         st.download_button("Download grant script", script, "gaia_grants.sql", "text/plain")
-    with tabs[11]:
+    with tabs[12]:
         _history_tab(m)
 
 
@@ -4063,4 +4319,4 @@ def main() -> None:
                 default=name == "Home",
             )
             nav.setdefault(group, []).append(PAGES[name])
-    st.navigation(nav).run()
+    st.navigation(nav, expanded=True).run()  # show every page; the default hides past 10

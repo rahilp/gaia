@@ -308,6 +308,11 @@ and opens any column's meaning or rule for review.
 Only admins see the **Settings** page. Every change is saved as a new version with a note, and each job
 uses it from its next run, with no redeploy.
 
+Anything Gaia can look up is a dropdown: model endpoints, catalogs and schemas, tables, secret scopes and keys,
+users, groups and service principals. You can still type a name the list doesn't show. If Gaia can't read the
+list (for example, no permission), the field becomes a text box. Fields that depend on a switch only appear when
+it's on: turn on BI tools to see Power BI and Tableau, and turn on Power BI to see its settings.
+
 | Tab | What it controls |
 |---|---|
 | Scope | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
@@ -316,10 +321,11 @@ uses it from its next run, with no redeploy.
 | Privacy | Whether sample values go to the model, and masking of personal data. |
 | Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
 | Mapping & KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, and the BI tools Gaia reads. |
-| Notifications | Teams or Slack webhooks, as Databricks secret references like `{{secrets/gaia/teams_webhook}}`. Gaia never stores the webhook itself. |
+| Pipelines | How code reaches production (pull request or Gaia), the Git repository, dev and production schemas, the service principals runs use, schedule, time zone, what happens to rows that break an error rule, and the monthly cost alert. |
+| Notifications | Teams or Slack webhooks: pick the secret scope and key that hold the URL. Gaia saves only the reference, never the webhook itself. |
 | Business owners | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |
 | People & roles | Who is an admin, engineer or owner, and for which tables. Domain stewards get the owner role for their domain automatically. |
-| Modules | Install or remove Data quality, Mapping and KPIs. Removing asks you to type the module name; deleting its tables too asks for `purge <module>`. |
+| Modules | Install or remove Mapping, Data quality, Pipelines and KPIs. Pipelines needs Mapping. Removing asks you to type the module name; deleting its tables too asks for `purge <module>`. |
 | Grants | The grant script for the current scope, to copy or download. Gaia runs nothing itself. |
 | History | Who changed what and when, what each version changed, and one-click revert to any version. |
 
