@@ -122,7 +122,7 @@ def intent_panel(m: AppModel) -> None:
         if not any(o.kind == "table" and o.in_scope for o in cat.objects):
             _no_tables(m)
             return
-        placeholder = "Try “Document @crm” or “/build a customer table from @crm.mbr_mstr and @erp.cust”"
+        placeholder = "Try “Document @crm”"
         if mention_input.enabled():
             text = mention_input.mention_input(
                 cat,
@@ -146,9 +146,9 @@ def intent_panel(m: AppModel) -> None:
                 go = c2.form_submit_button("Plan it", type="primary", use_container_width=True)
         ex = _examples(cat)
         if ex and not st.session_state.get("intent_goal"):
-            cols = st.columns(len(ex))
+            ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
-                cols[i].button(
+                ex_row.button(
                     e,
                     key=f"intent_ex_{i}",
                     on_click=_set_text,
@@ -197,7 +197,9 @@ def _no_tables(m: AppModel) -> None:
             else "an engineer or admin can start it now."
         )
     )
-    if m.can_run_jobs() and st.button("Find and describe tables", type="primary", icon=":material/play_arrow:"):
+    if m.can_run_jobs() and st.button(
+        "Find and describe tables", type="primary", icon=":material/play_arrow:"
+    ):
         with st.spinner("Starting…"):
             started = m.start_job("gaia-core-discover")
         if started:

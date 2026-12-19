@@ -15,14 +15,14 @@ MAX_INDEX = 5000
 
 CSS = """
 .gm { position: relative; font-family: var(--st-font, inherit); }
-.gm-row { display: flex; gap: 12px; align-items: stretch; }
-.gm textarea { flex: 1; resize: none; min-height: 46px; max-height: 160px; box-sizing: border-box;
+.gm-row { display: flex; gap: 10px; align-items: flex-start; }
+.gm textarea { flex: 1; min-width: 0; resize: none; min-height: 46px; max-height: 160px; box-sizing: border-box;
   padding: 11px 14px; border-radius: 10px; font: inherit; font-size: 1rem; line-height: 1.45;
   color: var(--st-text-color, #111); background: var(--st-secondary-background-color, #F7F7FA);
   border: 1px solid var(--st-border-color, #E6E6EC); outline: none; }
 .gm textarea:focus { border-color: var(--st-primary-color, #E3306F);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-primary-color, #E3306F) 18%, transparent); }
-.gm button.gm-go { flex: 0 0 auto; min-width: 140px; border: 0; border-radius: 999px; padding: 0 22px;
+.gm button.gm-go { flex: 0 0 auto; height: 46px; min-width: 112px; border: 0; border-radius: 10px; padding: 0 20px;
   font: inherit; font-weight: 600; color: #fff; cursor: pointer;
   background: linear-gradient(90deg, #E3306F, #EE5A2F); }
 .gm button.gm-go:focus-visible { outline: 3px solid color-mix(in srgb, #E3306F 40%, transparent); }
@@ -38,6 +38,11 @@ CSS = """
 .gm-opt small { opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gm-opt[aria-selected="true"] { background: color-mix(in srgb, var(--st-primary-color, #E3306F) 12%, transparent); }
 .gm-empty { padding: 10px; font-size: .9rem; opacity: .7; }
+@media (max-width: 640px) {
+  .gm-row { flex-direction: column; gap: 8px; align-items: stretch; }
+  .gm button.gm-go { width: 100%; height: 44px; }
+  .gm-list { width: 100%; }
+}
 """
 
 JS = r"""
