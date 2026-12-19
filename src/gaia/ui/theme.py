@@ -239,6 +239,8 @@ def command_css() -> str:
   .intent-step.ready .intent-dot {{ background: #FDEAF1; color: {PRIMARY}; border-color: #F6C3D6; }}
   .intent-step.needs .intent-dot {{ background: #FFF4E5; color: #B45309; border-color: #F8D9A8; }}
   .intent-step.waiting .intent-dot {{ background: #EEF6FC; color: #1D6FA5; border-color: #C9E3F4; }}
+  .intent-lens {{ background: #EEF6FC; border: 1px solid #C9E3F4; color: #134E75; border-radius: 10px;
+    padding: 8px 12px; font-size: .88rem; }}
   .intent-pill {{ display: inline-block; font-size: .74rem; font-weight: 600; padding: 3px 10px; border-radius: 999px;
     background: #FDEAF1; color: #B0174E; border: 1px solid #F6C3D6; }}
   .intent-pill.draft {{ background: {SURFACE}; color: {MUTED}; border-color: {BORDER}; }}

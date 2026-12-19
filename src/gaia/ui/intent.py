@@ -145,6 +145,16 @@ def intent_panel(m: AppModel) -> None:
                 st.session_state["intent_goal"] = _interpret(m, cat, text)
         _saved_goals(m, cat)
     goal: Goal | None = st.session_state.get("intent_goal")
+    focused = st.session_state.get("focus_goal_id")
+    if (
+        goal is None
+        and focused
+        and (row := goals_svc.get(m.g.store, focused))
+        and row.get("status") == "active"
+    ):
+        goal, gone = goals_svc.to_goal(row, cat)
+        st.session_state["intent_goal"] = goal
+        st.session_state["_intent_gone"] = gone
     if goal is not None:
         _goal_card(m, cat, goal)
 
@@ -371,6 +381,7 @@ def _step_row(m: AppModel, plan: Plan, s: PlanStep, roles: set[str], pages: dict
 # --- focus --------------------------------------------------------------------------------------------------
 def set_focus(m: AppModel, goal_id: str | None) -> None:
     st.session_state["focus_goal_id"] = goal_id
+    st.session_state["lens_off"] = False
     with contextlib.suppress(goals_svc.GoalsUnavailable):
         goals_svc.touch_focus(m.g.store, goal_id, m.actor.name)
 
@@ -400,4 +411,59 @@ def focus_switcher(m: AppModel) -> None:
     )
     if pick != cur:
         set_focus(m, pick)
+        st.rerun()
+
+
+# --- focus lens ---------------------------------------------------------------------------------------------
+def lens(m: AppModel) -> tuple[str, set[str]] | None:
+    """(goal title, names in focus) or None. Names cover the goal's tables plus the mapping targets and
+    pipelines built from them, since queue items name those (D-095). Display only; never limits actions."""
+    from gaia.ui.screens import _RUN
+
+    gid = st.session_state.get("focus_goal_id")
+    if not gid or st.session_state.get("lens_off"):
+        return None
+    run: dict[str, Any] = _RUN
+    if run.get("lens_for") == gid:
+        out: tuple[str, set[str]] | None = run.get("lens")
+        return out
+    row = goals_svc.get(m.g.store, gid)
+    out = None
+    if row and row.get("status") == "active":
+        cat = catalog(m)
+        goal, _ = goals_svc.to_goal(row, cat)
+        tables = {t for o in goal.objects for t in cat.tables_of(o)}
+        names = set(tables)
+        for related in (cat.project_assets, cat.pipeline_assets):
+            for key, assets in related.items():
+                if tables & set(assets):
+                    names |= {key, *assets}
+        out = (goal.title, names)
+    run["lens_for"], run["lens"] = gid, out
+    return out
+
+
+def lens_banner(m: AppModel, shown: int, total: int, what: str, key: str) -> None:
+    """Always say what the lens hides, with a way out (spec 8.3)."""
+    f = lens(m)
+    if f is None:
+        ss = st.session_state
+        if (
+            ss.get("focus_goal_id")
+            and ss.get("lens_off")
+            and st.button("Show only my goal again", key=f"lens_on_{key}", type="tertiary")
+        ):
+            ss["lens_off"] = False
+            st.rerun()
+        return
+    c = st.columns([5, 1.4], vertical_alignment="center")
+    hidden = total - shown
+    c[0].markdown(
+        f'<div class="intent-lens">Focused on <b>{E(f[0])}</b> · showing {shown} of {total} {E(what)}'
+        + (f" · {hidden} elsewhere" if hidden else "")
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    if c[1].button("Show everything", key=f"lens_off_{key}", type="tertiary", icon=":material/visibility:"):
+        st.session_state["lens_off"] = True
         st.rerun()

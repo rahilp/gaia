@@ -1445,6 +1445,15 @@ def asset_view() -> None:
         st.info("No tables yet. Start **Find and describe tables** on the Column meanings page.")
         return
     goal = _from_goal("Asset")
+    from gaia.ui.intent import lens, lens_banner
+
+    focus = lens(m)
+    if focus is not None:
+        shown = [a for a in assets if a in focus[1]]
+        lens_banner(m, len(shown), len(assets), "tables", "asset")
+        assets = shown or assets
+    else:
+        lens_banner(m, 0, 0, "", "asset")
     if goal["_fresh"] and goal.get("asset") in assets:
         st.session_state["asset_pick"] = goal["asset"]
     aid = st.selectbox("Table", assets, key="asset_pick")
@@ -2135,11 +2144,25 @@ def _review_list(
     page_size: int = 8,
 ) -> None:
     """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones."""
+    from gaia.ui.intent import lens, lens_banner
     from gaia.ui.model import INLINE_APPROVE, NO_BULK
 
     rows = m.waiting(item_types, asset_like, mine, role=role, min_confidence=min_confidence)
+    focus = lens(m)
+    in_focus = focus[1] if focus else None
+    if in_focus is not None:
+        total = len(rows)
+        rows = [r for r in rows if str(r.get("asset") or "") in in_focus]
+        lens_banner(m, len(rows), total, "waiting items", key)
+    else:
+        lens_banner(m, 0, 0, "", key)
     if not rows:
-        st.success("Nothing is waiting for you here. ", icon=":material/task_alt:")
+        st.success(
+            "Nothing in focus is waiting. Show everything to see the rest."
+            if in_focus is not None
+            else "Nothing is waiting for you here. ",
+            icon=":material/task_alt:",
+        )
         return
     thr = m.g.cfg.review.bulk_approve_min_confidence
     if m.can_bulk():
@@ -2153,14 +2176,17 @@ def _review_list(
             cols = st.columns(len(bulk) + 1)
             for i, (t, n) in enumerate(bulk):
                 if cols[i].button(
-                    f"Approve all {n} confident {PLURAL[t]}"
-                    if n > 1
-                    else f"Approve the confident {SINGULAR[t]}",
+                    (
+                        f"Approve all {n} confident {PLURAL[t]}"
+                        if n > 1
+                        else f"Approve the confident {SINGULAR[t]}"
+                    )
+                    + (" (in focus)" if in_focus is not None else ""),
                     key=f"{key}_bulk_{t}",
                     type="primary",
                     icon=":material/done_all:",
                 ):
-                    res = _guard(m.approve_confident, t, asset_like)
+                    res = _guard(m.approve_confident, t, asset_like, in_focus)
                     if res:
                         _done(f"Approved {len(res.approved)} {PLURAL[t]}.")
             st.caption(

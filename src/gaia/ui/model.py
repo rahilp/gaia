@@ -391,10 +391,14 @@ class AppModel:
         min_confidence: float | None = None,
         asset_like: str | None = None,
         mine: bool = False,
+        assets: set[str] | None = None,
     ) -> list[Row]:
+        """``assets``: the focus lens (D-095), names an item's ``asset`` may have (tables, targets, pipelines)."""
         rows = self.review.queue(
             module=module, role=role, min_confidence=min_confidence, asset_like=asset_like
         )
+        if assets is not None:
+            rows = [r for r in rows if str(r.get("asset") or "") in assets]
         if mine:
             me = self._me()
             rows = [r for r in rows if str(r.get("assigned_to") or "").lower() in me]
@@ -1226,11 +1230,14 @@ class AppModel:
         *,
         role: str | None = None,
         min_confidence: float | None = None,
+        assets: set[str] | None = None,
     ) -> list[Row]:
         """Items waiting for this user, most confident first, with every field of the proposal."""
         q = [
             r
-            for r in self.queue(asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence)
+            for r in self.queue(
+                asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence, assets=assets
+            )
             if r["item_type"] in item_types
         ]
         out: list[Row] = []
@@ -1263,12 +1270,15 @@ class AppModel:
             if r.get("business_name")
         }
 
-    def approve_confident(self, item_type: str, asset_like: str | None = None) -> Any:
-        """Approve every waiting item of a type at or above the bulk-approve confidence (engineers)."""
+    def approve_confident(
+        self, item_type: str, asset_like: str | None = None, assets: set[str] | None = None
+    ) -> Any:
+        """Approve every waiting item of a type at or above the bulk-approve confidence (engineers).
+        With ``assets`` (the focus lens), only the items shown are touched (D-095)."""
         thr = self.g.cfg.review.bulk_approve_min_confidence
         ids = [
             r["item_id"]
-            for r in self.waiting([item_type], asset_like)
+            for r in self.waiting([item_type], asset_like, assets=assets)
             if float(r.get("confidence") or 0) >= thr
         ]
         return self.bulk_approve(item_type, ids)
