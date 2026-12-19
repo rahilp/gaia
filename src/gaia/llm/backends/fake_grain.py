@@ -1,0 +1,72 @@
+"""Deterministic stand-ins for the grain and row filter prompts (tests and the local demo)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def grain(ctx: dict[str, Any]) -> dict[str, Any]:
+    out = []
+    for s in ctx.get("sources") or []:
+        keys = s.get("unique_keys") or []
+        out.append(
+            {
+                "asset_id": s["asset_id"],
+                "statement": f"one row per {s.get('business_names') or ' and '.join(keys).lower()}"
+                if keys
+                else "no unique key",
+                "keys": keys,
+            }
+        )
+    t = ctx.get("target") or {}
+    rep = ctx.get("key_repeats") or {}
+    fits = bool(ctx.get("measured_fit", True))
+    per = (rep.get("rows") or 0) / max(rep.get("distinct_keys") or 1, 1)
+    return {
+        "sources": out,
+        "target_statement": t.get("grain") or "one row per " + " and ".join(t.get("business_key") or []),
+        "fits": fits,
+        "explanation": "They fit."
+        if fits
+        else f"Each target row gathers about {per:.1f} source rows, so the source rows must be aggregated.",
+        "confidence": 0.8,
+    }
+
+
+def row_filters(ctx: dict[str, Any]) -> dict[str, Any]:
+    out: list[dict[str, Any]] = []
+    flagged: set[str] = set()
+    for o in ctx.get("observations") or []:
+        if o["kind"] != "flag":
+            continue
+        values = {str(v["value"]).upper() for v in o.get("values") or [] if v["value"] is not None}
+        yes = next((y for y in ("Y", "TRUE", "1") if y in values), None)
+        if not yes:
+            continue
+        col = o["column"]
+        deleted = "DEL" in col.upper() or "PURGE" in col.upper() or "VOID" in col.upper()
+        out.append(
+            {
+                "asset_id": o["asset_id"],
+                "filter_sql": f"COALESCE(UPPER(CAST({col} AS STRING)), 'N') <> '{yes}'",
+                "description": "Leave out deleted rows" if deleted else "Leave out test records",
+                "kind": "soft_deletes" if deleted else "test_records",
+                "rationale": f"{col} marks rows that aren't real business records.",
+                "confidence": 0.85,
+            }
+        )
+        flagged.add(o["asset_id"].lower())
+    for o in ctx.get("observations") or []:
+        if o["kind"] == "test_values" and o["asset_id"].lower() not in flagged:
+            out.append(
+                {
+                    "asset_id": o["asset_id"],
+                    "filter_sql": f"UPPER(COALESCE({o['column']}, '')) NOT RLIKE '\\\\bTEST\\\\b'",
+                    "description": "Leave out test records",
+                    "kind": "test_records",
+                    "rationale": f"{o['rows_matching']} rows have test values in {o['column']}, "
+                    f"for example {o.get('example')!r}.",
+                    "confidence": 0.6,
+                }
+            )
+    return {"filters": out}

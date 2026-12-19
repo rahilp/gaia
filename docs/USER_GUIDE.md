@@ -147,6 +147,16 @@ matching two addresses) can't be approved. Gaia suggests fixes: join only some r
 `ADDR_TYPE = 'PRI'`), keep one right-side row per key, or change the target's grain. Pick one, or set the join
 type and a join filter under **Join type and filter**. Gaia measures the join again and it goes back for review.
 
+**Grain.** Gaia measures what one row of the main source table means ("one row per order number and line
+number") and compares it with the target ("one row per order"). If the target is coarser, code generation
+stops and Gaia proposes an **aggregation**: group by the target's key, keep columns that never change within a
+key, sum amounts and quantities, count rows for counts. Approve it in **Review**, or change it first.
+
+**Row filters.** Gaia looks for rows that don't belong (test records, soft-deleted rows) and proposes a filter
+with how many rows it leaves out. Add your own with **Add a row filter**: write the condition for the rows to
+keep, or use a business rule with `RULE('active-member')`. Gaia measures it and sends it for review. Only
+approved filters go into the code.
+
 **Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.

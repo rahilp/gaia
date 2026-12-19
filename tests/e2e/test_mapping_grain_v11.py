@@ -1,0 +1,139 @@
+"""Grain, row filters and aggregation (spec 10.8 #2, #4, #7; acceptance 10.11 #3)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from gaia.domain import Actor, load_config
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.services.mapping.codegen import build_plan, validate
+from gaia.services.mapping.filters import add_filter
+from gaia.services.mapping.grain import aggregation_id, branch_id
+from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.propose import propose
+from gaia.services.review import ReviewService
+
+pytestmark = pytest.mark.spark
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
+ORDER = """target: erp2_order
+description: One row per ERP2 sales order.
+grain: one row per order
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: order_no, type: string, required: true, business_key: true}
+  - {name: customer_no, type: string}
+  - {name: order_date, type: date}
+  - {name: line_count, type: bigint}
+  - {name: total_qty, type: bigint}
+  - {name: order_amount, type: "decimal(12,2)"}
+"""
+CUSTOMER = """target: erp2_customer
+description: One row per ERP2 customer.
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: customer_no, type: string, required: true, business_key: true}
+  - {name: customer_name, type: string}
+"""
+
+
+@pytest.fixture(scope="module")
+def gg(tmp_path_factory, demo_data):
+    import conftest
+
+    data = tmp_path_factory.mktemp("grain_data")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    cfg = load_config(conftest.DEMO_CONFIG)
+    cfg.scope.include.append("gaia_demo.erp2.*")
+    g = build_local(cfg, data)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "mapping")
+    create_project(g, "erp2_order", ORDER, ["gaia_demo.erp2.ord_line"], "eng")
+    create_project(g, "erp2_customer", CUSTOMER, ["gaia_demo.erp2.cust_hdr"], "eng")
+    stats = propose(g, ["erp2_order", "erp2_customer"])
+    assert not stats.errors
+    rs = ReviewService(g.store)
+    for r in g.store.select("gaia_mappings", {"is_current": True}):
+        if r["status"] in ("proposed", "needs_owner") and r["transform_type"] != "unmapped":
+            rs.approve("mapping", r["mapping_id"], ADMIN)
+    return g, rs
+
+
+def _golden() -> dict:
+    return yaml.safe_load((ROOT / "demo/golden/mapping.yaml").read_text())["v11"]
+
+
+def _one(g, table: str, id_col: str, value: str) -> dict:
+    return g.store.select(table, {id_col: value, "is_current": True})[0]
+
+
+def test_grain_is_measured_and_described(gg):
+    g, _ = gg
+    gold = _golden()["erp2_order"]
+    br = _one(g, "gaia_map_branches", "branch_id", branch_id(load_project(g, "erp2_order")))
+    assert json.loads(br["grain_keys_json"]) == gold["source_grain_keys"]
+    assert br["grain"].startswith("one row per")
+    assert "aggregated" in br["rationale"]
+
+
+def test_order_lines_into_order_header_is_blocked_then_aggregated(gg):
+    g, rs = gg
+    gold = _golden()["erp2_order"]
+    project = load_project(g, "erp2_order")
+    blocked = build_plan(g, project)
+    assert isinstance(blocked, list) and blocked[0].startswith("grain:")
+
+    agg = _one(g, "gaia_map_aggregations", "aggregation_id", aggregation_id(project))
+    exprs = {a["target_column"]: a["expr"] for a in json.loads(agg["aggregates_json"])}
+    assert exprs == gold["aggregates"]
+    rs.approve("map_aggregation", agg["aggregation_id"], ADMIN)
+
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    assert "GROUP BY" in plan.select_sql and "ROW_NUMBER" not in plan.select_sql
+    report = validate(g, plan)
+    assert report["checks"]["business_key_unique"]["ok"]
+    assert report["checks"]["row_count"]["target_rows"] == gold["target_rows"]
+    assert report["checks"]["row_count"]["ok"]
+    total = g.engine.sql(f"SELECT SUM(order_amount) AS a, SUM(total_qty) AS q FROM ({plan.select_sql}) t")[0]
+    src = g.engine.sql("SELECT SUM(LINE_AMT) AS a, SUM(QTY) AS q FROM `erp2`.`ord_line`")[0]
+    assert float(total["a"]) == pytest.approx(float(src["a"]))
+    assert int(total["q"]) == int(src["q"])
+
+
+def test_test_records_are_filtered(gg):
+    g, rs = gg
+    gold = _golden()["erp2_customer"]["filter"]
+    project = load_project(g, "erp2_customer")
+    f = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
+    assert len(f) == 1 and f[0]["filter_sql"] == gold["sql"]
+    assert f[0]["rows_removed"] == gold["rows_removed"]
+    before = build_plan(g, project)
+    assert not isinstance(before, list)
+    rs.approve("map_filter", f[0]["filter_id"], ADMIN)
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list)
+    assert gold["sql"] in plan.select_sql
+    report = validate(g, plan)
+    assert report["checks"]["row_count"]["ok"]
+    assert report["checks"]["row_count"]["driving_rows"] == 800 - gold["rows_removed"]
+
+
+def test_person_typed_filter_is_measured(gg):
+    g, _ = gg
+    project = load_project(g, "erp2_customer")
+    row = add_filter(g, project, "gaia_demo.erp2.cust_hdr", "STATUS_CD <> 'X'", "Leave out purged", "eng")
+    assert row["status"] == "proposed" and row["rows_removed"] > 0
+    assert row["filter_sql"] == "cust_hdr.STATUS_CD <> 'X'"
+    with pytest.raises(ValueError, match="doesn't work"):
+        add_filter(g, project, "gaia_demo.erp2.cust_hdr", "NOPE = 1", "", "eng")

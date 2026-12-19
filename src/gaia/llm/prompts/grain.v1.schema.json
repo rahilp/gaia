@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "SourceGrain": {
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "statement": {
+          "title": "Statement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "statement"
+      ],
+      "title": "SourceGrain",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``grain.v1``: what one row of each source and of the target means, in plain English.",
+  "properties": {
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "explanation": {
+      "title": "Explanation",
+      "type": "string"
+    },
+    "fits": {
+      "title": "Fits",
+      "type": "boolean"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceGrain"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "target_statement": {
+      "title": "Target Statement",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target_statement",
+    "fits",
+    "explanation",
+    "confidence"
+  ],
+  "title": "GrainResponse",
+  "type": "object"
+}

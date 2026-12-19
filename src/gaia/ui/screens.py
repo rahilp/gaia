@@ -195,6 +195,7 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 BUSY = {
     "revise_join": "Measuring the join again…",
+    "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
     "approve": "Approving…",
@@ -1733,6 +1734,26 @@ def _card(r: dict[str, Any]) -> str:
             meta.append(f"{float(r['expected_match_rate']):.1%} of rows match")
         if r.get("fan_out"):
             meta.append("Multiplies rows: needs a fix")
+    elif t == "map_branch":
+        title = f"Grain of {e(_short(r.get('driving_asset')))}"
+        body = e(str(r.get("grain") or ""))
+        sub = [e(str(r.get("target_entity") or ""))]
+        meta.append(e(str(r.get("rationale") or "")))
+    elif t == "map_filter":
+        title = e(str(r.get("description") or "Row filter"))
+        body = f"<code>{e(str(r.get('filter_sql') or ''))}</code>"
+        sub = [e(_short(r.get("asset_id")))]
+        if r.get("rows_total"):
+            meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
+    elif t == "map_aggregation":
+        title = f"Aggregate into {e(str(r.get('target_grain') or r.get('target_entity') or ''))}"
+        aggs = json.loads(r.get("aggregates_json") or "[]")
+        body = "<br>".join(f"{e(a['target_column'])} = <code>{e(a['expr'])}</code>" for a in aggs)
+        sub = [
+            "Group by "
+            + ", ".join(e(str(x).split(".")[-1]) for x in json.loads(r.get("group_by_json") or "[]"))
+        ]
+        meta.append(f"From {e(str(r.get('source_grain') or ''))}")
     elif t == "map_artifact":
         title = f"Code for {e(str(r.get('target_entity') or ''))}"
         sub = ["Writes " + _raw(r.get("target_object") or "")]
@@ -2288,7 +2309,19 @@ def mapping_workbench() -> None:
             "Approve each column's source and each join. Required columns Gaia couldn't map go to their owner. "
             "Open <b>Details</b> to change a transform before approving."
         )
-        _review_list(m, ["mapping", "map_join"], "wiz_map")
+        _review_list(m, ["mapping", "map_join", "map_branch", "map_filter", "map_aggregation"], "wiz_map")
+        if pid and m.can_run_jobs():
+            with st.popover("Add a row filter", icon=":material/filter_alt:"):
+                srcs = json.loads(m.project(pid).get("sources_json") or "[]")
+                a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
+                f = st.text_input(
+                    "Rows to keep (Spark SQL condition)",
+                    placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
+                    key="rf_sql",
+                )
+                dsc = st.text_input("In plain words", placeholder="Leave out test customers", key="rf_desc")
+                if st.button("Measure and propose", type="primary", key="rf_go", disabled=not f):
+                    _guard(m.add_row_filter, pid, a, f, dsc)
         if projects:
             with st.expander("See the whole target table"):
                 names = {p["name"]: p["project_id"] for p in projects}

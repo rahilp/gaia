@@ -281,6 +281,7 @@ def column_meanings(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    from gaia.llm.backends.fake_grain import grain, row_filters
     from gaia.llm.backends.fake_mapping import mappings
     from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
     from gaia.llm.backends.fake_rules import business_rules
@@ -294,6 +295,8 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "dq_rules": dq_rules,
         "dq_incident_explain": dq_incident_explain,
         "business_rules": business_rules,
+        "grain": grain,
+        "row_filters": row_filters,
     }
 
 

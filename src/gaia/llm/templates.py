@@ -20,10 +20,12 @@ from pydantic import BaseModel
 from gaia.domain.contracts import (
     BusinessRulesResponse,
     DQRulesResponse,
+    GrainResponse,
     IncidentExplanation,
     KPIDifferencesResponse,
     KPIFormulaResponse,
     MappingsResponse,
+    RowFiltersResponse,
 )
 from gaia.domain.meanings import ColumnMeaningsResponse
 
@@ -38,6 +40,8 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "kpi_formula": (1, KPIFormulaResponse),
     "dq_incident_explain": (1, IncidentExplanation),
     "business_rules": (1, BusinessRulesResponse),
+    "grain": (1, GrainResponse),
+    "row_filters": (1, RowFiltersResponse),
 }
 
 GUARDRAIL = (
