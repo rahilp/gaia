@@ -822,6 +822,20 @@ class AppModel:
         return self.start_job(job, {"asset": ",".join(assets), "force": "true" if force else "false"})
 
     # -- Mapping -----------------------------------------------------------------------------------
+    def draft_target(self, sources: list[str], goal: str) -> Any:
+        """An AI draft of the target's columns for the project form (D-098). Engineers and admins; saves nothing."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.mapping.target_draft import draft_target
+
+        if not self.can_create_mapping_project():
+            raise PermissionError("engineers and admins create mapping projects")
+        try:
+            return draft_target(self.g, sources, goal)
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Add the columns by hand.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or add the columns by hand.") from e
+
     def mapping_projects(self) -> list[Row]:
         return self.g.store.select("gaia_map_projects", order_by="created_at DESC")
 

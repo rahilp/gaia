@@ -287,6 +287,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
     from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
     from gaia.llm.backends.fake_rules import business_rules
     from gaia.llm.backends.fake_semantics import kpi_differences, kpi_formula
+    from gaia.llm.backends.fake_target import target_draft
 
     return {
         "kpi_differences": kpi_differences,
@@ -300,6 +301,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "crosswalks": crosswalks,
         "row_filters": row_filters,
         "intent": intent,
+        "target_draft": target_draft,
     }
 
 

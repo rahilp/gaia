@@ -195,6 +195,7 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 
 BUSY = {
+    "draft_target": "Gaia is drafting the target from your sources…",
     "revise_join": "Measuring the join again…",
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
@@ -1598,7 +1599,17 @@ def _issues(messages: list[str]) -> None:
         st.markdown(f'<div class="gaia-err">{html.escape(msg)}</div>', unsafe_allow_html=True)
 
 
-NP_KEYS = ("np_name", "np_sources", "np_rows", "np_target", "np_desc", "np_paste", "np_editing")
+NP_KEYS = (
+    "np_name",
+    "np_sources",
+    "np_rows",
+    "np_target",
+    "np_desc",
+    "np_paste",
+    "np_editing",
+    "np_goal",
+    "np_drafted",
+)
 
 
 def _clear_project_form() -> None:
@@ -1670,6 +1681,22 @@ def _new_mapping_project(m: AppModel) -> None:
     if not opts:
         st.caption("Gaia hasn't found any tables yet. Run Column meanings → Find and describe first.")
     st.markdown("**Target table**")
+    if sources and m.can_create_mapping_project():
+        c = st.columns([2, 3], vertical_alignment="center")
+        if c[0].button("Draft the columns with AI", key="np_ai", icon=":material/auto_awesome:"):
+            model = _guard(m.draft_target, list(sources), str(ss.get("np_goal") or name or ""))
+            if model is not None:
+                ss["np_rows"] = rows_from_model(model)
+                ss["np_target"] = model.target
+                ss["np_desc"] = model.description or ""
+                ss["np_drafted"] = len(model.columns)
+                ss["np_grid"] += 1
+                st.rerun()
+        c[1].caption(
+            f"Gaia drafted {ss['np_drafted']} columns. Check each one before you create the project."
+            if ss.get("np_drafted")
+            else "Gaia proposes columns from the sources' approved meanings. You edit them below."
+        )
     build, existing, paste = st.tabs(["Build it", "Load an existing table", "Paste or upload YAML"])
     with existing:
         st.caption(

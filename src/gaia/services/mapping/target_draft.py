@@ -1,0 +1,77 @@
+"""AI first draft of a target table from its sources and the goal (D-098). Returns builder rows; saves nothing."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from gaia.domain.mapping import TargetDraftResponse, TargetModel
+
+MAX_COLUMNS_PER_SOURCE = 80
+APPROVED = ("approved", "published")
+
+
+def context(g: Any, sources: list[str], goal: str) -> dict[str, Any]:
+    """Column names and types; business names and meanings only once people approved them (D-094 #4)."""
+    rows = [
+        r for r in g.store.select("gaia_column_meanings", {"is_current": True}) if r["asset_id"] in sources
+    ]
+    out = []
+    for a in sources:
+        cols = []
+        for r in [r for r in rows if r["asset_id"] == a][:MAX_COLUMNS_PER_SOURCE]:
+            c = {"column": r["column_name"], "type": r.get("data_type") or "string"}
+            if r.get("status") in APPROVED:
+                c["business_name"] = r.get("business_name") or ""
+                c["meaning"] = r.get("description") or ""
+            cols.append(c)
+        out.append({"table": a, "columns": cols})
+    return {"goal": goal[:500], "sources": out}
+
+
+def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
+    """Ask the model for a draft and check it like a typed target. Raises on AI failure or an unusable draft."""
+    from gaia.llm import templates
+
+    ctx = context(g, sources, goal)
+    if not any(s["columns"] for s in ctx["sources"]):
+        raise ValueError("Gaia hasn't described these tables' columns yet. Run Column meanings first.")
+    out: TargetDraftResponse = g.gateway(run_id=None, module="mapping").complete_json(
+        "target_draft", templates.render("target_draft", ctx), TargetDraftResponse, max_tokens=3000
+    )
+    known = {  # catalog.schema.table.column, schema.table.column or table.column
+        ".".join([*s["table"].split(".")[-n:], c["column"]]).lower()
+        for s in ctx["sources"]
+        for c in s["columns"]
+        for n in (1, 2, 3)
+    }
+    cols, seen = [], set()
+    for c in out.columns:
+        name = _ident(c.name)
+        if not name or name in seen or not any(f.lower() in known for f in c.from_columns):
+            continue  # unnamed, repeated, or not traceable to a source column
+        seen.add(name)
+        cols.append(
+            {
+                "name": name,
+                "type": c.type or "string",
+                "required": c.required or c.business_key,
+                "business_key": c.business_key,
+                "description": c.description,
+            }
+        )
+    if not cols:
+        raise ValueError("Gaia's draft had no columns it could trace to these sources. Add them by hand.")
+    return TargetModel.model_validate(
+        {
+            "target": _ident(out.target) or "new_table",
+            "description": out.description,
+            "grain": out.grain,
+            "columns": cols,
+        }
+    )
+
+
+def _ident(s: str) -> str:
+    v = re.sub(r"[^a-z0-9_]+", "_", s.strip().lower()).strip("_")
+    return ("c_" + v) if v[:1].isdigit() else v

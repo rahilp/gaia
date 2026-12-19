@@ -53,7 +53,12 @@ def _open(name: str, payload: dict, *, actor: str | None = None):
 def test_new_mapping_project_is_prefilled_with_known_sources_only(app_env) -> None:
     at = _open(
         "Mapping workbench",
-        {"new_project": True, "sources": [TABLE, "made.up.table"], "name": "Customers", "goal": "clean customers"},
+        {
+            "new_project": True,
+            "sources": [TABLE, "made.up.table"],
+            "name": "Customers",
+            "goal": "clean customers",
+        },
         actor="data-engineers@crunchyfit.example",
     )
     assert at.session_state["np_sources"] == [TABLE]
