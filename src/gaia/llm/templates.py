@@ -19,12 +19,13 @@ from pydantic import BaseModel
 
 from gaia.domain.contracts import (
     BusinessRulesResponse,
+    CrosswalkResponse,
     DQRulesResponse,
     GrainResponse,
     IncidentExplanation,
     KPIDifferencesResponse,
     KPIFormulaResponse,
-    MappingsResponse,
+    MappingsResponseV2,
     RowFiltersResponse,
 )
 from gaia.domain.meanings import ColumnMeaningsResponse
@@ -35,13 +36,14 @@ PROMPTS_DIR = Path(__file__).parent / "prompts"
 REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "column_meanings": (1, ColumnMeaningsResponse),
     "dq_rules": (1, DQRulesResponse),
-    "mappings": (1, MappingsResponse),
+    "mappings": (2, MappingsResponseV2),
     "kpi_differences": (1, KPIDifferencesResponse),
     "kpi_formula": (1, KPIFormulaResponse),
     "dq_incident_explain": (1, IncidentExplanation),
     "business_rules": (1, BusinessRulesResponse),
     "grain": (1, GrainResponse),
     "row_filters": (1, RowFiltersResponse),
+    "crosswalks": (1, CrosswalkResponse),
 }
 
 GUARDRAIL = (

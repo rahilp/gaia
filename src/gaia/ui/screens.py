@@ -823,6 +823,8 @@ def review_item() -> None:
         _validation(d["validation"])
     if d.get("join"):
         _join_panel(m, item_id, row, d["join"])
+    if d.get("ref"):
+        _ref_panel(m, item_id, row, d["ref"])
     if d.get("rules"):
         st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
     if d.get("rule"):
@@ -897,6 +899,46 @@ def review_item() -> None:
             ),
             hide_index=True,
         )
+
+
+def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) -> None:
+    """Translations of a reference table; an edit becomes a new version for review."""
+    vals = ref["values"]
+    missing = [v["source_code"] for v in vals if not v.get("target_value")]
+    st.markdown("**Translations**")
+    if ref["used_by"]:
+        st.caption("Used by " + ", ".join(ref["used_by"]))
+    if missing:
+        st.warning(
+            f"{len(missing)} code{'s' if len(missing) != 1 else ''} with no translation "
+            f"({', '.join(missing[:8])}): rows with them get “{row.get('default_value')}”."
+        )
+    if not m.can_edit_rules():
+        _table(_df(vals), hide_index=True)
+        return
+    with st.form(f"ref_{ref_id}"):
+        edited = st.data_editor(
+            _df([{k: v[k] for k in ("source_code", "target_value", "source_system", "rows")} for v in vals]),
+            column_config={
+                "source_code": st.column_config.TextColumn("Code", required=True),
+                "target_value": st.column_config.TextColumn("Translates to"),
+                "source_system": st.column_config.TextColumn("Only for system"),
+                "rows": st.column_config.NumberColumn("Rows seen", disabled=True),
+            },
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"ref_ed_{ref_id}",
+        )
+        default = st.text_input("Any other code becomes", value=str(row.get("default_value") or ""))
+        if st.form_submit_button("Save as a new version", icon=":material/save:"):
+            try:
+                with st.spinner("Saving…"):
+                    m.save_ref_values(ref_id, edited.to_dict("records"), default or None)
+                st.toast("Saved. The new version is waiting for review.")
+                st.rerun()
+            except (ValueError, PermissionError) as ex:
+                st.error(str(ex))
 
 
 def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) -> None:
@@ -1758,6 +1800,11 @@ def _card(r: dict[str, Any]) -> str:
             meta.append(
                 f"{int(r.get('conflicts') or 0):,} of {int(r['keys_compared']):,} shared keys disagree"
             )
+    elif t == "ref_table":
+        title = e(str(r.get("name") or ""))
+        body = e(str(r.get("description") or ""))
+        sub = ["Codes in " + _raw(f"{_short(r.get('source_asset'))}.{r.get('source_column')}")]
+        meta.append(f"Anything else becomes “{e(str(r.get('default_value') or ''))}”")
     elif t == "map_filter":
         title = e(str(r.get("description") or "Row filter"))
         body = f"<code>{e(str(r.get('filter_sql') or ''))}</code>"
@@ -2330,7 +2377,15 @@ def mapping_workbench() -> None:
         )
         _review_list(
             m,
-            ["mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence"],
+            [
+                "mapping",
+                "map_join",
+                "map_branch",
+                "map_filter",
+                "map_aggregation",
+                "map_precedence",
+                "ref_table",
+            ],
             "wiz_map",
         )
         if pid and m.can_run_jobs():

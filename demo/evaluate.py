@@ -188,6 +188,31 @@ def score_mappings(rows: list[dict[str, Any]], required: dict[str, set[str]] | N
     return score
 
 
+def score_ref_tables(tables: list[dict[str, Any]], values: list[dict[str, Any]]) -> list[str]:
+    """Reference tables in the golden file: each exists with its default and translations. Returns
+    mismatches (empty when all match)."""
+    out: list[str] = []
+    head = {str(t["ref_table_id"]): t for t in tables}
+    for target, spec in load_golden_mapping().items():
+        for col, want in spec["columns"].items():
+            ref = want.get("ref_table")
+            if not ref:
+                continue
+            rid = str(want["expr"]).split("'")[1]
+            t = head.get(rid)
+            if t is None:
+                out.append(f"{target}.{col}: no reference table {rid}")
+                continue
+            got = {
+                str(v["source_code"]): v["target_value"]
+                for v in values
+                if v["ref_table_id"] == rid and v["ref_version"] == t["version"] and v["target_value"]
+            }
+            if got != {str(k): v for k, v in ref["values"].items()} or t["default_value"] != ref["default"]:
+                out.append(f"{target}.{col}: {rid} has {got}, default {t['default_value']!r}")
+    return out
+
+
 @dataclass
 class JoinScore:
     total: int = 0

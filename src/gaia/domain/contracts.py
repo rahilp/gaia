@@ -172,3 +172,36 @@ class RowFiltersResponse(BaseModel):
     """Output of ``row_filters.v1``: which source rows are in scope for a target."""
 
     filters: list[ProposedRowFilter] = Field(default_factory=list)
+
+
+class MappingDecisionV2(BaseModel):
+    target_column: str
+    source_refs: list[str] = Field(default_factory=list)
+    transform_type: TransformType
+    transform_expr: str | None = None
+    ref_table: str | None = None  # code_map: the reference table named in CODE_MAP('<ref_table>', col)
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    question_for_owner: str | None = None
+
+
+class MappingsResponseV2(BaseModel):
+    """Output of ``mappings.v2``: adds conditional, standardize, convert, parse and code_map."""
+
+    target_entity: str
+    mappings: list[MappingDecisionV2]
+
+
+class CrosswalkValue(BaseModel):
+    source_code: str
+    target_value: str | None  # None: no target value fits; rows with this code get the default
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class CrosswalkResponse(BaseModel):
+    """Output of ``crosswalks.v1``: a code translation proposed from observed values."""
+
+    description: str
+    default_value: str
+    values: list[CrosswalkValue] = Field(default_factory=list)

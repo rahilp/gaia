@@ -393,6 +393,27 @@ class AppModel:
                 "keys": _loads(row.get("keys_json"), []) or [],
                 "filter": row.get("join_filter_sql"),
             }
+        elif item_type == "ref_table":
+            from gaia.services.mapping.refdata import values
+
+            detail["ref"] = {
+                "values": [
+                    {
+                        "source_system": v.get("source_system"),
+                        "source_code": v["source_code"],
+                        "target_value": v.get("target_value"),
+                        "rows": v.get("observed_count"),
+                        "origin": v.get("origin"),
+                    }
+                    for v in values(self.g.store, item_id, int(row["version"]))
+                ],
+                "used_by": [
+                    str(r["target_entity"]) + "." + str(r["target_column"])
+                    for r in self.g.store.select(
+                        "gaia_mappings", {"is_current": True, "ref_table_id": item_id}
+                    )
+                ],
+            }
         elif item_type == "map_artifact":
             detail["validation"] = _loads(row.get("validation_report_json"), {}) or {}
         elif item_type == "kpi_candidate":
@@ -724,6 +745,16 @@ class AppModel:
         return add_filter(
             self.g, load_project(self.g, project_id), asset_id, filter_sql, description, self.actor.name
         )
+
+    def save_ref_values(
+        self, ref_table_id: str, rows: list[dict[str, Any]], default_value: str | None
+    ) -> Row:
+        """A person's edit of a reference table: a new version, reviewed before codegen uses it."""
+        from gaia.services.mapping.refdata import save_values
+
+        if not self.can_edit_rules():
+            raise PermissionError("Only admins, engineers and owners change a reference table.")
+        return save_values(self.g.store, ref_table_id, rows, default_value, self.actor.name)
 
     # -- New mapping project (D-063) ---------------------------------------------------------------
     def can_create_mapping_project(self) -> bool:

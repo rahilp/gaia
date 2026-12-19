@@ -10,8 +10,10 @@ targets:
       email:         { sources: [gaia_demo.crm.mbr_mstr.C_EML],  transform: direct }
       state_code:    { sources: [gaia_demo.crm.mbr_addr.ST_CD],  transform: direct }
       member_since:  { sources: [gaia_demo.crm.mbr_mstr.JN_DT],  transform: direct }
-      member_status: { sources: [gaia_demo.crm.mbr_mstr.MBR_STS_CD], transform: lookup,
-                       expr: "CASE MBR_STS_CD WHEN 'A' THEN 'active' WHEN 'I' THEN 'inactive' WHEN 'F' THEN 'frozen' WHEN 'P' THEN 'pending' END" }
+      # v1.1: a reference table, not an inline CASE (spec 10.8 #12)
+      member_status: { sources: [gaia_demo.crm.mbr_mstr.MBR_STS_CD], transform: code_map,
+                       expr: "CODE_MAP('member-status', MBR_STS_CD)",
+                       ref_table: { default: unknown, values: { A: active, I: inactive, F: frozen, P: pending } } }
   order:
     joins:
       - { left: gaia_demo.pos.txn_hdr.LOC_NO, right: gaia_demo.erp.loc.LOC_NO, type: left, expected_match_rate: 0.99 }

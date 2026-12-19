@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, get_args
 
 from gaia.domain.assets import ColumnSchema
-from gaia.domain.contracts import MappingDecision, MappingsResponse
+from gaia.domain.contracts import MappingDecisionV2 as MappingDecision
+from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
+from gaia.domain.contracts import TransformType
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetColumn
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import REGISTRY, render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
@@ -156,8 +158,64 @@ def model_context(
             for e in edges
         ],
         "min_candidate_score": g.cfg.mapping.min_candidate_score,
+        "transform_types": list(get_args(TransformType)),
+        "reference_tables": reference_tables(g),
         "columns": cols,
     }
+
+
+def reference_tables(g: Gaia) -> list[dict[str, Any]]:
+    """Reference tables that already exist, so the model reuses them instead of proposing duplicates."""
+    try:
+        rows = g.store.select("gaia_ref_tables", {"is_current": True})
+    except Exception:  # Mapping tables not migrated yet
+        return []
+    return [
+        {
+            "name": r["ref_table_id"],
+            "description": r["description"],
+            "source_column": f"{r['source_asset']}.{r['source_column']}",
+        }
+        for r in rows
+        if r["status"] != Status.REJECTED.value
+    ]
+
+
+def code_map_table(
+    g: Gaia,
+    gateway: Gateway,
+    project: Project,
+    sources: list[SourceColumn],
+    t: TargetColumn,
+    d: MappingDecision,
+    owner: str,
+    stats: MapStats,
+) -> MappingDecision:
+    """A code_map decision needs its reference table: propose it (or new codes for it) from the data."""
+    from gaia.services.mapping import refdata
+
+    name = d.ref_table or next(iter(refdata.refs(d.transform_expr)), None)
+    src = next((s for s in sources if d.source_refs and s.ref.lower() == d.source_refs[0].lower()), None)
+    if not name or src is None:
+        return d.model_copy(update={"question_for_owner": "Which column holds the codes to translate?"})
+    try:
+        row = refdata.ensure_ref_table(
+            g,
+            gateway,
+            name,
+            src.asset_id,
+            src.column,
+            {"name": t.name, "type": t.type, "description": t.description},
+            owner,
+            project.branch,
+        )
+        stats.llm_calls += 1
+    except (BudgetExceeded, AIFailed) as e:
+        stats.errors.append(f"{project.name}: reference table {name} not proposed: {e}")
+        return d
+    rid = refdata.ref_id(name)
+    expr = refdata.CODE_MAP.sub(f"CODE_MAP('{rid}',", d.transform_expr or "", count=1)
+    return d.model_copy(update={"ref_table": rid if row else None, "transform_expr": expr})
 
 
 def validate_sample(
@@ -179,13 +237,17 @@ def validate_sample(
         alias_asset[s.alias] = s.asset_id
     try:
         from gaia.services.business_rules import RuleNotUsable
+        from gaia.services.mapping import refdata
         from gaia.services.mapping.codegen import expand_rules
 
+        raw = expr
         try:
             expr = expand_rules(g, project, expr, "mapping", None)
-        except RuleNotUsable as e:
+            expr = refdata.expand(g.store, expr, live=True, system=project.branch)
+        except (RuleNotUsable, refdata.RefNotUsable) as e:
             raise ExprError(str(e)) from e
         qexpr, used = qualify_expr(expr, by_alias)
+        kept = qualify_expr(raw, by_alias)[0] if refdata.refs(raw) else qexpr  # store CODE_MAP, not its CASE
         needed = {alias_asset[a] for a in used} - {driving}
         path = join_path(joins, driving, needed)
     except ExprError as e:
@@ -203,7 +265,7 @@ def validate_sample(
     rtype = str(row["t"] or "void")
     return {
         "compiled": True,
-        "expr": qexpr,
+        "expr": kept,
         "sample_rows": rows,
         "null_rate": round(nulls / rows, 4) if rows else 0.0,
         "result_type": rtype,
@@ -288,6 +350,7 @@ def write_mapping(
         "source_refs_json": items.dumps(d.source_refs),
         "transform_type": d.transform_type,
         "transform_expr": val.get("expr") or d.transform_expr,
+        "ref_table_id": d.ref_table if d.transform_type == "code_map" else None,
         "question_for_owner": question,
         "sample_null_rate": val.get("null_rate"),
         "sample_type_ok": val.get("type_ok"),
@@ -414,7 +477,7 @@ def propose_branch(
         stats.errors.append(f"{project.name}: {e}")
         return None
     decisions = {d.target_column.lower(): d for d in resp.mappings}
-    proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1"
+    proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v{REGISTRY[PURPOSE][0]}"
     known_refs = {s.ref.lower() for s in sources}
     for t in project.model.columns:
         d = decisions.get(t.name.lower()) or MappingDecision(
@@ -431,6 +494,8 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
+        if d.transform_type == "code_map":
+            d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
         val = (
             validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
             if d.transform_type != "unmapped"
