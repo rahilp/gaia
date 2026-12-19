@@ -120,9 +120,7 @@ def intent_panel(m: AppModel) -> None:
             unsafe_allow_html=True,
         )
         if not any(o.kind == "table" and o.in_scope for o in cat.objects):
-            st.caption(
-                "Nothing to plan yet. An admin needs to choose what Gaia covers in Settings, then run Core."
-            )
+            _no_tables(m)
             return
         placeholder = "Try “Document @crm” or “/build a customer table from @crm.mbr_mstr and @erp.cust”"
         if mention_input.enabled():
@@ -178,6 +176,34 @@ def intent_panel(m: AppModel) -> None:
         st.session_state["_intent_gone"] = gone
     if goal is not None:
         _goal_card(m, cat, goal)
+
+
+def _no_tables(m: AppModel) -> None:
+    """Say exactly what's missing before a goal can be planned, with the one button that fixes it."""
+    if not m.g.cfg.scope.include:
+        st.caption("Nothing to plan yet. An admin chooses which schemas Gaia covers in Settings → Scope.")
+        return
+    running = {str(r["job"]) for r in m.running_jobs()}
+    if running & {"gaia-core-discover", "gaia-core-profile"}:
+        st.caption(
+            "Gaia is finding your tables now. This takes a few minutes; refresh the page when it's done."
+        )
+        return
+    st.caption(
+        "Gaia hasn't found your tables yet. Find and describe tables runs every night; "
+        + (
+            "start it now to plan a goal today."
+            if m.can_run_jobs()
+            else "an engineer or admin can start it now."
+        )
+    )
+    if m.can_run_jobs() and st.button("Find and describe tables", type="primary", icon=":material/play_arrow:"):
+        with st.spinner("Starting…"):
+            started = m.start_job("gaia-core-discover")
+        if started:
+            st.toast("Started. Refresh in a few minutes.")
+        else:
+            st.error("Couldn't start it: the job isn't deployed, or the app isn't allowed to run it.")
 
 
 def _saved_goals(m: AppModel, cat: Catalog) -> None:
