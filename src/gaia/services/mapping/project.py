@@ -78,6 +78,8 @@ def create_project(g: Gaia, name: str, target_yaml: str, sources: list[str], act
                 "description": c.description,
                 "required": c.required,
                 "is_business_key": c.business_key,
+                "null_policy": c.null_policy,
+                "default_value": c.default,
             }
             for c in model.columns
         ],

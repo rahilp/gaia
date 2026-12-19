@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 CONFIRM_LOAD = "load-demo-data"
 CONFIRM_DROP = "drop-demo-data"
 MARKER = "GAIA demo data (Crunchy Fit). Created by gaia-demo-load; drop it with gaia-demo-drop."
-SCHEMAS = ("raw", "crm", "pos", "erp")
+SCHEMAS = ("raw", "crm", "pos", "erp", "erp2")
 HISTORY_TABLE = "raw.query_history"  # stand-in for system.query.history (D-055)
 
 

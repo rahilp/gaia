@@ -437,6 +437,12 @@ KIND_LABEL = {
     "map_artifact": "Generated code",
     "kpi_candidate": "KPI found",
     "kpi": "Certified KPI",
+    "map_branch": "Source system",
+    "map_filter": "Row filter",
+    "map_precedence": "Precedence rule",
+    "map_aggregation": "Aggregation",
+    "ref_table": "Reference table",
+    "business_rule": "Business rule",
 }
 
 ITEM_STATUS = {
@@ -552,6 +558,12 @@ ITEM_LABELS = {
     "map_artifact": "Generated code",
     "kpi": "KPI",
     "kpi_candidate": "KPI versions",
+    "map_branch": "Source system",
+    "map_filter": "Row filter",
+    "map_precedence": "Precedence rule",
+    "map_aggregation": "Aggregation",
+    "ref_table": "Reference table",
+    "business_rule": "Business rule",
 }
 
 # Plain labels for proposal fields; anything else is shown with its name tidied up.
@@ -1316,6 +1328,12 @@ PLURAL = {
     "map_artifact": "generated code",
     "kpi": "KPIs",
     "kpi_candidate": "KPI versions",
+    "map_branch": "source systems",
+    "map_filter": "row filters",
+    "map_precedence": "precedence rules",
+    "map_aggregation": "aggregations",
+    "ref_table": "reference tables",
+    "business_rule": "business rules",
 }
 SINGULAR = {
     "column_meaning": "column meaning",
@@ -1323,6 +1341,12 @@ SINGULAR = {
     "mapping": "mapping",
     "map_join": "join",
     "kpi": "KPI",
+    "map_branch": "source system",
+    "map_filter": "row filter",
+    "map_precedence": "precedence rule",
+    "map_aggregation": "aggregation",
+    "ref_table": "reference table",
+    "business_rule": "business rule",
 }
 
 

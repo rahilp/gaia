@@ -2,7 +2,7 @@
 
 Deterministic for a given ``--seed`` and ``--as-of`` date. Writes:
 
-- ``<out>/<schema>/<table>.parquet`` for crm, pos and erp tables
+- ``<out>/<schema>/<table>.parquet`` for crm, pos, erp and erp2 tables
 - ``<out>/queries.sql`` (the planted query log) and ``<out>/query_history.json`` (as if replayed)
 - ``<out>/lineage.json``, ``<out>/platform_metadata.json`` (owners, existing comments, tags)
 
@@ -24,7 +24,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 CATALOG = "gaia_demo"
-SCHEMAS = ("crm", "pos", "erp")
+SCHEMAS = ("crm", "pos", "erp", "erp2")
 
 FIRST = [
     "Ava",
@@ -290,6 +290,7 @@ def build(as_of: date, seed: int = 42) -> Dataset:
         "LOAD_TS": pa.timestamp("us", tz="UTC"),
     }
     ds.add("pos.txn_dtl", {c: (dtl_types[c], v) for c, v in dtl.items()})
+    build_erp2(ds, as_of, seed, erp_cust=cust_nos, erp_names=ds.tables["erp.cust"]["CUST_NM"])
     return ds
 
 
@@ -381,6 +382,105 @@ ANALYSTS = [
 ]
 
 
+# Second ERP (Mapping v1.1, spec 10.11). Its own random stream, so the v1 tables above don't change.
+ERP2_COMPANIES = ("US01", "CA01")
+N_ERP2_US, N_ERP2_CA = 500, 300
+ERP2_STATUS = {"A": 70, "I": 15, "F": 8, "P": 5, "X": 2}  # X: a code the reference table doesn't know
+
+
+def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_names: list[str]) -> None:
+    """Planted cases: composite key (COMPANY_CODE + CUST_NO) that collides across companies, 300 US01
+    customers also in erp.cust (LEGACY_CUST_NO), name/region conflicts with erp, test customers, a status
+    code missing from the reference table, a two-address join that fans out, and order lines."""
+    rng = random.Random(seed + 2002)
+    now = datetime(as_of.year, as_of.month, as_of.day, 6, 0, tzinfo=UTC)
+    name_of = dict(zip(erp_cust, erp_names, strict=True))
+    legacy = rng.sample(erp_cust, 300)
+    rows: list[dict[str, Any]] = []
+    for co, n in (("US01", N_ERP2_US), ("CA01", N_ERP2_CA)):
+        for i in range(n):
+            leg = legacy[i] if co == "US01" and i < len(legacy) else None
+            name = name_of[leg] if leg else f"{rng.choice(FIRST)} {rng.choice(LAST)}"
+            if leg and rng.random() < 0.2:  # conflicting spelling vs erp.cust
+                name = name.upper()
+            test = rng.random() < 0.03
+            rows.append(
+                {
+                    "COMPANY_CODE": co,
+                    "CUST_NO": f"K{1 + i:05d}",  # same numbers in both companies: only the pair is unique
+                    "LEGACY_CUST_NO": leg,
+                    "CUST_NAME": "TEST CUSTOMER" if test else name,
+                    "EMAIL": None if rng.random() < 0.1 else f"k{i}.{co.lower()}@example.com",
+                    "REGION": rng.choice(REGIONS),
+                    "STATUS_CD": rng.choices(list(ERP2_STATUS), weights=list(ERP2_STATUS.values()))[0],
+                    "IS_TEST": "Y" if test else "N",
+                    "UPDATED_TS": now - timedelta(days=rng.randint(0, 60), hours=rng.randint(0, 23)),
+                }
+            )
+    ts = pa.timestamp("us", tz="UTC")
+    types = {
+        "COMPANY_CODE": pa.string(),
+        "CUST_NO": pa.string(),
+        "LEGACY_CUST_NO": pa.string(),
+        "CUST_NAME": pa.string(),
+        "EMAIL": pa.string(),
+        "REGION": pa.string(),
+        "STATUS_CD": pa.string(),
+        "IS_TEST": pa.string(),
+        "UPDATED_TS": ts,
+    }
+    ds.add("erp2.cust_hdr", {c: (t, [r[c] for r in rows]) for c, t in types.items()})
+
+    addr: list[dict[str, Any]] = []
+    for r in rows:
+        kinds = ["PRI", "BIL"] if rng.random() < 0.6 else ["PRI"]  # 60% have two: joins fan out
+        for k in kinds:
+            addr.append(
+                {
+                    "COMPANY_CODE": r["COMPANY_CODE"],
+                    "CUST_NO": r["CUST_NO"],
+                    "ADDR_TYPE": k,
+                    "ADDR_LINE1": f"{rng.randint(10, 9999)} {rng.choice(['Oak', 'Pine', 'Main'])} St",
+                    "CITY": rng.choice(CITIES),
+                    "STATE": rng.choice(STATES),
+                }
+            )
+    ds.add(
+        "erp2.cust_addr",
+        {c: (pa.string(), [a[c] for a in addr]) for c in addr[0]},
+    )
+
+    lines: list[dict[str, Any]] = []
+    for o in range(1500):
+        cust = rng.choice(rows)
+        od = as_of - timedelta(days=rng.randint(1, 365))
+        for ln in range(1, rng.randint(1, 4) + 1):
+            qty = rng.randint(1, 5)
+            lines.append(
+                {
+                    "COMPANY_CODE": cust["COMPANY_CODE"],
+                    "ORDER_NO": f"SO{700001 + o}",
+                    "LINE_NO": ln,
+                    "CUST_NO": cust["CUST_NO"],
+                    "ORDER_DT": od,
+                    "ITEM_SKU": rng.choice(SKUS),
+                    "QTY": qty,
+                    "LINE_AMT": round(qty * rng.uniform(5.0, 80.0), 2),
+                }
+            )
+    ltypes = {
+        "COMPANY_CODE": pa.string(),
+        "ORDER_NO": pa.string(),
+        "LINE_NO": pa.int32(),
+        "CUST_NO": pa.string(),
+        "ORDER_DT": pa.date32(),
+        "ITEM_SKU": pa.string(),
+        "QTY": pa.int32(),
+        "LINE_AMT": pa.float64(),
+    }
+    ds.add("erp2.ord_line", {c: (t, [x[c] for x in lines]) for c, t in ltypes.items()})
+
+
 def build_queries(as_of: date, seed: int = 42, catalog: str = CATALOG) -> list[dict[str, str]]:
     rng = random.Random(seed + 1)
     out = []
@@ -437,6 +537,7 @@ def build_platform_metadata(catalog: str = CATALOG) -> dict[str, Any]:
         "crm": "crm-stewards@crunchyfit.example",
         "pos": "finance-stewards@crunchyfit.example",
         "erp": "ops-stewards@crunchyfit.example",
+        "erp2": "ops-stewards@crunchyfit.example",
     }
     return {
         "owners": {f"{catalog}.{s}.*": o for s, o in owners.items()},
