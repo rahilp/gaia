@@ -1,6 +1,6 @@
 """Dev only (D-066): reset a demo workspace to a fresh install.
 
-Teardown: destroy the four bundles, drop GAIA's schema (only gaia_* tables) and the demo catalog (only
+Teardown: destroy the five bundles, drop GAIA's schema (only gaia_* tables) and the demo catalog (only
 with its marker). Install: load the demo, deploy Core and its setup, run the grants for the new app
 principal, deploy the modules, start the app. Requires --confirm reset-demo.
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLES = ROOT / "platforms" / "databricks"
-MODULES = ["quality", "mapping", "semantics"]
+MODULES = ["quality", "mapping", "semantics", "pipelines"]  # install order; Pipelines needs Mapping
 CONFIRM = "reset-demo"
 APP = "gaia-review"
 
