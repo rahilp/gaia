@@ -28,6 +28,7 @@ from gaia.domain.contracts import (
     MappingsResponseV2,
     RowFiltersResponse,
 )
+from gaia.domain.intent import IntentResponse
 from gaia.domain.meanings import ColumnMeaningsResponse
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
@@ -44,6 +45,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "grain": (1, GrainResponse),
     "row_filters": (1, RowFiltersResponse),
     "crosswalks": (1, CrosswalkResponse),
+    "intent": (1, IntentResponse),
 }
 
 GUARDRAIL = (
