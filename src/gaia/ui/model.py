@@ -477,6 +477,12 @@ class AppModel:
             }
         elif item_type == "map_artifact":
             detail["validation"] = _loads(row.get("validation_report_json"), {}) or {}
+        elif item_type == "pipeline_artifact":
+            detail["code"] = {
+                "files": dict(_loads(row.get("files_json"), {}) or {}),
+                "diff": str(row.get("diff_text") or ""),
+                "pipeline_id": str(row.get("pipeline_id") or ""),
+            }
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
         elif item_type == "business_rule":

@@ -650,7 +650,13 @@ def save(
             "change_reasons_json": items.dumps(ch.breaking + ch.reasons),
             "approvals_needed_json": items.dumps(ch.approvals()),
             "confidence": 0.8,
-            "evidence_json": items.dumps([f"{len(files)} SQL files", *ch.breaking, *ch.migration][:12]),
+            "evidence_json": items.dumps(
+                [
+                    f"{len(files)} file{'' if len(files) == 1 else 's'} of pipeline code",
+                    *ch.breaking,
+                    *ch.migration,
+                ][:12]
+            ),
             "rationale": (
                 "Breaking change: the business owner approves the impact, then an engineer the code and "
                 "migration plan."
