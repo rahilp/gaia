@@ -6,6 +6,21 @@ Catalog. **AI drafts, people approve.** Nothing reaches the catalog without a pe
 
 You only ever need this app. Everything runs from here.
 
+## Finding your way
+
+The menu is grouped by what you're doing:
+
+| Group | Pages |
+|---|---|
+| **Overview** | Home |
+| **Work** | Review queue (everything waiting for a decision), Run (start jobs) |
+| **Define** | Business rules, Glossary: the business's own definitions |
+| **Build** | Column meanings, Mapping, Data quality, Pipelines, KPI library, in the order an engagement usually goes |
+| **Browse** | Tables |
+| **Admin** | Settings (admins only), Help |
+
+Order is a suggestion, not a gate: any page works whenever you need it.
+
 ## Who does what
 
 | Role | What they do in Gaia |
@@ -34,7 +49,7 @@ A table with no domain goes to its catalog owner, then to the Gaia admin.
 
 ## How each module works
 
-Every module page (**Column meanings**, **Data quality**, **Mapping**, **Pipelines**, **KPI library**) is a short set of
+Every page under **Build** (**Column meanings**, **Data quality**, **Mapping**, **Pipelines**, **KPI library**) is a short set of
 numbered steps. The steps across the top show what's done (✓) and where you are. The page opens on the first
 step that still needs you. Each step says what it's for and has one main button. Use **Next** and **Back** to move
 between steps.
@@ -48,7 +63,7 @@ The **Review queue** has the same cards for everything in every module, one type
 
 ## Business rules
 
-**Business rules** (under Browse) is one library of the rules the business runs on, such as "Members with
+**Business rules** (under Define) is one library of the rules the business runs on, such as "Members with
 status A or F count as active". Each rule has:
 
 - a **statement** in the business owner's words, and
@@ -109,7 +124,7 @@ Nothing approved is final. Open an approved or published item:
 
 ## Glossary
 
-**Glossary** (under Browse) lists business terms, synonyms and abbreviations Gaia uses when it reads column
+**Glossary** (under Define) lists business terms, synonyms and abbreviations Gaia uses when it reads column
 names. Search and filter it, add or edit one term, import a CSV (`term,kind,expansion,definition`), or remove
 a term. KPI owners, engineers and admins can edit it; changes are audited.
 

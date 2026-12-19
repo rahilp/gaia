@@ -4249,25 +4249,22 @@ def render(name: str) -> None:
     SCREEN_FNS[name]()
 
 
-NAV = {
+NAV = {  # D-096: outcome first; Build follows engagement order
     "Overview": [("Home", ":material/space_dashboard:")],
     "Work": [
         ("Review queue", ":material/inbox:"),
-        ("Review item", ":material/fact_check:"),
         ("Run", ":material/play_circle:"),
+        ("Review item", ":material/fact_check:"),  # opened from cards; hidden from the menu by CSS
     ],
-    "Browse": [
-        ("Asset", ":material/table_chart:"),
-        ("Glossary", ":material/menu_book:"),
-        ("Business rules", ":material/gavel:"),
-    ],
-    "Modules": [
+    "Define": [("Business rules", ":material/gavel:"), ("Glossary", ":material/menu_book:")],
+    "Build": [
         ("Column meanings", ":material/description:"),
-        ("Quality", ":material/verified:"),
         ("Mapping workbench", ":material/account_tree:"),
+        ("Quality", ":material/verified:"),
         ("Pipelines", ":material/conveyor_belt:"),
         ("KPI library", ":material/monitoring:"),
     ],
+    "Browse": [("Asset", ":material/table_chart:")],
     "Admin": [("Settings", ":material/tune:"), ("Help", ":material/help:")],
 }
 TITLES = {"Asset": "Tables", "Mapping workbench": "Mapping", "Quality": "Data quality"}

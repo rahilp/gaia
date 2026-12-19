@@ -96,6 +96,8 @@ CSS = f"""
   [data-testid="stColumn"]:nth-child(4) [data-testid="stMetricLabel"] p::before {{ background: {ORANGE}; }}
   [data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 16px; }}
   [data-testid="stSidebar"] {{ background: linear-gradient(180deg, #141414 0%, {NAVY} 55%, #231A3A 100%); }}
+  /* D-096: Review item stays a page (cards open it) but is not a menu entry */
+  [data-testid="stSidebarNavLinkContainer"]:has(a[href$="/review-item"]) {{ display: none; }}
   .stTabs [aria-selected="true"] {{ color: {PRIMARY} !important; }}
   .gaia-header {{ margin-bottom: 1.4rem; }}
   .gaia-eyebrow {{ color: {MUTED}; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.18em;
