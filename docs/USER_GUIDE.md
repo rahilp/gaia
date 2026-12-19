@@ -167,6 +167,20 @@ a column that holds the first system's key (`LEGACY_CUST_NO`), so the same custo
 record first with the others filling gaps, the most recently changed value, or the first system that has a
 value. Code isn't generated until every precedence rule is approved.
 
+**Code translations.** When a column holds codes (`A`, `I`, `F`), Gaia doesn't write the translation into the
+mapping. It proposes a **reference table** from the codes it sees in the data, with how many rows each code
+has, and the mapping uses it as `CODE_MAP('member-status', MBR_STS_CD)`. Every reference table has a default
+for codes it doesn't know ("unknown"), and the review card lists any code Gaia couldn't translate. The
+business owner approves it in **Review**; open **Details** to change translations, add codes, or set the
+default. Saving makes a new version that's reviewed again, and the approved one stays in use until then.
+Because one reference table can serve many mappings, fixing a translation fixes it everywhere. Once a
+reference table is approved and Quality is installed, Gaia adds a quality check on the source column that
+warns when a code with no translation shows up.
+
+**More transforms.** Besides direct, cast, concat, lookup and the rest, Gaia can propose `conditional`
+(CASE on other columns), `standardize` (trim, case, ISO dates), `convert` (units or currency through a rate
+table), `parse` (a field from JSON or a delimited string) and `code_map` (a reference table).
+
 **Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.

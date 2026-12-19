@@ -19,7 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo")]
 
 import generate_demo_data as gen  # noqa: E402
-from evaluate import score_issues, score_joins, score_kpis, score_mappings, score_meanings  # noqa: E402
+from evaluate import (  # noqa: E402
+    score_issues,
+    score_joins,
+    score_kpis,
+    score_mappings,
+    score_meanings,
+    score_ref_tables,
+)
 from gaia.domain import Actor, AssetRef, load_config  # noqa: E402
 from gaia.factory import build_local  # noqa: E402
 from gaia.jobs.core import job_discover, job_drift, job_infer, job_profile, job_setup  # noqa: E402
@@ -195,6 +202,10 @@ def mapping(g) -> bool:
     j_score = score_joins(joins)
     print("mappings vs golden:", json.dumps(m_score.as_dict()))
     print("joins vs golden:   ", json.dumps(j_score.as_dict()))
+    ref_miss = score_ref_tables(
+        g.store.select("gaia_ref_tables", {"is_current": True}), g.store.select("gaia_ref_values")
+    )
+    print("reference tables vs golden:", ref_miss or "all match")
 
     print("\n== Review: an admin approves joins and mappings; GAIA generates and validates code")
     rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
@@ -202,6 +213,7 @@ def mapping(g) -> bool:
     for kind, table, key in (
         ("map_join", "gaia_map_joins", "join_id"),
         ("mapping", "gaia_mappings", "mapping_id"),
+        ("ref_table", "gaia_ref_tables", "ref_table_id"),
     ):
         for r in g.store.select(table, {"is_current": True}):
             if r["status"] in ("proposed", "needs_owner"):
@@ -233,6 +245,7 @@ def mapping(g) -> bool:
         m_score.accuracy >= 0.6
         and not m_score.required_unhandled
         and not j_score.missed
+        and not ref_miss
         and validated
         and not any(before.values())
         and written

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from evaluate import score_joins, score_mappings
+from evaluate import score_joins, score_mappings, score_ref_tables
 from gaia.domain import Actor, AssetRef, load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
@@ -72,8 +72,8 @@ def approve_all(g, item_type: str, table: str, id_col: str) -> None:
 def test_mappings_match_golden_and_required_columns_are_handled(mg) -> None:
     stats = mg.extras["propose_stats"]
     assert (
-        stats.mappings_proposed == 15 and not stats.invalid_expressions and stats.llm_calls == 4
-    )  # mappings + grain per project
+        stats.mappings_proposed == 15 and not stats.invalid_expressions and stats.llm_calls == 5
+    )  # mappings + grain per project, one crosswalk
     required = {"order": {"order_date", "gross_amount", "order_id"}, "customer": {"customer_id"}}
     score = score_mappings(current(mg, "gaia_mappings"), required)
     assert score.accuracy >= 0.6, score.as_dict()
@@ -81,6 +81,10 @@ def test_mappings_match_golden_and_required_columns_are_handled(mg) -> None:
     for m in current(mg, "gaia_mappings"):
         assert len(json.loads(m["evidence_json"])) >= 2
         assert m["sample_type_ok"] is not None  # every expression ran on the sample
+
+
+def test_member_status_uses_the_golden_reference_table(mg) -> None:
+    assert not score_ref_tables(current(mg, "gaia_ref_tables"), mg.store.select("gaia_ref_values"))
 
 
 def test_join_plan_finds_golden_keys_with_match_rates(mg) -> None:
@@ -91,6 +95,7 @@ def test_join_plan_finds_golden_keys_with_match_rates(mg) -> None:
 def test_nothing_is_created_before_approval(mg) -> None:
     approve_all(mg, "map_join", "gaia_map_joins", "join_id")
     approve_all(mg, "mapping", "gaia_mappings", "mapping_id")
+    approve_all(mg, "ref_table", "gaia_ref_tables", "ref_table_id")
     stats = job_codegen(mg)
     assert sorted(stats.generated) == ["crunchy_customer", "crunchy_order"] and not stats.failed_validation
     arts = current(mg, "gaia_map_artifacts")

@@ -22,6 +22,7 @@ from gaia.domain.mapping import TargetModel
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
+from gaia.services.mapping import refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
@@ -155,8 +156,9 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
             continue
         try:
             expr = expand_rules(g, project, str(m["transform_expr"]), "mapping", str(m["mapping_id"]))
+            expr = refdata.expand(g.store, expr, system=project.branch)
             q, aliases_used = qualify_expr(expr, by_alias)
-        except (ExprError, business_rules.RuleNotUsable) as e:
+        except (ExprError, business_rules.RuleNotUsable, refdata.RefNotUsable) as e:
             return [f"{c.name}: {e}"]
         ruled = business_rules.names_for(g.store, "mapping", str(m["mapping_id"]))
         if ruled:

@@ -68,7 +68,15 @@ def mappings(ctx: dict[str, Any]) -> dict[str, Any]:
         listed = _listed(desc)
         values = [str(v.get("value")) for v in top.get("top_values", []) if v.get("value") is not None]
         case = _lookup_case(expr, listed, values) if listed else None
-        if case:
+        ref = None
+        if case and "code_map" in (ctx.get("transform_types") or []):
+            known = {r["name"]: r for r in ctx.get("reference_tables") or []}
+            ref = next(
+                (n for n, r in known.items() if r.get("source_column", "").lower() == top["ref"].lower()),
+                name.replace("_", "-"),
+            )
+            expr, ttype = f"CODE_MAP('{ref}', {expr})", "code_map"
+        elif case:
             expr, ttype = case, "lookup"
         elif re.search(r"\b0 when\b|\bdefault\b", desc.lower()) and (top.get("null_pct") or 0) > 0:
             expr, ttype = f"COALESCE({expr}, 0)", "default"
@@ -89,9 +97,36 @@ def mappings(ctx: dict[str, Any]) -> dict[str, Any]:
                 "source_refs": [top["ref"]],
                 "transform_type": ttype,
                 "transform_expr": expr,
+                "ref_table": ref,
                 "rationale": f"{top.get('business_name') or top['ref']} is the best match for {name} ({top['score']:.2f}).",
                 "confidence": conf,
                 "question_for_owner": question,
             }
         )
     return {"target_entity": ctx.get("target_entity", ""), "mappings": out}
+
+
+def crosswalks(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Codes translate to the listed target value with the same first letter; anything else is unknown."""
+    target = ctx.get("target_column") or {}
+    listed = _listed(target.get("description"))
+    by_letter = {x[:1].upper(): x for x in listed}
+    out = []
+    for o in ctx.get("observed", []):
+        code = str(o["code"])
+        hit = by_letter.get(code[:1].upper()) if len(code) == 1 else None
+        out.append(
+            {
+                "source_code": code,
+                "target_value": hit,
+                "rationale": f"{code} is the first letter of {hit}"
+                if hit
+                else f"No listed value fits {code}.",
+                "confidence": 0.85 if hit else 0.3,
+            }
+        )
+    return {
+        "description": f"Translates {ctx.get('source')} codes to {target.get('name')} values.",
+        "default_value": "unknown",
+        "values": out,
+    }

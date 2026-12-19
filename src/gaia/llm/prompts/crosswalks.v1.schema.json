@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "CrosswalkValue": {
+      "properties": {
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "source_code": {
+          "title": "Source Code",
+          "type": "string"
+        },
+        "target_value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target Value"
+        }
+      },
+      "required": [
+        "source_code",
+        "target_value",
+        "rationale",
+        "confidence"
+      ],
+      "title": "CrosswalkValue",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``crosswalks.v1``: a code translation proposed from observed values.",
+  "properties": {
+    "default_value": {
+      "title": "Default Value",
+      "type": "string"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/$defs/CrosswalkValue"
+      },
+      "title": "Values",
+      "type": "array"
+    }
+  },
+  "required": [
+    "description",
+    "default_value"
+  ],
+  "title": "CrosswalkResponse",
+  "type": "object"
+}

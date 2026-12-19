@@ -15,7 +15,7 @@ from gaia.services import business_rules, items
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule"}
+NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table"}
 
 
 class PermissionDenied(PermissionError):
@@ -162,6 +162,10 @@ class ReviewService:
                 self.store, item_type, row, Status.APPROVED, actor=actor.name, extra=stamp
             )
         business_rules.after_item_approved(self.store, item_type, result)
+        if item_type == "ref_table" and result["status"] == Status.APPROVED.value:
+            from gaia.services.mapping.refdata import after_approved
+
+            after_approved(self.store, result)
         if self.on_approved:
             self.on_approved(item_type, result)
         return result
@@ -224,6 +228,10 @@ class ReviewService:
             "change",
         )
         business_rules.after_item_approved(self.store, item_type, result)
+        if item_type == "ref_table" and result["status"] == Status.APPROVED.value:
+            from gaia.services.mapping.refdata import after_approved
+
+            after_approved(self.store, result)
         if self.on_approved:
             self.on_approved(item_type, result)
         return result
