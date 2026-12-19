@@ -167,7 +167,8 @@ QUEUE_VIEW = "gaia_v_review_queue"
 def queue_view_sql(store: StateStore, modules: list[str]) -> str:
     parts = []
     for t in ITEM_TYPES.values():
-        if t.module.value not in modules:
+        # A module upgrade adds tables only when its own setup runs; skip ones not there yet.
+        if t.module.value not in modules or not store.table_exists(t.table):
             continue
         parts.append(
             f"SELECT '{t.module.value}' AS module, '{t.name}' AS item_type, {t.id_col} AS item_id, "

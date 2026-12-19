@@ -142,3 +142,16 @@ def test_queue_view_only_includes_installed_modules(store) -> None:
     assert "gaia_dq_rules" not in items.queue_view_sql(store, ["core"])
     with pytest.raises(ValueError):
         items.queue_view_sql(store, [])
+
+
+def test_queue_view_skips_module_tables_not_created_yet(store) -> None:
+    # Core setup can run before a module's upgrade adds its new tables.
+    class Partial:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        def table_exists(self, name: str) -> bool:
+            return name != "gaia_map_branches" and store.table_exists(name)
+
+    sql = items.queue_view_sql(Partial(), ["core", "mapping"])
+    assert "gaia_map_branches" not in sql and "gaia_map_joins" in sql
