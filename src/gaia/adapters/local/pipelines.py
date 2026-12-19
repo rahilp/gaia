@@ -154,7 +154,7 @@ class LocalPipelineOps:
 
     def _reset(self, ref: DeployedRef, spec: PipelineSpec, d: Dataset) -> None:
         shutil.rmtree(self.checkpoint(ref, d.name), ignore_errors=True)
-        for name in (d.name, f"{d.name}_quarantine"):
+        for name in (d.name, d.quarantine_name()):
             asset = self.asset(spec, name)
             if self.engine.table_exists(asset):
                 self.spark.sql(f"DROP TABLE IF EXISTS {self.engine.table_name(asset)}")
@@ -202,6 +202,8 @@ class LocalPipelineOps:
 
         reader = self.spark.read.option("header", "true").option("inferSchema", "true")
         df = reader.format(d.format).load([str(f) for f in files])
+        if "_rescued_data" not in df.columns:  # schemaEvolutionMode => 'rescue'
+            df = df.withColumn("_rescued_data", F.lit(None).cast("string"))
         return df.withColumn("_source_file", F.input_file_name()).withColumn(
             "_ingested_at", F.current_timestamp()
         )
@@ -237,6 +239,9 @@ class LocalPipelineOps:
             df = df.withColumn(SEQ_COL, df[df.columns[0]].cast("bigint"))  # the version the target gets
         if d.kind in ("auto_cdc", "auto_cdc_snapshot"):
             df = df.drop(*[c for c in d.except_columns if c in cols])
+            if d.scd_type == 2:  # history columns, typed like the sequence
+                seq = df[SEQ_COL if d.kind == "auto_cdc_snapshot" else (d.sequence_by or SEQ_COL)]
+                df = df.withColumn("__START_AT", seq).withColumn("__END_AT", seq)
         return df
 
 
@@ -433,8 +438,8 @@ class _Run:
                 .withColumn(QUARANTINE_COLS[2], F.current_timestamp())
                 .drop(*flags)
             )
-            q_rows = self.write(f"{d.name}_quarantine", q, "append") if q.take(1) else 0
-            self.progress_named(f"{d.name}_quarantine", q_rows)
+            q_rows = self.write(d.quarantine_name(), q, "append") if q.take(1) else 0
+            self.progress_named(d.quarantine_name(), q_rows)
         good = x.filter(~bad).drop(*flags)
         dropped = x.filter(bad).count()
         return good, {

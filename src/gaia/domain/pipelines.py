@@ -70,6 +70,12 @@ class Dataset(BaseModel):
     path: str | None = None  # files: the volume folder
     format: str = "csv"
     target: str | None = None  # mapping target this dataset loads, if any
+    quarantine: str | None = (
+        None  # table for rows failing quarantine expectations (default <name>_quarantine)
+    )
+
+    def quarantine_name(self) -> str:
+        return self.quarantine or f"{self.name}_quarantine"
 
     @field_validator("name")
     @classmethod
@@ -102,6 +108,9 @@ class PipelineSpec(BaseModel):
     serverless: bool = True
     project_ids: list[str] = Field(default_factory=list)
     configuration: dict[str, str] = Field(default_factory=dict)
+    post_update_rules: list[str] = Field(
+        default_factory=list
+    )  # dataset rules gaia-dq-run checks after each update
 
     model_config = {"populate_by_name": True}
 

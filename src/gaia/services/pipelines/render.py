@@ -4,6 +4,8 @@ Syntax checked against the Databricks docs on 2026-12-19 (D-085, D-086)."""
 
 from __future__ import annotations
 
+import re
+
 from gaia.domain.pipelines import REF, Dataset, Expectation, PipelineSpec
 
 ON_VIOLATION = {
@@ -32,7 +34,35 @@ def path(d: Dataset) -> str:
 
 
 def files(spec: PipelineSpec, header: str = "") -> dict[str, str]:
-    return {path(d): render(spec, d, header) for d in spec.order()}
+    out: dict[str, str] = {}
+    for d in spec.order():
+        out[path(d)] = render(spec, d, header)
+        q = quarantine(d, header)
+        if q:
+            out[f"transformations/{d.layer}/{d.quarantine_name()}.sql"] = q
+    return out
+
+
+def quarantine(d: Dataset, header: str = "") -> str:
+    """Rows failing a quarantine expectation, kept aside with the rules they failed (spec 12.7).
+
+    Reads what the dataset reads, before its expectations drop the rows; streams when that does."""
+    rules = [e for e in d.expectations if e.action == "quarantine"]
+    if not rules:
+        return ""
+    src = d.sql or (d.flows[0].sql if d.flows else "")
+    stream = "{{stream:" in src or "STREAM(" in src.upper()
+    failed = ", ".join(f"IF(NOT ({e.expr}), {_lit(e.name)}, NULL)" for e in rules)
+    where = " OR ".join(f"NOT ({e.expr})" for e in rules)
+    kind = "STREAMING TABLE" if stream else "MATERIALIZED VIEW"
+    top = f"-- {header}\n" if header else ""
+    top += f"-- quarantine for {d.name} · rows are kept aside, never dropped silently\n"
+    note = f"Rows of {d.target or d.name} that failed a quarantine rule, with the rules they failed. Built by GAIA."
+    return (
+        f"{top}CREATE OR REFRESH {kind} {d.quarantine_name()}\nCOMMENT {_lit(note)}\nAS SELECT\n  q.*,\n"
+        f"  array_join(filter(array({failed}), r -> r IS NOT NULL), ',') AS _gaia_failed_rules,\n"
+        f"  current_timestamp() AS _gaia_quarantined_at\nFROM ({sql_refs(src)}) q\nWHERE {where};\n"
+    )
 
 
 def _expect(e: Expectation) -> tuple[str, str]:
@@ -94,6 +124,51 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
             head.rstrip(";\n")
             + f"\nAS SELECT *, _metadata.file_path AS _source_file, current_timestamp() AS _ingested_at\n"
             f"FROM STREAM read_files(\n  {_lit(d.path or '')},\n  format => {_lit(d.format)},\n"
-            f"  header => true,\n  inferColumnTypes => true\n);\n"
+            + ("  header => true,\n" if d.format == "csv" else "")
+            + "  inferColumnTypes => true,\n  schemaEvolutionMode => 'rescue',\n"
+            "  rescuedDataColumn => '_rescued_data'\n);\n"
         )
-    raise ValueError(f"{d.name}: {d.kind} can't be rendered yet")
+    if d.kind == "auto_cdc_snapshot":
+        # Embedded FLOW AUTO CDC clause; no declared schema (SCD 2 would need __START_AT/__END_AT typed
+        # like the snapshot version), and expectations sit on the source view (D-087).
+        return (
+            f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{comment}{_props(d)}\n"
+            f"FLOW AUTO CDC\nFROM SNAPSHOT (\n{sql_refs(d.sql or '')}\n)\n{_cdc_tail(d)};\n"
+        )
+    if d.kind == "auto_cdc":
+        out = f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{comment}{_props(d)};\n"
+        for f in d.flows:
+            src = _stream_source(f.sql)
+            if src is None:
+                src = f"STREAM({f.name}_src)"
+                out += f"\nCREATE TEMPORARY VIEW {f.name}_src\nAS\n{sql_refs(f.sql)};\n"
+            out += (
+                f"\nCREATE FLOW {f.name}\nAS AUTO CDC INTO {d.name}\nFROM {src}\n"
+                f"{_cdc_tail(d, stream=True)};\n"
+            )
+        return out
+    raise ValueError(f"{d.name}: {d.kind} can't be rendered")
+
+
+def _stream_source(sql: str) -> str | None:
+    """``SELECT * FROM {{stream:x}}`` -> ``STREAM(x)``; anything else needs a source view."""
+    m = re.fullmatch(r"\s*SELECT \* FROM \{\{stream:([A-Za-z_][A-Za-z0-9_]*)\}\}\s*", sql)
+    return f"STREAM({m.group(1)})" if m else None
+
+
+def _cols(cols: list[str]) -> str:
+    return ", ".join(_q(c) for c in cols)
+
+
+def _cdc_tail(d: Dataset, *, stream: bool = False) -> str:
+    out = [f"KEYS ({_cols(d.keys)})"]
+    if stream and d.delete_when:
+        out.append(f"APPLY AS DELETE WHEN {d.delete_when}")
+    if stream:
+        out.append(f"SEQUENCE BY {_q(d.sequence_by or '')}")
+        if d.except_columns:
+            out.append(f"COLUMNS * EXCEPT ({_cols(d.except_columns)})")
+    out.append(f"STORED AS SCD TYPE {d.scd_type}")
+    if d.scd_type == 2 and d.track_history_except:
+        out.append(f"TRACK HISTORY ON * EXCEPT ({_cols(d.track_history_except)})")
+    return "\n".join(out)

@@ -22,6 +22,7 @@ class Project:
     sources: list[str]  # asset ids
     created_by: str
     branch: str | None = None  # source system of a union branch (spec 10.8 #5); None = one branch
+    keep_null_keys: bool = False  # pipelines quarantine rows without a business key instead (12.11)
 
     @property
     def entity(self) -> str:
@@ -33,7 +34,9 @@ class Project:
         return f"{self.project_id}:{self.branch}" if self.branch else self.project_id
 
     def for_branch(self, system: str, sources: list[str]) -> Project:
-        return Project(self.project_id, self.name, self.model, sources, self.created_by, system)
+        return Project(
+            self.project_id, self.name, self.model, sources, self.created_by, system, self.keep_null_keys
+        )
 
     def aliases(self) -> dict[str, str]:
         """asset_id -> SQL alias: the table name, or schema_table when two sources share a table name."""

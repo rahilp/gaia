@@ -98,7 +98,7 @@ def test_draft_groups_by_subject_area_and_renders_sql(pg):
     stats = draft(g, ["crunchy_order", "erp2_lines", "erp2_account"])
     gold = yaml.safe_load((ROOT / "demo/golden/pipelines.yaml").read_text())["codegen"]
     assert sorted(stats.pipelines) == sorted(gold["pipelines"])
-    assert "AUTO CDC" in " ".join(stats.waiting.get("General", []))  # merge targets come with AUTO CDC
+    assert load_spec(g, pipeline_id("General")).dataset("erp2_account").kind == "auto_cdc_snapshot"
 
     sales = load_spec(g, pipeline_id("Sales & Finance"))
     kinds = {d.name: d.kind for d in sales.datasets}
@@ -126,7 +126,9 @@ def test_draft_groups_by_subject_area_and_renders_sql(pg):
     exps = g.store.select(
         "gaia_pipeline_expectations", {"pipeline_id": sales.pipeline_id, "is_current": True}
     )
-    assert exps and all(e["status"] == "proposed" and e["action"] == "quarantine" for e in exps)
+    assert exps and all(e["status"] == "proposed" for e in exps)
+    assert {e["action"] for e in exps if e["dataset"] == "order"} == {"quarantine"}
+    assert {e["action"] for e in exps if e["dataset"] == "order_key_check"} == {"warn"}
     art = items.get_current(g.store, "pipeline_artifact", f"{sales.pipeline_id}:code")
     assert art["status"] == "proposed" and art["change_class"] == "new"
 
@@ -168,7 +170,7 @@ def test_redraft_is_stable_and_keeps_a_persons_action(pg):
     g, rs = pg
     pid = pipeline_id("Sales & Finance")
     assert "Sales & Finance" not in draft(g, ["crunchy_order"]).pipelines
-    assert draft(g, ["crunchy_order"]).unchanged == ["gaia_sales_finance"]
+    assert draft(g, ["crunchy_order"]).unchanged == ["gaia_landing", "gaia_sales_finance"]
     e = g.store.select("gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True})[0]
     rs.approve(
         "pipeline_expectation", e["expectation_id"], ADMIN, edits={"action": "warn"}, note="keep and count"
@@ -201,7 +203,12 @@ def test_a_table_has_one_pipeline(pg):
 def test_render_matches_spec(pg):
     g, _ = pg
     spec = load_spec(g, pipeline_id("General"))
-    assert set(render.files(spec)) == {render.path(d) for d in spec.datasets}
+    quarantined = {
+        f"transformations/{d.layer}/{d.quarantine_name()}.sql"
+        for d in spec.datasets
+        if any(e.action == "quarantine" for e in d.expectations)
+    }
+    assert set(render.files(spec)) == {render.path(d) for d in spec.datasets} | quarantined
 
 
 def test_unapproved_mapping_waits(pg):

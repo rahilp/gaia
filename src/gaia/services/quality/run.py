@@ -60,8 +60,11 @@ def evaluate_and_record(
     *,
     table: str | None = None,
     record: bool = True,
+    only: set[str] | None = None,
 ) -> AssetEvaluation:
     rules = _to_run(runnable_rules(g.store, asset.asset_id))
+    if only is not None:
+        rules = [r for r in rules if r.rule_id in only]
     ev = evaluate_asset(
         g, asset, rules, table=table, previous_row_count=previous_row_count(g, asset.asset_id, run_id)
     )

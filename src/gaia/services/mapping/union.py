@@ -509,4 +509,5 @@ def build_union_plan(g: Gaia, project: Project, branches: list[Project]) -> Any:
             }
             for k in ("truncated", "precision_lost")
         },
+        branch_plans=plans,
     )
