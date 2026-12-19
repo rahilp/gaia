@@ -140,3 +140,54 @@ def test_test_connection_and_finish_setup(g, admin, cfg, tmp_path) -> None:
     fresh = build_local(cfg, g.engine.data_dir, tmp_path / "empty.db")
     assert not AppModel(fresh, Actor(name="someone@x.example")).setup_done()
     assert admin.setup_done()
+
+
+class _Named:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class _FakeWorkspace:
+    """Just enough of the SDK for Settings' dropdowns."""
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.serving_endpoints = self
+        self.secrets = self
+
+    def list(self):
+        if self.fail:
+            raise PermissionError("no access")
+        return [
+            _Named(name="databricks-claude-sonnet", task="llm/v1/chat"),
+            _Named(name="databricks-gte-large-en", task="llm/v1/embeddings"),
+            _Named(name="my-custom-model", task=None),
+        ]
+
+    def list_scopes(self):
+        return [_Named(name="gaia")]
+
+    def list_secrets(self, scope):
+        return [_Named(key="teams_webhook")] if scope == "gaia" else []
+
+
+def test_settings_dropdowns_list_names_from_the_system(g, admin) -> None:
+    schemas = admin.options("schemas")
+    assert "gaia_demo.crm" in schemas  # from discovered tables when there's no workspace
+    assert any(t.startswith("gaia_demo.crm.") for t in admin.options("tables"))
+    assert admin.options("chat_endpoints") == []  # nothing to list locally: the field becomes a text box
+    g.extras["workspace"] = _FakeWorkspace()
+    assert admin.options("chat_endpoints") == ["databricks-claude-sonnet", "my-custom-model"]
+    assert admin.options("embed_endpoints") == ["databricks-gte-large-en", "my-custom-model"]
+    assert admin.options("secret_keys", "gaia") == ["teams_webhook"]
+    g.extras["workspace"] = _FakeWorkspace(fail=True)
+    assert admin.options("chat_endpoints") == []  # no permission: fall back quietly
+    with pytest.raises(ValueError):
+        admin.options("passwords")
+    with pytest.raises(PermissionError):
+        AppModel(g, ENGINEER).options("schemas")
+
+
+def test_pipelines_install_needs_mapping(g, admin) -> None:
+    with pytest.raises(ValueError, match="install Mapping first"):
+        admin.module_action("pipelines", "install")

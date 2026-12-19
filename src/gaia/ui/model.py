@@ -1563,13 +1563,95 @@ class AppModel:
                 out[embed] = f"failed: {str(e)[:300]}"
         return out
 
+    OPTION_KINDS = (
+        "chat_endpoints",
+        "embed_endpoints",
+        "schemas",
+        "tables",
+        "secret_scopes",
+        "secret_keys",
+        "principals",
+        "service_principals",
+    )
+
+    def options(self, kind: str, arg: str = "") -> list[str]:
+        """Names Settings offers in its dropdowns. Read from the workspace when there is one, else from what
+        Gaia already knows. Empty means "can't list these here", and the field falls back to typing."""
+        self._admin()
+        if kind not in self.OPTION_KINDS:
+            raise ValueError(f"unknown option list {kind}")
+        w = self.g.extras.get("workspace")
+        known = self._known_options(kind)
+        if w is None:
+            return known
+        try:
+            listed = self._workspace_options(w, kind, arg)
+        except Exception:  # no permission or no network: offer what Gaia knows
+            return known
+        return sorted(set(listed) | set(known), key=str.lower)
+
+    def _known_options(self, kind: str) -> list[str]:
+        if kind in ("schemas", "tables"):
+            ids = [str(r["asset_id"]) for r in self.g.store.select("gaia_assets") if r.get("asset_id")]
+            if kind == "tables":
+                return sorted(set(ids))
+            cfg = self.g.cfg
+            extra = [cfg.mapping.target_schema, cfg.semantics.metric_view_schema]
+            extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema]
+            return sorted({i.rsplit(".", 1)[0] for i in ids} | {x for x in extra if x})
+        return []
+
+    @staticmethod
+    def _workspace_options(w: Any, kind: str, arg: str) -> list[str]:
+        cap = 500
+        if kind in ("chat_endpoints", "embed_endpoints"):
+            want = "embeddings" if kind == "embed_endpoints" else "chat"
+            out = []
+            for e in w.serving_endpoints.list():
+                task = str(getattr(e, "task", "") or "")
+                if not task or want in task or (want == "chat" and "completions" in task):
+                    out.append(e.name)
+            return out
+        if kind == "schemas":
+            out = []
+            for c in list(w.catalogs.list())[:50]:
+                if c.name in ("system", "samples"):
+                    continue
+                out += [f"{c.name}.{s.name}" for s in w.schemas.list(catalog_name=c.name)]
+                if len(out) > cap:
+                    break
+            return [x for x in out if not x.endswith(".information_schema")]
+        if kind == "tables":
+            if arg.count(".") != 1:
+                return []
+            cat, sch = arg.split(".")
+            return [f"{arg}.{t.name}" for t in w.tables.list(catalog_name=cat, schema_name=sch)][:cap]
+        if kind == "secret_scopes":
+            return [s.name for s in w.secrets.list_scopes()]
+        if kind == "secret_keys":
+            return [s.key for s in w.secrets.list_secrets(arg)] if arg else []
+        if kind == "service_principals":
+            return [
+                str(p.application_id)
+                for p in w.service_principals.list(attributes="applicationId,displayName")
+                if p.application_id
+            ][:cap]
+        users = [u.user_name for u in w.users.list(attributes="userName") if u.user_name]
+        groups = [g.display_name for g in w.groups.list(attributes="displayName") if g.display_name]
+        return (groups + users)[:cap]
+
     def module_action(self, module: str, action: str, purge: bool = False, confirm: str = "") -> str | None:
         """Install (its setup job) or uninstall (its teardown job, keeping or dropping its tables)."""
         self._admin()
-        if module not in ("quality", "mapping", "semantics"):
+        if module not in ("quality", "mapping", "semantics", "pipelines"):
             raise ValueError(
-                "only Quality, Mapping and KPIs are installed or removed here; Core is set up at deploy"
+                "only Quality, Mapping, Pipelines and KPIs are installed or removed here; Core is set up at deploy"
             )
+        installed = items.installed_modules(self.g.store)
+        if action == "install" and module == "pipelines" and "mapping" not in installed:
+            raise ValueError("install Mapping first: Pipelines builds approved mappings")
+        if action == "uninstall" and module == "mapping" and "pipelines" in installed:
+            raise ValueError("remove Pipelines first: its pipelines are built from mappings")
         if action == "install":
             job, params = f"gaia-{module}-setup", None
         elif action == "uninstall":
