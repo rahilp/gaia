@@ -629,6 +629,11 @@ product (Option C) and the component slice is parked, which is why C comes first
 | 9 | **Mention component** | v2 component + wrapper + switch + checklist; parked if slice 0(a) fails | medium/ high (environment) |
 | 10 | **Docs + demo** | USER_GUIDE section "Say what you want", DECISIONS D-094 (intent/goals/plan deterministic), D-095 (focus is display-only), D-096 (nav regroup), D-097 (mention component, if built); PRD sections on app/Home/LLM purposes/data model (`gaia_goals`); INSTALL/RUNBOOK upgrade note; demo script updates; screenshots | low |
 
+**Status (December 19, 2026): slices 1 to 10 are built.** Differences from the plan above: the lens filters
+review lists (wherever they appear) and Tables, and Home opens the focused goal's plan instead of re-counting
+the command center for the focus; the command center stays global. The component sends text on submit only
+(a trigger), not on every keystroke.
+
 Slices 1 and 2-4 are independent of each other and could run in parallel by different people; 5 needs 2; 6 needs 3-5; 7-8 need 6.
 Each slice's PR description lists what is deliberately not done yet.
 

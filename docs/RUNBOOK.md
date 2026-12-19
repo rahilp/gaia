@@ -64,6 +64,16 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - Review digests go to `databricks.notify_webhook` after each proposing job. A failed send is logged and
   never fails the job.
 
+## Goal box browser check (after each app deploy)
+
+1. On Home, type `@` in the goal box: the list opens, grouped by kind. Type part of a table name: it filters.
+2. Arrow keys move, Enter picks, Esc closes. The pick shows as `@schema.table`.
+3. Type `/` at the start: goal types list. Pick one.
+4. Press Enter: *Gaia understood* and *The plan* appear; the tags you picked are listed.
+5. Save as team goal, then Focus on this: the Review queue shows the blue focus line; Show everything works.
+6. If the box doesn't appear or errors, set `GAIA_MENTION_INPUT=off` on the app and restart it: the plain box
+   comes back with everything else unchanged.
+
 ## Where to look
 
 - `gaia_runs`: every job run, its stats and error.

@@ -170,6 +170,11 @@ Rerun the setup job of each module whose release notes add a migration (for exam
 Core, `gaia_mapping_setup` in Mapping), or use **Settings → Modules → Install** in the app.
 Settings changed in the app are kept.
 
+Upgrading to the release with the Home goal box: rerun `gaia_core_setup` once so the `gaia_goals` table
+exists. Until then the box still plans, but goals can't be saved, and the app says so. The `@` autocomplete
+needs Streamlit 1.51 or newer, which `make app-stage` pins; to use the plain text box instead, set the app
+environment variable `GAIA_MENTION_INPUT=off`.
+
 ## Uninstalling a module
 
 Admins can do this on **Settings → Modules** (keep or delete the module's tables). From the command line:

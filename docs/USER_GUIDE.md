@@ -21,6 +21,40 @@ The menu is grouped by what you're doing:
 
 Order is a suggestion, not a gate: any page works whenever you need it.
 
+## Say what you want (Home)
+
+The box at the top of **Home** turns a goal into a plan. Type what you want in plain words and press
+**Plan it** (or Enter):
+
+- Type **@** to tag a table, schema, business domain, KPI, business rule, mapping project or pipeline. A list
+  opens as you type; arrows and Enter pick one.
+- Start with **/** to say what kind of goal it is: `/describe`, `/quality`, `/build`, `/pipeline`, `/kpi`,
+  `/rule` or `/explain`. Without it, Gaia's AI reads the goal, or matches keywords if the AI isn't available.
+
+Examples: `Document what the tables in @crm mean`, `Check data quality on @crm.mbr_mstr`,
+`/build a clean customer table from @crm.mbr_mstr and @erp.cust`.
+
+**Gaia understood** shows how it read the goal. Fix anything there: change the kind of goal, remove a tag, or
+pick the right one when a name matches more than one thing. The badge says who decided: *AI*, *Keywords* or
+*You chose*.
+
+**The plan** lists every step from where things stand today. Done steps fold away; each open step says who
+does it and has a button that opens the right page, already filled in (the tables, the project, the right
+step). Buttons only take you there: nothing runs or saves until you press the button on that page. Steps
+someone else does show *Ask Engineers* or *Ask Admin*.
+
+For a `/build` goal, the Mapping page opens a new project with the name and sources filled in. Press
+**Draft the columns with AI** to get a first draft of the target table from the sources' approved meanings;
+every column is yours to change before you create the project.
+
+**Team goals.** *Save as team goal* keeps the goal for everyone; anyone can open it from Home. Its creator or
+an admin can change or archive it.
+
+**Focus.** *Focus on this* (or the **Focus** list in the sidebar) narrows review lists and Tables to the
+goal's tables and to the mappings and pipelines built from them. A blue line always says how much is
+hidden; **Show everything** turns it off. Focus never changes what you're allowed to do, and *Approve all
+confident (in focus)* only approves what you can see. Your focus comes back for a day.
+
 ## Who does what
 
 | Role | What they do in Gaia |
