@@ -85,3 +85,20 @@ def deploy_main(argv: list[str] | None = None) -> None:
 
 def release_main(argv: list[str] | None = None) -> None:
     _one(argv, job_release)
+
+
+def job_harvest(g: Gaia, *, pipeline: str = "") -> Any:
+    """Event log → runs, Quality results, incidents and the cost cap; empty = every deployed pipeline."""
+    from gaia.services.pipelines.harvest import harvest
+
+    pids = (
+        [pipeline]
+        if pipeline
+        else [r["pipeline_id"] for r in g.store.select("gaia_pipelines", {"is_current": True})]
+    )
+    return run_job(g, "pipelines", "gaia-pipe-harvest", lambda _rid: {p: harvest(g, p) for p in pids})
+
+
+def harvest_main(argv: list[str] | None = None) -> None:
+    g, a = _build(argv)
+    print(job_harvest(g, pipeline=a.pipeline))

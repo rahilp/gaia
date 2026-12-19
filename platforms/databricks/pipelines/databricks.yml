@@ -163,6 +163,25 @@ resources:
           environment_key: default
       environments: *env
 
+    gaia_pipe_harvest:
+      name: gaia-pipe-harvest
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }         # idempotent by update id
+      schedule: { quartz_cron_expression: "0 15 */6 * * ?", timezone_id: UTC, pause_status: UNPAUSED }
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_harvest
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
 targets:
   dev:
     default: true
