@@ -21,7 +21,7 @@ CLARIFY = "Tell Gaia a bit more: do you want to describe, check, build, publish 
 
 def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goal:
     parsed = parse(text)
-    res = resolve(parsed, cat)
+    res = resolve(parsed, cat, plain_words=not (parsed.mentions or parsed.names))  # tags win over guesses
     if parsed.slash:
         goal = Goal(parsed.slash, list(res.objects), source="slash", confidence=1.0)
     elif use_model:

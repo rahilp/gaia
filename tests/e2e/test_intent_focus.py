@@ -63,6 +63,7 @@ def test_queue_shows_the_focus_and_a_way_out(gaia_local, tmp_path, monkeypatch, 
     monkeypatch.setenv("GAIA_CONFIG", str(ROOT / "demo" / "gaia.local.yaml"))
     monkeypatch.setenv("GAIA_DATA_DIR", str(data))
     monkeypatch.setenv("GAIA_STATE", str(state))
+    monkeypatch.setenv("GAIA_MENTION_INPUT", "off")  # drive the plain fallback box
     screens._gaia.clear()
     try:
         at = AppTest.from_function(_screen, args=("Review queue",), default_timeout=180)

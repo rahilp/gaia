@@ -15,7 +15,7 @@ from gaia.services.intent import goals as goals_svc
 from gaia.services.intent.catalog import Catalog, build_catalog
 from gaia.services.intent.interpret import interpret
 from gaia.services.intent.plan import Plan, PlanStep, build_plan, can_do
-from gaia.ui import handoff
+from gaia.ui import handoff, mention_input
 
 if TYPE_CHECKING:
     from gaia.ui.model import AppModel
@@ -87,6 +87,9 @@ def _copy(goal: Goal) -> Goal:
 
 def _set_text(text: str) -> None:
     st.session_state["intent_text"] = text
+    st.session_state["intent_seq"] = (
+        st.session_state.get("intent_seq", 0) + 1
+    )  # the editor takes the new text
 
 
 def _examples(cat: Catalog) -> list[str]:
@@ -115,16 +118,28 @@ def intent_panel(m: AppModel) -> None:
                 "Nothing to plan yet. An admin needs to choose what Gaia covers in Settings, then run Core."
             )
             return
-        with st.form("intent_form", border=False, enter_to_submit=True):
-            c1, c2 = st.columns([6, 1], vertical_alignment="bottom")
-            text = c1.text_input(
-                "Your goal",
-                key="intent_text",
-                max_chars=MAX_TEXT,
-                placeholder="Try “Document @crm” or “/build a customer table from @crm.mbr_mstr and @erp.cust”",
-                label_visibility="collapsed",
+        placeholder = "Try “Document @crm” or “/build a customer table from @crm.mbr_mstr and @erp.cust”"
+        if mention_input.enabled():
+            text = mention_input.mention_input(
+                cat,
+                initial=st.session_state.get("intent_text", ""),
+                seq=st.session_state.get("intent_seq", 0),
+                placeholder=placeholder,
+                key="intent_mention",
             )
-            go = c2.form_submit_button("Plan it", type="primary", use_container_width=True)
+            go = text is not None
+            text = text or ""
+        else:
+            with st.form("intent_form", border=False, enter_to_submit=True):
+                c1, c2 = st.columns([6, 1], vertical_alignment="bottom")
+                text = c1.text_input(
+                    "Your goal",
+                    key="intent_text",
+                    max_chars=MAX_TEXT,
+                    placeholder=placeholder,
+                    label_visibility="collapsed",
+                )
+                go = c2.form_submit_button("Plan it", type="primary", use_container_width=True)
         ex = _examples(cat)
         if ex and not st.session_state.get("intent_goal"):
             cols = st.columns(len(ex))

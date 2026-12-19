@@ -36,6 +36,7 @@ def test_type_a_goal_see_the_plan_and_save_it(gaia_local, tmp_path, monkeypatch,
     monkeypatch.setenv("GAIA_CONFIG", str(ROOT / "demo" / "gaia.local.yaml"))
     monkeypatch.setenv("GAIA_DATA_DIR", str(data))
     monkeypatch.setenv("GAIA_STATE", str(state))
+    monkeypatch.setenv("GAIA_MENTION_INPUT", "off")  # drive the plain fallback box
     screens._gaia.clear()
     try:
         at = AppTest.from_function(_home, default_timeout=180).run()
@@ -71,6 +72,7 @@ def test_markup_in_a_goal_is_shown_as_text(gaia_local, tmp_path, monkeypatch, cf
     monkeypatch.setenv("GAIA_CONFIG", str(ROOT / "demo" / "gaia.local.yaml"))
     monkeypatch.setenv("GAIA_DATA_DIR", str(data))
     monkeypatch.setenv("GAIA_STATE", str(state))
+    monkeypatch.setenv("GAIA_MENTION_INPUT", "off")  # drive the plain fallback box
     screens._gaia.clear()
     try:
         at = AppTest.from_function(_home, default_timeout=180).run()
