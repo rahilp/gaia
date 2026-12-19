@@ -226,6 +226,11 @@ def command_css() -> str:
     """Home's command center (D-069). Light, on the app's own surfaces."""
     return f"""
 <style>
+  [data-testid="stHorizontalBlock"]:has(> [class*="st-key-intent_ex_"]),
+  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-intent_ex_"]) {{ row-gap: 0; column-gap: 20px; }}
+  [class*="st-key-intent_ex_"] button {{ min-height: 0; padding: 4px 0; }}
+  [class*="st-key-intent_ex_"] button {{ justify-content: flex-start; align-items: flex-start; }}
+  [class*="st-key-intent_ex_"] button div, [class*="st-key-intent_ex_"] button p {{ white-space: normal; text-align: left; }}
   .intent-eyebrow {{ color: {PRIMARY}; font-size: .74rem; font-weight: 600; letter-spacing: .14em;
     text-transform: uppercase; margin-bottom: 6px; }}
   .intent-sub {{ color: {MUTED}; font-size: .8rem; font-weight: 600; margin: 10px 0 4px; }}
