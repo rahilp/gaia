@@ -142,3 +142,33 @@ class BusinessRulesResponse(BaseModel):
     """Output of ``business_rules.v1``."""
 
     rules: list[DraftedBusinessRule]
+
+
+class GrainResponse(BaseModel):
+    """Output of ``grain.v1``: what one row of each source and of the target means, in plain English."""
+
+    class SourceGrain(BaseModel):
+        asset_id: str
+        statement: str
+        keys: list[str] = Field(default_factory=list)
+
+    sources: list[SourceGrain] = Field(default_factory=list)
+    target_statement: str
+    fits: bool
+    explanation: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class ProposedRowFilter(BaseModel):
+    asset_id: str
+    filter_sql: str  # rows to keep, e.g. "COALESCE(IS_TEST, 'N') <> 'Y'"
+    description: str
+    kind: Literal["test_records", "soft_deletes", "status", "date_range", "other"]
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class RowFiltersResponse(BaseModel):
+    """Output of ``row_filters.v1``: which source rows are in scope for a target."""
+
+    filters: list[ProposedRowFilter] = Field(default_factory=list)

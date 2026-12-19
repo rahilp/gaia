@@ -54,7 +54,7 @@ WAITING = ("proposed", "needs_owner")
 DONE = ("approved", "published")
 # Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
 # versions to choose between), so lists only link to them.
-INLINE_APPROVE = {"column_meaning", "dq_rule", "mapping", "map_join", "kpi"}
+INLINE_APPROVE = {"column_meaning", "dq_rule", "mapping", "map_join", "kpi", "map_branch", "map_filter"}
 
 
 @dataclass(frozen=True)
@@ -710,6 +710,19 @@ class AppModel:
             join_type=join_type,
             join_filter_sql=join_filter_sql,
             fix=fix,
+        )
+
+    def add_row_filter(self, project_id: str, asset_id: str, filter_sql: str, description: str) -> Row:
+        """A row filter typed by a person: measured on the source, then proposed for review."""
+        from gaia.services.mapping.filters import add_filter
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise PermissionError("Only engineers and admins can add a row filter.")
+        if not filter_sql.strip():
+            raise ValueError("Write the condition for the rows to keep.")
+        return add_filter(
+            self.g, load_project(self.g, project_id), asset_id, filter_sql, description, self.actor.name
         )
 
     # -- New mapping project (D-063) ---------------------------------------------------------------

@@ -23,6 +23,7 @@ from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping.candidates import family
+from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
@@ -55,6 +56,7 @@ class Plan:
     business_keys: list[str]
     warnings: list[str]
     portable_sql: str = ""  # select_sql with full three-part source names, for the reviewed code
+    expected_rows_sql: str = ""  # rows the target should have (driving rows after filters, or groups)
 
     @property
     def code_sql(self) -> str:
@@ -79,10 +81,21 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
         return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
     maps = {str(m["target_column"]).lower(): m for m in _current(g, "gaia_mappings", project)}
+    agg = approved_aggregation(g, project)
+    agg_exprs = (
+        {
+            str(a["target_column"]).lower(): str(a["expr"])
+            for a in items.loads(agg["aggregates_json"], []) or []
+        }
+        if agg
+        else {}
+    )
     waiting = []
     for c in model.columns:
         m = maps.get(c.name.lower())
-        ok = m is not None and m["status"] in APPROVED and m["transform_type"] != "unmapped"
+        ok = c.name.lower() in agg_exprs or (
+            m is not None and m["status"] in APPROVED and m["transform_type"] != "unmapped"
+        )
         if c.required and not ok:
             waiting.append(
                 f"required column {c.name} has no approved mapping ({m['status'] if m else 'none'})"
@@ -100,8 +113,17 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     used: set[str] = set()
     warnings: list[str] = []
     driving = None
+    raw: dict[str, str] = {}
     for c in model.columns:
         m = maps.get(c.name.lower())
+        if c.name.lower() in agg_exprs:
+            try:
+                q, aliases_used = qualify_expr(agg_exprs[c.name.lower()], by_alias)
+            except ExprError as e:
+                return [f"aggregation of {c.name}: {e}"]
+            exprs[c.name] = f"CAST({q} AS {c.type.upper()})"
+            used |= {alias_asset[a] for a in aliases_used}
+            continue
         if (
             m is None
             or m["status"] not in APPROVED
@@ -124,6 +146,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         val = items.loads(m.get("validation_json"), {}) or {}
         rtype = str(val.get("result_type") or "")
         exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {c.type.upper()})"
+        raw[c.name] = q
         used |= {alias_asset[a] for a in aliases_used}
         if c.business_key and driving is None:
             refs = items.loads(m["source_refs_json"], [])
@@ -135,12 +158,58 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
                 counts[mapped_asset(r)] = counts.get(mapped_asset(r), 0) + 1
         driving = max(project.sources, key=lambda a: counts.get(a, 0))
     driving = next(a for a in project.sources if a.lower() == driving.lower())
+    where: list[str] = []
+    drv_where: list[str] = []
+    for f in _current(g, "gaia_map_filters", project):
+        if f["status"] not in APPROVED:
+            continue
+        try:
+            fx = expand_rules(g, project, str(f["filter_sql"]), "map_filter", str(f["filter_id"]))
+            q, aliases_used = qualify_expr(fx, by_alias)
+        except (ExprError, business_rules.RuleNotUsable) as e:
+            return [f"row filter {f.get('description') or f['filter_id']}: {e}"]
+        where.append(f"({q})")
+        if str(f["asset_id"]).lower() == str(driving).lower():
+            drv_where.append(f"({q})")
+        used |= {alias_asset[a] for a in aliases_used}
+    group_by: list[str] = []
+    if agg:
+        try:
+            group_by = [qualify_expr(x, by_alias)[0] for x in items.loads(agg["group_by_json"], []) or []]
+        except ExprError as e:
+            return [f"aggregation group-by: {e}"]
+        loose = [
+            c.name
+            for c in model.columns
+            if c.name in raw and c.name.lower() not in agg_exprs and raw[c.name] not in group_by
+        ]
+        if loose:
+            return [
+                f"aggregation: {', '.join(loose)} can vary within one {project.entity}; "
+                "add them to the group-by or aggregate them"
+            ]
     joins = [j for j in _current(g, "gaia_map_joins", project) if j["status"] in APPROVED]
     try:
         path = join_path(joins, driving, used - {driving})
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
     keys = [c.name for c in model.business_keys]
+    dedupe = bool(keys and model.dedupe_business_key and not agg)
+    frm = from_clause(g, project, driving, path)
+    conds = [f"{exprs[k]} IS NOT NULL" for k in keys] + where
+    if keys and not agg:
+        key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
+        rep = g.engine.sql(
+            f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key_list}) AS d {frm}"
+            + (f" WHERE {' AND '.join(conds)}" if conds else "")
+        )[0]
+        n, d = int(rep["n"] or 0), int(rep["d"] or 0)
+        if coarser(n, d):
+            return [
+                f"grain: {n:,} source rows for {d:,} {project.entity} keys, so the target is coarser than "
+                f"{AssetRef.parse(driving).table}. Approve the proposed aggregation, add a row filter, "
+                "or change the business key"
+            ]
     lines = ["WITH src AS (", "  SELECT"]
     descs = {
         c.name: " ".join(x for x in (c.description, notes.get(c.name)) if x) or None for c in model.columns
@@ -148,7 +217,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     sel: list[tuple[str, str | None]] = [
         (f"{exprs[c.name]} AS {_q(c.name)}", descs[c.name]) for c in model.columns
     ]
-    if keys and model.dedupe_business_key:
+    if dedupe:
         schema = g.collector.describe(AssetRef.parse(driving))
         ts = next(
             (
@@ -170,13 +239,22 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         comma = "," if i < len(sel) - 1 else ""
         clean = " ".join((note or "").split())
         lines.append(f"    {expr_sql}{comma}" + (f"  -- {clean}" if clean else ""))
-    lines += ["  " + ln for ln in from_clause(g, project, driving, path).splitlines()]
-    if keys:
-        lines.append("  WHERE " + " AND ".join(f"{exprs[k]} IS NOT NULL" for k in keys))
+    lines += ["  " + ln for ln in frm.splitlines()]
+    if conds:
+        lines.append("  WHERE " + "\n    AND ".join(conds))
+    if group_by:
+        lines.append("  GROUP BY " + ", ".join(group_by))
     lines.append(")")
     cols = ", ".join(_q(c.name) for c in model.columns)
-    lines.append(
-        f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if keys and model.dedupe_business_key else "")
+    lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if dedupe else ""))
+    drv_alias = aliases[driving]
+    expected = (
+        f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {', '.join(group_by)} {frm}"
+        + (f" WHERE {' AND '.join(conds)}" if conds else "")
+        + ") g"
+        if group_by
+        else f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}"
+        + (f" WHERE {' AND '.join(drv_where)}" if drv_where else "")
     )
     target = f"{g.cfg.mapping.target_schema}.{project.entity}"
     select_sql = "\n".join(lines)
@@ -194,6 +272,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         keys,
         warnings,
         portable,
+        expected,
     )
 
 
@@ -300,7 +379,12 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
     full = g.engine.sql(f"SELECT {', '.join(aggs)} FROM {view}")[0]
     rows = int(full["__n"] or 0)
     drv = AssetRef.parse(plan.driving)
-    drows = int(g.engine.sql(f"SELECT COUNT(*) AS n FROM {g.engine.table_name(drv)}")[0]["n"] or 0)
+    drows = int(
+        g.engine.sql(plan.expected_rows_sql or f"SELECT COUNT(*) AS n FROM {g.engine.table_name(drv)}")[0][
+            "n"
+        ]
+        or 0
+    )
     ratio = rows / drows if drows else 0.0
     checks["row_count"] = {
         "ok": abs(1 - ratio) <= cfg.row_count_tolerance,

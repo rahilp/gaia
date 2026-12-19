@@ -35,3 +35,14 @@ v11:
         fan_out: true
         left_rows: 800
         fix: { kind: filter, sql: "cust_addr.ADDR_TYPE = 'PRI'", left_join_rows_after: 800 }
+  # acceptance 10.11 #3: order lines into an order header
+  erp2_order:
+    source_grain_keys: [ORDER_NO, LINE_NO]
+    target_rows: 1500
+    aggregates:
+      line_count: "COUNT(*)"
+      total_qty: "SUM(ord_line.QTY)"
+      order_amount: "SUM(ord_line.LINE_AMT)"
+  # spec 10.8 #4: test customers flagged on the second ERP
+  erp2_customer:
+    filter: { sql: "COALESCE(UPPER(CAST(cust_hdr.IS_TEST AS STRING)), 'N') <> 'Y'", rows_removed: 25 }

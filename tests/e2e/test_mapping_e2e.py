@@ -71,7 +71,9 @@ def approve_all(g, item_type: str, table: str, id_col: str) -> None:
 
 def test_mappings_match_golden_and_required_columns_are_handled(mg) -> None:
     stats = mg.extras["propose_stats"]
-    assert stats.mappings_proposed == 15 and not stats.invalid_expressions and stats.llm_calls == 2
+    assert (
+        stats.mappings_proposed == 15 and not stats.invalid_expressions and stats.llm_calls == 4
+    )  # mappings + grain per project
     required = {"order": {"order_date", "gross_amount", "order_id"}, "customer": {"customer_id"}}
     score = score_mappings(current(mg, "gaia_mappings"), required)
     assert score.accuracy >= 0.6, score.as_dict()

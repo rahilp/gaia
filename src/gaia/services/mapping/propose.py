@@ -42,6 +42,8 @@ class MapStats:
     llm_calls: int = 0
     ai_failed: int = 0
     pending_ai: int = 0
+    filters_proposed: int = 0
+    grain_mismatches: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -408,6 +410,23 @@ def propose_project(
             else {}
         )
         write_mapping(g, project, t, d, val, cands.get(t.name, []), owner, proposed_by, stats)
+    shape_rows(g, gateway, project, driving, owner, stats)
+
+
+def shape_rows(
+    g: Gaia, gateway: Gateway, project: Project, driving: str, owner: str, stats: MapStats
+) -> None:
+    """Row filters, then grain and aggregation (spec 10.8 #2, #4, #7). A model failure here leaves the
+    mappings in place and is reported."""
+    from gaia.services.mapping.filters import propose_filters
+    from gaia.services.mapping.grain import propose_grain
+
+    try:
+        stats.filters_proposed += len(propose_filters(g, gateway, project, owner, stats))
+        if propose_grain(g, gateway, project, driving, owner, stats) is not None:
+            stats.grain_mismatches.append(project.name)
+    except (BudgetExceeded, AIFailed) as e:
+        stats.errors.append(f"{project.name}: grain and filters not proposed: {e}")
 
 
 def propose(g: Gaia, projects: list[str] | None = None, *, run_id: str | None = None) -> MapStats:
