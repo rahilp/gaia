@@ -66,3 +66,4 @@ class Module(StrEnum):
     QUALITY = "quality"
     MAPPING = "mapping"
     SEMANTICS = "semantics"
+    PIPELINES = "pipelines"

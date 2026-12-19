@@ -414,6 +414,7 @@ def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_
                     "REGION": rng.choice(REGIONS),
                     "STATUS_CD": rng.choices(list(ERP2_STATUS), weights=list(ERP2_STATUS.values()))[0],
                     "IS_TEST": "Y" if test else "N",
+                    "IS_DELETED": "N",  # soft delete flag (Pipelines spec 12.17 #4)
                     "UPDATED_TS": now - timedelta(days=rng.randint(0, 60), hours=rng.randint(0, 23)),
                 }
             )
@@ -427,6 +428,7 @@ def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_
         "REGION": pa.string(),
         "STATUS_CD": pa.string(),
         "IS_TEST": pa.string(),
+        "IS_DELETED": pa.string(),
         "UPDATED_TS": ts,
     }
     ds.add("erp2.cust_hdr", {c: (t, [r[c] for r in rows]) for c, t in types.items()})
@@ -466,6 +468,7 @@ def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_
                     "ITEM_SKU": rng.choice(SKUS),
                     "QTY": qty,
                     "LINE_AMT": round(qty * rng.uniform(5.0, 80.0), 2),
+                    "LOADED_TS": datetime(od.year, od.month, od.day, 23, 0, tzinfo=UTC),
                 }
             )
     ltypes = {
@@ -477,6 +480,7 @@ def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_
         "ITEM_SKU": pa.string(),
         "QTY": pa.int32(),
         "LINE_AMT": pa.float64(),
+        "LOADED_TS": ts,
     }
     ds.add("erp2.ord_line", {c: (t, [x[c] for x in lines]) for c, t in ltypes.items()})
 
@@ -553,6 +557,9 @@ def write(ds: Dataset, out: Path, as_of: date, seed: int) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         arrow = pa.table({c: pa.array(v, type=ds.types[name][c]) for c, v in cols.items()})
         pq.write_table(arrow, path)
+    from gaia.demo.changes import write_partner_drop
+
+    write_partner_drop(out, as_of, seed)  # Auto Loader source for the Pipelines module
     queries = build_queries(as_of, seed)
     (out / "queries.sql").write_text(";\n".join(q["statement_text"] for q in queries) + ";\n")
     (out / "query_history.json").write_text(json.dumps(queries, indent=1))

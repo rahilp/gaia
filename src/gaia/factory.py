@@ -116,6 +116,7 @@ def build_local(
 ) -> Gaia:
     from gaia.adapters.local import LocalContextCollector, LocalPlatform, LocalPublisher, LocalRuntime
     from gaia.adapters.local.engine import LocalSparkEngine
+    from gaia.adapters.local.pipelines import LocalPipelineOps
     from gaia.adapters.local.state import SQLiteStateStore
     from gaia.readers.sources import file_sources
 
@@ -136,6 +137,7 @@ def build_local(
         runtime=LocalRuntime(),
         llm_backend=backend or make_backend(cfg),
         extras={"platform": platform, "bi_sources": file_sources(cfg), "file_cfg": file_cfg},
+        pipeline_ops=LocalPipelineOps(engine),
     )
 
 

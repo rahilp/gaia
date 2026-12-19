@@ -76,7 +76,10 @@ class LocalSparkEngine:
 
     def register(self) -> None:
         """(Re)register every ``<schema>/<table>.parquet`` under ``data_dir``."""
-        for schema_dir in sorted(p for p in self.data_dir.iterdir() if p.is_dir()):
+        # "_pipelines" and "_volumes" hold pipeline state and file drops, not tables
+        for schema_dir in sorted(
+            p for p in self.data_dir.iterdir() if p.is_dir() and not p.name.startswith("_")
+        ):
             schema = schema_dir.name
             self.spark.sql(f"CREATE DATABASE IF NOT EXISTS `{schema}`")
             for f in sorted(schema_dir.glob("*.parquet")):

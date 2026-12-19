@@ -7,9 +7,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from gaia.domain.assets import AssetRef, Lineage, Scope, TableSchema
+from gaia.domain.pipelines import (
+    DeployedRef,
+    PipelineEvent,
+    PipelineSpec,
+    UpdateStatus,
+    ValidationResult,
+)
 
 Row = dict[str, Any]
 
@@ -150,3 +158,22 @@ class Runtime(Protocol):
     def current_principal(self) -> str: ...
 
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None: ...
+
+
+@runtime_checkable
+class PipelineOps(Protocol):
+    """Pipelines module (spec 12.11). Called only after the matching approval is recorded."""
+
+    def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef: ...
+
+    def validate(self, ref: DeployedRef) -> ValidationResult: ...  # validate-only update
+
+    def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str: ...
+
+    def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus: ...
+
+    def events(self, ref: DeployedRef, since: datetime | None = None) -> list[PipelineEvent]: ...
+
+    def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]: ...  # for drift
+
+    def delete(self, ref: DeployedRef) -> None: ...

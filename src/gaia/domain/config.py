@@ -122,6 +122,51 @@ class MappingConfig(BaseModel):
     )
 
 
+class ExternalSource(BaseModel):
+    """A source that is neither in Unity Catalog nor a file drop (spec 12.5): flagged, never connected."""
+
+    name: str
+    system: str = ""  # e.g. "Mindbody API"
+    landing_table: str  # catalog.schema.table GAIA expects once someone lands it
+    feeds: list[str] = Field(default_factory=list)  # target names that need it
+    note: str = ""
+
+
+class FileDrop(BaseModel):
+    """Files landing in a volume (spec 12.5): ingested with Auto Loader into a bronze table."""
+
+    name: str  # bronze table name
+    path: str  # /Volumes/<catalog>/<schema>/<volume>/<folder>
+    format: Literal["csv", "json", "parquet"] = "csv"
+    feeds: list[str] = Field(default_factory=list)
+
+
+class PipelinesConfig(BaseModel):
+    """Spec 12 (Pipelines). Settled decisions in 12.19."""
+
+    # Decision 1. None = "git" when a Git remote is configured, else "gaia".
+    prod_deploy: Literal["git", "git_then_gaia", "gaia"] | None = None
+    git_remote: str = ""  # e.g. https://github.com/acme/data-pipelines
+    release_branch: str = "main"
+    # Decision 5: bundle files live in the customer's workspace.
+    workspace_path: str = "/Workspace/Shared/gaia/pipelines"
+    dev_schema: str = ""  # catalog.schema targets land in for dev; defaults to mapping.target_schema
+    prod_schema: str = ""
+    schedule: str = "0 0 5 * * ?"  # Quartz cron, daily 05:00
+    timezone: str = "UTC"
+    run_as_dev: str = ""  # service principal application ids
+    run_as_prod: str = ""
+    # Decision 6: monthly soft cap per pipeline (alerts at 80% and 100%, never stops).
+    monthly_cost_alert: float = 500.0
+    dbu_price: float = 0.7  # estimate only; billing data wins when it is readable
+    error_action: Literal["quarantine", "drop", "fail", "warn"] = "quarantine"  # decision 2
+    external_sources: list[ExternalSource] = Field(default_factory=list)
+    file_drops: list[FileDrop] = Field(default_factory=list)
+
+    def deploy_mode(self) -> str:
+        return self.prod_deploy or ("git" if self.git_remote else "gaia")
+
+
 class PowerBIConfig(BaseModel):
     """Not in Appendix A (DECISIONS D-047). Scanner API with a service principal, or an exported scan file."""
 
@@ -239,6 +284,7 @@ class GaiaConfig(BaseModel):
     quality: QualityConfig = Field(default_factory=QualityConfig)
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
+    pipelines: PipelinesConfig = Field(default_factory=PipelinesConfig)
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
@@ -280,6 +326,23 @@ EDITABLE: dict[str, set[str] | None] = {
         "default_freshness_hours",
         "monitor_min_history",
         "score_weights",
+    },
+    "pipelines": {
+        "prod_deploy",
+        "git_remote",
+        "release_branch",
+        "workspace_path",
+        "dev_schema",
+        "prod_schema",
+        "schedule",
+        "timezone",
+        "run_as_dev",
+        "run_as_prod",
+        "monthly_cost_alert",
+        "dbu_price",
+        "error_action",
+        "external_sources",
+        "file_drops",
     },
     "mapping": {
         "target_schema",
