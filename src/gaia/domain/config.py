@@ -102,12 +102,15 @@ class QualityConfig(BaseModel):
 class MappingConfig(BaseModel):
     # Where approved targets are created (``catalog.schema``); required before code generation.
     target_schema: str = ""
-    write_mode: Literal["view", "table", "merge"] = "table"
+    write_mode: Literal["view", "table", "merge", "append"] = "table"
     sample_rows: int = 1000
     candidates_top_k: int = 5
     min_candidate_score: float = 0.35
     # Validation: target row count vs the driving source (after removing rows with no business key).
     row_count_tolerance: float = 0.05
+    # Reconciliation (spec 10.8 #15): amount sums by month may differ by this share; rows compared by key.
+    reconcile_tolerance: float = 0.001
+    reconcile_sample: int = 25
     candidate_weights: dict[str, float] = Field(
         default_factory=lambda: {
             "embedding": 0.3,
@@ -278,7 +281,15 @@ EDITABLE: dict[str, set[str] | None] = {
         "monitor_min_history",
         "score_weights",
     },
-    "mapping": {"target_schema", "write_mode", "sample_rows", "row_count_tolerance", "candidate_weights"},
+    "mapping": {
+        "target_schema",
+        "write_mode",
+        "sample_rows",
+        "row_count_tolerance",
+        "reconcile_tolerance",
+        "reconcile_sample",
+        "candidate_weights",
+    },
     "semantics": {
         "metric_view_schema",
         "group_by",

@@ -65,3 +65,8 @@ v11:
     write_mode: merge
     rows_after_merge: 776  # 775 non-test erp2 customers (one already there) + the row the source doesn't have
     left_alone: [legacy_flag]
+  # acceptance 10.11 #8: reconciliation of the demo order target
+  crunchy_order_reconciliation:
+    amount_columns: [gross_amount, refund_amount]
+    sample_rows: 25
+    distinct_keys: 8000

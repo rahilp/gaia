@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, get_args
@@ -490,6 +491,108 @@ def _validation(v: Any) -> None:
                 st.json(val)
         else:
             st.markdown(f"**{label}:** {CHECK_LABEL.get(str(val), val)}")
+
+
+def _impact(m: AppModel, pid: str) -> None:
+    imp = m.project_impact(pid)
+    if not imp:
+        return
+    parts = []
+    for a, d in imp["assets"].items():
+        bits = [f"removed {', '.join(d['removed'])}" if d["removed"] else ""]
+        bits.append(
+            "changed type of " + ", ".join(f"{c} ({o} → {n})" for c, (o, n) in d["type_changed"].items())
+            if d["type_changed"]
+            else ""
+        )
+        bits.append(f"added {', '.join(d['added'])}" if d["added"] else "")
+        parts.append(f"**{_short(a)}**: " + "; ".join(b for b in bits if b))
+    st.warning(
+        "A source table changed since this project was proposed. "
+        + " · ".join(parts)
+        + f". Gaia sent {len(imp['mappings'])} mapping(s) and {len(imp['joins'])} join(s) back for review. "
+        "The table Gaia already built stays as it is until the new code is approved.",
+        icon=":material/change_circle:",
+    )
+
+
+def _reconciliation(report: dict[str, Any]) -> None:
+    """Spec 10.8 #15: amounts by month, distinct keys, and the sample row comparison."""
+    rec = (report.get("checks") or {}).get("reconciliation")
+    if not rec:
+        return
+    st.markdown(f"**Reconciliation** {'✅' if rec.get('ok') else '❌ out of tolerance: approval is blocked'}")
+    if rec.get("error"):
+        st.error(rec["error"])
+    if rec.get("amounts"):
+        _table(
+            _df(
+                [
+                    {
+                        "Month": r["period"],
+                        "Column": r["column"],
+                        "Source": r["source"],
+                        "Target": r["target"],
+                        "Difference %": r["diff_pct"],
+                        "Duplicates collapsed": r.get("collapsed_duplicates"),
+                        "OK": "✅" if r["ok"] else "❌",
+                    }
+                    for r in rec["amounts"]
+                ]
+            ),
+            hide_index=True,
+        )
+    k = rec.get("distinct_keys")
+    if k:
+        st.caption(
+            f"Distinct keys: {k['source']:,} in the source, {k['target']:,} in the target"
+            + (
+                f", {k['left_out_by_null_policy']:,} left out by the null policy"
+                if k["left_out_by_null_policy"]
+                else ""
+            )
+            + "."
+        )
+    s = rec.get("sample")
+    if s:
+        st.caption(
+            f"Compared {s['rows']} sample rows with the source on {', '.join(s['columns'])}: "
+            + (
+                "all match."
+                if not s["mismatches"] and not s["keys_not_in_source"]
+                else ", ".join(f"{c} differs in {n}" for c, n in s["mismatches"].items())
+                + (
+                    f"; {s['keys_not_in_source']} keys not found in the source"
+                    if s["keys_not_in_source"]
+                    else ""
+                )
+            )
+        )
+
+
+def _mapping_document(m: AppModel, pid: str, name: str) -> None:
+    """Spec 10.8 #16: the source-to-target spec for sign-off, built on request."""
+    ss = st.session_state
+    if st.button("Prepare the mapping document", icon=":material/description:", key=f"mdoc_{pid}"):
+        ss[f"mdoc_{pid}"] = _guard(m.mapping_document, pid)
+    doc = ss.get(f"mdoc_{pid}")
+    if doc:
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
+        c = st.columns(2)
+        c[0].download_button(
+            "Download Excel",
+            doc[0],
+            file_name=f"{safe}_mapping.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key=f"mdoc_x_{pid}",
+        )
+        c[1].download_button(
+            "Download markdown",
+            doc[1],
+            file_name=f"{safe}_mapping.md",
+            mime="text/markdown",
+            key=f"mdoc_m_{pid}",
+        )
 
 
 def _runs_table(rows: list[dict[str, Any]]) -> None:
@@ -2417,6 +2520,7 @@ def mapping_workbench() -> None:
             "Gaia proposes a source and transform for every target column, and how to join the source tables."
         )
         if pid:
+            _impact(m, pid)
             _propose_progress(m, pid)
         else:
             st.info("Create a project first.")
@@ -2493,7 +2597,10 @@ def mapping_workbench() -> None:
                 with st.expander(
                     f"{art['target_entity']} → {art['target_object']} · {ITEM_STATUS.get(str(art['status']), art['status'])}"
                 ):
+                    _reconciliation(json.loads(art.get("validation_report_json") or "{}"))
                     st.code(art.get("code") or "", language="python")
+        if pid:
+            _mapping_document(m, pid, names_by_id.get(pid, "mapping"))
 
     _wizard(
         "mapping",

@@ -75,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("map-propose", "map-codegen"):
         p = sub.add_parser(name)
         p.add_argument("--project", action="append")
+    p = sub.add_parser("map-export", help="write a project's mapping document (spec 10.8 #16)")
+    p.add_argument("project")
+    p.add_argument("--xlsx", help="write the Excel workbook here")
+    p.add_argument("--md", help="write markdown here (default: print it)")
     p = sub.add_parser("map-show")
     p.add_argument("project")
     p.add_argument("--code", action="store_true")
@@ -286,6 +290,16 @@ def _mapping(g: Any, args: argparse.Namespace) -> int:
         _print(mjobs.job_propose(g, projects=args.project))
     elif args.cmd == "map-codegen":
         _print(mjobs.job_codegen(g, projects=args.project))
+    elif args.cmd == "map-export":
+        from gaia.services.mapping.export import document, to_markdown, to_xlsx
+
+        doc = document(g, args.project)
+        if args.xlsx:
+            Path(args.xlsx).write_bytes(to_xlsx(doc))
+        if args.md:
+            Path(args.md).write_text(to_markdown(doc))
+        elif not args.xlsx:
+            print(to_markdown(doc))
     elif args.cmd == "map-show":
         p = load_project(g, args.project)
         print(f"{p.name}: target {p.entity} from {', '.join(p.sources)}")

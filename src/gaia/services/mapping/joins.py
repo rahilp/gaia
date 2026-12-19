@@ -337,7 +337,11 @@ def write_joins(
         cur = items.get_current(g.store, "map_join", jid)
         cond = e.condition(aliases)
         if cur is not None and (
-            cur["status"] in KEEP or (cur["condition_sql"] == cond and cur["status"] != Status.REJECTED.value)
+            cur["status"] in KEEP
+            or (
+                cur["condition_sql"] == cond
+                and cur["status"] not in (Status.REJECTED.value, Status.SUPERSEDED.value)
+            )
         ):
             stats.joins_kept += 1
             rows.append(cur)

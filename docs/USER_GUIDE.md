@@ -198,6 +198,27 @@ validation checks that the table still has every column the code writes, with a 
 the mapping or widen the type. Timestamps that come from a source with no time zone are noted, since they're
 read in the session's time zone (UTC unless set).
 
+**Reconciliation.** Besides row counts, the code's checks compare the target with its sources:
+- the sum of each amount column, month by month (by the target's first date column), source against target;
+- the number of distinct business keys;
+- 25 sample rows, compared value by value with the source columns they come from.
+Sums may differ by 0.1% (`mapping.reconcile_tolerance` in Settings). When duplicate keys were collapsed, the
+report shows how much they added up to, so a difference has an explanation. Anything out of tolerance fails
+the checks, and code that failed its checks can't be approved. You'll find the report under each table in
+**Approve and build**.
+
+**Mapping document.** In **Approve and build**, **Prepare the mapping document** builds the source-to-target
+spec for sign-off, as Excel or markdown. It has one row per target column (sources, transform in plain
+English and SQL, business rules, default, null policy, owner, status, approver), and sheets for joins,
+filters, precedence, aggregation, reference tables, business rules and the last validation. From the
+command line: `gaia map-export <project> --xlsx mapping.xlsx --md mapping.md`.
+
+**When a source table changes.** Each time Gaia proposes a project, it remembers the source columns it
+used. If Core later finds a source's schema changed, the next proposal lists what was removed, added or
+changed type, and sends every mapping and join that read a changed column back for review. Step 2 shows a
+notice with the details. The table Gaia already built stays as it is: new code isn't generated or written
+until those items are approved again.
+
 **More transforms.** Besides direct, cast, concat, lookup and the rest, Gaia can propose `conditional`
 (CASE on other columns), `standardize` (trim, case, ISO dates), `convert` (units or currency through a rate
 table), `parse` (a field from JSON or a delimited string) and `code_map` (a reference table).
