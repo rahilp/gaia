@@ -9,6 +9,6 @@ partner_drop:
 external_sources:
   - { name: class_bookings, landing_table: gaia_demo.landing.class_bookings }
 codegen:  # slice 2: approved mappings -> SDP SQL
-  pipelines: [gaia_general, gaia_sales_finance]
+  pipelines: [gaia_general, gaia_landing, gaia_sales_finance]
   datasets:
-    sales_and_finance: { stg_order: temp_view, order: materialized_view }
+    sales_and_finance: { stg_order: temp_view, order: materialized_view, order_key_check: materialized_view }

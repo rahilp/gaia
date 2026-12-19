@@ -123,6 +123,8 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--asset", default="", help="one table (catalog.schema.table); empty means all in scope")
     ap.add_argument("--force-flag", default="false", help="--force from a job parameter: true / false")
     ap.add_argument("--project", default="", help="mapping jobs: one project (id or name); empty means all")
+    ap.add_argument("--pipeline", default="", help="pipelines jobs: pipeline id (pl:<subject area>)")
+    ap.add_argument("--update-id", default="", help="pipelines jobs: the pipeline update to check")
     args = ap.parse_args(argv)
     return build_from_args(args), args
 

@@ -28,9 +28,10 @@ from gaia.services.mapping.codegen import Plan, artifact_id, build_plan, inputs_
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
-from gaia.services.pipelines import render
+from gaia.services.pipelines import ingest, render
 from gaia.services.profiling import _q
 
+DELETE_HINT = re.compile(r"delet|purg|remov|active", re.I)  # a filter that leaves deleted rows out
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
 ACTOR = "gaia:pipe-draft"
 # Same for every row of one refresh: current_timestamp() is fixed per query.
@@ -54,6 +55,7 @@ class DraftStats:
     refused: dict[str, list[str]] = field(default_factory=dict)  # subject area -> reasons
     expectations: int = 0
     dataset_rules: int = 0
+    flagged: list[str] = field(default_factory=list)  # sources an engineer has to land (12.5)
 
 
 def slug(text: str) -> str:
@@ -84,41 +86,79 @@ def approved_target(g: Gaia, name: str) -> Target | list[str]:
     return Target(project, plan, mode, art, dom.name if dom else "General")
 
 
-def kind_for(t: Target) -> str | list[str]:
+@dataclass
+class Shape:
+    kind: str
+    layer: str = "silver"
+    stream: bool = False  # the staging view reads the driving source as a stream
+    note: str = ""
+
+
+def _delete_filters(g: Gaia, t: Target) -> int:
+    if not g.store.table_exists("gaia_map_filters"):
+        return 0
+    rows = g.store.select("gaia_map_filters", {"project_id": t.project.project_id, "is_current": True})
+    return sum(1 for r in rows if r["status"] in APPROVED and DELETE_HINT.search(str(r["filter_sql"])))
+
+
+def shape_for(g: Gaia, t: Target) -> Shape | list[str]:
+    """Dataset kind from the write mode and the mapping's load pattern (spec 12.6)."""
+    from gaia.services.mapping.grain import approved_aggregation
+
+    model, load = t.project.model, t.project.model.load
+    union = bool(t.plan.branch_plans)
+    if approved_aggregation(g, t.project) is not None:
+        kind = "temp_view" if t.mode == "view" else "materialized_view"
+        return Shape(kind, "gold", note="aggregated: rebuilt as a materialized view")
     if t.mode == "view":
-        return "temp_view"
+        return Shape("temp_view")
     if t.mode == "table":
-        return "materialized_view"
+        return Shape("materialized_view")
     if t.mode == "append":
-        return "streaming_table"
-    return [
-        f"{t.project.name} loads with merge (SCD type {t.project.model.load.scd_type}): AUTO CDC isn't drafted yet"
-    ]
+        if union:
+            return [f"{t.project.name}: an append load into a union target isn't drafted; load it with merge"]
+        names = {n.lower() for n, _, _ in t.plan.columns}
+        wm = (load.watermark or "").lower()
+        if model.dedupe_business_key and model.business_keys and wm in names:
+            return Shape("auto_cdc", stream=True, note=f"one row per key, latest by {load.watermark}")
+        return Shape("streaming_table", stream=True)
+    if not t.plan.business_keys:
+        return [f"{t.project.name} loads with merge but has no business key"]
+    if load.deletes == "soft" and not _delete_filters(g, t):
+        return [
+            f"{t.project.name}: soft deletes need an approved row filter that leaves deleted rows out "
+            "(for example IS_DELETED <> 'Y'); their absence from the snapshot closes the row"
+        ]
+    return Shape("auto_cdc_snapshot", note="changes found by comparing snapshots of the mapping")
 
 
-def body_sql(g: Gaia, t: Target, others: dict[str, str], *, stream: bool) -> str:
-    """The approved SELECT, with the batch id, other targets as pipeline datasets, and STREAM() on the
-    driving source for append targets."""
-    plan = t.plan
-    if stream and t.project.model.dedupe_business_key:
-        # A stream can't rank all rows by key; duplicates are counted by the uniqueness check instead.
-        plain = build_plan(
-            g,
-            dataclasses.replace(
-                t.project, model=t.project.model.model_copy(update={"dedupe_business_key": False})
-            ),
-        )
-        plan = plain if not isinstance(plain, list) else plan
-    sql = plan.code_sql.replace(f"'{BATCH}'", BATCH_SQL)
+def prep_sql(sql: str, others: dict[str, str], *, stream_from: str | None = None) -> str:
+    """Batch id per refresh, other targets as pipeline datasets, STREAM() on the driving source."""
+    sql = sql.replace(f"'{BATCH}'", BATCH_SQL)
     for obj, name in others.items():
         sql = sql.replace(f"{canon(obj)} AS ", "{{" + name + "}} AS ")
-    if stream:
-        drv = canon(plan.driving)
+    if stream_from:
+        drv = canon(stream_from)
         sql = sql.replace(f"FROM {drv} AS ", f"FROM STREAM({drv}) AS ", 1)
     return sql
 
 
-def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], int]:
+def pipeline_plan(g: Gaia, t: Target, *, stream: bool) -> Plan:
+    """The approved mapping, rebuilt for a pipeline: rows without a business key stay in, so the key
+    expectation quarantines them (12.11), and a stream doesn't rank all rows by key (AUTO CDC keeps one
+    row per key; otherwise the key check counts repeats)."""
+    model = t.project.model
+    if stream and model.dedupe_business_key:
+        model = model.model_copy(update={"dedupe_business_key": False})
+    plan = build_plan(g, dataclasses.replace(t.project, model=model, keep_null_keys=True))
+    return t.plan if isinstance(plan, list) else plan
+
+
+def branch_name(target: str, bp: Plan) -> str:
+    return f"stg_{target}_{slug(str(bp.project.branch or AssetRef.parse(bp.driving).schema_))}"
+
+
+def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
     """Approved row rules on the target, then the target model's own rules (12.20: without Quality)."""
     from gaia.services.quality.compiler import RuleCompileError, compile_rule, is_row_rule
     from gaia.services.quality.rules import spec_from_row
@@ -131,7 +171,7 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], int]:
     action_for = {"error": g.cfg.pipelines.error_action, "warn": "warn"}
     out: list[Expectation] = []
     covered: set[str] = set()
-    dataset_rules = 0
+    dataset_rules: list[str] = []
     rows = (
         g.store.select(
             "gaia_dq_rules", {"asset_id": plan.target_object, "is_current": True}, order_by="rule_id"
@@ -144,7 +184,7 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], int]:
             continue
         rule = spec_from_row(r)
         if not is_row_rule(rule):
-            dataset_rules += 1
+            dataset_rules.append(str(r["rule_id"]))  # checked after each update (12.7)
             continue
         try:
             c = compile_rule(rule, schema, model.target)
@@ -180,18 +220,29 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
     schema = g.cfg.pipelines.dev_schema or f"{first.catalog}.{first.schema_}"
     catalog, sch = schema.split(".", 1)
     others = {t.plan.target_object: t.project.model.target for t in targets}
+    names = {t.project.model.target.lower() for t in targets}
     datasets: list[Dataset] = []
-    extra: dict[str, Any] = {"expectations": 0, "dataset_rules": 0, "problems": []}
+    extra: dict[str, Any] = {
+        "expectations": 0,
+        "dataset_rules": 0,
+        "problems": [],
+        "notes": [],
+        "post_update_rules": [],
+    }
     for t in targets:
-        kind = kind_for(t)
-        if isinstance(kind, list):
-            extra["problems"] += kind
+        shape = shape_for(g, t)
+        if isinstance(shape, list):
+            extra["problems"] += shape
             continue
         name = t.project.model.target
         mine = {k: v for k, v in others.items() if v != name}
-        exps, n_ds = expectations(g, t)
+        exps, ds_rules = expectations(g, t)
         extra["expectations"] += len(exps)
-        extra["dataset_rules"] += n_ds
+        extra["dataset_rules"] += len(ds_rules)
+        extra["post_update_rules"] += ds_rules
+        q_name = f"{name}_quarantine"
+        if shape.note:
+            extra["notes"].append(f"{name}: {shape.note}")
         cols = [
             ColumnDef(name=n, type=ty, comment=" ".join((d or "").split())) for n, ty, d in t.plan.columns
         ]
@@ -208,42 +259,65 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
             "gaia.mapping_project": t.project.project_id,
             "gaia.mapping_version": str(t.artifact["version"]),
         }
-        if t.project.model.load.scd_type == 2:
-            props[RESET_ALLOWED] = "false"
-        if kind == "temp_view":
+        if t.project.model.load.scd_type == 2 and shape.kind == "auto_cdc_snapshot":
+            props[RESET_ALLOWED] = "false"  # a full refresh would drop the history
+        # One staging view per union branch; the union SELECT then reads them (12.6).
+        plan = pipeline_plan(g, t, stream=shape.stream)
+        sql = plan.code_sql
+        for bp in plan.branch_plans:
+            bname = branch_name(name, bp)
+            datasets.append(
+                Dataset(
+                    name=bname,
+                    layer="staging",
+                    kind="temp_view",
+                    sql=prep_sql(bp.code_sql, mine),
+                    comment=f"{bp.project.branch} branch of {name}",
+                )
+            )
+            sql = sql.replace(bp.code_sql, "SELECT * FROM {{" + bname + "}}")
+        body = prep_sql(sql, mine, stream_from=plan.driving if shape.stream else None)
+        if shape.kind == "temp_view":
             datasets.append(
                 Dataset(
                     name=name,
-                    layer="silver",
+                    layer=shape.layer,
                     kind="temp_view",
-                    sql=body_sql(g, t, mine, stream=False),
+                    sql=body,
                     expectations=exps,
                     comment=comment,
                     target=t.plan.target_object,
+                    quarantine=q_name,
                 )
             )
+            datasets += key_check(name, t, shape)
             continue
-        stream = kind == "streaming_table"
+        cdc = shape.kind.startswith("auto_cdc")
         stg = f"stg_{name}"
         datasets.append(
             Dataset(
                 name=stg,
                 layer="staging",
                 kind="temp_view",
-                sql=body_sql(g, t, mine, stream=stream),
+                sql=body,
+                # AUTO CDC targets can't carry expectations; they are checked on the source view.
+                expectations=exps if cdc else [],
                 comment=f"Approved mapping SELECT for {name}",
+                quarantine=q_name if cdc else None,
             )
         )
-        common = {
-            "layer": "silver",
-            "expectations": exps,
+        common: dict[str, Any] = {
+            "layer": shape.layer,
+            "expectations": [] if cdc else exps,
             "comment": comment,
-            "columns": cols,
+            "columns": [] if cdc else cols,
             "properties": props,
             "target": t.plan.target_object,
+            "quarantine": None if cdc else q_name,
         }
-        if stream:
-            drv = AssetRef.parse(t.plan.driving).table
+        drv = AssetRef.parse(t.plan.driving).table
+        audit = [n for n, _, _ in t.plan.columns if n in ("_loaded_at", "_batch_id")]
+        if shape.kind == "streaming_table":
             datasets.append(
                 Dataset(
                     name=name,
@@ -252,10 +326,39 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
                     **common,
                 )
             )
+        elif shape.kind == "auto_cdc":
+            datasets.append(
+                Dataset(
+                    name=name,
+                    kind="auto_cdc",
+                    flows=[Flow(name=f"{name}_from_{drv}", sql="SELECT * FROM {{stream:" + stg + "}}")],
+                    keys=t.plan.business_keys,
+                    sequence_by=_column(t.plan, t.project.model.load.watermark or ""),
+                    scd_type=1,
+                    **common,
+                )
+            )
+        elif shape.kind == "auto_cdc_snapshot":
+            datasets.append(
+                Dataset(
+                    name=name,
+                    kind="auto_cdc_snapshot",
+                    sql="SELECT * FROM {{" + stg + "}}",
+                    keys=t.plan.business_keys,
+                    scd_type=t.project.model.load.scd_type,
+                    track_history_except=audit,
+                    **common,
+                )
+            )
         else:
             datasets.append(
                 Dataset(name=name, kind="materialized_view", sql="SELECT * FROM {{" + stg + "}}", **common)
             )
+        datasets += key_check(name, t, shape)
+    sources = [a for t in targets for a in t.project.sources] + [
+        a for t in targets for bp in t.plan.branch_plans for a in bp.project.sources
+    ]
+    extra["sources"] = ingest.advise(g, catalog, sch, sources, names)
     p = g.cfg.pipelines
     spec = PipelineSpec(
         pipeline_id=pipeline_id(area),
@@ -269,8 +372,74 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         run_as=p.run_as_dev,
         project_ids=[t.project.project_id for t in targets],
         configuration={"gaia.pipeline_id": pipeline_id(area)},
+        post_update_rules=sorted(set(extra["post_update_rules"])),
     )
     return spec, extra
+
+
+def key_check(name: str, t: Target, shape: Shape) -> list[Dataset]:
+    """A validation dataset: one row per business key that appears more than once (12.7). For SCD 2
+    only current versions count."""
+    keys = t.plan.business_keys
+    if not keys:
+        return []
+    cols = ", ".join(_q(k) for k in keys)
+    current = (
+        " WHERE __END_AT IS NULL"
+        if shape.kind == "auto_cdc_snapshot" and t.project.model.load.scd_type == 2
+        else ""
+    )
+    return [
+        Dataset(
+            name=f"{name}_key_check",
+            layer="validation",
+            kind="materialized_view",
+            sql=f"SELECT {cols}, COUNT(*) AS rows_per_key FROM {{{{{name}}}}}{current} GROUP BY {cols} HAVING COUNT(*) > 1",
+            expectations=[
+                Expectation(
+                    name="business_key_unique",
+                    expr="rows_per_key = 1",
+                    action="warn",
+                    description=f"Each {', '.join(keys)} appears once in {name}; failing rows are repeated keys",
+                )
+            ],
+            comment=f"Business keys that appear more than once in {name}. Empty when the target is healthy.",
+        )
+    ]
+
+
+def _column(plan: Plan, name: str) -> str:
+    """The plan's spelling of a column name."""
+    return next((n for n, _, _ in plan.columns if n.lower() == name.lower()), name)
+
+
+LANDING = "Landing"
+
+
+def landing_spec(g: Gaia) -> PipelineSpec | None:
+    """Every file drop lands in one bronze pipeline, ahead of the mappings that read it (D-089)."""
+    p = g.cfg.pipelines
+    if not p.file_drops:
+        return None
+    schema = p.dev_schema or g.cfg.mapping.target_schema
+    if not schema or "." not in schema:
+        return None
+    catalog, sch = schema.split(".", 1)
+    datasets = [ds for _, ds in ingest.bronze(g, catalog, sch)]
+    for d in datasets:
+        d.target = f"{catalog}.{sch}.{d.name}"
+    return PipelineSpec(
+        pipeline_id=pipeline_id(LANDING),
+        name=f"gaia_{slug(LANDING)}",
+        subject_area=LANDING,
+        catalog=catalog,
+        schema_=sch,
+        datasets=datasets,
+        schedule=p.schedule,
+        timezone=p.timezone,
+        run_as=p.run_as_dev,
+        configuration={"gaia.pipeline_id": pipeline_id(LANDING)},
+    )
 
 
 def owned_elsewhere(g: Gaia, pid: str, objects: list[str]) -> list[str]:
@@ -294,6 +463,11 @@ def draft(g: Gaia, projects: list[str], *, actor: str = ACTOR) -> DraftStats:
             stats.waiting[name] = t
             continue
         groups.setdefault(t.area, []).append(t)
+    land = landing_spec(g)
+    if land is not None:
+        advice = ingest.advise(g, land.catalog, land.schema_, [], set(), landing=True)
+        stats.flagged += [f"{a.asset_id}: {a.gaps[0]}" for a in advice if a.gaps]
+        (stats.pipelines if save(g, land, actor=actor, sources=advice) else stats.unchanged).append(land.name)
     for area, targets in groups.items():
         pid = pipeline_id(area)
         spec, extra = build_spec(g, area, targets)
@@ -305,7 +479,8 @@ def draft(g: Gaia, projects: list[str], *, actor: str = ACTOR) -> DraftStats:
         stats.dataset_rules += extra["dataset_rules"]
         if extra["problems"]:
             stats.waiting.update({area: extra["problems"]})
-        if save(g, spec, actor=actor):
+        stats.flagged += [f"{a.asset_id}: {a.gaps[0]}" for a in extra["sources"] if a.gaps]
+        if save(g, spec, actor=actor, notes=extra["notes"], sources=extra["sources"]):
             stats.pipelines.append(spec.name)
         else:
             stats.unchanged.append(spec.name)
@@ -316,7 +491,14 @@ def header(spec: PipelineSpec, version: int) -> str:
     return f"Generated by GAIA · pipeline {spec.name} v{version} · edit in GAIA, not here"
 
 
-def save(g: Gaia, spec: PipelineSpec, *, actor: str) -> bool:
+def save(
+    g: Gaia,
+    spec: PipelineSpec,
+    *,
+    actor: str,
+    notes: list[str] | None = None,
+    sources: list[ingest.SourceAdvice] | None = None,
+) -> bool:
     """Store the draft as new versions of the pipeline, its code and its expectations. False if unchanged."""
     pid = spec.pipeline_id
     cur = items.get_current(g.store, "pipeline", pid)
@@ -351,6 +533,7 @@ def save(g: Gaia, spec: PipelineSpec, *, actor: str) -> bool:
             "confidence": 0.8,
             "evidence_json": items.dumps(
                 [f"{len(spec.published())} tables from {len(spec.project_ids)} approved mapping(s)"]
+                + (notes or [])
             ),
             "rationale": "Nothing is deployed until the code is approved.",
             **review,
@@ -409,7 +592,44 @@ def save(g: Gaia, spec: PipelineSpec, *, actor: str) -> bool:
         ],
     )
     save_expectations(g, spec, actor=actor)
+    save_sources(g, spec.pipeline_id, sources or [], actor=actor)
     return True
+
+
+def save_sources(g: Gaia, pid: str, advice: list[ingest.SourceAdvice], *, actor: str) -> None:
+    """One reviewable row per source; an unchanged path keeps its version and review."""
+    for a in advice:
+        sid = f"{pid}:{a.asset_id.lower()}"
+        cur = items.get_current(g.store, "pipeline_source", sid)
+        if (
+            cur
+            and cur["ingestion_path"] == a.path
+            and cur["landing_table"] == a.landing_table
+            and items.loads(cur["gaps_json"], []) == a.gaps
+        ):
+            continue
+        items.add_version(
+            g.store,
+            "pipeline_source",
+            cur,
+            {
+                "source_id": sid,
+                "pipeline_id": pid,
+                "asset_id": a.asset_id,
+                "ingestion_path": a.path,
+                "connector_type": a.connector_type,
+                "landing_table": a.landing_table,
+                "reasons_json": items.dumps(a.reasons),
+                "gaps_json": items.dumps(a.gaps),
+                "confidence": 0.9 if a.path == ingest.UC else 0.7,
+                "evidence_json": items.dumps(a.reasons),
+                "rationale": a.reasons[0] if a.reasons else "",
+                **_review_fields(Role.ENGINEER),
+            },
+            actor=actor,
+            actor_type=ActorType.SERVICE,
+            action="propose:pipeline_source",
+        )
 
 
 def _same(cur: dict[str, Any] | None, e: Expectation) -> bool:

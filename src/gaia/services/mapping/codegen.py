@@ -63,6 +63,7 @@ class Plan:
     rejected_sql: str = ""  # rows the null policy drops
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
     reconcile: dict[str, Any] = field(default_factory=dict)  # source-side SQL (reconcile.spec)
+    branch_plans: list[Plan] = field(default_factory=list)  # a union's branches, each inlined in code_sql
 
     @property
     def code_sql(self) -> str:
@@ -221,7 +222,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
     keys = [c.name for c in model.business_keys]
     dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
     frm = from_clause(g, project, driving, path)
-    conds = [f"{exprs[k]} IS NOT NULL" for k in keys] + where
+    conds = ([] if project.keep_null_keys else [f"{exprs[k]} IS NOT NULL" for k in keys]) + where
     if keys and not agg:
         key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
         rep = g.engine.sql(

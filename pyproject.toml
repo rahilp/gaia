@@ -39,6 +39,7 @@ mapping_propose = "gaia.jobs.mapping:propose_main"
 mapping_codegen = "gaia.jobs.mapping:codegen_main"
 semantics_discover = "gaia.jobs.semantics:discover_main"
 pipelines_draft = "gaia.jobs.pipelines:draft_main"
+pipelines_checks = "gaia.jobs.pipelines:checks_main"
 demo_load = "gaia.demo.load:load_main"            # dev only, separate gaia-demo bundle (D-054)
 demo_drop = "gaia.demo.load:drop_main"
 
