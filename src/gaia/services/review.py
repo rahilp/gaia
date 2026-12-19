@@ -124,7 +124,13 @@ class ReviewService:
         if item_type == "business_rule":
             return self._approve_rule(row, actor, note, edits)
         self._require(actor, row, item_type, action="approve")
-        business_rules.check_usable(self.store, item_type, {**row, **(edits or {})})
+        merged = {**row, **(edits or {})}
+        business_rules.check_usable(self.store, item_type, merged)
+        if item_type == "map_join":
+            from gaia.services.mapping.joins import approval_problem
+
+            if problem := approval_problem(merged):
+                raise ValueError(problem)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if edits:
             t = ITEM_TYPES[item_type]

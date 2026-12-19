@@ -194,6 +194,7 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 
 BUSY = {
+    "revise_join": "Measuring the join again…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
     "approve": "Approving…",
@@ -819,6 +820,8 @@ def review_item() -> None:
     if d.get("validation"):
         st.markdown("**Validation**")
         _validation(d["validation"])
+    if d.get("join"):
+        _join_panel(m, item_id, row, d["join"])
     if d.get("rules"):
         st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
     if d.get("rule"):
@@ -893,6 +896,69 @@ def review_item() -> None:
             ),
             hide_index=True,
         )
+
+
+def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) -> None:
+    """Row impact of a join, its fan-out fixes, and its type and filter."""
+    imp = j["impact"]
+    st.markdown("**Row impact**")
+    if imp:
+        left = _short(row.get("left_asset"))
+        st.html(
+            "<div class='gaia-facts'>"
+            + "".join(
+                f"<div><span>{html.escape(k)}</span><b>{v}</b></div>"
+                for k, v in (
+                    (f"{left} rows", f"{int(imp.get('left_rows', 0)):,}"),
+                    ("After a left join", f"{int(imp.get('left_join_rows', 0)):,}"),
+                    ("After an inner join", f"{int(imp.get('inner_join_rows', 0)):,}"),
+                    ("Rows with no match", f"{int(imp.get('dropped_by_inner', 0)):,}"),
+                )
+            )
+            + "</div>"
+        )
+    if len(j["keys"]) > 1:
+        st.caption("Joined on " + " + ".join(str(k[0]) for k in j["keys"]) + " (a composite key).")
+    if j["filter"]:
+        st.caption(f"Only right-side rows where `{j['filter']}`.")
+    if j["applied"] == "dedupe":
+        st.caption("Keeps one right-side row per key.")
+    if j["fan_out"]:
+        st.error(
+            f"This join multiplies rows: {int(imp.get('left_rows', 0)):,} become "
+            f"{int(imp.get('left_join_rows', 0)):,}. Pick a fix before approving."
+        )
+    if row["status"] not in ("proposed", "needs_owner") or not m.can_run_jobs():
+        return
+    for f in j["fixes"] if j["fan_out"] else []:
+        if f["kind"] == "aggregate":
+            st.caption(f"Or: {f['summary']}.")
+            continue
+        rate = (
+            f" · {float(f['match_rate']):.1%} of rows still match" if f.get("match_rate") is not None else ""
+        )
+        if st.button(f"{f['summary']}{rate}", key=f"fix_{f['kind']}_{join_id}", icon=":material/build:"):
+            _guard(m.revise_join, join_id, fix=f["kind"])
+    with st.popover("Join type and filter"):
+        jt = st.radio(
+            "Join type",
+            ["left", "inner"],
+            index=0 if row.get("join_type") != "inner" else 1,
+            format_func=lambda t: (
+                f"Left: keep all {int(imp.get('left_rows', 0)):,} rows"
+                if t == "left"
+                else f"Inner: keep the {int(imp.get('inner_join_rows', 0)):,} matched rows"
+            ),
+            key=f"jt_{join_id}",
+        )
+        flt = st.text_input(
+            "Join filter (right-side rows to join)",
+            j["filter"] or "",
+            placeholder=f"{str(row.get('right_asset')).split('.')[-1]}.ADDR_TYPE = 'PRI'",
+            key=f"jf_{join_id}",
+        )
+        if st.button("Measure again", type="primary", key=f"jm_{join_id}"):
+            _guard(m.revise_join, join_id, join_type=jt, join_filter_sql=flt)
 
 
 GLOSSARY_KIND = {"column": "Column meaning", "kpi": "KPI", "glossary": "Business term"}
@@ -1665,6 +1731,8 @@ def _card(r: dict[str, Any]) -> str:
         sub = [f"{e(str(r.get('join_type') or '').capitalize())} join"]
         if r.get("expected_match_rate") is not None:
             meta.append(f"{float(r['expected_match_rate']):.1%} of rows match")
+        if r.get("fan_out"):
+            meta.append("Multiplies rows: needs a fix")
     elif t == "map_artifact":
         title = f"Code for {e(str(r.get('target_entity') or ''))}"
         sub = ["Writes " + _raw(r.get("target_object") or "")]

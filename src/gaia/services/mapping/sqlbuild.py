@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import sqlglot
@@ -10,6 +11,7 @@ from sqlglot import exp
 from gaia.domain.assets import AssetRef
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
+from gaia.services.profiling import _q
 
 _DISALLOWED = (
     exp.Select,
@@ -95,5 +97,21 @@ def from_clause(
     for j in joins:
         t = g.engine.table_name(AssetRef.parse(str(j["right_asset"])))
         jt = "LEFT JOIN" if j["join_type"] == "left" else "INNER JOIN"
-        lines.append(f"{jt} {t} AS {aliases[str(j['right_asset'])]} ON {j['condition_sql']}")
+        if applied_fix(j) == "dedupe":
+            part = ", ".join(_q(str(rc)) for _, rc in json.loads(j.get("keys_json") or "[]")) or "1"
+            t = (
+                f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {part}) AS _gaia_rn "
+                f"FROM {t}) WHERE _gaia_rn = 1)"
+            )
+        on = str(j["condition_sql"])
+        if j.get("join_filter_sql"):
+            on += f" AND ({j['join_filter_sql']})"
+        lines.append(f"{jt} {t} AS {aliases[str(j['right_asset'])]} ON {on}")
     return "\n".join(lines)
+
+
+def applied_fix(j: dict[str, Any]) -> str | None:
+    try:
+        return json.loads(j.get("fix_json") or "{}").get("applied")
+    except (TypeError, ValueError):
+        return None

@@ -383,6 +383,16 @@ class AppModel:
         elif item_type == "mapping":
             detail["sources"] = _loads(row.get("source_refs_json"), []) or []
             detail["validation"] = _loads(row.get("validation_json"), {}) or {}
+        elif item_type == "map_join":
+            fix = _loads(row.get("fix_json"), {}) or {}
+            detail["join"] = {
+                "impact": _loads(row.get("row_impact_json"), {}) or {},
+                "fan_out": bool(row.get("fan_out")),
+                "fixes": fix.get("options", []),
+                "applied": fix.get("applied"),
+                "keys": _loads(row.get("keys_json"), []) or [],
+                "filter": row.get("join_filter_sql"),
+            }
         elif item_type == "map_artifact":
             detail["validation"] = _loads(row.get("validation_report_json"), {}) or {}
         elif item_type == "kpi_candidate":
@@ -674,6 +684,33 @@ class AppModel:
         if not rows:
             raise KeyError(f"no mapping project {project_id}")
         return rows[0]
+
+    def revise_join(
+        self,
+        join_id: str,
+        *,
+        join_type: str | None = None,
+        join_filter_sql: str | None = None,
+        fix: str | None = None,
+    ) -> Row:
+        """Apply a fan-out fix, a join filter or a join type; the join is measured again and goes back for review."""
+        from gaia.services.mapping.joins import revise_join
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise PermissionError("Only engineers and admins can change a join.")
+        row = items.get_current(self.g.store, "map_join", join_id)
+        if row is None:
+            raise KeyError(f"no join {join_id}")
+        return revise_join(
+            self.g,
+            load_project(self.g, str(row["project_id"])),
+            join_id,
+            self.actor.name,
+            join_type=join_type,
+            join_filter_sql=join_filter_sql,
+            fix=fix,
+        )
 
     # -- New mapping project (D-063) ---------------------------------------------------------------
     def can_create_mapping_project(self) -> bool:
