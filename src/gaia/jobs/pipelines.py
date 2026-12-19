@@ -102,3 +102,34 @@ def job_harvest(g: Gaia, *, pipeline: str = "") -> Any:
 def harvest_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_harvest(g, pipeline=a.pipeline))
+
+
+def job_drift(g: Gaia, *, pipeline: str = "") -> Any:
+    """Daily: deployed code vs approved code in every environment; release states for CI/CD deploys."""
+    from gaia.services.pipelines.drift import check
+
+    pids = (
+        [pipeline]
+        if pipeline
+        else [r["pipeline_id"] for r in g.store.select("gaia_pipelines", {"is_current": True})]
+    )
+    return run_job(g, "pipelines", "gaia-pipe-drift", lambda _rid: {p: check(g, p) for p in pids})
+
+
+def job_precheck(g: Gaia, *, pipeline: str) -> Any:
+    """Before each scheduled update; fails (so the refresh doesn't run) when a used source column is gone."""
+    from gaia.services.pipelines.precheck import precheck
+
+    stats = run_job(g, "pipelines", "gaia-pipe-precheck", lambda _rid: precheck(g, pipeline))
+    if not stats.ok:
+        raise SystemExit(f"source schema changed; pipeline paused: {stats.blocked}")
+    return stats
+
+
+def drift_main(argv: list[str] | None = None) -> None:
+    g, a = _build(argv)
+    print(job_drift(g, pipeline=a.pipeline))
+
+
+def precheck_main(argv: list[str] | None = None) -> None:
+    _one(argv, job_precheck)

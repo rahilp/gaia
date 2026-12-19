@@ -78,6 +78,29 @@ class LocalPipelineOps:
         }
         return spec, files
 
+    def find(self, spec: PipelineSpec, env: str) -> DeployedRef | None:
+        pid = f"local-{spec.pipeline_id}-{env}"
+        if not (self._dir(pid) / "spec.json").exists():
+            return None
+        deployed_spec, files = self.current_spec(
+            DeployedRef(pipeline_id=spec.pipeline_id, env=env, platform_id=pid)
+        )
+        return DeployedRef(
+            pipeline_id=spec.pipeline_id,
+            env=env,
+            platform_id=pid,
+            job_id=f"{pid}-job",
+            code_hash=code_hash(files),
+            spec_hash=deployed_spec.spec_hash(),
+        )
+
+    def set_paused(self, ref: DeployedRef, paused: bool) -> None:
+        (self._dir(ref.platform_id) / "paused").write_text("true" if paused else "false")
+
+    def paused(self, ref: DeployedRef) -> bool:
+        f = self._dir(ref.platform_id) / "paused"
+        return f.exists() and f.read_text() == "true"
+
     def delete(self, ref: DeployedRef) -> None:
         shutil.rmtree(self._dir(ref.platform_id), ignore_errors=True)  # tables stay (purge is separate)
 
@@ -102,6 +125,8 @@ class LocalPipelineOps:
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str:
         spec, _ = self.current_spec(ref)
+        if spec.style == "sql_job" and full_refresh:
+            raise FullRefreshRefused("SQL jobs merge into existing tables; there's no full refresh")
         full = [d.name for d in spec.published()] if full_refresh == ["*"] else list(full_refresh or [])
         blocked = [n for n in full if not spec.dataset(n).resettable()]
         if blocked:
@@ -246,6 +271,8 @@ class LocalPipelineOps:
             )
         if d.kind == "auto_cdc" and not d.sequence_by:
             raise ValueError("AUTO CDC needs a SEQUENCE BY column")
+        if d.kind == "merge_task" and not self.engine.table_exists(AssetRef.parse(d.target or "")):
+            raise ValueError(f"the table it writes, {d.target}, doesn't exist")
         if d.kind == "auto_cdc_snapshot" and d.scd_type == 2 and SEQ_COL not in cols:
             df = df.withColumn(SEQ_COL, df[df.columns[0]].cast("bigint"))  # the version the target gets
         if d.kind in ("auto_cdc", "auto_cdc_snapshot"):
@@ -317,6 +344,20 @@ class _Run:
             self.files(d)
         elif d.kind in ("auto_cdc", "auto_cdc_snapshot"):
             self.auto_cdc(d)
+        elif d.kind == "merge_task":
+            self.merge_task(d)
+
+    def merge_task(self, d: Dataset) -> None:
+        """sql_job: the check task (blocking rules raise before anything is written), then the write."""
+        df, dq = self.expect(d, self.sql(d.sql or ""))
+        view = f"_gm_{uuid.uuid4().hex[:8]}"
+        df.createOrReplaceTempView(view)
+        cols = [c.name for c in self.spec.outputs.get(d.name, [])] or None
+        mode = d.properties.get("gaia.write_mode", "merge")
+        self.ops.engine.write_target(
+            AssetRef.parse(d.target or ""), f"SELECT * FROM {view}", mode, d.keys, columns=cols
+        )
+        self.progress(d, df.count(), dq=dq)
 
     def sql(self, sql: str, cp: Path | None = None) -> Any:
         """``cp``: where this dataset or flow keeps its stream offsets."""

@@ -182,6 +182,43 @@ resources:
           environment_key: default
       environments: *env
 
+    gaia_pipe_drift:
+      name: gaia-pipe-drift
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }         # daily
+      schedule: { quartz_cron_expression: "0 40 3 * * ?", timezone_id: UTC, pause_status: UNPAUSED }
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_drift
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_precheck:
+      name: gaia-pipe-precheck
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }         # before each scheduled update
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_precheck
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
 targets:
   dev:
     default: true

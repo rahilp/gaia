@@ -30,12 +30,18 @@ def sql_refs(sql: str) -> str:
 
 
 def path(d: Dataset) -> str:
-    return f"transformations/{d.layer}/{d.name}.sql"
+    return (
+        f"tasks/{d.name}_write.sql" if d.kind == "merge_task" else f"transformations/{d.layer}/{d.name}.sql"
+    )
 
 
 def files(spec: PipelineSpec, header: str = "") -> dict[str, str]:
     out: dict[str, str] = {}
     for d in spec.order():
+        if d.kind == "merge_task":
+            out[f"tasks/{d.name}_check.sql"] = check_task(d, header)
+            out[path(d)] = write_task(spec, d, header)
+            continue
         out[path(d)] = render(spec, d, header)
         q = quarantine(d, header)
         if q:
@@ -172,3 +178,40 @@ def _cdc_tail(d: Dataset, *, stream: bool = False) -> str:
     if d.scd_type == 2 and d.track_history_except:
         out.append(f"TRACK HISTORY ON * EXCEPT ({_cols(d.track_history_except)})")
     return "\n".join(out)
+
+
+# -- sql_job style -------------------------------------------------------------------------------------------
+def check_task(d: Dataset, header: str = "") -> str:
+    """Runs before the write; ``raise_error`` fails the task (and the job) when a blocking rule fails."""
+    top = (
+        f"-- {header}\n" if header else ""
+    ) + f"-- check before writing {d.target} · stops the job on failure\n"
+    rules = [e for e in d.expectations if e.action != "warn"]
+    if not rules:
+        return top + "SELECT 'no blocking rules' AS gaia_check;\n"
+    counts = ",\n    ".join(f"count_if(NOT ({e.expr})) AS {_q(e.name)}" for e in rules)
+    failed = " + ".join(f"c.{_q(e.name)}" for e in rules)
+    names = ", ".join(f"IF(c.{_q(e.name)} > 0, {_lit(e.name)}, NULL)" for e in rules)
+    msg = _lit(f"GAIA check failed before writing {d.target}: ")
+    return (
+        f"{top}SELECT CASE WHEN {failed} > 0\n"
+        f"  THEN raise_error(concat({msg}, concat_ws(', ', {names})))\n  ELSE 'passed' END AS gaia_check\n"
+        f"FROM (\n  SELECT\n    {counts}\n  FROM (\n{d.sql}\n  ) s\n) c;\n"
+    )
+
+
+def write_task(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
+    top = (
+        f"-- {header}\n" if header else ""
+    ) + f"-- write {d.target} ({d.properties.get('gaia.write_mode', 'merge')})\n"
+    cols = [c.name for c in spec.outputs.get(d.name, [])]
+    names = ", ".join(_q(c) for c in cols)
+    if d.properties.get("gaia.write_mode") == "append" or not d.keys:
+        return f"{top}INSERT INTO {d.target} ({names})\n{d.sql};\n"
+    on = " AND ".join(f"t.{_q(k)} <=> s.{_q(k)}" for k in d.keys)
+    upd = ", ".join(f"t.{_q(c)} = s.{_q(c)}" for c in cols if c not in d.keys)
+    return (
+        f"{top}MERGE INTO {d.target} AS t USING (\n{d.sql}\n) AS s ON {on}\n"
+        + (f"WHEN MATCHED THEN UPDATE SET {upd}\n" if upd else "")
+        + f"WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({', '.join('s.' + _q(c) for c in cols)});\n"
+    )

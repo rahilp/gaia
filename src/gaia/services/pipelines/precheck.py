@@ -1,0 +1,151 @@
+"""Source schema pre-check (spec 12.9): runs before each scheduled update. A dropped or renamed column that an
+approved mapping or join uses pauses the pipeline's job, raises a ``schema_change_blocked`` incident and asks
+Mapping to propose a remap; the update doesn't run. Added columns are only reported."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.enums import ActorType, Status
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.pipelines.draft import load_spec
+from gaia.services.pipelines.harvest import HarvestStats, _incident
+from gaia.services.pipelines.release import deployed
+
+APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
+
+
+@dataclass
+class PrecheckStats:
+    blocked: dict[str, list[str]] = field(default_factory=dict)  # asset -> missing columns
+    added: dict[str, list[str]] = field(default_factory=dict)
+    paused: list[str] = field(default_factory=list)  # environments whose job was paused
+    remap_requested: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.blocked
+
+
+def used_columns(g: Gaia, project_ids: list[str]) -> dict[str, dict[str, str]]:
+    """asset -> {column (lower): project name} for approved mappings and joins."""
+    names = {str(r["project_id"]): str(r["name"]) for r in g.store.select("gaia_map_projects")}
+    out: dict[str, dict[str, str]] = {}
+    for m in g.store.select("gaia_mappings", {"is_current": True}):
+        if m["project_id"] not in project_ids or m["status"] not in APPROVED:
+            continue
+        for ref in items.loads(m.get("source_refs_json"), []) or []:
+            asset, _, col = str(ref).rpartition(".")
+            if asset and col:
+                out.setdefault(asset, {})[col.lower()] = names.get(str(m["project_id"]), "")
+    known = _profiled(g)
+    for j in g.store.select("gaia_map_joins", {"is_current": True}):
+        if j["project_id"] not in project_ids or j["status"] not in APPROVED:
+            continue
+        tokens = {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(j.get("condition_sql") or ""))}
+        for asset in (j["left_asset"], j["right_asset"]):
+            for col in tokens & known.get(str(asset), set()):
+                out.setdefault(str(asset), {})[col] = names.get(str(j["project_id"]), "")
+    return out
+
+
+def _profiled(g: Gaia) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for r in g.store.select("gaia_profiles"):
+        out.setdefault(str(r["asset_id"]), set()).add(str(r["column_name"]).lower())
+    return out
+
+
+def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> PrecheckStats:
+    stats = PrecheckStats()
+    spec = load_spec(g, pid)
+    known = _profiled(g)
+    for asset, cols in sorted(used_columns(g, spec.project_ids).items()):
+        try:
+            now = {c.name.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
+        except Exception:
+            now = set()  # the table itself is gone
+        missing = sorted(c for c in cols if c not in now)
+        if missing:
+            stats.blocked[asset] = missing
+        added = sorted(now - known.get(asset, now))
+        if added:
+            stats.added[asset] = added
+    for asset, new_cols in stats.added.items():
+        items.audit(
+            g.store,
+            actor=actor,
+            actor_type=ActorType.SERVICE,
+            entity_type="source_schema",
+            entity_id=asset,
+            action="columns_added",
+            after={"columns": new_cols, "pipeline": pid},
+        )
+    if not stats.blocked:
+        return stats
+    ops = g.pipeline_ops
+    for env, ref in deployed(g, pid).items():
+        if ops is not None:
+            ops.set_paused(ref, True)
+            stats.paused.append(env)
+    projects = sorted(
+        {
+            p
+            for a, cols in stats.blocked.items()
+            for c in cols
+            if (p := used_columns(g, spec.project_ids)[a][c])
+        }
+    )
+    for name in projects:
+        if g.runtime.trigger_job("gaia-map-propose", {"project": name}) is not None:
+            stats.remap_requested.append(name)
+    key = ";".join(f"{a}:{','.join(c)}" for a, c in sorted(stats.blocked.items()))
+    if not any(
+        i["rule_id"] == key and i["status"] == "open"
+        for i in (g.store.select("gaia_dq_incidents") if g.store.table_exists("gaia_dq_incidents") else [])
+    ):
+        lost = "; ".join(f"{AssetRef.parse(a).table}: {', '.join(c)}" for a, c in stats.blocked.items())
+        _incident(
+            g,
+            HarvestStats(),
+            actor=actor,
+            run=f"precheck:{pid}:{items.now().strftime('%Y%m%dT%H%M%S')}",
+            asset=next(iter(stats.blocked)),
+            kind="schema_change_blocked",
+            key=key,
+            summary=f"{spec.name} is paused: columns it reads are gone ({lost}).",
+            cause="A source column used by an approved mapping or join was dropped or renamed.",
+            action=(
+                "Review the remap Mapping proposes"
+                + (f" for {', '.join(projects)}" if projects else "")
+                + ", approve the regenerated pipeline, then unpause its job."
+            ),
+        )
+    return stats
+
+
+def unpause(g: Gaia, pid: str, *, actor: str) -> list[str]:
+    """After the remap is approved and the pipeline redeployed (or the column is back)."""
+    stats = precheck(g, pid, actor=actor)
+    if not stats.ok:
+        raise RuntimeError(
+            "Columns are still missing: " + "; ".join(f"{a}: {c}" for a, c in stats.blocked.items())
+        )
+    out = []
+    if g.pipeline_ops is not None:
+        for env, ref in deployed(g, pid).items():
+            g.pipeline_ops.set_paused(ref, False)
+            out.append(env)
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type="pipeline",
+        entity_id=pid,
+        action="unpause",
+        after={"envs": out},
+    )
+    return out

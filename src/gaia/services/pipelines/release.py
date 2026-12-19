@@ -19,7 +19,7 @@ from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
-from gaia.services.pipelines.draft import load_spec, slug
+from gaia.services.pipelines.draft import load_spec
 from gaia.services.review import ReviewService
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELED"}
@@ -334,7 +334,7 @@ def git_ops(g: Gaia) -> GitOps:
 
 
 def pr_branch(spec: PipelineSpec, version: int) -> str:
-    return f"gaia/{slug(spec.subject_area)}/v{version}"
+    return f"gaia/{bundle.key(spec)}/v{version}"
 
 
 def _open_pr(
@@ -458,3 +458,93 @@ def export(g: Gaia, pid: str, *, env: str = "dev") -> bytes:
         g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
     )
     return bundle.archive(files, bundle.folder(spec))
+
+
+# -- full refresh guard (spec 12.9): never on GAIA's own initiative ---------------------------------------
+def approve_full_refresh(g: Gaia, pid: str, datasets: list[str], actor: Actor, *, note: str = "") -> None:
+    """The business owner's half for tables that keep history (``pipelines.reset.allowed = false``)."""
+    if not ReviewService(g.store).roles_for(actor, None) & {Role.OWNER, Role.ADMIN}:
+        raise PermissionError("Only the business owner (or an admin) can accept losing history.")
+    items.audit(
+        g.store,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type="pipeline_full_refresh",
+        entity_id=pid,
+        action="approve:owner",
+        after={"datasets": sorted(datasets), "note": note},
+    )
+
+
+def full_refresh(
+    g: Gaia,
+    pid: str,
+    datasets: list[str],
+    actor: Actor,
+    *,
+    env: str = "dev",
+    note: str = "",
+    timeout_s: float = 3600,
+) -> ReleaseResult:
+    """An engineer's request, which is itself the recorded approval. Tables that keep history also need the
+    owner's approval (by someone else) from ``approve_full_refresh``; they are reset by redeploying with the
+    property lifted for this one update, then redeploying the approved code."""
+    if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
+        raise PermissionError("Only an engineer or admin can run a full refresh.")
+    ref = deployed(g, pid).get(env)
+    if ref is None:
+        raise ReleaseError(f"{pid} isn't deployed to {env}.")
+    art = _approved(g, pid)
+    spec = for_env(g, load_spec(g, pid), env)
+    names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
+    locked = [n for n in names if not spec.dataset(n).resettable()]
+    if locked:
+        owners = [
+            a
+            for a in g.store.select(
+                "gaia_audit_log", {"entity_type": "pipeline_full_refresh", "entity_id": pid}
+            )
+            if a["action"] == "approve:owner"
+            and str(a.get("actor")) != actor.name
+            and set(locked) <= set((items.loads(a.get("after_json"), {}) or {}).get("datasets", []))
+        ]
+        if not owners:
+            raise ReleaseError(
+                f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
+                "older history. The business owner has to approve that first (a second person)."
+            )
+    items.audit(
+        g.store,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type="pipeline_full_refresh",
+        entity_id=pid,
+        action="approve:engineer",
+        after={"datasets": sorted(names), "env": env, "note": note, "history_lost": locked},
+    )
+    ops = _ops(g)
+    files = bundle.bundle_files(
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+    )
+    if locked:
+        from gaia.domain.pipelines import RESET_ALLOWED
+
+        unlocked = spec.model_copy(deep=True)
+        for d in unlocked.datasets:
+            if d.name in locked:
+                d.properties.pop(RESET_ALLOWED, None)
+        ops.deploy(unlocked, files, env)
+    try:
+        uid = ops.start_update(ref, full_refresh=names)
+        state = wait(ops, ref, uid, timeout_s=timeout_s)
+    finally:
+        if locked:
+            ops.deploy(spec, files, env)  # the approved code, with history protection back on
+    return ReleaseResult(
+        pid,
+        env,
+        "refreshed",
+        ok=state == "COMPLETED",
+        update_id=uid,
+        messages=[f"full refresh {state.lower()}"],
+    )

@@ -186,5 +186,5 @@ def test_export_bundle_has_two_targets_with_different_catalogs(rel) -> None:
     t = doc["targets"]
     assert t["dev"]["variables"]["catalog"] != t["prod"]["variables"]["catalog"] == "prod_cat"
     job = next(iter(doc["resources"]["jobs"].values()))
-    assert [x["task_key"] for x in job["tasks"]] == ["refresh", "checks", "harvest"]
+    assert [x["task_key"] for x in job["tasks"]] == ["precheck", "refresh", "checks", "harvest"]
     assert doc["variables"]["gaia_checks_job"]["lookup"] == {"job": "gaia-pipe-checks"}

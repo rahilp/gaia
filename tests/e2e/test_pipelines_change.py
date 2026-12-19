@@ -1,0 +1,214 @@
+"""Pipelines slice 8: breaking changes need two approvals, full refreshes of history are guarded, hand edits
+and CI/CD deploys are caught as drift, and a dropped source column pauses the job before it runs."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from gaia.domain import Actor, load_config
+from gaia.domain.assets import TableSchema
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.mapping import job_codegen
+from gaia.services import items
+from gaia.services.mapping.codegen import artifact_id
+from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.propose import propose
+from gaia.services.pipelines import bundle, drift, precheck, release
+from gaia.services.pipelines.draft import draft, load_spec, pipeline_id, save
+from gaia.services.review import PermissionDenied, ReviewService
+
+pytestmark = pytest.mark.spark
+
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
+ENGINEER = Actor(name="eng@insightglobal.example", groups=[])
+OWNER = Actor(name="owner@insightglobal.example", groups=[])
+ACCOUNT = """target: erp2_account_ch
+write_mode: merge
+load: {scd_type: 2}
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: cust_no, type: string, required: true, business_key: true}
+  - {name: cust_name, type: string}
+"""
+PID = pipeline_id("General")
+SRC = "gaia_demo.erp2.cust_hdr"
+
+
+@pytest.fixture(scope="module")
+def ch(tmp_path_factory, demo_data):
+    import conftest
+
+    data = tmp_path_factory.mktemp("pipe_change")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    cfg = load_config(conftest.DEMO_CONFIG)
+    cfg.scope.include.append("gaia_demo.erp2.*")
+    g = build_local(cfg, data)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    for m in ("quality", "mapping", "pipelines"):
+        job_setup(g, m)
+    now = items.now()
+    g.store.insert(
+        "gaia_roles",
+        [
+            {
+                "principal": a.name,
+                "principal_type": "user",
+                "role": r,
+                "scope_pattern": "*",
+                "created_by": "t",
+                "created_at": now,
+            }
+            for a, r in ((ENGINEER, "engineer"), (OWNER, "owner"))
+        ],
+    )
+    create_project(g, "ch_account", ACCOUNT, [SRC], "eng")
+    assert not propose(g, ["ch_account"]).errors
+    rs = ReviewService(g.store)
+    for t, k, i in (("gaia_map_joins", "map_join", "join_id"), ("gaia_mappings", "mapping", "mapping_id")):
+        for r in g.store.select(t, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
+                rs.approve(k, r[i], ADMIN)
+    job_codegen(g)
+    rs.approve("map_artifact", artifact_id(load_project(g, "ch_account")), ADMIN)
+    draft(g, ["ch_account"])
+    rs.approve("pipeline_artifact", f"{PID}:code", ENGINEER)
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
+    return g, rs
+
+
+def _art(g):
+    return items.get_current(g.store, "pipeline_artifact", f"{PID}:code")
+
+
+def test_business_key_change_is_breaking_and_needs_two_approvals(ch) -> None:
+    g, rs = ch
+    spec = load_spec(g, PID)
+    changed = spec.model_copy(deep=True)
+    changed.dataset("erp2_account_ch").keys = ["cust_no"]
+    assert save(g, changed, actor="gaia:pipe-draft")
+    art = _art(g)
+    assert art["change_class"] == "breaking" and art["status"] == "needs_owner"
+    assert items.loads(art["approvals_needed_json"], []) == ["owner", "engineer"]
+    assert any("business key" in r for r in items.loads(art["change_reasons_json"], []))
+    assert any("two approvals" in e for e in items.loads(art["evidence_json"], []))
+    with pytest.raises(PermissionDenied, match="business owner"):
+        rs.approve("pipeline_artifact", f"{PID}:code", ENGINEER)
+    half = rs.approve("pipeline_artifact", f"{PID}:code", OWNER)
+    assert half["status"] == "proposed" and items.loads(half["approvals_needed_json"], []) == ["engineer"]
+    with pytest.raises(release.ReleaseError):
+        release.deploy_dev(g, PID)  # not approved yet
+    rs.reject("pipeline_artifact", f"{PID}:code", ENGINEER, reason="keep the composite key")
+    assert save(g, spec, actor="gaia:pipe-draft")  # back to the approved shape: compared with what's approved
+    art = _art(g)
+    assert art["change_class"] == "compatible" and items.loads(art["approvals_needed_json"], []) == [
+        "engineer"
+    ]
+    rs.approve("pipeline_artifact", f"{PID}:code", ENGINEER)
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
+
+
+def test_full_refresh_of_history_needs_the_owner_too(ch) -> None:
+    g, _ = ch
+    spec = load_spec(g, PID)
+    assert not spec.dataset("erp2_account_ch").resettable()
+    with pytest.raises(PermissionError):
+        release.full_refresh(g, PID, ["erp2_account_ch"], OWNER)  # owners don't run refreshes
+    with pytest.raises(release.ReleaseError, match="loses older history"):
+        release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
+    with pytest.raises(PermissionError):  # an engineer can't stand in for the owner
+        release.approve_full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
+    release.approve_full_refresh(g, PID, ["erp2_account_ch"], OWNER, note="backfilled from snapshot")
+    out = release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER, timeout_s=60)
+    assert out.ok, out.messages
+    deployed_spec, _ = g.pipeline_ops.current_spec(release.deployed(g, PID)["dev"])
+    assert not deployed_spec.dataset("erp2_account_ch").resettable()  # protection is back on
+    acts = [a["action"] for a in g.store.select("gaia_audit_log", {"entity_type": "pipeline_full_refresh"})]
+    assert acts.count("approve:owner") == 1 and "approve:engineer" in acts
+
+
+def test_hand_edit_is_drift_then_restore_or_keep(ch) -> None:
+    g, _ = ch
+    assert drift.check(g, PID).drifted == []
+    ref = release.deployed(g, PID)["dev"]
+    f = next((g.pipeline_ops._dir(ref.platform_id) / "files" / "transformations").rglob("*.sql"))
+    f.write_text(f.read_text() + "\n-- tuned by hand\n")
+    assert drift.check(g, PID).drifted == ["dev"]
+    drift.check(g, PID)
+    (ev,) = drift.open_events(g, PID)  # one event, not one per run
+    with pytest.raises(PermissionError):
+        drift.restore(g, ev["drift_id"], OWNER)
+    drift.restore(g, ev["drift_id"], ENGINEER)
+    assert drift.check(g, PID).drifted == [] and not drift.open_events(g, PID)
+
+    f.write_text(f.read_text() + "\n-- tuned again\n")
+    drift.check(g, PID)
+    (ev,) = drift.open_events(g, PID)
+    drift.keep(g, ev["drift_id"], ENGINEER, note="the hint helps")
+    art = _art(g)
+    assert art["change_class"] == "drift" and art["status"] == "approved"
+    assert drift.check(g, PID).drifted == []
+
+
+def test_ci_deploy_is_released_or_drifted(ch) -> None:
+    g, _ = ch
+    g.cfg.pipelines.prod_deploy = "git"
+    g.cfg.pipelines.prod_schema = "gaia_demo.curated_prod_ch"
+    out = release.promote(g, PID, ADMIN)
+    g.extras["git_ops"].merge(out.pr_url)
+    release.sync_release(g, PID)
+    art = _art(g)
+    spec = release.for_env(g, load_spec(g, PID), "prod")
+    files = bundle.bundle_files(
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+    )
+    g.pipeline_ops.deploy(spec, files, "prod")  # the customer's CI/CD
+    assert drift.check(g, PID).released == ["prod"]
+    rows = g.store.select("gaia_pipeline_deployments", {"pipeline_id": PID, "env": "prod"})
+    assert max(rows, key=lambda r: str(r["deployed_at"]))["release_state"] == "released"
+    edited = {
+        **files,
+        "transformations/silver/erp2_account_ch.sql": files["transformations/silver/erp2_account_ch.sql"]
+        + "\n-- repo edit\n",
+    }
+    g.pipeline_ops.deploy(spec, edited, "prod")
+    assert drift.check(g, PID).drifted == ["prod"]
+    rows = g.store.select("gaia_pipeline_deployments", {"pipeline_id": PID, "env": "prod"})
+    assert max(rows, key=lambda r: str(r["deployed_at"]))["release_state"] == "drifted"
+    (ev,) = [e for e in drift.open_events(g, PID) if e["entity_id"].endswith("@prod")]
+    with pytest.raises(release.ReleaseError, match="CI/CD"):
+        drift.restore(g, ev["drift_id"], ENGINEER)
+
+
+def test_dropped_source_column_pauses_the_job(ch, monkeypatch) -> None:
+    g, _ = ch
+    used = precheck.used_columns(g, load_spec(g, PID).project_ids)
+    assert "cust_nm" in used[SRC] or any("name" in c for c in used[SRC])
+    assert precheck.precheck(g, PID).ok
+    real = g.collector.describe
+    gone = sorted(used[SRC])[-1]
+
+    def describe(asset):
+        s = real(asset)
+        if asset.asset_id == SRC:
+            return TableSchema(asset=s.asset, columns=[c for c in s.columns if c.name.lower() != gone])
+        return s
+
+    monkeypatch.setattr(g.collector, "describe", describe)
+    stats = precheck.precheck(g, PID)
+    assert not stats.ok and stats.blocked == {SRC: [gone]} and "dev" in stats.paused
+    assert g.pipeline_ops.paused(release.deployed(g, PID)["dev"])
+    inc = [i for i in g.store.select("gaia_dq_incidents") if i["kind"] == "schema_change_blocked"]
+    assert len(inc) == 1 and gone in inc[0]["summary"]
+    precheck.precheck(g, PID)
+    assert len([i for i in g.store.select("gaia_dq_incidents") if i["kind"] == "schema_change_blocked"]) == 1
+    with pytest.raises(RuntimeError, match="still missing"):
+        precheck.unpause(g, PID, actor=ENGINEER.name)
+    monkeypatch.setattr(g.collector, "describe", real)
+    assert "dev" in precheck.unpause(g, PID, actor=ENGINEER.name)
+    assert not g.pipeline_ops.paused(release.deployed(g, PID)["dev"])

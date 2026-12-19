@@ -29,7 +29,7 @@ _STATE = {
     "CREATED": "QUEUED",
     "WAITING_FOR_RESOURCES": "QUEUED",
 }
-CHECKS_JOB, HARVEST_JOB = "gaia-pipe-checks", "gaia-pipe-harvest"
+CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
 
 
 def _ts(v: Any) -> datetime | None:
@@ -41,15 +41,14 @@ def _ts(v: Any) -> datetime | None:
 
 
 class DatabricksPipelineOps:
-    def __init__(self, workspace: Any, root: str) -> None:
+    def __init__(self, workspace: Any, root: str, warehouse_id: str = "") -> None:
         self.w = workspace
         self.root = root.rstrip("/")
+        self.warehouse_id = warehouse_id  # sql_job style runs its SQL tasks here
 
     # -- files -------------------------------------------------------------------------------------------
     def _folder(self, spec: PipelineSpec, env: str) -> str:
-        from gaia.services.pipelines.draft import slug
-
-        return f"{self.root}/{slug(spec.subject_area)}/{env}"
+        return f"{self.root}/{spec.name.removeprefix('gaia_')}/{env}"
 
     def _upload(self, folder: str, files: dict[str, str]) -> None:
         from databricks.sdk.service.workspace import ImportFormat
@@ -76,6 +75,16 @@ class DatabricksPipelineOps:
         folder = self._folder(spec, env)
         self._upload(folder, files)
         name = spec.name if env == "prod" else f"{spec.name}_{env}"
+        if spec.style == "sql_job":
+            jid = self._sql_job(spec, name, folder, env)
+            return DeployedRef(
+                pipeline_id=spec.pipeline_id,
+                env=env,
+                platform_id=f"job:{jid}",
+                job_id=jid,
+                code_hash=code_hash(files),
+                spec_hash=spec.spec_hash(),
+            )
         args: dict[str, Any] = {
             "name": name,
             "catalog": spec.catalog,
@@ -114,7 +123,14 @@ class DatabricksPipelineOps:
         """The scheduled job; dev deploys get no schedule (a person runs them)."""
         from databricks.sdk.service import jobs as J
 
+        params = {"pipeline": spec.pipeline_id}
         tasks = [J.Task(task_key="refresh", pipeline_task=J.PipelineTask(pipeline_id=pid))]
+        pre = self._job_id(PRECHECK_JOB)
+        if pre is not None:  # source schema pre-check before the refresh (12.9)
+            tasks[0].depends_on = [J.TaskDependency(task_key="precheck")]
+            tasks.insert(
+                0, J.Task(task_key="precheck", run_job_task=J.RunJobTask(job_id=pre, job_parameters=params))
+            )
         for key, job in (("checks", CHECKS_JOB), ("harvest", HARVEST_JOB)):
             jid = self._job_id(job)
             if jid is None:
@@ -138,7 +154,65 @@ class DatabricksPipelineOps:
         self.w.jobs.reset(jid, J.JobSettings(**settings))
         return str(jid)
 
+    def _sql_job(self, spec: PipelineSpec, name: str, folder: str, env: str) -> str:
+        """sql_job style (12.6): a check task, then a write task, per target; no pipeline."""
+        from databricks.sdk.service import jobs as J
+
+        if not self.warehouse_id:
+            raise ValueError("SQL jobs need a SQL warehouse: set databricks.warehouse_id")
+        params = {"pipeline": spec.pipeline_id}
+        tasks: list[Any] = []
+        pre = self._job_id(PRECHECK_JOB)
+        if pre is not None:
+            tasks.append(
+                J.Task(task_key="precheck", run_job_task=J.RunJobTask(job_id=pre, job_parameters=params))
+            )
+        last: list[str] = []
+        for d in spec.datasets:
+            if d.kind != "merge_task":
+                continue
+            for step in ("check", "write"):
+                dep = f"{d.name}_check" if step == "write" else ("precheck" if pre is not None else None)
+                tasks.append(
+                    J.Task(
+                        task_key=f"{d.name}_{step}",
+                        depends_on=[J.TaskDependency(task_key=dep)] if dep else None,
+                        sql_task=J.SqlTask(
+                            warehouse_id=self.warehouse_id,
+                            file=J.SqlTaskFile(
+                                path=f"{folder}/tasks/{d.name}_{step}.sql", source=J.Source.WORKSPACE
+                            ),
+                        ),
+                    )
+                )
+            last.append(f"{d.name}_write")
+        for key, job in (("checks", CHECKS_JOB), ("harvest", HARVEST_JOB)):
+            jid = self._job_id(job)
+            if jid is not None:
+                tasks.append(
+                    J.Task(
+                        task_key=key,
+                        depends_on=[J.TaskDependency(task_key=k) for k in last],
+                        run_if=J.RunIf.ALL_DONE if key == "harvest" else J.RunIf.ALL_SUCCESS,
+                        run_job_task=J.RunJobTask(job_id=jid, job_parameters=params),
+                    )
+                )
+        settings: dict[str, Any] = {"name": name, "tasks": tasks, "tags": {"gaia_pipeline": spec.pipeline_id}}
+        if env == "prod" and spec.schedule:
+            settings["schedule"] = J.CronSchedule(
+                quartz_cron_expression=spec.schedule, timezone_id=spec.timezone
+            )
+        jid = self._job_id(name)
+        if jid is None:
+            return str(self.w.jobs.create(**settings).job_id)
+        self.w.jobs.reset(jid, J.JobSettings(**settings))
+        return str(jid)
+
     def validate(self, ref: DeployedRef) -> ValidationResult:
+        if ref.platform_id.startswith("job:"):
+            # SQL tasks have no validate-only mode; the check task runs first on every run instead.
+            spec, _ = self.current_spec(ref)
+            return ValidationResult(ok=True, datasets=[d.name for d in spec.datasets])
         from gaia.services.pipelines.release import wait
 
         uid = self.w.pipelines.start_update(ref.platform_id, validate_only=True).update_id
@@ -159,6 +233,10 @@ class DatabricksPipelineOps:
         return ValidationResult(ok=state == "COMPLETED", errors=errors, datasets=datasets, update_id=uid)
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str:
+        if ref.platform_id.startswith("job:"):
+            if full_refresh:
+                raise FullRefreshRefused("SQL jobs merge into existing tables; there's no full refresh")
+            return str(self.w.jobs.run_now(int(ref.platform_id[4:])).run_id)
         if full_refresh:
             spec, _ = self.current_spec(ref)
             names = [d.name for d in spec.published()] if full_refresh == ["*"] else full_refresh
@@ -169,6 +247,24 @@ class DatabricksPipelineOps:
         return str(self.w.pipelines.start_update(ref.platform_id).update_id)
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus:
+        if ref.platform_id.startswith("job:"):
+            run = self.w.jobs.get_run(int(update_id))
+            life = run.state.life_cycle_state.value if run.state and run.state.life_cycle_state else "PENDING"
+            result = run.state.result_state.value if run.state and run.state.result_state else ""
+            state = (
+                ("COMPLETED" if result == "SUCCESS" else "CANCELED" if result == "CANCELED" else "FAILED")
+                if life in ("TERMINATED", "INTERNAL_ERROR", "SKIPPED")
+                else "QUEUED"
+                if life in ("PENDING", "QUEUED", "BLOCKED")
+                else "RUNNING"
+            )
+            return UpdateStatus(
+                update_id=update_id,
+                state=state,
+                started_at=_ts(run.start_time),
+                ended_at=_ts(run.end_time) if run.end_time else None,
+                error=(run.state.state_message or None) if state == "FAILED" and run.state else None,
+            )
         u = self.w.pipelines.get_update(ref.platform_id, update_id).update
         raw = u.state.value if u and u.state else "QUEUED"
         return UpdateStatus(
@@ -180,6 +276,22 @@ class DatabricksPipelineOps:
 
     def events(self, ref: DeployedRef, since: datetime | None = None) -> list[PipelineEvent]:
         out: list[PipelineEvent] = []
+        if ref.platform_id.startswith("job:"):
+            for r in self.w.jobs.list_runs(job_id=int(ref.platform_id[4:]), limit=25):
+                st = self.update_status(ref, str(r.run_id))
+                if since is None or (st.started_at and st.started_at > since):
+                    out.append(
+                        PipelineEvent(
+                            id=str(r.run_id),
+                            timestamp=st.ended_at or st.started_at or datetime.min,
+                            event_type="update_progress",
+                            update_id=str(r.run_id),
+                            level="ERROR" if st.state == "FAILED" else "INFO",
+                            message=st.error or st.state.lower(),
+                            details={"state": st.state},
+                        )
+                    )
+            return out
         flt = f"timestamp > '{since.isoformat()}'" if since else None
         for e in self.w.pipelines.list_pipeline_events(
             ref.platform_id, filter=flt, order_by=["timestamp asc"]
@@ -203,7 +315,12 @@ class DatabricksPipelineOps:
         """What's deployed now: GAIA's spec copy plus every file under the pipeline's root folder."""
         from databricks.sdk.service.workspace import ExportFormat, ObjectType
 
-        root = self.w.pipelines.get(ref.platform_id).spec.root_path
+        if ref.platform_id.startswith("job:"):
+            job = self.w.jobs.get(int(ref.platform_id[4:]))
+            first = next(t for t in job.settings.tasks if t.sql_task and t.sql_task.file)
+            root = first.sql_task.file.path.rsplit("/tasks/", 1)[0]
+        else:
+            root = self.w.pipelines.get(ref.platform_id).spec.root_path
         files: dict[str, str] = {}
         stack = [root]
         while stack:
@@ -216,7 +333,36 @@ class DatabricksPipelineOps:
         spec = PipelineSpec.model_validate_json(files.pop(".gaia/spec.json", "{}"))
         return spec, files
 
+    def find(self, spec: PipelineSpec, env: str) -> DeployedRef | None:
+        name = spec.name if env == "prod" else f"{spec.name}_{env}"
+        if spec.style == "sql_job":
+            jid = self._job_id(name)
+            return (
+                DeployedRef(pipeline_id=spec.pipeline_id, env=env, platform_id=f"job:{jid}", job_id=str(jid))
+                if jid
+                else None
+            )
+        hit = [p for p in self.w.pipelines.list_pipelines(filter=f"name LIKE '{name}'") if p.name == name]
+        if not hit:
+            return None
+        ref = DeployedRef(pipeline_id=spec.pipeline_id, env=env, platform_id=hit[0].pipeline_id, job_id=None)
+        jid = self._job_id(name)
+        return ref.model_copy(update={"job_id": str(jid) if jid else None})
+
+    def set_paused(self, ref: DeployedRef, paused: bool) -> None:
+        from databricks.sdk.service import jobs as J
+
+        if not ref.job_id:
+            return
+        job = self.w.jobs.get(int(ref.job_id))
+        sched = job.settings.schedule if job.settings else None
+        if sched is None:
+            return
+        sched.pause_status = J.PauseStatus.PAUSED if paused else J.PauseStatus.UNPAUSED
+        self.w.jobs.update(int(ref.job_id), new_settings=J.JobSettings(schedule=sched))
+
     def delete(self, ref: DeployedRef) -> None:
         if ref.job_id:
             self.w.jobs.delete(int(ref.job_id))
-        self.w.pipelines.delete(ref.platform_id)
+        if not ref.platform_id.startswith("job:"):
+            self.w.pipelines.delete(ref.platform_id)

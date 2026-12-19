@@ -98,7 +98,11 @@ def build_databricks(
         ),
         publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
         runtime=runtime,
-        pipeline_ops=DatabricksPipelineOps(w, cfg.pipelines.workspace_path),
+        pipeline_ops=DatabricksPipelineOps(
+            w,
+            cfg.pipelines.workspace_path,
+            cfg.databricks.warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
+        ),
         llm_backend=backend or make_backend(cfg, w),
         extras={
             "runner": runner,
