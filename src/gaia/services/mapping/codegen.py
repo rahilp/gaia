@@ -19,7 +19,7 @@ from typing import Any
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetModel
-from gaia.services import items
+from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping.candidates import family
@@ -96,6 +96,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         schema = g.collector.describe(AssetRef.parse(aid))
         by_alias[aliases[aid]] = {c.name for c in schema.columns}
     exprs: dict[str, str] = {}
+    notes: dict[str, str] = {}
     used: set[str] = set()
     warnings: list[str] = []
     driving = None
@@ -113,9 +114,13 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
             )
             continue
         try:
-            q, aliases_used = qualify_expr(str(m["transform_expr"]), by_alias)
-        except ExprError as e:
+            expr = expand_rules(g, project, str(m["transform_expr"]), "mapping", str(m["mapping_id"]))
+            q, aliases_used = qualify_expr(expr, by_alias)
+        except (ExprError, business_rules.RuleNotUsable) as e:
             return [f"{c.name}: {e}"]
+        ruled = business_rules.names_for(g.store, "mapping", str(m["mapping_id"]))
+        if ruled:
+            notes[c.name] = f"Business rules: {', '.join(ruled)}."
         val = items.loads(m.get("validation_json"), {}) or {}
         rtype = str(val.get("result_type") or "")
         exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {c.type.upper()})"
@@ -137,8 +142,11 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         return [f"joins: {e or 'no approved join path'}"]
     keys = [c.name for c in model.business_keys]
     lines = ["WITH src AS (", "  SELECT"]
+    descs = {
+        c.name: " ".join(x for x in (c.description, notes.get(c.name)) if x) or None for c in model.columns
+    }
     sel: list[tuple[str, str | None]] = [
-        (f"{exprs[c.name]} AS {_q(c.name)}", c.description) for c in model.columns
+        (f"{exprs[c.name]} AS {_q(c.name)}", descs[c.name]) for c in model.columns
     ]
     if keys and model.dedupe_business_key:
         schema = g.collector.describe(AssetRef.parse(driving))
@@ -182,11 +190,27 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
         driving,
         select_sql,
         target,
-        [(c.name, c.type, c.description) for c in model.columns],
+        [(c.name, c.type, descs[c.name]) for c in model.columns],
         keys,
         warnings,
         portable,
     )
+
+
+def expand_rules(g: Gaia, project: Project, sql: str, used_by_type: str, used_by_id: str | None) -> str:
+    """``RULE('id')`` -> the rule's SQL over this project's aliases, at the version the use was approved with."""
+    if not business_rules.refs(sql):
+        return sql
+    aliases = {a.lower(): v for a, v in project.aliases().items()}
+
+    def bind(ref: str) -> str:
+        asset, col = ".".join(ref.split(".")[:3]).lower(), ref.split(".")[-1]
+        if asset not in aliases:
+            raise ExprError(f"business rule input {ref} isn't in this project's sources")
+        return colref(aliases[asset], col)
+
+    pins = business_rules.pins(g.store, used_by_type, used_by_id) if used_by_id else None
+    return business_rules.expand_refs(g.store, sql, bind, pins)
 
 
 # --- the code people review --------------------------------------------------------------------------

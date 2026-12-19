@@ -37,6 +37,7 @@ def test_screens_follow_installed_modules(demo) -> None:
         "Review queue",
         "Review item",
         "Asset",
+        "Business rules",
         "Column meanings",
         "Quality",
         "Help",

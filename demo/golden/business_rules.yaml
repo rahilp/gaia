@@ -1,0 +1,12 @@
+# Golden business rules (spec 10.9): what drafting should find in the demo's query history, and the
+# "active member" rule used by acceptance 10.11 #6.
+from_query_history:
+  - { column: gaia_demo.crm.mbr_mstr.MBR_STS_CD, sql_contains: "= 'A'", min_queries: 3 }
+  - { column: gaia_demo.crm.mbr_mstr.MBR_STS_CD, sql_contains: "IN ('A', 'F')", min_queries: 3 }
+library:
+  active-member:
+    statement: "Members with status A or F count as active."
+    rule_type: classification
+    expression_sql: "{status} IN ('A', 'F')"
+    inputs: [{ name: status, term: Member status, column: gaia_demo.crm.mbr_mstr.MBR_STS_CD }]
+    used_by: [mapping, kpi]

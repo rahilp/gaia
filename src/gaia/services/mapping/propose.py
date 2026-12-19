@@ -175,6 +175,13 @@ def validate_sample(
         by_alias.setdefault(s.alias, set()).add(s.column)
         alias_asset[s.alias] = s.asset_id
     try:
+        from gaia.services.business_rules import RuleNotUsable
+        from gaia.services.mapping.codegen import expand_rules
+
+        try:
+            expr = expand_rules(g, project, expr, "mapping", None)
+        except RuleNotUsable as e:
+            raise ExprError(str(e)) from e
         qexpr, used = qualify_expr(expr, by_alias)
         needed = {alias_asset[a] for a in used} - {driving}
         path = join_path(joins, driving, needed)

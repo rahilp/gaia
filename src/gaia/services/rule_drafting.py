@@ -1,0 +1,196 @@
+"""Drafting business rules (spec 10.9 "Where rules come from").
+
+The model reads code the customer points at (legacy SQL, stored procedures, ETL jobs), workshop notes, or
+the logic repeated in query history, and proposes rules. People approve every one (both halves).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+import sqlglot
+from sqlglot import exp
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.business_rules import BusinessRule, RuleInput
+from gaia.domain.contracts import BusinessRulesResponse
+from gaia.domain.enums import ActorType
+from gaia.llm.gateway import AIFailed, BudgetExceeded
+from gaia.llm.templates import render
+from gaia.services import items
+from gaia.services.business_rules import propose_rule, rule_id_for
+from gaia.services.container import Gaia
+from gaia.services.context import SchemaCache
+
+log = logging.getLogger(__name__)
+PURPOSE = "business_rules"
+MIN_REPEATS = 3
+
+
+@dataclass
+class DraftStats:
+    snippets: int = 0
+    proposed: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    llm_calls: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def _columns(g: Gaia, assets: list[str]) -> list[dict[str, Any]]:
+    """Columns the model may bind inputs to, with their approved or proposed meanings."""
+    out = []
+    for aid in assets:
+        meanings = {
+            str(r["column_name"]).lower(): r
+            for r in g.store.select("gaia_column_meanings", {"asset_id": aid, "is_current": True})
+        }
+        for c in g.collector.describe(AssetRef.parse(aid)).columns:
+            m = meanings.get(c.name.lower(), {})
+            out.append(
+                {
+                    "ref": f"{aid}.{c.name}",
+                    "business_name": m.get("business_name"),
+                    "description": m.get("description"),
+                    "data_type": c.data_type,
+                }
+            )
+    return out
+
+
+def repeated_logic(g: Gaia, assets: list[str], min_repeats: int = MIN_REPEATS) -> list[dict[str, Any]]:
+    """Predicates and CASE expressions written again and again in query history, most frequent first."""
+    schemas = SchemaCache(g)
+    seen: Counter[str] = Counter()
+    where: dict[str, str] = {}
+    for aid in assets:
+        ref = AssetRef.parse(aid)
+        schema = schemas.get(aid)
+        cols = {c.name.lower() for c in schema.columns} if schema else set()
+        for rec in g.collector.query_history(ref, g.cfg.context.query_history_days):
+            try:
+                tree = sqlglot.parse_one(rec.statement_text, read="databricks")
+            except sqlglot.errors.ParseError:
+                continue
+            if tree is None:
+                continue
+            nodes: list[exp.Expression] = [w.this for w in tree.find_all(exp.Where)]
+            nodes += list(tree.find_all(exp.Case))
+            for n in nodes:
+                for part in n.flatten() if isinstance(n, exp.And) else [n]:
+                    names = {c.name.lower() for c in part.find_all(exp.Column)}
+                    if not names or not names <= cols:
+                        continue
+                    for c in part.find_all(exp.Column):
+                        c.set("table", None)
+                    text = part.sql(dialect="databricks")
+                    seen[text] += 1
+                    where.setdefault(text, aid)
+    return [{"sql": s, "asset": where[s], "count": n} for s, n in seen.most_common() if n >= min_repeats][:20]
+
+
+def draft_rules(
+    g: Gaia,
+    *,
+    origin: str,
+    text: str | None = None,
+    assets: list[str] | None = None,
+    origin_ref: str | None = None,
+    actor: str = "gaia:rule-drafting",
+    run_id: str | None = None,
+) -> DraftStats:
+    """``origin``: ``existing_code`` or ``workshop_notes`` (with ``text``), or ``query_history``."""
+    if origin not in ("existing_code", "query_history", "workshop_notes"):
+        raise ValueError("draft rules from existing_code, query_history or workshop_notes")
+    stats = DraftStats()
+    assets = assets or [r["asset_id"] for r in g.store.select("gaia_assets", {"in_scope": True})]
+    snippets = repeated_logic(g, assets) if origin == "query_history" else []
+    stats.snippets = len(snippets)
+    if origin == "query_history" and not snippets:
+        return stats
+    if origin != "query_history" and not (text or "").strip():
+        raise ValueError("paste the code or notes to draft rules from")
+    existing = {
+        str(r.get("expression_sql") or "").lower()
+        for r in g.store.select("gaia_business_rules", {"is_current": True})
+    }
+    columns = _columns(g, assets)[:300]
+    ctx: dict[str, Any] = {
+        "origin": origin,
+        "text": (text or "")[:20000],
+        "snippets": snippets,
+        "columns": columns,
+        "existing_rules": [
+            {"name": r["name"], "statement": r["statement"]}
+            for r in g.store.select("gaia_business_rules", {"is_current": True})
+        ],
+    }
+    gateway = g.gateway(run_id=run_id, module="core")
+    try:
+        resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), BusinessRulesResponse)
+        stats.llm_calls += 1
+    except (AIFailed, BudgetExceeded) as e:
+        stats.errors.append(str(e))
+        return stats
+    known = {str(c["ref"]).lower(): str(c["ref"]) for c in columns}
+    for d in resp.rules:
+        bad = [i.column for i in d.inputs if i.column and i.column.lower() not in known]
+        if bad:  # never accept invented columns
+            stats.skipped.append(f"{d.name}: unknown columns {bad}")
+            continue
+        if (d.expression_sql or "").lower() in existing or items.get_current(
+            g.store, "business_rule", rule_id_for(d.name)
+        ):
+            stats.skipped.append(f"{d.name}: already in the library")
+            continue
+        rule = BusinessRule(
+            name=d.name,
+            statement=d.statement,
+            rule_type=d.rule_type,
+            expression_sql=d.expression_sql,
+            inputs=[
+                RuleInput(name=i.name, term=i.term, column=known.get((i.column or "").lower()))
+                for i in d.inputs
+            ],
+            origin=origin,
+            origin_ref=origin_ref or (d.source_excerpt or "")[:500] or None,
+        )
+        if rule.problems():
+            stats.skipped.append(f"{d.name}: {'; '.join(rule.problems())}")
+            continue
+        snippet = next((s for s in snippets if s["sql"].lower() in (d.source_excerpt or "").lower()), None)
+        ev = [f"drafted from {origin.replace('_', ' ')}"]
+        if snippet:
+            ev.append(f"the same logic appears in {snippet['count']} queries: {snippet['sql']}")
+        elif d.source_excerpt:
+            ev.append(f"source: {d.source_excerpt[:200]}")
+        row = propose_rule(
+            g.store,
+            rule,
+            actor=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+            actor_type=ActorType.AI,
+            confidence=d.confidence,
+            evidence=ev,
+            rationale=d.rationale,
+        )
+        from gaia.services.ownership import reviewer_for
+
+        if row.get("asset_id"):
+            g.store.update(
+                "gaia_business_rules",
+                {"assigned_to": reviewer_for(g, str(row["asset_id"]))},
+                {"rule_id": row["rule_id"], "version": row["version"]},
+            )
+        stats.proposed.append(str(row["rule_id"]))
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.SERVICE,
+        entity_type="business_rule",
+        entity_id="*",
+        action=f"draft:{origin}",
+        after={"proposed": stats.proposed, "skipped": stats.skipped},
+    )
+    return stats
