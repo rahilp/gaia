@@ -395,7 +395,7 @@ def write_joins(
                 if e.fan_out
                 else f"Keep every {lt} row; bring in {rt} ({e.cardinality.replace('_', ' ')})."
             ),
-            "branch_id": None,
+            "branch_id": project.item_prefix if project.branch else None,
             "keys_json": items.dumps([list(k) for k in e.keys]),
             "join_filter_sql": e.join_filter,
             "row_impact_json": items.dumps(e.row_impact()),

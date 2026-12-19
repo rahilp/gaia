@@ -30,11 +30,11 @@ REPEAT_SHARE = 0.05  # below this, repeats are duplicates to collapse (D-021), n
 
 
 def branch_id(project: Project) -> str:
-    return f"{project.project_id}:main"
+    return f"{project.project_id}:{project.branch or 'main'}"
 
 
 def aggregation_id(project: Project) -> str:
-    return f"{project.project_id}:main:aggregate"
+    return f"{branch_id(project)}:aggregate"
 
 
 def _numeric(typ: str) -> bool:
@@ -72,11 +72,11 @@ def key_repeats(
 ) -> tuple[int, int]:
     """(rows, distinct values of ``columns``) in the table, after ``where`` (unqualified conditions)."""
     t = g.engine.table_name(AssetRef.parse(asset_id))
-    w = " AND ".join([f"{_q(c)} IS NOT NULL" for c in columns] + [f"({x})" for x in where or []])
-    row = g.engine.sql(
-        f"SELECT COUNT(*) AS n, COUNT(DISTINCT {', '.join(_q(c) for c in columns)}) AS d FROM {t}"
-        + (f" WHERE {w}" if w else "")
-    )[0]
+    w = " AND ".join(
+        [f"COALESCE({', '.join(_q(c) for c in columns)}) IS NOT NULL"] + [f"({x})" for x in where or []]
+    )
+    key = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({_q(c)} AS STRING), '<null>')" for c in columns) + ")"
+    row = g.engine.sql(f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key}) AS d FROM {t} WHERE {w}")[0]
     return int(row["n"] or 0), int(row["d"] or 0)
 
 
@@ -85,10 +85,11 @@ def coarser(rows: int, distinct: int) -> bool:
 
 
 def _mappings(g: Gaia, project: Project) -> dict[str, dict[str, Any]]:
+    branch = project.item_prefix if project.branch else None
     return {
         str(m["target_column"]).lower(): m
         for m in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True})
-        if m["status"] in LIVE
+        if m["status"] in LIVE and m.get("branch_id") == branch
     }
 
 
@@ -255,7 +256,7 @@ def propose_grain(
         "source_system": AssetRef.parse(driving).schema_,
         "driving_asset": driving,
         "sources_json": items.dumps(project.sources),
-        "key_prefix": None,
+        "key_prefix": project.branch.upper() if project.branch else None,
         "grain": drv_stmt,
         "grain_keys_json": items.dumps(drv_keys),
         "status": routing.status.value,

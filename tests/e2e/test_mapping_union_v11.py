@@ -1,0 +1,127 @@
+"""Combining systems and precedence (spec 10.8 #5, #6; acceptance 10.11 #1)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from gaia.domain import Actor, load_config
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.services.mapping.codegen import build_plan, validate
+from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.propose import propose
+from gaia.services.mapping.union import union_branches
+from gaia.services.review import ReviewService
+
+pytestmark = pytest.mark.spark
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
+TARGET = """target: customer_master
+description: One row per customer across both ERPs.
+key_collision: crosswalk
+columns:
+  - {name: customer_key, type: string, required: true, business_key: true, description: "Customer number"}
+  - {name: customer_name, type: string, description: "Customer name"}
+  - {name: region, type: string, description: "Sales region"}
+  - {name: email, type: string, description: "Customer email address"}
+"""
+TABLES = {
+    "gaia_mappings": ("mapping", "mapping_id"),
+    "gaia_map_filters": ("map_filter", "filter_id"),
+    "gaia_map_branches": ("map_branch", "branch_id"),
+}
+
+
+@pytest.fixture(scope="module")
+def ug(tmp_path_factory, demo_data):
+    import conftest
+
+    data = tmp_path_factory.mktemp("union_data")
+    shutil.copytree(demo_data, data, dirs_exist_ok=True)
+    cfg = load_config(conftest.DEMO_CONFIG)
+    cfg.scope.include.append("gaia_demo.erp2.*")
+    g = build_local(cfg, data)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "mapping")
+    create_project(g, "customer_master", TARGET, ["gaia_demo.erp.cust", "gaia_demo.erp2.cust_hdr"], "eng")
+    stats = propose(g, ["customer_master"])
+    assert not stats.errors
+    rs = ReviewService(g.store)
+    for table, (kind, idc) in TABLES.items():
+        for r in g.store.select(table, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
+                rs.approve(kind, r[idc], ADMIN)
+    return g, rs, load_project(g, "customer_master")
+
+
+def _gold() -> dict:
+    return yaml.safe_load((ROOT / "demo/golden/mapping.yaml").read_text())["v11"]["customer_master"]
+
+
+def test_one_branch_per_system_with_collision_free_keys(ug):
+    g, _, project = ug
+    gold = _gold()
+    assert [b.branch for b in union_branches(g, project)] == gold["systems"]
+    key = g.store.select(
+        "gaia_mappings", {"mapping_id": f"{project.project_id}:erp2:customer_key", "is_current": True}
+    )[0]
+    assert key["transform_expr"].startswith(f"COALESCE(cust_hdr.{gold['crosswalk']['column']}")
+    assert f"{gold['crosswalk']['matched']} of {gold['crosswalk']['matched']}" in key["evidence_json"]
+
+
+def test_precedence_per_conflicting_column_blocks_until_the_owner_decides(ug):
+    g, rs, project = ug
+    gold = _gold()["precedence"]
+    rows = {r["target_column"]: r for r in g.store.select("gaia_map_precedence", {"is_current": True})}
+    assert {c: (r["strategy"], json.loads(r["system_order_json"])) for c, r in rows.items()} == {
+        c: (v["strategy"], v["order"]) for c, v in gold.items()
+    }
+    assert rows["customer_name"]["conflicts"] > 0 and rows["customer_name"]["status"] == "needs_owner"
+    blocked = build_plan(g, project)
+    assert isinstance(blocked, list) and all(p.startswith("precedence:") for p in blocked)
+    for r in rows.values():
+        rs.approve("map_precedence", r["precedence_id"], ADMIN)
+
+
+def test_union_has_no_duplicate_keys_and_reconciles(ug):
+    g, _, project = ug
+    gold = _gold()
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    assert ("_source_system", "string", "Source systems this row was built from") in plan.columns
+    report = validate(g, plan)
+    assert report["status"] == "passed", report["checks"]
+    assert report["checks"]["business_key_unique"]["rows"] == gold["target_rows"]
+    per = g.engine.sql(
+        f"SELECT SUM(CASE WHEN _source_system LIKE '%erp2%' THEN 1 ELSE 0 END) AS erp2, "
+        f"SUM(CASE WHEN concat(',', _source_system, ',') LIKE '%,erp,%' THEN 1 ELSE 0 END) AS erp "
+        f"FROM ({plan.select_sql}) t"
+    )[0]
+    assert {k: int(v) for k, v in per.items()} == gold["rows_from"]
+    # system of record: a conflicting name keeps the erp spelling
+    clash = g.engine.sql(
+        "SELECT c.CUST_NO, c.CUST_NM FROM `erp`.`cust` c JOIN `erp2`.`cust_hdr` h ON h.LEGACY_CUST_NO = c.CUST_NO "
+        "WHERE h.CUST_NAME <> c.CUST_NM AND h.IS_TEST = 'N' LIMIT 1"
+    )[0]
+    got = g.engine.sql(
+        f"SELECT customer_name FROM ({plan.select_sql}) t WHERE customer_key = '{clash['CUST_NO']}'"
+    )
+    assert got[0]["customer_name"] == clash["CUST_NM"]
+
+
+def test_most_recent_strategy_orders_by_change_time(ug):
+    g, rs, project = ug
+    pid = f"{project.project_id}:region"
+    rs.change("map_precedence", pid, ADMIN, edits={"strategy": "most_recent"})
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list)
+    assert "ORDER BY _gaia_ts DESC NULLS LAST" in plan.select_sql

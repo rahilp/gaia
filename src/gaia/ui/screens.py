@@ -962,6 +962,12 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
             _guard(m.revise_join, join_id, join_type=jt, join_filter_sql=flt)
 
 
+PRECEDENCE = {
+    "system_of_record": "System of record first, others fill gaps",
+    "most_recent": "Most recently changed value",
+    "most_complete": "First system that has a value",
+}
+
 GLOSSARY_KIND = {"column": "Column meaning", "kpi": "KPI", "glossary": "Business term"}
 
 
@@ -1722,6 +1728,8 @@ def _card(r: dict[str, Any]) -> str:
             )
     elif t == "mapping":
         title = e(f"{r.get('target_entity')}.{r.get('target_column')}")
+        if r.get("branch_id"):
+            title += f" <span class='gaia-chip'>from {e(str(r['branch_id']).rsplit(':', 1)[-1])}</span>"
         body = f"<code>{e(str(r.get('transform_expr') or r.get('transform_type') or ''))}</code>"
         srcs = json.loads(r.get("source_refs_json") or "[]")
         if srcs:
@@ -1739,6 +1747,17 @@ def _card(r: dict[str, Any]) -> str:
         body = e(str(r.get("grain") or ""))
         sub = [e(str(r.get("target_entity") or ""))]
         meta.append(e(str(r.get("rationale") or "")))
+    elif t == "map_precedence":
+        title = f"Which system wins for {e(str(r.get('target_column') or ''))}"
+        order = json.loads(r.get("system_order_json") or "[]")
+        body = e(PRECEDENCE.get(str(r.get("strategy")), str(r.get("strategy")))) + (
+            ": " + " → ".join(e(str(x)) for x in order) if order else ""
+        )
+        sub = [e(str(r.get("target_entity") or ""))]
+        if r.get("keys_compared"):
+            meta.append(
+                f"{int(r.get('conflicts') or 0):,} of {int(r['keys_compared']):,} shared keys disagree"
+            )
     elif t == "map_filter":
         title = e(str(r.get("description") or "Row filter"))
         body = f"<code>{e(str(r.get('filter_sql') or ''))}</code>"
@@ -2309,7 +2328,11 @@ def mapping_workbench() -> None:
             "Approve each column's source and each join. Required columns Gaia couldn't map go to their owner. "
             "Open <b>Details</b> to change a transform before approving."
         )
-        _review_list(m, ["mapping", "map_join", "map_branch", "map_filter", "map_aggregation"], "wiz_map")
+        _review_list(
+            m,
+            ["mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence"],
+            "wiz_map",
+        )
         if pid and m.can_run_jobs():
             with st.popover("Add a row filter", icon=":material/filter_alt:"):
                 srcs = json.loads(m.project(pid).get("sources_json") or "[]")

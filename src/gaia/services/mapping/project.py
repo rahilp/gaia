@@ -21,10 +21,19 @@ class Project:
     model: TargetModel
     sources: list[str]  # asset ids
     created_by: str
+    branch: str | None = None  # source system of a union branch (spec 10.8 #5); None = one branch
 
     @property
     def entity(self) -> str:
         return self.model.target
+
+    @property
+    def item_prefix(self) -> str:
+        """Prefix of this branch's item ids: the project id, plus the system for a union branch."""
+        return f"{self.project_id}:{self.branch}" if self.branch else self.project_id
+
+    def for_branch(self, system: str, sources: list[str]) -> Project:
+        return Project(self.project_id, self.name, self.model, sources, self.created_by, system)
 
     def aliases(self) -> dict[str, str]:
         """asset_id -> SQL alias: the table name, or schema_table when two sources share a table name."""
