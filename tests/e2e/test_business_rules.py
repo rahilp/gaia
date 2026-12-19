@@ -214,7 +214,8 @@ def test_drafts_rules_from_query_history_and_notes(rg) -> None:
     import yaml
 
     golden = yaml.safe_load((ROOT / "demo/golden/business_rules.yaml").read_text())["from_query_history"]
-    drafted_rows = [items.get_current(rg.store, "business_rule", r) for r in stats.proposed]
+    # drafted now, or already in the library (drafting skips duplicates)
+    drafted_rows = rg.store.select("gaia_business_rules", {"is_current": True})
     for want in golden:
         assert any(
             want["sql_contains"] in str(r["expression_sql"]) and want["column"] in str(r["inputs_json"])
