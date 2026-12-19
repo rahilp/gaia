@@ -200,6 +200,8 @@ BUSY = {
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
+    "define_kpi": "Checking the calculation on the table…",
+    "cancel_job": "Cancelling…",
     "approve": "Approving…",
     "approve_confident": "Approving the confident items…",
     "bulk_approve": "Approving the confident items…",
@@ -436,7 +438,13 @@ JOB_TITLES = {
     "gaia-pipe-precheck": "Pipeline source check",
 }
 
-STATUS_WORD = {"succeeded": "Finished", "failed": "Failed", "running": "Running", "partial": "Partly done"}
+STATUS_WORD = {
+    "succeeded": "Finished",
+    "failed": "Failed",
+    "running": "Running",
+    "partial": "Partly done",
+    "cancelled": "Cancelled",
+}
 
 
 MODULE_LABEL = {
@@ -1582,9 +1590,34 @@ def run_screen() -> None:
                     st.caption(j.what)
                     if st.button("Run now", key=f"run_{j.job}", icon=":material/play_arrow:"):
                         _start(m, j.job, j.label)
+    _running(m)
     with st.container(border=True):
         st.markdown("**Recent runs**")
         _runs_table(m.recent_runs())
+
+
+def _running(m: AppModel) -> None:
+    """Jobs running now, each with Cancel (engineers and admins)."""
+    rows = m.running_jobs()
+    if not rows:
+        return
+    with st.container(border=True):
+        st.markdown("**Running now**")
+        for r in rows:
+            job = str(r["job"])
+            c = st.columns([4, 1], vertical_alignment="center")
+            c[0].markdown(
+                f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
+                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC</span>",
+                unsafe_allow_html=True,
+            )
+            if m.can_run_jobs():
+                with c[1].popover("Cancel", icon=":material/stop_circle:", width="stretch"):
+                    st.caption("Stops the job. Work it already saved stays; run it again later to finish.")
+                    if st.button("Cancel the job", key=f"cancel_{job}", type="primary"):
+                        n = _guard(m.cancel_job, job)
+                        if n is not None:
+                            _done("Cancelled." if n else "Cleared: it had already stopped.")
 
 
 def _start(m: Any, job: str, label: str) -> None:
@@ -2351,9 +2384,12 @@ def _last_run_line(m: AppModel, job: str) -> None:
     if not r:
         st.caption("Not run yet.")
         return
-    status = {"succeeded": "✅ finished", "failed": "❌ failed", "running": "⏳ running"}.get(
-        str(r["status"]), str(r["status"])
-    )
+    status = {
+        "succeeded": "✅ finished",
+        "failed": "❌ failed",
+        "running": "⏳ running",
+        "cancelled": "⏹ cancelled",
+    }.get(str(r["status"]), str(r["status"]))
     st.caption(f"Last run: {status} · started {str(r['started_at'])[:16].replace('T', ' ')} UTC")
     if r["status"] == "failed" and r.get("error"):
         with st.expander("What went wrong"):
@@ -2859,10 +2895,25 @@ def kpi_library() -> None:
             st.success("Nothing is waiting for you here.", icon=":material/task_alt:")
         for cand in lib["candidates"]:
             _certify(m, cand)
+        if lib["turned_down"]:
+            with st.expander(f"Turned down ({len(lib['turned_down'])})"):
+                for cand in lib["turned_down"]:
+                    c = st.columns([4, 1], vertical_alignment="center")
+                    c[0].markdown(
+                        f"**{html.escape(str(cand['kpi_name']))}** · {html.escape(str(cand.get('review_note') or ''))}"
+                    )
+                    if (
+                        c[1].button("Reopen", key=f"kcreo_{cand['candidate_id']}")
+                        and _guard(m.reopen_item, "kpi_candidate", str(cand["candidate_id"]), "reopened")
+                        is not None
+                    ):
+                        _RUN.clear()
+                        st.rerun()
 
     def library() -> None:
         _why("Certified KPIs, published to the catalog as metric views so every tool uses the same numbers.")
         _review_list(m, ["kpi"], "wiz_kpi")
+        _new_kpi(m)
         live = [k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")]
         if not live:
             st.caption("No certified KPIs yet.")
@@ -3090,12 +3141,63 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
             if name:
                 choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-        if (
-            choices
-            and st.button("Certify", key=f"c_{cand['candidate_id']}", type="primary")
-            and _guard(m.certify, cand["candidate_id"], choices)
-        ):
+        c = st.columns([1, 1, 4])
+        if c[0].button(
+            "Certify", key=f"c_{cand['candidate_id']}", type="primary", disabled=not choices
+        ) and _guard(m.certify, cand["candidate_id"], choices):
             _done("Certified.")
+        if not cand.get("unfinished"):
+            with c[1].popover("Not a KPI"):
+                reason = st.text_input(
+                    "Why not?", key=f"nk_{cand['candidate_id']}", placeholder="e.g. a one-off analysis query"
+                )
+                if st.button("Remove it", key=f"nkb_{cand['candidate_id']}"):
+                    if not reason.strip():
+                        st.error("Say why, so others know.")
+                    elif _guard(m.reject, "kpi_candidate", cand["candidate_id"], reason):
+                        _done("Removed. Reopen it under Choose if you change your mind.")
+
+
+def _new_kpi(m: AppModel) -> None:
+    """A KPI Gaia didn't find: written by hand, checked against the table, then certified by its owner."""
+    tables = m.kpi_tables()
+    if not tables:
+        return
+    with st.expander("Add a KPI by hand", icon=":material/add_chart:"):
+        st.caption(
+            "For a KPI Gaia didn't find in query history. Gaia checks the calculation runs on the table. "
+            "It waits for the table's business owner, unless you are that owner."
+        )
+        asset = st.selectbox("Table", tables, format_func=_short, key="nkpi_asset")
+        c = st.columns(2)
+        name = c[0].text_input("Name", key="nkpi_name", placeholder="e.g. Net revenue")
+        sql = c[1].text_input("Calculation", key="nkpi_sql", placeholder="e.g. SUM(net_amount)")
+        cols = m.kpi_columns(asset)
+        dims = st.multiselect(
+            "Slice it by (optional)", list(cols), format_func=lambda x: cols[x], key="nkpi_dims"
+        )
+        definition = st.text_area(
+            "What it means", key="nkpi_def", placeholder="Revenue after returns and discounts, by order date."
+        )
+        if st.button("Add KPI", type="primary", key="nkpi_go"):
+            missing = [
+                w
+                for w, v in (("a name", name), ("the calculation", sql), ("what it means", definition))
+                if not v.strip()
+            ]
+            if missing:
+                st.error("Add " + ", ".join(missing) + ".")
+                return
+            row = _guard(m.define_kpi, name, asset, sql, definition, dims)
+            if row is not None:
+                for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
+                    st.session_state.pop(k, None)
+                _RUN.clear()
+                _done(
+                    "Certified."
+                    if row.get("status") in ("approved", "published")
+                    else "Added. It waits for the business owner."
+                )
 
 
 def _lines(text: str) -> list[str]:

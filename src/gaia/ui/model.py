@@ -106,6 +106,13 @@ def publish_reason(error: str) -> str:
     return text[:300]
 
 
+# The platform jobs a recorded job may be running in, in the order to try: some run as a task of another job.
+PLATFORM_JOBS = {
+    "gaia-core-profile": ["gaia-core-discover"],
+    "gaia-core-infer-meanings": ["gaia-core-infer-meanings", "gaia-core-discover"],
+    "gaia-dq-monitor": ["gaia-dq-run"],
+}
+
 RUNNABLE_JOBS = [
     RunnableJob(
         "gaia-core-discover",
@@ -627,6 +634,59 @@ class AppModel:
         )
         return run_id
 
+    def running_jobs(self) -> list[Row]:
+        """Jobs Gaia has recorded as running, newest first, one row per job."""
+        rows = self.g.store.select("gaia_runs", {"status": "running"}, order_by="started_at DESC")
+        seen: dict[str, Row] = {}
+        for r in rows:
+            seen.setdefault(str(r["job"]), r)
+        return list(seen.values())
+
+    def cancel_job(self, job: str) -> int:
+        """Stop a running job: cancel its platform runs and mark Gaia's record. Returns runs cancelled.
+
+        A job whose process died also shows as running forever; cancelling clears that too."""
+        if not self.can_run_jobs():
+            raise PermissionError("engineers and admins can cancel Gaia jobs")
+        cancel = getattr(self.g.runtime, "cancel_job", None)
+        n, found, stopped = 0, False, None
+        for pj in PLATFORM_JOBS.get(job, [job]):
+            got = cancel(pj) if callable(cancel) else 0
+            found = found or got is not None
+            if got:
+                n, stopped = int(got), pj
+                break
+        if self.g.cfg.adapter == "databricks" and not found:
+            raise ValueError(
+                f"Gaia can't tell which Databricks job runs {job}. Cancel it under Jobs & Pipelines in Databricks."
+            )
+        # mark the record, and the other steps of the platform run that was stopped
+        names = {
+            job,
+            *([stopped] if stopped else []),
+            *[c for c, ps in PLATFORM_JOBS.items() if stopped in ps],
+        }
+        now = items.now()
+        why = (
+            f"Cancelled by {self.actor.name}" if n else f"Not running any more; cleared by {self.actor.name}"
+        )
+        for name in names:
+            self.g.store.update(
+                "gaia_runs",
+                {"status": "cancelled", "ended_at": now, "error": why},
+                {"job": name, "status": "running"},
+            )
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=job,
+            action="cancel",
+            after={"platform_job": stopped, "platform_runs": n},
+        )
+        return n
+
     def recent_runs(self, limit: int = 25) -> list[Row]:
         return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
 
@@ -1072,7 +1132,7 @@ class AppModel:
         ]
         if after:
             first = after[-1]  # the earliest Gaia run since the request
-            if first["status"] == "failed":
+            if first["status"] in ("failed", "cancelled"):
                 out["state"] = "failed"
                 out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
             elif not platform:
@@ -1090,6 +1150,7 @@ class AppModel:
         kpis = s.select("gaia_kpis", {"is_current": True}, order_by="name")
         return {
             "kpis": kpis,
+            "turned_down": s.select("gaia_kpi_candidates", {"is_current": True, "status": "rejected"}),
             "candidates": [
                 *s.select("gaia_kpi_candidates", {"is_current": True, "status": ["proposed", "needs_owner"]}),
                 *self.unfinished_candidates(kpis),
@@ -1102,7 +1163,10 @@ class AppModel:
         """Candidates approved without a version being certified, so no KPI came of them (D-065)."""
         if kpis is None:
             kpis = self.g.store.select("gaia_kpis", {"is_current": True})
-        made = {str(k.get("proposed_by") or "").removeprefix("candidate:") for k in kpis}
+        made = {  # any version: a KPI later rewritten by hand still came from its candidate
+            str(k.get("proposed_by") or "").removeprefix("candidate:")
+            for k in [*kpis, *self.g.store.select("gaia_kpis", {"is_current": False})]
+        }
         rows = self.g.store.select("gaia_kpi_candidates", {"is_current": True, "status": "approved"})
         return [{**r, "unfinished": True} for r in rows if r["candidate_id"] not in made]
 
@@ -1187,6 +1251,31 @@ class AppModel:
         from gaia.services.semantics.decide import withdraw_kpi
 
         return withdraw_kpi(self.g, self.review, kpi_id, self.actor, reason)
+
+    def can_define_kpi(self, asset: str | None = None) -> bool:
+        return bool(self.roles(asset) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
+
+    def kpi_tables(self) -> list[str]:
+        """Tables this person may add a KPI to."""
+        return [a for a in self.assets() if self.can_define_kpi(a)]
+
+    def define_kpi(
+        self, name: str, source_asset: str, expression_sql: str, definition: str, dimensions: list[str]
+    ) -> Row:
+        from gaia.services.semantics.decide import define_kpi
+
+        if not self.can_define_kpi(source_asset):
+            raise PermissionError(f"you need the engineer or owner role on {source_asset} to add a KPI to it")
+        return define_kpi(
+            self.g,
+            self.review,
+            self.actor,
+            name=name,
+            source_asset=source_asset,
+            expression_sql=expression_sql,
+            definition=definition,
+            dimensions=dimensions,
+        )
 
     def certify(self, candidate_id: str, choices: list[Any], note: str | None = None) -> list[Row]:
         from gaia.services.semantics.decide import certify

@@ -169,6 +169,11 @@ class LocalRuntime:
         self.triggered.append((job_name, params))
         return f"local-{len(self.triggered)}"
 
+    def cancel_job(self, job_name: str) -> int | None:
+        """Locally jobs run in the caller's process; there is nothing to stop."""
+        self.cancelled = [*getattr(self, "cancelled", []), job_name]
+        return 0
+
     def run_status(self, run_id: str) -> dict[str, str] | None:
         """Locally nothing runs a triggered job; GAIA's own run records give the state."""
         return None

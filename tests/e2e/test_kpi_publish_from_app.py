@@ -177,3 +177,78 @@ def test_text_after_a_column_name_is_a_note_only_when_it_looks_like_one(rest, no
     from gaia.services.semantics.decide import _is_note
 
     assert _is_note(rest) is note
+
+
+ENGINEER = Actor(name="eng@crunchyfit.example", groups=["data-engineers@crunchyfit.example"])
+TXN = "gaia_demo.pos.txn_hdr"
+
+
+def test_a_kpi_written_by_hand(kg) -> None:
+    eng = AppModel(kg, ENGINEER)
+    with pytest.raises(ValueError):
+        eng.define_kpi("Gross sales", TXN, "AMT", "Sales before refunds.", [])  # not an aggregate
+    row = eng.define_kpi("Gross sales", TXN, "SUM(AMT)", "Sales before refunds.", ["C_O_D"])
+    assert row["status"] == "proposed" and row["assigned_role"] == "owner"  # waits for the owner
+    again = eng.define_kpi("Gross sales", TXN, "SUM(AMT)", "Sales before refunds and returns.", [])
+    assert again["status"] == "proposed" and int(again["version"]) == 2  # the author fixes their draft
+    with pytest.raises(ValueError):
+        AppModel(kg, FINANCE).define_kpi("Gross sales", TXN, "SUM(AMT)", "someone else's", [])
+    with pytest.raises(PermissionError):
+        AppModel(kg, CRM).define_kpi("Basket", TXN, "SUM(AMT)", "not their table", [])
+    assert TXN not in AppModel(kg, CRM).kpi_tables()
+    fin = AppModel(kg, FINANCE)
+    done = fin.approve("kpi", row["kpi_id"])
+    assert (
+        done["status"] in ("approved", "published") and done["certified_at"] and done["owner"] == FINANCE.name
+    )
+    own = fin.define_kpi("Refunds", TXN, "SUM(RFND_AMT)", "Money given back.", [])
+    assert (
+        own["status"] in ("approved", "published") and own["owner"] == FINANCE.name
+    )  # the owner certifies it at once
+
+
+def test_a_found_kpi_can_be_turned_down(kg) -> None:
+    m = AppModel(kg, CRM)
+    base = kg.store.select("gaia_kpi_candidates", {"candidate_id": ACTIVE, "is_current": True})[0]
+    cid = "gaia_demo.crm.mbr_mstr:one_off_count"
+    kg.store.insert(
+        "gaia_kpi_candidates",
+        [{**base, "candidate_id": cid, "kpi_name": "One-off count", "status": "proposed", "version": 1}],
+    )
+    assert cid in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
+    m.reject("kpi_candidate", cid, "a one-off analysis, not a KPI")
+    lib = m.kpi_library()
+    assert cid not in {c["candidate_id"] for c in lib["candidates"]}
+    assert cid in {c["candidate_id"] for c in lib["turned_down"]}
+    m.reopen_item("kpi_candidate", cid, "reopened")
+    assert cid in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
+
+
+def test_cancel_a_running_job(kg) -> None:
+    kg.store.insert(
+        "gaia_runs",
+        [{"run_id": "r-stuck", "module": "core", "job": "gaia-core-profile", "status": "running",
+          "started_at": items.now(), "ended_at": None, "stats_json": None, "error": None}],
+    )  # fmt: skip
+    viewer = AppModel(kg, Actor(name="someone@x.example"))
+    with pytest.raises(PermissionError):
+        viewer.cancel_job("gaia-core-profile")
+    eng = AppModel(kg, ENGINEER)
+    assert "gaia-core-profile" in {r["job"] for r in eng.running_jobs()}
+    eng.cancel_job("gaia-core-profile")
+    assert kg.runtime.cancelled[-1] == "gaia-core-discover"  # the platform job that runs profiling
+    assert not eng.running_jobs()
+    row = kg.store.select("gaia_runs", {"run_id": "r-stuck"})[0]
+    assert row["status"] == "cancelled" and "eng@" in row["error"]
+
+
+def test_cancel_meanings_tries_its_own_job_then_discovery(kg) -> None:
+    kg.store.insert(
+        "gaia_runs",
+        [{"run_id": "r-infer", "module": "core", "job": "gaia-core-infer-meanings", "status": "running",
+          "started_at": items.now(), "ended_at": None, "stats_json": None, "error": None}],
+    )  # fmt: skip
+    before = len(getattr(kg.runtime, "cancelled", []))
+    AppModel(kg, ENGINEER).cancel_job("gaia-core-infer-meanings")
+    assert kg.runtime.cancelled[before:] == ["gaia-core-infer-meanings", "gaia-core-discover"]
+    assert kg.store.select("gaia_runs", {"run_id": "r-infer"})[0]["status"] == "cancelled"

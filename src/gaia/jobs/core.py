@@ -54,14 +54,14 @@ def run_job(g: Gaia, module: str, job: str, fn: Callable[[str], T], *, notify: b
                 "ended_at": items.now(),
                 "error": "".join(traceback.format_exception(e))[-4000:],
             },
-            {"run_id": run_id},
+            {"run_id": run_id, "status": "running"},
         )
         raise
     stats = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result  # type: ignore[arg-type]
     g.store.update(
         "gaia_runs",
         {"status": "succeeded", "ended_at": items.now(), "stats_json": json.dumps(stats, default=str)},
-        {"run_id": run_id},
+        {"run_id": run_id, "status": "running"},  # someone may have cancelled it meanwhile
     )
     if notify:
         from gaia.services.notify import after_job

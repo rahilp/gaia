@@ -262,3 +262,71 @@ def withdraw_kpi(g: Gaia, rv: ReviewService, kpi: str, actor: Actor, reason: str
         extra={"review_note": reason or "withdrawn", "reviewer": actor.name, "reviewed_at": items.now()},
         check=False,
     )
+
+
+def define_kpi(
+    g: Gaia,
+    rv: ReviewService,
+    actor: Actor,
+    *,
+    name: str,
+    source_asset: str,
+    expression_sql: str,
+    definition: str,
+    dimensions: list[Any] | None = None,
+) -> Row:
+    """A KPI written by hand, not found by Gaia. It waits for the table's business owner, unless the person
+    writing it may approve it themselves, in which case it is certified now."""
+    name = name.strip()
+    if not name:
+        raise ValueError("give the KPI a name")
+    if not definition.strip():
+        raise ValueError("say what the KPI means in plain words")
+    if not g.store.select("gaia_assets", {"asset_id": source_asset}):
+        raise ValueError(f"{source_asset} isn't a table Gaia knows; pick one from the list")
+    kid = kpi_id(source_asset, name)
+    current = items.get_current(g.store, "kpi", kid)
+    replaceable = (Status.REJECTED.value, Status.RETIRED.value)
+    own_draft = (
+        current is not None
+        and current.get("status") == Status.PROPOSED.value
+        and str(current.get("proposed_by")) == f"user:{actor.name}"
+    )  # the author fixing their own proposal before the owner sees it
+    if current is not None and current.get("status") not in replaceable and not own_draft:
+        raise ValueError(f"{name} already exists on this table; change it in the library instead")
+    sql = check_measure(g, source_asset, expression_sql)
+    dims = clean_dimensions(g, source_asset, list(dimensions or []))
+    row: Row = {
+        "kpi_id": kid,
+        "name": name,
+        "business_definition": definition.strip(),
+        "expression_sql": sql,
+        "expression_dax": None,
+        "source_asset": source_asset,
+        "dimensions_json": items.dumps(dims),
+        "owner": None,
+        "certified_at": None,
+        "status": Status.PROPOSED.value,
+        "confidence": 1.0,
+        "evidence_json": items.dumps([f"written by hand by {actor.name}"]),
+        "rationale": None,
+        "proposed_by": f"user:{actor.name}",
+        "proposed_at": items.now(),
+        "assigned_role": Role.OWNER.value,
+        "assigned_to": None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    new = items.add_version(
+        g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
+    )
+    try:
+        rv._require(actor, new, "kpi", action="approve")
+    except PermissionError:
+        return new  # waits in the review queue for the owner
+    rv.approve("kpi", kid, actor, note="written and certified by hand")
+    return items.get_current(g.store, "kpi", kid) or new
