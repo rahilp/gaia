@@ -6,7 +6,7 @@ import difflib
 import re
 from dataclasses import dataclass, field
 
-from gaia.domain.intent import MAX_OBJECTS, ObjRef
+from gaia.domain.intent import MAX_OBJECTS, ObjKind, ObjRef
 from gaia.services.intent.catalog import Catalog, norm
 from gaia.services.intent.parse import ParsedIntent
 
@@ -16,6 +16,15 @@ STOP = {
     "table", "tables", "data", "make", "sure", "build", "clean", "every", "each", "is", "are", "be", "it",
     "new", "into", "that", "this", "these", "those", "what", "why", "how", "when", "do", "does", "has", "have",
 }  # fmt: skip
+
+
+DOTTED = re.compile(r"^[A-Za-z_]\w+\.[A-Za-z_]\w+(\.[A-Za-z_]\w+)?$")
+
+
+def _outside(name: str) -> ObjRef:
+    """A `schema.table` or `catalog.schema.table` Gaia hasn't discovered: offer to add it to scope."""
+    kind: ObjKind = "table" if name.count(".") == 2 else "schema"
+    return ObjRef(kind, name.lower(), name.lower(), in_scope=False)
 
 
 @dataclass
@@ -51,15 +60,21 @@ def resolve(parsed: ParsedIntent, cat: Catalog, *, plain_words: bool = True) -> 
             add(hits[0])
         elif hits:
             res.ambiguous[name] = hits[:5]
+        elif DOTTED.match(name):
+            add(_outside(name))
         else:
             res.unknown[name] = nearest(name, cat)
-    if plain_words:
-        for phrase in candidates_in_text(parsed.clean_text, cat):
-            hits = match(phrase, cat, exact_only=True)
-            if len(hits) == 1:
-                add(hits[0])
-            elif len(hits) > 1 and not any(h.ref in picked for h in hits):
-                res.ambiguous.setdefault(phrase, hits[:5])
+    for w in re.findall(r"\b\w+\.\w+(?:\.\w+)?\b", parsed.clean_text):
+        if DOTTED.match(w) and not cat.named(w) and not any(w.lower() == n.lower() for n in parsed.names):
+            add(_outside(w))
+    for phrase in candidates_in_text(parsed.clean_text, cat):
+        if not (plain_words or "." in phrase):  # with tags, only exact dotted names still count
+            continue
+        hits = match(phrase, cat, exact_only=True)
+        if len(hits) == 1:
+            add(hits[0])
+        elif len(hits) > 1 and not any(h.ref in picked for h in hits):
+            res.ambiguous.setdefault(phrase, hits[:5])
     res.objects = list(picked.values())[:MAX_OBJECTS]
     return res
 
@@ -71,7 +86,8 @@ def match(name: str, cat: Catalog, *, exact_only: bool = False) -> list[ObjRef]:
         return []
     exact = cat.named(key)
     if exact:
-        full = [o for o in exact if norm(o.id) == key or (o.kind == "table" and norm(o.label) == key)]
+        raw = name.strip().lower()
+        full = [o for o in exact if "." in raw and raw in (o.id.lower(), o.label.lower())]
         hits = full or exact
         return sorted(hits, key=lambda o: (KIND_RANK[o.kind], o.id))
     if exact_only:

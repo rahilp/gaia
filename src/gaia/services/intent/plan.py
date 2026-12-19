@@ -6,6 +6,7 @@ anything; "needs" is information, never a gate.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -77,6 +78,7 @@ class Facts:
     dq_rules: dict[str, Counter[str]]
     dq_checked: set[str]  # tables with any quality result
     biz_rules: dict[str, Counter[str]]
+    goal_rules: Counter[str]  # rules drafted from this goal, or named in it
     kpis: dict[str, Counter[str]]  # source table -> KPI status counts
     kpi_candidates: Counter[str]
     projects: list[dict[str, Any]]  # relevant mapping projects with their item counts
@@ -152,9 +154,17 @@ def gather(g: Any, cat: Catalog, goal: Goal) -> Facts:
                         for d in deps
                         if str(d.get("pipeline_id")) == pid
                         and d.get("env") == "dev"
-                        and d.get("result") == "ok"
+                        and d.get("result") == "deployed"
                     ],
-                    "_prod": [d for d in deps if str(d.get("pipeline_id")) == pid and d.get("env") == "prod"],
+                    "_prod": [
+                        d
+                        for d in deps
+                        if str(d.get("pipeline_id")) == pid
+                        and d.get("env") == "prod"
+                        and (
+                            d.get("result") == "deployed" or d.get("release_state") in ("released", "merged")
+                        )
+                    ],
                 }
             )
     kpis: dict[str, Counter[str]] = defaultdict(Counter)
@@ -163,6 +173,8 @@ def gather(g: Any, cat: Catalog, goal: Goal) -> Facts:
             o.kind == "kpi" and o.id == str(r["kpi_id"]) for o in goal.objects
         ):
             kpis[str(r.get("source_asset") or "")][str(r.get("status"))] += 1
+    biz = _rows(s, "gaia_business_rules", cur)
+    named_rules = {o.id for o in goal.objects if o.kind == "rule"}
     running = {
         str(r["job"]): str(r.get("started_at") or "")
         for r in _rows(s, "gaia_runs")
@@ -177,13 +189,34 @@ def gather(g: Any, cat: Catalog, goal: Goal) -> Facts:
         dq_checked={
             str(r.get("asset_id")) for r in _rows(s, "gaia_dq_results") if str(r.get("asset_id")) in tset
         },
-        biz_rules=_by_table(_rows(s, "gaia_business_rules", cur), "asset_id", tset),
+        biz_rules=_by_table(biz, "asset_id", tset),
+        goal_rules=Counter(
+            str(r.get("status"))
+            for r in biz
+            if str(r.get("origin_ref") or "") in goal_refs(goal) or str(r.get("rule_id")) in named_rules
+        ),
         kpis=kpis,
-        kpi_candidates=Counter(str(r.get("status")) for r in _rows(s, "gaia_kpi_candidates", cur)),
+        kpi_candidates=Counter(
+            str(r.get("status"))
+            for r in _rows(s, "gaia_kpi_candidates", cur)
+            if not tset or str(r.get("source_asset") or "") in tset
+        ),
         projects=projects,
         pipelines=pipelines,
         running=running,
     )
+
+
+def _has_code(p: dict[str, Any]) -> bool:
+    return sum(p.get("_counts", {}).get("code", Counter())[s] for s in APPROVED) > 0
+
+
+def goal_refs(goal: Goal) -> set[str]:
+    """How a rule drafted from this goal points back at it (origin_ref)."""
+    refs = {"goal-text:" + hashlib.sha256(goal.text.strip().lower().encode()).hexdigest()[:12]}
+    if goal.goal_id:
+        refs.add(f"goal:{goal.goal_id}")
+    return refs
 
 
 def _json(v: Any) -> list[Any]:
@@ -269,7 +302,7 @@ class _Planner:
 
     def profile(self) -> PlanStep:
         done = sum(1 for t in self.t if self.f.assets.get(t, {}).get("last_profiled_at"))
-        run = self._running("gaia-core-discover")  # discovery profiles in-scope tables
+        run = self._running("gaia-core-discover") or self._running("gaia-core-profile")
         state = "done" if done == self.n and self.n else ("waiting" if run else "ready")
         return PlanStep(
             "profile",
@@ -383,12 +416,26 @@ class _Planner:
         ]
 
     # Mapping
+    def linked_projects(self) -> list[dict[str, Any]]:
+        """Projects of the pipelines the goal names (one pipeline can build several)."""
+        named = {o.id for o in self.goal.objects if o.kind == "pipeline"}
+        ids = {
+            str(x)
+            for pl in self.f.pipelines
+            if str(pl["pipeline_id"]) in named
+            for x in _json(pl.get("project_ids_json"))
+        }
+        return [p for p in self.f.projects if str(p["project_id"]) in ids]
+
     def project(self) -> dict[str, Any] | None:
         named = {o.id for o in self.goal.objects if o.kind == "project"}
         tset = set(self.t)
         for p in self.f.projects:
             if str(p["project_id"]) in named:
                 return p
+        linked = self.linked_projects()
+        if linked:
+            return next((p for p in linked if not _has_code(p)), linked[0])
         for p in self.f.projects:
             srcs = set(self.cat.project_assets.get(str(p["project_id"]), []))
             if tset and tset <= srcs:
@@ -459,7 +506,8 @@ class _Planner:
     # Pipelines
     def pipeline(self) -> list[PlanStep]:
         p = self.project()
-        built = p is not None and sum(p.get("_counts", {}).get("code", Counter())[s] for s in APPROVED) > 0
+        linked = self.linked_projects()
+        built = all(_has_code(x) for x in linked) if linked else p is not None and _has_code(p)
         pls = self.f.pipelines
         steps = []
         if not built:
@@ -533,7 +581,7 @@ class _Planner:
     # KPIs
     def kpi(self) -> list[PlanStep]:
         st = Counter[str]()
-        for t in [*self.t, *[o.group for o in self.goal.objects if o.kind == "kpi"]]:
+        for t in dict.fromkeys([*self.t, *[o.group for o in self.goal.objects if o.kind == "kpi"]]):
             st.update(self.f.kpis.get(t, Counter()))
         named = [o for o in self.goal.objects if o.kind == "kpi"]
         found = sum(self.f.kpi_candidates.values()) > 0 or sum(st.values()) > 0
@@ -572,12 +620,7 @@ class _Planner:
 
     # Business rules
     def rule(self) -> list[PlanStep]:
-        st = Counter[str]()
-        for t in self.t:
-            st.update(self.f.biz_rules.get(t, Counter()))
-        for o in self.goal.objects:
-            if o.kind == "rule":
-                st["named"] += 1
+        st = Counter[str](self.f.goal_rules)
         drafted = sum(st.values()) > 0
         waiting = st["proposed"] + st["needs_owner"]
         return [
@@ -585,10 +628,16 @@ class _Planner:
                 "rule_draft",
                 "Write the rule",
                 "done" if drafted else "ready",
-                f"{sum(st.values())} rules on these tables" if drafted else "Gaia drafts it from your words",
+                f"{sum(st.values())} rule{'s' if sum(st.values()) != 1 else ''} drafted"
+                if drafted
+                else "Gaia drafts it from your words",
                 "Engineers and owners",
                 (ENGINEER, OWNER),
-                Action("Business rules", "Draft the rule", {"text": self.goal.text}),
+                Action(
+                    "Business rules",
+                    "Draft the rule",
+                    {"text": self.goal.text, "origin_ref": max(goal_refs(self.goal))},
+                ),
                 uses_ai=True,
             ),
             PlanStep(

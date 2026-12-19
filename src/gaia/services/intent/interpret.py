@@ -10,7 +10,7 @@ from gaia.domain.intent import GOALS, MAX_OBJECTS, Goal, GoalType, IntentRespons
 from gaia.services.intent import keywords
 from gaia.services.intent.catalog import Catalog
 from gaia.services.intent.parse import parse
-from gaia.services.intent.resolve import Resolution, resolve
+from gaia.services.intent.resolve import STOP, Resolution, resolve
 
 log = logging.getLogger(__name__)
 
@@ -54,17 +54,19 @@ def _by_keywords(text: str, res: Resolution) -> Goal:
 def context(cat: Catalog, text: str, res: Resolution) -> dict[str, Any]:
     """What the model sees: names and approved business names only, never data values (D-094 #4)."""
     explicit = [o.ref for o in res.objects]
-    words = set(re.findall(r"[a-z0-9_]+", text.lower()))
+    words = set(re.findall(r"[a-z0-9_]+", text.lower())) - STOP - {"id"}
     named_schemas = {o.id for o in res.objects if o.kind == "schema"}
-    tables: list[ObjRef] = []
+    scored: list[tuple[float, ObjRef]] = []
     for o in cat.objects:
         if o.kind != "table" or not o.in_scope or o.ref in explicit:
             continue
         names = {o.id, o.label, *o.aliases, *cat.business_names.get(o.id, [])}
-        if o.group in named_schemas or any(
-            words & set(re.findall(r"[a-z0-9_]+", n.lower())) - {"id"} for n in names
-        ):
-            tables.append(o)
+        shared = len(words & {w for n in names for w in re.findall(r"[a-z0-9_]+", n.lower())})
+        exact = bool(words & {o.id.rsplit(".", 1)[-1].lower(), o.label.lower()})
+        score = 10 * exact + shared + 5 * (o.group in named_schemas)
+        if score:
+            scored.append((score, o))
+    tables = [o for _, o in sorted(scored, key=lambda x: (-x[0], x[1].id))]
     cands = [cat.get(r) for r in explicit]
     cands += [o for o in cat.objects if o.kind != "table" and o.in_scope and o.ref not in explicit]
     cands += tables[:MAX_TABLE_CANDIDATES]

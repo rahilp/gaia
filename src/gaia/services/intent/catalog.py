@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -54,17 +55,27 @@ class Catalog:
         if o.kind == "table":
             return [o.id]
         if o.kind == "schema":
-            return [t.id for t in self.objects if t.kind == "table" and t.group == o.id]
+            return [t.id for t in self.objects if t.kind == "table" and t.group == o.id and t.in_scope]
         if o.kind == "domain":
             return list(self.domain_tables.get(o.id, []))
         if o.kind == "project":
-            return [a for a in self.project_assets.get(o.id, []) if a.count(".") == 2]
+            return self._scoped(self.project_assets.get(o.id, []))
         if o.kind == "pipeline":
-            return [a for a in self.pipeline_assets.get(o.id, []) if a.count(".") == 2]
+            return self._scoped(self.pipeline_assets.get(o.id, []))
         return [o.group] if o.group else []  # a KPI's or rule's table
 
+    def _scoped(self, assets: list[str]) -> list[str]:
+        out = []
+        for a in assets:
+            t = self._by_ref.get(f"table:{a}")
+            if a.count(".") == 2 and (t is None or t.in_scope):
+                out.append(a)
+        return out
+
     def signature(self) -> str:
-        return f"{len(self.objects)}:{sum(len(o.aliases) for o in self.objects)}"
+        """Changes when any object, name or scope flag changes (cache key for interpretations)."""
+        parts = sorted(f"{o.ref}|{o.label}|{o.in_scope}|{','.join(o.aliases)}" for o in self.objects)
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
 def _rows(store: Any, table: str, **kw: Any) -> list[dict[str, Any]]:

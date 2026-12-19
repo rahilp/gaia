@@ -60,3 +60,19 @@ def test_missing_table_means_unsaved_goals(g) -> None:
     assert not goals.available(g.store) and goals.list_goals(g.store) == []
     with pytest.raises(goals.GoalsUnavailable):
         goals.save(g.store, Goal(GoalType.KPI), "ana@x.com")
+
+
+def test_out_of_scope_kept_and_archived_goal_not_revived(g) -> None:
+    from gaia.domain.intent import ObjRef
+
+    cat = build_catalog(g)
+    outside = ObjRef("table", "hr.staff.people", "hr.staff.people", in_scope=False)
+    goal = Goal(GoalType.QUALITY, [cat.get(f"table:{TABLE}")], text="check", out_of_scope=[outside])
+    gid = goals.save(g.store, goal, "ana@x.com")
+    back, _ = goals.to_goal(goals.get(g.store, gid), cat)
+    assert [o.id for o in back.out_of_scope] == ["hr.staff.people"]
+    goals.archive(g.store, gid, "ana@x.com")
+    goal.goal_id = gid
+    with pytest.raises(ValueError):
+        goals.save(g.store, goal, "ana@x.com")
+    assert goals.get(g.store, gid)["status"] == "archived"

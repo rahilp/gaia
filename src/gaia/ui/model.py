@@ -1934,12 +1934,12 @@ class AppModel:
             )
         return row
 
-    def draft_business_rules(self, origin: str, text: str = "") -> Any:
+    def draft_business_rules(self, origin: str, text: str = "", origin_ref: str | None = None) -> Any:
         from gaia.services.rule_drafting import draft_rules
 
         if not self.can_edit_rules():
             raise PermissionError("only admins, engineers and owners draft business rules")
-        return draft_rules(self.g, origin=origin, text=text, actor=self.actor.name)
+        return draft_rules(self.g, origin=origin, text=text, origin_ref=origin_ref, actor=self.actor.name)
 
     def remove_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

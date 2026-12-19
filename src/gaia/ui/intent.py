@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import html
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -73,7 +74,8 @@ def _interpret(m: AppModel, cat: Catalog, text: str) -> Goal:
         st.session_state["_intent_note"] = (
             "You've planned a lot this hour, so Gaia read this one by keywords."
         )
-    cache[key] = goal
+    else:
+        cache[key] = goal  # keyword-only readings aren't cached, so the AI reads it next time
     return _copy(goal)
 
 
@@ -81,7 +83,11 @@ def _copy(goal: Goal) -> Goal:
     from dataclasses import replace
 
     return replace(
-        goal, objects=list(goal.objects), ambiguous=dict(goal.ambiguous), unknown=list(goal.unknown)
+        goal,
+        objects=list(goal.objects),
+        ambiguous=dict(goal.ambiguous),
+        unknown=list(goal.unknown),
+        out_of_scope=list(goal.out_of_scope),
     )
 
 
@@ -181,7 +187,7 @@ def _saved_goals(m: AppModel, cat: Catalog) -> None:
     st.markdown('<div class="intent-sub">Team goals</div>', unsafe_allow_html=True)
     cols = st.columns(min(len(rows), 4))
     for i, r in enumerate(rows[:4]):
-        label = f"{r['title']} · {_type_label(str(r['goal_type']))}"
+        label = f"{_md_escape(str(r['title']))} · {_type_label(str(r['goal_type']))}"
         if cols[i].button(label, key=f"intent_open_{r['goal_id']}", use_container_width=True):
             goal, gone = goals_svc.to_goal(r, cat)
             st.session_state["intent_goal"] = goal
@@ -189,6 +195,11 @@ def _saved_goals(m: AppModel, cat: Catalog) -> None:
             st.rerun()
     if len(rows) > 4:
         st.caption(f"{len(rows) - 4} more in the Focus list in the sidebar.")
+
+
+def _md_escape(text: str) -> str:
+    """Button labels render Markdown; goal titles are free text."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|~<>:$])", r"\\\1", text)
 
 
 def _type_label(value: str) -> str:
@@ -257,11 +268,14 @@ def _goal_card(m: AppModel, cat: Catalog, goal: Goal) -> None:
                 key=f"intent_amb_{name}",
             )
             if choice is not None:
-                goal.objects.append(choice)
+                (goal.objects if choice.in_scope else goal.out_of_scope).append(choice)
                 del goal.ambiguous[name]
                 st.rerun()
         if goal.unknown or gone:
             st.caption("Gaia doesn't know: " + ", ".join(E(x) for x in [*goal.unknown, *gone]))
+        if goal.dropped:
+            n = len(goal.dropped)
+            st.caption(f"Gaia ignored {n} thing{'s' if n != 1 else ''} it could not find.")
         if goal.out_of_scope:
             st.caption(
                 "Not in scope yet: "
@@ -305,7 +319,11 @@ def _actions(m: AppModel, goal: Goal) -> None:
         key=f"intent_save_{gid}",
         icon=":material/bookmark_add:",
     ):
-        goal.goal_id = goals_svc.save(store, goal, actor, admin=admin)
+        try:
+            goal.goal_id = goals_svc.save(store, goal, actor, admin=admin)
+        except ValueError as e:
+            st.error(str(e))
+            return
         goal.owner = goal.owner or actor
         st.toast("Saved. Everyone can see this goal.")
         st.rerun()
@@ -397,6 +415,10 @@ def _step_row(m: AppModel, plan: Plan, s: PlanStep, roles: set[str], pages: dict
 def set_focus(m: AppModel, goal_id: str | None) -> None:
     st.session_state["focus_goal_id"] = goal_id
     st.session_state["lens_off"] = False
+    loaded = st.session_state.get("intent_goal")
+    if goal_id and (loaded is None or loaded.goal_id != goal_id):
+        st.session_state.pop("intent_goal", None)
+        st.session_state.pop("_intent_gone", None)
     with contextlib.suppress(goals_svc.GoalsUnavailable):
         goals_svc.touch_focus(m.g.store, goal_id, m.actor.name)
 

@@ -672,7 +672,16 @@ def review_queue() -> None:
         st.segmented_control("What to review", order, format_func=lambda t: labels[t], key="queue_type")
         or order[0]
     )
-    _review_list(m, [pick], f"queue_{pick}", asset_like=like, mine=mine, role=role, min_confidence=min_conf)
+    _review_list(
+        m,
+        [pick],
+        f"queue_{pick}",
+        asset_like=like,
+        mine=mine,
+        role=role,
+        min_confidence=min_conf,
+        only=set(goal.get("assets") or []) or None,
+    )
 
 
 WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"}
@@ -1408,7 +1417,10 @@ def business_rules_screen() -> None:
         )
         text = st.text_area("Paste it here", height=160, key="br_text")
         if st.button("Draft rules", type="primary", key="br_draft"):
-            res = _guard(m.draft_business_rules, kind, text)
+            ref = (
+                goal.get("origin_ref") if text.strip() == str(goal.get("text") or "")[:2000].strip() else None
+            )
+            res = _guard(m.draft_business_rules, kind, text, ref)
             if res is not None:
                 _draft_result(res)
     with hist:
@@ -1448,13 +1460,17 @@ def asset_view() -> None:
     from gaia.ui.intent import lens, lens_banner
 
     focus = lens(m)
+    want = goal.get("asset") if goal["_fresh"] and goal.get("asset") in assets else None
     if focus is not None:
-        shown = [a for a in assets if a in focus[1]]
+        shown = [a for a in assets if a in focus[1] or a == want]
         lens_banner(m, len(shown), len(assets), "tables", "asset")
-        assets = shown or assets
+        if not shown:
+            st.info("None of the goal's tables are here yet. Show everything to pick another table.")
+            return
+        assets = shown
     else:
         lens_banner(m, 0, 0, "", "asset")
-    if goal["_fresh"] and goal.get("asset") in assets:
+    if want:
         st.session_state["asset_pick"] = goal["asset"]
     aid = st.selectbox("Table", assets, key="asset_pick")
     own = m.owner_of(aid)
@@ -2142,8 +2158,10 @@ def _review_list(
     role: str | None = None,
     min_confidence: float | None = None,
     page_size: int = 8,
+    only: set[str] | None = None,
 ) -> None:
-    """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones."""
+    """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones.
+    ``only``: the tables a goal handed this screen (spec 7.3)."""
     from gaia.ui.intent import lens, lens_banner
     from gaia.ui.model import INLINE_APPROVE, NO_BULK
 
@@ -2156,6 +2174,9 @@ def _review_list(
         lens_banner(m, len(rows), total, "waiting items", key)
     else:
         lens_banner(m, 0, 0, "", key)
+    if only:
+        rows = [r for r in rows if str(r.get("asset") or "") in only]
+        in_focus = (in_focus & only) if in_focus is not None else set(only)
     if not rows:
         st.success(
             "Nothing in focus is waiting. Show everything to see the rest."
@@ -2254,12 +2275,14 @@ def _from_goal(screen: str, module: str | None = None) -> dict[str, Any]:
         ss[f"_goal_ctx_{screen}"] = kw
     ctx: dict[str, Any] = ss.get(f"_goal_ctx_{screen}") or {}
     tables = ctx.get("assets") or []
-    if tables:
+    if ctx:
         c = st.columns([6, 1], vertical_alignment="center")
         c[0].caption(
             f"From your goal: {len(tables)} table{'s' if len(tables) != 1 else ''} · "
             + ", ".join(_short(a) for a in tables[:6])
             + (" …" if len(tables) > 6 else "")
+            if tables
+            else "Opened from your goal's plan."
         )
         if c[1].button("Clear", key=f"goal_clear_{screen}", type="tertiary"):
             ss.pop(f"_goal_ctx_{screen}", None)
@@ -2395,7 +2418,7 @@ def column_meanings() -> None:
             "Approve the meanings that are right, open <b>Details</b> to fix one that's close, and reject the wrong ones. "
             "Columns Gaia isn't sure about go to the table's owner."
         )
-        _review_list(m, ["column_meaning"], "wiz_core")
+        _review_list(m, ["column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None)
 
     def publish() -> None:
         _why(

@@ -8,7 +8,7 @@ from gaia.domain.intent import GoalType
 
 LEXICON: dict[GoalType, dict[str, float]] = {
     GoalType.DESCRIBE: {
-        "describe": 2, "document": 2, "meaning": 2, "meanings": 2, "means": 1.5, "what is": 1, "columns": 1,
+        "describe": 2, "document": 2, "meaning": 2, "meanings": 2, "means": 1.5, "mean": 1.5, "what is": 1, "columns": 1,
         "catalog": 1, "comments": 1, "understand": 1,
     },
     GoalType.QUALITY: {
@@ -25,7 +25,7 @@ LEXICON: dict[GoalType, dict[str, float]] = {
     },
     GoalType.KPI: {
         "kpi": 2.5, "kpis": 2.5, "metric": 2, "metrics": 2, "measure": 1.5, "revenue": 1, "margin": 1,
-        "rate": 0.5, "count of": 1, "certify": 1.5, "dashboard": 0.5,
+        "rate": 0.5, "net": 1.5, "define": 1, "count of": 1, "certify": 1.5, "dashboard": 0.5,
     },
     GoalType.RULE: {
         "rule": 2, "rules": 2, "defined as": 2, "definition": 1.5, "is active when": 2.5, "counts as": 2,
@@ -43,7 +43,11 @@ def classify(text: str) -> tuple[GoalType, list[GoalType], float]:
     """(goal type, the top two when unclear, confidence). Confidence is capped at 0.6 so the UI asks."""
     t = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
     scores = {
-        g: sum(w for k, w in words.items() if re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", t))
+        g: sum(
+            w
+            for k, w in words.items()
+            if re.search(r"(?<![a-z0-9_.])" + re.escape(k) + r"(?![a-z0-9_]|\.[a-z0-9])", t)
+        )
         for g, words in LEXICON.items()
     }
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])

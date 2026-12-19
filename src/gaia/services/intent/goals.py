@@ -40,7 +40,10 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
         "title": (goal.title or goal.text or goal.goal_type.value)[:80],
         "text": goal.text[:MAX_TEXT],
         "goal_type": goal.goal_type.value,
-        "objects_json": json.dumps([{"kind": o.kind, "id": o.id, "label": o.label} for o in goal.objects]),
+        "objects_json": json.dumps(
+            [{"kind": o.kind, "id": o.id, "label": o.label} for o in goal.objects]
+            + [{"kind": o.kind, "id": o.id, "label": o.label, "outside": True} for o in goal.out_of_scope]
+        ),
         "interpretation_json": json.dumps(
             {
                 "source": goal.source,
@@ -55,6 +58,10 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
     if goal.goal_id:
         before = _get(store, goal.goal_id)
         _check_owner(before, actor, admin=admin)
+        if before.get("status") != "active":
+            raise ValueError(
+                "Someone archived this goal, so it can't be changed. Clear it and plan it again."
+            )
         store.update(TABLE, row | {"owner": before["owner"]}, {"goal_id": goal.goal_id})
         items.audit(
             store, actor=actor, actor_type=ActorType.USER, entity_type="goal", entity_id=goal.goal_id,
@@ -99,13 +106,16 @@ def get(store: Any, goal_id: str) -> dict[str, Any] | None:
 def to_goal(row: dict[str, Any], cat: Catalog) -> tuple[Goal, list[str]]:
     """The saved goal with its objects looked up again; names of objects that no longer exist."""
     objs: list[ObjRef] = []
+    outside: list[ObjRef] = []
     gone: list[str] = []
     for o in json.loads(row.get("objects_json") or "[]"):
         ref = cat.get(f"{o.get('kind')}:{o.get('id')}")
-        if ref is None:
-            gone.append(str(o.get("label") or o.get("id")))
+        if ref is not None:
+            (objs if ref.in_scope else outside).append(ref)  # added to scope since: now a normal object
+        elif o.get("outside"):
+            outside.append(ObjRef(o["kind"], str(o["id"]), str(o.get("label") or o["id"]), in_scope=False))
         else:
-            objs.append(ref)
+            gone.append(str(o.get("label") or o.get("id")))
     interp = json.loads(row.get("interpretation_json") or "{}")
     goal = Goal(
         GoalType(str(row.get("goal_type") or "unclear")),
@@ -116,6 +126,7 @@ def to_goal(row: dict[str, Any], cat: Catalog) -> tuple[Goal, list[str]]:
         owner=str(row.get("owner") or ""),
         source=str(interp.get("source") or "manual"),
         summary=str(interp.get("summary") or ""),
+        out_of_scope=outside,
     )
     return goal, gone
 
