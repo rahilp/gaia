@@ -391,10 +391,14 @@ class AppModel:
         min_confidence: float | None = None,
         asset_like: str | None = None,
         mine: bool = False,
+        assets: set[str] | None = None,
     ) -> list[Row]:
+        """``assets``: the focus lens (D-095), names an item's ``asset`` may have (tables, targets, pipelines)."""
         rows = self.review.queue(
             module=module, role=role, min_confidence=min_confidence, asset_like=asset_like
         )
+        if assets is not None:
+            rows = [r for r in rows if str(r.get("asset") or "") in assets]
         if mine:
             me = self._me()
             rows = [r for r in rows if str(r.get("assigned_to") or "").lower() in me]
@@ -813,7 +817,29 @@ class AppModel:
             raise ValueError(f"{asset} isn't a table Gaia has found.")
         return self.start_job(job, {"asset": asset, "force": "true" if force else "false"})
 
+    def run_for_tables(self, job: str, assets: list[str], *, force: bool = False) -> str | None:
+        """The same, for a goal's tables (comma list, D-097)."""
+        known = set(self.assets())
+        bad = [a for a in assets if a not in known]
+        if bad or not assets:
+            raise ValueError(f"{', '.join(bad) or 'No tables'}: not tables Gaia has found.")
+        return self.start_job(job, {"asset": ",".join(assets), "force": "true" if force else "false"})
+
     # -- Mapping -----------------------------------------------------------------------------------
+    def draft_target(self, sources: list[str], goal: str) -> Any:
+        """An AI draft of the target's columns for the project form (D-098). Engineers and admins; saves nothing."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.mapping.target_draft import draft_target
+
+        if not self.can_create_mapping_project():
+            raise PermissionError("engineers and admins create mapping projects")
+        try:
+            return draft_target(self.g, sources, goal)
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Add the columns by hand.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or add the columns by hand.") from e
+
     def mapping_projects(self) -> list[Row]:
         return self.g.store.select("gaia_map_projects", order_by="created_at DESC")
 
@@ -1204,11 +1230,14 @@ class AppModel:
         *,
         role: str | None = None,
         min_confidence: float | None = None,
+        assets: set[str] | None = None,
     ) -> list[Row]:
         """Items waiting for this user, most confident first, with every field of the proposal."""
         q = [
             r
-            for r in self.queue(asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence)
+            for r in self.queue(
+                asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence, assets=assets
+            )
             if r["item_type"] in item_types
         ]
         out: list[Row] = []
@@ -1241,12 +1270,15 @@ class AppModel:
             if r.get("business_name")
         }
 
-    def approve_confident(self, item_type: str, asset_like: str | None = None) -> Any:
-        """Approve every waiting item of a type at or above the bulk-approve confidence (engineers)."""
+    def approve_confident(
+        self, item_type: str, asset_like: str | None = None, assets: set[str] | None = None
+    ) -> Any:
+        """Approve every waiting item of a type at or above the bulk-approve confidence (engineers).
+        With ``assets`` (the focus lens), only the items shown are touched (D-095)."""
         thr = self.g.cfg.review.bulk_approve_min_confidence
         ids = [
             r["item_id"]
-            for r in self.waiting([item_type], asset_like)
+            for r in self.waiting([item_type], asset_like, assets=assets)
             if float(r.get("confidence") or 0) >= thr
         ]
         return self.bulk_approve(item_type, ids)
@@ -1902,12 +1934,12 @@ class AppModel:
             )
         return row
 
-    def draft_business_rules(self, origin: str, text: str = "") -> Any:
+    def draft_business_rules(self, origin: str, text: str = "", origin_ref: str | None = None) -> Any:
         from gaia.services.rule_drafting import draft_rules
 
         if not self.can_edit_rules():
             raise PermissionError("only admins, engineers and owners draft business rules")
-        return draft_rules(self.g, origin=origin, text=text, actor=self.actor.name)
+        return draft_rules(self.g, origin=origin, text=text, origin_ref=origin_ref, actor=self.actor.name)
 
     def remove_role(self, principal: str, role: str, scope: str = "*") -> None:
         if not self.is_admin():

@@ -1,0 +1,124 @@
+"""Turn typed text into a Goal: slash forces the type, else the model, else keywords (D-094)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from gaia.domain.intent import GOALS, MAX_OBJECTS, Goal, GoalType, IntentResponse, ObjRef
+from gaia.services.intent import keywords
+from gaia.services.intent.catalog import Catalog
+from gaia.services.intent.parse import parse
+from gaia.services.intent.resolve import STOP, Resolution, resolve
+
+log = logging.getLogger(__name__)
+
+MAX_TABLE_CANDIDATES = 40
+MAX_BUSINESS_NAMES = 8
+CLARIFY = "Tell Gaia a bit more: do you want to describe, check, build, publish or explain something?"
+
+
+def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goal:
+    parsed = parse(text)
+    res = resolve(parsed, cat, plain_words=not (parsed.mentions or parsed.names))  # tags win over guesses
+    if parsed.slash:
+        goal = Goal(parsed.slash, list(res.objects), source="slash", confidence=1.0)
+    elif use_model:
+        goal = _ask_model(g, cat, parsed.clean_text, res) or _by_keywords(parsed.clean_text, res)
+    else:
+        goal = _by_keywords(parsed.clean_text, res)
+    goal.text = text.strip()
+    lead = f"{parsed.slash.value.capitalize()} " if parsed.slash else ""
+    goal.title = goal.title or (goal.summary or lead + parsed.clean_text)[:80]
+    if parsed.slash and not goal.summary:
+        goal.summary = goal.title
+    goal.ambiguous = {k: v for k, v in res.ambiguous.items() if not any(o in goal.objects for o in v)}
+    goal.unknown = [*res.unknown, *res.gone]
+    goal.out_of_scope = res.out_of_scope
+    if parsed.bad_slash:
+        goal.unknown.append("/" + parsed.bad_slash)
+    if goal.goal_type == GoalType.UNCLEAR and not goal.clarification:
+        goal.clarification = CLARIFY
+    return goal
+
+
+def _by_keywords(text: str, res: Resolution) -> Goal:
+    gt, top2, conf = keywords.classify(text)
+    clar = None
+    if gt == GoalType.UNCLEAR and len(top2) == 2:
+        clar = f"Do you want to {GOALS[top2[0]].label.lower()} or {GOALS[top2[1]].label.lower()}?"
+    return Goal(gt, list(res.objects), source="keyword", confidence=min(conf, 0.6), clarification=clar)
+
+
+def context(cat: Catalog, text: str, res: Resolution) -> dict[str, Any]:
+    """What the model sees: names and approved business names only, never data values (D-094 #4)."""
+    explicit = [o.ref for o in res.objects]
+    words = set(re.findall(r"[a-z0-9_]+", text.lower())) - STOP - {"id"}
+    named_schemas = {o.id for o in res.objects if o.kind == "schema"}
+    scored: list[tuple[float, ObjRef]] = []
+    for o in cat.objects:
+        if o.kind != "table" or not o.in_scope or o.ref in explicit:
+            continue
+        names = {o.id, o.label, *o.aliases, *cat.business_names.get(o.id, [])}
+        shared = len(words & {w for n in names for w in re.findall(r"[a-z0-9_]+", n.lower())})
+        exact = bool(words & {o.id.rsplit(".", 1)[-1].lower(), o.label.lower()})
+        score = 10 * exact + shared + 5 * (o.group in named_schemas)
+        if score:
+            scored.append((score, o))
+    tables = [o for _, o in sorted(scored, key=lambda x: (-x[0], x[1].id))]
+    cands = [cat.get(r) for r in explicit]
+    cands += [o for o in cat.objects if o.kind != "table" and o.in_scope and o.ref not in explicit]
+    cands += tables[:MAX_TABLE_CANDIDATES]
+    return {
+        "text": text,
+        "goal_types": [{"id": t.value, "meaning": i.meaning, "example": i.example} for t, i in GOALS.items()]
+        + [{"id": "unclear", "meaning": "the request fits none or several", "example": ""}],
+        "candidates": [
+            {
+                "ref": o.ref,
+                "kind": o.kind,
+                "label": o.label,
+                "group": o.group,
+                "business_names": cat.business_names.get(o.id, [])[:MAX_BUSINESS_NAMES],
+            }
+            for o in cands
+            if o is not None
+        ],
+        "explicit": explicit,
+    }
+
+
+def _ask_model(g: Any, cat: Catalog, text: str, res: Resolution) -> Goal | None:
+    from gaia.llm import templates
+
+    ctx = context(cat, text, res)
+    allowed = {c["ref"] for c in ctx["candidates"]}
+    try:
+        out: IntentResponse = g.gateway(run_id=None, module="core").complete_json(
+            "intent", templates.render("intent", ctx), IntentResponse, max_tokens=400
+        )
+    except Exception as e:  # budget, endpoint down, bad output: keywords still work
+        log.info("intent model unavailable, using keywords: %s", e)
+        return None
+    try:
+        gt = GoalType(out.goal_type)
+    except ValueError:
+        return None
+    objs = [o for o in res.objects]
+    dropped: list[str] = []
+    for item in out.objects:
+        o = cat.get(item.ref) if item.ref in allowed else None
+        if o is None:
+            dropped.append(item.ref)
+        elif o not in objs:
+            objs.append(o)
+    return Goal(
+        gt,
+        objs[:MAX_OBJECTS],
+        source="model",
+        summary=out.summary or "",
+        confidence=float(out.confidence),
+        clarification=out.clarification if gt == GoalType.UNCLEAR else None,
+        dropped=dropped,
+    )

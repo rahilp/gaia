@@ -265,3 +265,17 @@ def test_guided_steps_follow_the_work(demo) -> None:
     res = m.approve_confident("column_meaning")
     assert len(res.approved) == confident
     assert m.item_counts("column_meaning")["waiting"] == len(waiting) - confident
+
+
+def test_navigation_groups_follow_the_engagement_order() -> None:
+    """D-096: every screen once, grouped by what people do, Build in engagement order, Review item hidden."""
+    from gaia.ui import theme
+    from gaia.ui.screens import NAV, SCREEN_FNS
+
+    assert list(NAV) == ["Overview", "Work", "Define", "Build", "Browse", "Admin"]
+    names = [n for pages in NAV.values() for n, _ in pages]
+    assert sorted(names) == sorted(SCREEN_FNS) and len(names) == len(set(names))
+    assert [n for n, _ in NAV["Build"]] == [
+        "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
+    ]  # fmt: skip
+    assert 'a[href$="/review-item"]' in theme.CSS

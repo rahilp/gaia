@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "DraftColumn": {
+      "properties": {
+        "business_key": {
+          "default": false,
+          "description": "true for the column(s) that identify one row",
+          "title": "Business Key",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "One plain sentence: what the column holds",
+          "title": "Description",
+          "type": "string"
+        },
+        "from_columns": {
+          "description": "table.column refs it most likely comes from",
+          "items": {
+            "type": "string"
+          },
+          "title": "From Columns",
+          "type": "array"
+        },
+        "name": {
+          "description": "snake_case column name for the target",
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "type": {
+          "description": "string, int, bigint, decimal(18,2), date, timestamp or boolean",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "description"
+      ],
+      "title": "DraftColumn",
+      "type": "object"
+    }
+  },
+  "description": "The AI's first draft of a target table for a /build goal (D-098). A person edits it before saving.",
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/DraftColumn"
+      },
+      "maxItems": 80,
+      "minItems": 1,
+      "title": "Columns",
+      "type": "array"
+    },
+    "description": {
+      "description": "What one row is, in one sentence",
+      "title": "Description",
+      "type": "string"
+    },
+    "grain": {
+      "description": "For example: one row per customer",
+      "title": "Grain",
+      "type": "string"
+    },
+    "question_for_owner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Question For Owner"
+    },
+    "target": {
+      "description": "snake_case table name",
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "description",
+    "grain",
+    "columns"
+  ],
+  "title": "TargetDraftResponse",
+  "type": "object"
+}

@@ -171,3 +171,24 @@ def load_target_model(text: str) -> TargetModel:
     if clash:
         raise ValueError(f"target columns can't use reserved audit names: {clash}")
     return m
+
+
+class DraftColumn(BaseModel):
+    name: str = Field(description="snake_case column name for the target")
+    type: str = Field(description="string, int, bigint, decimal(18,2), date, timestamp or boolean")
+    required: bool = False
+    business_key: bool = Field(default=False, description="true for the column(s) that identify one row")
+    description: str = Field(description="One plain sentence: what the column holds")
+    from_columns: list[str] = Field(
+        default_factory=list, description="table.column refs it most likely comes from"
+    )
+
+
+class TargetDraftResponse(BaseModel):
+    """The AI's first draft of a target table for a /build goal (D-098). A person edits it before saving."""
+
+    target: str = Field(description="snake_case table name")
+    description: str = Field(description="What one row is, in one sentence")
+    grain: str = Field(description="For example: one row per customer")
+    columns: list[DraftColumn] = Field(min_length=1, max_length=80)
+    question_for_owner: str | None = None

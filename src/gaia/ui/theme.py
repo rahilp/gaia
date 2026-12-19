@@ -96,6 +96,8 @@ CSS = f"""
   [data-testid="stColumn"]:nth-child(4) [data-testid="stMetricLabel"] p::before {{ background: {ORANGE}; }}
   [data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 16px; }}
   [data-testid="stSidebar"] {{ background: linear-gradient(180deg, #141414 0%, {NAVY} 55%, #231A3A 100%); }}
+  /* D-096: Review item stays a page (cards open it) but is not a menu entry */
+  [data-testid="stSidebarNavLinkContainer"]:has(a[href$="/review-item"]) {{ display: none; }}
   .stTabs [aria-selected="true"] {{ color: {PRIMARY} !important; }}
   .gaia-header {{ margin-bottom: 1.4rem; }}
   .gaia-eyebrow {{ color: {MUTED}; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.18em;
@@ -224,6 +226,26 @@ def command_css() -> str:
     """Home's command center (D-069). Light, on the app's own surfaces."""
     return f"""
 <style>
+  .intent-eyebrow {{ color: {PRIMARY}; font-size: .74rem; font-weight: 600; letter-spacing: .14em;
+    text-transform: uppercase; margin-bottom: 6px; }}
+  .intent-sub {{ color: {MUTED}; font-size: .8rem; font-weight: 600; margin: 10px 0 4px; }}
+  .intent-title {{ font-size: 1.2rem; font-weight: 650; color: {INK}; line-height: 1.35; }}
+  .intent-badges {{ display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }}
+  .intent-step {{ display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; }}
+  .intent-dot {{ flex: 0 0 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center;
+    justify-content: center; font-size: .78rem; font-weight: 700; background: {SURFACE}; color: {MUTED};
+    border: 1px solid {BORDER}; margin-top: 2px; }}
+  .intent-step.done .intent-dot {{ background: #E8F6EE; color: #15803D; border-color: #BFE5CD; }}
+  .intent-step.ready .intent-dot {{ background: #FDEAF1; color: {PRIMARY}; border-color: #F6C3D6; }}
+  .intent-step.needs .intent-dot {{ background: #FFF4E5; color: #B45309; border-color: #F8D9A8; }}
+  .intent-step.waiting .intent-dot {{ background: #EEF6FC; color: #1D6FA5; border-color: #C9E3F4; }}
+  .intent-lens {{ background: #EEF6FC; border: 1px solid #C9E3F4; color: #134E75; border-radius: 10px;
+    padding: 8px 12px; font-size: .88rem; }}
+  .intent-pill {{ display: inline-block; font-size: .74rem; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+    background: #FDEAF1; color: #B0174E; border: 1px solid #F6C3D6; }}
+  .intent-pill.draft {{ background: {SURFACE}; color: {MUTED}; border-color: {BORDER}; }}
+  .intent-stitle {{ font-weight: 600; color: {INK}; font-size: .95rem; line-height: 1.3; }}
+  .intent-sdetail {{ color: {MUTED}; font-size: .84rem; line-height: 1.4; margin-top: 2px; }}
   .cc {{ background: linear-gradient(180deg, #FFFFFF 0%, {SURFACE} 100%); border: 1px solid {BORDER};
     border-radius: 22px; padding: 26px 28px 22px; box-shadow: 0 1px 2px rgba(17,17,17,.04), 0 12px 32px rgba(23,20,42,.06);
     position: relative; overflow: hidden; }}
