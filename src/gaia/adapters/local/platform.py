@@ -38,6 +38,10 @@ class LocalPlatform:
             if lineage_path.exists()
             else {"table_edges": [], "column_edges": []}
         )
+        # informational primary keys (asset id -> columns), like Unity Catalog's PRIMARY KEY constraints
+        self.primary_keys: dict[str, list[str]] = {
+            k.lower(): v for k, v in self.meta.get("primary_keys", {}).items()
+        }
         qh = self.data_dir / "query_history.json"
         self.query_history: list[dict[str, str]] = json.loads(qh.read_text()) if qh.exists() else []
         self._seed()

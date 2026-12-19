@@ -806,6 +806,18 @@ class AppModel:
             )
         return f"{schema}.{target}" if target else f"{schema}.<target name>"
 
+    def import_target_yaml(self, table: str) -> str:
+        """The target model of an existing table (its columns, types, comments and primary key). Reads the
+        table's description only."""
+        from gaia.services.mapping.target import import_target
+
+        if not self.can_create_mapping_project():
+            raise PermissionError("engineers and admins create mapping projects")
+        table = table.strip()
+        if table.count(".") != 2:
+            raise ValueError("Name the table as catalog.schema.table.")
+        return import_target(self.g, table)
+
     def create_mapping_project(self, name: str, target_yaml: str, sources: list[str]) -> dict[str, Any]:
         """Create (or update) a mapping project the way ``gaia map-create`` does, then start
         ``gaia-map-propose`` for it. Writes Gaia state only: nothing is created in the customer's schemas
@@ -821,7 +833,8 @@ class AppModel:
         if not check.ok:
             raise ValueError(" ".join(i.message for i in check.errors))
         assert check.model is not None
-        self.target_location(check.model.target)  # blocks creation until target_schema is set
+        if not check.model.existing_table:
+            self.target_location(check.model.target)  # blocks creation until target_schema is set
         if not sources:
             raise ValueError("Pick at least one source table.")
         try:

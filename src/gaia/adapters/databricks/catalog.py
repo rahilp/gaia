@@ -244,6 +244,21 @@ class DatabricksContextCollector:
         ids.discard(asset.asset_id.lower())
         return [AssetRef.parse(i) for i in sorted(ids) if i.count(".") == 2]
 
+    def primary_key(self, asset: AssetRef) -> list[str]:
+        cat = quote_name(asset.catalog)
+        try:
+            rows = self.runner.query(
+                f"SELECT k.column_name FROM {cat}.information_schema.table_constraints c "
+                f"JOIN {cat}.information_schema.key_column_usage k "
+                "ON k.constraint_catalog = c.constraint_catalog AND k.constraint_schema = c.constraint_schema "
+                "AND k.constraint_name = c.constraint_name "
+                f"WHERE c.constraint_type = 'PRIMARY KEY' AND lower(c.table_schema) = {string_literal(asset.schema_.lower())} "
+                f"AND lower(c.table_name) = {string_literal(asset.table.lower())} ORDER BY k.ordinal_position"
+            )
+        except Exception:  # information_schema not readable: no key, not an error
+            return []
+        return [str(r["column_name"]) for r in rows]
+
 
 class DatabricksPublisher:
     """Writes approved text into Unity Catalog and reads it back for drift (spec 8.8, 11.6)."""

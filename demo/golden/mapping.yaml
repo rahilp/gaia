@@ -58,3 +58,10 @@ v11:
       email: { strategy: most_complete, order: [erp2, erp] }
     target_rows: 1985
     rows_from: { erp: 1500, erp2: 775 }
+  # acceptance 10.11 #4: an existing table is imported and loaded with merge
+  dim_account:
+    existing_table: gaia_demo.curated.dim_account
+    business_keys: [company_code, customer_no]
+    write_mode: merge
+    rows_after_merge: 776  # 775 non-test erp2 customers (one already there) + the row the source doesn't have
+    left_alone: [legacy_flag]

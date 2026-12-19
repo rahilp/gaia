@@ -114,23 +114,57 @@ class LocalSparkEngine:
             return False
         return bool(self.spark.catalog.tableExists(f"{asset.schema_}.{asset.table}"))
 
-    def write_target(self, target: AssetRef, select_sql: str, mode: str, keys: list[str]) -> None:
-        """Local stand-in for the Databricks writes: parquet under ``data_dir`` (table, merge) or a view."""
+    def write_target(
+        self,
+        target: AssetRef,
+        select_sql: str,
+        mode: str,
+        keys: list[str],
+        *,
+        columns: list[str] | None = None,
+        create_columns: list[str] | None = None,
+    ) -> None:
+        """Local stand-in for the Databricks writes: parquet under ``data_dir`` (table, merge, append) or a
+        view. An identity column is filled with the next numbers after the table's largest."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
         name = self.table_name(target)
         self.spark.sql(f"CREATE DATABASE IF NOT EXISTS `{target.schema_}`")
         if mode == "view":
             self.spark.sql(f"CREATE OR REPLACE VIEW {name} AS {select_sql}")
             return
+        if mode not in ("table", "merge", "append"):
+            raise ValueError(f"unknown write mode {mode}")
         new = self.spark.sql(select_sql)
-        path = self.data_dir / target.schema_ / f"{target.table}.parquet"
-        tmp = path.with_name(path.name + ".tmp")
-        if mode == "merge" and self.table_exists(target):
+        if columns:
+            new = new.select(*columns)
+        ident = next(
+            (d.split()[0].strip("`") for d in create_columns or [] if "GENERATED ALWAYS AS IDENTITY" in d),
+            None,
+        )
+        old = self.spark.table(name) if mode != "table" and self.table_exists(target) else None
+        if old is not None and mode == "merge":
             if not keys:
                 raise ValueError("merge needs business keys")
-            old = self.spark.table(name)
-            new = old.join(new.select(*keys), keys, "left_anti").unionByName(new)
-        elif mode not in ("table", "merge"):
-            raise ValueError(f"unknown write mode {mode}")
+            kept = [c for c in old.columns if c not in new.columns]  # MERGE updates only the written columns
+            if kept:
+                new = new.join(old.select(*keys, *kept), keys, "left")
+        if ident:
+            top = old.agg(F.max(ident)).first()[0] if old is not None and ident in old.columns else None
+            if ident not in new.columns:
+                new = new.withColumn(ident, F.lit(None).cast("bigint"))
+            w = Window.orderBy(*(keys or new.columns[:1]))
+            new = new.withColumn(
+                ident,
+                F.coalesce(F.col(ident), F.lit(int(top or 0)) + F.row_number().over(w)).cast("bigint"),
+            )
+        if old is not None:
+            if mode == "merge":
+                old = old.join(new.select(*keys), keys, "left_anti")
+            new = old.unionByName(new, allowMissingColumns=True)
+        path = self.data_dir / target.schema_ / f"{target.table}.parquet"
+        tmp = path.with_name(path.name + ".tmp")
         new.write.mode("overwrite").parquet(str(tmp))
         self.spark.sql(f"DROP TABLE IF EXISTS {name}")
         if path.exists():

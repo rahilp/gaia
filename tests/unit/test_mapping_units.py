@@ -108,8 +108,11 @@ def test_write_statements_per_mode() -> None:
     view = write_statements(plan, "view")
     assert len(view) == 1 and "CREATE OR REPLACE VIEW" in view[0] and "COMMENT 'Member ID'" in view[0]
     merge = write_statements(plan, "merge")
-    assert "WHERE 1 = 0" in merge[0] and "ON t.`customer_id` = s.`customer_id`" in merge[1]
-    assert "WHEN NOT MATCHED THEN INSERT *" in merge[1]
+    assert "WHERE 1 = 0" in merge[0] and "ON t.`customer_id` <=> s.`customer_id`" in merge[1]
+    assert "UPDATE SET t.`member_status` = s.`member_status`" in merge[1]
+    assert "WHEN NOT MATCHED THEN INSERT (`customer_id`, `member_status`, `balance`)" in merge[1]
+    append = write_statements(plan, "append")
+    assert "WHERE 1 = 0" in append[0] and append[1].startswith("INSERT INTO c.curated.customer (")
 
 
 def test_notebook_keeps_sql_escapes() -> None:

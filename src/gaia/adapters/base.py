@@ -58,8 +58,19 @@ class Engine(Protocol):
 
     def table_exists(self, asset: AssetRef) -> bool: ...
 
-    def write_target(self, target: AssetRef, select_sql: str, mode: str, keys: list[str]) -> None:
-        """Create or update a mapping target from ``select_sql`` (``mode``: view, table or merge on ``keys``).
+    def write_target(
+        self,
+        target: AssetRef,
+        select_sql: str,
+        mode: str,
+        keys: list[str],
+        *,
+        columns: list[str] | None = None,
+        create_columns: list[str] | None = None,
+    ) -> None:
+        """Create or update a mapping target from ``select_sql`` (``mode``: view, table, merge on ``keys``, or
+        append). ``columns`` names the columns written, so an existing table may have more; ``create_columns``
+        are column definitions for a table that must be created before it's loaded (an identity column).
 
         The only write GAIA makes to customer data, and only for an approved mapping artifact (spec 10.4).
         """
@@ -86,6 +97,10 @@ class ContextCollector(Protocol):
         ...
 
     def neighbors(self, asset: AssetRef) -> list[AssetRef]: ...
+
+    def primary_key(self, asset: AssetRef) -> list[str]:
+        """Columns of the table's (informational) primary key, in key order; empty if it has none."""
+        ...
 
 
 @runtime_checkable

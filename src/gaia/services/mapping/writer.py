@@ -7,6 +7,7 @@ proposed for the new table.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from gaia.adapters.base import Row
@@ -212,11 +213,18 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
         raise ArtifactNotWritable(f"artifact {row['artifact_id']} failed validation; regenerate it")
     target = AssetRef.parse(str(row["target_object"]))
     try:
+        from gaia.services.mapping.target import BATCH
+
         g.engine.write_target(
-            target, report["select_sql"], str(row["write_mode"]), list(report.get("business_keys") or [])
+            target,
+            str(report["select_sql"]).replace(BATCH, str(uuid.uuid4())),
+            str(row["write_mode"]),
+            list(report.get("business_keys") or []),
+            columns=list(report.get("columns") or []) or None,
+            create_columns=list(report.get("create_columns") or []) or None,
         )
         project = load_project(g, str(row["project_id"]))
-        if project.model.description:
+        if project.model.description and not project.model.existing_table:  # never retitle a customer table
             g.publisher.set_table_comment(target, project.model.description)
     except Exception as e:
         g.store.update(

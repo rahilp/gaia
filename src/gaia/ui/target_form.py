@@ -39,7 +39,9 @@ class TargetCheck:
         return [i.message for i in self.errors if i.where == where or i.where.startswith(where + ":")]
 
 
-def yaml_from_rows(target: str, description: str, rows: list[dict[str, Any]]) -> str:
+def yaml_from_rows(
+    target: str, description: str, rows: list[dict[str, Any]], extra: dict[str, Any] | None = None
+) -> str:
     """The target model YAML (the format ``gaia map-create`` reads) from the builder's fields. Rows with no
     name are skipped; nothing is validated here, so the check reports problems against the right field."""
     cols = []
@@ -58,6 +60,7 @@ def yaml_from_rows(target: str, description: str, rows: list[dict[str, Any]]) ->
     doc: dict[str, Any] = {"target": target.strip()}
     if description.strip():
         doc["description"] = description.strip()
+    doc |= {k: v for k, v in (extra or {}).items() if v not in (None, "", [], {})}
     doc["columns"] = cols
     return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
 
