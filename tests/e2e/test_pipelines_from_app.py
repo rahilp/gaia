@@ -83,6 +83,38 @@ def app(tmp_path_factory, demo_data):
     return g, state
 
 
+def test_review_item_shows_the_pipeline_code(app, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    g, state = app
+    d = AppModel(g, ENGINEER).item("pipeline_artifact", f"{PID}:code")
+    assert d["code"]["files"] == AppModel(g, ENGINEER).pipeline_files(PID)
+    assert any(f.endswith(".sql") for f in d["code"]["files"])
+    assert "SQL files" not in " ".join(d["evidence"])
+
+    monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(g.engine.data_dir))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+    try:
+        at = AppTest.from_function(_review_screen, default_timeout=180)
+        at.session_state["item"] = ("pipeline_artifact", f"{PID}:code")
+        at.run()
+        assert not at.exception, at.exception
+        shown = [c.value for c in at.code]
+        assert any("CREATE" in v.upper() for v in shown), "the pipeline SQL is shown"
+    finally:
+        screens._gaia.clear()
+
+
+def _review_screen() -> None:
+    from gaia.ui.screens import render
+
+    render("Review item")
+
+
 def test_review_test_deploy_and_promote_from_the_app(app) -> None:
     g, _ = app
     m = AppModel(g, ENGINEER)

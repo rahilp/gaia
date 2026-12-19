@@ -802,10 +802,19 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     return f"{kind}: {asset or ''}"
 
 
+def _is_code(key: str) -> bool:
+    return key == "code" or key.endswith("_sql")
+
+
 def _show_fields(fields: dict[str, Any]) -> None:
     for k, v in fields.items():
         label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
-        if isinstance(v, dict | list):
+        if _is_code(k) and v not in (None, ""):
+            st.markdown(f"**{label}:**")
+            st.code(
+                str(v), language="python" if str(v).lstrip().startswith(("import ", "from ", "#")) else "sql"
+            )
+        elif isinstance(v, dict | list):
             st.markdown(f"**{label}:**")
             st.json(v)
         else:
@@ -986,6 +995,9 @@ def review_item() -> None:
     if d.get("uses"):
         st.markdown("**Everything that uses this rule**")
         _table(_df(d["uses"], ["what", "name", "status", "rule_version"]), hide_index=True)
+    if d.get("code"):
+        c = d["code"]
+        _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
     if d.get("drift"):
         dr = d["drift"]
         st.markdown("**Changed outside Gaia**")
@@ -1051,6 +1063,41 @@ def review_item() -> None:
             ),
             hide_index=True,
         )
+
+
+def _diff_view(diff: str) -> None:
+    if diff:
+        with st.container(height=440, border=False):
+            st.code(diff, language="diff")
+    else:
+        st.caption("First version: everything is new. See the Code tab.")
+
+
+def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
+    """Read-only code browser; downloading the bundle deploys nothing."""
+    if not files:
+        st.caption("No code yet.")
+        return
+    f = st.selectbox(f"File ({len(files)})", sorted(files), key=f"pfile_{key}")
+    with st.container(height=440, border=False):
+        st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
+    if pid:
+        st.download_button(
+            "Download the bundle (.zip)",
+            m.pipeline_export(pid),
+            file_name=f"{pid.split(':')[-1]}.zip",
+            icon=":material/download:",
+            key=f"pzip_{key}",
+        )
+
+
+def _code_tabs(m: Any, pid: str, files: dict[str, str], diff: str, *, key: str) -> None:
+    st.markdown("**Code**")
+    code_tab, diff_tab = st.tabs([f"Files ({len(files)})", "What changed"])
+    with code_tab:
+        _files_view(m, pid, files, key=f"rv_{key}")
+    with diff_tab:
+        _diff_view(diff)
 
 
 def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) -> None:
@@ -4252,25 +4299,9 @@ def pipelines_screen() -> None:
             ["What changed", "Code", "Checks", "Schedule and cost"]
         )
         with diff_tab:
-            if art and art.get("diff_text"):
-                with st.container(height=440, border=False):
-                    st.code(str(art["diff_text"]), language="diff")
-            else:
-                st.caption("First version: everything is new. See the Code tab.")
+            _diff_view(str(art.get("diff_text") or "") if art else "")
         with code_tab:
-            files = m.pipeline_files(pid)
-            if files:
-                f = st.selectbox("File", sorted(files), key=f"pfile_{pid}")
-                with st.container(height=440, border=False):
-                    st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
-                st.download_button(
-                    "Download the bundle (.zip)",
-                    m.pipeline_export(pid),
-                    file_name=f"{pid.split(':')[-1]}.zip",
-                    icon=":material/download:",
-                )
-            else:
-                st.caption("No code yet.")
+            _files_view(m, pid, m.pipeline_files(pid), key=pid)
         with checks_tab:
             st.caption(
                 "Rows that break an error-level rule are kept aside in a quarantine table by default, so data "
