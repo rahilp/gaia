@@ -24,3 +24,14 @@ targets:
       refund_amount: { sources: [gaia_demo.pos.txn_hdr.RFND_AMT], transform: default, expr: "COALESCE(RFND_AMT, 0)" }
       location_name: { sources: [gaia_demo.erp.loc.LOC_NM],       transform: lookup }
       region:        { sources: [gaia_demo.erp.loc.REGION],       transform: lookup }
+
+# Mapping v1.1 (spec 10.8 #3; acceptance 10.11 #2): composite key and fan-out on the second ERP.
+v11:
+  customer_account:
+    joins:
+      - left: gaia_demo.erp2.cust_hdr
+        right: gaia_demo.erp2.cust_addr
+        keys: [[CUST_NO, CUST_NO], [COMPANY_CODE, COMPANY_CODE]]
+        fan_out: true
+        left_rows: 800
+        fix: { kind: filter, sql: "cust_addr.ADDR_TYPE = 'PRI'", left_join_rows_after: 800 }

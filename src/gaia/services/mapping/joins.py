@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -35,9 +36,33 @@ class JoinEdge:
     left_rows: int = 0
     matched_rows: int = 0
     cardinality: str = "unknown"
+    extra_keys: list[tuple[str, str]] = field(default_factory=list)
+    join_filter: str | None = None
+    left_join_rows: int = 0
+    inner_join_rows: int = 0
+    fixes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def keys(self) -> list[tuple[str, str]]:
+        return [(self.left_column, self.right_column), *self.extra_keys]
+
+    @property
+    def fan_out(self) -> bool:
+        return self.left_join_rows > self.left_rows
 
     def condition(self, aliases: dict[str, str]) -> str:
-        return f"{colref(aliases[self.left_asset], self.left_column)} = {colref(aliases[self.right_asset], self.right_column)}"
+        la, ra = aliases[self.left_asset], aliases[self.right_asset]
+        return " AND ".join(f"{colref(la, lc)} = {colref(ra, rc)}" for lc, rc in self.keys)
+
+    def row_impact(self) -> dict[str, Any]:
+        return {
+            "left_rows": self.left_rows,
+            "matched_rows": self.matched_rows,
+            "left_join_rows": self.left_join_rows,
+            "inner_join_rows": self.inner_join_rows,
+            "dropped_by_inner": self.left_rows - self.matched_rows,
+            "fan_out_ratio": round(self.left_join_rows / self.left_rows, 3) if self.left_rows else 1.0,
+        }
 
 
 def join_id(project_id: str, left: str, right: str) -> str:
@@ -91,27 +116,169 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
                     ev = f"{peer['column_name']} identifies rows of {b} and {a} carries the same key ({m['semantic_type']})"
                     if ev not in e.evidence:
                         e.evidence.append(ev)
+    # same key-like column name on both sides, when nothing else links the pair
+    linked = {frozenset((k[0], k[2])) for k in found}
+    for i, a in enumerate(project.sources):
+        for b in project.sources[i + 1 :]:
+            if frozenset((a.lower(), b.lower())) in linked:
+                continue
+            ca, cb = schemas.columns(a) or {}, schemas.columns(b) or {}
+            cb_lower = {c.lower(): c for c in cb}
+            for col in ca:
+                twin = cb_lower.get(col.lower())
+                if twin and KEY_NAME.search(col) and not GROUPING_NAME.search(col):
+                    e = add(a, col, b, twin)
+                    e.evidence.append(f"both tables have a {col} key column")
     return list(found.values())
 
 
-def measure(g: Gaia, e: JoinEdge) -> None:
-    """Share of left rows whose key finds a match on the right (rows with a null key count as unmatched)."""
-    lt, rt = (
+KEY_NAME = re.compile(r"(^|_)(ID|NO|NUM|NBR|KEY|CODE|CD)$", re.I)
+GROUPING_NAME = re.compile(r"(COMPANY|CO|ORG|TENANT|REGION|COUNTRY|SITE|BRANCH)_?(CODE|CD|ID|NO)$", re.I)
+
+
+def _tables(g: Gaia, e: JoinEdge) -> tuple[str, str]:
+    return (
         g.engine.table_name(AssetRef.parse(e.left_asset)),
         g.engine.table_name(AssetRef.parse(e.right_asset)),
     )
-    lc, rc = _q(e.left_column), _q(e.right_column)
+
+
+def _counts(
+    g: Gaia, e: JoinEdge, keys: list[tuple[str, str]], join_filter: str | None, dedupe: bool = False
+) -> dict[str, int]:
+    """Row counts of the left table, its left join and its inner join to the right table."""
+    lt, rt = _tables(g, e)
+    on = " AND ".join(f"l.{_q(lc)} = r.{_q(rc)}" for lc, rc in keys)
+    if join_filter:
+        on += f" AND ({join_filter})"
+    right = rt
+    if dedupe:
+        part = ", ".join(_q(rc) for _, rc in keys)
+        right = (
+            f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {part}) AS _gaia_rn "
+            f"FROM {rt}) WHERE _gaia_rn = 1)"
+        )
     row = g.engine.sql(
-        f"SELECT COUNT(*) AS n, SUM(CASE WHEN r.k IS NOT NULL THEN 1 ELSE 0 END) AS m FROM {lt} l "
-        f"LEFT JOIN (SELECT DISTINCT {rc} AS k FROM {rt} WHERE {rc} IS NOT NULL) r ON l.{lc} = r.k"
+        f"SELECT (SELECT COUNT(*) FROM {lt}) AS n, COUNT(*) AS lj, "
+        f"SUM(CASE WHEN r.{_q(keys[0][1])} IS NOT NULL THEN 1 ELSE 0 END) AS ij, "
+        f"COUNT(DISTINCT CASE WHEN r.{_q(keys[0][1])} IS NOT NULL THEN l._gaia_row END) AS m "
+        f"FROM (SELECT *, monotonically_increasing_id() AS _gaia_row FROM {lt}) l LEFT JOIN {right} r ON {on}"
     )[0]
-    e.left_rows, e.matched_rows = int(row["n"] or 0), int(row["m"] or 0)
+    return {k: int(row[k] or 0) for k in ("n", "lj", "ij", "m")}
+
+
+def _side_unique(g: Gaia, e: JoinEdge, keys: list[tuple[str, str]], side: int) -> bool:
+    t = _tables(g, e)[side]
+    names = [k[side] for k in keys]
+    cols = ", ".join(_q(c) for c in names)
+    row = g.engine.sql(
+        f"SELECT COUNT(*) AS n, COUNT(DISTINCT {cols}) AS d FROM {t} "
+        f"WHERE {' AND '.join(f'{_q(c)} IS NOT NULL' for c in names)}"
+    )[0]
+    return int(row["n"] or 0) == int(row["d"] or 0)
+
+
+def _apply(e: JoinEdge, c: dict[str, int]) -> None:
+    e.left_rows, e.left_join_rows, e.inner_join_rows, e.matched_rows = c["n"], c["lj"], c["ij"], c["m"]
     e.match_rate = round(e.matched_rows / e.left_rows, 4) if e.left_rows else 0.0
-    lu, ru = _unique(g, e.left_asset, e.left_column), _unique(g, e.right_asset, e.right_column)
-    if ru:
+
+
+def _add_composite_keys(g: Gaia, e: JoinEdge, schemas: SchemaCache) -> None:
+    """Add shared key columns (e.g. COMPANY_CODE) that stop a key matching rows of another company."""
+    lcols = schemas.columns(e.left_asset) or {}
+    rcols = {c.lower(): c for c in schemas.columns(e.right_asset) or {}}
+    used = {lc.lower() for lc, _ in e.keys}
+    for col in lcols:
+        peer = rcols.get(col.lower())
+        if not peer or col.lower() in used or not KEY_NAME.search(col):
+            continue
+        trial = [*e.keys, (col, peer)]
+        c = _counts(g, e, trial, e.join_filter)
+        if c["lj"] < e.left_join_rows and c["m"] >= e.matched_rows * 0.99:
+            e.extra_keys.append((col, peer))
+            used.add(col.lower())
+            _apply(e, c)
+
+
+def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None:
+    """For a join that multiplies rows: a filter on a small code column of the right table that makes
+    each key match once, or else keep one right row per key."""
+    rt = _tables(g, e)[1]
+    keys = e.keys
+    types = SchemaCache(g).columns(e.right_asset) or {}
+    names = [c for c, t in types.items() if str(t).lower().startswith(("string", "varchar", "char"))]
+    ra = (aliases or {}).get(e.right_asset, "r")
+    key_cols = {rc.lower() for _, rc in keys}
+    best: dict[str, Any] | None = None
+    for col in names:
+        if col.lower() in key_cols:
+            continue
+        top = g.engine.sql(
+            f"SELECT {_q(col)} AS v, COUNT(*) AS n FROM {rt} WHERE {_q(col)} IS NOT NULL "
+            f"GROUP BY {_q(col)} ORDER BY n DESC LIMIT 11"
+        )
+        if not top or len(top) > 10:
+            continue
+        for t in top:
+            lit = "'" + str(t["v"]).replace("'", "''") + "'"
+            c = _counts(g, e, keys, f"r.{_q(col)} = {lit}")
+            if c["lj"] != c["n"]:
+                continue
+            if best is None or c["m"] > best["matched_rows"]:
+                best = {
+                    "kind": "filter",
+                    "sql": f"{ra}.{_q(col) if not _PLAIN.match(col) else col} = {lit}",
+                    "local_sql": f"r.{_q(col)} = {lit}",
+                    "matched_rows": c["m"],
+                    "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0,
+                    "summary": f"Only join {AssetRef.parse(e.right_asset).table} rows where {col} = {lit}",
+                }
+    e.fixes = [best] if best else []
+    c = _counts(g, e, keys, e.join_filter, dedupe=True)
+    e.fixes.append(
+        {
+            "kind": "dedupe",
+            "matched_rows": c["m"],
+            "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0,
+            "summary": f"Keep one {AssetRef.parse(e.right_asset).table} row per key",
+        }
+    )
+    for f in e.fixes:
+        f.pop("local_sql", None)
+    e.fixes.append(
+        {"kind": "aggregate", "summary": "Change the target's grain, or aggregate the right table first"}
+    )
+
+
+def measure_edge(
+    g: Gaia,
+    e: JoinEdge,
+    aliases: dict[str, str] | None = None,
+    *,
+    composite: bool = True,
+    dedupe: bool = False,
+    fixes: bool = True,
+) -> None:
+    """Row impact of a join (left vs inner, fan-out), composite keys, and fixes when it multiplies rows."""
+    local_filter = None
+    if e.join_filter and aliases:
+        local_filter = re.sub(rf"\b{re.escape(aliases[e.right_asset])}\.", "r.", e.join_filter)
+    _apply(e, _counts(g, e, e.keys, local_filter, dedupe))
+    if composite and not e.join_filter and e.left_join_rows > e.left_rows:
+        _add_composite_keys(g, e, SchemaCache(g))
+    ru = _side_unique(g, e, e.keys, 1)
+    lu = _side_unique(g, e, e.keys, 0) if e.extra_keys else _unique(g, e.left_asset, e.left_column)
+    if ru or dedupe:
         e.cardinality = "one_to_one" if lu else "many_to_one"
-    elif ru is False:
+    else:
         e.cardinality = "one_to_many" if lu else "many_to_many"
+    e.fixes = []
+    if fixes and e.fan_out:
+        _propose_fixes(g, e, aliases)
+
+
+def measure(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None = None) -> None:
+    measure_edge(g, e, aliases, fixes=False)
 
 
 def _flip(e: JoinEdge) -> JoinEdge:
@@ -137,7 +304,7 @@ def plan(g: Gaia, project: Project, driving: str) -> tuple[list[JoinEdge], list[
                     options.append(o)
         for o in options:
             if o.match_rate is None:
-                measure(g, o)
+                measure(g, o, project.aliases())
         if not options:
             break
         best = max(
@@ -146,8 +313,12 @@ def plan(g: Gaia, project: Project, driving: str) -> tuple[list[JoinEdge], list[
                 (o.match_rate or 0)
                 + 0.1 * (o.query_count > 0)
                 + 0.05 * (o.cardinality in ("many_to_one", "one_to_one"))
+                - 0.3 * o.fan_out
+                - 0.5 * (o.left_join_rows > 2 * max(o.left_rows, 1))
             ),
         )
+        if best.fan_out:
+            _propose_fixes(g, best, project.aliases())
         out.append(best)
         joined.add(best.right_asset.lower())
         pending = [a for a in pending if a.lower() != best.right_asset.lower()]
@@ -176,6 +347,8 @@ def write_joins(
             conf = 0.45
         elif (e.match_rate or 0) < 0.9:
             conf -= 0.15
+        if e.fan_out:
+            conf = min(conf, 0.5)
         routing = route_proposal(
             conf,
             [],
@@ -185,11 +358,24 @@ def write_joins(
             close_alternative_gap=rv.close_alternative_gap,
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
+        lt, rt = AssetRef.parse(e.left_asset).table, AssetRef.parse(e.right_asset).table
         ev = [
             *e.evidence[:3],
             f"{e.match_rate:.1%} of {AssetRef.parse(e.left_asset).table} rows find a match "
             f"({e.matched_rows:,} of {e.left_rows:,}); {e.cardinality.replace('_', ' ')}",
         ]
+        if e.extra_keys:
+            ev.append(
+                "joined on "
+                + " + ".join(lc for lc, _ in e.keys)
+                + f": {e.left_column} alone repeats across {', '.join(lc for lc, _ in e.extra_keys)}"
+            )
+        if e.fan_out:
+            ev.append(
+                f"multiplies rows: {e.left_rows:,} {lt} rows become {e.left_join_rows:,} after the join"
+            )
+        elif e.matched_rows < e.left_rows:
+            ev.append(f"an inner join would drop {e.left_rows - e.matched_rows:,} {lt} rows with no match")
         if len(ev) < 2:
             ev.insert(0, "key column names and meanings line up")
         row = {
@@ -204,8 +390,17 @@ def write_joins(
             "status": routing.status.value,
             "confidence": conf,
             "evidence_json": items.dumps(ev),
-            "rationale": f"Keep every {AssetRef.parse(e.left_asset).table} row; bring in {AssetRef.parse(e.right_asset).table} "
-            f"({e.cardinality.replace('_', ' ')}).",
+            "rationale": (
+                f"Blocked: each {lt} row matches several {rt} rows. Pick a fix before approving."
+                if e.fan_out
+                else f"Keep every {lt} row; bring in {rt} ({e.cardinality.replace('_', ' ')})."
+            ),
+            "branch_id": None,
+            "keys_json": items.dumps([list(k) for k in e.keys]),
+            "join_filter_sql": e.join_filter,
+            "row_impact_json": items.dumps(e.row_impact()),
+            "fan_out": e.fan_out,
+            "fix_json": items.dumps({"options": e.fixes, "applied": None}),
             "proposed_by": "rule:join-plan",
             "proposed_at": items.now(),
             "assigned_role": routing.assigned_role.value,
@@ -234,4 +429,114 @@ def write_joins(
 def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:
     return g.store.select(
         "gaia_map_joins", {"project_id": project.project_id, "is_current": True}, order_by="join_id"
+    )
+
+
+def _edge_from_row(row: dict[str, Any]) -> JoinEdge:
+    keys = [tuple(k) for k in json.loads(row.get("keys_json") or "[]")]
+    if not keys:  # v1 rows: a single equality in condition_sql
+        m = re.match(r"^\s*\w+\.(\S+)\s*=\s*\w+\.(\S+)\s*$", str(row["condition_sql"]))
+        keys = [(m.group(1).strip("`"), m.group(2).strip("`"))] if m else []
+    if not keys:
+        raise ValueError("This join's condition can't be measured; edit it as key columns first.")
+    (lc, rc), *extra = keys
+    return JoinEdge(
+        str(row["left_asset"]),
+        str(lc),
+        str(row["right_asset"]),
+        str(rc),
+        extra_keys=[(str(a), str(b)) for a, b in extra],
+        join_filter=row.get("join_filter_sql") or None,
+    )
+
+
+def revise_join(
+    g: Gaia,
+    project: Project,
+    join_id: str,
+    actor: str,
+    *,
+    join_type: str | None = None,
+    join_filter_sql: str | None = None,
+    fix: str | None = None,
+    keys: list[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """A new proposed version of a join with its row impact measured again (filters, fixes, keys)."""
+    cur = items.get_current(g.store, "map_join", join_id)
+    if cur is None:
+        raise ValueError(f"No join {join_id}.")
+    e = _edge_from_row(cur)
+    aliases = project.aliases()
+    if keys:
+        (e.left_column, e.right_column), *rest = keys
+        e.extra_keys = list(rest)
+    applied = None
+    if fix:
+        opts = {o["kind"]: o for o in json.loads(cur.get("fix_json") or "{}").get("options", [])}
+        if fix == "filter" and "filter" in opts:
+            e.join_filter = opts["filter"]["sql"]
+        elif fix == "dedupe":
+            applied = "dedupe"
+        else:
+            raise ValueError(f"No '{fix}' fix is offered for this join.")
+    elif join_filter_sql is not None:
+        e.join_filter = join_filter_sql.strip() or None
+    jt = join_type or str(cur["join_type"])
+    if jt not in ("left", "inner"):
+        raise ValueError("Join type must be left or inner.")
+    try:
+        measure_edge(g, e, aliases, composite=False, dedupe=applied == "dedupe")
+    except Exception as ex:
+        raise ValueError(f"That join doesn't run: {str(ex).splitlines()[0][:200]}") from ex
+    fixes = e.fixes or json.loads(cur.get("fix_json") or "{}").get("options", [])
+    lt, rt = AssetRef.parse(e.left_asset).table, AssetRef.parse(e.right_asset).table
+    impact = e.row_impact()
+    ev = [
+        f"{e.match_rate:.1%} of {lt} rows find a match ({e.matched_rows:,} of {e.left_rows:,})",
+        f"left join keeps {e.left_join_rows:,} rows; inner join keeps {e.inner_join_rows:,}",
+    ]
+    if e.join_filter:
+        ev.append(f"only {rt} rows where {e.join_filter}")
+    if applied == "dedupe":
+        ev.append(f"one {rt} row per key")
+    if e.fan_out:
+        ev.append(f"still multiplies rows: {e.left_rows:,} become {e.left_join_rows:,}")
+    new = {
+        **cur,
+        "join_type": jt,
+        "condition_sql": e.condition(aliases),
+        "keys_json": items.dumps([list(k) for k in e.keys]),
+        "join_filter_sql": e.join_filter,
+        "row_impact_json": items.dumps(impact),
+        "fan_out": e.fan_out,
+        "fix_json": items.dumps(
+            {"options": fixes, "applied": applied or ("filter" if fix == "filter" else None)}
+        ),
+        "expected_match_rate": e.match_rate,
+        "evidence_json": items.dumps(ev),
+        "rationale": (
+            f"Blocked: each {lt} row still matches several {rt} rows."
+            if e.fan_out
+            else f"{'Keep every' if jt == 'left' else 'Only keep matched'} {lt} row; bring in {rt}."
+        ),
+        "status": Status.PROPOSED.value,
+        "proposed_by": f"user:{actor}",
+        "proposed_at": items.now(),
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+    }
+    return items.add_version(
+        g.store, "map_join", cur, new, actor=actor, actor_type=ActorType.USER, action="revise:join"
+    )
+
+
+def approval_problem(row: dict[str, Any]) -> str | None:
+    """Why a join can't be approved yet (fan-out without a fix)."""
+    if not row.get("fan_out"):
+        return None
+    imp = json.loads(row.get("row_impact_json") or "{}")
+    return (
+        f"This join multiplies rows ({imp.get('left_rows', 0):,} become {imp.get('left_join_rows', 0):,}). "
+        "Apply one of the suggested fixes, add a join filter, or change the target's grain first."
     )

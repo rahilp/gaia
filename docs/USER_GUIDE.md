@@ -140,6 +140,13 @@ More tools in Data quality:
 4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys.
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
 
+**Joins.** Each join shows its row impact: how many rows the driving table has, how many a left join keeps,
+how many an inner join keeps, and how many find no match. When the key alone repeats across companies, Gaia
+joins on a composite key (for example `CUST_NO` + `COMPANY_CODE`). A join that multiplies rows (one customer
+matching two addresses) can't be approved. Gaia suggests fixes: join only some right-side rows (for example
+`ADDR_TYPE = 'PRI'`), keep one right-side row per key, or change the target's grain. Pick one, or set the join
+type and a join filter under **Join type and filter**. Gaia measures the join again and it goes back for review.
+
 **Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.
