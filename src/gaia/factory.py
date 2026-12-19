@@ -67,6 +67,7 @@ def build_databricks(
         WarehouseRunner,
     )
     from gaia.adapters.databricks.bi import databricks_bi_sources
+    from gaia.adapters.databricks.pipelines import DatabricksPipelineOps
 
     w = workspace or _workspace()
     if runner is None:
@@ -97,14 +98,24 @@ def build_databricks(
         ),
         publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
         runtime=runtime,
+        pipeline_ops=DatabricksPipelineOps(w, cfg.pipelines.workspace_path),
         llm_backend=backend or make_backend(cfg, w),
         extras={
             "runner": runner,
             "workspace": w,
             "bi_sources": databricks_bi_sources(cfg, w),
             "file_cfg": file_cfg,
+            "make_git_ops": lambda remote, ref: _git_ops(runtime, remote, ref),
         },
     )
+
+
+def _git_ops(runtime: Any, remote: str, ref: str) -> Any:
+    """GitHub access for pipeline promotion; the token comes from a secret reference, never config."""
+    from gaia.adapters.databricks.git import GitHubGitOps
+
+    scope, key = ref.strip("{} ").split("/")[1:3]
+    return GitHubGitOps(remote, runtime.secret(scope, key))
 
 
 def build_local(
@@ -116,6 +127,7 @@ def build_local(
 ) -> Gaia:
     from gaia.adapters.local import LocalContextCollector, LocalPlatform, LocalPublisher, LocalRuntime
     from gaia.adapters.local.engine import LocalSparkEngine
+    from gaia.adapters.local.git import LocalGitOps
     from gaia.adapters.local.pipelines import LocalPipelineOps
     from gaia.adapters.local.state import SQLiteStateStore
     from gaia.readers.sources import file_sources
@@ -136,7 +148,12 @@ def build_local(
         publisher=LocalPublisher(platform, engine=engine),
         runtime=LocalRuntime(),
         llm_backend=backend or make_backend(cfg),
-        extras={"platform": platform, "bi_sources": file_sources(cfg), "file_cfg": file_cfg},
+        extras={
+            "platform": platform,
+            "bi_sources": file_sources(cfg),
+            "file_cfg": file_cfg,
+            "git_ops": LocalGitOps(Path(data_dir) / "_git"),
+        },
         pipeline_ops=LocalPipelineOps(engine),
     )
 

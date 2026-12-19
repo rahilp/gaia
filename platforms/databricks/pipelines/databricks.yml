@@ -1,0 +1,173 @@
+# GAIA Pipelines bundle (spec 12). Needs Core and Mapping installed first. Deploy, then:
+#   databricks bundle run gaia_pipelines_setup -t dev
+# Uninstall: databricks bundle run gaia_pipelines_teardown -t dev (add --params purge=true to drop its state tables),
+# then databricks bundle destroy -t dev. Deployed pipelines stay; delete them from the app first.
+bundle:
+  name: gaia-pipelines
+
+sync:
+  paths: [".", "../config"]
+
+variables:
+  catalog:        { description: "Catalog for GAIA state", default: "main" }
+  gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
+  app_principal:
+    description: "Application id of the gaia-review app's service principal, so the app can start this module's jobs"
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..
+    build: uv build --wheel -o dist   # pyproject.toml project; no setup.py
+
+x-gaia-params: &params
+  - "--config"
+  - "${workspace.file_path}/config/gaia.yaml"
+  - "--catalog"
+  - "${var.catalog}"
+  - "--schema"
+  - "${var.gaia_schema}"
+  - "--chat-endpoint"
+  - "${var.chat_endpoint}"
+  - "--embed-endpoint"
+  - "${var.embed_endpoint}"
+
+x-gaia-env: &env
+  - environment_key: default
+    spec:
+      client: "2"
+      dependencies:
+        - ../../../dist/*.whl
+        - databricks-sdk>=0.40
+
+resources:
+  jobs:
+    gaia_pipelines_setup:
+      name: gaia-pipelines-setup
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_setup
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipelines_teardown:
+      name: gaia-pipelines-teardown
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      parameters:
+        - { name: purge, default: "false" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: gaia_teardown
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines", "--purge-flag", "{{job.parameters.purge}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_draft:
+      name: gaia-pipe-draft
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }
+      parameters:
+        - { name: project, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_draft
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--project", "{{job.parameters.project}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_validate:
+      name: gaia-pipe-validate
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_validate
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_deploy:
+      name: gaia-pipe-deploy
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_deploy
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_release:
+      name: gaia-pipe-release
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }
+      parameters:
+        - { name: pipeline, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_release
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_pipe_checks:
+      name: gaia-pipe-checks
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      parameters:
+        - { name: pipeline, default: "" }
+        - { name: update_id, default: "" }
+      tasks:
+        - task_key: run
+          python_wheel_task:
+            package_name: gaia
+            entry_point: pipelines_checks
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}", "--update-id", "{{job.parameters.update_id}}"]
+          environment_key: default
+      environments: *env
+
+targets:
+  dev:
+    default: true
+    mode: development
+  customer:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}   # restricted: the installing principal

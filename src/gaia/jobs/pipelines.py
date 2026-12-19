@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from gaia.jobs.core import _build, run_job
+from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines.draft import draft
 
@@ -39,6 +40,48 @@ def job_checks(g: Gaia, *, pipeline: str, update_id: str) -> Any:
 
 def checks_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
-    if not a.pipeline or not a.update_id:
-        raise SystemExit("--pipeline and --update-id are required")
-    print(job_checks(g, pipeline=a.pipeline, update_id=a.update_id))
+    if not a.pipeline:
+        raise SystemExit("--pipeline is required")
+    # From the scheduled job the update id isn't known; harvest links the run to its update by time.
+    uid = a.update_id or "job-" + items.now().strftime("%Y%m%dT%H%M%S")
+    print(job_checks(g, pipeline=a.pipeline, update_id=uid))
+
+
+def job_validate(g: Gaia, *, pipeline: str) -> Any:
+    """Validate-only update in dev plus the cost estimate; writes no data."""
+    from gaia.services.pipelines.release import validate
+
+    return run_job(g, "pipelines", "gaia-pipe-validate", lambda _rid: validate(g, pipeline), notify=True)
+
+
+def job_deploy(g: Gaia, *, pipeline: str) -> Any:
+    """Dev deploy and first run, only for approved code."""
+    from gaia.services.pipelines.release import deploy_dev
+
+    return run_job(g, "pipelines", "gaia-pipe-deploy", lambda _rid: deploy_dev(g, pipeline), notify=True)
+
+
+def job_release(g: Gaia, *, pipeline: str) -> Any:
+    """Follows the promotion pull request; deploys the merged commit only in ``git_then_gaia`` mode."""
+    from gaia.services.pipelines.release import sync_release
+
+    return run_job(g, "pipelines", "gaia-pipe-release", lambda _rid: sync_release(g, pipeline))
+
+
+def _one(argv: list[str] | None, fn: Any) -> None:
+    g, a = _build(argv)
+    if not a.pipeline:
+        raise SystemExit("--pipeline is required")
+    print(fn(g, pipeline=a.pipeline))
+
+
+def validate_main(argv: list[str] | None = None) -> None:
+    _one(argv, job_validate)
+
+
+def deploy_main(argv: list[str] | None = None) -> None:
+    _one(argv, job_deploy)
+
+
+def release_main(argv: list[str] | None = None) -> None:
+    _one(argv, job_release)
