@@ -690,6 +690,19 @@ class AppModel:
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
         }
 
+    def mapping_document(self, project_id: str) -> tuple[bytes, str]:
+        """The project's mapping document as XLSX bytes and markdown (spec 10.8 #16)."""
+        from gaia.services.mapping.export import document, to_markdown, to_xlsx
+
+        doc = document(self.g, str(self.project(project_id)["name"]))
+        return to_xlsx(doc), to_markdown(doc)
+
+    def project_impact(self, project_id: str) -> dict[str, Any] | None:
+        """The last source schema change found in a project, with what it reopened (spec 10.8 #17)."""
+        from gaia.services.mapping.impact import latest
+
+        return latest(self.g, project_id)
+
     def generate_code(self, project_id: str | None = None) -> str | None:
         return self.start_job("gaia-map-codegen", {"project": project_id} if project_id else None)
 

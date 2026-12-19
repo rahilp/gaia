@@ -12,7 +12,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "platforms" / "databricks" / "core" / "app"
 CONFIG = ROOT / "platforms" / "databricks" / "config" / "gaia.yaml"
-APP_DEPS = ["streamlit>=1.38", "pandas>=2", "databricks-sdk>=0.40", "databricks-sql-connector>=3.4"]
+APP_DEPS = [
+    "streamlit>=1.38",
+    "pandas>=2",
+    "databricks-sdk>=0.40",
+    "databricks-sql-connector>=3.4",
+    "openpyxl>=3.1",  # mapping document export (MIT)
+]
 
 
 def main() -> int:

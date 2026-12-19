@@ -22,7 +22,7 @@ from gaia.domain.mapping import TargetModel, sql_type
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
-from gaia.services.mapping import refdata
+from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
@@ -62,6 +62,7 @@ class Plan:
     create_columns: list[str] = field(default_factory=list)  # column definitions, for an identity key
     rejected_sql: str = ""  # rows the null policy drops
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
+    reconcile: dict[str, Any] = field(default_factory=dict)  # source-side SQL (reconcile.spec)
 
     @property
     def code_sql(self) -> str:
@@ -259,6 +260,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
                 "when the source row last changed",
             )
         )
+    order: str | None = None
     if dedupe:
         order = f"{colref(aliases[driving], ts)} DESC" if ts else ", ".join(exprs[k] for k in keys)
         sel.append(
@@ -290,6 +292,13 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
     )
     target = target_object(g, project)
     checks, tz = column_checks(g, model, raw, frm, conds, maps)
+    rec = (
+        reconcile.spec(
+            model, maps, aliases, by_alias, frm, conds, {k: exprs[k] for k in keys}, order, agg_exprs
+        )
+        if not union
+        else {}
+    )
     warnings += tz
     select_sql = "\n".join(lines)
     portable = select_sql
@@ -308,6 +317,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
         portable,
         expected,
         column_checks=checks,
+        reconcile=rec,
     )
 
 
@@ -522,6 +532,11 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         }
     if plan.project.model.existing_table:
         checks["existing_table"] = existing_schema(g, plan)
+    if plan.reconcile:
+        try:
+            checks["reconciliation"] = reconcile.check(g, plan.reconcile, view, rejected)
+        except Exception as e:  # a reconciliation query that can't run is a failed check, not a crash
+            checks["reconciliation"] = {"ok": False, "error": str(e).splitlines()[0][:300]}
     report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
     # target quality rules, when the Quality module is installed and the target already has approved rules
     if "quality" in items.installed_modules(g.store):

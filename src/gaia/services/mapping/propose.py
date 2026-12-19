@@ -47,6 +47,8 @@ class MapStats:
     filters_proposed: int = 0
     precedence_proposed: int = 0
     grain_mismatches: list[str] = field(default_factory=list)
+    schema_changed: list[str] = field(default_factory=list)  # projects whose sources changed (10.8 #17)
+    reopened: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -428,7 +430,12 @@ def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: Map
 def propose_project(
     g: Gaia, gateway: Gateway, project: Project, stats: MapStats, run_id: str | None = None
 ) -> None:
+    from gaia.services.mapping import impact
+
     stats.projects += 1
+    if (found := impact.detect(g, project)) is not None:
+        stats.reopened += impact.apply(g, project, found)
+        stats.schema_changed.append(project.name)
     stats.sources_inferred += ensure_meanings(g, project, run_id)
     sources = load_sources(g, project)
     cands = retrieve(g, gateway, project, sources)
@@ -437,8 +444,9 @@ def propose_project(
     systems = union_systems(g, project, cands)
     if len(systems) > 1:
         propose_union(g, gateway, project, systems, stats, run_id)
-        return
-    propose_branch(g, gateway, project, stats, cands, sources)
+    else:
+        propose_branch(g, gateway, project, stats, cands, sources)
+    impact.record(g, project)
 
 
 def propose_branch(
