@@ -38,6 +38,12 @@ class Expectation(BaseModel):
     description: str = ""
 
 
+class ColumnDef(BaseModel):
+    name: str
+    type: str
+    comment: str = ""
+
+
 class Flow(BaseModel):
     """One input of a streaming table or AUTO CDC target: an append flow, or one CDC source."""
 
@@ -59,7 +65,7 @@ class Dataset(BaseModel):
     track_history_except: list[str] = Field(default_factory=list)  # SCD 2: changes here don't version
     expectations: list[Expectation] = Field(default_factory=list)
     comment: str = ""
-    column_comments: dict[str, str] = Field(default_factory=dict)
+    columns: list[ColumnDef] = Field(default_factory=list)  # the full output schema, when declared
     properties: dict[str, str] = Field(default_factory=dict)
     path: str | None = None  # files: the volume folder
     format: str = "csv"

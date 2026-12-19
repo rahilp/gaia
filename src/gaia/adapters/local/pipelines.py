@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,8 @@ class LocalPipelineOps:
                 self._reset(ref, spec, spec.dataset(name))
             for d in spec.order():
                 run.dataset(d)
+            for commit in run.commits:  # stream offsets move only when the update succeeds
+                commit()
             status.state = "COMPLETED"
         except Exception as e:  # a failed update is a status, like on Databricks
             status.state, status.error = "FAILED", _short(e)
@@ -160,18 +163,29 @@ class LocalPipelineOps:
     def asset(self, spec: PipelineSpec, name: str) -> AssetRef:
         return AssetRef(catalog=self.engine.catalog, schema_=spec.schema_, table=name)
 
-    def resolve(self, spec: PipelineSpec, sql: str, views: dict[str, str]) -> str:
-        """Pipeline references -> temp views or local tables; drop the catalog prefix local Spark lacks."""
+    def resolve(
+        self, spec: PipelineSpec, sql: str, views: dict[str, str], stream: Callable[[str], str] | None = None
+    ) -> str:
+        """Pipeline references -> temp views or local tables; drop the catalog prefix local Spark lacks.
+        ``stream`` turns a streaming read of a table into a view of the rows it hasn't read yet."""
 
         def ref(m: re.Match[str]) -> str:
             name = m.group(2)
             if name in views:
                 return views[name]
-            return self.engine.table_name(self.asset(spec, name))
+            table = self.engine.table_name(self.asset(spec, name))
+            return stream(table) if m.group(1) and stream else table
 
-        out = REF.sub(ref, sql)
+        out = self.local_names(REF.sub(ref, sql))
+        return re.sub(
+            r"(?i)\bSTREAM\s*\(\s*([^()\s]+)\s*\)",
+            lambda m: stream(m.group(1)) if stream else m.group(1),
+            out,
+        )
+
+    def local_names(self, sql: str) -> str:
         cat = re.escape(self.engine.catalog)
-        return re.sub(rf"(?i)(?<![\w.`])(?:`{cat}`|{cat})\.", "", out)
+        return re.sub(rf"(?i)(?<![\w.`])(?:`{cat}`|{cat})\.", "", sql)
 
     def volume_dir(self, path: str) -> Path:
         """``/Volumes/<catalog>/<schema>/<volume>/...`` -> ``<data_dir>/_volumes/<schema>/<volume>/...``."""
@@ -234,6 +248,7 @@ class _Run:
         self.spark = ops.spark
         self.views: dict[str, str] = {}
         self.events: list[PipelineEvent] = []
+        self.commits: list[Callable[[], None]] = []
 
     def event(
         self,
@@ -270,7 +285,7 @@ class _Run:
     # -- datasets ----------------------------------------------------------------------------------
     def dataset(self, d: Dataset) -> None:
         if d.kind == "temp_view":
-            df, dq = self.expect(d, self.sql(d.sql or ""))
+            df, dq = self.expect(d, self.sql(d.sql or "", self.ops.checkpoint(self.ref, d.name)))
             name = f"_gp_{uuid.uuid4().hex[:8]}"
             df.createOrReplaceTempView(name)
             self.views[d.name] = name
@@ -287,15 +302,25 @@ class _Run:
         elif d.kind in ("auto_cdc", "auto_cdc_snapshot"):
             self.auto_cdc(d)
 
-    def sql(self, sql: str) -> Any:
-        return self.spark.sql(self.ops.resolve(self.spec, sql, self.views))
+    def sql(self, sql: str, cp: Path | None = None) -> Any:
+        """``cp``: where this dataset or flow keeps its stream offsets."""
+
+        def stream(table: str) -> str:
+            assert cp is not None
+            key = re.sub(r"\W+", "_", table).strip("_")
+            df, commit = _new_rows(self.spark, self.spark.table(table), cp / key)
+            self.commits.append(commit)
+            view = f"_gs_{uuid.uuid4().hex[:8]}"
+            df.createOrReplaceTempView(view)
+            return view
+
+        return self.spark.sql(self.ops.resolve(self.spec, sql, self.views, stream if cp else None))
 
     def append_flows(self, d: Dataset) -> None:
         flows = d.flows or [Flow(name=d.name, sql=d.sql or "")]
         total, dqs = 0, []
         for f in flows:
-            df = _new_rows(self.spark, self.sql(f.sql), self.ops.checkpoint(self.ref, d.name) / f.name)
-            df, dq = self.expect(d, df)
+            df, dq = self.expect(d, self.sql(f.sql, self.ops.checkpoint(self.ref, d.name) / f.name))
             total += self.write(d.name, df, "append")
             dqs.append(dq)
         self.progress(d, total, dq=_merge_dq(dqs))
@@ -326,7 +351,7 @@ class _Run:
             changes = _snapshot_changes(self.spark, changes, d.keys, cp)
             seq = SEQ_COL
         else:
-            dfs = [_new_rows(self.spark, self.sql(f.sql), cp / f.name) for f in d.flows]
+            dfs = [self.sql(f.sql, cp / f.name) for f in d.flows]
             changes = dfs[0]
             for other in dfs[1:]:
                 changes = changes.unionByName(other, allowMissingColumns=True)
@@ -457,29 +482,29 @@ class _Run:
         )
 
 
-def _new_rows(spark: Any, df: Any, cp: Path) -> Any:
-    """Rows this flow hasn't read before (by a hash of the whole row): how a stream sees only new data."""
+def _new_rows(spark: Any, df: Any, cp: Path) -> tuple[Any, Callable[[], None]]:
+    """Rows a stream hasn't read yet (by a hash of the source row), and how to commit them as read."""
     from pyspark.sql import functions as F
 
     h = "_gaia_row_hash"
     x = df.withColumn(h, F.xxhash64(F.to_json(F.struct(*[F.col(c) for c in df.columns]))))
     seen_path = cp / "seen.parquet"
     if seen_path.exists():
-        seen = spark.read.parquet(str(seen_path))
-        x = x.join(seen, h, "left_anti")
+        x = x.join(spark.read.parquet(str(seen_path)), h, "left_anti")
     x = x.localCheckpoint()
-    if x.take(1):
+
+    def commit() -> None:
+        if not x.take(1):
+            return
         cp.mkdir(parents=True, exist_ok=True)
-        all_seen = (
-            x.select(h)
-            if not seen_path.exists()
-            else spark.read.parquet(str(seen_path)).unionByName(x.select(h))
-        )
+        new = x.select(h)
+        all_seen = new if not seen_path.exists() else spark.read.parquet(str(seen_path)).unionByName(new)
         tmp = cp / "seen.tmp"
         all_seen.write.mode("overwrite").parquet(str(tmp))
         shutil.rmtree(seen_path, ignore_errors=True)
         tmp.rename(seen_path)
-    return x.drop(h)
+
+    return x.drop(h), commit
 
 
 def _snapshot_changes(spark: Any, snap: Any, keys: list[str], cp: Path) -> Any:
