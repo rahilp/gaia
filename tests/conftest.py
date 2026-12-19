@@ -46,7 +46,7 @@ def store():
     from gaia.services.items import refresh_queue_view
 
     s = SQLiteStateStore()
-    for m in ("core", "quality", "mapping", "semantics"):
+    for m in ("core", "quality", "mapping", "semantics", "pipelines"):
         apply_migrations(s, m)
-    refresh_queue_view(s, ["core", "quality", "mapping", "semantics"])
+    refresh_queue_view(s, ["core", "quality", "mapping", "semantics", "pipelines"])
     return s

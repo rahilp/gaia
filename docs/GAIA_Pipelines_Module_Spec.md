@@ -144,12 +144,12 @@ For each source asset in the mapping projects, GAIA proposes one ingestion path 
 ```python
 class PipelineOps(Protocol):
     def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef: ...
-    def validate(self, ref: DeployedRef) -> ValidationResult: ...          # validate-only update
+    def validate(self, ref: DeployedRef) -> ValidationResult: ...  # validate-only update
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str: ...
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus: ...
     def events(self, ref: DeployedRef, since: datetime) -> list[PipelineEvent]: ...
-    def current_spec(self, ref: DeployedRef) -> PipelineSpec: ...         # for drift
-    def delete(self, ref: DeployedRef) -> None: ...                         # teardown, approved only
+    def current_spec(self, ref: DeployedRef) -> PipelineSpec: ...  # for drift
+    def delete(self, ref: DeployedRef) -> None: ...  # teardown, approved only
 ```
 
 - `adapters/databricks`: Databricks SDK (Pipelines and Jobs APIs) or `databricks bundle` via the CLI; verify which is supported from a job.

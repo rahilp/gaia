@@ -25,8 +25,11 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
         ensure = getattr(g.store, "ensure_schema", None)
         if callable(ensure):
             ensure()
-    if module != "core" and "core" not in items.installed_modules(g.store):
+    installed = items.installed_modules(g.store)
+    if module != "core" and "core" not in installed:
         raise RuntimeError(f"install core before {module}")
+    if module == "pipelines" and "mapping" not in installed:  # the one hard module dependency (12.20)
+        raise RuntimeError("install mapping before pipelines: pipelines build approved mappings")
     applied = apply_migrations(g.store, module, actor=actor)
     g.store.update(
         "gaia_install",
@@ -56,6 +59,8 @@ def uninstall_module(g: Gaia, module: str, *, actor: str = "gaia-teardown") -> N
     """Mark a module uninstalled; its tables are kept (``--purge`` is a platform teardown concern)."""
     if module == "core":
         raise ValueError("core can't be uninstalled while GAIA is in use")
+    if module == "mapping" and "pipelines" in items.installed_modules(g.store):
+        raise ValueError("uninstall pipelines first: its pipelines are built from mappings")
     g.store.update("gaia_install", {"status": "uninstalled"}, {"module": module})
     items.refresh_queue_view(g.store, items.installed_modules(g.store))
     items.audit(

@@ -1,0 +1,10 @@
+# Pipelines module goldens (spec 12.17). Facts the demo change batches and drops are built to produce.
+change_batch:
+  moved: 20          # address + email updates: a new SCD 2 version each
+  soft_deleted: 5    # IS_DELETED = 'Y': the current version closes
+  new_order_lines: 40
+  late_order_lines: 5
+partner_drop:
+  rows_per_file: 200
+external_sources:
+  - { name: class_bookings, landing_table: gaia_demo.landing.class_bookings }

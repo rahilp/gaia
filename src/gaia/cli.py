@@ -35,7 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schema")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("setup")
-    s.add_argument("module", nargs="?", default="core", choices=["core", "quality", "mapping", "semantics"])
+    s.add_argument(
+        "module", nargs="?", default="core", choices=["core", "quality", "mapping", "semantics", "pipelines"]
+    )
     sub.add_parser("discover")
     for name in ("profile", "infer"):
         p = sub.add_parser(name)
