@@ -166,9 +166,9 @@ def discover_main(argv: list[str] | None = None) -> None:
 
 
 def job_scope(a: argparse.Namespace) -> tuple[list[str] | None, bool]:
-    """(assets, force) from the job's parameters: one table or all, and whether to redo decided work."""
-    asset = str(getattr(a, "asset", "") or "").strip()
-    return ([asset] if asset else None), bool(a.force) or str(a.force_flag).lower() == "true"
+    """(assets, force) from the job's parameters: a comma list of tables or all, and whether to redo decided work."""
+    assets = [x.strip() for x in str(getattr(a, "asset", "") or "").split(",") if x.strip()]
+    return (assets or None), bool(a.force) or str(a.force_flag).lower() == "true"
 
 
 def profile_main(argv: list[str] | None = None) -> None:

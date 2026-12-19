@@ -813,6 +813,14 @@ class AppModel:
             raise ValueError(f"{asset} isn't a table Gaia has found.")
         return self.start_job(job, {"asset": asset, "force": "true" if force else "false"})
 
+    def run_for_tables(self, job: str, assets: list[str], *, force: bool = False) -> str | None:
+        """The same, for a goal's tables (comma list, D-097)."""
+        known = set(self.assets())
+        bad = [a for a in assets if a not in known]
+        if bad or not assets:
+            raise ValueError(f"{', '.join(bad) or 'No tables'}: not tables Gaia has found.")
+        return self.start_job(job, {"asset": ",".join(assets), "force": "true" if force else "false"})
+
     # -- Mapping -----------------------------------------------------------------------------------
     def mapping_projects(self) -> list[Row]:
         return self.g.store.select("gaia_map_projects", order_by="created_at DESC")

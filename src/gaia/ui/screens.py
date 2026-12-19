@@ -640,6 +640,7 @@ def _runs_table(rows: list[dict[str, Any]]) -> None:
 def review_queue() -> None:
     m = _model()
     _header("Work", "Review queue", "Everything Gaia drafted that is waiting for a person, in one place.")
+    goal = _from_goal("Review queue")
     f = st.columns([2, 1.2, 1.2, 1], vertical_alignment="bottom")
     asset = f[0].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
     who = f[1].selectbox(
@@ -661,10 +662,13 @@ def review_queue() -> None:
     counts = Counter(r["item_type"] for r in rows)
     order = [t for t in ITEM_TYPES if counts.get(t)]
     labels = {t: f"{PLURAL[t][0].upper()}{PLURAL[t][1:]} ({counts[t]})" for t in order}
+    want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
+    if want in order:
+        st.session_state["queue_type"] = want
+    if st.session_state.get("queue_type") not in order:
+        st.session_state["queue_type"] = order[0]
     pick = (
-        st.segmented_control(
-            "What to review", order, format_func=lambda t: labels[t], default=order[0], key="queue_type"
-        )
+        st.segmented_control("What to review", order, format_func=lambda t: labels[t], key="queue_type")
         or order[0]
     )
     _review_list(m, [pick], f"queue_{pick}", asset_like=like, mine=mine, role=role, min_confidence=min_conf)
@@ -1315,10 +1319,14 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
 def business_rules_screen() -> None:
     m = _model()
     _header(
-        "Browse",
+        "Define",
         "Business rules",
         "One definition of each business rule, used everywhere: mappings, row filters, KPIs and quality checks.",
     )
+    goal = _from_goal("Business rules")
+    if goal["_fresh"] and goal.get("text"):
+        st.session_state["br_text"] = str(goal["text"])[:2000]
+        st.info("Your goal is pasted below under Draft rules. Pick where it came from, then draft.")
     rules = m.business_rules()
     c = st.columns([3, 2], vertical_alignment="bottom")
     q = c[0].text_input("Search", placeholder="Rule, statement or column", key="br_q")
@@ -1435,7 +1443,10 @@ def asset_view() -> None:
     if not assets:
         st.info("No tables yet. Start **Find and describe tables** on the Column meanings page.")
         return
-    aid = st.selectbox("Table", assets)
+    goal = _from_goal("Asset")
+    if goal["_fresh"] and goal.get("asset") in assets:
+        st.session_state["asset_pick"] = goal["asset"]
+    aid = st.selectbox("Table", assets, key="asset_pick")
     own = m.owner_of(aid)
     a = m.asset(aid)
     info = a["asset"]
@@ -1525,6 +1536,11 @@ def asset_view() -> None:
 def run_screen() -> None:
     m = _model()
     _header("Work", "Run", "Start any Gaia job now. They also run on their own schedule.")
+    goal = _from_goal("Run")
+    if goal.get("job"):
+        st.info(
+            f"Next for your goal: **{JOB_TITLES.get(str(goal['job']), str(goal['job']))}**. Press Run now on it below."
+        )
     if not m.can_run_jobs():
         st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
     else:
@@ -1636,6 +1652,10 @@ def _new_mapping_project(m: AppModel) -> None:
     )
     ss.setdefault("np_grid", 0)
     st.markdown("Describe the table you want and pick its sources. Gaia proposes how to fill every column.")
+    if ss.get("np_goal"):
+        st.info(
+            "Pre-filled from your goal: the name and source tables. The target's columns are still up to you."
+        )
     name = st.text_input("Project name", key="np_name", placeholder="e.g. Customer 360")
     opts = {o["asset_id"]: o for o in m.mapping_source_options()}
     sources = st.multiselect(
@@ -2156,6 +2176,60 @@ def _review_list(
             st.rerun()
 
 
+GOAL_STEPS = {  # the Home plan's step names -> each wizard's step keys
+    "core": {"find": "find", "publish": "publish"},
+    "quality": {"draft": "draft", "run": "run"},
+    "mapping": {"propose": "propose", "review": "review", "code": "code"},
+    "pipelines": {"draft": "build", "review": "review", "test": "dev", "release": "release"},
+    "semantics": {"find": "find", "certify": "choose", "publish": "publish"},
+}
+
+
+def _from_goal(screen: str, module: str | None = None) -> dict[str, Any]:
+    """What the Home plan handed this screen (spec 7.3). Opens the wizard step; the screen validates the rest."""
+    from gaia.ui import handoff
+
+    ss = st.session_state
+    kw = handoff.take(screen)
+    if kw is not None:
+        sid = GOAL_STEPS.get(module or "", {}).get(str(kw.get("step") or ""))
+        keys = [s.key for s in _model().steps(module)] if module and sid else []
+        if sid in keys:
+            ss[f"wizard_{module}"] = keys.index(sid)
+        known = set(_model().assets())
+        kw["assets"] = [a for a in kw.get("assets") or [] if a in known]
+        ss[f"_goal_ctx_{screen}"] = kw
+    ctx: dict[str, Any] = ss.get(f"_goal_ctx_{screen}") or {}
+    tables = ctx.get("assets") or []
+    if tables:
+        c = st.columns([6, 1], vertical_alignment="center")
+        c[0].caption(
+            f"From your goal: {len(tables)} table{'s' if len(tables) != 1 else ''} · "
+            + ", ".join(_short(a) for a in tables[:6])
+            + (" …" if len(tables) > 6 else "")
+        )
+        if c[1].button("Clear", key=f"goal_clear_{screen}", type="tertiary"):
+            ss.pop(f"_goal_ctx_{screen}", None)
+            st.rerun()
+    return {**ctx, "_fresh": kw is not None}  # _fresh: set one-off widget values only now
+
+
+def _goal_tables_job(m: AppModel, ctx: dict[str, Any], job: str, label: str) -> None:
+    """Run a per-table job for just the goal's tables."""
+    tables = ctx.get("assets") or []
+    if not tables or not m.can_run_jobs():
+        return
+    if (
+        st.button(
+            f"{label} for these {len(tables)} table{'s' if len(tables) != 1 else ''}",
+            key=f"goal_job_{job}",
+            icon=":material/filter_center_focus:",
+        )
+        and _guard(m.run_for_tables, job, tables) is not None
+    ):
+        st.caption("Started. It takes a few minutes; Refresh shows the result.")
+
+
 def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
     """Numbered steps across the top; the open step's instructions and actions below; Back and Next."""
     key = f"wizard_{module}"
@@ -2227,7 +2301,8 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
 # Column meanings (Core) -------------------------------------------------------------------------------
 def column_meanings() -> None:
     m = _model()
-    _header("Modules", "Column meanings", "Give every column a plain business meaning, approved by people.")
+    _header("Build", "Column meanings", "Give every column a plain business meaning, approved by people.")
+    goal = _from_goal("Column meanings", "core")
 
     def scope() -> None:
         _why(
@@ -2260,6 +2335,7 @@ def column_meanings() -> None:
             "Then it proposes a business meaning for every column. Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
+        _goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe")
 
     def review() -> None:
         _why(
@@ -2296,7 +2372,8 @@ def column_meanings() -> None:
 # Data quality ---------------------------------------------------------------------------------------------
 def quality() -> None:
     m = _model()
-    _header("Modules", "Data quality", "Agree on how good data looks, then check it every day.")
+    _header("Build", "Data quality", "Agree on how good data looks, then check it every day.")
+    goal = _from_goal("Quality", "quality")
 
     def draft() -> None:
         _why(
@@ -2304,6 +2381,7 @@ def quality() -> None:
             "It test-runs every rule on today's data so you can see how many rows would fail."
         )
         _job_step(m, "gaia-dq-draft", "Draft quality rules")
+        _goal_tables_job(m, goal, "gaia-dq-draft", "Draft rules")
         _one_table(m, "gaia-dq-draft", "Draft rules for one table", "dq_draft1", force=False)
         _write_rule(m)
 
@@ -2320,6 +2398,7 @@ def quality() -> None:
         c = m.item_counts("dq_rule")
         st.metric("Approved rules", c["approved"] + c["published"])
         _job_step(m, "gaia-dq-run", "Run approved rules")
+        _goal_tables_job(m, goal, "gaia-dq-run", "Check")
         _one_table(m, "gaia-dq-run", "Check one table now", "dq_run1", force=False)
 
     def fix() -> None:
@@ -2508,12 +2587,24 @@ def _rule_files(m: AppModel) -> None:
 def mapping_workbench() -> None:
     m = _model()
     _header(
-        "Modules", "Mapping", "Describe the table you need; Gaia works out how to fill it from your sources."
+        "Build", "Mapping", "Describe the table you need; Gaia works out how to fill it from your sources."
     )
     every = m.mapping_projects()
     projects = [p for p in every if p.get("status") != "archived"]
     names_by_id = {p["project_id"]: p["name"] for p in projects}
     ss = st.session_state
+    goal = _from_goal("Mapping workbench", "mapping")
+    if goal["_fresh"]:
+        if goal.get("project") in names_by_id:
+            ss["map_project"] = goal["project"]
+        elif goal.get("new_project") and m.can_create_mapping_project():
+            _clear_project_form()
+            known = set(m.assets())
+            ss["np_sources"] = [a for a in goal.get("sources") or [] if a in known]
+            ss["np_name"] = str(goal.get("name") or "")[:80]
+            ss["np_goal"] = str(goal.get("goal") or "")
+            ss["np_open"] = True
+            ss["wizard_mapping"] = 0
     pid: str | None = None
     if projects:
         names = {p["project_id"]: p["name"] for p in projects}
@@ -2672,7 +2763,8 @@ def mapping_workbench() -> None:
 # KPIs -------------------------------------------------------------------------------------------------------
 def kpi_library() -> None:
     m = _model()
-    _header("Modules", "KPI library", "One agreed definition for every KPI.")
+    _header("Build", "KPI library", "One agreed definition for every KPI.")
+    _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
 
     def find() -> None:
@@ -2978,6 +3070,7 @@ def _settings_form(
 def _reload() -> None:
     """Settings changed: rebuild Gaia with them on the next run of the script."""
     _gaia.clear()
+    st.session_state.pop("scope_inc", None)  # re-read from the saved settings
     _RUN.clear()
     st.rerun()
 
@@ -3069,7 +3162,9 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
             _reload()
     st.caption("Which tables Gaia looks at. One pattern per line, like `sales.*.*` or `crm.customers.*`.")
     c = st.columns(2)
-    inc = _lines(c[0].text_area("Include", "\n".join(cfg.scope.include), height=140, key="scope_inc"))
+    if "scope_inc" not in st.session_state:
+        st.session_state["scope_inc"] = "\n".join(cfg.scope.include)
+    inc = _lines(c[0].text_area("Include", height=140, key="scope_inc"))
     exc = _lines(c[1].text_area("Exclude", "\n".join(cfg.scope.exclude), height=140, key="scope_exc"))
     changed = inc != list(cfg.scope.include) or exc != list(cfg.scope.exclude)
     if not changed:
@@ -3442,8 +3537,16 @@ def settings() -> None:
         return
     cfg = s["cfg"]
     saved = s["saved"]
+    goal = _from_goal("Settings")
+    section = {"scope": "Scope", "modules": "Modules", "owners": "Business owners"}.get(
+        str(goal.get("section"))
+    )
+    if goal["_fresh"] and goal.get("include"):
+        st.session_state["scope_inc"] = "\n".join([*cfg.scope.include, *[str(p) for p in goal["include"]]])
+        st.info("Your goal's tables are added to Include below, not saved yet. Check the preview, then save.")
     tabs = st.tabs(
-        [
+        default=section,
+        tabs=[
             "Scope",
             "Review & publishing",
             "AI models",
@@ -3457,7 +3560,7 @@ def settings() -> None:
             "Modules",
             "Grants",
             "History",
-        ]
+        ],
     )
     with tabs[0]:
         _scope_tab(m, s)
@@ -3908,14 +4011,17 @@ def _pipe_report(art: dict[str, Any] | None) -> None:
 def pipelines_screen() -> None:
     m = _model()
     _header(
-        "Modules",
+        "Build",
         "Pipelines",
         "Turn approved mappings into production pipelines, with your quality rules checked on every load.",
     )
+    goal = _from_goal("Pipelines", "pipelines")
     pls = m.pipelines()
     pid: str | None = None
     if pls:
         names = {p["pipeline_id"]: f"{p.get('subject_area') or p['name']}  ({p['name']})" for p in pls}
+        if goal["_fresh"] and goal.get("pipeline") in names:
+            st.session_state["pipe_pick"] = goal["pipeline"]
         if st.session_state.get("pipe_pick") not in names:
             st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
         pid = st.selectbox("Pipeline", list(names), format_func=lambda i: names[i], key="pipe_pick")
