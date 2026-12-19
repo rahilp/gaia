@@ -77,10 +77,28 @@ def _current(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
 
 def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     """The SELECT for a target, or the list of reasons it can't be generated yet."""
-    model: TargetModel = project.model
     if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
         return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
-    maps = {str(m["target_column"]).lower(): m for m in _current(g, "gaia_mappings", project)}
+    from gaia.services.mapping.union import build_union_plan, union_branches
+
+    branches = union_branches(g, project)
+    if branches:
+        return build_union_plan(g, project, branches)
+    return branch_plan(g, project)
+
+
+def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
+    """Current rows of this branch: its own branch id, or none for a one-branch project."""
+    branch = project.item_prefix if project.branch else None
+    return [r for r in _current(g, table, project) if r.get("branch_id") == branch]
+
+
+def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
+    """One branch's SELECT. A union branch (``project.branch``) adds ``_source_system`` and ``_gaia_ts``
+    and leaves collapsing duplicate keys to the union."""
+    model: TargetModel = project.model
+    union = project.branch is not None
+    maps = {str(m["target_column"]).lower(): m for m in _branch_rows(g, "gaia_mappings", project)}
     agg = approved_aggregation(g, project)
     agg_exprs = (
         {
@@ -160,8 +178,9 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     driving = next(a for a in project.sources if a.lower() == driving.lower())
     where: list[str] = []
     drv_where: list[str] = []
+    mine = {a.lower() for a in project.sources}
     for f in _current(g, "gaia_map_filters", project):
-        if f["status"] not in APPROVED:
+        if f["status"] not in APPROVED or str(f["asset_id"]).lower() not in mine:
             continue
         try:
             fx = expand_rules(g, project, str(f["filter_sql"]), "map_filter", str(f["filter_id"]))
@@ -194,7 +213,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
     keys = [c.name for c in model.business_keys]
-    dedupe = bool(keys and model.dedupe_business_key and not agg)
+    dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
     frm = from_clause(g, project, driving, path)
     conds = [f"{exprs[k]} IS NOT NULL" for k in keys] + where
     if keys and not agg:
@@ -217,17 +236,25 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     sel: list[tuple[str, str | None]] = [
         (f"{exprs[c.name]} AS {_q(c.name)}", descs[c.name]) for c in model.columns
     ]
-    if dedupe:
-        schema = g.collector.describe(AssetRef.parse(driving))
-        ts = next(
+    schema = g.collector.describe(AssetRef.parse(driving))
+    ts = next(
+        (
+            col.name
+            for col in schema.columns
+            if col.data_type.lower().startswith("timestamp")
+            and any(h in col.name.lower() for h in _LOAD_HINT)
+        ),
+        None,
+    )
+    if union:
+        sel.append((f"'{project.branch}' AS _source_system", "source system of this branch"))
+        sel.append(
             (
-                col.name
-                for col in schema.columns
-                if col.data_type.lower().startswith("timestamp")
-                and any(h in col.name.lower() for h in _LOAD_HINT)
-            ),
-            None,
+                f"{colref(aliases[driving], ts) if ts and not group_by else 'CAST(NULL AS TIMESTAMP)'} AS _gaia_ts",
+                "when the source row last changed",
+            )
         )
+    if dedupe:
         order = f"{colref(aliases[driving], ts)} DESC" if ts else ", ".join(exprs[k] for k in keys)
         sel.append(
             (
@@ -245,7 +272,7 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     if group_by:
         lines.append("  GROUP BY " + ", ".join(group_by))
     lines.append(")")
-    cols = ", ".join(_q(c.name) for c in model.columns)
+    cols = ", ".join([_q(c.name) for c in model.columns] + (["_source_system", "_gaia_ts"] if union else []))
     lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if dedupe else ""))
     drv_alias = aliases[driving]
     expected = (

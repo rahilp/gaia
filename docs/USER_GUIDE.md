@@ -157,6 +157,16 @@ with how many rows it leaves out. Add your own with **Add a row filter**: write 
 keep, or use a business rule with `RULE('active-member')`. Gaia measures it and sends it for review. Only
 approved filters go into the code.
 
+**Two or more systems.** When several source systems each hold the whole entity (two ERPs both hold
+customers), Gaia builds one branch per system, each with its own mappings, joins and filters, and stacks
+them with a `_source_system` column. The target's `key_collision` decides how keys from different systems
+meet. `prefix` (the default) puts the system code in front (`ERP2:US01-K00001`). `crosswalk` maps keys through
+a column that holds the first system's key (`LEGACY_CUST_NO`), so the same customer merges into one row.
+`none` uses keys as they are. When systems disagree on a value for the same key, Gaia proposes a
+**precedence rule** for that column, and the business owner approves it. The choices are: the system of
+record first with the others filling gaps, the most recently changed value, or the first system that has a
+value. Code isn't generated until every precedence rule is approved.
+
 **Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.

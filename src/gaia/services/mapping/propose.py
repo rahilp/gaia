@@ -43,6 +43,7 @@ class MapStats:
     ai_failed: int = 0
     pending_ai: int = 0
     filters_proposed: int = 0
+    precedence_proposed: int = 0
     grain_mismatches: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -242,7 +243,7 @@ def write_mapping(
     proposed_by: str,
     stats: MapStats,
 ) -> None:
-    mid = mapping_id(project.project_id, t.name)
+    mid = mapping_id(project.item_prefix, t.name)
     cur = items.get_current(g.store, "mapping", mid)
     if cur is not None and cur["status"] in KEEP:
         stats.mappings_kept += 1
@@ -280,6 +281,7 @@ def write_mapping(
         status, role = Status.NEEDS_OWNER, Role.OWNER
     row = {
         "mapping_id": mid,
+        "branch_id": project.item_prefix if project.branch else None,
         "project_id": project.project_id,
         "target_entity": project.entity,
         "target_column": t.name,
@@ -313,12 +315,13 @@ def write_mapping(
 
 def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: MapStats) -> None:
     for t in project.model.columns:
-        mid = mapping_id(project.project_id, t.name)
+        mid = mapping_id(project.item_prefix, t.name)
         cur = items.get_current(g.store, "mapping", mid)
         if cur is not None and (cur["status"] in KEEP or cur["status"] == status.value):
             continue
         row = {
             "mapping_id": mid,
+            "branch_id": project.item_prefix if project.branch else None,
             "project_id": project.project_id,
             "target_entity": project.entity,
             "target_column": t.name,
@@ -366,6 +369,30 @@ def propose_project(
     stats.sources_inferred += ensure_meanings(g, project, run_id)
     sources = load_sources(g, project)
     cands = retrieve(g, gateway, project, sources)
+    from gaia.services.mapping.union import propose_union, union_systems
+
+    systems = union_systems(g, project, cands)
+    if len(systems) > 1:
+        propose_union(g, gateway, project, systems, stats, run_id)
+        return
+    propose_branch(g, gateway, project, stats, cands, sources)
+
+
+def propose_branch(
+    g: Gaia,
+    gateway: Gateway,
+    project: Project,
+    stats: MapStats,
+    cands: dict[str, list[Candidate]] | None = None,
+    sources: list[SourceColumn] | None = None,
+    *,
+    shape: bool = True,
+) -> str | None:
+    """Joins, mappings, filters and grain for one branch. Returns its driving source, or None if the model
+    failed."""
+    if sources is None or cands is None:
+        sources = load_sources(g, project)
+        cands = retrieve(g, gateway, project, sources)
     driving = driving_source(project, cands)
     owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
@@ -381,11 +408,11 @@ def propose_project(
     except BudgetExceeded as e:
         _mark_all(g, project, Status.PENDING_AI, str(e), stats)
         stats.errors.append(f"{project.name}: {e}")
-        return
+        return None
     except AIFailed as e:
         _mark_all(g, project, Status.AI_FAILED, str(e), stats)
         stats.errors.append(f"{project.name}: {e}")
-        return
+        return None
     decisions = {d.target_column.lower(): d for d in resp.mappings}
     proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1"
     known_refs = {s.ref.lower() for s in sources}
@@ -410,7 +437,9 @@ def propose_project(
             else {}
         )
         write_mapping(g, project, t, d, val, cands.get(t.name, []), owner, proposed_by, stats)
-    shape_rows(g, gateway, project, driving, owner, stats)
+    if shape:
+        shape_rows(g, gateway, project, driving, owner, stats)
+    return driving
 
 
 def shape_rows(

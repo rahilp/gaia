@@ -46,3 +46,13 @@ v11:
   # spec 10.8 #4: test customers flagged on the second ERP
   erp2_customer:
     filter: { sql: "COALESCE(UPPER(CAST(cust_hdr.IS_TEST AS STRING)), 'N') <> 'Y'", rows_removed: 25 }
+  # acceptance 10.11 #1: two ERPs, one customer table
+  customer_master:
+    systems: [erp, erp2]
+    crosswalk: { column: LEGACY_CUST_NO, matched: 300 }
+    precedence:
+      customer_name: { strategy: system_of_record, order: [erp, erp2] }
+      region: { strategy: system_of_record, order: [erp, erp2] }
+      email: { strategy: most_complete, order: [erp2, erp] }
+    target_rows: 1985
+    rows_from: { erp: 1500, erp2: 775 }

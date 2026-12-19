@@ -1,0 +1,504 @@
+"""Combining systems (spec 10.8 #5) and precedence (#6): one branch per source system, keys made
+collision-free, stacked with ``_source_system``; when systems disagree, an owner-approved rule per column
+decides which value wins."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.llm.gateway import Gateway
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.context import SchemaCache
+from gaia.services.mapping.grain import unique_keys
+from gaia.services.mapping.joins import colref
+from gaia.services.mapping.project import Project
+from gaia.services.ownership import reviewer_for
+from gaia.services.profiling import _q, profile_from_rows
+
+APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
+LIVE = APPROVED | {Status.PROPOSED.value, Status.NEEDS_OWNER.value}
+MIN_KEY_SCORE = 0.5
+JOIN_MATCH = 0.5
+XWALK_MATCH = 0.95
+XWALK_NAME = re.compile(r"LEGACY|OLD|XREF|ORIG|SRC|ALT|PREV|EXT", re.I)
+
+
+def systems_of(project: Project) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for a in project.sources:
+        out.setdefault(AssetRef.parse(a).schema_.lower(), []).append(a)
+    return out
+
+
+def _key_like(g: Gaia, asset_id: str, column: str) -> bool:
+    if column in unique_keys(g, asset_id):
+        return True
+    prof = profile_from_rows(
+        AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
+    )
+    c = prof.column(column) if prof else None
+    return bool(c and c.row_count and c.distinct_count >= 0.9 * c.row_count)
+
+
+def union_systems(g: Gaia, project: Project, cands: dict[str, list[Any]]) -> dict[str, list[str]]:
+    """Systems that each hold the whole entity: a good, key-like candidate for every business key column.
+    Two or more of them make the project a union."""
+    groups = systems_of(project)
+    keys = project.model.business_keys
+    if len(groups) < 2 or not keys:
+        return {}
+    ok: dict[str, list[str]] = {}
+    for sys, srcs in groups.items():
+        inside = {s.lower() for s in srcs}
+        good = True
+        for k in keys:
+            best = next((c for c in cands.get(k.name, []) if c.source.asset_id.lower() in inside), None)
+            if (
+                best is None
+                or best.score < MIN_KEY_SCORE
+                or not _key_like(g, best.source.asset_id, best.source.column)
+            ):
+                good = False
+                break
+        if good:
+            ok[sys] = srcs
+    if len(ok) < 2 or _joinable(g, project, ok):
+        return {}
+    return ok
+
+
+def _joinable(g: Gaia, project: Project, systems: dict[str, list[str]]) -> bool:
+    """Systems that join on a key most rows match (a CRM member carrying its ERP customer number) are one
+    branch with a join, not a union."""
+    from gaia.services.mapping.joins import _flip, candidate_edges, measure_edge
+
+    sys_of = {a.lower(): s for s, srcs in systems.items() for a in srcs}
+    for e in candidate_edges(g, project):
+        a, b = sys_of.get(e.left_asset.lower()), sys_of.get(e.right_asset.lower())
+        if not a or not b or a == b:
+            continue
+        for o in (e, _flip(e)):
+            measure_edge(g, o, composite=False, fixes=False)
+            if (o.match_rate or 0) >= JOIN_MATCH:
+                return True
+    return False
+
+
+def union_branches(g: Gaia, project: Project) -> list[Project]:
+    """The project's union branches, in the order they were proposed (first = system of record)."""
+    rows = [
+        r
+        for r in g.store.select("gaia_map_branches", {"project_id": project.project_id, "is_current": True})
+        if r["status"] in LIVE and str(r["branch_id"]) != f"{project.project_id}:main"
+    ]
+    rows.sort(key=lambda r: str(r["proposed_at"]))
+    order = list(systems_of(project))
+    rows.sort(key=lambda r: order.index(str(r["source_system"])) if str(r["source_system"]) in order else 99)
+    return [project.for_branch(str(r["source_system"]), items.loads(r["sources_json"], [])) for r in rows]
+
+
+# -- keys ------------------------------------------------------------------------------------------------
+
+
+def crosswalk_column(
+    g: Gaia, asset_id: str, primary_asset: str, primary_col: str
+) -> tuple[str, int, int] | None:
+    """A column of ``asset_id`` whose values are keys of the primary system (LEGACY_CUST_NO):
+    (column, rows with a value, rows whose value is a primary key)."""
+    t, p = (g.engine.table_name(AssetRef.parse(a)) for a in (asset_id, primary_asset))
+    best = None
+    for col, typ in (SchemaCache(g).columns(asset_id) or {}).items():
+        if not str(typ).lower().startswith("string") or not XWALK_NAME.search(col):
+            continue
+        row = g.engine.sql(
+            f"SELECT COUNT(a.{_q(col)}) AS n, SUM(CASE WHEN k.k IS NOT NULL THEN 1 ELSE 0 END) AS m FROM {t} a "
+            f"LEFT JOIN (SELECT DISTINCT CAST({_q(primary_col)} AS STRING) AS k FROM {p}) k ON a.{_q(col)} = k.k"
+        )[0]
+        n, m = int(row["n"] or 0), int(row["m"] or 0)
+        if n >= 10 and m >= XWALK_MATCH * n and (best is None or m > best[2]):
+            best = (col, n, m)
+    return best
+
+
+def _natural(g: Gaia, sub: Project, driving: str, mapped: list[str]) -> list[str]:
+    uk = unique_keys(g, driving)
+    if mapped and mapped[0] in uk:
+        return uk
+    return mapped[:1] or uk
+
+
+def _key_sql(alias: str, cols: list[str]) -> str:
+    if len(cols) == 1:
+        return f"CAST({colref(alias, cols[0])} AS STRING)"
+    return "concat_ws('-', " + ", ".join(f"CAST({colref(alias, c)} AS STRING)" for c in cols) + ")"
+
+
+def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]]) -> None:
+    """Make each branch's business key collision-free (``key_collision``): prefix it with the system code,
+    or map it through a crosswalk column onto the first system's keys, or leave it as is."""
+    keys = project.model.business_keys
+    if len(keys) != 1:
+        return
+    k = keys[0]
+    strategy = project.model.key_collision
+    natural: list[tuple[Project, str, list[str]]] = []
+    for sub, drv in branches:
+        m = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{k.name.lower()}")
+        refs = [str(r).split(".")[-1] for r in items.loads(m["source_refs_json"], [])] if m else []
+        natural.append((sub, drv, _natural(g, sub, drv, refs)))
+    p_sub, p_drv, p_cols = natural[0]
+    for i, (sub, drv, cols) in enumerate(natural):
+        if not cols:
+            continue
+        alias = sub.aliases()[drv]
+        nat = _key_sql(alias, cols)
+        prefixed = f"concat('{str(sub.branch).upper()}:', {nat})"
+        refs = [f"{drv}.{c}" for c in cols]
+        ev = [f"{AssetRef.parse(drv).table} is unique on {' + '.join(cols)}"]
+        if strategy == "none":
+            expr = nat
+            ev.append("key collision: none (keys are shared across systems as they are)")
+        elif strategy == "prefix" or i == 0:
+            expr = nat if (strategy == "crosswalk" and i == 0) else prefixed
+            ev.append(
+                f"{sub.branch} is the system of record: its keys are the target keys"
+                if expr == nat
+                else f"key collision: prefixed with {str(sub.branch).upper()}: so keys from different systems can't clash"
+            )
+        else:
+            xw = crosswalk_column(g, drv, p_drv, p_cols[0]) if len(p_cols) == 1 else None
+            if xw:
+                expr = f"COALESCE({colref(alias, xw[0])}, {prefixed})"
+                refs.append(f"{drv}.{xw[0]}")
+                ev.append(
+                    f"crosswalk: {xw[2]:,} of {xw[1]:,} {xw[0]} values are {AssetRef.parse(p_drv).table} "
+                    f"{p_cols[0]} keys, so those rows merge with {p_sub.branch}; the rest are prefixed"
+                )
+            else:
+                expr = prefixed
+                ev.append("no crosswalk column found; keys are prefixed with the system code")
+        mid = f"{sub.item_prefix}:{k.name.lower()}"
+        cur = items.get_current(g.store, "mapping", mid)
+        if cur is not None and cur["transform_expr"] == expr and cur["status"] != Status.REJECTED.value:
+            continue
+        if cur is not None and cur["status"] in APPROVED and cur["proposed_by"] == "rule:union":
+            continue
+        row = {
+            **(cur or {}),
+            "mapping_id": mid,
+            "branch_id": sub.item_prefix,
+            "project_id": project.project_id,
+            "target_entity": project.entity,
+            "target_column": k.name,
+            "source_refs_json": items.dumps(refs),
+            "transform_type": "derive",
+            "transform_expr": expr,
+            "question_for_owner": None,
+            "status": Status.PROPOSED.value,
+            "confidence": 0.8,
+            "evidence_json": items.dumps(ev),
+            "rationale": f"Business key for the {sub.branch} branch of a union ({strategy}).",
+            "proposed_by": "rule:union",
+            "proposed_at": items.now(),
+            "assigned_role": Role.ENGINEER.value,
+            "assigned_to": None,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        }
+        items.add_version(
+            g.store,
+            "mapping",
+            cur,
+            row,
+            actor="rule:union",
+            actor_type=ActorType.SERVICE,
+            action="propose:union-key",
+        )
+
+
+# -- precedence ------------------------------------------------------------------------------------------
+
+
+def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set[str]) -> str | None:
+    """Each branch's key and column values stacked, with live (or approved) mappings and joins: for
+    measuring conflicts before anything is approved."""
+    from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+
+    parts = []
+    k = project.model.business_keys[0].name
+    for sub in branches:
+        aliases = sub.aliases()
+        alias_asset = {v: a for a, v in aliases.items()}
+        by_alias = {aliases[a]: set((SchemaCache(g).columns(a) or {}).keys()) for a in sub.sources}
+        maps = {
+            str(m["target_column"]).lower(): m
+            for m in g.store.select("gaia_mappings", {"branch_id": sub.item_prefix, "is_current": True})
+            if m["status"] in statuses and m["transform_expr"]
+        }
+        km = maps.get(k.lower())
+        if km is None:
+            return None
+        used: set[str] = set()
+        sel = []
+        for c in project.model.columns:
+            m = maps.get(c.name.lower())
+            expr = "NULL"
+            if m is not None:
+                try:
+                    q, al = qualify_expr(str(m["transform_expr"]), by_alias)
+                    expr, used = f"CAST({q} AS STRING)", used | {alias_asset[a] for a in al}
+                except ExprError:
+                    pass
+            sel.append(f"{expr} AS {_q(c.name)}")
+        drv = items.get_current(g.store, "map_branch", sub.item_prefix)
+        driving = str(drv["driving_asset"]) if drv else sub.sources[0]
+        joins = [
+            j
+            for j in g.store.select("gaia_map_joins", {"project_id": project.project_id, "is_current": True})
+            if j["status"] in statuses and not j.get("fan_out")
+        ]
+        try:
+            path = join_path(joins, driving, used - {driving})
+        except (ExprError, StopIteration):
+            return None
+        frm = from_clause(g, sub, driving, path)
+        parts.append(f"SELECT '{sub.branch}' AS _sys, {', '.join(sel)} {frm}")
+    return " UNION ALL ".join(parts)
+
+
+def propose_precedence(
+    g: Gaia, project: Project, branches: list[Project], owner: str
+) -> list[dict[str, Any]]:
+    """For each target column where systems disagree on shared keys, a precedence rule for the owner."""
+    u = _union_sql(g, project, branches, LIVE)
+    if u is None:
+        return []
+    k = _q(project.model.business_keys[0].name)
+    order = [str(b.branch) for b in branches]
+    out = []
+    for c in project.model.columns:
+        if c.business_key:
+            continue
+        col = _q(c.name)
+        row = g.engine.sql(
+            f"SELECT COUNT(*) AS shared, SUM(CASE WHEN nv > 1 THEN 1 ELSE 0 END) AS conflicts, "
+            f"SUM(CASE WHEN nn > 0 AND nn < ns THEN 1 ELSE 0 END) AS gaps FROM ("
+            f"SELECT {k}, COUNT(DISTINCT _sys) AS ns, COUNT(DISTINCT {col}) AS nv, "
+            f"COUNT(DISTINCT CASE WHEN {col} IS NOT NULL THEN _sys END) AS nn FROM ({u}) u "
+            f"WHERE {k} IS NOT NULL GROUP BY {k} HAVING COUNT(DISTINCT _sys) > 1) x"
+        )[0]
+        shared, conflicts, gaps = (int(row[x] or 0) for x in ("shared", "conflicts", "gaps"))
+        if not shared or not (conflicts or gaps):
+            continue
+        filled = {
+            r["_sys"]: int(r["n"] or 0)
+            for r in g.engine.sql(f"SELECT _sys, COUNT({col}) AS n FROM ({u}) u GROUP BY _sys")
+        }
+        if gaps > conflicts:
+            strategy = "most_complete"
+            sys_order = sorted(order, key=lambda s: -filled.get(s, 0))
+            why = f"{gaps:,} shared keys have {c.name} in only some systems; take the first value that is filled"
+        else:
+            strategy = "system_of_record"
+            sys_order = order
+            why = f"{order[0]} is listed first, so it is the system of record; the others fill its gaps"
+        ex = g.engine.sql(
+            f"SELECT {k} AS k, concat_ws(' | ', collect_list(concat(_sys, ': ', COALESCE({col}, '(empty)')))) AS v "
+            f"FROM ({u}) u WHERE {k} IN (SELECT {k} FROM ({u}) u2 GROUP BY {k} "
+            f"HAVING COUNT(DISTINCT _sys) > 1 AND COUNT(DISTINCT {col}) > 1) GROUP BY {k} LIMIT 2"
+        )
+        pid = f"{project.project_id}:{c.name.lower()}"
+        cur = items.get_current(g.store, "map_precedence", pid)
+        new = {
+            "precedence_id": pid,
+            "project_id": project.project_id,
+            "target_entity": project.entity,
+            "target_column": c.name,
+            "strategy": strategy,
+            "system_order_json": items.dumps(sys_order),
+            "recency_column": None,
+            "rule_id": None,
+            "conflicts": conflicts,
+            "keys_compared": shared,
+            "status": Status.NEEDS_OWNER.value,
+            "confidence": 0.7,
+            "evidence_json": items.dumps(
+                [
+                    f"{conflicts:,} of {shared:,} keys found in several systems have different {c.name} values"
+                    if conflicts
+                    else f"{shared:,} keys are found in several systems",
+                    *(f"for example {e['k']}: {e['v']}" for e in ex),
+                    *(f"{s} fills {c.name} on {n:,} rows" for s, n in filled.items()),
+                ]
+            ),
+            "rationale": why + ".",
+            "proposed_by": "rule:precedence",
+            "proposed_at": items.now(),
+            "assigned_role": Role.OWNER.value,
+            "assigned_to": owner,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        }
+        if cur is not None and (
+            cur["status"] in APPROVED
+            or (
+                cur["status"] != Status.REJECTED.value
+                and (cur["strategy"], cur["system_order_json"]) == (new["strategy"], new["system_order_json"])
+            )
+        ):
+            out.append(cur)
+            continue
+        items.add_version(
+            g.store,
+            "map_precedence",
+            cur,
+            new,
+            actor="rule:precedence",
+            actor_type=ActorType.SERVICE,
+            action="propose:precedence",
+        )
+        out.append(new)
+    return out
+
+
+def propose_union(
+    g: Gaia, gateway: Gateway, project: Project, systems: dict[str, list[str]], stats: Any, run_id: str | None
+) -> None:
+    from gaia.services.mapping.propose import propose_branch, shape_rows
+
+    branches: list[tuple[Project, str]] = []
+    for sys, srcs in systems.items():
+        sub = project.for_branch(sys, srcs)
+        drv = propose_branch(g, gateway, sub, stats, shape=False)
+        if drv is None:
+            return
+        branches.append((sub, drv))
+    rewrite_keys(g, project, branches)
+    for sub, drv in branches:
+        shape_rows(g, gateway, sub, drv, reviewer_for(g, drv), stats)
+    stats.precedence_proposed += len(
+        propose_precedence(g, project, [b for b, _ in branches], reviewer_for(g, branches[0][1]))
+    )
+
+
+# -- code ------------------------------------------------------------------------------------------------
+
+
+def _order_sql(systems: list[str]) -> str:
+    return (
+        "CASE _source_system "
+        + " ".join(f"WHEN '{s}' THEN {i}" for i, s in enumerate(systems))
+        + " ELSE 99 END"
+    )
+
+
+def build_union_plan(g: Gaia, project: Project, branches: list[Project]) -> Any:
+    """Every branch's SELECT stacked, then one row per key: each column from the system its precedence
+    rule picks (first filled value in system order, or the most recent)."""
+    from gaia.services.mapping.codegen import Plan, branch_plan
+
+    plans = []
+    problems: list[str] = []
+    for b in branches:
+        p = branch_plan(g, b)
+        if isinstance(p, list):
+            problems += [f"{b.branch}: {x}" for x in p]
+        else:
+            plans.append(p)
+    rules = {
+        str(r["target_column"]).lower(): r
+        for r in g.store.select("gaia_map_precedence", {"project_id": project.project_id, "is_current": True})
+        if r["status"] != Status.REJECTED.value
+    }
+    waiting = [r for r in rules.values() if r["status"] not in APPROVED]
+    problems += [
+        f"precedence for {r['target_column']}: strategy must be system_of_record, most_recent or most_complete"
+        for r in rules.values()
+        if r["strategy"] not in ("system_of_record", "most_recent", "most_complete")
+    ]
+    problems += [
+        f"precedence: {r['target_column']} differs between systems for {int(r['conflicts'] or 0):,} keys; "
+        "the business owner approves which system wins"
+        for r in waiting
+    ]
+    if problems:
+        return problems
+    model = project.model
+    systems = [str(b.branch) for b in branches]
+    keys = [_q(c.name) for c in model.business_keys]
+    part = ", ".join(keys)
+    default = _order_sql(systems)
+    sel: list[tuple[str, str]] = [(k, "") for k in keys]
+    for c in model.columns:
+        if c.business_key:
+            continue
+        r = rules.get(c.name.lower())
+        order = default
+        if r is not None:
+            order = (
+                f"_gaia_ts DESC NULLS LAST, {default}"
+                if r["strategy"] == "most_recent"
+                else _order_sql(items.loads(r["system_order_json"], systems))
+            )
+        sel.append(
+            (
+                f"first_value({_q(c.name)}, true) OVER (PARTITION BY {part} ORDER BY {order} "
+                f"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS {_q(c.name)}",
+                str(r["strategy"]).replace("_", " ") if r is not None else "",
+            )
+        )
+    sel.append(
+        (
+            f"array_join(array_sort(collect_set(_source_system) OVER (PARTITION BY {part})), ',') AS _source_system",
+            "",
+        )
+    )
+    sel.append(
+        (
+            f"ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {default}, _gaia_ts DESC NULLS LAST) AS _gaia_rn",
+            "",
+        )
+    )
+    body = "\n".join(
+        f"    {x}{',' if i < len(sel) - 1 else ''}" + (f"  -- {note}" if note else "")
+        for i, (x, note) in enumerate(sel)
+    )
+
+    def stacked(sqls: list[str]) -> str:
+        return "\n  UNION ALL\n".join(f"  SELECT * FROM (\n{s}\n  ) b{i}" for i, s in enumerate(sqls))
+
+    cols = ", ".join([_q(c.name) for c in model.columns] + ["_source_system"])
+
+    def assemble(sqls: list[str]) -> str:
+        return (
+            f"WITH u AS (\n{stacked(sqls)}\n), r AS (\n  SELECT\n{body}\n  FROM u\n)\n"
+            f"SELECT {cols} FROM r WHERE _gaia_rn = 1"
+        )
+
+    select_sql = assemble([p.select_sql for p in plans])
+    portable = assemble([p.code_sql for p in plans])
+    expected = f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {part} FROM (\n{stacked([p.select_sql for p in plans])}\n) s) d"
+    first = plans[0]
+    return Plan(
+        project,
+        first.driving,
+        select_sql,
+        first.target_object,
+        [*first.columns, ("_source_system", "string", "Source systems this row was built from")],
+        first.business_keys,
+        [w for p in plans for w in p.warnings],
+        portable,
+        expected,
+    )
