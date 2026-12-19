@@ -318,10 +318,10 @@ carried out by the `gaia-pipe-act` job a moment later; **Approved actions** show
 2. **Choose official versions**: the owner certifies one version, or several to keep them as separate KPIs
    (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
    review item page) certifies Gaia's recommended version under the KPI's name. If what Gaia found isn't
-   a KPI (a one-off analysis, say), press **Not a KPI** and say why.
+   a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
 3. **KPI library**: certified KPIs and anything still waiting for you. **Add a KPI by hand** covers one
    Gaia didn't find: pick the table, name it, write the calculation (an aggregate such as `SUM(AMT)`) and
-   say what it means. Gaia checks it runs on the table. It waits for the table's business owner, unless
+   say what it means. Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner, unless
    you are that owner, in which case it is certified at once.
 4. **Publish**: each certified KPI becomes a measure in a Databricks metric view
    (`<metric view schema>.<table>_metrics`). Gaia publishes on its own a few minutes after you certify;

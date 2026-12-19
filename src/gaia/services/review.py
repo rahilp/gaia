@@ -134,6 +134,10 @@ class ReviewService:
             if problem := approval_problem(merged):
                 raise ValueError(problem)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
+        if item_type == "kpi" and not row.get(
+            "certified_at"
+        ):  # a KPI written by hand: its approver certifies it
+            stamp |= {"owner": actor.name, "certified_at": items.now(), "assigned_to": actor.name}
         if edits:
             t = ITEM_TYPES[item_type]
             bad = set(edits) - set(t.editable)

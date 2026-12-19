@@ -189,8 +189,13 @@ def test_a_kpi_written_by_hand(kg) -> None:
         eng.define_kpi("Gross sales", TXN, "AMT", "Sales before refunds.", [])  # not an aggregate
     row = eng.define_kpi("Gross sales", TXN, "SUM(AMT)", "Sales before refunds.", ["C_O_D"])
     assert row["status"] == "proposed" and row["assigned_role"] == "owner"  # waits for the owner
+    again = eng.define_kpi("Gross sales", TXN, "SUM(AMT)", "Sales before refunds and returns.", [])
+    assert again["status"] == "proposed" and int(again["version"]) == 2  # the author fixes their draft
     with pytest.raises(ValueError):
-        eng.define_kpi("Gross sales", TXN, "SUM(AMT)", "again", [])
+        AppModel(kg, FINANCE).define_kpi("Gross sales", TXN, "SUM(AMT)", "someone else's", [])
+    with pytest.raises(PermissionError):
+        AppModel(kg, CRM).define_kpi("Basket", TXN, "SUM(AMT)", "not their table", [])
+    assert TXN not in AppModel(kg, CRM).kpi_tables()
     fin = AppModel(kg, FINANCE)
     done = fin.approve("kpi", row["kpi_id"])
     assert (
@@ -212,7 +217,11 @@ def test_a_found_kpi_can_be_turned_down(kg) -> None:
     )
     assert cid in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
     m.reject("kpi_candidate", cid, "a one-off analysis, not a KPI")
-    assert cid not in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
+    lib = m.kpi_library()
+    assert cid not in {c["candidate_id"] for c in lib["candidates"]}
+    assert cid in {c["candidate_id"] for c in lib["turned_down"]}
+    m.reopen_item("kpi_candidate", cid, "reopened")
+    assert cid in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
 
 
 def test_cancel_a_running_job(kg) -> None:
@@ -231,3 +240,15 @@ def test_cancel_a_running_job(kg) -> None:
     assert not eng.running_jobs()
     row = kg.store.select("gaia_runs", {"run_id": "r-stuck"})[0]
     assert row["status"] == "cancelled" and "eng@" in row["error"]
+
+
+def test_cancel_meanings_tries_its_own_job_then_discovery(kg) -> None:
+    kg.store.insert(
+        "gaia_runs",
+        [{"run_id": "r-infer", "module": "core", "job": "gaia-core-infer-meanings", "status": "running",
+          "started_at": items.now(), "ended_at": None, "stats_json": None, "error": None}],
+    )  # fmt: skip
+    before = len(getattr(kg.runtime, "cancelled", []))
+    AppModel(kg, ENGINEER).cancel_job("gaia-core-infer-meanings")
+    assert kg.runtime.cancelled[before:] == ["gaia-core-infer-meanings", "gaia-core-discover"]
+    assert kg.store.select("gaia_runs", {"run_id": "r-infer"})[0]["status"] == "cancelled"

@@ -30,7 +30,7 @@ class DatabricksRuntime:
 
         return secret(self.w, scope, key)
 
-    def _job_id(self, job_name: str) -> int | None:
+    def _job_id(self, job_name: str, *, strict: bool = False) -> int | None:
         """The app gets job ids from its resources (``GAIA_JOB_GAIA_CORE_PUBLISH`` etc. in app.yaml), which also
         works in development mode where deployed job names carry a prefix."""
         env_key = "GAIA_JOB_" + re.sub(r"[^A-Z0-9]", "_", job_name.upper())
@@ -43,7 +43,7 @@ class DatabricksRuntime:
                     for j in self.w.jobs.list()
                     if str(getattr(getattr(j, "settings", None), "name", "") or "").endswith(f"] {job_name}")
                 ]
-            if not jobs:
+            if not jobs or (strict and len(jobs) > 1):  # strict: never guess between dev copies
                 return None
             job_id = jobs[0].job_id
         return job_id
@@ -60,11 +60,12 @@ class DatabricksRuntime:
             run_id = waiter.response.run_id
         return str(run_id) if run_id is not None else None
 
-    def cancel_job(self, job_name: str) -> int:
-        """Cancel every active run of a job, scheduled or started from the app. Returns how many."""
-        job_id = self._job_id(job_name)
+    def cancel_job(self, job_name: str) -> int | None:
+        """Cancel every active run of a job, scheduled or started from the app. Returns how many, or None
+        when the job can't be found for certain."""
+        job_id = self._job_id(job_name, strict=True)
         if job_id is None:
-            return 0
+            return None
         n = 0
         for run in self.w.jobs.list_runs(job_id=job_id, active_only=True):
             if run.run_id is not None:

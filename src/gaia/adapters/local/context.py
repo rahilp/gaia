@@ -169,7 +169,7 @@ class LocalRuntime:
         self.triggered.append((job_name, params))
         return f"local-{len(self.triggered)}"
 
-    def cancel_job(self, job_name: str) -> int:
+    def cancel_job(self, job_name: str) -> int | None:
         """Locally jobs run in the caller's process; there is nothing to stop."""
         self.cancelled = [*getattr(self, "cancelled", []), job_name]
         return 0

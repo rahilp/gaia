@@ -286,7 +286,13 @@ def define_kpi(
         raise ValueError(f"{source_asset} isn't a table Gaia knows; pick one from the list")
     kid = kpi_id(source_asset, name)
     current = items.get_current(g.store, "kpi", kid)
-    if current is not None and current.get("status") not in (Status.REJECTED.value, Status.RETIRED.value):
+    replaceable = (Status.REJECTED.value, Status.RETIRED.value)
+    own_draft = (
+        current is not None
+        and current.get("status") == Status.PROPOSED.value
+        and str(current.get("proposed_by")) == f"user:{actor.name}"
+    )  # the author fixing their own proposal before the owner sees it
+    if current is not None and current.get("status") not in replaceable and not own_draft:
         raise ValueError(f"{name} already exists on this table; change it in the library instead")
     sql = check_measure(g, source_asset, expression_sql)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
@@ -323,16 +329,4 @@ def define_kpi(
     except PermissionError:
         return new  # waits in the review queue for the owner
     rv.approve("kpi", kid, actor, note="written and certified by hand")
-    return mark_certified(g, kid, actor.name) or new
-
-
-def mark_certified(g: Gaia, kid: str, by: str) -> Row | None:
-    """A hand-written KPI approved by its owner gets the owner and certified date a found one gets."""
-    done = items.get_current(g.store, "kpi", kid)
-    live = (Status.APPROVED.value, Status.PUBLISHED.value)
-    if done and done.get("status") in live and not done.get("certified_at"):
-        g.store.update(
-            "gaia_kpis", {"owner": by, "certified_at": items.now()}, {"kpi_id": kid, "is_current": True}
-        )
-        done = items.get_current(g.store, "kpi", kid)
-    return done
+    return items.get_current(g.store, "kpi", kid) or new
