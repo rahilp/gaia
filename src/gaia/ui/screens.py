@@ -200,6 +200,8 @@ BUSY = {
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
+    "define_kpi": "Checking the calculation on the table…",
+    "cancel_job": "Cancelling…",
     "approve": "Approving…",
     "approve_confident": "Approving the confident items…",
     "bulk_approve": "Approving the confident items…",
@@ -436,7 +438,13 @@ JOB_TITLES = {
     "gaia-pipe-precheck": "Pipeline source check",
 }
 
-STATUS_WORD = {"succeeded": "Finished", "failed": "Failed", "running": "Running", "partial": "Partly done"}
+STATUS_WORD = {
+    "succeeded": "Finished",
+    "failed": "Failed",
+    "running": "Running",
+    "partial": "Partly done",
+    "cancelled": "Cancelled",
+}
 
 
 MODULE_LABEL = {
@@ -1582,9 +1590,34 @@ def run_screen() -> None:
                     st.caption(j.what)
                     if st.button("Run now", key=f"run_{j.job}", icon=":material/play_arrow:"):
                         _start(m, j.job, j.label)
+    _running(m)
     with st.container(border=True):
         st.markdown("**Recent runs**")
         _runs_table(m.recent_runs())
+
+
+def _running(m: AppModel) -> None:
+    """Jobs running now, each with Cancel (engineers and admins)."""
+    rows = m.running_jobs()
+    if not rows:
+        return
+    with st.container(border=True):
+        st.markdown("**Running now**")
+        for r in rows:
+            job = str(r["job"])
+            c = st.columns([4, 1], vertical_alignment="center")
+            c[0].markdown(
+                f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
+                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC</span>",
+                unsafe_allow_html=True,
+            )
+            if m.can_run_jobs():
+                with c[1].popover("Cancel", icon=":material/stop_circle:", width="stretch"):
+                    st.caption("Stops the job. Work it already saved stays; run it again later to finish.")
+                    if st.button("Cancel the job", key=f"cancel_{job}", type="primary") and (
+                        _guard(m.cancel_job, job) is not None
+                    ):
+                        _done("Cancelled.")
 
 
 def _start(m: Any, job: str, label: str) -> None:
@@ -2351,9 +2384,12 @@ def _last_run_line(m: AppModel, job: str) -> None:
     if not r:
         st.caption("Not run yet.")
         return
-    status = {"succeeded": "✅ finished", "failed": "❌ failed", "running": "⏳ running"}.get(
-        str(r["status"]), str(r["status"])
-    )
+    status = {
+        "succeeded": "✅ finished",
+        "failed": "❌ failed",
+        "running": "⏳ running",
+        "cancelled": "⏹ cancelled",
+    }.get(str(r["status"]), str(r["status"]))
     st.caption(f"Last run: {status} · started {str(r['started_at'])[:16].replace('T', ' ')} UTC")
     if r["status"] == "failed" and r.get("error"):
         with st.expander("What went wrong"):
@@ -2863,6 +2899,8 @@ def kpi_library() -> None:
     def library() -> None:
         _why("Certified KPIs, published to the catalog as metric views so every tool uses the same numbers.")
         _review_list(m, ["kpi"], "wiz_kpi")
+        if m.can_define_kpi():
+            _new_kpi(m)
         live = [k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")]
         if not live:
             st.caption("No certified KPIs yet.")
@@ -3090,12 +3128,55 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
             if name:
                 choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-        if (
-            choices
-            and st.button("Certify", key=f"c_{cand['candidate_id']}", type="primary")
-            and _guard(m.certify, cand["candidate_id"], choices)
-        ):
+        c = st.columns([1, 1, 4])
+        if c[0].button(
+            "Certify", key=f"c_{cand['candidate_id']}", type="primary", disabled=not choices
+        ) and _guard(m.certify, cand["candidate_id"], choices):
             _done("Certified.")
+        if not cand.get("unfinished"):
+            with c[1].popover("Not a KPI"):
+                reason = st.text_input(
+                    "Why not?", key=f"nk_{cand['candidate_id']}", placeholder="e.g. a one-off analysis query"
+                )
+                if st.button(
+                    "Remove it", key=f"nkb_{cand['candidate_id']}", disabled=not reason.strip()
+                ) and _guard(m.reject, "kpi_candidate", cand["candidate_id"], reason):
+                    _done("Removed. You can reopen it from the review history.")
+
+
+def _new_kpi(m: AppModel) -> None:
+    """A KPI Gaia didn't find: written by hand, checked against the table, then certified by its owner."""
+    tables = m.assets()
+    if not tables:
+        return
+    with st.expander("Add a KPI by hand", icon=":material/add_chart:"):
+        st.caption(
+            "For a KPI Gaia didn't find in query history. Gaia checks the calculation runs on the table. "
+            "It waits for the table's business owner, unless you are that owner."
+        )
+        asset = st.selectbox("Table", tables, format_func=_short, key="nkpi_asset")
+        c = st.columns(2)
+        name = c[0].text_input("Name", key="nkpi_name", placeholder="e.g. Net revenue")
+        sql = c[1].text_input("Calculation", key="nkpi_sql", placeholder="e.g. SUM(net_amount)")
+        cols = m.kpi_columns(asset)
+        dims = st.multiselect(
+            "Slice it by (optional)", list(cols), format_func=lambda x: cols[x], key="nkpi_dims"
+        )
+        definition = st.text_area(
+            "What it means", key="nkpi_def", placeholder="Revenue after returns and discounts, by order date."
+        )
+        ready = bool(name.strip() and sql.strip() and definition.strip())
+        if st.button("Add KPI", type="primary", key="nkpi_go", disabled=not ready):
+            row = _guard(m.define_kpi, name, asset, sql, definition, dims)
+            if row is not None:
+                for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
+                    st.session_state.pop(k, None)
+                _RUN.clear()
+                _done(
+                    "Certified."
+                    if row.get("status") in ("approved", "published")
+                    else "Added. It waits for the business owner."
+                )
 
 
 def _lines(text: str) -> list[str]:

@@ -317,8 +317,12 @@ carried out by the `gaia-pipe-act` job a moment later; **Approved actions** show
    example "30 of 70 uses take SUM(Amount); 20 subtract refunds; 8 use invoice date".
 2. **Choose official versions**: the owner certifies one version, or several to keep them as separate KPIs
    (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
-   review item page) certifies Gaia's recommended version under the KPI's name.
-3. **KPI library**: certified KPIs and anything still waiting for you.
+   review item page) certifies Gaia's recommended version under the KPI's name. If what Gaia found isn't
+   a KPI (a one-off analysis, say), press **Not a KPI** and say why.
+3. **KPI library**: certified KPIs and anything still waiting for you. **Add a KPI by hand** covers one
+   Gaia didn't find: pick the table, name it, write the calculation (an aggregate such as `SUM(AMT)`) and
+   say what it means. Gaia checks it runs on the table. It waits for the table's business owner, unless
+   you are that owner, in which case it is certified at once.
 4. **Publish**: each certified KPI becomes a measure in a Databricks metric view
    (`<metric view schema>.<table>_metrics`). Gaia publishes on its own a few minutes after you certify;
    this step shows what is **waiting to publish**, what is **published** (and where), and anything that
@@ -347,7 +351,9 @@ The **Run** page starts any Gaia job now. Jobs also run on their own (times in U
 | Check deployed pipeline code | Every day at 03:40 |
 
 Recent runs and their status are listed under the buttons and on Home. A job that fails shows its error
-there.
+there. **Running now** lists jobs in progress; engineers and admins can **Cancel** one. Work it already saved
+stays, and running it again finishes the rest. Cancel also clears a job left showing as running after it
+died.
 
 The **Tables** page can re-run meanings for one table (**Redo approved meanings too** replaces approved ones),
 and opens any column's meaning or rule for review.

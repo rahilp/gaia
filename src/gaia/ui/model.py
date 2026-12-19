@@ -106,6 +106,9 @@ def publish_reason(error: str) -> str:
     return text[:300]
 
 
+# Jobs that record themselves under another name while running inside a platform job's task.
+PARENT_JOB = {"gaia-core-profile": "gaia-core-discover", "gaia-dq-monitor": "gaia-dq-run"}
+
 RUNNABLE_JOBS = [
     RunnableJob(
         "gaia-core-discover",
@@ -525,7 +528,12 @@ class AppModel:
             variant = (edits or {}).get("recommended_variant") or cand.get("recommended_variant")
             self.certify(item_id, [KPIChoice(name=str(cand["kpi_name"]), variant=variant)], note=note)
             return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
-        return self.review.approve(item_type, item_id, self.actor, note=note, edits=edits or None)
+        row = self.review.approve(item_type, item_id, self.actor, note=note, edits=edits or None)
+        if item_type == "kpi":
+            from gaia.services.semantics.decide import mark_certified
+
+            row = mark_certified(self.g, item_id, self.actor.name) or row
+        return row
 
     def reject(self, item_type: str, item_id: str, reason: str) -> Row:
         if not reason.strip():
@@ -626,6 +634,41 @@ class AppModel:
             after={"run_id": run_id, **({"params": params} if params else {})},
         )
         return run_id
+
+    def running_jobs(self) -> list[Row]:
+        """Jobs Gaia has recorded as running, newest first, one row per job."""
+        rows = self.g.store.select("gaia_runs", {"status": "running"}, order_by="started_at DESC")
+        seen: dict[str, Row] = {}
+        for r in rows:
+            seen.setdefault(str(r["job"]), r)
+        return list(seen.values())
+
+    def cancel_job(self, job: str) -> int:
+        """Stop a running job: cancel its platform runs and mark Gaia's record. Returns runs cancelled.
+
+        A job whose process died also shows as running forever; cancelling clears that too."""
+        if not self.can_run_jobs():
+            raise PermissionError("engineers and admins can cancel Gaia jobs")
+        platform_job = PARENT_JOB.get(job, job)
+        cancel = getattr(self.g.runtime, "cancel_job", None)
+        n = int(cancel(platform_job)) if callable(cancel) else 0
+        now = items.now()
+        for name in {job, platform_job, *[c for c, p in PARENT_JOB.items() if p == platform_job]}:
+            self.g.store.update(
+                "gaia_runs",
+                {"status": "cancelled", "ended_at": now, "error": f"Cancelled by {self.actor.name}"},
+                {"job": name, "status": "running"},
+            )
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=platform_job,
+            action="cancel",
+            after={"platform_runs": n},
+        )
+        return n
 
     def recent_runs(self, limit: int = 25) -> list[Row]:
         return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
@@ -1072,7 +1115,7 @@ class AppModel:
         ]
         if after:
             first = after[-1]  # the earliest Gaia run since the request
-            if first["status"] == "failed":
+            if first["status"] in ("failed", "cancelled"):
                 out["state"] = "failed"
                 out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
             elif not platform:
@@ -1187,6 +1230,27 @@ class AppModel:
         from gaia.services.semantics.decide import withdraw_kpi
 
         return withdraw_kpi(self.g, self.review, kpi_id, self.actor, reason)
+
+    def can_define_kpi(self) -> bool:
+        return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
+
+    def define_kpi(
+        self, name: str, source_asset: str, expression_sql: str, definition: str, dimensions: list[str]
+    ) -> Row:
+        from gaia.services.semantics.decide import define_kpi
+
+        if not self.can_define_kpi():
+            raise PermissionError("engineers, business owners and admins add KPIs")
+        return define_kpi(
+            self.g,
+            self.review,
+            self.actor,
+            name=name,
+            source_asset=source_asset,
+            expression_sql=expression_sql,
+            definition=definition,
+            dimensions=dimensions,
+        )
 
     def certify(self, candidate_id: str, choices: list[Any], note: str | None = None) -> list[Row]:
         from gaia.services.semantics.decide import certify
