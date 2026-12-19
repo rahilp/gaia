@@ -177,6 +177,27 @@ Because one reference table can serve many mappings, fixing a translation fixes 
 reference table is approved and Quality is installed, Gaia adds a quality check on the source column that
 warns when a code with no translation shows up.
 
+**Loading an existing table.** On the **Load an existing table** tab, type `catalog.schema.table` and press
+**Import its columns**. Gaia reads the table's columns, types and comments, and makes its primary key the
+business key. Edit the columns in **Build it** if you need to: drop any Gaia shouldn't fill, and they're left as
+they are. The approved code never replaces the table. It **merges** on the business key (updating only the
+columns Gaia fills, and adding new rows), or **appends** when the table has no key. Before you approve,
+validation checks that the table still has every column the code writes, with a compatible type.
+
+**Keys, audit columns and missing values.** In the target YAML you can add:
+- `surrogate_key: {name: account_sk, method: hash}`, a BIGINT built from the source system and the business
+  key (the same row always gets the same value). `method: identity` uses a Databricks identity column instead:
+  Gaia creates the table first and then loads it, and existing rows keep their numbers on later merges.
+- `audit_columns: [_source_system, _source_tables, _loaded_at, _batch_id, _record_hash]`. `_batch_id` is
+  the same for every row one load writes; `_record_hash` changes when any value in the row changes.
+- per column, `null_policy: keep`, `default` (with `default: "'unknown'"`, a SQL value), or `reject` to leave
+  out rows where it's missing. Validation reports how many rows the policy leaves out.
+
+**Values that don't fit.** For `string(40)` columns Gaia counts values longer than 40 characters, and for
+`decimal(p,s)` columns values that the type would round or can't hold. Either blocks approval until you fix
+the mapping or widen the type. Timestamps that come from a source with no time zone are noted, since they're
+read in the session's time zone (UTC unless set).
+
 **More transforms.** Besides direct, cast, concat, lookup and the rest, Gaia can propose `conditional`
 (CASE on other columns), `standardize` (trim, case, ISO dates), `convert` (units or currency through a rate
 table), `parse` (a field from JSON or a delimited string) and `code_map` (a reference table).

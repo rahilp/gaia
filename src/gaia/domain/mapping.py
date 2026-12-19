@@ -16,6 +16,11 @@ NullPolicy = Literal["keep", "default", "reject"]
 AUDIT_COLUMNS = ("_source_system", "_source_tables", "_loaded_at", "_batch_id", "_record_hash")
 
 
+def sql_type(t: str) -> str:
+    """The type to CAST to: ``string(40)`` is a string whose length is checked, not a Spark type."""
+    return "STRING" if t.lower().startswith("string") else t.upper()
+
+
 class TargetColumn(BaseModel):
     name: str
     type: str = "string"
@@ -101,6 +106,8 @@ class TargetModel(BaseModel):
     audit_columns: list[str] = Field(default_factory=list)
     key_collision: Literal["prefix", "crosswalk", "none"] = "prefix"
     load: LoadPattern = Field(default_factory=LoadPattern)
+    # How the approved code loads the target; None = merge into an existing table, else gaia.yaml's write_mode
+    write_mode: Literal["view", "table", "merge", "append"] | None = None
 
     @field_validator("audit_columns")
     @classmethod

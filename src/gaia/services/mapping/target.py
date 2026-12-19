@@ -1,0 +1,208 @@
+"""Where and how a target is written (spec 10.8 #1, #8, #9, #13): an existing Unity Catalog table, surrogate
+keys, audit columns and the null policy. ``finish`` wraps the generated SELECT; nothing here writes data."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.mapping import TargetModel, load_target_model, sql_type
+from gaia.services.container import Gaia
+from gaia.services.mapping.candidates import family
+from gaia.services.mapping.project import Project
+from gaia.services.profiling import _q
+
+if TYPE_CHECKING:
+    from gaia.services.mapping.codegen import Plan
+
+BATCH = "__GAIA_BATCH__"  # replaced with the load's batch id when the approved code runs
+_TYPE = re.compile(r"^(string|int|bigint|smallint|double|float|decimal|date|timestamp|boolean)(\(.*\))?$")
+_SPARK = {"integer": "int", "long": "bigint", "short": "smallint", "tinyint": "smallint", "real": "float"}
+
+
+def target_object(g: Gaia, project: Project) -> str:
+    return project.model.existing_table or f"{g.cfg.mapping.target_schema}.{project.entity}"
+
+
+def write_mode(g: Gaia, model: TargetModel) -> str:
+    if model.write_mode:
+        return model.write_mode
+    if model.existing_table:
+        return "merge" if model.business_keys else "append"
+    return g.cfg.mapping.write_mode
+
+
+def _target_type(t: str) -> str:
+    t = t.lower().replace("varchar", "string").replace("char", "string")
+    base = t.split("(")[0]
+    t = _SPARK.get(base, base) + (t[len(base) :] if "(" in t else "")
+    if t.startswith("timestamp"):
+        return "timestamp"
+    return t if _TYPE.match(t) else "string"
+
+
+def import_target(g: Gaia, table: str, *, description: str | None = None) -> str:
+    """Target model YAML for an existing table: its columns, types, comments, and primary key as the
+    business key (spec 10.8 #1). The person can edit it before creating the project."""
+    ref = AssetRef.parse(table)
+    if not g.engine.table_exists(ref):
+        raise ValueError(f"There's no table {table}, or Gaia can't read it.")
+    schema = g.collector.describe(ref)
+    pk = {c.lower() for c in g.collector.primary_key(ref)}
+    cols = []
+    for c in schema.columns:
+        if c.name.startswith("_") and c.name in (
+            "_source_system",
+            "_source_tables",
+            "_loaded_at",
+            "_batch_id",
+            "_record_hash",
+        ):
+            continue
+        col: dict[str, Any] = {"name": c.name, "type": _target_type(c.data_type)}
+        if c.name.lower() in pk:
+            col |= {"required": True, "business_key": True}
+        if c.comment:
+            col["description"] = c.comment
+        cols.append(col)
+    audit = [
+        c.name
+        for c in schema.columns
+        if c.name in ("_source_system", "_source_tables", "_loaded_at", "_batch_id", "_record_hash")
+    ]
+    data: dict[str, Any] = {
+        "target": ref.table,
+        "description": description or schema.comment or f"Loads the existing table {table}.",
+        "existing_table": ref.asset_id,
+        "columns": cols,
+    }
+    if audit:
+        data["audit_columns"] = audit
+    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    load_target_model(text)  # raises with a plain message if it can't be a target
+    return text
+
+
+def existing_schema(g: Gaia, plan: Plan) -> dict[str, Any]:
+    """An existing table must hold every column the code writes, with a compatible type."""
+    model = plan.project.model
+    if not model.existing_table:
+        return {}
+    ref = AssetRef.parse(model.existing_table)
+    if not g.engine.table_exists(ref):
+        return {"ok": False, "error": f"{model.existing_table} doesn't exist any more"}
+    have = {c.name.lower(): c.data_type for c in g.collector.describe(ref).columns}
+    missing = [n for n, _, _ in plan.columns if n.lower() not in have]
+    clash = {
+        n: {"table": have[n.lower()], "code": t}
+        for n, t, _ in plan.columns
+        if n.lower() in have and family(_target_type(have[n.lower()])) != family(t)
+    }
+    sk = model.surrogate_key
+    extra = sorted(set(have) - {n.lower() for n, _, _ in plan.columns} - ({sk.name.lower()} if sk else set()))
+    return {
+        "ok": not missing and not clash,
+        "missing_columns": missing,
+        "type_clashes": clash,
+        "left_alone": extra,
+    }
+
+
+def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
+    """Surrogate key, null policy and audit columns around the generated SELECT."""
+    model = plan.project.model
+    blockers = [p for p in model.problems() if not p.startswith("choose what happens")]
+    if blockers:
+        return blockers
+    warnings = [p for p in model.problems() if p.startswith("choose what happens")]
+    mode = write_mode(g, model)
+    if model.existing_table and mode in ("table", "view"):
+        return [f"{model.existing_table} already exists: load it with merge or append, not {mode}"]
+    sk = model.surrogate_key
+    if sk and sk.method == "identity" and mode == "view":
+        return ["an identity surrogate key needs a table, not a view"]
+    have = {n for n, _, _ in plan.columns}
+    union = "_source_system" in have
+    if not (sk or model.audit_columns or any(c.null_policy in ("default", "reject") for c in model.columns)):
+        return replace(plan, warnings=plan.warnings + warnings, create_columns=_defs(plan, model))
+    system = _system(plan)
+    sel: list[str] = []
+    cols: list[tuple[str, str, str | None]] = []
+    if sk and sk.method == "hash":
+        parts = [_q(k) for k in plan.business_keys] or [_q(n) for n, _, _ in plan.columns]
+        sys_expr = "_source_system" if union else f"'{system}'"
+        sel.append(f"xxhash64({sys_expr}, {', '.join(parts)}) AS {_q(sk.name)}")
+        cols.append((sk.name, "bigint", "Surrogate key: a hash of the source system and business key"))
+    where: list[str] = []
+    for n, t, d in plan.columns:
+        c = model.column(n)
+        if c and c.null_policy == "default" and c.default is not None:
+            sel.append(f"COALESCE({_q(n)}, CAST({c.default} AS {sql_type(t)})) AS {_q(n)}")
+        else:
+            sel.append(_q(n))
+        if c and c.effective_null_policy() == "reject" and not c.business_key:
+            where.append(f"{_q(n)} IS NOT NULL")
+        cols.append((n, t, d))
+    fields = ", ".join(f"'{n}', {_q(n)}" for n, _, _ in plan.columns if n != "_source_system")
+    audit = {
+        "_source_system": (
+            "_source_system" if union else f"'{system}'",
+            "string",
+            "Source system of the row",
+        ),
+        "_source_tables": (
+            "'" + ",".join(sorted(a.lower() for a in plan.project.sources)) + "'",
+            "string",
+            "Source tables the target is built from",
+        ),
+        "_loaded_at": ("current_timestamp()", "timestamp", "When the row was loaded"),
+        "_batch_id": (f"'{BATCH}'", "string", "The load that wrote the row"),
+        "_record_hash": (
+            f"sha2(to_json(named_struct({fields})), 256)",
+            "string",
+            "Hash of the row's values, for change detection",
+        ),
+    }
+    for a in model.audit_columns:
+        if a == "_source_system" and union:
+            continue  # already a column
+        expr, t, d = audit[a]
+        sel.append(f"{expr} AS {a}")
+        cols.append((a, t, d))
+    sql = (
+        "SELECT\n  "
+        + ",\n  ".join(sel)
+        + "\nFROM (\n{inner}\n) gaia_t"
+        + (("\nWHERE " + " AND ".join(where)) if where else "")
+    )
+    out = replace(
+        plan,
+        select_sql=sql.replace("{inner}", plan.select_sql),
+        portable_sql=sql.replace("{inner}", plan.code_sql),
+        columns=cols,
+        warnings=plan.warnings + warnings,
+        rejected_sql=(
+            f"SELECT COUNT(*) AS n FROM ({plan.select_sql}) gaia_t WHERE NOT ({' AND '.join(where)})"
+            if where
+            else ""
+        ),
+    )
+    return replace(out, create_columns=_defs(out, model))
+
+
+def _system(plan: Plan) -> str:
+    return AssetRef.parse(plan.driving).schema_.upper()
+
+
+def _defs(plan: Plan, model: TargetModel) -> list[str]:
+    """Column definitions for a table created before it's loaded: only needed for an identity key."""
+    sk = model.surrogate_key
+    if not sk or sk.method != "identity" or model.existing_table:
+        return []
+    return [f"{_q(sk.name)} BIGINT GENERATED ALWAYS AS IDENTITY"] + [
+        f"{_q(n)} {sql_type(t)}" for n, t, _ in plan.columns
+    ]

@@ -18,7 +18,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.mapping import TargetModel
+from gaia.domain.mapping import TargetModel, sql_type
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
@@ -29,6 +29,7 @@ from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
 
@@ -58,6 +59,9 @@ class Plan:
     warnings: list[str]
     portable_sql: str = ""  # select_sql with full three-part source names, for the reviewed code
     expected_rows_sql: str = ""  # rows the target should have (driving rows after filters, or groups)
+    create_columns: list[str] = field(default_factory=list)  # column definitions, for an identity key
+    rejected_sql: str = ""  # rows the null policy drops
+    column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
 
     @property
     def code_sql(self) -> str:
@@ -83,9 +87,8 @@ def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
     from gaia.services.mapping.union import build_union_plan, union_branches
 
     branches = union_branches(g, project)
-    if branches:
-        return build_union_plan(g, project, branches)
-    return branch_plan(g, project)
+    plan = build_union_plan(g, project, branches) if branches else branch_plan(g, project)
+    return plan if isinstance(plan, list) else finish(g, plan)
 
 
 def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
@@ -140,7 +143,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
                 q, aliases_used = qualify_expr(agg_exprs[c.name.lower()], by_alias)
             except ExprError as e:
                 return [f"aggregation of {c.name}: {e}"]
-            exprs[c.name] = f"CAST({q} AS {c.type.upper()})"
+            exprs[c.name] = f"CAST({q} AS {sql_type(c.type)})"
             used |= {alias_asset[a] for a in aliases_used}
             continue
         if (
@@ -149,7 +152,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
             or m["transform_type"] == "unmapped"
             or not m["transform_expr"]
         ):
-            exprs[c.name] = f"CAST(NULL AS {c.type.upper()})"
+            exprs[c.name] = f"CAST(NULL AS {sql_type(c.type)})"
             warnings.append(
                 f"{c.name} is not mapped yet ({m['status'] if m else 'no proposal'}); written as NULL"
             )
@@ -165,7 +168,7 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
             notes[c.name] = f"Business rules: {', '.join(ruled)}."
         val = items.loads(m.get("validation_json"), {}) or {}
         rtype = str(val.get("result_type") or "")
-        exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {c.type.upper()})"
+        exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {sql_type(c.type)})"
         raw[c.name] = q
         used |= {alias_asset[a] for a in aliases_used}
         if c.business_key and driving is None:
@@ -285,7 +288,9 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
         else f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}"
         + (f" WHERE {' AND '.join(drv_where)}" if drv_where else "")
     )
-    target = f"{g.cfg.mapping.target_schema}.{project.entity}"
+    target = target_object(g, project)
+    checks, tz = column_checks(g, model, raw, frm, conds, maps)
+    warnings += tz
     select_sql = "\n".join(lines)
     portable = select_sql
     for a in project.sources:
@@ -302,7 +307,58 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
         warnings,
         portable,
         expected,
+        column_checks=checks,
     )
+
+
+def column_checks(
+    g: Gaia,
+    model: TargetModel,
+    raw: dict[str, str],
+    frm: str,
+    conds: list[str],
+    maps: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, int]], list[str]]:
+    """Values that won't fit the target (spec 10.8 #14): longer than ``string(n)``, or changed by the
+    ``decimal(p,s)`` cast. Plus time zone notes for timestamps."""
+    sums: list[str] = []
+    kinds: list[tuple[str, str]] = []
+    tz: list[str] = []
+    for c in model.columns:
+        r = raw.get(c.name)
+        if r is None:
+            continue
+        if c.max_length:
+            sums.append(f"SUM(CASE WHEN length(CAST({r} AS STRING)) > {c.max_length} THEN 1 ELSE 0 END)")
+            kinds.append(("truncated", c.name))
+        elif c.type.startswith("decimal("):
+            d = f"try_cast({r} AS {c.type.upper()})"
+            sums.append(
+                f"SUM(CASE WHEN {r} IS NOT NULL AND ({d} IS NULL OR CAST({r} AS DOUBLE) <> CAST({d} AS DOUBLE)) "
+                "THEN 1 ELSE 0 END)"
+            )
+            kinds.append(("precision_lost", c.name))
+        if c.type == "timestamp":
+            m = maps.get(c.name.lower()) or {}
+            got = str((items.loads(m.get("validation_json"), {}) or {}).get("result_type") or "")
+            if got == "timestamp_ntz":
+                tz.append(
+                    f"{c.name}: the source has no time zone, so it's read in the session's (UTC unless set)"
+                )
+            elif got in ("string", "date"):
+                tz.append(f"{c.name}: built from a {got}, so the time zone is the session's (UTC unless set)")
+    out: dict[str, dict[str, int]] = {"truncated": {}, "precision_lost": {}}
+    if not sums:
+        return out, tz
+    row = g.engine.sql(
+        f"SELECT {', '.join(f'{s} AS c{i}' for i, s in enumerate(sums))} {frm}"
+        + (f" WHERE {' AND '.join(conds)}" if conds else "")
+    )[0]
+    for i, (kind, name) in enumerate(kinds):
+        n = int(row.get(f"c{i}") or 0)
+        if n:
+            out[kind][name] = n
+    return out, tz
 
 
 def expand_rules(g: Gaia, project: Project, sql: str, used_by_type: str, used_by_id: str | None) -> str:
@@ -323,9 +379,10 @@ def expand_rules(g: Gaia, project: Project, sql: str, used_by_type: str, used_by
 
 # --- the code people review --------------------------------------------------------------------------
 def write_statements(plan: Plan, mode: str) -> list[str]:
-    """Databricks SQL that writes the target (spec 10.4 write modes)."""
+    """Databricks SQL that writes the target (spec 10.4 write modes; 10.8 #1 existing tables, #8 identity)."""
     obj = plan.target_object
     model = plan.project.model
+    names = [_q(n) for n, _, _ in plan.columns]
     out: list[str] = []
     if mode == "view":
         cols = ", ".join(f"{_q(n)} COMMENT {_sql_str(d)}" if d else _q(n) for n, _, d in plan.columns)
@@ -333,21 +390,31 @@ def write_statements(plan: Plan, mode: str) -> list[str]:
             f"CREATE OR REPLACE VIEW {obj} ({cols}) COMMENT {_sql_str(model.description)} AS\n{plan.code_sql}"
         )
         return out
+    insert = f"INSERT INTO {obj} ({', '.join(names)})\n{plan.code_sql}"
+    if plan.create_columns:  # identity key: the table must exist before it's loaded (no CTAS)
+        verb = "CREATE OR REPLACE TABLE" if mode == "table" else "CREATE TABLE IF NOT EXISTS"
+        out.append(f"{verb} {obj} (\n  " + ",\n  ".join(plan.create_columns) + "\n)")
+    elif not model.existing_table:
+        if mode == "table":
+            out.append(f"CREATE OR REPLACE TABLE {obj} AS\n{plan.code_sql}")
+        else:
+            out.append(f"CREATE TABLE IF NOT EXISTS {obj} AS SELECT * FROM (\n{plan.code_sql}\n) WHERE 1 = 0")
     if mode == "merge":
         if not plan.business_keys:
             raise ValueError("merge needs a business key in the target model")
-        on = " AND ".join(f"t.{_q(k)} = s.{_q(k)}" for k in plan.business_keys)
-        out.append(f"CREATE TABLE IF NOT EXISTS {obj} AS SELECT * FROM (\n{plan.code_sql}\n) WHERE 1 = 0")
+        on = " AND ".join(f"t.{_q(k)} <=> s.{_q(k)}" for k in plan.business_keys)
+        upd = ", ".join(f"t.{c} = s.{c}" for c in names if c.strip("`") not in plan.business_keys)
         out.append(
             f"MERGE INTO {obj} AS t USING (\n{plan.code_sql}\n) AS s ON {on}\n"
-            "WHEN MATCHED THEN UPDATE SET *\nWHEN NOT MATCHED THEN INSERT *"
+            + (f"WHEN MATCHED THEN UPDATE SET {upd}\n" if upd else "")
+            + f"WHEN NOT MATCHED THEN INSERT ({', '.join(names)}) VALUES ({', '.join('s.' + c for c in names)})"
         )
-    else:
-        out.append(f"CREATE OR REPLACE TABLE {obj} AS\n{plan.code_sql}")
-    if model.description:
+    elif mode == "append" or plan.create_columns:
+        out.append(insert)
+    if model.description and not model.existing_table:
         out.append(f"COMMENT ON TABLE {obj} IS {_sql_str(model.description)}")
     for n, _, d in plan.columns:
-        if d:
+        if d and not model.existing_table:
             out.append(f"ALTER TABLE {obj} ALTER COLUMN {_q(n)} COMMENT {_sql_str(d)}")
     return out
 
@@ -356,7 +423,8 @@ def notebook(plan: Plan, mode: str, approver_note: str = "") -> str:
     stmts = write_statements(plan, mode)
     # raw strings: SQL literals carry backslash escapes that a plain Python string would eat
     body = "\n\n".join(
-        f'spark.sql(r"""\n{s.replace(chr(34) * 3, chr(92) + chr(34) * 3)}\n""")' for s in stmts
+        f'spark.sql(r"""\n{s.replace(chr(34) * 3, chr(92) + chr(34) * 3)}\n""".replace("{BATCH}", batch_id))'
+        for s in stmts
     )
     return (
         "# Databricks notebook source\n"
@@ -365,6 +433,7 @@ def notebook(plan: Plan, mode: str, approver_note: str = "") -> str:
         "# in GAIA and regenerate, so the review trail stays complete.\n"
         f"# Write mode: {mode}.{(' ' + approver_note) if approver_note else ''}\n\n"
         "# COMMAND ----------\n\n"
+        "import uuid\n\nbatch_id = str(uuid.uuid4())  # _batch_id of every row this run writes\n\n"
         f"{body}\n"
     )
 
@@ -414,6 +483,10 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         ]
         or 0
     )
+    rejected = int(g.engine.sql(plan.rejected_sql)[0]["n"] or 0) if plan.rejected_sql else 0
+    if rejected:
+        checks["null_policy"] = {"ok": True, "rows_rejected": rejected}
+        drows -= rejected
     ratio = rows / drows if drows else 0.0
     checks["row_count"] = {
         "ok": abs(1 - ratio) <= cfg.row_count_tolerance,
@@ -436,6 +509,19 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
     if plan.business_keys:
         keys = int(full.get("__keys") or 0)
         checks["business_key_unique"] = {"ok": keys == rows, "distinct_keys": keys, "rows": rows}
+    cc = plan.column_checks
+    if (
+        cc.get("truncated")
+        or cc.get("precision_lost")
+        or any(c.max_length or c.type.startswith("decimal(") for c in plan.project.model.columns)
+    ):
+        checks["values_fit"] = {
+            "ok": not cc.get("truncated") and not cc.get("precision_lost"),
+            "truncated": cc.get("truncated", {}),
+            "precision_lost": cc.get("precision_lost", {}),
+        }
+    if plan.project.model.existing_table:
+        checks["existing_table"] = existing_schema(g, plan)
     report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
     # target quality rules, when the Quality module is installed and the target already has approved rules
     if "quality" in items.installed_modules(g.store):
@@ -482,7 +568,7 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
     if isinstance(plan, list):
         stats.waiting[project.name] = plan
         return None
-    mode = g.cfg.mapping.write_mode
+    mode = write_mode(g, project.model)
     h = inputs_hash(plan, mode)
     aid = artifact_id(project)
     cur = items.get_current(g.store, "map_artifact", aid)
@@ -496,6 +582,8 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
     report = validate(g, plan)
     report["inputs_hash"] = h
     report["business_keys"] = plan.business_keys
+    report["columns"] = [n for n, _, _ in plan.columns]
+    report["create_columns"] = plan.create_columns
     report["driving_source"] = plan.driving
     passed = report["status"] == "passed"
     if not passed:

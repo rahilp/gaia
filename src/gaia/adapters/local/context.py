@@ -80,6 +80,9 @@ class LocalContextCollector:
             out.append(QueryRecord(q["statement_text"], q.get("executed_by"), ts))
         return out
 
+    def primary_key(self, asset: AssetRef) -> list[str]:
+        return list(self.platform.primary_keys.get(asset.asset_id.lower(), []))
+
     def neighbors(self, asset: AssetRef) -> list[AssetRef]:
         lin = self.lineage(asset)
         ids = {a.asset_id.lower() for a in self.engine.assets() if a.schema_ == asset.schema_}

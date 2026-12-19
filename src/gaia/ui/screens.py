@@ -1520,7 +1520,31 @@ def _new_mapping_project(m: AppModel) -> None:
     if not opts:
         st.caption("Gaia hasn't found any tables yet. Run Column meanings → Find and describe first.")
     st.markdown("**Target table**")
-    build, paste = st.tabs(["Build it", "Paste or upload YAML"])
+    build, existing, paste = st.tabs(["Build it", "Load an existing table", "Paste or upload YAML"])
+    with existing:
+        st.caption(
+            "Load an existing Unity Catalog table: Gaia imports its columns, types, comments and primary key, "
+            "and the approved code merges into it (or appends, when it has no key)."
+        )
+        tbl = st.text_input("Table", key="np_existing_in", placeholder="catalog.schema.table")
+        if st.button("Import its columns", key="np_import", disabled=not tbl.strip()):
+            res = _guard(m.import_target_yaml, tbl)
+            if res:
+                chk0 = check_target(res)
+                if chk0.model is not None:
+                    ss["np_rows"] = rows_from_model(chk0.model)
+                    ss["np_target"] = chk0.model.target
+                    ss["np_desc"] = chk0.model.description or ""
+                    ss["np_existing"] = chk0.model.existing_table
+                    ss["np_audit"] = chk0.model.audit_columns
+                    ss["np_grid"] += 1
+                    st.rerun()
+        if ss.get("np_existing"):
+            st.success(f"Loads into `{ss['np_existing']}`. Edit the columns in **Build it**.")
+            if st.button("Create a new table instead", key="np_existing_clear"):
+                ss.pop("np_existing", None)
+                ss.pop("np_audit", None)
+                st.rerun()
     with paste:
         up = st.file_uploader("Upload a target model (.yaml)", type=["yaml", "yml"], key="np_upload")
         pasted = st.text_area(
@@ -1537,6 +1561,8 @@ def _new_mapping_project(m: AppModel) -> None:
                 ss["np_rows"] = rows_from_model(chk.model)
                 ss["np_target"] = chk.model.target
                 ss["np_desc"] = chk.model.description or ""
+                ss["np_existing"] = chk.model.existing_table
+                ss["np_audit"] = chk.model.audit_columns
                 ss["np_grid"] += 1
                 st.rerun()
             ss["np_paste_errors"] = [i.message for i in chk.errors]
@@ -1554,7 +1580,12 @@ def _new_mapping_project(m: AppModel) -> None:
             key=f"np_cols_{ss['np_grid']}",
             column_config={
                 "name": st.column_config.TextColumn("Column", required=True),
-                "type": st.column_config.SelectboxColumn("Type", options=TARGET_TYPES, required=True),
+                "type": st.column_config.SelectboxColumn(
+                    "Type",
+                    options=TARGET_TYPES
+                    + sorted({str(r["type"]) for r in ss["np_rows"] if r.get("type")} - set(TARGET_TYPES)),
+                    required=True,
+                ),
                 "required": st.column_config.CheckboxColumn("Required"),
                 "business_key": st.column_config.CheckboxColumn("Business key"),
                 "description": st.column_config.TextColumn("Description", width="large"),
@@ -1562,7 +1593,9 @@ def _new_mapping_project(m: AppModel) -> None:
         )
         slot_cols = st.container()
     rows = grid.to_dict("records")
-    text = yaml_from_rows(target, desc, rows)
+    text = yaml_from_rows(
+        target, desc, rows, {"existing_table": ss.get("np_existing"), "audit_columns": ss.get("np_audit")}
+    )
     touched = bool(target.strip()) or any(str(r.get("name") or "").strip() for r in rows)
     chk = check_target(text)
     if touched:
@@ -1578,11 +1611,20 @@ def _new_mapping_project(m: AppModel) -> None:
     st.markdown("**Where it will be created**")
     location_ok = True
     try:
+        if ss.get("np_existing"):
+            st.markdown(
+                f"`{ss['np_existing']}` <span class='gaia-meta'>· an existing table: loaded with merge or append "
+                "only when you approve the generated code</span>",
+                unsafe_allow_html=True,
+            )
+            raise LookupError
         loc = m.target_location(target.strip() if chk.ok else "")
         st.markdown(
             f"`{loc}` <span class='gaia-meta'>· created only when you approve the generated code</span>",
             unsafe_allow_html=True,
         )
+    except LookupError:
+        pass
     except ValueError as e:
         location_ok = False
         st.error(str(e), icon=":material/block:")
@@ -1607,7 +1649,16 @@ def _new_mapping_project(m: AppModel) -> None:
             ss["map_project"] = res["project_id"]
             ss["np_open"] = False
             ss["wizard_mapping"] = 1  # on to "Propose mappings", where its progress shows
-            for k in ("np_name", "np_sources", "np_target", "np_desc", "np_rows", "np_paste"):
+            for k in (
+                "np_name",
+                "np_sources",
+                "np_target",
+                "np_desc",
+                "np_rows",
+                "np_paste",
+                "np_existing",
+                "np_audit",
+            ):
                 ss.pop(k, None)
             ss["np_grid"] = ss.get("np_grid", 0) + 1
             if res["run_id"]:

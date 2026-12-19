@@ -68,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     # Mapping (spec 10)
     p = sub.add_parser("map-create", help="create or update a mapping project from a target model YAML")
     p.add_argument("name")
-    p.add_argument("--target", required=True, help="target model YAML (Appendix E.1)")
+    p.add_argument("--target", help="target model YAML (Appendix E.1)")
+    p.add_argument("--from-table", help="load an existing catalog.schema.table: import its columns and key")
     p.add_argument("--source", action="append", required=True)
     p.add_argument("--as", dest="actor", required=True)
     for name in ("map-propose", "map-codegen"):
@@ -274,7 +275,12 @@ def _mapping(g: Any, args: argparse.Namespace) -> int:
     from gaia.services.mapping.project import create_project, load_project
 
     if args.cmd == "map-create":
-        p = create_project(g, args.name, Path(args.target).read_text(), args.source, args.actor)
+        from gaia.services.mapping.target import import_target
+
+        if bool(args.target) == bool(args.from_table):
+            raise SystemExit("map-create needs exactly one of --target or --from-table")
+        text = Path(args.target).read_text() if args.target else import_target(g, args.from_table)
+        p = create_project(g, args.name, text, args.source, args.actor)
         _print({"project_id": p.project_id, "target": p.entity, "sources": p.sources})
     elif args.cmd == "map-propose":
         _print(mjobs.job_propose(g, projects=args.project))

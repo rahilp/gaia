@@ -501,4 +501,12 @@ def build_union_plan(g: Gaia, project: Project, branches: list[Project]) -> Any:
         [w for p in plans for w in p.warnings],
         portable,
         expected,
+        column_checks={
+            k: {
+                c: sum(p.column_checks.get(k, {}).get(c, 0) for p in plans)
+                for p0 in plans
+                for c in p0.column_checks.get(k, {})
+            }
+            for k in ("truncated", "precision_lost")
+        },
     )
