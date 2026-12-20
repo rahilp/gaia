@@ -33,6 +33,7 @@ PERSON_CMDS = {
     "audit-ack",
     "audit-drop-archive",
     "audit",
+    "demo-prep",
 }
 # What an auditor may run: the audit tools and scores (D-144). Commands that print code, summaries or SQL can
 # carry customer values (code lists, literals), so they are refused and logged like any change.
@@ -200,6 +201,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("asset")
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p.add_argument("--groups", default="")
+    # Dev and demo only (D-153): never on a customer install
+    p = sub.add_parser(
+        "demo-prep", help="DEV ONLY: the day-before demo prep (DEMO_SCRIPT 2.3/2.4) as stand-ins"
+    )
+    p.add_argument("--confirm", default="", help="must be prep-demo")
+    p.add_argument("--demo-catalog", default="gaia_demo")
+    for k in ("only", "skip", "retry"):
+        p.add_argument(f"--{k}", default="", help="step names, separated by + or ,")
+    p.add_argument("--from-step", default="")
+    p.add_argument("--engineer", default="", help="grant engineer to the presenter's helper login")
+    p.add_argument("--auditor", default="", help="grant auditor to the presenter's helper login")
+    p.add_argument("--audit-jobs", action="store_true", help="also run audit verify and archive")
+    p.add_argument("--release-stand-ins", action="store_true", help="revoke the stand-in roles at the end")
+    p.add_argument("--job-timeout-minutes", default="120")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p.add_argument("--groups", default="")
+    p = sub.add_parser("demo-mark-dev", help="DEV ONLY, local adapter: mark GAIA's state as dev (D-108)")
+    p.add_argument("--confirm", default="", help="must be mark-dev")
     p = sub.add_parser("app", help="run the review app locally (Streamlit) against this config")
     p.add_argument("--port", default="8501")
     q = sub.add_parser("queue")
@@ -231,6 +250,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "app":
         return _run_app(args)
+    if args.cmd == "demo-prep" and args.confirm != "prep-demo":  # before anything is read (D-153)
+        print("DEV ONLY: the scripted demo prep acts as stand-in users. Run it with --confirm prep-demo.")
+        return 2
+    if args.cmd == "demo-mark-dev" and args.confirm != "mark-dev":
+        print("DEV ONLY: marks GAIA's local state as a dev schema. Run it with --confirm mark-dev.")
+        return 2
     if args.state and args.state != ":memory:":
         Path(args.state).parent.mkdir(parents=True, exist_ok=True)
     from gaia.factory import build_from_args
@@ -388,11 +413,39 @@ def _roles(g: Any, actor: Actor) -> list[str] | None:
     return sorted(r.value for r in ReviewService(g.store).roles_for(actor, None))
 
 
+def _demo(g: Any, args: argparse.Namespace, actor: Actor) -> int:
+    """Dev and demo only (D-153)."""
+    from gaia.demo import prep
+    from gaia.demo.load import DEV_PROPERTY, DEV_VALUE
+    from gaia.domain import audit_context
+
+    if args.cmd == "demo-mark-dev":
+        if g.cfg.adapter != "local":
+            print("demo-mark-dev works only with the local adapter; on Databricks the demo loader marks it.")
+            return 2
+        key = f"{g.cfg.state.catalog}.{g.cfg.state.schema_}"
+        g.extras["platform"].set_tag(key, DEV_PROPERTY, DEV_VALUE, actor=actor.name)
+        print(f"{key} marked {DEV_PROPERTY}={DEV_VALUE}")
+        return 0
+    a = argparse.Namespace(**vars(args), prep_admin="", prep_engineer="")
+    a.audit_jobs, a.release_stand_ins = str(args.audit_jobs), str(args.release_stand_ins)
+    opts = prep.options_from(a, args.confirm)
+    opts.bootstrap, opts.bootstrap_auth = actor, audit_context.current().auth_method or ""
+    if g.cfg.adapter == "databricks":
+        markers: Any = prep.DatabricksMarkers(g)
+        runner: Any = prep.DatabricksJobs(g, g.runtime, timeout_s=opts.job_timeout_s)
+    else:
+        markers, runner = prep.LocalMarkers(g), prep.InProcessJobs(g)
+    return prep.execute(g, opts, markers, runner)
+
+
 def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
     from gaia.jobs import core as jobs
     from gaia.services.publish import auto_publish_hook
     from gaia.services.review import ReviewService
 
+    if args.cmd in ("demo-prep", "demo-mark-dev"):
+        return _demo(g, args, actor)
     if args.cmd == "setup":
         _print(jobs.job_setup(g, args.module))
     elif args.cmd == "discover":

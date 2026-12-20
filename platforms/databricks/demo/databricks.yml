@@ -6,8 +6,12 @@
 #   databricks bundle deploy -t dev --var="warehouse_id=..."
 #   databricks bundle run gaia_demo_load -t dev --params confirm=load-demo-data
 #   databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data     # removes it again
+#   databricks bundle run gaia_demo_prep -t dev --params confirm=prep-demo          # day-before prep (D-153)
 bundle:
   name: gaia-demo
+
+sync:
+  paths: [".", "../config"]                  # gaia_demo_prep reads GAIA's gaia.yaml
 
 variables:
   demo_catalog: { description: "Catalog the demo is written to (created by the loader)", default: "gaia_demo" }
@@ -65,6 +69,65 @@ resources:
             package_name: gaia
             entry_point: demo_drop
             parameters: ["--catalog", "${var.demo_catalog}", "--confirm", "{{job.parameters.confirm}}"]
+          environment_key: default
+      environments: *env
+
+    gaia_demo_prep:
+      name: gaia-demo-prep
+      description: "DEV ONLY. Scripted day-before prep (DEMO_SCRIPT 2.3/2.4) as demo-prep stand-ins. Needs confirm=prep-demo."
+      max_concurrent_runs: 1
+      timeout_seconds: 21600
+      parameters:
+        - { name: confirm, default: "" }       # empty = the job refuses
+        - { name: only, default: "" }          # step lists: separated by + (bundle run --params splits on commas)
+        - { name: skip, default: "" }
+        - { name: from_step, default: "" }
+        - { name: retry, default: "" }
+        - { name: engineer, default: "" }      # 2.2 step 4: the presenter's helper logins
+        - { name: auditor, default: "" }
+        - { name: audit_jobs, default: "false" }
+        - { name: release_stand_ins, default: "false" }
+        - { name: job_timeout_minutes, default: "120" }
+        - { name: requested_by, default: "" }  # lineage (D-112)
+        - { name: correlation_id, default: "" }
+      tasks:
+        - task_key: prep
+          python_wheel_task:
+            package_name: gaia
+            entry_point: demo_prep
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config/gaia.yaml"
+              - "--gaia-state"
+              - "${var.gaia_state}"
+              - "--demo-catalog"
+              - "${var.demo_catalog}"
+              - "--confirm"
+              - "{{job.parameters.confirm}}"
+              - "--only"
+              - "{{job.parameters.only}}"
+              - "--skip"
+              - "{{job.parameters.skip}}"
+              - "--from-step"
+              - "{{job.parameters.from_step}}"
+              - "--retry"
+              - "{{job.parameters.retry}}"
+              - "--engineer"
+              - "{{job.parameters.engineer}}"
+              - "--auditor"
+              - "{{job.parameters.auditor}}"
+              - "--audit-jobs"
+              - "{{job.parameters.audit_jobs}}"
+              - "--release-stand-ins"
+              - "{{job.parameters.release_stand_ins}}"
+              - "--job-timeout-minutes"
+              - "{{job.parameters.job_timeout_minutes}}"
+              - "--requested-by"
+              - "{{job.parameters.requested_by}}"
+              - "--correlation-id"
+              - "{{job.parameters.correlation_id}}"
+              - "--platform-run-id"
+              - "{{job.run_id}}"
           environment_key: default
       environments: *env
 

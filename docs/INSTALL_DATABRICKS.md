@@ -9,7 +9,7 @@ setting secret values, job schedules, grants and the audit checks. The one excep
 (`git pull && make upgrade`, section 7).
 
 > **Status:** GAIA has been deployed and run end to end on a Databricks test workspace (December 2026), by
-> hand and with the demo reset script. The one-command installer (`tools/install.py`, D-153) is new: it is
+> hand and with the demo reset script. The one-command installer (`tools/install.py`, D-154) is new: it is
 > tested against a simulated Databricks CLI, not yet against a real workspace. For the first customer,
 > install into the customer's **dev workspace first** and get their sign-off before production (spec 14.3).
 

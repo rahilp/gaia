@@ -565,9 +565,12 @@ def write(ds: Dataset, out: Path, as_of: date, seed: int) -> None:
     (out / "query_history.json").write_text(json.dumps(queries, indent=1))
     (out / "lineage.json").write_text(json.dumps(build_lineage(), indent=1))
     (out / "platform_metadata.json").write_text(json.dumps(build_platform_metadata(), indent=1))
+    from gaia.demo.load import MARKER  # the local stand-in for the demo catalog's comment (D-153)
+
     (out / "manifest.json").write_text(
         json.dumps(
             {
+                "marker": MARKER,
                 "catalog": CATALOG,
                 "as_of": as_of.isoformat(),
                 "seed": seed,

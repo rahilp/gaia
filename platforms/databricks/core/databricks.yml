@@ -1,5 +1,5 @@
 # GAIA Core bundle (spec 14.2): GAIA's jobs and the review app. The installer (make install) deploys it and
-# runs first setup; after that everything, updates included, happens in the app (D-153, D-155).
+# runs first setup; after that everything, updates included, happens in the app (D-154, D-155).
 bundle:
   name: gaia-core
 

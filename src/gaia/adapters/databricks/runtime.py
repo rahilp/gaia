@@ -11,7 +11,10 @@ log = logging.getLogger(__name__)
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _GAIA_JOB = re.compile(r"^(\[.*\] )?gaia-")
 LINEAGE_KEYS = ("requested_by", "correlation_id")
-_UNRECORDED = ("gaia-demo-",)  # jobs that write no gaia_runs record
+_UNRECORDED = {
+    "gaia-demo-load",
+    "gaia-demo-drop",
+}  # jobs that write no gaia_runs record (gaia-demo-prep records every run, refusals too)
 
 
 class DatabricksRuntime:
@@ -116,9 +119,16 @@ class DatabricksRuntime:
             job_id = jobs[0].job_id
         return job_id
 
-    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
-        """Run the job named ``job_name`` now. Returns the run id, or None if no such job is deployed."""
-        job_id = self._job_id(job_name)
+    def job_id(self, job_name: str, *, strict: bool = True) -> int | None:
+        """The deployed job's id; ``strict``: None when several dev copies match."""
+        return self._job_id(job_name, strict=strict)
+
+    def trigger_job(
+        self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False
+    ) -> str | None:
+        """Run the job named ``job_name`` now. Returns the run id, or None if no such job is deployed (with
+        ``strict``, also when it can't be told apart from another dev copy)."""
+        job_id = self._job_id(job_name, strict=strict)
         if job_id is None:
             log.warning("job %s is not deployed; skipped", job_name)
             return None
@@ -179,7 +189,7 @@ class DatabricksRuntime:
         for j in self.w.jobs.list():
             name = str(getattr(getattr(j, "settings", None), "name", "") or "")
             plain = re.sub(r"^\[.*\] ", "", name)
-            if _GAIA_JOB.match(name) and not plain.startswith(_UNRECORDED) and j.job_id is not None:
+            if _GAIA_JOB.match(name) and plain not in _UNRECORDED and j.job_id is not None:
                 out[str(j.job_id)] = plain
         return out
 
@@ -202,4 +212,7 @@ class DatabricksRuntime:
             return {"state": "running"}
         if result == "SUCCESS":
             return {"state": "done"}
-        return {"state": "failed", "detail": message or f"{life} {result}".strip()}
+        out: dict[str, Any] = {"state": "failed", "detail": message or f"{life} {result}".strip()}
+        if life == "SKIPPED":  # never started (e.g. another run of a max_concurrent_runs=1 job was running)
+            out["skipped"] = True
+        return out

@@ -119,8 +119,9 @@ and say what the auditor sees.
      to yourself: Gaia refuses an admin who grants a role to themselves (only another admin, or the install
      file, can).
 
-   A full reset deletes roles granted in the app, so do this after every full reset. Then sign in as each
-   one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
+   A full reset deletes roles granted in the app, so do this after every full reset. The scripted prep (2.3)
+   can grant both for you: add `ENGINEER=<second engineer>` and `AUDITOR=<auditor>` to `make demo-prep-dev`
+   (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
    from this account." and the app opens on **Audit**.
 5. **Settings → Scope**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
    script** and run it if the scope changed. **Settings → AI models → Test connection** must pass.
@@ -136,30 +137,50 @@ and say what the auditor sees.
 
 ### 2.3 Jobs to run in advance
 
-Each job takes a few minutes on serverless (longer on Free Edition), so run these before the audience
-arrives. Start them from **Run → Run now** unless noted. Wait for each to show *Finished* on Home →
-Activity.
+**Scripted (dev and demo workspaces only).** One command does every row below, and 2.4, in order:
 
-| # | What | Where | Why |
-|---|---|---|---|
-| 1 | **Find and describe tables** | Run | Profiles every table and drafts all column meanings, table names and table descriptions (its last task drafts them). Leave them **unapproved**: Act 4 approves them live. |
-| 2 | **Draft quality rules** | Run | Drafts the rules with a dry run each. |
-| 3 | Approve the quality rules for `crm.mbr_addr`, `crm.mbr_mstr` and `erp.loc` | Review queue → **What to review**: Quality rules → **Find a table**: `mbr_addr` → **Approve all *N* confident quality rules**, then approve the rest of that table by hand. Repeat for `mbr_mstr` and `erp.loc`. | Leaves the `pos.*` and `erp.cust` rules for Act 7. |
-| 4 | **Run approved rules** three times | Data quality → Run checks | Builds the baseline the anomaly check needs (three runs minimum). |
-| 5 | Plant the ZIP anomaly, then **Run approved rules** once more | SQL editor, then Data quality | Opens the incident "Blanks in ZIP Code jumped from 1% to 20%". SQL below. |
-| 6 | **Find KPIs** | Run | Finds the two KPIs and their versions. |
-| 7 | Certify **Active Members** v1 only | KPI library → Choose official versions → **Certify** | A metric view is already published when you reach Act 9. Leave **Revenue** for live. As an admin you stand in for the owner, so it is flagged under Approval exceptions: fine, Act 11 shows it. |
-| 8 | Create and build the `crunchy_order` project | Mapping (see 2.4) | A built table with its reconciliation and mapping document, ready to show. |
-| 9 | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fan-out join, the union with precedence and the reference table wait for live decisions. |
-| 10 | **Draft pipelines** | Run, after step 8's code is approved | The *Sales & Finance* and *Landing* pipelines appear. |
-| 11 | **In the second engineer's window**: approve the *Sales & Finance* code, then **Deploy to dev and run** | Pipelines → Review code and checks → **Approve code**; Test in dev → **Deploy to dev and run** | So you can promote to production live in Act 8: the engineer who approved the code can't promote it. Wait until Test in dev shows the validation report and "In dev: this version". Leave the *Landing* pipeline unapproved. |
-| 12 | Check the audit jobs ran | Audit → **Show**: Integrity | **Last check** should read *Passed* and **Seals** at least 1. `gaia-core-audit-verify` runs nightly at 05:30 UTC and `gaia-core-audit-archive` at 06:30 UTC; if they haven't run since the reset, press **Check audit log now**, then **Archive now** on the same page. Rows younger than 6 hours aren't sealed yet, which is why you reset the day before. |
+```bash
+make demo-prep-dev WAREHOUSE_ID=<warehouse id> GAIA_STATE=<catalog.schema> CONFIRM=prep-demo \
+  [ENGINEER=<second engineer>] [AUDITOR=<auditor>]
+# or straight after a full reset:
+make demo-reset-dev WAREHOUSE_ID=<warehouse id> CONFIRM=reset-demo PREP=1 [ENGINEER=...] [AUDITOR=...]
+```
+
+It runs as the Databricks job `gaia-demo-prep` (about 2 hours, mostly waiting; your laptop can sleep) and
+makes every decision as two stand-in logins, `demo-prep-admin@gaia.demo` and
+`demo-prep-engineer@gaia.demo`, which you (an admin) authorise in its first step. It refuses unless GAIA's
+schema is marked dev, the demo catalog carries the GAIA demo marker, no legal hold is on and
+`CONFIRM=prep-demo` is given (a refusal still shows as a failed `gaia-demo-prep` run on Home → Activity, so
+the audit check can match it to the Databricks run). Each step is skipped when its work is already there, so a re-run is safe.
+After a failure, read the step's message in the job output, fix the cause and re-run with `FROM=<step>`
+(names in the **Step** column below). The job output ends with a status table and the 2.5 check table.
+Never run it on a customer install (D-153).
+
+The table below is what it does, and the manual fallback: each job takes a few minutes on serverless (longer
+on Free Edition), so run these before the audience arrives. Start them from **Run → Run now** unless noted.
+Wait for each to show *Finished* on Home → Activity.
+
+| # | Step | What | Where | Why |
+|---|---|---|---|---|
+| 1 | `describe` | **Find and describe tables** | Run | Profiles every table and drafts all column meanings, table names and table descriptions (its last task drafts them). Leave them **unapproved**: Act 4 approves them live. |
+| 2 | `dq_draft` | **Draft quality rules** | Run | Drafts the rules with a dry run each. |
+| 3 | `dq_approve` | Approve the quality rules for `crm.mbr_addr`, `crm.mbr_mstr` and `erp.loc` | Review queue → **What to review**: Quality rules → **Find a table**: `mbr_addr` → **Approve all *N* confident quality rules**, then approve the rest of that table by hand. Repeat for `mbr_mstr` and `erp.loc`. | Leaves the `pos.*` and `erp.cust` rules for Act 7. |
+| 4 | `dq_baseline` | **Run approved rules** three times | Data quality → Run checks | Builds the baseline the anomaly check needs (three runs minimum). |
+| 5 | `zip_anomaly`, `dq_after` | Plant the ZIP anomaly, then **Run approved rules** once more | SQL editor, then Data quality | Opens the incident "Blanks in ZIP Code jumped from 1% to 20%". SQL below. |
+| 6 | `kpi_find` | **Find KPIs** | Run | Finds the two KPIs and their versions. |
+| 7 | `kpi_certify` | Certify **Active Members** v1 only | KPI library → Choose official versions → **Certify** | A metric view is already published when you reach Act 9. Leave **Revenue** for live. As an admin you stand in for the owner, so it is flagged under Approval exceptions: fine, Act 11 shows it (scripted: under `demo-prep-admin@gaia.demo`). |
+| 8 | `order_build` | Create and build the `crunchy_order` project | Mapping (see 2.4) | A built table with its reconciliation and mapping document, ready to show. |
+| 9 | `customer_projects` | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fan-out join, the union with precedence and the reference table wait for live decisions. |
+| 10 | `pipe_draft` | **Draft pipelines** | Run, after step 8's code is approved | The *Sales & Finance* and *Landing* pipelines appear. |
+| 11 | `pipe_dev` | **In the second engineer's window** (scripted: the prep's stand-in engineer): approve the *Sales & Finance* code, then **Deploy to dev and run** | Pipelines → Review code and checks → **Approve code**; Test in dev → **Deploy to dev and run** | So you can promote to production live in Act 8: the engineer who approved the code can't promote it. **Test without writing data** (`gaia-pipe-validate`) runs first; wait until Test in dev shows the validation report and "In dev: this version". Leave the *Landing* pipeline unapproved. |
+| 12 | `audit` (opt-in, `--audit-jobs`) | Check the audit jobs ran | Audit → **Show**: Integrity | **Last check** should read *Passed* and **Seals** at least 1. `gaia-core-audit-verify` runs nightly at 05:30 UTC and `gaia-core-audit-archive` at 06:30 UTC; if they haven't run since the reset, press **Check audit log now**, then **Archive now** on the same page. Rows younger than 6 hours aren't sealed yet, which is why you reset the day before. |
 
 **If step 11 fails.** Pipelines deploy on Databricks was fixed only recently, so rehearse it. Read the error on
 Test in dev or Home → Activity and run it once more. If it still fails, plan Act 8 as steps 1 to 6 only
 (draft, code, diff, checks, schedule) and describe promotion in words.
 
-Planting the ZIP anomaly (dev demo catalog only; it carries the GAIA demo marker):
+Planting the ZIP anomaly (dev demo catalog only; it carries the GAIA demo marker). The prep's `zip_anomaly`
+step runs exactly this, only on the marked demo catalog and only after three baseline runs:
 
 ```sql
 UPDATE gaia_demo.crm.mbr_addr
@@ -188,6 +209,9 @@ mappings**.
 | `customer_master` | Appendix C | `erp.cust`, `erp2.cust_hdr` | Proposed. Three precedence rules wait for the owner. |
 
 ### 2.5 Fifteen minutes before
+
+After the scripted prep, its check table (end of the `gaia-demo-prep` job output) covers most of this list
+per act; the clicks below still confirm the app shows it.
 
 - [ ] Home loads. The headline reads "*N* decisions are waiting".
 - [ ] Home → Activity shows the jobs above as *Finished*, none *Failed*.
@@ -702,8 +726,10 @@ an approval.
 6. On **Schedule and cost**: daily at 05:00 and the $300 monthly cost alert.
 7. Step 3 **Test in dev**: the validation report and "In dev: this version".
 8. Step 4 **Release to production** → note → **Approve and deploy to prod** (or **Approve and open the pull
-   request** in Git mode). Say why you can: your colleague approved the code yesterday, and the engineer
-   who approved the code can't also promote it.
+   request** in Git mode). Say why you can: a second engineer account approved the code in prep, and the
+   engineer who approved the code can't also promote it. (After the scripted prep that account is the
+   stand-in `demo-prep-engineer@gaia.demo`; Act 11 lists that approval as *Approved by a demo-prep
+   stand-in*. Say so if asked.)
 9. Step 5 **Run and watch**: runs, rows loaded, kept aside and dropped, cost, incidents.
 
 **Say**
@@ -733,8 +759,8 @@ an approval.
 
 **If it fails**
 - Promotion still running: **Refresh** in a minute. Move to Act 9 and come back to **Run and watch**.
-- "You approved this code, so another engineer or admin has to promote it.": you approved the code in prep.
-  Promote from the second engineer's window, or say "that's the control working" and move on.
+- "You approved this code, so another engineer or admin has to promote it.": you approved the code in a
+  manual prep (the scripted prep never does this as you). Promote from the second engineer's window, or say "that's the control working" and move on.
 - **Approve and deploy to prod** is greyed out: this version hasn't run in dev (2.3 step 11).
 - Nothing drafted: `crunchy_order`'s code isn't approved yet, or **Draft pipelines** didn't run.
 
@@ -835,7 +861,11 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
    "Times are UTC. The audit log never shows data values."
 2. **Show**: *Approval exceptions*. Your decisions from this demo are there: *Recorded for someone else*
    (`STATUS`, Elena Ruiz by email, with the evidence you typed), *Admin decided for the owner* (the rule
-   statement, the Revenue certification) and *Refused: same person for both approvals* (Act 6).
+   statement, the Revenue certification) and *Refused: same person for both approvals* (Act 6). After the
+   scripted prep, the prep's own rows are there too: the Active Members certification and owner-routed rule
+   approvals (*Admin decided for the owner*, by `demo-prep-admin@gaia.demo`) and the Sales & Finance code
+   approval (*Approved by a demo-prep stand-in*). On *Changes* they show channel *job* and auth *Demo prep
+   stand-in (unverified)*, with reasons starting "Demo prep (DEMO_SCRIPT".
 3. **Show**: *Refusals*: the refused SQL approval from Act 6, with who tried and what was required.
 4. **Show**: *Changes*. Type your name in **Person**. Each row: who, when, channel (app, command line, job),
    item, action, reason, before and after with values withheld. Press **Download CSV**, then **Show**:
@@ -993,13 +1023,16 @@ views in `gaia_demo.metrics`; reference table `member-status`; business rule `ac
 
 ```bash
 make demo-reset-dev WAREHOUSE_ID=<warehouse id> CONFIRM=reset-demo
+make demo-prep-dev WAREHOUSE_ID=<warehouse id> GAIA_STATE=<catalog.schema> CONFIRM=prep-demo [ENGINEER=...] [AUDITOR=...]
 ```
+
+or both in one: add `PREP=1` to the reset. The prep only follows a full reset; it doesn't do a quick reset.
 
 It removes GAIA's schema (review history, approvals, the audit log, roles and settings changed in the app),
 the demo catalog and every GAIA job, and installs both again. `platforms/databricks/config/gaia.yaml` is kept.
 Dev and demo workspaces only: it refuses without `CONFIRM=reset-demo`, drops the demo catalog only when it
 carries the demo marker, and refuses while a legal hold is on or when the audit tables live in a separate
-audit schema. Afterwards grant the second engineer and auditor roles again (2.2 step 4).
+audit schema. Afterwards grant the second engineer and auditor roles again (2.2 step 4), or let the prep do it.
 
 **Quick reset** (same day, second audience): instead of a full reset, **Reopen** the items you decided on
 stage (open each → **Reopen**), **Retire** the Gross and Net revenue KPIs and **Reopen** the Revenue
@@ -1018,7 +1051,9 @@ To undo the ZIP anomaly without a reset, reload the demo:
 
 ## Appendix C: target files to paste
 
-Paste into **Mapping → New mapping project → Paste or upload YAML**, then **Load into the builder**.
+Paste into **Mapping → New mapping project → Paste or upload YAML**, then **Load into the builder**. The same
+files are in the repository as `demo/targets/customer_account.yaml` and `demo/targets/customer_master.yaml`
+(the scripted prep uses them; a test keeps them equal to the blocks below).
 
 `customer_account` (sources `gaia_demo.erp2.cust_hdr`, `gaia_demo.erp2.cust_addr`; shows the fan-out
 catch):
@@ -1090,6 +1125,10 @@ $G app                               # http://localhost:8501
   PYTHONPATH=src python -c "from pathlib import Path; from gaia.demo.generator import set_zip_blank_rate; set_zip_blank_rate(Path('demo/data'), 0.20)"
   $G dq-run && $G dq-monitor
   ```
+- Scripted prep locally: `make demo-prep-local` marks the local state dev (`gaia demo-mark-dev --confirm
+  mark-dev`), then runs `gaia demo-prep --confirm prep-demo --as gaia-admin@insightglobal.example`: the same
+  steps as 2.3, with jobs run in the terminal. It adds `gaia_demo.erp2.*` to scope as an audited settings
+  change. Run it after every module is set up (the commands above).
 - The stand-in model's wording is plainer than the real model's (table summaries read "Member records
   from …"). Say so if anyone asks.
 - `make demo-local` runs the whole story end to end in a few minutes and prints every key number above.

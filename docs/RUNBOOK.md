@@ -115,10 +115,18 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
+- **Demo prep (dev only, D-153).** `make demo-prep-dev` (job `gaia-demo-prep`) and `gaia demo-prep` script
+  DEMO_SCRIPT 2.3 and 2.4. They refuse unless `confirm=prep-demo`, GAIA's schema is marked dev, the demo catalog
+  carries the GAIA demo marker and no legal hold is on; on Databricks a refusal is recorded as a failed
+  `gaia-demo-prep` run, so audit verify finds no unrecorded platform run. Decisions are made as the stand-ins
+  `demo-prep-admin@gaia.demo` and `demo-prep-engineer@gaia.demo`, stamped auth `demo_prep` (unverified) with
+  reasons "Demo prep (DEMO_SCRIPT ...)". Never run it on a customer install. Re-run after a failure with
+  `FROM=<step>`; a destructive step that failed (the ZIP anomaly, the dev deploy) needs `RETRY=<step>` too.
+  `RELEASE=1` (`--release-stand-ins`) revokes the stand-ins' roles.
 
 ## Upgrading
 
-`git pull && make upgrade` (D-153) is the one routine command-line step after install. It does the order below
+`git pull && make upgrade` (D-154) is the one routine command-line step after install. It does the order below
 for every release: deploy every bundle, Core setup, the setup of each module that is on, then
 `bundle run gaia_app` (the app on the new code), a smoke check and a report. It pauses only if the grant script has new lines (the after-setup archive volume grants are not re-asked). It renders gaia.yaml from the committed template and the saved answers, and keeps a legal hold, `allow_masking_off: false` and extra roles set there by hand. Before `git pull`, run `git checkout -- platforms/databricks/config/gaia.yaml`. The
 release notes below say what each upgrade changes and what to check. Afterwards, Settings → Updates shows whether
@@ -320,7 +328,7 @@ By default jobs run as whoever deployed the bundles. To run them as a service pr
    `databricks bundle validate -t customer_sp` first; core sets `run_as` per job because the app can't take one.
 
 For a new install the installer does steps 1, 2 (as an admin to-do) and 5: answer `jobs.run_as:
-service_principal` (`make install`, D-153). It refuses to move an existing install from one target to the
+service_principal` (`make install`, D-154). It refuses to move an existing install from one target to the
 other (preflight W12): steps 3 and 4 stay manual.
 
 The app reads each job's `run_as` to know the job principal; audit rows written by jobs carry it as the actor.

@@ -207,7 +207,9 @@ class LocalRuntime:
         self.schedules[job_name] = {**self.schedules[job_name], **schedule}
         self.schedule_writes.append((job_name, schedule))
 
-    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
+    def trigger_job(
+        self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False
+    ) -> str | None:
         from gaia.domain import audit_context
 
         self.triggered.append((job_name, params))

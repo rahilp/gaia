@@ -440,3 +440,16 @@ def test_secret_saved_caption_goes_after_the_card_is_saved(app_env) -> None:
     assert not at.exception, at.exception
     at.run()
     assert not any("Press Save on this card" in c.value for c in at.caption)
+
+
+@pytest.mark.parametrize(
+    ("section", "values"),
+    [
+        ("publish", {"overwrite_existing_column_comments": True}),
+        ("audit", {"history_retention_days": 3000}),
+        ("pipelines", {"promotion_second_person": False}),
+    ],
+)
+def test_settings_cards_fields_save(g, section, values) -> None:
+    new = svc.save(g.store, g.cfg, section, values, "a", "test")
+    assert all(getattr(getattr(new, section), k) == v for k, v in values.items())
