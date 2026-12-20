@@ -250,6 +250,14 @@ def code_map_table(
     return d.model_copy(update={"ref_table": rid if row else None, "transform_expr": expr})
 
 
+def fill_direct_expr(d: MappingDecision, sources: list[SourceColumn]) -> MappingDecision:
+    """A direct copy of one named column needs no expression from the model: write alias.column."""
+    if d.transform_type != "direct" or d.transform_expr or len(d.source_refs) != 1:
+        return d
+    src = next((s for s in sources if s.ref.lower() == d.source_refs[0].lower()), None)
+    return d if src is None else d.model_copy(update={"transform_expr": f"{src.alias}.{src.column}"})
+
+
 def validate_sample(
     g: Gaia,
     project: Project,
@@ -540,6 +548,7 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
+        d = fill_direct_expr(d, sources)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
         val = (

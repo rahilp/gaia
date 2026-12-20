@@ -123,3 +123,32 @@ def test_notebook_keeps_sql_escapes() -> None:
 def test_expression_compare_ignores_aliases_and_spacing() -> None:
     assert _norm_expr("COALESCE(txn_hdr.RFND_AMT, 0)") == _norm_expr("coalesce(RFND_AMT,0)")
     assert _norm_expr("COALESCE(RFND_AMT, 1)") != _norm_expr("COALESCE(RFND_AMT, 0)")
+
+
+def test_direct_mapping_without_expression_gets_alias_column() -> None:
+    from gaia.domain.contracts import MappingDecisionV2
+    from gaia.services.mapping.candidates import SourceColumn
+    from gaia.services.mapping.propose import fill_direct_expr
+
+    src = SourceColumn("gaia_demo.pos.txn_hdr", "txn_hdr", "AMT", "double", None, None)
+
+    def d(**kw):
+        base = {
+            "target_column": "gross_amount",
+            "transform_type": "direct",
+            "confidence": 0.9,
+            "rationale": "",
+        }
+        return MappingDecisionV2(**{**base, **kw})
+
+    assert (
+        fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.amt"]), [src]).transform_expr == "txn_hdr.AMT"
+    )
+    assert (
+        fill_direct_expr(
+            d(source_refs=["gaia_demo.pos.txn_hdr.AMT"], transform_expr="x"), [src]
+        ).transform_expr
+        == "x"
+    )
+    assert fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.OTHER"]), [src]).transform_expr is None
+    assert fill_direct_expr(d(source_refs=["a.b.c.D", "a.b.c.E"]), [src]).transform_expr is None
