@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from gaia.jobs.core import _build, run_job
+from gaia.jobs.core import _build, entry, run_job
 from gaia.services.container import Gaia
 from gaia.services.mapping.codegen import codegen
 from gaia.services.mapping.propose import propose
@@ -21,12 +21,14 @@ def job_codegen(g: Gaia, *, projects: list[str] | None = None) -> Any:
     return run_job(g, "mapping", "gaia-map-codegen", lambda _rid: codegen(g, projects), notify=True)
 
 
+@entry
 def propose_main(argv: list[str] | None = None) -> None:
     """``--project`` comes from the job parameter the app sets when it creates a project (D-063)."""
     g, a = _build(argv)
     print(job_propose(g, projects=[a.project] if a.project.strip() else None))
 
 
+@entry
 def codegen_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_codegen(g, projects=[a.project] if a.project.strip() else None))

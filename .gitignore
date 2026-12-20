@@ -20,3 +20,4 @@ platforms/databricks/core/app/requirements.txt
 platforms/databricks/core/app/gaia.yaml
 platforms/databricks/core/app/.streamlit/
 .thumbnail.json
+.claude/worktrees/

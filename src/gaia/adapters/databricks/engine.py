@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from gaia.adapters.base import Row
+import json
+import logging
+from typing import Any
+
+from gaia.adapters.base import Row, WriteResult
 from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
 from gaia.domain.assets import AssetRef
+
+log = logging.getLogger(__name__)
+
+
+def _int(v: Any) -> int | None:
+    try:
+        return None if v in (None, "") else int(v)
+    except (TypeError, ValueError):
+        return None
 
 
 class DatabricksEngine:
@@ -38,7 +51,7 @@ class DatabricksEngine:
         *,
         columns: list[str] | None = None,
         create_columns: list[str] | None = None,
-    ) -> None:
+    ) -> WriteResult:
         """Spec 10.4: a view, a table (CREATE OR REPLACE ... AS), a Delta MERGE on the business keys, or an
         append. ``columns`` lists what's written, so an existing table can have more columns. A table with an
         identity column is created first and then loaded, since CTAS can't declare one."""
@@ -46,11 +59,14 @@ class DatabricksEngine:
         self.runner.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(target.catalog, target.schema_)}")
         if mode == "view":
             self.runner.execute(f"CREATE OR REPLACE VIEW {name} AS {select_sql}")
-            return
+            return WriteResult(mode="view")
         if mode not in ("table", "merge", "append"):
             raise ValueError(f"unknown write mode {mode}")
         cols = [quote_name(c) for c in columns or []]
         exists = self.table_exists(target)
+        existed = exists
+        before = self._last_commit(name) if exists else None
+        asked = mode
         if create_columns and (mode == "table" or not exists):
             verb = "CREATE OR REPLACE TABLE" if mode == "table" else "CREATE TABLE IF NOT EXISTS"
             self.runner.execute(f"{verb} {name} ({', '.join(create_columns)})")
@@ -76,3 +92,44 @@ class DatabricksEngine:
             self.runner.execute(
                 f"MERGE INTO {name} AS t USING ({select_sql}) AS s ON {on} {matched}WHEN NOT MATCHED THEN {insert}"
             )
+        return self._result(name, asked, existed, before)
+
+    def _last_commit(self, name: str) -> dict[str, Any] | None:
+        """The table's latest Delta commit (version, operation, metrics); None when it can't be read."""
+        try:
+            rows = self.runner.query(f"DESCRIBE HISTORY {name} LIMIT 1")
+        except Exception as e:
+            log.warning("couldn't read the history of %s: %s", name, e)
+            return None
+        return rows[0] if rows else None
+
+    def _result(self, name: str, mode: str, existed: bool, before: dict[str, Any] | None) -> WriteResult:
+        after = self._last_commit(name) or {}
+        m = after.get("operationMetrics") or {}
+        if isinstance(m, str):
+            try:
+                m = json.loads(m)
+            except ValueError:
+                m = {}
+        rows_after = None
+        try:
+            rows_after = _int(self.runner.query(f"SELECT count(*) AS n FROM {name}")[0]["n"])
+        except Exception as e:
+            log.warning("couldn't count %s: %s", name, e)
+        inserted = _int(m.get("numTargetRowsInserted"))
+        updated = _int(m.get("numTargetRowsUpdated"))
+        written = _int(m.get("numOutputRows"))
+        if written is None and inserted is not None:
+            written = inserted + (updated or 0)
+        return WriteResult(
+            mode=mode,
+            created=not existed or mode == "table",
+            rows_written=written,
+            rows_inserted=inserted if inserted is not None else written,
+            rows_updated=updated,
+            rows_deleted=_int(m.get("numTargetRowsDeleted")),
+            rows_after=rows_after,
+            version_before=_int((before or {}).get("version")),
+            version_after=_int(after.get("version")),
+            operation=str(after.get("operation") or "") or None,
+        )

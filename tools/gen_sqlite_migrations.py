@@ -20,6 +20,10 @@ TYPE_MAP = {
 }
 _TYPE_RE = re.compile(r"\b(" + "|".join(TYPE_MAP) + r")\b")
 _ADD_COLS_RE = re.compile(r"ALTER TABLE (\S+) ADD COLUMNS \(([^)]*)\);", re.IGNORECASE | re.DOTALL)
+# Dialect-only blocks (D-102): Databricks-only SQL is dropped; SQLite-only SQL sits commented out in the
+# Databricks file (its runner skips `--` lines) and is uncommented here.
+_DBX_ONLY = re.compile(r"^-- databricks-only\n.*?^-- end databricks-only\n", re.M | re.S)
+_SQLITE_ONLY = re.compile(r"^-- sqlite-only\n(.*?)^-- end sqlite-only\n", re.M | re.S)
 
 
 def translate(sql: str) -> str:
@@ -28,6 +32,8 @@ def translate(sql: str) -> str:
         parts = [c.strip() for c in cols.split(",") if c.strip()]
         return "\n".join(f"ALTER TABLE {table} ADD COLUMN {p};" for p in parts)
 
+    sql = _DBX_ONLY.sub("", sql)
+    sql = _SQLITE_ONLY.sub(lambda m: re.sub(r"^-- ?", "", m.group(1), flags=re.M), sql)
     sql = _ADD_COLS_RE.sub(add_cols, sql)
     sql = sql.replace("${catalog}.${schema}.", "")
     return _TYPE_RE.sub(lambda m: TYPE_MAP[m.group(1)], sql)

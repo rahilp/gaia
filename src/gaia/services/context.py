@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from collections.abc import Mapping
 from typing import Any
 
+from gaia.adapters.base import QueryRecord
 from gaia.domain.assets import AssetRef, ContextPacket, KnownMeaning, QueryUsage, TableSchema
 from gaia.domain.config import PrivacyConfig
 from gaia.domain.enums import Status
+from gaia.domain.sensitivity import Verdict
 from gaia.readers.query_history import analyze_statements
+from gaia.readers.sql_mask import mask_sql_literals
 from gaia.services.container import Gaia
-from gaia.services.masking import column_is_sensitive, mask_top_values
+from gaia.services.masking import Sensitivity, column_is_sensitive, mask_top_values
 from gaia.services.profiling import profile_from_rows
 
 APPROVED = [Status.APPROVED.value, Status.PUBLISHED.value]
@@ -37,8 +42,19 @@ class SchemaCache:
         return {c.name: c.data_type for c in s.columns} if s else None
 
 
+def history(g: Gaia, asset: AssetRef, sens: Sensitivity | None = None) -> list[QueryRecord]:
+    """Query history with literals masked by the full sensitivity check (tags, meanings; D-120). The
+    adapters already mask by name; this pass adds what only GAIA's store knows."""
+    sens = sens or Sensitivity(g)
+    check = sens.sql_predicate([asset.asset_id])
+    return [
+        dataclasses.replace(r, statement_text=mask_sql_literals(r.statement_text, check))
+        for r in g.collector.query_history(asset, g.cfg.context.query_history_days)
+    ]
+
+
 def query_usage(g: Gaia, asset: AssetRef, schemas: SchemaCache) -> QueryUsage:
-    records = g.collector.query_history(asset, g.cfg.context.query_history_days)
+    records = history(g, asset)
     usage = analyze_statements(records, schemas.columns, default_catalog=asset.catalog)
     return usage.get(asset.asset_id.lower(), QueryUsage())
 
@@ -121,8 +137,10 @@ def prompt_context(
     privacy: PrivacyConfig,
     columns: list[str] | None = None,
     approved_types: dict[str, str] | None = None,
+    verdicts: Mapping[str, Verdict] | None = None,
 ) -> dict[str, Any]:
-    """The JSON a model sees for one table. Applies masking and sample limits."""
+    """The JSON a model sees for one table. Applies masking and sample limits. ``verdicts`` (lower column
+    name -> verdict, from ``Sensitivity.for_schema``) wins over the name, tag and ``approved_types`` check."""
     approved_types = approved_types or {}
     wanted = {c.lower() for c in columns} if columns else None
     asset_id = packet.asset.asset_id
@@ -131,7 +149,8 @@ def prompt_context(
         if wanted is not None and col.name.lower() not in wanted:
             continue
         prof = packet.profile.column(col.name) if packet.profile else None
-        sensitive = column_is_sensitive(col, privacy, approved_types.get(col.name.lower()))
+        v = (verdicts or {}).get(col.name.lower())
+        sensitive = column_is_sensitive(col, privacy, approved_types.get(col.name.lower())) or bool(v)
         is_string = col.data_type.lower().startswith(("string", "varchar", "char"))
         entry: dict[str, Any] = {
             "name": col.name,
@@ -147,11 +166,12 @@ def prompt_context(
                 "unique_ratio": round(prof.unique_ratio, 4),
                 "type_shares": prof.type_shares,
             }
-            if not (is_string and (sensitive or not privacy.send_samples)):
+            # Min and max are values too: never for a sensitive column of any type (dates of birth, ids).
+            if not (sensitive or (is_string and not privacy.send_samples)):
                 stats["min"], stats["max"] = prof.min_value, prof.max_value
             if prof.avg_length is not None:
                 stats["length"] = {"min": prof.min_length, "max": prof.max_length, "avg": prof.avg_length}
-            if prof.quantiles:
+            if prof.quantiles and not sensitive:
                 stats["quantiles"] = prof.quantiles
             entry["stats"] = stats
             entry["pattern_shapes"] = [s.model_dump() for s in prof.pattern_shapes]

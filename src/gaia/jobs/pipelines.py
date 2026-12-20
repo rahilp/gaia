@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from gaia.jobs.core import _build, run_job
+from gaia.jobs.core import _build, entry, run_job
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines.draft import draft
@@ -24,6 +24,7 @@ def job_draft(g: Gaia, *, projects: list[str] | None = None) -> Any:
     return run_job(g, "pipelines", "gaia-pipe-draft", lambda _rid: draft(g, names), notify=True)
 
 
+@entry
 def draft_main(argv: list[str] | None = None) -> None:
     """``--project`` may list several projects, comma-separated; empty = every active project."""
     g, a = _build(argv)
@@ -38,6 +39,7 @@ def job_checks(g: Gaia, *, pipeline: str, update_id: str) -> Any:
     return run_job(g, "pipelines", "gaia-pipe-checks", lambda _rid: post_update(g, pipeline, update_id))
 
 
+@entry
 def checks_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     if not a.pipeline:
@@ -75,14 +77,17 @@ def _one(argv: list[str] | None, fn: Any) -> None:
     print(fn(g, pipeline=a.pipeline))
 
 
+@entry
 def validate_main(argv: list[str] | None = None) -> None:
     _one(argv, job_validate)
 
 
+@entry
 def deploy_main(argv: list[str] | None = None) -> None:
     _one(argv, job_deploy)
 
 
+@entry
 def release_main(argv: list[str] | None = None) -> None:
     _one(argv, job_release)
 
@@ -99,6 +104,7 @@ def job_harvest(g: Gaia, *, pipeline: str = "") -> Any:
     return run_job(g, "pipelines", "gaia-pipe-harvest", lambda _rid: {p: harvest(g, p) for p in pids})
 
 
+@entry
 def harvest_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_harvest(g, pipeline=a.pipeline))
@@ -126,11 +132,13 @@ def job_precheck(g: Gaia, *, pipeline: str) -> Any:
     return stats
 
 
+@entry
 def drift_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_drift(g, pipeline=a.pipeline))
 
 
+@entry
 def precheck_main(argv: list[str] | None = None) -> None:
     _one(argv, job_precheck)
 
@@ -145,6 +153,7 @@ def job_act(g: Gaia, *, pipeline: str = "") -> Any:
     return stats
 
 
+@entry
 def act_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_act(g, pipeline=a.pipeline))

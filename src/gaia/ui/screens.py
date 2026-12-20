@@ -5,6 +5,7 @@ Layout only: what to show and every action live in ``gaia.ui.model.AppModel``.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import re
@@ -16,25 +17,45 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
+from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand
+from gaia.ui.layout import button_row
 from gaia.ui.model import DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
-from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
+from gaia.ui.session import (
+    behind_apps_proxy,
+    build_app_gaia,
+    config_from_env,
+    databricks_actor,
+    user_groups,
+)
 from gaia.ui.theme import CHART_COLORS
 
 
 @st.cache_resource(show_spinner="Connecting to Gaia...")
 def _gaia() -> Any:
-    return build_app_gaia(config_from_env())
+    from gaia.services import app_logs
+
+    g = build_app_gaia(config_from_env())
+    with contextlib.suppress(Exception):  # JSON logs to stderr and gaia_app_logs (D-148); never stops the app
+        app_logs.configure(g, process="app")
+    return g
 
 
 def _actor(g: Any) -> Actor:
     if g.cfg.adapter == "databricks":
+        if not behind_apps_proxy():  # D-110: only the Apps proxy's forwarded headers identify a user
+            raise PermissionError(
+                "no signed-in user: Gaia on Databricks trusts sign-in only as a Databricks App. Open it through "
+                "its Databricks App URL; run the local demo for anything else"
+            )
         headers = dict(st.context.headers)
         host = g.extras["workspace"].config.host
 
@@ -46,7 +67,7 @@ def _actor(g: Any) -> Actor:
     # Local demo: no sign-in. Pick a principal from gaia_roles (or type one).
     known = sorted({str(r["principal"]) for r in g.store.select("gaia_roles")})
     with st.sidebar:
-        st.caption("Local demo: act as")
+        st.caption("Local demo: act as (unverified: every row is recorded as local_unverified)")
         who = st.selectbox("Principal", [*known, "(other)"], key="act_as")
         if who == "(other)":
             who = st.text_input("Name", "eng@crunchyfit.example")
@@ -71,13 +92,56 @@ def _header(eyebrow: str, title: str, sub: str = "") -> None:
         + "</div>",
         unsafe_allow_html=True,
     )
+    _masking_banner()
+
+
+def _masking_banner() -> None:
+    """On every page while masking is off (D-150): until when, why and who turned it off."""
+    if "mask" not in _RUN:
+        try:
+            _RUN["mask"] = _model().masking_state()
+        except Exception:  # no model yet (sign-in, setup): no banner
+            _RUN["mask"] = None
+    ms = _RUN["mask"]
+    if not ms or ms.get("on", True):
+        return
+    st.warning(
+        f"Masking is off until {_when(ms.get('expires_at'))}: {ms.get('reason') or 'no reason given'} "
+        f"(turned off by {ms.get('actor') or 'an admin'}). Personal data is shown and stored unmasked.",
+        icon=":material/visibility:",
+    )
+
+
+def _session_id() -> str:
+    return str(st.session_state.setdefault("_gaia_sid", audit_context.new_id()))
 
 
 def _model() -> AppModel:
     if "model" not in _RUN:
         g = _gaia()
-        _RUN["model"] = AppModel(g, _actor(g))
+        _RUN["model"] = AppModel(g, _actor(g), session_id=_session_id())
     return _RUN["model"]
+
+
+def _signin_denied(g: Any, sid: str, message: str, state: Any = None) -> bool:
+    """Log a missing sign-in once per browser session (D-114). True if this call logged it."""
+    from gaia.services import access
+
+    state = st.session_state if state is None else state
+    if state.get("_signin_denied"):
+        return False
+    state["_signin_denied"] = True
+    with audit_context.bind(channel="app", auth_method=audit_context.AUTH_NONE, session_id=sid):
+        access.record(
+            g.store,
+            "(none)",
+            action="sign_in",
+            required="a signed-in Databricks user",
+            entity_type="app",
+            entity_id="gaia-review",
+            message=message,
+        )
+    return True
 
 
 HIDDEN_COLUMNS = {
@@ -92,8 +156,18 @@ HIDDEN_COLUMNS = {
     "project_id",
     "kpi_id",
     "version",
+    "correlation_id",
+    "parameters_json",
+    "platform_run_id",
+    "config_hash",
+    "settings_version",
+    "channel",
 }
 COLUMN_LABELS = {
+    "entity_type": "Item type",
+    "entity_id": "Item",
+    "actor_type": "Actor kind",
+    "auth_method": "Signed in by",
     "asset_id": "Table",
     "asset": "Table",
     "column_name": "Column",
@@ -110,12 +184,14 @@ COLUMN_LABELS = {
     "rows_failed": "Rows failed",
     "rule_id": "Rule",
     "migration_version": "Schema version",
+    "requested_by": "Requested by",
 }
 RATE_COLUMNS = {"confidence", "expected_match_rate"}
 
 
 def _label(col: str) -> str:
-    return COLUMN_LABELS.get(col, col.replace("_", " ").capitalize())
+    text = COLUMN_LABELS.get(col, col.replace("_", " ").capitalize())
+    return f"{text} (UTC)" if col.endswith("_at") else text
 
 
 def _table(
@@ -131,7 +207,7 @@ def _table(
     cfg: dict[str, Any] = {}
     for c in df.columns:
         if c.endswith("_at"):
-            df[c] = df[c].map(_when)
+            df[c] = df[c].map(lambda v: _when(v, suffix=False))
         elif c in WORD_COLUMNS:
             df[c] = df[c].map(lambda v: str(v).replace("_", " ").capitalize() if v != "" else v)
         if c in RATE_COLUMNS:
@@ -148,10 +224,27 @@ def _table(
 WORD_COLUMNS = {"status", "semantic_type", "severity", "rule_type", "pii", "join_type", "transform_type"}
 
 
-def _when(v: Any) -> str:
-    """ISO timestamp -> ``2026-12-18 11:03`` (UTC)."""
+def _utc(v: Any) -> str:
+    """Canonical UTC text of a time (``2026-12-18T11:03:00.000000Z``), or "" when it isn't one."""
     s = str(v or "")
-    return s[:16].replace("T", " ") if len(s) >= 16 and s[4] == "-" else s
+    if len(s) < 10 or s[4:5] != "-":
+        return ""
+    t = canonical_time(v)
+    return t if t and t.endswith("Z") else ""
+
+
+def _when(v: Any, *, suffix: bool = True) -> str:
+    """A time as ``2026-12-18 11:03 UTC`` (D-149); other text unchanged."""
+    t = _utc(v)
+    if not t:
+        return str(v or "")
+    return f"{t[:10]} {t[11:16]}" + (" UTC" if suffix else "")
+
+
+def _day(v: Any) -> str:
+    """A time as ``2026-12-18 (UTC)``."""
+    t = _utc(v)
+    return f"{t[:10]} (UTC)" if t else str(v or "")
 
 
 def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240) -> None:
@@ -163,7 +256,7 @@ def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240)
     df["scored_at"] = pd.to_datetime(df["scored_at"], utc=True, format="mixed")
     if df["scored_at"].dt.date.nunique() > 1:
         df["when"] = df["scored_at"].dt.strftime("%b %d")
-        x_label = ""
+        x_label = "Day (UTC)"
     else:
         df["when"] = df.groupby("asset").cumcount() + 1
         x_label = "run"
@@ -196,6 +289,7 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 BUSY = {
     "draft_target": "Gaia is drafting the target from your sources…",
+    "regenerate_description": "Gaia is drafting a description of the table…",
     "revise_join": "Measuring the join again…",
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
@@ -232,16 +326,47 @@ BUSY = {
 }
 
 
+def _err(e: BaseException | str) -> str:
+    """Error text as shown: data values stripped (D-121)."""
+    return scrub_error(e)
+
+
+def _download(
+    target: Any,
+    label: str,
+    make: Any,
+    file_name: str,
+    mime: str,
+    *,
+    key: str,
+    disabled_reason: str | None = None,
+    **kw: Any,
+) -> None:
+    """A download whose bytes are built and logged only when clicked (D-124): ``make`` runs in Streamlit's
+    deferred-download call, so the export row's sha256 is of exactly the bytes served."""
+    target.download_button(
+        label,
+        data=make,
+        file_name=file_name,
+        mime=mime,
+        key=key,
+        on_click="ignore",
+        disabled=bool(disabled_reason),
+        help=disabled_reason or kw.pop("help", None),
+        **kw,
+    )
+
+
 def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Run an action under a spinner and report the outcome."""
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             out = fn(*args, **kwargs)
     except (PermissionDenied, PermissionError) as e:
-        st.error(f"Not allowed: {e}")
+        st.error(f"Not allowed: {_err(e)}")
         return None
     except (ValueError, KeyError) as e:
-        st.error(str(e))
+        st.error(_err(e))
         return None
     st.success("Done.")
     return out
@@ -329,6 +454,7 @@ def home() -> None:
     from gaia.ui.intent import intent_panel
 
     m = _model()
+    _masking_banner()  # Home has no _header: the banner is drawn here (D-150)
     intent_panel(m)
     c = m.command()
     alerts = [x for x in c["modules"] if x["state"] == "alert"]
@@ -459,6 +585,7 @@ MODULE_LABEL = {
 KIND_LABEL = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
+    "table_description": "Table description",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -598,28 +725,32 @@ def _reconciliation(report: dict[str, Any]) -> None:
 
 
 def _mapping_document(m: AppModel, pid: str, name: str) -> None:
-    """Spec 10.8 #16: the source-to-target spec for sign-off, built on request."""
-    ss = st.session_state
-    if st.button("Prepare the mapping document", icon=":material/description:", key=f"mdoc_{pid}"):
-        ss[f"mdoc_{pid}"] = _guard(m.mapping_document, pid)
-    doc = ss.get(f"mdoc_{pid}")
-    if doc:
-        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
-        c = st.columns(2)
-        c[0].download_button(
-            "Download Excel",
-            doc[0],
-            file_name=f"{safe}_mapping.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key=f"mdoc_x_{pid}",
-        )
-        c[1].download_button(
-            "Download markdown",
-            doc[1],
-            file_name=f"{safe}_mapping.md",
-            mime="text/markdown",
-            key=f"mdoc_m_{pid}",
-        )
+    """Spec 10.8 #16: the source-to-target spec for sign-off, built and logged when downloaded (D-124)."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
+    reason = (
+        None
+        if m.can_download_values(m.project_sources(pid))
+        else "The document holds values from the source tables: it needs the data_viewer, engineer, owner or admin role."
+    )
+    c = button_row(f"mdoc_{pid}")
+    _download(
+        c,
+        "Download Excel",
+        lambda: m.download_mapping_document(pid, "xlsx"),
+        f"{safe}_mapping.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=f"mdoc_x_{pid}",
+        disabled_reason=reason,
+    )
+    _download(
+        c,
+        "Download markdown",
+        lambda: m.download_mapping_document(pid, "md"),
+        f"{safe}_mapping.md",
+        "text/markdown",
+        key=f"mdoc_m_{pid}",
+        disabled_reason=reason,
+    )
 
 
 def _runs_table(rows: list[dict[str, Any]]) -> None:
@@ -701,6 +832,7 @@ WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"
 ITEM_LABELS = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
+    "table_description": "Table description",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -764,7 +896,13 @@ FIELD_CHOICES: dict[str, list[str]] = {
 }
 
 
-def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str, Any] | None:
+# Fields edited in a text area for these item types (a paragraph, not a label).
+LONG_TEXT = {"table_description": {"description"}}
+
+
+def _field_editor(
+    row: dict[str, Any], fields: list[str], key: str, long: set[str] | None = None
+) -> dict[str, Any] | None:
     """Inputs for the editable fields: choices as dropdowns, JSON checked. Returns changed fields, or
     None when something isn't valid (the error is shown next to the field)."""
     edits: dict[str, Any] = {}
@@ -784,6 +922,8 @@ def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str,
             )
         elif k == "code" or k.endswith(("_sql", "_expr")):
             new = st.text_area(label, cur, key=f"{key}_{k}", height=160 if k == "code" else 80)
+        elif long and k in long:
+            new = st.text_area(label, cur, key=f"{key}_{k}", height=110, max_chars=1000)
         elif k.endswith("_json"):
             new = st.text_area(label, cur, key=f"{key}_{k}", height=90)
             try:
@@ -798,12 +938,18 @@ def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str,
     return edits if ok else None
 
 
+def _editable(d: dict[str, Any]) -> list[str]:
+    """Editable fields minus those shown masked (saving them would store the masks)."""
+    locked = set(d.get("locked_fields") or ())
+    return [f for f in d["editable"] if f not in locked]
+
+
 def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str:
     """What is being reviewed, in words: for a column meaning, the column itself."""
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
-    if item_type == "table_meaning":
+    if item_type in ("table_meaning", "table_description"):
         return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
 
@@ -832,7 +978,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     status = str(row["status"])
     st.divider()
     who = row.get("reviewer") or "someone"
-    when = str(row.get("reviewed_at") or "")[:16]
+    when = _when(row.get("reviewed_at"))
     st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f" on {when}" if when else ""))
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
@@ -842,7 +988,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             st.caption(
                 "Saving makes a new approved version and publishes it again. The old one stays in History."
             )
-            edits = _field_editor(row, editable, f"chg_{item_id}")
+            edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
             note = st.text_input("Why the change", key=f"chg_note_{item_id}")
             if (
                 st.button("Save change", type="primary", disabled=not edits)
@@ -877,17 +1023,122 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
+    "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
 
 
+EXCEPTION_LABEL = {
+    "admin_override": "Admin decided for the owner",
+    "on_behalf": "Recorded for someone else",
+    "self_certified": "Defined and certified by one person",
+    "self_promotion": "Reviewed and promoted by one person",
+    "self_grant": "Gave themselves a role",
+    "blocked_same_person": "Refused: same person for both approvals",
+}
+
+
+def _approval_exceptions(m: AppModel) -> None:
+    """Flagged approvals and refused second halves (D-134), newest first."""
+    st.markdown("**Approval exceptions**")
+    try:
+        rows = m.approval_exceptions()
+    except PermissionError:
+        return
+    if not rows:
+        st.caption("None yet.")
+        return
+    view = [
+        {
+            "When (UTC)": _when(r.get("event_at"), suffix=False),
+            "Who": r.get("actor"),
+            "What": ", ".join(
+                EXCEPTION_LABEL.get(x, x) for x in str(r.get("sod_exception") or "").split(",") if x
+            ),
+            "Item": f"{r.get('entity_type')} {r.get('entity_id')}",
+            "For": r.get("acting_for") or r.get("override_of") or "",
+            "Evidence": r.get("evidence_ref") or "",
+        }
+        for r in rows
+    ]
+    _table(_df(view), hide_index=True)
+
+
+ON_BEHALF_METHODS = ["email", "meeting", "chat", "phone", "document", "other"]
+
+
+def _on_behalf_form(item_id: str, owner: str | None) -> dict[str, str] | bool | None:
+    """Someone agreed outside Gaia (D-134): who, how, and where the evidence is. None when unchecked; False while
+    a required field is missing (the approve buttons stay disabled)."""
+    if not st.checkbox(
+        f"{owner} agreed outside Gaia" if owner else "I'm recording someone else's decision",
+        key=f"ob_{item_id}",
+        help="Record a decision made by email, chat or in a meeting. It's listed with the approval exceptions.",
+    ):
+        return None
+    c = st.columns(2)
+    who = c[0].text_input("Who agreed", value=owner or "", key=f"ob_who_{item_id}")
+    how = c[1].selectbox("How", ON_BEHALF_METHODS, key=f"ob_how_{item_id}")
+    ref = st.text_input(
+        "Evidence", key=f"ob_ref_{item_id}", placeholder="Email subject and date, meeting date, document link"
+    )
+    why = st.text_input("Why they couldn't approve here (optional)", key=f"ob_why_{item_id}")
+    if not who.strip() or not ref.strip():
+        st.caption("Say who agreed and where the evidence is.")
+        return False
+    return {"acting_for": who.strip(), "method": how, "evidence_ref": ref.strip(), "reason": why.strip()}
+
+
+def _provenance(p: dict[str, Any]) -> None:
+    """Which AI call drafted this, and what it was sent, as names and counts (D-132)."""
+    if p.get("call_id"):
+        bits = [f"Drafted by AI call {str(p['call_id'])[:8]}"]
+        if p.get("prompt_template"):
+            bits.append(f"template {p['prompt_template']}")
+        if p.get("model"):
+            bits.append(str(p["model"]))
+        st.caption(" · ".join(bits))
+        with st.expander("What the AI was sent"):
+            st.caption("The prompt and answer text are never stored, only their fingerprints.")
+            rows = [
+                ("Tables", ", ".join(p.get("tables") or []) or "-"),
+                ("Columns", str(len(p.get("columns") or []))),
+                ("Sample values sent", str(p.get("sample_values_sent") or 0)),
+                ("Masked columns", ", ".join(p.get("masked_columns") or []) or "none"),
+                ("Statistics withheld", ", ".join(p.get("withheld_columns") or []) or "none"),
+                ("Privacy settings", str(p.get("privacy_version") or "-")),
+                ("Run", str(p.get("run_id") or "-")),
+                ("When", _when(p.get("called_at")) or "-"),
+            ]
+            for name, snap in (p.get("evidence") or {}).get("profiles", {}).items():
+                rows.append(
+                    (f"Profile of {_short(name)}", f"{snap.get('snapshot_id')} ({snap.get('taken_at')})")
+                )
+            st.html(
+                "<div class='gaia-facts'>"
+                + "".join(f"<div><span>{html.escape(k)}</span><b>{html.escape(v)}</b></div>" for k, v in rows)
+                + "</div>"
+            )
+    if p.get("derived_from"):
+        st.caption(f"Derived from {p['derived_from']}")
+
+
 def review_item() -> None:
     m = _model()
-    _header("Work", "Review item", "Check the proposal and its evidence, then decide.")
+    ro = m.read_only()
+    _header(
+        "Work",
+        "Review item",
+        "An item's proposal, evidence and history. Read only."
+        if ro
+        else "Check the proposal and its evidence, then decide.",
+    )
     current = st.session_state.get("item")
-    if not current:
+    if ro:
+        st.caption("Read only: auditors can't change items.")
+    if not current and not ro:
         nxt = m.queue(mine=True) or m.queue()
         with st.container(border=True):
             if nxt:
@@ -917,7 +1168,7 @@ def review_item() -> None:
     try:
         d = m.item(item_type, item_id)
     except KeyError as e:
-        st.error(str(e))
+        st.error(_err(e))
         return
     row = d["row"]
     st.subheader(_item_heading(item_type, row, d["asset"]))
@@ -970,6 +1221,16 @@ def review_item() -> None:
     if d.get("alternatives"):
         st.markdown("**Alternatives**")
         _table(_df(d["alternatives"]), hide_index=True)
+    if d.get("values_withheld"):
+        st.info(d["values_withheld"], icon=":material/visibility_off:")
+    if d.get("code_withheld"):
+        st.info(d["code_withheld"], icon=":material/visibility_off:")
+    if d.get("locked_fields"):
+        st.caption(
+            "Masked fields can't be edited here: "
+            + ", ".join(FIELD_LABELS.get(f, f) for f in d["locked_fields"])
+            + "."
+        )
     if d.get("samples"):
         st.markdown("**Sample values (masked)**")
         _table(_df(d["samples"]), hide_index=True)
@@ -989,9 +1250,9 @@ def review_item() -> None:
     if d.get("validation"):
         st.markdown("**Validation**")
         _validation(d["validation"])
-    if d.get("join"):
+    if d.get("join") and not ro:
         _join_panel(m, item_id, row, d["join"])
-    if d.get("ref"):
+    if d.get("ref") and not ro:
         _ref_panel(m, item_id, row, d["ref"])
     if d.get("rules"):
         st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
@@ -1005,7 +1266,22 @@ def review_item() -> None:
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
-    if d.get("drift"):
+    if d.get("described"):
+        ds = d["described"]
+        bits = [
+            ("Grain", ds.get("grain")),
+            ("Key columns", ", ".join(ds.get("keys") or [])),
+            ("Source system", ds.get("source_system")),
+        ]
+        st.markdown("  \n".join(f"**{k}:** {html.escape(str(v))}" for k, v in bits if v))
+    if d.get("table_comment"):
+        _comment_compare(d["table_comment"], f"rv_{item_id}")
+    if d.get("drift") and ro:
+        st.markdown("**Changed outside Gaia**")
+        st.caption(
+            f"Changed by {d['drift'].get('changed_by') or 'unknown'}. The texts are in the evidence pack."
+        )
+    elif d.get("drift"):
         dr = d["drift"]
         st.markdown("**Changed outside Gaia**")
         a, b = st.columns(2)
@@ -1014,29 +1290,27 @@ def review_item() -> None:
         st.caption(
             f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
         )
+    if d.get("provenance"):
+        _provenance(d["provenance"])
+    if m.can_audit():
+        _pack_button(m, item_type, item_id)
+    if ro:
+        _read_only_item(row, d)
+        return
     if row["status"] not in ("proposed", "needs_owner"):
-        _decided(m, item_type, item_id, row, list(d["editable"]))
+        _decided(m, item_type, item_id, row, _editable(d))
         return
     st.divider()
     note = st.text_input("Note (optional)")
-    if owner_call and own.owner:
-        signed = st.checkbox(
-            f"{own.owner} agreed outside Gaia",
-            help="Record the owner's sign-off when they decided by email, chat or in a meeting.",
-        )
-        if signed:
-            how = st.text_input("How they agreed", placeholder="Email on Dec 18")
-            note = (
-                f"Owner sign-off: {own.owner}" + (f" ({how})" if how else "") + (f". {note}" if note else "")
-            )
-    a, b, c2, d2 = st.columns(4)
-    if a.button("Approve", type="primary"):
-        _guard(m.approve, item_type, item_id, note=note or None)
-    with b.popover("Edit and approve"):
-        edits = _field_editor(row, list(d["editable"]), f"edit_{item_id}")
-        if st.button("Save and approve", type="primary", disabled=edits is None):
-            _guard(m.approve, item_type, item_id, note=note or None, edits=edits)
-    with c2.popover("Reject"):
+    on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
+    a, d2 = button_row(f"decide_{item_id}", right=True)
+    if a.button("Approve", type="primary", disabled=on_behalf is False):
+        _guard(m.approve, item_type, item_id, note=note or None, on_behalf=on_behalf or None)
+    with a.popover("Edit and approve"):
+        edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+        if st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False):
+            _guard(m.approve, item_type, item_id, note=note or None, edits=edits, on_behalf=on_behalf or None)
+    with a.popover("Reject"):
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item"):
             _guard(m.reject, item_type, item_id, reason)
@@ -1072,6 +1346,44 @@ def review_item() -> None:
         )
 
 
+def _pack_button(m: Any, item_type: str, item_id: str) -> None:
+    """Auditors and admins: everything recorded about this item, as a zip (D-147). Logged when downloaded."""
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    row = button_row(f"pack_{item_id}")
+    _download(
+        row,
+        "Evidence pack (zip)",
+        lambda: m.evidence_pack(item_type, item_id),
+        f"gaia_evidence_{item_type}_{item_id}_{stamp}.zip".replace(":", "_").replace("/", "_"),
+        "application/zip",
+        key=f"pack_{item_type}_{item_id}",
+        icon=":material/folder_zip:",
+        help="Every version, audit event, AI call, platform write, drift and access row for this item, with "
+        "a manifest of sha256 hashes. No data values.",
+    )
+
+
+def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
+    """The decision so far and the history; no actions (auditors)."""
+    st.divider()
+    status = str(row["status"])
+    if row.get("reviewer"):
+        st.markdown(
+            f"**{ITEM_STATUS.get(status, status)}** by {row['reviewer']}"
+            + (f" on {_when(row.get('reviewed_at'))}" if row.get("reviewed_at") else "")
+        )
+    else:
+        st.markdown(f"**{ITEM_STATUS.get(status, status)}**")
+    with st.expander("History", expanded=True):
+        _table(
+            _df(
+                d["history"],
+                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
+            ),
+            hide_index=True,
+        )
+
+
 def _diff_view(diff: str) -> None:
     if diff:
         with st.container(height=440, border=False):
@@ -1089,12 +1401,17 @@ def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
     with st.container(height=440, border=False):
         st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
     if pid:
-        st.download_button(
+        _download(
+            st,
             "Download the bundle (.zip)",
-            m.pipeline_export(pid),
-            file_name=f"{pid.split(':')[-1]}.zip",
+            lambda: m.download_pipeline_bundle(pid),
+            f"{pid.split(':')[-1]}.zip",
+            "application/zip",
             icon=":material/download:",
             key=f"pzip_{key}",
+            disabled_reason=None
+            if m.can_download_values()
+            else "The bundle can hold code values: it needs the data_viewer, engineer, owner or admin role.",
         )
 
 
@@ -1110,6 +1427,13 @@ def _code_tabs(m: Any, pid: str, files: dict[str, str], diff: str, *, key: str) 
 def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) -> None:
     """Translations of a reference table; an edit becomes a new version for review."""
     vals = ref["values"]
+    if ref.get("withheld"):
+        w = ref["withheld"]
+        st.markdown("**Translations**")
+        st.caption(
+            f"{w['codes']} codes, {w['untranslated']} with no translation. The codes themselves are hidden."
+        )
+        return
     missing = [v["source_code"] for v in vals if not v.get("target_value")]
     st.markdown("**Translations**")
     if ref["used_by"]:
@@ -1144,7 +1468,7 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
                 st.toast("Saved. The new version is waiting for review.")
                 st.rerun()
             except (ValueError, PermissionError) as ex:
-                st.error(str(ex))
+                st.error(_err(ex))
 
 
 def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) -> None:
@@ -1299,7 +1623,7 @@ RULE_ORIGIN = {
 def _rule_halves(r: dict[str, Any]) -> str:
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
-            return f"✅ {label} approved by {who} ({str(when)[:10]})"
+            return f"✅ {label} approved by {who} ({_day(when)})"
         return f"⏳ {label}: waiting for {waiting}"
 
     return "  \n".join(
@@ -1511,6 +1835,127 @@ def _draft_result(res: Any) -> None:
                 st.write(s)
 
 
+COMMENT_ACTION = {
+    "write": "Publishing writes Gaia's description as the table comment.",
+    "same": "The table comment already says this.",
+    "keep": "The table has a comment Gaia didn't write, so Gaia keeps it. "
+    "An admin can allow replacing it in Settings → Review & publishing.",
+    "off": "Writing descriptions to Unity Catalog is turned off, so the description stays in Gaia.",
+}
+
+
+def _comment_compare(plan: dict[str, Any], key: str) -> None:
+    """The table comment now, and what it becomes once the description is published (D-140)."""
+    with st.container(key=f"g-inset-cmt_{key}"):
+        st.markdown('<div class="gaia-cardtitle">Unity Catalog table comment</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        a.text_area("Now", plan.get("current") or "(no comment)", disabled=True, key=f"cmt_now_{key}")
+        after = plan.get("proposed") if plan.get("action") in ("write", "same") else plan.get("current")
+        b.text_area("After publishing", after or "(no comment)", disabled=True, key=f"cmt_after_{key}")
+        st.caption(COMMENT_ACTION.get(str(plan.get("action")), ""))
+
+
+DESC_STATUS = {
+    "proposed": "Draft · waiting for review",
+    "needs_owner": "Draft · waiting for the owner",
+    "approved": "Approved · publishing",
+    "published": "Approved · in Unity Catalog",
+    "rejected": "Rejected",
+    "retired": "Retired",
+}
+
+
+def _description_panel(m: AppModel, aid: str) -> None:
+    """The table's description on the Tables screen (D-140): an AI suggestion to accept, edit, dismiss or
+    regenerate, or one written by hand. Accepting is an approval through the review contract."""
+    d = m.table_description(aid)
+    if not d["installed"]:
+        return
+    row, plan = d["row"], d["plan"]
+    status = str(row["status"]) if row else ""
+    waiting = status in ("proposed", "needs_owner")
+    ai = waiting and str(row.get("proposed_by") or "").startswith("ai:")
+    with st.container(border=True, key=f"desc_{aid}"):
+        st.markdown('<div class="gaia-cardtitle">Description</div>', unsafe_allow_html=True)
+        if row is None or not row.get("description") or status in ("rejected", "retired"):
+            st.caption(
+                ("The last draft was dismissed. " if status == "rejected" else "No description yet. ")
+                + (
+                    "Regenerate for a new AI suggestion, or write one."
+                    if d["drafting"]
+                    else "AI drafting is turned off in Settings, so write one."
+                )
+            )
+        else:
+            label = DESC_STATUS.get(status, status.replace("_", " ").capitalize())
+            if status == "approved" and plan and plan["action"] in ("keep", "off"):
+                label = "Approved · kept in Gaia"
+            who = str(row.get("proposed_by") or "")
+            meta = [f"<span class='gaia-chip'>{html.escape(label)}</span>"]
+            if waiting:
+                meta.insert(0, _conf_chip(row.get("confidence")))
+            if who.startswith("user:"):
+                meta.append(f"<span>Written by {html.escape(who[5:])}</span>")
+            keys = json.loads(row.get("key_columns_json") or "[]")
+            if keys:
+                meta.append(f"<span>Keys: {html.escape(', '.join(keys))}</span>")
+            if row.get("source_system"):
+                meta.append(f"<span>Source: {html.escape(str(row['source_system']))}</span>")
+            with st.container(key=f"g-inset-desc_{aid}"):
+                if ai:
+                    st.markdown(":material/auto_awesome: **AI suggested description**")
+                st.markdown(
+                    "<div class='gaia-card'>"
+                    f"<div class='gaia-card-main'>{html.escape(str(row['description']))}</div>"
+                    f"<div class='gaia-card-meta'>{''.join(meta)}</div></div>",
+                    unsafe_allow_html=True,
+                )
+        if plan:
+            _comment_compare(plan, aid)
+        elif d.get("current_comment"):
+            st.markdown(
+                "<div class='gaia-card-sub'>In Unity Catalog now: "
+                f"{html.escape(str(d['current_comment']))}</div>",
+                unsafe_allow_html=True,
+            )
+        if not d["can_edit"]:
+            return
+        bar = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"descact_{aid}")
+        accept = waiting and bar.button(
+            "Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}"
+        )
+        if accept and _guard(m.approve, "table_description", aid) is not None:
+            st.toast("Description approved.")
+            st.rerun()
+        has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
+        with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
+            text = st.text_area(
+                "Description",
+                str(row.get("description") or "") if has_text and row else "",
+                key=f"desc_text_{aid}",
+                height=120,
+                max_chars=1000,
+                help="One to three sentences: what one row is, its keys, the source system and any caveat.",
+            )
+            save = st.button("Save and approve", type="primary", key=f"desc_save_{aid}")
+            if save and _guard(m.write_description, aid, text) is not None:
+                st.toast("Description saved.")
+                st.rerun()
+        if waiting:
+            with bar.popover("Dismiss", icon=":material/close:"):
+                reason = st.text_input("Why (required)", key=f"desc_why_{aid}")
+                if (
+                    st.button("Dismiss the draft", key=f"desc_no_{aid}")
+                    and _guard(m.reject, "table_description", aid, reason) is not None
+                ):
+                    st.rerun()
+        if d["drafting"] and bar.button("Regenerate", icon=":material/auto_awesome:", key=f"desc_ai_{aid}"):
+            done = _guard(m.regenerate_description, aid)
+            if done is not None:
+                st.toast("New suggestion ready to review.")
+                st.rerun()
+
+
 def asset_view() -> None:
     m = _model()
     _header("Browse", "Tables", "What Gaia knows about each table: columns, meanings, lineage and rules.")
@@ -1560,6 +2005,7 @@ def asset_view() -> None:
         + "</div>",
         unsafe_allow_html=True,
     )
+    _description_panel(m, aid)
     st.subheader("Columns")
     _table(
         _df(
@@ -1667,18 +2113,33 @@ def run_screen() -> None:
 
 
 def _running(m: AppModel) -> None:
-    """Jobs running now, each with Cancel (engineers and admins)."""
-    rows = m.running_jobs()
+    """Runs going now, each with its own Cancel (engineers and admins)."""
+    from datetime import UTC, datetime
+
+    from gaia.domain.evidence import canonical_time
+
+    rows = m.running_runs()
     if not rows:
         return
+    stale = canonical_time(datetime.now(UTC) - m.run_timeout()) or ""
     with st.container(border=True):
         st.markdown("**Running now**")
         for r in rows:
-            job = str(r["job"])
+            job, rid = str(r["job"]), str(r["run_id"])
+            old = (canonical_time(r.get("started_at")) or "") < stale
             c = st.columns([4, 1], vertical_alignment="center")
             c[0].markdown(
                 f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
-                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC</span>",
+                f"{html.escape(_when(r.get('started_at')))}"
+                + (
+                    # a job's requested_by is a job parameter: a claim until the nightly check confirms it
+                    f" · {'asked for by' if r.get('channel') == 'job' else 'started by'} "
+                    f"{html.escape(str(r['requested_by']))}"
+                    if r.get("requested_by")
+                    else ""
+                )
+                + (" · probably stopped; Cancel clears it" if old else "")
+                + "</span>",
                 unsafe_allow_html=True,
             )
             if m.can_run_jobs():
@@ -1687,11 +2148,18 @@ def _running(m: AppModel) -> None:
                     .container(horizontal=True, horizontal_alignment="right")
                     .popover("Cancel", icon=":material/stop_circle:")
                 ):
-                    st.caption("Stops the job. Work it already saved stays; run it again later to finish.")
-                    if st.button("Cancel the job", key=f"cancel_{job}", type="primary"):
-                        n = _guard(m.cancel_job, job)
+                    st.caption("Stops this run. Work it already saved stays; run it again later to finish.")
+                    if st.button("Cancel the run", key=f"cancel_{rid}", type="primary"):
+                        n = _guard(m.cancel_job, job, rid)
                         if n is not None:
-                            _done("Cancelled." if n else "Cleared: it had already stopped.")
+                            _done(
+                                "Cancelled."
+                                if n
+                                else "Marked cancelled. If it still runs in Databricks, stop it under Jobs & "
+                                "Pipelines."
+                                if m.g.cfg.adapter == "databricks"
+                                else "Cleared: it had already stopped."
+                            )
 
 
 def _start(m: Any, job: str, label: str) -> None:
@@ -1699,7 +2167,7 @@ def _start(m: Any, job: str, label: str) -> None:
         with st.spinner(f"Starting {label}…"):
             run_id = m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
-        st.error(str(e))
+        st.error(_err(e))
         return
     if run_id:
         st.success(f"Started: {label}. It runs in the background; see Recent runs on the Run screen.")
@@ -1741,6 +2209,7 @@ NP_KEYS = (
     "np_editing",
     "np_goal",
     "np_drafted",
+    "np_ai_call",
 )
 
 
@@ -1822,6 +2291,7 @@ def _new_mapping_project(m: AppModel) -> None:
                 ss["np_target"] = model.target
                 ss["np_desc"] = model.description or ""
                 ss["np_drafted"] = len(model.columns)
+                ss["np_ai_call"] = getattr(m, "last_draft_call_id", None)
                 ss["np_grid"] += 1
                 st.rerun()
         c[1].caption(
@@ -1916,7 +2386,14 @@ def _new_mapping_project(m: AppModel) -> None:
                 st.warning(w.message, icon=":material/key:")
     with paste, st.expander("The target as YAML (what the builder holds now)"):
         st.code(text, language="yaml")
-        st.download_button("Download", text, file_name=f"{target or 'target'}.yaml", key="np_dl")
+        _download(
+            st,
+            "Download",
+            lambda: m.download_text("target_yaml", "yaml", f"{target or 'target'}.yaml", text),
+            f"{target or 'target'}.yaml",
+            "text/yaml",
+            key="np_dl",
+        )
     st.markdown("**Where it will be created**")
     location_ok = True
     try:
@@ -1936,7 +2413,7 @@ def _new_mapping_project(m: AppModel) -> None:
         pass
     except ValueError as e:
         location_ok = False
-        st.error(str(e), icon=":material/block:")
+        st.error(_err(e), icon=":material/block:")
     missing = []
     if not name.strip():
         missing.append("a project name")
@@ -1953,7 +2430,7 @@ def _new_mapping_project(m: AppModel) -> None:
         disabled=bool(missing) or not location_ok,
         icon=":material/add:",
     ):
-        res = _guard(m.create_mapping_project, name, text, sources)
+        res = _guard(m.create_mapping_project, name, text, sources, ai_call_id=ss.get("np_ai_call"))
         if res:
             ss["map_project"] = res["project_id"]
             ss["np_open"] = False
@@ -2034,6 +2511,7 @@ def _propose_progress(m: AppModel, pid: str) -> None:
 PLURAL = {
     "column_meaning": "column meanings",
     "table_meaning": "table names",
+    "table_description": "table descriptions",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2054,6 +2532,7 @@ PLURAL = {
 SINGULAR = {
     "column_meaning": "column meaning",
     "table_meaning": "table name",
+    "table_description": "table description",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2123,6 +2602,12 @@ def _card(r: dict[str, Any]) -> str:
         title = e(str(r.get("business_name") or table))
         sub = [_raw(table)]
         body = e(str(r.get("description") or ""))
+    elif t == "table_description":
+        title = f"Description of {e(str(tlabel or table))}"
+        sub = [_raw(table)]
+        body = e(str(r.get("description") or ""))
+        if r.get("grain"):
+            meta.append(e(str(r["grain"]).capitalize()))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
@@ -2488,12 +2973,12 @@ def _last_run_line(m: AppModel, job: str) -> None:
     }.get(str(r["status"]), (str(r["status"]).title(), ""))
     st.markdown(
         f'<div class="gaia-meta">Last run <span class="gaia-chip {cls}">{label}</span>'
-        f" started {str(r['started_at'])[:16].replace('T', ' ')} UTC</div>",
+        f" started {html.escape(_when(r['started_at']))}</div>",
         unsafe_allow_html=True,
     )
     if r["status"] == "failed" and r.get("error"):
         with st.expander("What went wrong"):
-            st.code(str(r["error"])[-1500:])
+            st.code(_err(str(r["error"]))[-1500:])
 
 
 def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
@@ -2544,7 +3029,8 @@ def column_meanings() -> None:
     def find() -> None:
         _why(
             "Gaia reads each table's columns, profiles the data, and looks at how past queries use each column. "
-            "Then it proposes a business meaning for every column. Nothing changes in your catalog yet."
+            "Then it proposes a business meaning for every column and a short description of each table. "
+            "Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
         _goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe")
@@ -2555,12 +3041,16 @@ def column_meanings() -> None:
             "Columns Gaia isn't sure about go to the table's owner."
         )
         _review_list(
-            m, ["table_meaning", "column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None
+            m,
+            ["table_meaning", "table_description", "column_meaning"],
+            "wiz_core",
+            only=set(goal.get("assets") or []) or None,
         )
 
     def publish() -> None:
         _why(
-            "Approved meanings become column comments in Unity Catalog, so everyone sees them in Catalog Explorer. "
+            "Approved meanings become column comments in Unity Catalog, and approved table descriptions become the "
+            "table comment, so everyone sees them in Catalog Explorer. "
             "Gaia publishes on its own within minutes of an approval; use this to publish right away."
         )
         c = m.item_counts("column_meaning")
@@ -2653,23 +3143,35 @@ def _quality_results(m: AppModel) -> None:
             st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
             st.write(f"Suggested action: {inc.get('suggested_action') or '-'}")
             st.caption(
-                f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {str(inc.get('opened_at'))[:16]}"
+                f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {_when(inc.get('opened_at'))}"
             )
             nxt = INCIDENT_NEXT.get(str(inc["status"]), [])
-            cols = st.columns(len(nxt) + 1, vertical_alignment="bottom")
-            for col, status in zip(cols, nxt, strict=False):
-                if (
-                    col.button(INCIDENT_ACTION[status], key=f"{inc['incident_id']}_{status}")
-                    and _guard(m.set_incident, inc["incident_id"], status) is not None
-                ):
+            row = button_row(f"inc_{inc['incident_id']}")
+            for status in nxt:
+                if _incident_action(m, row, inc, status, f"{inc['incident_id']}_{status}"):
                     st.rerun()
-            with cols[-1].popover("Assign"):
+            with row.popover("Assign"):
                 who = st.text_input("Databricks user or group", key=f"inc_who_{inc['incident_id']}")
                 if (
                     st.button("Assign", key=f"inc_as_{inc['incident_id']}", disabled=not who.strip())
                     and _guard(m.assign_incident, inc["incident_id"], who) is not None
                 ):
                     st.rerun()
+
+
+def _incident_action(m: AppModel, row: Any, inc: dict[str, Any], status: str, key: str) -> bool:
+    """One incident status button; resolving or dismissing asks why first (D-136)."""
+    if status not in ("resolved", "dismissed"):
+        return bool(
+            row.button(INCIDENT_ACTION[status], key=key)
+            and _guard(m.set_incident, inc["incident_id"], status) is not None
+        )
+    with row.popover(INCIDENT_ACTION[status]):
+        why = st.text_input("Why?", key=f"{key}_why", placeholder="What fixed it, or why it isn't a problem")
+        return bool(
+            st.button(INCIDENT_ACTION[status], key=key, disabled=not why.strip())
+            and _guard(m.set_incident, inc["incident_id"], status, why) is not None
+        )
 
 
 INCIDENT_STATUS = {
@@ -2769,17 +3271,28 @@ def _rule_files(m: AppModel) -> None:
             proposed = c[1].checkbox("Include rules still in review", key="rf_p")
             d = st.container(horizontal=True, gap="small")
             name = asset.split(".")[-1]
-            d.download_button(
+            reason = (
+                None
+                if m.can_download_values([asset])
+                else "Rule files can hold values from the table: they need the data_viewer, engineer, owner or admin role."
+            )
+            _download(
+                d,
                 "Download rules (YAML)",
-                m.export_rules(asset, proposed),
+                lambda: m.download_rules(asset, proposed),
                 f"{name}.rules.yaml",
                 "text/yaml",
+                key=f"rf_dl_{asset}_{proposed}",
+                disabled_reason=reason,
             )
-            d.download_button(
+            _download(
+                d,
                 "Download as DQX checks",
-                m.export_dqx(asset),
+                lambda: m.download_dqx(asset),
                 f"{name}.dqx.yaml",
                 "text/yaml",
+                key=f"rf_dqx_{asset}",
+                disabled_reason=reason,
                 help="Databricks Labs DQX format, approved rules only.",
             )
         else:
@@ -3060,12 +3573,12 @@ def kpi_library() -> None:
                     {
                         "Name": k["name"],
                         "Metric view": pub["views"].get(str(k["source_asset"]), ""),
-                        "Certified": str(k.get("certified_at") or "")[:16].replace("T", " "),
+                        "Certified (UTC)": _when(k.get("certified_at"), suffix=False),
                         **(
                             {
                                 extra: k.get("publish_error")
                                 if extra == "Why"
-                                else str(k.get("published_at") or "")[:16].replace("T", " ")
+                                else _when(k.get("published_at"))
                             }
                             if extra
                             else {}
@@ -3137,7 +3650,7 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         )
         st.error(k["reason"], icon=":material/error:")
         with st.expander("Technical details"):
-            st.code(str(k["publish_error"])[:4000], language=None)
+            st.code(_err(str(k["publish_error"]))[:4000], language=None)
         fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
         with fix:
             _kpi_form(m, k, "fix", "Save and publish again")
@@ -3244,13 +3757,13 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
             if name:
                 choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-        c = st.columns([1, 1, 4])
-        if c[0].button(
+        c = button_row(f"certify_{cand['candidate_id']}")
+        if c.button(
             "Certify", key=f"c_{cand['candidate_id']}", type="primary", disabled=not choices
         ) and _guard(m.certify, cand["candidate_id"], choices):
             _done("Certified.")
         if not cand.get("unfinished"):
-            with c[1].popover("Not a KPI"):
+            with c.popover("Not a KPI"):
                 reason = st.text_input(
                     "Why not?", key=f"nk_{cand['candidate_id']}", placeholder="e.g. a one-off analysis query"
                 )
@@ -3269,7 +3782,7 @@ def _new_kpi(m: AppModel) -> None:
     with st.expander("Add a KPI by hand", icon=":material/add_chart:"):
         st.caption(
             "For a KPI Gaia didn't find in query history. Gaia checks the calculation runs on the table. "
-            "It waits for the table's business owner, unless you are that owner."
+            "It waits for the table's business owner; someone other than you certifies it."
         )
         asset = st.selectbox("Table", tables, format_func=_short, key="nkpi_asset")
         c = st.columns(2)
@@ -3296,11 +3809,7 @@ def _new_kpi(m: AppModel) -> None:
                 for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
                     st.session_state.pop(k, None)
                 _RUN.clear()
-                _done(
-                    "Certified."
-                    if row.get("status") in ("approved", "published")
-                    else "Added. It waits for the business owner."
-                )
+                _done("Added. It waits for the business owner.")
 
 
 def _lines(text: str) -> list[str]:
@@ -3335,7 +3844,7 @@ def _settings_form(
             st.session_state[f"errs_{key}"] = e.fields or {"_": str(e)}
             st.rerun()
         except (PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
         else:
             st.session_state.pop(f"errs_{key}", None)
             st.toast(f"{title} saved. Jobs use it from their next run.")
@@ -3344,7 +3853,9 @@ def _settings_form(
     if mine:
         c = st.columns([4, 1])
         c[0].caption(f"Changed in the app: {', '.join(x.replace('_', ' ') for x in mine)}.")
-        if c[1].button("Reset to defaults", key=f"reset_{key}") and _guard(m.reset_settings, section, mine):
+        if c[1].button("Reset to defaults", key=f"reset_{key}") and _guard(
+            m.reset_settings, section, mine, note
+        ):
             _reload()
 
 
@@ -3476,7 +3987,15 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
         )
         script = m.grant_script(p["new_patterns"])
         st.code(script, language="sql")
-        st.download_button("Download grants", script, "gaia_scope_grants.sql", "text/plain")
+        pats = list(p["new_patterns"])
+        _download(
+            st,
+            "Download grants",
+            lambda: m.download_grant_script(pats),
+            "gaia_scope_grants.sql",
+            "text/plain",
+            key="scope_grants_dl",
+        )
     note = st.text_input("Note (optional)", key="note_scope", placeholder="Why this change")
     if st.button("Save scope", type="primary") and _guard(m.save_scope, inc, exc, note) is not None:
         _reload()
@@ -3506,16 +4025,20 @@ def _modules_tab(m: Any, s: dict[str, Any]) -> None:
                         )
                 continue
             with c[1].popover(f"Remove {label}"):
-                purge = st.checkbox("Also delete its tables and history", key=f"purge_{mod}")
+                hold = m.legal_hold()
+                purge = st.checkbox("Also delete its tables and history", key=f"purge_{mod}", disabled=hold)
+                if hold:
+                    st.caption("A legal hold is on, so tables can't be deleted.")
+                purge = purge and not hold
                 expected = f"purge {mod}" if purge else mod
                 st.caption(
-                    f"Its jobs stop and its screens go away. {'Its tables are dropped: this cannot be undone.' if purge else 'Its tables are kept, so installing again picks up where you left off.'}"
+                    f"Its jobs stop and its screens go away. {'Its tables are copied to an archive, then dropped.' if purge else 'Its tables are kept, so installing again picks up where you left off.'}"
                 )
+                why = st.text_input("Why (goes in the audit log)", key=f"why_{mod}") if purge else ""
                 confirm = st.text_input(f'Type "{expected}" to confirm', key=f"conf_{mod}")
-                if st.button(
-                    "Remove", key=f"rm_{mod}", type="primary", disabled=confirm.strip().lower() != expected
-                ):
-                    _guard(m.module_action, mod, "uninstall", purge, confirm)
+                ready = confirm.strip().lower() == expected and (not purge or bool(why.strip()))
+                if st.button("Remove", key=f"rm_{mod}", type="primary", disabled=not ready):
+                    _guard(m.module_action, mod, "uninstall", purge, confirm, why)
     st.markdown("**Set at deploy time**")
     st.caption(
         "Gaia needs these to find its own tables before it can read any setting, so they can't change in the app. "
@@ -3533,6 +4056,7 @@ SECTION_LABEL = {
     "context": "Query history and lineage",
     "llm": "AI models",
     "privacy": "Privacy",
+    "audit": "Audit and legal hold",
     "review": "Review thresholds",
     "publish": "Publishing",
     "quality": "Quality",
@@ -3676,7 +4200,7 @@ def _owners_tab(m: Any) -> None:
         except settings_svc.SettingsError as e:
             st.error("Check the domains: " + "; ".join(e.fields.values() or [str(e)]))
         except (PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
         else:
             st.success(f"Saved. {moved} waiting decision(s) moved to their stewards." if moved else "Saved.")
     if o["uncovered"]:
@@ -3803,6 +4327,13 @@ def _pipelines_settings(m: Any, cfg: Any, saved: dict[str, Any]) -> None:
             )
         )
         out["workspace_path"] = st.text_input("Bundle files live in", p.workspace_path, key="pl_path")
+        out["promotion_second_person"] = st.toggle(
+            "A second engineer promotes to production",
+            bool(p.promotion_second_person),
+            key="pl_2p",
+            help="On (recommended): the engineer who approved the code can't promote it. Off is for a one-engineer "
+            "team; each self-promotion is then listed under Approval exceptions.",
+        )
         return out
 
     _settings_form(m, "pipelines", "Pipelines", saved, body)
@@ -3831,7 +4362,7 @@ def settings() -> None:
             "Scope",
             "Review & publishing",
             "AI models",
-            "Privacy",
+            "Privacy & audit",
             "Quality",
             "Mapping & KPIs",
             "Pipelines",
@@ -3911,9 +4442,39 @@ def settings() -> None:
                 "governed_mode": st.toggle(
                     "Governed mode: only Gaia changes comments", cfg.publish.governed_mode
                 ),
+                "overwrite_existing_column_comments": st.toggle(
+                    "Replace column comments someone else wrote",
+                    cfg.publish.overwrite_existing_column_comments,
+                    help="Off: the first publish keeps a column comment that is already there.",
+                ),
             }
 
         _settings_form(m, "publish", "Publishing", saved, publish)
+
+        def descriptions() -> dict[str, Any]:
+            d = cfg.descriptions
+            out = {
+                "draft": st.toggle(
+                    "AI drafts a description for each table",
+                    d.draft,
+                    help="Drafted with the column meanings. People approve, edit or reject each one.",
+                ),
+                "write_to_catalog": st.toggle(
+                    "Write approved descriptions to Unity Catalog as the table comment", d.write_to_catalog
+                ),
+            }
+            out["overwrite_existing"] = (
+                st.toggle(
+                    "Replace table comments Gaia didn't write",
+                    d.overwrite_existing,
+                    help="Off: a table that already has a comment keeps it, and the description stays in Gaia.",
+                )
+                if out["write_to_catalog"]
+                else d.overwrite_existing
+            )
+            return out
+
+        _settings_form(m, "descriptions", "Table descriptions", saved, descriptions)
     with tabs[2]:
 
         def llm() -> dict[str, Any]:
@@ -3965,8 +4526,17 @@ def settings() -> None:
             tags = list(pv.honor_platform_pii_tags)
             out: dict[str, Any] = {
                 "send_samples": send,
-                "mask_pii": pv.mask_pii,
                 "max_sample_values": pv.max_sample_values,
+                "masking_off_max_hours": int(
+                    st.number_input(
+                        "Masking can be off for at most (hours)",
+                        1,
+                        168,
+                        int(pv.masking_off_max_hours),
+                        key="pv_maxoff",
+                        help="An admin who turns masking off picks a time limit up to this.",
+                    )
+                ),
                 "honor_platform_pii_tags": st.multiselect(
                     "Tags that mark a column as personal",
                     list(dict.fromkeys([*tags, "pii", "sensitive", "confidential", "personal_data"])),
@@ -3977,16 +4547,46 @@ def settings() -> None:
                 ),
             }
             if send:
-                c = st.columns(2)
-                out["mask_pii"] = c[0].toggle("Mask personal data before sending", pv.mask_pii, key="pv_mask")
                 out["max_sample_values"] = int(
-                    c[1].number_input("Sample values per column", 0, 20, pv.max_sample_values, key="pv_n")
+                    st.number_input("Sample values per column", 0, 20, pv.max_sample_values, key="pv_n")
                 )
             else:
                 st.caption("Only column names and statistics go to the model.")
             return out
 
         _settings_form(m, "privacy", "Privacy", saved, privacy)
+        _masking_card(m)
+
+        def audit_s() -> dict[str, Any]:
+            base = m.base_cfg.audit
+            if base.legal_hold:
+                st.info("The legal hold is set in gaia.yaml, so it can't be turned off here.")
+            return {
+                "legal_hold": st.toggle(
+                    "Legal hold: keep all history",
+                    bool(base.legal_hold or cfg.audit.legal_hold),
+                    key="au_hold",
+                    disabled=bool(base.legal_hold),
+                    help="While on, Gaia won't delete module tables, reset a demo, or delete archives.",
+                ),
+                "history_retention_days": int(
+                    st.number_input(
+                        "Keep profile and KPI-observation history (days)",
+                        30,
+                        3650,
+                        int(cfg.audit.history_retention_days),
+                        key="au_hist",
+                        help="What Gaia saw when it drafted something. The latest snapshot is always kept.",
+                    )
+                ),
+            }
+
+        st.caption(
+            "Audit, AI-call, job-run and settings history is kept for 6 years. A change here needs a note. "
+            + m.audit_status()
+        )
+        _settings_form(m, "audit", "Audit and legal hold", saved, audit_s)
+        _approval_exceptions(m)
     with tabs[4]:
 
         def quality_s() -> dict[str, Any]:
@@ -4159,8 +4759,9 @@ def settings() -> None:
             who = _pick("User or group", "principals", "", "role_who", where=c[0])
             role = c[1].selectbox("Role", [r.value for r in Role])
             scope_p = c[2].text_input("Tables (pattern)", "*", help="Like sales.*.* or * for everything.")
+            why = st.text_input("Why", key="role_why", help="Required. It goes in the audit log.")
             if st.form_submit_button("Grant", type="primary") and who:
-                _guard(m.add_role, who, role, scope_p)
+                _guard(m.add_role, who, role, scope_p, why)
                 _RUN.clear()
                 st.rerun()
         app_roles = [r for r in s["roles"] if r.get("created_by") != "config"]
@@ -4170,8 +4771,11 @@ def settings() -> None:
                 app_roles,
                 format_func=lambda r: f"{r['principal']} - {r['role']} on {r['scope_pattern']}",
             )
+            why_rm = st.text_input(
+                "Why remove it", key="role_rm_why", help="Required. It goes in the audit log."
+            )
             if st.button("Remove role"):
-                _guard(m.remove_role, pick["principal"], pick["role"], pick["scope_pattern"])
+                _guard(m.remove_role, pick["principal"], pick["role"], pick["scope_pattern"], why_rm)
                 _RUN.clear()
                 st.rerun()
         st.caption("Roles from the install file come back on each setup; roles granted here stay.")
@@ -4184,7 +4788,14 @@ def settings() -> None:
         )
         script = m.grant_script()
         st.code(script, language="sql")
-        st.download_button("Download grant script", script, "gaia_grants.sql", "text/plain")
+        _download(
+            st,
+            "Download grant script",
+            m.download_grant_script,
+            "gaia_grants.sql",
+            "text/plain",
+            key="grants_dl",
+        )
     with tabs[12]:
         _history_tab(m)
 
@@ -4259,7 +4870,7 @@ def _pipe_job(
             with st.spinner(f"Starting {label.lower()}…"):
                 run_id = m.start_pipeline_job(job, pid)
         except (PermissionDenied, PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
             return
         if run_id:
             st.success(f"Started: {label}. It runs in the background; press Refresh in a minute.")
@@ -4274,7 +4885,7 @@ def _pipe_request(m: AppModel, pid: str, kind: str, params: dict[str, Any], done
         with st.spinner("Recording your approval…"):
             run_id = m.request_pipeline_action(pid, kind, params)
     except Exception as e:  # role and state checks explain themselves
-        st.error(str(e))
+        st.error(_err(e))
         return
     if run_id:
         _done(done)
@@ -4371,10 +4982,13 @@ def pipelines_screen() -> None:
         diff_tab, code_tab, checks_tab, sched_tab = st.tabs(
             ["What changed", "Code", "Checks", "Schedule and cost"]
         )
+        code = m.pipeline_code(pid)
+        if code["withheld"]:
+            st.info(code["withheld"], icon=":material/visibility_off:")
         with diff_tab:
-            _diff_view(str(art.get("diff_text") or "") if art else "")
+            _diff_view(code["diff"])
         with code_tab:
-            _files_view(m, pid, m.pipeline_files(pid), key=pid)
+            _files_view(m, pid, code["files"], key=pid)
         with checks_tab:
             st.caption(
                 "Rows that break an error-level rule are kept aside in a quarantine table by default, so data "
@@ -4490,10 +5104,8 @@ def pipelines_screen() -> None:
             )
             if m.can_run_jobs() and st.button("Resume the schedule", key=f"unpause_{pid}", type="primary"):
                 _pipe_request(m, pid, "unpause", {}, "Resuming once the source check passes.")
-        c1, _ = st.columns([1, 4])
-        with c1:
-            if st.button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
-                st.rerun()
+        if button_row(f"pref_{pid}").button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
+            st.rerun()
         st.markdown("**Runs**")
         runs = d["runs"]
         df = _df(
@@ -4534,11 +5146,9 @@ def pipelines_screen() -> None:
             with st.expander(f"{label} · {inc.get('summary') or inc['kind']}"):
                 st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
                 st.write(f"What to do: {inc.get('suggested_action') or '-'}")
-                cols = st.columns(4)
-                for i, nxt in enumerate(INCIDENT_NEXT.get(str(inc["status"]), [])):
-                    if cols[i].button(
-                        INCIDENT_ACTION[nxt], key=f"pinc_{inc['incident_id']}_{nxt}"
-                    ) and _guard(m.set_incident, inc["incident_id"], nxt):
+                row = button_row(f"pinc_{inc['incident_id']}")
+                for nxt in INCIDENT_NEXT.get(str(inc["status"]), []):
+                    if _incident_action(m, row, inc, nxt, f"pinc_{inc['incident_id']}_{nxt}"):
                         st.rerun()
         if d["drift"]:
             st.markdown("**Changed outside Gaia**")
@@ -4547,16 +5157,16 @@ def pipelines_screen() -> None:
                 with st.container(border=True):
                     st.markdown(f"Someone edited the code running in **{env}**.")
                     if m.can_run_jobs():
-                        a, b = st.columns(2)
+                        row = button_row(f"drift_{ev['drift_id']}")
                         git_prod = env == "prod" and d["mode"] == "git"
-                        if a.button(
+                        if row.button(
                             "Restore the approved code",
                             key=f"restore_{ev['drift_id']}",
                             disabled=git_prod,
                             help="In git mode, revert the change in your repository." if git_prod else None,
                         ):
                             _pipe_request(m, pid, "restore", {"drift_id": ev["drift_id"]}, "Restoring.")
-                        if b.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
+                        if row.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
                             _pipe_request(m, pid, "keep", {"drift_id": ev["drift_id"]}, "Keeping the edit.")
         _full_refresh(m, pid, d)
         if d["requests"]:
@@ -4594,16 +5204,16 @@ def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
         )
         env = st.radio("Where", ["dev", "prod"], horizontal=True, key=f"fr_env_{pid}")
         note = st.text_input("Why", key=f"fr_note_{pid}")
-        a, b = st.columns(2)
+        row = button_row(f"fr_{pid}")
         losing = sorted(set(pick) & locked)
         if (
             losing
             and m.can_approve_history_loss()
-            and a.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
+            and row.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
             and _guard(m.approve_refresh_history, pid, losing, note)
         ):
             _done("Recorded. An engineer can run the refresh now.")
-        if m.can_run_jobs() and b.button(
+        if m.can_run_jobs() and row.button(
             "Run the full refresh", key=f"fr_run_{pid}", type="primary", disabled=not pick or not note.strip()
         ):
             _pipe_request(
@@ -4613,6 +5223,298 @@ def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
                 {"datasets": pick, "env": env, "note": note},
                 "Full refresh requested.",
             )
+
+
+def _masking_card(m: AppModel) -> None:
+    """Masking off only with a reason and a time limit, and back on by hand or at expiry (D-150)."""
+    ms = m.masking_state()
+    with st.container(border=True):
+        st.markdown("**Masking**")
+        if ms.get("on", True):
+            st.caption(
+                "Personal data is masked before it is shown, stored or sent to the model. Turning masking off "
+                "needs a reason and a time limit; it turns back on by itself and every page shows a banner."
+            )
+            reason = st.text_area("Why masking needs to be off (required)", key="mk_reason")
+            top = int(ms.get("max_hours") or 24)
+            hours = st.number_input("Turn back on after (hours)", 1, top, min(24, top), key="mk_hours")
+            ok = st.checkbox("I have approval to show personal data unmasked", key="mk_ok")
+            if (
+                button_row("mk-off").button(
+                    "Turn masking off", type="primary", disabled=not (ok and reason.strip())
+                )
+                and _guard(m.turn_masking_off, reason, float(hours)) is not None
+            ):
+                _RUN.clear()
+                st.rerun()
+        else:
+            st.warning(
+                f"Masking is off until {_when(ms.get('expires_at'))}: {ms.get('reason')} "
+                f"(turned off by {ms.get('actor')})."
+            )
+            note = st.text_input("Note (optional)", key="mk_on_note")
+            if (
+                button_row("mk-on").button("Turn masking back on", type="primary")
+                and _guard(m.turn_masking_on, note) is not None
+            ):
+                _RUN.clear()
+                st.rerun()
+        with st.expander("Recent masking windows"):
+            _table(
+                _df(
+                    m.masking_windows(),
+                    ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"],
+                ),
+                empty="Masking hasn't been turned off.",
+            )
+
+
+# --- Audit (auditors and admins, D-144..D-147) --------------------------------------------------------
+AUDIT_ENTITY_TYPES = ["job", "module", "settings", "role", "audit_chain", "archive", "audit", "cli", "app"]
+AUDIT_CHANNELS = ["app", "cli", "job", "system"]
+AUDIT_OUTCOMES = ["done", "failed", "attempt", "succeeded", "error", "running"]
+
+
+def _audit_filters(m: AppModel) -> dict[str, Any]:
+    """The filter card; values kept in session state so each source shows the same filter."""
+    import datetime as dt
+
+    today = pd.Timestamp.now(tz="UTC").date()
+    f = st.session_state.setdefault("audit_f", {})
+    any_ = "Any"
+    with st.container(border=True):
+        a, b, c = st.columns(3)
+        since = a.date_input("From (UTC)", f.get("since") or today - dt.timedelta(days=30), key="audit_since")
+        until = b.date_input("To (UTC)", f.get("until") or today, key="audit_until")
+        actor = c.text_input("Person", f.get("actor", ""), key="audit_actor", placeholder="name or email")
+        a, b, c = st.columns(3)
+        action = a.text_input(
+            "Action", f.get("action", ""), key="audit_action", placeholder="approve or platform:*"
+        )
+        kinds = [any_, *ITEM_TYPES, *AUDIT_ENTITY_TYPES]
+        item_type = b.selectbox(
+            "Item type",
+            kinds,
+            index=kinds.index(f["item_type"]) if f.get("item_type") in kinds else 0,
+            key="audit_type",
+            format_func=lambda k: k if k == any_ else KIND_LABEL.get(k, k.replace("_", " ").capitalize()),
+        )
+        item_id = c.text_input("Item id", f.get("item_id", ""), key="audit_item")
+        a, b, c = st.columns(3)
+        chans = [any_, *AUDIT_CHANNELS]
+        channel = a.selectbox("Channel", chans, key="audit_channel")
+        mods = [any_, "core", *[x for x in m.installed() if x != "core"]]
+        module = b.selectbox("Module", mods, key="audit_module")
+        outs = [any_, *AUDIT_OUTCOMES]
+        outcome = c.selectbox("Outcome", outs, key="audit_outcome")
+        left = button_row("audit-filters")
+        if left.button("Clear filters", icon=":material/filter_alt_off:"):
+            for k in [k for k in st.session_state if str(k).startswith("audit_") and k != "audit_src"]:
+                del st.session_state[k]
+            st.session_state["audit_f"] = {}
+            st.rerun()
+    out = {
+        "since": since if isinstance(since, dt.date) else None,
+        "until": until if isinstance(until, dt.date) else None,
+        "actor": actor.strip(),
+        "action": action.strip(),
+        "item_type": "" if item_type == any_ else item_type,
+        "item_id": item_id.strip(),
+        "channel": "" if channel == any_ else channel,
+        "module": "" if module == any_ else module,
+        "outcome": "" if outcome == any_ else outcome,
+    }
+    st.session_state["audit_f"] = out
+    return out
+
+
+def _audit_source(m: AppModel, src: str, label: str, f: dict[str, Any]) -> None:
+    """One audit source: facts, the page of rows, the pager and the downloads."""
+    st_key = f"audit_pg_{src}"
+    state = st.session_state.setdefault(st_key, {"page": 1, "size": 50, "sort": None, "desc": True})
+    try:
+        res = m.audit_view(src, f, state["page"], state["size"], state["sort"], state["desc"])
+    except ValueError as e:
+        st.error(_err(e))
+        return
+    except Exception as e:  # the view couldn't be logged: nothing is shown (fails closed)
+        st.error(
+            f"Couldn't record this view, so nothing is shown. An admin may need to finish setup. ({_err(e)})"
+        )
+        return
+    esc = html.escape
+    facts = [
+        ("Rows", f"{res['total']:,}"),
+        ("From", f"{f['since']} (UTC)" if f.get("since") else "Any time"),
+        ("To", f"{f['until']} (UTC)" if f.get("until") else "Now"),
+        ("Latest", _when(res["last_at"]) if res.get("last_at") else "-"),
+    ]
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(f"<div><span>{esc(k)}</span><b>{esc(v)}</b></div>" for k, v in facts)
+        + "</div>"
+    )
+    rows = [
+        {k: (json.dumps(v, default=str) if isinstance(v, dict | list) else v) for k, v in r.items()}
+        for r in res["rows"]
+    ]
+    _table(pd.DataFrame(rows), empty=f"No {label.lower()} match these filters.", hide_index=True)
+    left, right = button_row(f"audit-pager-{src}", right=True)
+    if left.button(
+        "Previous", key=f"{st_key}_prev", icon=":material/chevron_left:", disabled=res["page"] <= 1
+    ):
+        state["page"] = max(1, res["page"] - 1)
+        st.rerun()
+    left.markdown(f"Page {res['page']} of {res['pages']}")
+    if left.button(
+        "Next", key=f"{st_key}_next", icon=":material/chevron_right:", disabled=res["page"] >= res["pages"]
+    ):
+        state["page"] = res["page"] + 1
+        st.rerun()
+    with left.popover("Sort", icon=":material/sort:"):
+        cols = [
+            c
+            for c in res["columns"]
+            if c.endswith("_at")
+            or c in ("actor", "action", "outcome", "status", "level", "job", "purpose", "what")
+        ]
+        sort = st.selectbox("Sort by", ["(time)", *cols], key=f"{st_key}_sort")
+        desc = st.toggle("Newest first", value=state["desc"], key=f"{st_key}_desc")
+        size = st.segmented_control(
+            "Rows per page", [25, 50, 100], default=state["size"], key=f"{st_key}_size"
+        )
+        new = {"sort": None if sort == "(time)" else sort, "desc": desc, "size": int(size or 50)}
+        if any(state[k] != v for k, v in new.items()):
+            state.update(new, page=1)
+            st.rerun()
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    for fmt, mime in (("csv", "text/csv"), ("json", "application/json")):
+        _download(
+            right,
+            f"Download {fmt.upper()}",
+            lambda fmt=fmt: m.audit_download(src, f, fmt),
+            f"gaia_audit_{src}_{stamp}.{fmt}",
+            mime,
+            key=f"{st_key}_dl_{fmt}",
+            icon=":material/download:",
+            help="Every matching row (no data values). The download is logged with its sha256.",
+        )
+    openable = [
+        r for r in res["rows"] if r.get("entity_type") in ITEM_TYPES and r.get("entity_id") not in (None, "")
+    ]
+    if openable:
+        pick_row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+        choices = list(dict.fromkeys((str(r["entity_type"]), str(r["entity_id"])) for r in openable))
+        pick = pick_row.selectbox(
+            "Open an item",
+            choices,
+            format_func=lambda x: f"{KIND_LABEL.get(x[0], x[0])} · {x[1]}",
+            key=f"{st_key}_open",
+            width=420,
+        )
+        if pick_row.button("Open", key=f"{st_key}_open_btn"):
+            _open_item(pick[0], pick[1])
+
+
+def _audit_integrity(m: AppModel) -> None:
+    try:
+        d = m.audit_integrity()
+    except Exception as e:
+        st.error(f"Couldn't record this view, so nothing is shown. ({_err(e)})")
+        return
+    esc = html.escape
+    lv = d.get("last_verify") or {}
+    seals = d.get("seals") or {}
+    ms = d.get("masking") or {}
+    seal_hash = str(lv.get("last_seal_hash") or seals.get("seal_hash") or "")
+    facts = [
+        (
+            "Last check",
+            ("Passed" if lv.get("passed") else f"Failed: {lv.get('problems', '?')} problem(s)")
+            if lv
+            else "Not run yet",
+            _when(lv.get("at")) if lv else "",
+        ),
+        (
+            "Seals",
+            f"{seals.get('count', 0)}",
+            f"to {_when(seals.get('to_at'))}" if seals.get("to_at") else "",
+        ),
+        ("Last seal hash", seal_hash[:12] + "…" if seal_hash else "-", seal_hash),
+        ("Legal hold", "On" if d.get("legal_hold") else "Off", ""),
+        (
+            "Masking",
+            "On" if ms.get("on", True) else "Off",
+            "" if ms.get("on", True) else f"until {_when(ms.get('expires_at'))}",
+        ),
+        ("Unconfirmed changes", str(len(d.get("unconfirmed") or [])), ""),
+    ]
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(
+            f"<div><span>{esc(k)}</span><b>{esc(v)}</b>"
+            + (f"<small>{esc(x)}</small>" if x else "")
+            + "</div>"
+            for k, v, x in facts
+        )
+        + "</div>"
+    )
+    st.markdown("**Open findings**")
+    _table(_df(d.get("open_findings") or [], ["kind", "table", "subject", "detail"]), empty="None.")
+    st.markdown("**Accepted findings**")
+    _table(_df(d.get("accepted") or [], ["kind", "table", "detail", "acked_by", "acked_at"]), empty="None.")
+    st.markdown("**Unconfirmed changes and platform writes**")
+    _table(_df(d.get("unconfirmed") or [], ["kind", "detail"]), empty="None.")
+    st.markdown("**Daily archive**")
+    _table(
+        _df(
+            d.get("archive") or [],
+            ["table", "archived_to", "rows", "last_status", "last_at", "manifest_sha256"],
+        ),
+        empty="Not archived yet.",
+    )
+    st.markdown("**Masking windows**")
+    _table(
+        _df(
+            ms.get("windows") or [], ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"]
+        ),
+        empty="Masking hasn't been turned off.",
+    )
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    _download(
+        button_row("audit-integrity-dl"),
+        "Download JSON",
+        lambda: m.audit_download("integrity", {}, "json"),
+        f"gaia_audit_integrity_{stamp}.json",
+        "application/json",
+        key="audit_integrity_dl",
+        icon=":material/download:",
+    )
+
+
+def audit_screen() -> None:
+    m = _model()
+    _header(
+        "Admin",
+        "Audit",
+        "Who did what, when, and through which channel. Times are UTC. The audit log never shows data values.",
+    )
+    if not m.can_audit():
+        with contextlib.suppress(PermissionError):
+            m.audit_view("changes", {})  # writes the denied:audit_view row
+        st.info("Only auditors and admins see the audit log.")
+        return
+    if m.read_only():
+        st.html('<span class="gaia-ro">Read only</span>')
+    f = _audit_filters(m)
+    sources = m.audit_sources()
+    labels = [*sources.values(), "Integrity"]
+    pick = st.segmented_control("Show", labels, default=labels[0], key="audit_src") or labels[0]
+    if pick == "Integrity":
+        _audit_integrity(m)
+        return
+    src = next(k for k, v in sources.items() if v == pick)
+    _audit_source(m, src, pick, f)
 
 
 SCREEN_FNS = {
@@ -4628,6 +5530,7 @@ SCREEN_FNS = {
     "Mapping workbench": mapping_workbench,
     "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
+    "Audit": audit_screen,
     "Settings": settings,
     "Help": help_screen,
 }
@@ -4656,7 +5559,7 @@ NAV = {  # D-096: outcome first; Build follows engagement order
         ("KPI library", ":material/monitoring:"),
     ],
     "Browse": [("Asset", ":material/table_chart:")],
-    "Admin": [("Settings", ":material/tune:"), ("Help", ":material/help:")],
+    "Admin": [("Audit", ":material/policy:"), ("Settings", ":material/tune:"), ("Help", ":material/help:")],
 }
 TITLES = {"Asset": "Tables", "Mapping workbench": "Mapping", "Quality": "Data quality"}
 
@@ -4670,6 +5573,9 @@ def _sidebar(m: AppModel) -> None:
             + "</div>",
             unsafe_allow_html=True,
         )
+        if m.read_only():
+            st.caption("Auditor: read only. Nothing can be changed from this account.")
+            return
         from gaia.ui.intent import focus_switcher
 
         focus_switcher(m)
@@ -4688,26 +5594,55 @@ def main() -> None:
     _RUN.clear()
     try:
         m = _model()
+    except PermissionError as e:  # no signed-in user
+        st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
+        st.error(_err(e))
+        with contextlib.suppress(Exception):  # logging must not hide the message
+            _signin_denied(_gaia(), _session_id(), str(e))
+        return
+    with audit_context.bind(m.audit_context(audit_context.new_id())):  # one request per rerun (D-111)
+        _page(m)
+
+
+def _page(m: AppModel) -> None:
+    try:
         if not m.setup_done():
             _finish_setup()
             return
         visible = set(m.screens())
     except PermissionError as e:
         st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
-        st.error(str(e))
+        st.error(_err(e))
         return
     _sidebar(m)
+    # The default page is served at "/" only, so a read-only user's Audit page gets a landing that
+    # forwards to it and keeps /audit routable.
+    home = "" if m.read_only() else "Home"
     nav: dict[str, list[Any]] = {}
     for group, pages in NAV.items():
         for name, icon in pages:
-            if name not in visible:
+            # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
+            hidden = name == "Audit" and name not in visible
+            if name not in visible and not hidden:
                 continue
             PAGES[name] = st.Page(
                 SCREEN_FNS[name],
                 title=TITLES.get(name, name),
                 icon=icon,
                 url_path=name.lower().replace(" ", "-"),
-                default=name == "Home",
+                default=name == home,
+                visibility="hidden" if hidden else "visible",
             )
             nav.setdefault(group, []).append(PAGES[name])
+    if not home and "Audit" in PAGES:
+        nav.setdefault("Admin", []).insert(
+            0,
+            st.Page(
+                lambda: st.switch_page(PAGES["Audit"]),
+                title="Start",
+                url_path="start",
+                default=True,
+                visibility="hidden",
+            ),
+        )
     st.navigation(nav, expanded=True).run()  # show every page; the default hides past 10

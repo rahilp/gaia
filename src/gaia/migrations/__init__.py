@@ -43,8 +43,9 @@ def list_migrations(dialect: str, module: str) -> list[Migration]:
             found.append(Migration(module, int(m.group(1)), p))
     found.sort(key=lambda m: m.number)
     numbers = [m.number for m in found]
-    if numbers != list(range(1, len(numbers) + 1)):
-        raise ValueError(f"migrations for {module} must be numbered 0001.. without gaps: {numbers}")
+    # Gaps are allowed so parallel branches can reserve number ranges (D-141); repeats and a missing 0001 aren't.
+    if len(set(numbers)) != len(numbers) or (numbers and numbers[0] != 1):
+        raise ValueError(f"migrations for {module} must start at 0001 and never repeat a number: {numbers}")
     return found
 
 
@@ -75,12 +76,36 @@ def apply_migrations(store: StateStore, module: str, *, actor: str = "gaia-setup
     for mig in list_migrations(store.dialect, module):
         if mig.number <= have:
             continue
-        store.execute_script(mig.path.read_text())
+        sql = mig.path.read_text()
+        try:
+            store.execute_script(sql)
+        except Exception as e:
+            _explain_audit_permission(store, mig, sql, e)
+            raise
         applied.append(mig.name)
         have = mig.number
     if applied or not store.select("gaia_install", {"module": module}):
         _record(store, module, have, actor)
     return applied
+
+
+def _explain_audit_permission(store: StateStore, mig: Migration, sql: str, e: Exception) -> None:
+    """With a separate audit schema (D-105) only its admin group may change the audit tables."""
+    routed = getattr(store, "is_routed", None)
+    audit = getattr(store, "audit_schema", None)
+    text = str(e).upper()
+    if not (callable(routed) and audit and ("PERMISSION" in text or "INSUFFICIENT" in text)):
+        return
+    if not any(routed(t) for t in _TABLE_RE.findall(sql)):
+        return
+    owner = getattr(store, "audit_owner", "") or "the audit admin group"
+    raise RuntimeError(
+        f"Migration {mig.name} changes audit tables in {'.'.join(audit)}, which only {owner} can change. "
+        f"Run `gaia --config ... setup core` as a member of {owner}, then run gaia-core-setup again."
+    ) from e
+
+
+_TABLE_RE = re.compile(r"\$\{catalog\}\.\$\{schema\}\.(\w+)")
 
 
 def _record(store: StateStore, module: str, version: int, actor: str) -> None:

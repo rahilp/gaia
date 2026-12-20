@@ -126,8 +126,13 @@ def test_modules_install_and_remove_with_confirmation(g, admin) -> None:
         admin.module_action("mapping", "uninstall", confirm="yes")
     with pytest.raises(ValueError, match='type "purge mapping"'):
         admin.module_action("mapping", "uninstall", purge=True, confirm="mapping")
-    admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping")
-    assert g.runtime.triggered[-1] == ("gaia-mapping-teardown", {"purge": "true"})
+    with pytest.raises(ValueError, match="Say why"):
+        admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping")
+    admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping", reason="test cleanup")
+    assert g.runtime.triggered[-1] == (
+        "gaia-mapping-teardown",
+        {"purge": "true", "reason": "test cleanup", "requested_by": admin.actor.name},
+    )
     with pytest.raises(ValueError):
         admin.module_action("core", "uninstall", confirm="core")
     actions = {a["action"] for a in g.store.select("gaia_audit_log", {"entity_type": "module"})}

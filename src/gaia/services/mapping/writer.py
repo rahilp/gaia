@@ -11,12 +11,15 @@ import uuid
 from typing import Any
 
 from gaia.adapters.base import Row
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import load_project, source_meanings
+from gaia.services.platform_writes import platform_write
 
 WRITER = "gaia:map-writer"
 
@@ -55,8 +58,21 @@ def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
     )
 
 
-def flow_back_meanings(g: Gaia, project_id: str, target: AssetRef, approver: str) -> list[Row]:
-    """Approved mappings + the target model become approved meanings of the target's columns."""
+def flow_back_meanings(
+    g: Gaia, project_id: str, target: AssetRef, approver: str, artifact: Row | None = None
+) -> list[Row]:
+    """Approved mappings + the target model become approved meanings of the target's columns. They are derived
+    items (D-132): reviewed by the writer service, naming the artifact approval they follow."""
+    src = (
+        ai_lineage.ref("map_artifact", str(artifact["artifact_id"]), artifact["version"])
+        if artifact is not None
+        else None
+    )
+    follows = (
+        f"follows map artifact {artifact['artifact_id']} v{artifact['version']} approved by {approver}"
+        if artifact is not None
+        else f"approved with the mapping artifact by {approver}"
+    )
     project = load_project(g, project_id)
     maps = {
         str(m["target_column"]).lower(): m
@@ -119,9 +135,9 @@ def flow_back_meanings(g: Gaia, project_id: str, target: AssetRef, approver: str
             "proposed_at": items.now(),
             "assigned_role": Role.ENGINEER.value,
             "assigned_to": None,
-            "reviewer": approver,
+            "reviewer": WRITER,
             "reviewed_at": items.now(),
-            "review_note": "approved with the mapping artifact",
+            "review_note": follows,
             "published_at": None,
             "published_hash": None,
             "publish_error": None,
@@ -142,6 +158,7 @@ def flow_back_meanings(g: Gaia, project_id: str, target: AssetRef, approver: str
                 actor=WRITER,
                 actor_type=ActorType.SERVICE,
                 action="propose:mapping",
+                lineage=ai_lineage.Lineage(None, src),
             )
         )
     return written
@@ -193,16 +210,26 @@ def propose_target_rules(g: Gaia, project_id: str, target: AssetRef, owner: str)
     drafts = manual_drafts(
         target_rules(project.model), "target_model", f"from target model {project.name}", 0.9
     )
-    propose(
-        g,
-        target,
-        g.collector.describe(target),
-        drafts,
-        proposed_by=f"mapping:{project.name}",
-        owner=owner,
-        stats=stats,
+    version = next(
+        (r.get("version") for r in g.store.select("gaia_map_projects", {"project_id": project_id})), None
     )
+    with ai_lineage.derived_from(f"map_project:{project_id}:v{version or 1}"):
+        propose(
+            g,
+            target,
+            g.collector.describe(target),
+            drafts,
+            proposed_by=f"mapping:{project.name}",
+            owner=owner,
+            stats=stats,
+        )
     return stats.proposed
+
+
+def _sha(text: str | None) -> str | None:
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest() if text is not None else None
 
 
 def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
@@ -212,29 +239,64 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
     if row["validation_status"] != "passed":
         raise ArtifactNotWritable(f"artifact {row['artifact_id']} failed validation; regenerate it")
     target = AssetRef.parse(str(row["target_object"]))
-    try:
-        from gaia.services.mapping.target import BATCH
+    from gaia.services.mapping.target import BATCH
 
-        g.engine.write_target(
-            target,
-            str(report["select_sql"]).replace(BATCH, str(uuid.uuid4())),
-            str(row["write_mode"]),
-            list(report.get("business_keys") or []),
-            columns=list(report.get("columns") or []) or None,
-            create_columns=list(report.get("create_columns") or []) or None,
-        )
+    batch = str(uuid.uuid4())
+    mode = str(row["write_mode"])
+    try:
+        exists = g.engine.table_exists(target)
+        with platform_write(
+            g.store,
+            actor=WRITER,
+            entity_type="map_artifact",
+            entity_id=str(row["artifact_id"]),
+            op="write_target",
+            target={"object": target.asset_id, "kind": "table", "mode": mode, "version": row["version"]},
+            before={"exists": exists},
+            intended={"mode": mode, "batch_id": batch, "inputs_hash": report.get("inputs_hash")},
+        ) as w:
+            w.note(mode=mode, batch_id=batch)
+            res = g.engine.write_target(
+                target,
+                str(report["select_sql"]).replace(BATCH, batch),
+                mode,
+                list(report.get("business_keys") or []),
+                columns=list(report.get("columns") or []) or None,
+                create_columns=list(report.get("create_columns") or []) or None,
+            )
+            if res is not None:
+                d = res.as_dict()
+                w.note(
+                    **{k: v for k, v in d.items() if k not in ("mode", "version_after")},
+                    table_version_after=d.get("version_after"),
+                )
         project = load_project(g, str(row["project_id"]))
         if project.model.description and not project.model.existing_table:  # never retitle a customer table
-            g.publisher.set_table_comment(target, project.model.description)
+            live = g.publisher.get_table_comment(target)
+            with platform_write(
+                g.store,
+                actor=WRITER,
+                entity_type="map_artifact",
+                entity_id=str(row["artifact_id"]),
+                op="set_table_comment",
+                target={"object": target.asset_id, "kind": "table_comment"},
+                before={"comment": live},
+                intended={"comment_sha256": _sha(project.model.description)},
+            ) as cw:
+                g.publisher.set_table_comment(target, project.model.description)
+                cw.note(comment_sha256=_sha(project.model.description))
     except Exception as e:
-        g.store.update(
-            "gaia_map_artifacts",
-            {"publish_error": str(e)[:1000]},
-            {"artifact_id": row["artifact_id"], "version": row["version"]},
+        items.set_fields(
+            g.store,
+            "map_artifact",
+            row,
+            {"publish_error": scrub_error(e, 1000)},
+            actor=WRITER,
+            action="publish_error",
         )
         if stats is not None:
             stats.failed += 1
-            stats.errors.append(f"{row['target_object']}: {e}")
+            stats.errors.append(f"{row['target_object']}: {scrub_error(e, 500)}")
         return row
     owner = next(
         (
@@ -247,7 +309,7 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
     _register_asset(g, target, owner)
     from gaia.services.publish import publish_item
 
-    for m in flow_back_meanings(g, str(row["project_id"]), target, str(row.get("reviewer") or WRITER)):
+    for m in flow_back_meanings(g, str(row["project_id"]), target, str(row.get("reviewer") or WRITER), row):
         publish_item(g, "column_meaning", m)
     if "quality" in items.installed_modules(g.store):
         propose_target_rules(g, str(row["project_id"]), target, owner)

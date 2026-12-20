@@ -95,9 +95,11 @@ def _ask_model(g: Any, cat: Catalog, text: str, res: Resolution) -> Goal | None:
     ctx = context(cat, text, res)
     allowed = {c["ref"] for c in ctx["candidates"]}
     try:
-        out: IntentResponse = g.gateway(run_id=None, module="core").complete_json(
+        gateway = g.gateway(run_id=None, module="core")
+        out: IntentResponse = gateway.complete_json(
             "intent", templates.render("intent", ctx), IntentResponse, max_tokens=400
         )
+        call = getattr(gateway, "last_call", None)
     except Exception as e:  # budget, endpoint down, bad output: keywords still work
         log.info("intent model unavailable, using keywords: %s", e)
         return None
@@ -121,4 +123,5 @@ def _ask_model(g: Any, cat: Catalog, text: str, res: Resolution) -> Goal | None:
         confidence=float(out.confidence),
         clarification=out.clarification if gt == GoalType.UNCLEAR else None,
         dropped=dropped,
+        ai_call_id=call.call_id if call else None,
     )

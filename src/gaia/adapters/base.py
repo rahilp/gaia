@@ -54,6 +54,36 @@ class StateStore(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class WriteResult:
+    """What a mapping write did (D-130): row counts and the table version, where the engine knows them."""
+
+    mode: str
+    created: bool | None = None
+    rows_written: int | None = None
+    rows_inserted: int | None = None
+    rows_updated: int | None = None
+    rows_deleted: int | None = None
+    rows_after: int | None = None
+    version_before: int | None = None
+    version_after: int | None = None
+    operation: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+@dataclass(frozen=True)
+class PlatformChange:
+    """One change to a platform object, from its history (D-137)."""
+
+    actor: str | None
+    at: str | None
+    kind: str  # comment | tag | metric_view | other
+    source: str  # local_audit | delta_history:column | delta_history:table | uc_audit:table
+    scope: str = "table"  # column | table
+
+
 @runtime_checkable
 class Engine(Protocol):
     """Runs read-only Spark SQL against customer data (profiling, dry runs, validation)."""
@@ -75,7 +105,7 @@ class Engine(Protocol):
         *,
         columns: list[str] | None = None,
         create_columns: list[str] | None = None,
-    ) -> None:
+    ) -> WriteResult | None:
         """Create or update a mapping target from ``select_sql`` (``mode``: view, table, merge on ``keys``, or
         append). ``columns`` names the columns written, so an existing table may have more; ``create_columns``
         are column definitions for a table that must be created before it's loaded (an identity column).

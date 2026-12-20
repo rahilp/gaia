@@ -52,3 +52,52 @@ def notify_review(g: Gaia, since: str, *, sender: Sender | None = None) -> bool:
 
 def after_job(g: Gaia, started: Any, sender: Sender | None = None) -> None:
     notify_review(g, started.isoformat() if hasattr(started, "isoformat") else str(started), sender=sender)
+
+
+def audit_ack_notice(g: Gaia, accepted: list[Any], *, sender: Sender | None = None) -> bool:
+    """Audit findings accepted since the last check (D-104): an outside record of every acknowledgement."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url or not accepted:
+        return False
+    lines = [f"GAIA audit: {len(accepted)} finding(s) were accepted since the last check."]
+    lines += [f"- {f.detail} Accepted by {f.acked_by}." for f in accepted[:5]]
+    if len(accepted) > 5:
+        lines.append(f"- and {len(accepted) - 5} more: run `gaia audit-verify` for the list.")
+    try:
+        (sender or post_json)(url, {"text": "\n".join(lines)})
+        return True
+    except Exception as e:
+        log.warning("audit notice failed: %s", e)
+        return False
+
+
+def audit_alert(g: Gaia, result: Any, *, sender: Sender | None = None) -> bool:
+    """A failed audit check (D-104) to the review webhook, with the latest seal hash as an outside copy."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url:
+        return False
+    bad = result.failures
+    lines = [f"GAIA audit check failed: {len(bad)} problem(s)."]
+    lines += [f"- {f.detail}" for f in bad[:5]]
+    if len(bad) > 5:
+        lines.append(f"- and {len(bad) - 5} more: run `gaia audit-verify` for the list.")
+    lines.append(f"Latest seal: {result.last_seal_hash}")
+    try:
+        (sender or post_json)(url, {"text": "\n".join(lines)})
+        return True
+    except Exception as e:  # a notification never hides the failure: the run still fails
+        log.warning("audit alert failed: %s", e)
+        return False
+
+
+def critical(g: Gaia, text: str, *, sender: Sender | None = None) -> bool:
+    """A critical platform problem (D-131) to the review webhook when no incident table can carry it."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url:
+        return False
+    try:
+        (sender or post_json)(url, {"text": f"GAIA critical: {text}"})
+        return True
+    except Exception as e:
+        log.warning("critical alert failed: %s", e)
+        return False

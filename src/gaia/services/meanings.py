@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
@@ -15,6 +16,8 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+from gaia.services.history import profile_evidence
+from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
@@ -35,6 +38,8 @@ class InferStats:
     ai_failed: int = 0
     pending_ai: int = 0
     llm_calls: int = 0
+    descriptions_drafted: int = 0
+    description_calls: int = 0  # kept apart from llm_calls, which counts column meaning calls
     budget_exhausted: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -194,6 +199,7 @@ def infer_table(
         for r in current.values()
         if r["status"] in APPROVED
     }
+    verdicts = Sensitivity(g).for_schema(packet.schema_)
     size = max(1, cfg.llm.max_columns_per_call)
     table_named = False
     for i in range(0, len(todo), size):
@@ -201,8 +207,8 @@ def infer_table(
         if budget_exhausted:
             _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, "token budget reached", stats)
             continue
-        ctx = prompt_context(packet, cfg.privacy, batch, approved_types)
-        prompt = render(PURPOSE, ctx)
+        ctx = prompt_context(packet, cfg.privacy, batch, approved_types, verdicts)
+        prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
             stats.llm_calls += 1
@@ -227,17 +233,18 @@ def infer_table(
                 "model skipped the column",
                 stats,
             )
-        for col in batch:
-            p = got.get(col.lower())
-            if p is None:
-                continue
-            row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
-            write(col, row, "propose:ai", ActorType.AI)
-            stats.columns_proposed += 1
-            if row["status"] == Status.NEEDS_OWNER.value:
-                stats.needs_owner += 1
-        if not table_named:
-            table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):  # D-132
+            for col in batch:
+                p = got.get(col.lower())
+                if p is None:
+                    continue
+                row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
+                write(col, row, "propose:ai", ActorType.AI)
+                stats.columns_proposed += 1
+                if row["status"] == Status.NEEDS_OWNER.value:
+                    stats.needs_owner += 1
+            if not table_named:
+                table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
     if not table_named and unnamed and not budget_exhausted:
         _name_only(g, gateway, packet, current, owner, stats)
         budget_exhausted = stats.budget_exhausted
@@ -263,7 +270,13 @@ def _name_only(
         if r["status"] in APPROVED
     }
     cols = [c.name for c in packet.schema_.columns][: max(1, g.cfg.llm.max_columns_per_call)]
-    prompt = render(PURPOSE, prompt_context(packet, g.cfg.privacy, cols, approved_types))
+    prompt = render(
+        PURPOSE,
+        prompt_context(
+            packet, g.cfg.privacy, cols, approved_types, Sensitivity(g).for_schema(packet.schema_)
+        ),
+        manifest_extra=profile_evidence(g, [packet.schema_.asset.asset_id]),
+    )
     try:
         resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
         stats.llm_calls += 1
@@ -273,7 +286,8 @@ def _name_only(
     except AIFailed as e:
         stats.errors.append(f"{packet.schema_.asset.asset_id} table name: {e}")
         return
-    _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
+    with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+        _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
 
 
 TABLE_KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -419,10 +433,19 @@ def infer_meanings(
     where: dict[str, Any] = {"in_scope": True}
     if asset_ids:
         where["asset_id"] = asset_ids
+    done: list[str] = []
     for row in g.store.select("gaia_assets", where, order_by="asset_id"):
         try:
             infer_table(g, gateway, row, force=force, schemas=schemas, stats=stats)
+            done.append(str(row["asset_id"]))
         except Exception as e:  # keep going: one bad table must not stop the run
             log.exception("inference failed for %s", row["asset_id"])
             stats.errors.append(f"{row['asset_id']}: {e}")
+    if not stats.budget_exhausted:  # after the meanings: the description is written from them (D-140)
+        from gaia.services.table_descriptions import draft_descriptions
+
+        d = draft_descriptions(g, gateway, done, force=force)
+        stats.descriptions_drafted, stats.description_calls = d.drafted, d.llm_calls
+        stats.budget_exhausted = d.budget_exhausted
+        stats.errors += d.errors
     return stats

@@ -14,6 +14,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, query_usage
 from gaia.services.mapping.project import Project, source_meanings
+from gaia.services.masking import Sensitivity
 from gaia.services.profiling import _q, profile_from_rows
 
 KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -209,9 +210,12 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
     names = [c for c, t in types.items() if str(t).lower().startswith(("string", "varchar", "char"))]
     ra = (aliases or {}).get(e.right_asset, "r")
     key_cols = {rc.lower() for _, rc in keys}
+    sens = Sensitivity(g)
     best: dict[str, Any] | None = None
     for col in names:
         if col.lower() in key_cols:
+            continue
+        if sens.verdict(e.right_asset, col).sensitive:  # the filter would have to keep a raw value (D-119)
             continue
         top = g.engine.sql(
             f"SELECT {_q(col)} AS v, COUNT(*) AS n FROM {rt} WHERE {_q(col)} IS NOT NULL "

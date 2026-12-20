@@ -10,7 +10,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, TableSchema
 from gaia.domain.mapping import TargetColumn
-from gaia.llm.gateway import LLMGateway
+from gaia.llm.gateway import LLMGateway, embed_logged
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.profiling import profile_from_rows
@@ -207,7 +207,16 @@ def retrieve(
     targets = project.model.columns
     t_texts = [f"{c.name.replace('_', ' ')}: {c.description or ''}" for c in targets]
     try:
-        vecs = gateway.embed(t_texts + [s.text for s in sources])
+        vecs = embed_logged(
+            gateway,
+            t_texts + [s.text for s in sources],
+            purpose="mapping_candidates",
+            manifest={
+                "project_id": project.project_id,
+                "target_columns": len(t_texts),
+                "source_columns": len(sources),
+            },
+        )
     except Exception as e:  # no embedding endpoint: rank on the other signals (DECISIONS D-045)
         log.warning("embeddings unavailable, ranking candidates without them: %s", e)
         vecs = [[0.0] for _ in range(len(t_texts) + len(sources))]

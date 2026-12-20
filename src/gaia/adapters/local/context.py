@@ -9,10 +9,11 @@ from typing import Any
 
 import yaml
 
-from gaia.adapters.base import QueryRecord
+from gaia.adapters.base import PlatformChange, QueryRecord
 from gaia.adapters.local.engine import LocalSparkEngine
 from gaia.adapters.local.platform import LocalPlatform
 from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+from gaia.readers.sql_mask import mask_sql_literals
 
 
 class LocalContextCollector:
@@ -77,7 +78,7 @@ class LocalContextCollector:
             ts = q.get("start_time")
             if ts and datetime.fromisoformat(ts) < since:
                 continue
-            out.append(QueryRecord(q["statement_text"], q.get("executed_by"), ts))
+            out.append(QueryRecord(mask_sql_literals(q["statement_text"]), q.get("executed_by"), ts))  # D-120
         return out
 
     def primary_key(self, asset: AssetRef) -> list[str]:
@@ -151,13 +152,31 @@ class LocalPublisher:
         key = f"{asset.asset_id}.{column}" if column else asset.asset_id
         return self.platform.last_actor(key)
 
+    def change_history(self, asset: AssetRef, column: str | None = None) -> list[PlatformChange]:
+        """The object's changes, newest first (D-137)."""
+        key = f"{asset.asset_id}.{column}" if column else asset.asset_id
+        return [
+            PlatformChange(
+                actor=who, at=at, kind=kind, source="local_audit", scope="column" if column else "table"
+            )
+            for kind, who, at in self.platform.history(key)
+        ]
+
 
 class LocalRuntime:
     def __init__(self, principal: str = "gaia-local-sp") -> None:
         self.principal = principal
         self.triggered: list[tuple[str, dict[str, str] | None]] = []
+        self.lineage: list[dict[str, str]] = []  # the lineage parameters each trigger would pass (D-112)
+        self.cancelled_runs: list[str] = []
 
     def current_principal(self) -> str:
+        return self.principal
+
+    def principal_kind(self) -> str:
+        return "local"
+
+    def job_run_as(self, job_name: str) -> str | None:
         return self.principal
 
     def secret(self, scope: str, key: str) -> str:
@@ -166,13 +185,20 @@ class LocalRuntime:
         return os.environ.get(name, "")
 
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
+        from gaia.domain import audit_context
+
         self.triggered.append((job_name, params))
+        self.lineage.append({**audit_context.job_parameters(), **(params or {})})
         return f"local-{len(self.triggered)}"
 
     def cancel_job(self, job_name: str) -> int | None:
         """Locally jobs run in the caller's process; there is nothing to stop."""
         self.cancelled = [*getattr(self, "cancelled", []), job_name]
         return 0
+
+    def cancel_run(self, platform_run_id: str) -> bool | None:
+        self.cancelled_runs.append(str(platform_run_id))
+        return True
 
     def run_status(self, run_id: str) -> dict[str, str] | None:
         """Locally nothing runs a triggered job; GAIA's own run records give the state."""

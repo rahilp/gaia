@@ -7,16 +7,18 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
-from gaia.services.masking import column_is_sensitive, mask_value
+from gaia.services.history import profile_evidence
+from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
 from gaia.services.quality.baseline import Draft, baseline_rules
@@ -70,13 +72,8 @@ def _key(rule: RuleSpec) -> tuple[str, str]:
 
 
 def _masked_params(g: Gaia, schema: TableSchema, rule: RuleSpec) -> dict[str, Any]:
-    params = dict(rule.params)
     col = schema.column(rule.column) if rule.column else None
-    if col is not None and isinstance(params.get("values"), list) and column_is_sensitive(col, g.cfg.privacy):
-        params["values"] = [
-            mask_value(str(v), sensitive_column=True, privacy=g.cfg.privacy) for v in params["values"]
-        ]
-    return params
+    return mask_rule_params(Sensitivity(g), schema.asset.asset_id, col, rule.params)
 
 
 def model_context(
@@ -84,7 +81,9 @@ def model_context(
 ) -> dict[str, Any]:
     packet = build_packet(g, asset, schemas)
     approved_types = {k: str(m["semantic_type"]) for k, m in meanings.items() if m["status"] in APPROVED}
-    ctx = prompt_context(packet, g.cfg.privacy, None, approved_types)
+    ctx = prompt_context(
+        packet, g.cfg.privacy, None, approved_types, Sensitivity(g).for_schema(packet.schema_)
+    )
     for entry in ctx["columns"]:
         m = meanings.get(entry["name"].lower())
         entry["meaning"] = (
@@ -228,13 +227,17 @@ def draft_table(
     profile = profile_from_rows(asset, g.store.select("gaia_profiles", {"asset_id": asset.asset_id}))
     meanings = current_meanings(g, asset.asset_id)
     baseline = baseline_rules(
-        schema, profile, meanings, freshness_hours=g.cfg.quality.default_freshness_hours
+        schema,
+        profile,
+        meanings,
+        freshness_hours=g.cfg.quality.default_freshness_hours,
+        verdicts=Sensitivity(g).for_schema(schema),
     )
     stats.tables += 1
     ai: list[Draft] = []
     if not stats.budget_exhausted:
         ctx = model_context(g, asset, schemas, meanings, baseline)
-        prompt = render(PURPOSE, ctx)
+        prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, DQRulesResponse)
             stats.llm_calls += 1
@@ -275,13 +278,21 @@ def draft_table(
     stats.baseline += len(kept)
     stats.ai += len(ai)
     owner = reviewer_for(g, asset.asset_id)
-    proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1" if ai else "rule:baseline"
+    proposed_by = f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}" if ai else "rule:baseline"
     # baseline and AI rules are written with their own proposer
     propose(g, asset, schema, kept, proposed_by="rule:baseline", owner=owner, stats=stats)
     if ai:
-        propose(
-            g, asset, schema, ai, proposed_by=proposed_by, owner=owner, stats=stats, actor_type=ActorType.AI
-        )
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+            propose(
+                g,
+                asset,
+                schema,
+                ai,
+                proposed_by=proposed_by,
+                owner=owner,
+                stats=stats,
+                actor_type=ActorType.AI,
+            )
 
 
 def draft_rules(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | None = None) -> DraftStats:

@@ -23,7 +23,28 @@ class Gaia:
     pipeline_ops: PipelineOps | None = None  # Pipelines module (spec 12.11)
 
     def gateway(self, *, run_id: str | None, module: str = "core") -> Gateway:
-        return Gateway(self.llm_backend, self.store, self.cfg.llm, run_id=run_id, module=module)
+        return Gateway(
+            self.llm_backend,
+            self.store,
+            self.cfg.llm,
+            run_id=run_id,
+            module=module,
+            privacy_fingerprint=self.privacy_fingerprint(),
+            privacy_version=self.privacy_version,
+        )
+
+    def privacy_fingerprint(self) -> str:
+        """sha256 of the privacy settings in effect (D-133)."""
+        import hashlib
+
+        return hashlib.sha256(self.cfg.privacy.model_dump_json().encode()).hexdigest()
+
+    def privacy_version(self) -> str:
+        """The saved privacy settings version in effect, or ``config`` when only gaia.yaml sets them."""
+        if not self.store.table_exists("gaia_settings"):
+            return "config"
+        rows = self.store.select("gaia_settings", {"section": "privacy"})
+        return str(max(int(r.get("version") or 0) for r in rows)) if rows else "config"
 
     def admin_principal(self) -> str:
         for r in self.cfg.roles:

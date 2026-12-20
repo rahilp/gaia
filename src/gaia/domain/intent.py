@@ -126,6 +126,7 @@ class Goal:
     unknown: list[str] = field(default_factory=list)  # names Gaia doesn't know
     out_of_scope: list[ObjRef] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)  # model picks that weren't candidates
+    ai_call_id: str | None = None  # the model call that interpreted the text (D-132)
 
 
 class IntentObject(BaseModel):

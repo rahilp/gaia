@@ -19,6 +19,7 @@ from typing import Any
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetModel, sql_type
+from gaia.domain.scrub import scrub_error
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
@@ -454,7 +455,7 @@ def _explain_ok(g: Gaia, sql: str) -> str | None:
     try:
         rows = g.engine.sql(f"EXPLAIN {sql}")
     except Exception as e:
-        return str(e).splitlines()[0][:300]
+        return scrub_error(str(e).splitlines()[0], 300)
     text = " ".join(str(v) for r in rows for v in r.values())
     if "AnalysisException" in text or "Error occurred during query planning" in text:
         return text[:300]
@@ -537,7 +538,7 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         try:
             checks["reconciliation"] = reconcile.check(g, plan.reconcile, view, rejected)
         except Exception as e:  # a reconciliation query that can't run is a failed check, not a crash
-            checks["reconciliation"] = {"ok": False, "error": str(e).splitlines()[0][:300]}
+            checks["reconciliation"] = {"ok": False, "error": scrub_error(str(e).splitlines()[0], 300)}
     report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
     # target quality rules, when the Quality module is installed and the target already has approved rules
     if "quality" in items.installed_modules(g.store):

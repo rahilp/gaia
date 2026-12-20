@@ -7,6 +7,7 @@ version of each section is merged over the file whenever a job, the CLI or the a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from gaia.adapters.base import StateStore
-from gaia.domain import ActorType
+from gaia.domain import ActorType, evidence
 from gaia.domain.config import EDITABLE, SECRET_FIELDS, GaiaConfig, with_overrides
 from gaia.services import items
 
@@ -58,10 +59,26 @@ def saved(store: StateStore) -> dict[str, dict[str, Any]]:
 
 
 def effective(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
-    """``cfg`` with the app's saved settings applied. A store that can't be read yet leaves ``cfg`` as is."""
+    """``cfg`` with the app's saved settings applied, and masking from the masking-off windows (D-150). A store
+    that can't be read yet leaves ``cfg`` as is."""
+    from gaia.services import masking_window
+
+    with contextlib.suppress(Exception):  # before setup, or unreadable: the file's settings still work
+        cfg = with_overrides(cfg, saved(store))
     try:
-        return with_overrides(cfg, saved(store))
-    except Exception:  # before setup, or unreadable: the file's settings still work
+        return masking_window.apply(cfg, store)
+    except Exception:  # masking stays on (fail closed)
+        out = cfg.model_copy(deep=True)
+        out.privacy.mask_pii = True
+        return out
+
+
+def _masked(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
+    from gaia.services import masking_window
+
+    try:
+        return masking_window.apply(cfg, store)
+    except Exception:
         return cfg
 
 
@@ -117,23 +134,33 @@ def check(cfg: GaiaConfig, store: StateStore, section: str, values: dict[str, An
 
 def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, note: str) -> int:
     version = max((r["version"] for r in _rows(store, section)), default=0) + 1
-    store.insert(
-        TABLE,
-        [
-            {
-                "section": section,
-                "value_json": json.dumps(values, sort_keys=True),
-                "updated_by": actor,
-                "updated_at": items.now(),
-                "version": version,
-                "note": note,
-            }
-        ],
-    )
+    row = {
+        "section": section,
+        "value_json": json.dumps(values, sort_keys=True),
+        "updated_by": actor,
+        "updated_at": items.now(),
+        "version": version,
+        "note": note,
+    }
+    store.insert(TABLE, [evidence.stamp(store, TABLE, row)])
     return version
 
 
-def _audit(store: StateStore, actor: str, section: str, action: str, before: Any, after: Any) -> None:
+# Sections whose changes need a reason in the audit log (D-106).
+NOTE_REQUIRED = {
+    "audit": "Say why you're changing audit settings (legal hold, history retention). It goes in the audit log."
+}
+
+
+def _need_note(section: str, note: str) -> None:
+    msg = NOTE_REQUIRED.get(section)
+    if msg and not (note or "").strip():
+        raise SettingsError(msg, {"legal_hold": msg, "history_retention_days": msg})
+
+
+def _audit(
+    store: StateStore, actor: str, section: str, action: str, before: Any, after: Any, note: str = ""
+) -> None:
     items.audit(
         store,
         actor=actor,
@@ -143,6 +170,7 @@ def _audit(store: StateStore, actor: str, section: str, action: str, before: Any
         action=action,
         before=before,
         after=after,
+        reason=note or None,
     )
 
 
@@ -150,20 +178,22 @@ def save(
     store: StateStore, cfg: GaiaConfig, section: str, values: dict[str, Any], actor: str, note: str = ""
 ) -> GaiaConfig:
     """Validate and save one section as a new version. Returns the new effective config."""
+    _need_note(section, note)
     new_cfg = check(cfg, store, section, values)
     before = saved(store).get(section, {})
     after = {**before, **values}
     _write(store, section, after, actor, note)
-    _audit(store, actor, section, "update", before, after)
-    return new_cfg
+    _audit(store, actor, section, "update", before, after, note)
+    return _masked(new_cfg, store)
 
 
 def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None, note: str = "") -> None:
     """Back to the gaia.yaml defaults: a whole section, or only ``keys`` of it. Saved as a new version."""
+    _need_note(section, note)
     before = saved(store).get(section, {})
     after = {k: v for k, v in before.items() if keys is not None and k not in keys}
     _write(store, section, after, actor, note or "back to install defaults")
-    _audit(store, actor, section, "reset", before, after)
+    _audit(store, actor, section, "reset", before, after, note)
 
 
 def history(store: StateStore, section: str | None = None) -> list[dict[str, Any]]:
@@ -196,6 +226,7 @@ def revert(
     store: StateStore, cfg: GaiaConfig, section: str, version: int, actor: str, note: str = ""
 ) -> GaiaConfig:
     """Make ``version`` of ``section`` current again, as a new version (history is never rewritten)."""
+    _need_note(section, note)
     rows = [r for r in _rows(store, section) if r["version"] == int(version)]
     if not rows:
         raise SettingsError(f"{section} has no version {version}")
@@ -207,8 +238,8 @@ def revert(
         raise SettingsError(f"version {version} is no longer valid: {e}") from e
     before = current.get(section, {})
     _write(store, section, target, actor, note or f"reverted to version {version}")
-    _audit(store, actor, section, "revert", before, target)
-    return new_cfg
+    _audit(store, actor, section, "revert", before, target, note)
+    return _masked(new_cfg, store)
 
 
 # -- Scope that waits for grants -----------------------------------------------------------------------
@@ -224,9 +255,20 @@ def waiting_for_grants(store: StateStore) -> list[str]:
 
 
 def set_waiting(store: StateStore, schemas: list[str], actor: str) -> None:
-    if sorted(schemas) == sorted(waiting_for_grants(store)):
+    before = sorted(waiting_for_grants(store))
+    if sorted(schemas) == before:
         return
-    _write(store, SCOPE_GRANTS, {"waiting": sorted(set(schemas))}, actor, "scope grants")
+    version = _write(store, SCOPE_GRANTS, {"waiting": sorted(set(schemas))}, actor, "scope grants")
+    items.audit(  # before and after (D-136)
+        store,
+        actor=actor,
+        actor_type=ActorType.SERVICE if actor.startswith("gaia") else ActorType.USER,
+        entity_type="settings",
+        entity_id=SCOPE_GRANTS,
+        action="save",
+        before={"waiting": before},
+        after={"waiting": sorted(set(schemas)), "version": version},
+    )
 
 
 def resolve_secret(runtime: Any, value: str) -> str:

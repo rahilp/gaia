@@ -39,6 +39,17 @@ class ColumnMeaningsResponse(BaseModel):
     columns: list[ColumnMeaningProposal]
 
 
+class TableDescriptionResponse(BaseModel):
+    """Output of prompt ``table_description.v1`` (D-140)."""
+
+    description: str = Field(min_length=1, max_length=1000)
+    grain: str = ""
+    key_columns: list[str] = Field(default_factory=list)
+    source_system: str = ""
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: list[str] = Field(default_factory=list, max_length=5)
+
+
 class ColumnMeaning(ReviewFields):
     """A stored row of ``gaia_column_meanings``."""
 

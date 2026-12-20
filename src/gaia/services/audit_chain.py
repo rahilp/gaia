@@ -1,0 +1,1231 @@
+"""Tamper evidence for GAIA's audit tables (D-103, D-104): seal rows into a hash chain, verify it later.
+
+Rows are ordered by (canonical time, table, row hash): content only, never commit or arrival order, so app and
+job writers can interleave freely. Only rows older than ``now - lag`` are sealed; a sealed window is complete
+when sealed, so a row that later appears inside one is a back-dated insert. A changed row changes its hash and
+breaks the chain; a deleted row changes the counts and the chain.
+
+Seals are anchored three ways: each seal's own audit row (itself sealed next time), every verify's audit row,
+and optionally an anchor file outside GAIA's tables (``audit.anchor_path``). A dropped or shortened seals table
+breaks the first two; a consistent rewrite of log and seals from GENESIS is caught only by the anchor file.
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import logging
+import re
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from gaia.adapters.base import Row, StateStore
+from gaia.domain import evidence
+from gaia.domain.enums import ActorType
+from gaia.domain.evidence import (
+    APPEND_ONLY_TABLES,
+    ARCHIVE_INFIX,
+    GENESIS,
+    MUTABLE_EVIDENCE_TABLES,
+    RETAINED_TABLES,
+    RETENTION_DAYS,
+    SEALED_TABLES,
+    canonical_time,
+    content_fingerprint,
+    row_hash,
+    sha256,
+)
+from gaia.domain.review import Actor
+from gaia.services import access, items
+from gaia.services.access import PermissionDenied
+
+log = logging.getLogger(__name__)
+
+SEALS = "gaia_audit_seals"
+AUDITOR = "gaia:audit-verify"
+_ID_COLS = {
+    "gaia_audit_log": "event_id",
+    "gaia_llm_calls": "call_id",
+    "gaia_run_events": "event_id",
+    "gaia_role_history": "event_id",
+    "gaia_access_log": "access_id",
+    "gaia_export_log": "export_id",
+}
+# DESCRIBE HISTORY operations that leave append-only data as it was (D-104). Platform maintenance
+# (predictive optimization) is allowed: on append-only tables it removes nothing logical.
+_MAINTENANCE = {"OPTIMIZE", "VACUUM START", "VACUUM END", "UPGRADE PROTOCOL"}
+_CREATES = {"CREATE TABLE", "CREATE TABLE AS SELECT", "CLONE"}  # only as version 0: the table's creation
+_APPEND_ONLY = "delta.appendonly"
+_RETENTION_PROPS = ("delta.logretentionduration", "delta.deletedfileretentionduration")
+_UNIT_DAYS = {"second": 1 / 86400, "minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7}
+
+
+@dataclass
+class Finding:
+    finding_id: str
+    kind: str
+    table: str
+    subject: str
+    detail: str
+    acknowledged: bool = False
+    acked_by: str = ""  # who acknowledged it (an admin), and when
+    acked_at: str = ""
+
+
+@dataclass
+class VerifyResult:
+    seals_checked: int
+    rows_checked: int
+    unsealed_rows: int
+    findings: list[Finding] = field(default_factory=list)
+    last_seal_hash: str = GENESIS
+    notices: list[Finding] = field(default_factory=list)  # reported, never fail the check (stuck runs)
+    checks: dict[str, str] = field(
+        default_factory=dict
+    )  # extra check -> "ok" / "skipped: why" / "error: why"
+
+    @property
+    def failures(self) -> list[Finding]:
+        return [f for f in self.findings if not f.acknowledged]
+
+    @property
+    def acknowledged(self) -> list[Finding]:
+        return [f for f in self.findings if f.acknowledged]
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    def summary(self) -> str:
+        bad = self.failures
+        if not bad:
+            n = len(self.acknowledged)
+            return (
+                f"Audit check passed, with {n} accepted finding(s) still listed."
+                if n
+                else "Audit check passed."
+            )
+        return (
+            f"Audit check failed: {len(bad)} problem(s). {bad[0].detail} Run `gaia audit-verify` for the list; "
+            "an admin can acknowledge each with `gaia audit-ack`."
+        )
+
+
+@dataclass
+class CheckOutcome:
+    """An extra verify check (D-116, D-117): its status, findings (fail the check) and notices (don't)."""
+
+    name: str
+    status: str
+    findings: list[Finding] = field(default_factory=list)
+    notices: list[Finding] = field(default_factory=list)
+
+
+class AuditVerifyFailed(RuntimeError):
+    def __init__(self, result: VerifyResult) -> None:
+        super().__init__(result.summary())
+        self.result = result
+
+
+def finding_id(kind: str, table: str, subject: str, observed: str) -> str:
+    return sha256(f"{kind}|{table}|{subject}|{observed}")[:16]
+
+
+def _finding(kind: str, table: str, subject: str, observed: str, detail: str) -> Finding:
+    return Finding(finding_id(kind, table, subject, observed), kind, table, subject, detail)
+
+
+def _floor_hour(dt: datetime) -> datetime:
+    return dt.replace(minute=0, second=0, microsecond=0)
+
+
+def _subject(table: str, row: Row) -> str:
+    if table == "gaia_settings":
+        return f"{row.get('section')}:v{row.get('version')}"
+    return str(row.get(_ID_COLS.get(table, "")) or "?")
+
+
+def _seal_hash(seal: Row) -> str:
+    return evidence.sha256(
+        evidence.canonical(
+            None,
+            {
+                "seq": int(seal["seq"]),
+                "seal_id": seal["seal_id"],
+                "from_at": canonical_time(seal.get("from_at")),
+                "to_at": canonical_time(seal.get("to_at")),
+                "row_count": int(seal["row_count"] or 0),
+                "counts_json": seal["counts_json"],
+                "chain_hash": seal["chain_hash"],
+                "prev_seal_hash": seal["prev_seal_hash"],
+            },
+        )
+    )
+
+
+def load_seals(store: StateStore) -> list[Row]:
+    """Every seal by seq; exact duplicates (two sealers in the same hour) count once. See ``chain_of``."""
+    if not store.table_exists(SEALS):
+        return []
+    out: list[Row] = []
+    seen: set[tuple[str, str]] = set()
+    rows = sorted(store.select(SEALS), key=lambda r: (int(r["seq"] or 0), str(r.get("sealed_at") or "")))
+    for r in rows:
+        key = (str(r["seal_id"]), str(r["seal_hash"]))
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def _seal_order(s: Row) -> tuple[str, str]:
+    return canonical_time(s.get("sealed_at")) or "", str(s["seal_hash"])
+
+
+def chain_of(seals: list[Row]) -> tuple[list[Row], list[Row]]:
+    """(the chain, seals off it). The chain follows prev_seal_hash links from GENESIS; where two seals claim the
+    same predecessor (a sealing race, or a forgery) the earliest sealed wins and the other is reported."""
+    by_prev: dict[str, list[Row]] = {}
+    for s in seals:
+        by_prev.setdefault(str(s["prev_seal_hash"]), []).append(s)
+    chain: list[Row] = []
+    on: set[int] = set()
+    seen = {GENESIS}
+    h = GENESIS
+    while by_prev.get(h):
+        nxt = min(by_prev[h], key=_seal_order)
+        chain.append(nxt)
+        on.add(id(nxt))
+        h = str(nxt["seal_hash"])
+        if h in seen:  # a seal linking to itself or a loop: stop
+            break
+        seen.add(h)
+    return chain, [s for s in seals if id(s) not in on]
+
+
+@dataclass
+class _Entry:
+    t: str  # canonical time, "" for NULL (earliest)
+    table: str
+    rh: str
+    row: Row
+
+
+def _entries(store: StateStore) -> list[_Entry]:
+    out: list[_Entry] = []
+    for table, col in SEALED_TABLES.items():
+        if not store.table_exists(table):
+            continue
+        for r in store.select(table):
+            out.append(_Entry(canonical_time(r.get(col)) or "", table, row_hash(table, r), r))
+    out.sort(key=lambda e: (e.t, e.table, e.rh))
+    return out
+
+
+def _chain(prev_hash: str, entries: Iterable[_Entry]) -> tuple[str, dict[str, int]]:
+    h = prev_hash
+    counts = dict.fromkeys(SEALED_TABLES, 0)
+    for e in entries:
+        h = sha256(f"{h}|{e.table}|{e.rh}")
+        counts[e.table] += 1
+    return h, counts
+
+
+def seal(
+    store: StateStore,
+    *,
+    actor: str,
+    lag: timedelta,
+    now: datetime | None = None,
+    anchor_path: str = "",
+) -> Row | None:
+    """Seal every row older than ``now - lag`` (to the hour) since the last seal. None if nothing is due, or if
+    another sealer got there first (then this run's seal, if written, is recorded as having lost the race)."""
+    now = now or items.now()
+    chain, _ = chain_of(load_seals(store))
+    prev = chain[-1] if chain else None
+    to_at = canonical_time(_floor_hour(now - lag)) or ""
+    from_at = canonical_time(prev["to_at"]) if prev else None
+    if from_at is not None and to_at <= from_at:
+        return None
+    prev_hash = str(prev["seal_hash"]) if prev else GENESIS
+    window = [e for e in _entries(store) if (from_at is None or e.t > from_at) and e.t <= to_at]
+    chain_hash, counts = _chain(prev_hash, window)
+    row: Row = {
+        "seal_id": sha256(f"{prev_hash}|{to_at}")[:32],  # same for two sealers in the same hour
+        "seq": int(prev["seq"]) + 1 if prev else 1,
+        "sealed_at": items.now(),
+        "sealed_by": actor,
+        "from_at": from_at,
+        "to_at": to_at,
+        "row_count": sum(counts.values()),
+        "counts_json": json.dumps(counts, sort_keys=True),
+        "chain_hash": chain_hash,
+        "prev_seal_hash": prev_hash,
+    }
+    row["seal_hash"] = _seal_hash(row)
+    # Single writer: if another sealer extended the chain while this one scanned, back off and seal nothing.
+    latest, _ = chain_of(load_seals(store))
+    if (str(latest[-1]["seal_hash"]) if latest else GENESIS) != prev_hash:
+        log.info("another sealer sealed first; nothing sealed")
+        return None
+    store.insert(SEALS, [row])
+    after, _ = chain_of(load_seals(store))
+    won = any(str(s["seal_hash"]) == row["seal_hash"] for s in after)
+    anchored = bool(anchor_path) and won and _anchor(anchor_path, after, row)
+    items.audit(
+        store,
+        actor=actor,
+        actor_type=ActorType.SERVICE,
+        entity_type="audit_chain",
+        entity_id=row["seal_id"],
+        action="seal" if won else "seal_lost_race",
+        after={
+            **{k: row[k] for k in ("seq", "to_at", "row_count", "chain_hash", "seal_hash")},
+            "anchored": anchored,
+        },
+    )
+    return row if won else None
+
+
+def _anchor_line(s: Row) -> str:
+    keep = {"seq": int(s["seq"]), "seal_id": s["seal_id"], "seal_hash": s["seal_hash"]}
+    return json.dumps({**keep, "to_at": canonical_time(s["to_at"])}, sort_keys=True)
+
+
+def _anchor(path: str, chain: list[Row], new: Row) -> bool:
+    """Append the new seal to the anchor file; a new file gets the whole chain. False (logged) on failure: the
+    seal stands and verify reports the gap."""
+    from pathlib import Path
+
+    try:
+        p = Path(path)
+        todo = chain if not p.exists() else [new]
+        with p.open("a", encoding="utf-8") as f:
+            f.writelines(_anchor_line(s) + "\n" for s in todo)
+        return True
+    except OSError as e:
+        log.warning("couldn't write the seal anchor %s: %s", path, e)
+        return False
+
+
+def anchor_findings(path: str, seals: list[Row], recorded: list[Row]) -> list[Finding]:
+    """Every seal hash in the anchor file must still be in gaia_audit_seals."""
+    from pathlib import Path
+
+    if not path:
+        return []
+    p = Path(path)
+    if not p.exists():
+        if any(items.loads(r.get("after_json"), {}).get("anchored") for r in recorded):
+            return [
+                _finding("anchor_missing", SEALS, path, "missing", f"The seal anchor file {path} is gone.")
+            ]
+        return []
+    try:
+        lines = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except (OSError, ValueError) as e:
+        return [
+            _finding(
+                "anchor_unreadable",
+                SEALS,
+                path,
+                type(e).__name__,
+                f"Couldn't read the seal anchor {path}: {e}",
+            )
+        ]
+    have = {str(s["seal_hash"]) for s in seals}
+    return [
+        _finding(
+            "seal_missing",
+            SEALS,
+            str(a.get("seal_id")),
+            str(a.get("seal_hash")),
+            f"Seal {a.get('seq')} (to {a.get('to_at')}), kept in the anchor file, is missing from {SEALS} "
+            "or was rewritten.",
+        )
+        for a in lines
+        if str(a.get("seal_hash")) not in have
+    ]
+
+
+def _check_seals(chain: list[Row], others: list[Row]) -> list[Finding]:
+    out: list[Finding] = []
+    prev: Row | None = None
+    for i, s in enumerate(chain, start=1):
+        sid, sh = str(s["seal_id"]), str(s["seal_hash"])
+        problems = []
+        if int(s["seq"] or 0) != i:
+            problems.append(f"sequence {s['seq']} where {i} was expected")
+        recomputed = _seal_hash(s)
+        if recomputed != sh:
+            problems.append("its contents don't match its seal hash")
+        want_from = canonical_time(prev["to_at"]) if prev else None
+        if canonical_time(s.get("from_at")) != want_from:
+            problems.append("its window doesn't start where the one before ended")
+        if problems:
+            out.append(
+                _finding(
+                    "seal_broken",
+                    SEALS,
+                    sid,
+                    f"{recomputed}|{'; '.join(problems)}",
+                    f"Seal {s['seq']} ({sid}) is broken: {'; '.join(problems)}.",
+                )
+            )
+        prev = s
+    on_chain = {str(s["seal_hash"]) for s in chain}
+    for s in others:
+        sid, sh = str(s["seal_id"]), str(s["seal_hash"])
+        if str(s["prev_seal_hash"]) in on_chain | {GENESIS} and _seal_hash(s) == sh:
+            # Two sealers raced, or someone added a competing seal: one finding, the chain carries on.
+            out.append(
+                _finding(
+                    "seal_race",
+                    SEALS,
+                    sid,
+                    sh,
+                    f"Seal {s['seq']} ({sid}) competes with the chained seal {s['seq']}; it was ignored. Two "
+                    "sealers ran at once, or a seal was added by hand.",
+                )
+            )
+        else:
+            out.append(
+                _finding(
+                    "seal_broken",
+                    SEALS,
+                    sid,
+                    f"{_seal_hash(s)}|off-chain",
+                    f"Seal {s['seq']} ({sid}) is broken: it doesn't link to the chain of seals.",
+                )
+            )
+    return out
+
+
+def _recorded_seals(entries: list[_Entry]) -> list[Row]:
+    return [
+        e.row
+        for e in entries
+        if e.table == "gaia_audit_log"
+        and e.row.get("entity_type") == "audit_chain"
+        and e.row.get("action") in ("seal", "verify_passed", "verify_failed")
+    ]
+
+
+def recorded_findings(recorded: list[Row], seals: list[Row]) -> list[Finding]:
+    """Every seal the audit log says was written, or that a verify ended on, must still be in the seals table:
+    catches a dropped, emptied or shortened gaia_audit_seals."""
+    hashes = {str(s["seal_hash"]) for s in seals}
+    by_id = {(str(s["seal_id"]), str(s["chain_hash"])) for s in seals}
+    out: list[Finding] = []
+    for r in recorded:
+        a = items.loads(r.get("after_json"), {})
+        if r.get("action") == "seal":
+            sh = a.get("seal_hash")
+            present = (
+                str(sh) in hashes if sh else (str(r.get("entity_id")), str(a.get("chain_hash"))) in by_id
+            )
+            what = f"Seal {a.get('seq')} (to {a.get('to_at')})"
+            key = str(sh or a.get("chain_hash"))
+        else:
+            key = str(a.get("last_seal_hash") or GENESIS)
+            present = key == GENESIS or key in hashes
+            what = f"The seal a check on {canonical_time(r.get('event_at'))} ended on"
+        if not present:
+            out.append(
+                _finding(
+                    "seal_missing",
+                    SEALS,
+                    key[:32],
+                    key,
+                    f"{what} is recorded in the audit log but missing from {SEALS}: seals were deleted or "
+                    "rewritten.",
+                )
+            )
+    return out
+
+
+def _count_note(table: str, sealed: int, now: int) -> str:
+    diff = now - sealed
+    word = "more" if diff > 0 else "fewer"
+    return f"{table} has {abs(diff)} {word} row{'s' if abs(diff) != 1 else ''} than when sealed ({sealed} -> {now})"
+
+
+def verify(
+    store: StateStore,
+    *,
+    lag: timedelta = timedelta(hours=6),
+    now: datetime | None = None,
+    admin_group: str = "",
+    anchor_path: str = "",
+    checks: Sequence[Callable[[], CheckOutcome]] = (),
+    run_timeout: timedelta = timedelta(hours=24),
+    reconcile_since: str = "",
+) -> VerifyResult:
+    """Recompute every seal from the rows as they are now, cross-check the seals against the audit log and the
+    anchor file, and check platform history, table properties and archives; reconcile item versions with their
+    audit rows; list stuck runs; then run the extra ``checks`` (platform cross-check)."""
+    now = now or items.now()
+    every = load_seals(store)
+    seals, others = chain_of(every)
+    findings = _check_seals(seals, others)
+    entries = _entries(store)
+    recorded = _recorded_seals(entries)
+    findings += recorded_findings(recorded, every)
+    findings += anchor_findings(anchor_path, every, recorded)
+
+    changed_in: dict[str, set[str]] = {}  # seal index or "tail" -> tables with a changed row
+    to_list = [canonical_time(s["to_at"]) or "" for s in seals]
+    buckets: list[list[_Entry]] = [[] for _ in seals]
+    tail: list[_Entry] = []
+    future = canonical_time(now + lag) or ""
+    for e in entries:
+        i = bisect.bisect_left(to_list, e.t)
+        if i < len(seals):
+            buckets[i].append(e)
+        else:
+            tail.append(e)
+        stored = e.row.get("row_hash")
+        if stored and stored != e.rh:
+            changed_in.setdefault(str(i), set()).add(e.table)
+            findings.append(
+                _finding(
+                    "row_changed",
+                    e.table,
+                    _subject(e.table, e.row),
+                    e.rh,
+                    f"A row in {e.table} ({_subject(e.table, e.row)}) was changed after it was written.",
+                )
+            )
+    for i, s in enumerate(seals):
+        chain, counts = _chain(str(s["prev_seal_hash"]), buckets[i])
+        sealed = {k: int(v) for k, v in json.loads(s["counts_json"] or "{}").items()}
+        moved = [t for t in SEALED_TABLES if counts.get(t, 0) != sealed.get(t, 0)]
+        if chain == s["chain_hash"] and not moved:
+            continue
+        tables = moved or sorted(changed_in.get(str(i), set()))
+        notes = [_count_note(t, sealed.get(t, 0), counts.get(t, 0)) for t in moved] or [
+            f"rows in {', '.join(tables) or 'the sealed tables'} were changed"
+        ]
+        window = f"{canonical_time(s.get('from_at')) or 'the start'} to {canonical_time(s['to_at'])}"
+        findings.append(
+            _finding(
+                "seal_mismatch",
+                ",".join(tables),
+                str(s["seal_id"]),
+                f"{chain}|{json.dumps(counts, sort_keys=True)}",
+                f"Seal {s['seq']} ({window}) no longer matches: {'; '.join(notes)}.",
+            )
+        )
+    for e in tail:
+        if e.t > future:
+            findings.append(
+                _finding(
+                    "future_dated",
+                    e.table,
+                    _subject(e.table, e.row),
+                    e.t,
+                    f"A row in {e.table} ({_subject(e.table, e.row)}) is dated {e.t}, in the future.",
+                )
+            )
+
+    since = canonical_time(seals[0].get("sealed_at")) if seals else None
+    history = getattr(store, "table_history", None)
+    if callable(history):
+        for table in (*APPEND_ONLY_TABLES, *MUTABLE_EVIDENCE_TABLES):
+            if not store.table_exists(table):
+                continue
+            try:
+                rows = history(table)
+            except Exception as ex:
+                findings.append(
+                    _finding(
+                        "history_unreadable",
+                        table,
+                        table,
+                        type(ex).__name__,
+                        f"Couldn't read the platform history of {table}: {str(ex)[:200]}",
+                    )
+                )
+                continue
+            findings += history_findings(table, rows, append_only=table in APPEND_ONLY_TABLES, since=since)
+    findings += property_findings(store)
+    findings += archive_findings(store)
+    status: dict[str, str] = {}
+    try:
+        findings += reconcile_items(store, now=now, since=reconcile_since)
+        findings += unresolved_attempts(store, now=now)
+        findings += protection_findings(store)
+        status["reconcile"] = "ok"
+    except Exception as ex:  # a check that can't run is reported, not fatal
+        log.warning("item reconciliation failed: %s", ex)
+        status["reconcile"] = f"error: {str(ex)[:200]}"
+    try:
+        findings += confirm_run_requesters(store, now=now)
+        status["requesters"] = "ok"
+    except Exception as ex:
+        log.warning("run requester check failed: %s", ex)
+        status["requesters"] = f"error: {str(ex)[:200]}"
+    try:
+        findings += reconcile_roles(store)
+        status["roles"] = "ok"
+    except Exception as ex:
+        log.warning("role reconciliation failed: %s", ex)
+        status["roles"] = f"error: {str(ex)[:200]}"
+    notices = stuck_runs(store, now=now, timeout=run_timeout)
+    for check in checks:
+        try:
+            out = check()
+        except Exception as ex:
+            name = getattr(check, "__name__", "check")
+            status[name] = f"error: {type(ex).__name__}: {str(ex)[:200]}"
+            continue
+        status[out.name] = out.status
+        findings += out.findings
+        notices += out.notices
+
+    acks, forged = _acknowledgements(store, entries, admin_group)
+    findings += forged
+    for f in findings:
+        a = acks.get(f.finding_id)
+        if a:
+            f.acknowledged, f.acked_by, f.acked_at = (
+                True,
+                str(a.get("actor")),
+                canonical_time(a.get("event_at")) or "",
+            )
+    return VerifyResult(
+        seals_checked=len(seals),
+        rows_checked=len(entries),
+        unsealed_rows=len(tail),
+        findings=findings,
+        last_seal_hash=str(seals[-1]["seal_hash"]) if seals else GENESIS,
+        notices=notices,
+        checks=status,
+    )
+
+
+def _ts(v: Any) -> str:
+    return canonical_time(v) or ""
+
+
+def reconcile_items(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1), since: str = ""
+) -> list[Finding]:
+    """Every item version has its creation audit row, and every creation row its item version (D-116).
+
+    A creation row is an audit row whose after has ``is_current`` and ``version`` (what ``add_version`` writes).
+    Attempts that failed (outcome ``failed`` naming them) don't count. Audit rows newer than ``now - grace`` (a
+    change may still be landing), older than the module's install (purged and installed again) or older than
+    ``since`` aren't checked for a missing item."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    installed = {
+        str(r["module"]): _ts(r.get("installed_at"))
+        for r in (store.select("gaia_install") if store.table_exists("gaia_install") else [])
+    }
+    cutoff = _ts(now - grace)
+    since_t = _ts(since) if since else ""
+    out: list[Finding] = []
+    for t in items.ITEM_TYPES.values():
+        if not store.table_exists(t.table):
+            continue
+        versions = {(str(r[t.id_col]), str(r["version"])) for r in store.select(t.table)}
+        rows = store.select("gaia_audit_log", {"entity_type": t.name})
+        failed = {
+            str(items.loads(r.get("after_json"), {}).get("attempt"))
+            for r in rows
+            if r.get("outcome") == "failed"
+        }
+        created: dict[tuple[str, str], Row] = {}
+        for r in rows:
+            if r.get("outcome") == "attempt" and str(r.get("event_id")) in failed:
+                continue
+            a = items.loads(r.get("after_json"), {})
+            if isinstance(a, dict) and "is_current" in a and "version" in a:
+                k = (str(r.get("entity_id")), str(a["version"]))
+                if k not in created or _ts(r.get("event_at")) > _ts(created[k].get("event_at")):
+                    created[k] = r  # the latest creation row decides
+        for iid, v in sorted(versions - set(created)):
+            out.append(
+                _finding(
+                    "item_unaudited",
+                    t.table,
+                    f"{t.name}:{iid}:v{v}",
+                    "missing",
+                    f"{t.name} {iid} version {v} has no audit row recording its creation: it was written "
+                    "outside Gaia, or its audit row was lost.",
+                )
+            )
+        floor = max(installed.get(t.module.value, ""), since_t)
+        for (iid, v), r in sorted(created.items()):
+            if (iid, v) in versions:
+                continue
+            at = _ts(r.get("event_at"))
+            if at > cutoff or (floor and at < floor):
+                continue
+            out.append(
+                _finding(
+                    "audit_without_item",
+                    t.table,
+                    f"{t.name}:{iid}:v{v}",
+                    str(r.get("event_id")),
+                    f"The audit log records {r.get('action')} of {t.name} {iid} version {v} by {r.get('actor')} "
+                    f"at {at}, but that version isn't in {t.table}: the change didn't land, or the row was "
+                    "removed.",
+                )
+            )
+    return out
+
+
+def unresolved_attempts(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
+) -> list[Finding]:
+    """On a store without transactions every change logs ``attempt`` first, then ``done`` or ``failed`` (D-116).
+    An attempt older than ``grace`` with neither: the process stopped between the audit row and the change, so
+    whether the change landed is unknown."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    rows = store.select("gaia_audit_log", {"outcome": "attempt"})
+    if not rows:
+        return []
+    closed = {
+        str((items.loads(r.get("after_json"), {}) or {}).get("attempt"))
+        for o in ("done", "failed")
+        for r in store.select("gaia_audit_log", {"outcome": o})
+    }
+    cutoff = _ts(now - grace)
+    out: list[Finding] = []
+    for r in rows:
+        if str(r["event_id"]) in closed or _ts(r.get("event_at")) >= cutoff:
+            continue
+        if str(r.get("action") or "").startswith("platform:"):  # D-128
+            target = (items.loads(r.get("after_json"), {}) or {}).get("target") or {}
+            obj = target.get("object") if isinstance(target, dict) else None
+            out.append(
+                _finding(
+                    "platform_write_unconfirmed",
+                    "gaia_audit_log",
+                    str(r["event_id"]),
+                    "attempt",
+                    f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} "
+                    f"at {_ts(r.get('event_at'))}, but no outcome was recorded: check "
+                    f"{obj or 'the object'} on the platform.",
+                )
+            )
+            continue
+        out.append(
+            _finding(
+                "change_unconfirmed",
+                "gaia_audit_log",
+                str(r["event_id"]),
+                "attempt",
+                f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} at "
+                f"{_ts(r.get('event_at'))}, but no outcome was recorded: check whether the change landed.",
+            )
+        )
+    return out
+
+
+def protection_findings(store: StateStore) -> list[Finding]:
+    """A full refresh whose re-protect failed and was never redone (D-131): history tables are unprotected. A
+    later successful deploy of the approved code to the same pipeline and env (Deploy, promote, drift restore)
+    turns protection back on and clears it."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    rows = sorted(
+        [
+            *store.select("gaia_audit_log", {"action": "platform:reprotect_pipeline"}),
+            *store.select("gaia_audit_log", {"action": "platform:deploy_pipeline", "outcome": "done"}),
+        ],
+        key=lambda r: _ts(r.get("event_at")),
+    )
+    state: dict[tuple[str, str], Row] = {}
+    for r in rows:
+        if r.get("outcome") not in ("done", "failed"):
+            continue
+        env = str(((items.loads(r.get("after_json"), {}) or {}).get("target") or {}).get("env") or "")
+        state[(str(r.get("entity_id")), env)] = r
+    out: list[Finding] = []
+    for (pid, env), r in sorted(state.items()):
+        if r.get("outcome") != "failed":
+            continue
+        out.append(
+            _finding(
+                "history_protection_off",
+                "gaia_audit_log",
+                f"pipeline:{pid}:{env}",
+                str(r.get("event_id")),
+                f"A full refresh of pipeline {pid} couldn't turn history protection back on at "
+                f"{_ts(r.get('event_at'))}: its history tables can be reset. Redeploy the approved code now.",
+            )
+        )
+    return out
+
+
+def confirm_run_requesters(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
+) -> list[Finding]:
+    """A job run's requested_by and correlation_id come from job parameters, which anyone who may run the job
+    can set. Each claim must match an app or CLI audit row with that correlation id by that person and, where
+    that row recorded the run it started, the same platform run (D-112)."""
+    if not store.table_exists("gaia_runs") or not store.table_exists("gaia_audit_log"):
+        return []
+    cutoff = _ts(now - grace)
+    out: list[Finding] = []
+    for r in store.select("gaia_runs", {"channel": "job"}):
+        who = str(r.get("requested_by") or "").strip().lower()
+        corr = str(r.get("correlation_id") or "")
+        if (not who and (not corr or corr == str(r["run_id"]))) or _ts(r.get("started_at")) > cutoff:
+            continue  # scheduled or plain run: nothing claimed
+        rows = [
+            a
+            for a in (store.select("gaia_audit_log", {"correlation_id": corr}) if corr else [])
+            if a.get("channel") in ("app", "cli") and (not who or str(a.get("actor") or "").lower() == who)
+        ]
+        started = {
+            str((items.loads(a.get("after_json"), {}) or {}).get("run_id") or "")
+            for a in rows
+            if isinstance(items.loads(a.get("after_json"), {}), dict)
+        } - {""}
+        pid = str(r.get("platform_run_id") or "")
+        if rows and not (pid and started and pid not in started):
+            continue
+        out.append(
+            _finding(
+                "run_requester_unconfirmed",
+                "gaia_runs",
+                str(r["run_id"]),
+                f"{who}|{corr}|{pid}",
+                f"{r.get('job')} run {r['run_id']} says it was asked for by {who or 'nobody named'} "
+                f"(correlation {corr or 'none'}), but no app or CLI action by them "
+                + ("started that platform run." if rows else "carries that correlation id.")
+                + " Someone may have started the job with copied parameters.",
+            )
+        )
+    return out
+
+
+def reconcile_roles(store: StateStore) -> list[Finding]:
+    """Roles in force (gaia_roles, which decides access) match the open intervals in gaia_role_history (D-115).
+
+    Per (principal, role, scope): grants, config adds and baseline rows open an interval, revokes and config
+    removes close one; the difference must equal the rows held. Skipped until the history has its baseline."""
+    from collections import Counter
+
+    from gaia.services import roles
+
+    if not store.table_exists("gaia_roles") or not store.table_exists(roles.HISTORY):
+        return []
+    hist = store.select(roles.HISTORY)
+    if not hist:
+        return []
+    held = Counter(roles._row_key(r) for r in store.select("gaia_roles"))
+    open_: Counter[tuple[str, str, str]] = Counter()
+    for h in hist:
+        k = roles._row_key(h)
+        if h.get("change_kind") in roles.START:
+            open_[k] += 1
+        elif h.get("change_kind") in roles.END:
+            open_[k] -= 1
+    out: list[Finding] = []
+    for k in sorted(set(held) | set(open_)):
+        have, want = held.get(k, 0), max(open_.get(k, 0), 0)
+        if have == want:
+            continue
+        who, role, scope = k
+        out.append(
+            _finding(
+                "role_unaudited" if have > want else "history_without_role",
+                "gaia_roles",
+                f"{who}:{role}:{scope}",
+                f"{have}/{want}",
+                f"{who} holds the {role} role on {scope} with no grant in the role history: it was written to "
+                "gaia_roles outside Gaia."
+                if have > want
+                else f"The role history says {who} holds the {role} role on {scope}, but gaia_roles doesn't: it "
+                "was removed outside Gaia.",
+            )
+        )
+    return out
+
+
+def stuck_runs(store: StateStore, *, now: datetime, timeout: timedelta) -> list[Finding]:
+    """Runs still ``running`` after ``timeout``: notices (the process probably died; Cancel clears them)."""
+    if not store.table_exists("gaia_runs"):
+        return []
+    cutoff = _ts(now - timeout)
+    return [
+        _finding(
+            "run_stuck",
+            "gaia_runs",
+            str(r["run_id"]),
+            "running",
+            f"{r.get('job')} run {r['run_id']} has been running since {_ts(r.get('started_at'))}: it probably "
+            "stopped. Cancel it on the Run screen.",
+        )
+        for r in store.select("gaia_runs", {"status": "running"})
+        if _ts(r.get("started_at")) and _ts(r.get("started_at")) < cutoff
+    ]
+
+
+def admin_principals(store: StateStore, admin_group: str = "") -> set[str]:
+    """Lower-cased users and groups that hold the admin role (gaia_roles), plus ``audit.admin_group``."""
+    out = {admin_group.strip().lower()} if admin_group.strip() else set()
+    if store.table_exists("gaia_roles"):
+        out |= {str(r["principal"]).lower() for r in store.select("gaia_roles", {"role": "admin"})}
+    return out
+
+
+def _acknowledgements(
+    store: StateStore, entries: list[_Entry], admin_group: str
+) -> tuple[dict[str, Row], list[Finding]]:
+    """(finding id -> its acknowledging audit row, findings for acknowledgements by non-admins).
+
+    Only an acknowledgement by an admin, checked now against gaia_roles and audit.admin_group, counts. Anyone
+    who can add audit rows can still write one under an admin's name, so every acknowledgement is reported with
+    its author in each check, and new ones go to the webhook (D-104)."""
+    admins = admin_principals(store, admin_group)
+    good: dict[str, Row] = {}
+    bad: list[Finding] = []
+    for e in entries:
+        r = e.row
+        if (
+            e.table != "gaia_audit_log"
+            or r.get("entity_type") != "audit_finding"
+            or r.get("action") != "acknowledge"
+        ):
+            continue
+        groups = items.loads(r.get("after_json"), {}).get("groups") or []
+        who = {str(r.get("actor") or "").lower(), *(str(x).lower() for x in groups)}
+        if who & admins:
+            good.setdefault(str(r.get("entity_id")), r)
+        else:
+            bad.append(
+                _finding(
+                    "ack_not_admin",
+                    "gaia_audit_log",
+                    str(r.get("event_id")),
+                    str(r.get("actor")),
+                    f"{r.get('actor')} acknowledged audit finding {r.get('entity_id')} but isn't an admin; "
+                    "the acknowledgement is ignored.",
+                )
+            )
+    return good, bad
+
+
+def _params(v: Any) -> dict[str, Any]:
+    """operationParameters as a dict: it comes as a dict, a list of pairs or a JSON string."""
+    if v is None or v == "":
+        return {}
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str):
+        try:
+            return _params(json.loads(v))
+        except ValueError:
+            return {}
+    if isinstance(v, list | tuple):
+        out: dict[str, Any] = {}
+        for p in v:
+            if isinstance(p, dict) and "key" in p:
+                out[str(p["key"])] = p.get("value")
+            elif isinstance(p, list | tuple) and len(p) == 2:
+                out[str(p[0])] = p[1]
+        return out
+    as_dict = getattr(v, "asDict", None)
+    return dict(as_dict()) if callable(as_dict) else {}
+
+
+def interval_days(v: Any) -> float | None:
+    """'interval 2190 days' (or weeks, hours, ...) in days; None if it can't be read."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+?)s?\b", str(v or "").lower().replace("interval", " "))
+    if not parts or any(u not in _UNIT_DAYS for _, u in parts):
+        return None
+    return sum(float(n) * _UNIT_DAYS[u] for n, u in parts)
+
+
+def _weakening(props: dict[str, Any]) -> list[str]:
+    """Protective properties this setting turns off or shortens."""
+    out = []
+    for k, v in props.items():
+        k = k.lower()
+        if k == _APPEND_ONLY and str(v).lower() != "true":
+            out.append("turns delta.appendOnly off")
+        elif k in _RETENTION_PROPS and (interval_days(v) or 0) < RETENTION_DAYS:
+            out.append(f"sets {k} to {v}, under {RETENTION_DAYS} days")
+    return out
+
+
+def _set_props(params: dict[str, Any]) -> dict[str, Any] | str:
+    props = params.get("properties", params)
+    if isinstance(props, str):
+        try:
+            props = json.loads(props)
+        except ValueError:
+            return props
+    return props if isinstance(props, dict) else {}
+
+
+def _weakens(params: dict[str, Any]) -> bool:
+    props = _set_props(params)
+    if isinstance(props, str):  # unreadable: fail closed if it names a protected property
+        low = props.lower()
+        return _APPEND_ONLY in low or any(p in low for p in _RETENTION_PROPS)
+    return bool(_weakening(props))
+
+
+def history_findings(
+    table: str, history: list[Row], *, append_only: bool, since: str | None = None
+) -> list[Finding]:
+    """Delta history entries that could have changed or removed evidence. Unknown operations fail closed.
+
+    ``since``: when the first seal was written. History must reach back past it; a table whose history starts
+    later was re-created (version 0) or had its log cleaned up, either of which can hide a rewrite."""
+    out: list[Finding] = []
+    if since and history:
+        first = min(history, key=lambda h: int(h.get("version") or 0))
+        at = canonical_time(first.get("timestamp"))
+        if at and at > since:
+            v0 = str(first.get("version")) == "0"
+            out.append(
+                _finding(
+                    "table_recreated" if v0 else "history_truncated",
+                    table,
+                    f"v{first.get('version')}",
+                    at,
+                    f"{table} was created again on {at}, after sealing began: it may have been dropped and "
+                    "rebuilt."
+                    if v0
+                    else f"{table}'s history now starts at version {first.get('version')} ({at}), after sealing "
+                    "began: older history entries were removed.",
+                )
+            )
+    for h in history:
+        op = str(h.get("operation") or "").strip().upper()
+        version = h.get("version")
+        params = _params(h.get("operationParameters"))
+        if op == "WRITE":
+            ok = str(params.get("mode") or "").lower() == "append"
+        elif op == "SET TBLPROPERTIES":
+            ok = not _weakens(params)
+        elif op in _CREATES:
+            ok = str(version) == "0"
+        else:
+            ok = op == "ADD COLUMNS" or op in _MAINTENANCE or (not append_only and op == "UPDATE")
+        if ok:
+            continue
+        mode = f" (mode {params.get('mode')})" if op == "WRITE" else ""
+        out.append(
+            _finding(
+                "history_operation",
+                table,
+                f"v{version}",
+                op,
+                f"{table} version {version}: {op or 'an unnamed operation'}{mode} by "
+                f"{h.get('userName') or 'unknown'} at {h.get('timestamp')}. "
+                f"{'This table only takes appends.' if append_only else 'Rows must never be removed.'}",
+            )
+        )
+    return out
+
+
+def property_findings(store: StateStore) -> list[Finding]:
+    """Databricks: evidence tables and live archives must still be append-only and keep 6 years of history."""
+    props_of = getattr(store, "table_properties", None)
+    if not callable(props_of):
+        return []
+    out: list[Finding] = []
+    for table in (*RETAINED_TABLES, *_live_archives(store)):
+        if not store.table_exists(table):
+            continue
+        try:
+            props = {str(k).lower(): v for k, v in props_of(table).items()}
+        except Exception as ex:
+            out.append(
+                _finding(
+                    "properties_unreadable",
+                    table,
+                    table,
+                    type(ex).__name__,
+                    f"Couldn't read the table properties of {table}: {str(ex)[:200]}",
+                )
+            )
+            continue
+        want = {k: f"interval {RETENTION_DAYS} days" for k in _RETENTION_PROPS}
+        if table in APPEND_ONLY_TABLES or ARCHIVE_INFIX in table:
+            want[_APPEND_ONLY] = "true"
+        # A missing property counts as the platform default (no append-only, 30 / 7 days).
+        have = {k: props.get(k, "false" if k == _APPEND_ONLY else "interval 0 days") for k in want}
+        weak = _weakening(have)
+        if weak:
+            out.append(
+                _finding(
+                    "properties_weakened",
+                    table,
+                    table,
+                    json.dumps(have, sort_keys=True),
+                    f"{table}'s protection was lowered: it {'; '.join(weak)}.",
+                )
+            )
+    return out
+
+
+def _live_archives(store: StateStore) -> list[str]:
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    dropped = {
+        str(r["entity_id"])
+        for r in store.select("gaia_audit_log", {"entity_type": "archive", "action": "drop"})
+    }
+    return [
+        str(a.get("archived_as"))
+        for r in store.select("gaia_audit_log", {"entity_type": "module", "action": "archive"})
+        for a in items.loads(r.get("after_json"), {}).get("tables", [])
+        if a.get("archived_as") and str(a.get("archived_as")) not in dropped
+    ]
+
+
+def archive_findings(store: StateStore) -> list[Finding]:
+    """Every archive a purge recorded must still exist, unchanged, unless its deletion was recorded."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    dropped = {
+        str(r["entity_id"])
+        for r in store.select("gaia_audit_log", {"entity_type": "archive", "action": "drop"})
+    }
+    out: list[Finding] = []
+    for r in store.select("gaia_audit_log", {"entity_type": "module", "action": "archive"}):
+        for a in items.loads(r.get("after_json"), {}).get("tables", []):
+            name = str(a.get("archived_as") or "")
+            if not name or name in dropped:
+                continue
+            if not store.table_exists(name):
+                out.append(
+                    _finding(
+                        "archive_missing",
+                        name,
+                        name,
+                        "missing",
+                        f"The archive {name} of {a.get('table')} is gone, but no deletion was recorded.",
+                    )
+                )
+                continue
+            n, fp = content_fingerprint(store.select(name))
+            if (n, fp) != (int(a.get("rows") or 0), str(a.get("fingerprint"))):
+                out.append(
+                    _finding(
+                        "archive_changed",
+                        name,
+                        name,
+                        f"{n}:{fp}",
+                        f"The archive {name} changed: {a.get('rows')} rows when archived, {n} now.",
+                    )
+                )
+    return out
+
+
+class NotAdmin(PermissionDenied):
+    pass
+
+
+def acknowledge(
+    store: StateStore,
+    fid: str,
+    *,
+    actor: Actor,
+    reason: str,
+    lag: timedelta = timedelta(hours=6),
+    admin_group: str = "",
+    anchor_path: str = "",
+    checks: Sequence[Callable[[], CheckOutcome]] = (),
+    run_timeout: timedelta = timedelta(hours=24),
+    reconcile_since: str = "",
+) -> Finding:
+    """An admin accepts a current finding (cause found and explained). It stays accepted only while unchanged,
+    and every later check still lists it with who accepted it."""
+    if not {p.lower() for p in actor.principals} & admin_principals(store, admin_group):
+        raise access.deny(
+            store,
+            actor,
+            action="audit_ack",
+            required="admin",
+            message=f"Only a Gaia admin can accept an audit finding; {actor.name} isn't one.",
+            entity_type="audit_finding",
+            entity_id=fid,
+            exc=NotAdmin,
+        )
+    if not reason.strip():
+        raise ValueError("Say why this finding is accepted. It goes in the audit log.")
+    res = verify(
+        store,
+        lag=lag,
+        admin_group=admin_group,
+        anchor_path=anchor_path,
+        checks=checks,
+        run_timeout=run_timeout,
+        reconcile_since=reconcile_since,
+    )
+    f = {x.finding_id: x for x in res.findings}.get(fid)
+    if f is None:
+        raise ValueError(f"No current audit finding has id {fid}. Run gaia audit-verify to list them.")
+    items.audit(
+        store,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type="audit_finding",
+        entity_id=fid,
+        action="acknowledge",
+        after={
+            "kind": f.kind,
+            "table": f.table,
+            "subject": f.subject,
+            "detail": f.detail,
+            "reason": reason,
+            "groups": actor.groups,
+            "last_seal_hash": res.last_seal_hash,  # the chain as it stood when accepted
+        },
+        reason=reason,
+    )
+    f.acknowledged, f.acked_by = True, actor.name
+    return f
+
+
+def new_acknowledgements(store: StateStore, result: VerifyResult) -> list[Finding]:
+    """Accepted findings whose acknowledgement came after the previous check: the webhook hears about each."""
+    prev = [
+        canonical_time(r.get("event_at")) or ""
+        for r in store.select("gaia_audit_log", {"entity_type": "audit_chain", "entity_id": "verify"})
+    ]
+    since = max(prev, default="")
+    return [f for f in result.acknowledged if f.acked_at > since]
+
+
+MAX_RECORDED_FINDINGS = 200
+
+
+def record(store: StateStore, result: VerifyResult, *, actor: str) -> None:
+    items.audit(
+        store,
+        actor=actor,
+        actor_type=ActorType.SERVICE,
+        entity_type="audit_chain",
+        entity_id="verify",
+        action="verify_passed" if result.ok else "verify_failed",
+        after={
+            "seals_checked": result.seals_checked,
+            "rows_checked": result.rows_checked,
+            "unsealed_rows": result.unsealed_rows,
+            "last_seal_hash": result.last_seal_hash,
+            "problems": len(result.failures),
+            "acknowledged": [
+                {"finding_id": f.finding_id, "kind": f.kind, "by": f.acked_by, "at": f.acked_at}
+                for f in result.acknowledged[:MAX_RECORDED_FINDINGS]
+            ],
+            "findings": [asdict(f) for f in result.findings[:MAX_RECORDED_FINDINGS]],
+            "notices": [asdict(f) for f in result.notices[:MAX_RECORDED_FINDINGS]],
+            "checks": result.checks,
+        },
+    )

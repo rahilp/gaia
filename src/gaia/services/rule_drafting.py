@@ -14,16 +14,18 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.business_rules import BusinessRule, RuleInput
 from gaia.domain.contracts import BusinessRulesResponse
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.business_rules import propose_rule, rule_id_for
 from gaia.services.container import Gaia
-from gaia.services.context import SchemaCache
+from gaia.services.context import SchemaCache, history
+from gaia.services.masking import Sensitivity
 
 log = logging.getLogger(__name__)
 PURPOSE = "business_rules"
@@ -63,13 +65,14 @@ def _columns(g: Gaia, assets: list[str]) -> list[dict[str, Any]]:
 def repeated_logic(g: Gaia, assets: list[str], min_repeats: int = MIN_REPEATS) -> list[dict[str, Any]]:
     """Predicates and CASE expressions written again and again in query history, most frequent first."""
     schemas = SchemaCache(g)
+    sens = Sensitivity(g)
     seen: Counter[str] = Counter()
     where: dict[str, str] = {}
     for aid in assets:
         ref = AssetRef.parse(aid)
         schema = schemas.get(aid)
         cols = {c.name.lower() for c in schema.columns} if schema else set()
-        for rec in g.collector.query_history(ref, g.cfg.context.query_history_days):
+        for rec in history(g, ref, sens):
             try:
                 tree = sqlglot.parse_one(rec.statement_text, read="databricks")
             except sqlglot.errors.ParseError:
@@ -166,22 +169,20 @@ def draft_rules(
             ev.append(f"the same logic appears in {snippet['count']} queries: {snippet['sql']}")
         elif d.source_excerpt:
             ev.append(f"source: {d.source_excerpt[:200]}")
-        row = propose_rule(
-            g.store,
-            rule,
-            actor=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
-            actor_type=ActorType.AI,
-            confidence=d.confidence,
-            evidence=ev,
-            rationale=d.rationale,
-        )
+        from gaia.services.business_rules import rule_asset
         from gaia.services.ownership import reviewer_for
 
-        if row.get("asset_id"):
-            g.store.update(
-                "gaia_business_rules",
-                {"assigned_to": reviewer_for(g, str(row["asset_id"]))},
-                {"rule_id": row["rule_id"], "version": row["version"]},
+        asset = rule_asset(rule)
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+            row = propose_rule(
+                g.store,
+                rule,
+                actor=f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
+                actor_type=ActorType.AI,
+                confidence=d.confidence,
+                evidence=ev,
+                rationale=d.rationale,
+                assigned_to=reviewer_for(g, asset) if asset else None,
             )
         stats.proposed.append(str(row["rule_id"]))
     items.audit(

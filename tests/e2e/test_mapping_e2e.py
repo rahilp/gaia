@@ -87,6 +87,24 @@ def test_member_status_uses_the_golden_reference_table(mg) -> None:
     assert not score_ref_tables(current(mg, "gaia_ref_tables"), mg.store.select("gaia_ref_values"))
 
 
+def test_every_mapping_ai_call_names_what_it_sent(mg) -> None:
+    """D-133: tables, columns and sample counts on each call row; never the values themselves."""
+    chats = [c for c in mg.store.select("gaia_llm_calls") if c.get("call_kind") == "chat"]
+    by = {c["purpose"]: c for c in chats}
+    assert {"mappings", "crosswalks", "grain"} <= set(by)
+    assert all(json.loads(c["tables_json"] or "[]") for c in chats), [
+        c["purpose"] for c in chats if not json.loads(c["tables_json"] or "[]")
+    ]
+    cw = by["crosswalks"]
+    assert cw["sample_values_sent"] > 0 and "gaia_demo.crm.mbr_mstr.MBR_STS_CD" in json.loads(
+        cw["columns_json"]
+    )
+    for c in chats:
+        if c["purpose"] == "mappings":  # source columns, qualified by their table
+            tables = json.loads(c["tables_json"])
+            assert any(col.startswith(f"{tables[0]}.") for col in json.loads(c["columns_json"]))
+
+
 def test_join_plan_finds_golden_keys_with_match_rates(mg) -> None:
     score = score_joins(current(mg, "gaia_map_joins"))
     assert score.total == 2 and not score.missed, score.as_dict()
@@ -137,6 +155,22 @@ def test_approval_writes_target_flows_meanings_and_target_rules_pass(mg) -> None
         f"SELECT COUNT(*) AS n FROM {mg.engine.table_name(AssetRef.parse('gaia_demo.curated.order'))}"
     )
     assert n[0]["n"] == 8000
+    # each write is a platform write: attempt, then done with row counts, table version and batch (D-128, D-130)
+    order = next(
+        a for a in current(mg, "gaia_map_artifacts") if a["target_object"] == "gaia_demo.curated.order"
+    )
+    writes = mg.store.select(
+        "gaia_audit_log", {"action": "platform:write_target", "entity_id": order["artifact_id"]}
+    )
+    (attempt,) = [w for w in writes if w["outcome"] == "attempt"]
+    (done,) = [w for w in writes if w["outcome"] == "done"]
+    a_after, d_after = json.loads(attempt["after_json"]), json.loads(done["after_json"])
+    assert (
+        d_after["attempt"] == attempt["event_id"] and a_after["target"]["object"] == "gaia_demo.curated.order"
+    )
+    assert d_after["batch_id"] == a_after["intended"]["batch_id"]
+    assert d_after["rows_after"] == 8000 and d_after.get("rows_written", 8000) == 8000
+    assert "table_version_after" in d_after
     # approved meanings flow to the target columns, with lineage evidence
     tm = [m for m in current(mg, "gaia_column_meanings") if m["asset_id"] == "gaia_demo.curated.customer"]
     assert len(tm) == 7 and all(m["status"] == "published" for m in tm)

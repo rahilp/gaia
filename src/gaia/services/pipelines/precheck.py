@@ -14,6 +14,7 @@ from gaia.services.container import Gaia
 from gaia.services.pipelines.draft import load_spec
 from gaia.services.pipelines.harvest import HarvestStats, _incident
 from gaia.services.pipelines.release import deployed
+from gaia.services.platform_writes import platform_write
 
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
 
@@ -88,8 +89,18 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
         return stats
     ops = g.pipeline_ops
     for env, ref in deployed(g, pid).items():
-        if ops is not None:
-            ops.set_paused(ref, True)
+        if ops is not None:  # always paused and logged, even when the incident is already open (D-131)
+            with platform_write(
+                g.store,
+                actor=actor,
+                entity_type="pipeline",
+                entity_id=pid,
+                op="pause_pipeline_job",
+                target={"object": f"job {ref.job_id or ref.platform_id}", "kind": "job", "env": env},
+                intended={"paused": True, "missing": stats.blocked},
+            ) as w:
+                ops.set_paused(ref, True)
+                w.note(env=env, paused=True)
             stats.paused.append(env)
     projects = sorted(
         {
@@ -100,7 +111,18 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
         }
     )
     for name in projects:
-        if g.runtime.trigger_job("gaia-map-propose", {"project": name}) is not None:
+        with platform_write(
+            g.store,
+            actor=actor,
+            entity_type="pipeline",
+            entity_id=pid,
+            op="trigger_job",
+            target={"object": "job gaia-map-propose", "kind": "job"},
+            intended={"project": name},
+        ) as w:
+            run = g.runtime.trigger_job("gaia-map-propose", {"project": name})
+            w.note(run_id=run)
+        if run is not None:
             stats.remap_requested.append(name)
     key = ";".join(f"{a}:{','.join(c)}" for a, c in sorted(stats.blocked.items()))
     if not any(
@@ -137,7 +159,18 @@ def unpause(g: Gaia, pid: str, *, actor: str) -> list[str]:
     out = []
     if g.pipeline_ops is not None:
         for env, ref in deployed(g, pid).items():
-            g.pipeline_ops.set_paused(ref, False)
+            with platform_write(
+                g.store,
+                actor=actor,
+                actor_type=ActorType.USER if "@" in actor else ActorType.SERVICE,
+                entity_type="pipeline",
+                entity_id=pid,
+                op="resume_pipeline_job",
+                target={"object": f"job {ref.job_id or ref.platform_id}", "kind": "job", "env": env},
+                intended={"paused": False},
+            ) as w:
+                g.pipeline_ops.set_paused(ref, False)
+                w.note(env=env, paused=False)
             out.append(env)
     items.audit(
         g.store,

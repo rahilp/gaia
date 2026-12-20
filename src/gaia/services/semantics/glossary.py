@@ -48,7 +48,6 @@ def import_glossary(g: Gaia, csv_text: str, *, actor: str, source: str = "import
         if not r.get("term") or not r.get("definition"):
             continue
         syns = [s.strip() for s in r.get("synonyms", "").split(";") if s.strip()]
-        g.store.delete("gaia_glossary_terms", {"term": r["term"]})
         rows.append(
             {
                 "term": r["term"],
@@ -59,16 +58,31 @@ def import_glossary(g: Gaia, csv_text: str, *, actor: str, source: str = "import
                 "imported_at": items.now(),
             }
         )
-    if rows:
-        g.store.insert("gaia_glossary_terms", rows)
-    items.audit(
+    terms = [r["term"] for r in rows]
+    replaced = g.store.select("gaia_glossary_terms", {"term": terms}) if terms else []
+
+    def apply() -> None:
+        for t in terms:
+            g.store.delete("gaia_glossary_terms", {"term": t})
+        if rows:
+            g.store.insert("gaia_glossary_terms", rows)
+
+    keep = ("term", "definition", "synonyms_json", "owner", "source")
+    one = len(rows) == 1  # a single term saved in the app is logged under the term itself
+    items.logged_change(  # the replaced definitions are the before, the written ones the after (D-136)
         g.store,
+        apply,
         actor=actor,
         actor_type=ActorType.USER,
-        entity_type="glossary",
-        entity_id=source,
+        entity_type="glossary_term" if one else "glossary",
+        entity_id=terms[0] if one else source,
         action="import",
-        after={"terms": len(rows)},
+        before={"replaced": [{k: r.get(k) for k in keep} for r in replaced]} if replaced else None,
+        after={
+            "terms": len(rows),
+            "new": sorted(set(terms) - {str(r["term"]) for r in replaced}),
+            "written": [{k: r.get(k) for k in keep} for r in rows],
+        },
     )
     return len(rows)
 

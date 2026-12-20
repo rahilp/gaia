@@ -1,6 +1,6 @@
 # GAIA Pipelines bundle (spec 12). Needs Core and Mapping installed first. Deploy, then:
 #   databricks bundle run gaia_pipelines_setup -t dev
-# Uninstall: databricks bundle run gaia_pipelines_teardown -t dev (add --params purge=true to drop its state tables),
+# Uninstall: databricks bundle run gaia_pipelines_teardown -t dev (--params purge=true,reason=...,requested_by=you@x archives, then drops its state tables),
 # then databricks bundle destroy -t dev. Deployed pipelines stay; delete them from the app first.
 bundle:
   name: gaia-pipelines
@@ -9,6 +9,9 @@ sync:
   paths: [".", "../config"]
 
 variables:
+  job_principal:
+    description: "Application id of the service principal GAIA's jobs run as (target customer_sp). Empty = jobs run as the deploying user"
+    default: ""
   catalog:        { description: "Catalog for GAIA state", default: "main" }
   gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
@@ -33,6 +36,16 @@ x-gaia-params: &params
   - "${var.chat_endpoint}"
   - "--embed-endpoint"
   - "${var.embed_endpoint}"
+  - "--requested-by"
+  - "{{job.parameters.requested_by}}"
+  - "--correlation-id"
+  - "{{job.parameters.correlation_id}}"
+  - "--platform-run-id"
+  - "{{job.run_id}}"
+
+x-gaia-job-params: &jobparams      # lineage parameters every job defines (D-112)
+  - { name: requested_by, default: "" }
+  - { name: correlation_id, default: "" }
 
 x-gaia-env: &env
   - environment_key: default
@@ -46,6 +59,7 @@ resources:
   jobs:
     gaia_pipelines_setup:
       name: gaia-pipelines-setup
+      parameters: *jobparams
       permissions:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       tasks:
@@ -54,7 +68,8 @@ resources:
             package_name: gaia
             entry_point: gaia_setup
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -64,13 +79,18 @@ resources:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       parameters:
         - { name: purge, default: "false" }
+        - { name: reason, default: "" }          # needed with purge=true (D-107)
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: gaia_teardown
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines", "--purge-flag", "{{job.parameters.purge}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines", "--purge-flag", "{{job.parameters.purge}}",
+                         "--reason", "{{job.parameters.reason}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -82,13 +102,16 @@ resources:
       queue: { enabled: true }
       parameters:
         - { name: project, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_draft
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--project", "{{job.parameters.project}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--project", "{{job.parameters.project}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -100,13 +123,16 @@ resources:
       queue: { enabled: true }
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_validate
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -118,13 +144,16 @@ resources:
       queue: { enabled: true }
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_deploy
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -136,13 +165,16 @@ resources:
       queue: { enabled: true }
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_release
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -153,13 +185,16 @@ resources:
       parameters:
         - { name: pipeline, default: "" }
         - { name: update_id, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_checks
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}", "--update-id", "{{job.parameters.update_id}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}", "--update-id", "{{job.parameters.update_id}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -172,13 +207,16 @@ resources:
       schedule: { quartz_cron_expression: "0 15 */6 * * ?", timezone_id: UTC, pause_status: UNPAUSED }
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_harvest
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -191,13 +229,16 @@ resources:
       schedule: { quartz_cron_expression: "0 40 3 * * ?", timezone_id: UTC, pause_status: UNPAUSED }
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_drift
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -209,13 +250,16 @@ resources:
       queue: { enabled: true }         # before each scheduled update
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_precheck
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -227,13 +271,16 @@ resources:
       queue: { enabled: true }         # started by the app after an approval
       parameters:
         - { name: pipeline, default: "" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: pipelines_act
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--pipeline", "{{job.parameters.pipeline}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -245,3 +292,8 @@ targets:
     mode: production
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}   # restricted: the installing principal
+  customer_sp:                        # jobs run as a service principal (D-113): --var job_principal=<application id>
+    mode: production
+    run_as: { service_principal_name: "${var.job_principal}" }
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

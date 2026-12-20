@@ -55,9 +55,12 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
         "status": "active",
         "updated_at": now,
     }
+    if goal.ai_call_id:
+        row["ai_call_id"] = goal.ai_call_id
+    row = items.existing(store, TABLE, row)
     if goal.goal_id:
         before = _get(store, goal.goal_id)
-        _check_owner(before, actor, admin=admin)
+        _check_owner(store, before, actor, admin=admin)
         if before.get("status") != "active":
             raise ValueError(
                 "Someone archived this goal, so it can't be changed. Clear it and plan it again."
@@ -79,7 +82,7 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
 def archive(store: Any, goal_id: str, actor: str, *, admin: bool = False) -> None:
     _need(store)
     before = _get(store, goal_id)
-    _check_owner(before, actor, admin=admin)
+    _check_owner(store, before, actor, admin=admin)
     store.update(TABLE, {"status": "archived", "updated_at": items.now()}, {"goal_id": goal_id})
     items.audit(
         store, actor=actor, actor_type=ActorType.USER, entity_type="goal", entity_id=goal_id, action="archive",
@@ -176,9 +179,19 @@ def _get(store: Any, goal_id: str) -> dict[str, Any]:
     return row
 
 
-def _check_owner(row: dict[str, Any], actor: str, *, admin: bool) -> None:
+def _check_owner(store: Any, row: dict[str, Any], actor: str, *, admin: bool) -> None:
+    from gaia.services import access
+
     if not admin and str(row.get("owner") or "").lower() != actor.lower():
-        raise PermissionError(f"only {row.get('owner')} or an admin can change this goal")
+        raise access.deny(
+            store,
+            actor,
+            action="change_goal",
+            required="the goal's owner or an admin",
+            message=f"only {row.get('owner')} or an admin can change this goal",
+            entity_type="goal",
+            entity_id=str(row.get("goal_id") or ""),
+        )
 
 
 def _public(row: dict[str, Any]) -> dict[str, Any]:
