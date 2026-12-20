@@ -196,6 +196,7 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 BUSY = {
     "draft_target": "Gaia is drafting the target from your sources…",
+    "regenerate_description": "Gaia is drafting a description of the table…",
     "revise_join": "Measuring the join again…",
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
@@ -459,6 +460,7 @@ MODULE_LABEL = {
 KIND_LABEL = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
+    "table_description": "Table description",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -701,6 +703,7 @@ WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"
 ITEM_LABELS = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
+    "table_description": "Table description",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -764,7 +767,13 @@ FIELD_CHOICES: dict[str, list[str]] = {
 }
 
 
-def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str, Any] | None:
+# Fields edited in a text area for these item types (a paragraph, not a label).
+LONG_TEXT = {"table_description": {"description"}}
+
+
+def _field_editor(
+    row: dict[str, Any], fields: list[str], key: str, long: set[str] | None = None
+) -> dict[str, Any] | None:
     """Inputs for the editable fields: choices as dropdowns, JSON checked. Returns changed fields, or
     None when something isn't valid (the error is shown next to the field)."""
     edits: dict[str, Any] = {}
@@ -784,6 +793,8 @@ def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str,
             )
         elif k == "code" or k.endswith(("_sql", "_expr")):
             new = st.text_area(label, cur, key=f"{key}_{k}", height=160 if k == "code" else 80)
+        elif long and k in long:
+            new = st.text_area(label, cur, key=f"{key}_{k}", height=110, max_chars=1000)
         elif k.endswith("_json"):
             new = st.text_area(label, cur, key=f"{key}_{k}", height=90)
             try:
@@ -803,7 +814,7 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
-    if item_type == "table_meaning":
+    if item_type in ("table_meaning", "table_description"):
         return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
 
@@ -842,7 +853,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             st.caption(
                 "Saving makes a new approved version and publishes it again. The old one stays in History."
             )
-            edits = _field_editor(row, editable, f"chg_{item_id}")
+            edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
             note = st.text_input("Why the change", key=f"chg_note_{item_id}")
             if (
                 st.button("Save change", type="primary", disabled=not edits)
@@ -877,6 +888,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
+    "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -1005,6 +1017,16 @@ def review_item() -> None:
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
+    if d.get("described"):
+        ds = d["described"]
+        bits = [
+            ("Grain", ds.get("grain")),
+            ("Key columns", ", ".join(ds.get("keys") or [])),
+            ("Source system", ds.get("source_system")),
+        ]
+        st.markdown("  \n".join(f"**{k}:** {html.escape(str(v))}" for k, v in bits if v))
+    if d.get("table_comment"):
+        _comment_compare(d["table_comment"], f"rv_{item_id}")
     if d.get("drift"):
         dr = d["drift"]
         st.markdown("**Changed outside Gaia**")
@@ -1033,7 +1055,7 @@ def review_item() -> None:
     if a.button("Approve", type="primary"):
         _guard(m.approve, item_type, item_id, note=note or None)
     with b.popover("Edit and approve"):
-        edits = _field_editor(row, list(d["editable"]), f"edit_{item_id}")
+        edits = _field_editor(row, list(d["editable"]), f"edit_{item_id}", LONG_TEXT.get(item_type))
         if st.button("Save and approve", type="primary", disabled=edits is None):
             _guard(m.approve, item_type, item_id, note=note or None, edits=edits)
     with c2.popover("Reject"):
@@ -1511,6 +1533,127 @@ def _draft_result(res: Any) -> None:
                 st.write(s)
 
 
+COMMENT_ACTION = {
+    "write": "Publishing writes Gaia's description as the table comment.",
+    "same": "The table comment already says this.",
+    "keep": "The table has a comment Gaia didn't write, so Gaia keeps it. "
+    "An admin can allow replacing it in Settings → Review & publishing.",
+    "off": "Writing descriptions to Unity Catalog is turned off, so the description stays in Gaia.",
+}
+
+
+def _comment_compare(plan: dict[str, Any], key: str) -> None:
+    """The table comment now, and what it becomes once the description is published (D-140)."""
+    with st.container(key=f"g-inset-cmt_{key}"):
+        st.markdown('<div class="gaia-cardtitle">Unity Catalog table comment</div>', unsafe_allow_html=True)
+        a, b = st.columns(2)
+        a.text_area("Now", plan.get("current") or "(no comment)", disabled=True, key=f"cmt_now_{key}")
+        after = plan.get("proposed") if plan.get("action") in ("write", "same") else plan.get("current")
+        b.text_area("After publishing", after or "(no comment)", disabled=True, key=f"cmt_after_{key}")
+        st.caption(COMMENT_ACTION.get(str(plan.get("action")), ""))
+
+
+DESC_STATUS = {
+    "proposed": "Draft · waiting for review",
+    "needs_owner": "Draft · waiting for the owner",
+    "approved": "Approved · publishing",
+    "published": "Approved · in Unity Catalog",
+    "rejected": "Rejected",
+    "retired": "Retired",
+}
+
+
+def _description_panel(m: AppModel, aid: str) -> None:
+    """The table's description on the Tables screen (D-140): an AI suggestion to accept, edit, dismiss or
+    regenerate, or one written by hand. Accepting is an approval through the review contract."""
+    d = m.table_description(aid)
+    if not d["installed"]:
+        return
+    row, plan = d["row"], d["plan"]
+    status = str(row["status"]) if row else ""
+    waiting = status in ("proposed", "needs_owner")
+    ai = waiting and str(row.get("proposed_by") or "").startswith("ai:")
+    with st.container(border=True, key=f"desc_{aid}"):
+        st.markdown('<div class="gaia-cardtitle">Description</div>', unsafe_allow_html=True)
+        if row is None or not row.get("description") or status in ("rejected", "retired"):
+            st.caption(
+                ("The last draft was dismissed. " if status == "rejected" else "No description yet. ")
+                + (
+                    "Regenerate for a new AI suggestion, or write one."
+                    if d["drafting"]
+                    else "AI drafting is turned off in Settings, so write one."
+                )
+            )
+        else:
+            label = DESC_STATUS.get(status, status.replace("_", " ").capitalize())
+            if status == "approved" and plan and plan["action"] in ("keep", "off"):
+                label = "Approved · kept in Gaia"
+            who = str(row.get("proposed_by") or "")
+            meta = [f"<span class='gaia-chip'>{html.escape(label)}</span>"]
+            if waiting:
+                meta.insert(0, _conf_chip(row.get("confidence")))
+            if who.startswith("user:"):
+                meta.append(f"<span>Written by {html.escape(who[5:])}</span>")
+            keys = json.loads(row.get("key_columns_json") or "[]")
+            if keys:
+                meta.append(f"<span>Keys: {html.escape(', '.join(keys))}</span>")
+            if row.get("source_system"):
+                meta.append(f"<span>Source: {html.escape(str(row['source_system']))}</span>")
+            with st.container(key=f"g-inset-desc_{aid}"):
+                if ai:
+                    st.markdown(":material/auto_awesome: **AI suggested description**")
+                st.markdown(
+                    "<div class='gaia-card'>"
+                    f"<div class='gaia-card-main'>{html.escape(str(row['description']))}</div>"
+                    f"<div class='gaia-card-meta'>{''.join(meta)}</div></div>",
+                    unsafe_allow_html=True,
+                )
+        if plan:
+            _comment_compare(plan, aid)
+        elif d.get("current_comment"):
+            st.markdown(
+                "<div class='gaia-card-sub'>In Unity Catalog now: "
+                f"{html.escape(str(d['current_comment']))}</div>",
+                unsafe_allow_html=True,
+            )
+        if not d["can_edit"]:
+            return
+        bar = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"descact_{aid}")
+        accept = waiting and bar.button(
+            "Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}"
+        )
+        if accept and _guard(m.approve, "table_description", aid) is not None:
+            st.toast("Description approved.")
+            st.rerun()
+        has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
+        with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
+            text = st.text_area(
+                "Description",
+                str(row.get("description") or "") if has_text and row else "",
+                key=f"desc_text_{aid}",
+                height=120,
+                max_chars=1000,
+                help="One to three sentences: what one row is, its keys, the source system and any caveat.",
+            )
+            save = st.button("Save and approve", type="primary", key=f"desc_save_{aid}")
+            if save and _guard(m.write_description, aid, text) is not None:
+                st.toast("Description saved.")
+                st.rerun()
+        if waiting:
+            with bar.popover("Dismiss", icon=":material/close:"):
+                reason = st.text_input("Why (required)", key=f"desc_why_{aid}")
+                if (
+                    st.button("Dismiss the draft", key=f"desc_no_{aid}")
+                    and _guard(m.reject, "table_description", aid, reason) is not None
+                ):
+                    st.rerun()
+        if d["drafting"] and bar.button("Regenerate", icon=":material/auto_awesome:", key=f"desc_ai_{aid}"):
+            done = _guard(m.regenerate_description, aid)
+            if done is not None:
+                st.toast("New suggestion ready to review.")
+                st.rerun()
+
+
 def asset_view() -> None:
     m = _model()
     _header("Browse", "Tables", "What Gaia knows about each table: columns, meanings, lineage and rules.")
@@ -1560,6 +1703,7 @@ def asset_view() -> None:
         + "</div>",
         unsafe_allow_html=True,
     )
+    _description_panel(m, aid)
     st.subheader("Columns")
     _table(
         _df(
@@ -2034,6 +2178,7 @@ def _propose_progress(m: AppModel, pid: str) -> None:
 PLURAL = {
     "column_meaning": "column meanings",
     "table_meaning": "table names",
+    "table_description": "table descriptions",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2054,6 +2199,7 @@ PLURAL = {
 SINGULAR = {
     "column_meaning": "column meaning",
     "table_meaning": "table name",
+    "table_description": "table description",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2123,6 +2269,12 @@ def _card(r: dict[str, Any]) -> str:
         title = e(str(r.get("business_name") or table))
         sub = [_raw(table)]
         body = e(str(r.get("description") or ""))
+    elif t == "table_description":
+        title = f"Description of {e(str(tlabel or table))}"
+        sub = [_raw(table)]
+        body = e(str(r.get("description") or ""))
+        if r.get("grain"):
+            meta.append(e(str(r["grain"]).capitalize()))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
@@ -2544,7 +2696,8 @@ def column_meanings() -> None:
     def find() -> None:
         _why(
             "Gaia reads each table's columns, profiles the data, and looks at how past queries use each column. "
-            "Then it proposes a business meaning for every column. Nothing changes in your catalog yet."
+            "Then it proposes a business meaning for every column and a short description of each table. "
+            "Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
         _goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe")
@@ -2555,12 +2708,16 @@ def column_meanings() -> None:
             "Columns Gaia isn't sure about go to the table's owner."
         )
         _review_list(
-            m, ["table_meaning", "column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None
+            m,
+            ["table_meaning", "table_description", "column_meaning"],
+            "wiz_core",
+            only=set(goal.get("assets") or []) or None,
         )
 
     def publish() -> None:
         _why(
-            "Approved meanings become column comments in Unity Catalog, so everyone sees them in Catalog Explorer. "
+            "Approved meanings become column comments in Unity Catalog, and approved table descriptions become the "
+            "table comment, so everyone sees them in Catalog Explorer. "
             "Gaia publishes on its own within minutes of an approval; use this to publish right away."
         )
         c = m.item_counts("column_meaning")
@@ -3914,6 +4071,31 @@ def settings() -> None:
             }
 
         _settings_form(m, "publish", "Publishing", saved, publish)
+
+        def descriptions() -> dict[str, Any]:
+            d = cfg.descriptions
+            out = {
+                "draft": st.toggle(
+                    "AI drafts a description for each table",
+                    d.draft,
+                    help="Drafted with the column meanings. People approve, edit or reject each one.",
+                ),
+                "write_to_catalog": st.toggle(
+                    "Write approved descriptions to Unity Catalog as the table comment", d.write_to_catalog
+                ),
+            }
+            out["overwrite_existing"] = (
+                st.toggle(
+                    "Replace table comments Gaia didn't write",
+                    d.overwrite_existing,
+                    help="Off: a table that already has a comment keeps it, and the description stays in Gaia.",
+                )
+                if out["write_to_catalog"]
+                else d.overwrite_existing
+            )
+            return out
+
+        _settings_form(m, "descriptions", "Table descriptions", saved, descriptions)
     with tabs[2]:
 
         def llm() -> dict[str, Any]:

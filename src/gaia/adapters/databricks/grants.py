@@ -63,7 +63,11 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(state_cat)} TO {ap};",
             f"GRANT USE SCHEMA, SELECT, MODIFY ON SCHEMA {quote_name(state_cat, state_schema)} TO {ap};",
         ]
-    lines += ["", "-- 2. In-scope data: read for profiling and validation; MODIFY to set comments"]
+    lines += [
+        "",
+        "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
+        "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
+    ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
         lines += [

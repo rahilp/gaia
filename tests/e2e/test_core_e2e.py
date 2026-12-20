@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 import pytest
 
@@ -47,7 +48,7 @@ def test_inference_meets_acceptance(core) -> None:
     assert score.min_evidence_ok == score.total  # every proposal has >= 2 evidence strings
     assert score.ambiguous_to_owner == score.ambiguous_total == 2, score.ambiguous_misses
     # the review queue is filled, and needs_owner items are assigned to the table's owner
-    queue = ReviewService(core.store).queue()
+    queue = [r for r in ReviewService(core.store).queue() if r["item_type"] == "column_meaning"]
     assert len(queue) == score.total
     status = meaning(core, "gaia_demo.erp.cust", "STATUS")
     assert status["assigned_to"] == "ops-stewards@crunchyfit.example"
@@ -64,7 +65,9 @@ def test_runs_and_llm_calls_are_logged(core) -> None:
     runs = {r["job"]: r["status"] for r in core.store.select("gaia_runs")}
     assert runs["gaia-core-infer-meanings"] == "succeeded"
     calls = core.store.select("gaia_llm_calls")
-    assert len(calls) == 6 and all(c["status"] == "ok" for c in calls)  # one call per table (<60 columns)
+    assert all(c["status"] == "ok" for c in calls)
+    by = Counter(c["purpose"] for c in calls)  # one call per table (<60 columns), then its description
+    assert by["column_meanings"] == 6 and by["table_description"] == 6
 
 
 def test_pii_never_reaches_the_model(gaia_local) -> None:

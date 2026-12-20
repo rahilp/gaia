@@ -43,8 +43,9 @@ def list_migrations(dialect: str, module: str) -> list[Migration]:
             found.append(Migration(module, int(m.group(1)), p))
     found.sort(key=lambda m: m.number)
     numbers = [m.number for m in found]
-    if numbers != list(range(1, len(numbers) + 1)):
-        raise ValueError(f"migrations for {module} must be numbered 0001.. without gaps: {numbers}")
+    # Gaps are allowed so parallel branches can reserve number ranges (D-141); repeats and a missing 0001 aren't.
+    if len(set(numbers)) != len(numbers) or (numbers and numbers[0] != 1):
+        raise ValueError(f"migrations for {module} must start at 0001 and never repeat a number: {numbers}")
     return found
 
 

@@ -79,6 +79,14 @@ class PublishConfig(BaseModel):
     batch_size: int = 50
 
 
+class DescriptionsConfig(BaseModel):
+    """Table descriptions (D-140): AI drafts, people approve, Gaia writes the table comment."""
+
+    draft: bool = True  # draft a description for each table with its column meanings
+    write_to_catalog: bool = True  # write approved descriptions as the Unity Catalog table comment
+    overwrite_existing: bool = False  # replace a table comment someone else wrote
+
+
 class QualityConfig(BaseModel):
     max_dryrun_fail_rate: float = 0.20
     anomaly_window_runs: int = 14
@@ -295,6 +303,7 @@ class GaiaConfig(BaseModel):
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     publish: PublishConfig = Field(default_factory=PublishConfig)
+    descriptions: DescriptionsConfig = Field(default_factory=DescriptionsConfig)
     quality: QualityConfig = Field(default_factory=QualityConfig)
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
@@ -332,6 +341,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "review": None,
     "ownership": None,
     "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
+    "descriptions": None,
     "quality": {
         "max_dryrun_fail_rate",
         "anomaly_window_runs",
