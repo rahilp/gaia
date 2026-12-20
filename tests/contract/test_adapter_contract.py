@@ -50,7 +50,7 @@ def test_store_protocol(fresh_store: StateStore) -> None:
 def test_migrations_idempotent(fresh_store: StateStore) -> None:
     first = apply_migrations(fresh_store, "core")
     assert first and apply_migrations(fresh_store, "core") == []
-    assert current_version(fresh_store, "core") == len(first)
+    assert current_version(fresh_store, "core") == int(first[-1][:4])  # numbers may skip (D-141)
 
 
 def test_crud_roundtrip(fresh_store: StateStore) -> None:
