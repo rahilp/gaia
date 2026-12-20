@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade
+.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade demo-prep-dev demo-prep-local
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -71,5 +71,20 @@ demo-load-dev:  ## DEV ONLY: deploy the separate gaia-demo bundle and load Crunc
 demo-drop-dev:  ## DEV ONLY: drop the demo catalog (only if it carries the GAIA demo marker)
 	cd platforms/databricks/demo && databricks bundle run gaia_demo_drop -t dev --params confirm=drop-demo-data
 
-demo-reset-dev:  ## DEV ONLY: tear GAIA and the demo out of a test workspace and install both again (needs WAREHOUSE_ID)
-	$(PY) tools/demo_reset.py --warehouse-id "$(WAREHOUSE_ID)" --confirm "$(CONFIRM)"
+demo-reset-dev:  ## DEV ONLY: tear GAIA and the demo out of a test workspace and install both again (needs WAREHOUSE_ID; PREP=1 also preps)
+	$(PY) tools/demo_reset.py --warehouse-id "$(WAREHOUSE_ID)" --confirm "$(CONFIRM)" \
+	  $(if $(PREP),--prep) $(if $(ENGINEER),--engineer "$(ENGINEER)") $(if $(AUDITOR),--auditor "$(AUDITOR)")
+
+GAIA_STATE ?= workspace.gaia
+demo-prep-dev:  ## DEV ONLY: run DEMO_SCRIPT 2.3/2.4 on the demo workspace as stand-ins (WAREHOUSE_ID, CONFIRM=prep-demo; D-153)
+	$(MAKE) wheel
+	cd platforms/databricks/demo && databricks bundle deploy -t dev --var="warehouse_id=$(WAREHOUSE_ID)" --var="gaia_state=$(GAIA_STATE)" \
+	  && databricks bundle run gaia_demo_prep -t dev --var="warehouse_id=$(WAREHOUSE_ID)" --var="gaia_state=$(GAIA_STATE)" \
+	  --params "confirm=$(CONFIRM),only=$(ONLY),skip=$(SKIP),from_step=$(FROM),retry=$(RETRY),engineer=$(ENGINEER),auditor=$(AUDITOR),audit_jobs=$(if $(AUDIT_JOBS),true,false),release_stand_ins=$(if $(RELEASE),true,false)"
+
+LOCAL_G = $(PY) -m gaia.cli --config demo/gaia.local.yaml --data-dir demo/data --state .gaia/state.db
+demo-prep-local:  ## the same prep on the local backup (Appendix D; after setup of every module)
+	$(LOCAL_G) demo-mark-dev --confirm mark-dev
+	$(LOCAL_G) demo-prep --confirm prep-demo --as gaia-admin@insightglobal.example \
+	  $(if $(ENGINEER),--engineer "$(ENGINEER)") $(if $(AUDITOR),--auditor "$(AUDITOR)") \
+	  $(if $(ONLY),--only "$(ONLY)") $(if $(SKIP),--skip "$(SKIP)") $(if $(FROM),--from-step "$(FROM)") $(if $(RETRY),--retry "$(RETRY)") $(if $(AUDIT_JOBS),--audit-jobs) $(if $(RELEASE),--release-stand-ins)

@@ -91,6 +91,9 @@ class Source:
     sortable: tuple[str, ...] = ()
 
 
+# How a row's actor was identified, in words; unlisted methods show as stored.
+AUTH_LABELS = {"demo_prep": "Demo prep stand-in (unverified)"}
+
 _CHANGE_COLS = (
     "event_at",
     "actor",

@@ -1,0 +1,8 @@
+target: customer_master
+description: One row per customer across both ERPs.
+key_collision: crosswalk
+columns:
+  - {name: customer_key, type: string, required: true, business_key: true, description: "Customer number"}
+  - {name: customer_name, type: string, description: "Customer name"}
+  - {name: region, type: string, description: "Sales region"}
+  - {name: email, type: string, description: "Customer email address"}

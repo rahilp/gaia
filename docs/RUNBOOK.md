@@ -106,6 +106,14 @@ The installer does the install side: `make install` (all chosen modules) or
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
+- **Demo prep (dev only, D-153).** `make demo-prep-dev` (job `gaia-demo-prep`) and `gaia demo-prep` script
+  DEMO_SCRIPT 2.3 and 2.4. They refuse unless `confirm=prep-demo`, GAIA's schema is marked dev, the demo catalog
+  carries the GAIA demo marker and no legal hold is on; on Databricks a refusal is recorded as a failed
+  `gaia-demo-prep` run, so audit verify finds no unrecorded platform run. Decisions are made as the stand-ins
+  `demo-prep-admin@gaia.demo` and `demo-prep-engineer@gaia.demo`, stamped auth `demo_prep` (unverified) with
+  reasons "Demo prep (DEMO_SCRIPT ...)". Never run it on a customer install. Re-run after a failure with
+  `FROM=<step>`; a destructive step that failed (the ZIP anomaly, the dev deploy) needs `RETRY=<step>` too.
+  `RELEASE=1` (`--release-stand-ins`) revokes the stand-ins' roles.
 
 ## Upgrading
 
