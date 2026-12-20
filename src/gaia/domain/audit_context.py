@@ -20,6 +20,7 @@ AUTH_TOKEN = "databricks_token"  # CLI / job authenticated to Databricks as a us
 AUTH_SP = "service_principal"  # CLI / job whose identity is a service principal
 AUTH_LOCAL = "local_unverified"  # local adapter: --as, the app's act-as picker, LocalRuntime
 AUTH_NONE = "missing_headers"  # app refusal: no signed-in user was forwarded
+AUTH_DEMO_PREP = "demo_prep"  # dev-only scripted demo prep: a named stand-in, never verified (D-153)
 VERIFIED = frozenset({AUTH_HEADERS, AUTH_TOKEN, AUTH_SP})
 
 

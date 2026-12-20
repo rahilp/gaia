@@ -187,7 +187,9 @@ class Runtime(Protocol):
 
     def current_principal(self) -> str: ...
 
-    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None: ...
+    def trigger_job(
+        self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False
+    ) -> str | None: ...
 
 
 @runtime_checkable
