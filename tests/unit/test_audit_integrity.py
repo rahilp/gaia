@@ -80,6 +80,7 @@ def test_append_only_tables_refuse_update_and_delete(store, table) -> None:
         "gaia_settings": "section",
         "gaia_run_events": "event_id",
         "gaia_audit_seals": "seal_id",
+        "gaia_role_history": "event_id",
     }[table]
     store.insert(table, [{key: "k1"}])
     with pytest.raises(sqlite3.DatabaseError, match="append-only"):

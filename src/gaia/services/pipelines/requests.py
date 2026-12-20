@@ -32,7 +32,17 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
     if kind not in KINDS:
         raise ValueError(f"unknown action {kind}")
     if not ReviewService(g.store).roles_for(actor, None) & ENGINEERS:
-        raise PermissionError("Only an engineer or admin can do this.")
+        from gaia.services import access
+
+        raise access.deny(
+            g.store,
+            actor,
+            action=f"pipeline_{kind}",
+            required="engineer or admin",
+            message="Only an engineer or admin can do this.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     if kind == "promote":
         art = _approved(g, pid)
         dev = deployed(g, pid).get("dev")

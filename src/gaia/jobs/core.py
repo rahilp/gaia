@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
+import hashlib
 import json
 import logging
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
+from gaia.domain import audit_context
 from gaia.domain.enums import ActorType
-from gaia.services import items
+from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.discovery import discover, profile_assets, setup_module
 from gaia.services.drift import detect_drift
@@ -34,73 +37,151 @@ def _principal(g: Gaia) -> str:
         return "gaia-job"
 
 
-def run_job(g: Gaia, module: str, job: str, fn: Callable[[str], T], *, notify: bool = False) -> T:
+# Job parameters recorded with a run (D-112): never config paths, endpoints, reasons or free text.
+_PARAM_ALLOW = (
+    "module",
+    "purge",
+    "purge_flag",
+    "force",
+    "force_flag",
+    "asset",
+    "project",
+    "pipeline",
+    "update_id",
+    "no_seal",
+    "catalog",
+    "schema",
+)
+
+
+def job_parameters(args: Any) -> dict[str, Any]:
+    """The allow-listed, non-empty parameters of a job or CLI command."""
+    out: dict[str, Any] = {}
+    for k in _PARAM_ALLOW:
+        v = getattr(args, k, None)
+        if v in (None, "", False, [], "false"):
+            continue
+        out[k] = v
+    return out
+
+
+def config_fingerprint(g: Gaia) -> tuple[str, str]:
+    """(sha256 of the effective config and settings versions, the settings versions as JSON)."""
+    from gaia.services import settings as settings_svc
+
+    versions: dict[str, int] = {}
+    try:
+        versions = {k: int(v.get("version") or 0) for k, v in settings_svc._latest(g.store).items()}
+    except Exception as e:  # no settings table yet
+        log.debug("no settings versions: %s", e)
+    try:
+        cfg = g.cfg.model_dump(mode="json")
+    except Exception:
+        cfg = {}
+    text = json.dumps({"cfg": cfg, "settings": versions}, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest(), json.dumps(versions, sort_keys=True)
+
+
+def run_job(
+    g: Gaia,
+    module: str,
+    job: str,
+    fn: Callable[[str], T],
+    *,
+    notify: bool = False,
+    params: Mapping[str, Any] | None = None,
+    run_id: str | None = None,
+) -> T:
     """``notify``: the job proposes review items; afterwards post who has new work (``databricks.notify_webhook``).
 
-    ``gaia_runs`` holds each run's latest status; every change is also appended to ``gaia_run_events`` (D-102)."""
-    run_id = items.new_id()
+    ``gaia_runs`` holds each run's latest status; every change is also appended to ``gaia_run_events`` (D-102).
+    The run records who asked, the channel, the correlation id, parameters, the platform run id and a config
+    fingerprint (D-112); every row written inside it carries the run and correlation ids."""
+    run_id = run_id or items.new_id()
     started = items.now()
     actor = _principal(g)
+    ctx = audit_context.current()
+    correlation = ctx.correlation_id or run_id
+    params = dict(params or g.extras.get("job_parameters") or {})  # type: ignore[call-overload]
+    cfg_hash, settings_version = config_fingerprint(g)
     g.store.insert(
         "gaia_runs",
         [
-            {
-                "run_id": run_id,
-                "module": module,
-                "job": job,
-                "status": "running",
-                "started_at": items.now(),
-                "ended_at": None,
-                "stats_json": None,
-                "error": None,
-            }
+            items.existing(
+                g.store,
+                "gaia_runs",
+                {
+                    "run_id": run_id,
+                    "module": module,
+                    "job": job,
+                    "status": "running",
+                    "started_at": items.now(),
+                    "ended_at": None,
+                    "stats_json": None,
+                    "error": None,
+                    "requested_by": ctx.requested_by
+                    or (ctx.principal if ctx.channel in ("app", "cli") else None),
+                    "channel": ctx.channel,
+                    "correlation_id": correlation,
+                    "parameters_json": json.dumps(params, sort_keys=True, default=str),
+                    "platform_run_id": ctx.platform_run_id,
+                    "config_hash": cfg_hash,
+                    "settings_version": settings_version,
+                },
+            )
         ],
     )
-    items.run_event(g.store, run_id, module, job, "running", actor=actor)
-    try:
-        result = fn(run_id)
-    except Exception as e:
-        tail = "".join(traceback.format_exception(e))
+    with audit_context.bind(run_id=run_id, correlation_id=correlation):
+        items.run_event(g.store, run_id, module, job, "running", actor=actor)
+        try:
+            result = fn(run_id)
+        except Exception as e:
+            access.note_unaudited(g.store, ctx.principal or actor, e, action=job)
+            tail = "".join(traceback.format_exception(e))
+            n = g.store.update(
+                "gaia_runs",
+                {"status": "failed", "ended_at": items.now(), "error": tail[-4000:]},
+                {"run_id": run_id, "status": "running"},
+            )
+            items.run_event(
+                g.store,
+                run_id,
+                module,
+                job,
+                "failed",
+                actor=actor,
+                detail={"error": tail[-1000:], "record_updated": n != 0},
+            )
+            raise
+        stats = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result  # type: ignore[arg-type]
         n = g.store.update(
             "gaia_runs",
-            {"status": "failed", "ended_at": items.now(), "error": tail[-4000:]},
-            {"run_id": run_id, "status": "running"},
+            {"status": "succeeded", "ended_at": items.now(), "stats_json": json.dumps(stats, default=str)},
+            {"run_id": run_id, "status": "running"},  # someone may have cancelled it meanwhile
         )
         items.run_event(
             g.store,
             run_id,
             module,
             job,
-            "failed",
+            "succeeded",
             actor=actor,
-            detail={"error": tail[-1000:], "record_updated": n != 0},
+            detail={"stats": stats, "record_updated": n != 0},
         )
-        raise
-    stats = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result  # type: ignore[arg-type]
-    n = g.store.update(
-        "gaia_runs",
-        {"status": "succeeded", "ended_at": items.now(), "stats_json": json.dumps(stats, default=str)},
-        {"run_id": run_id, "status": "running"},  # someone may have cancelled it meanwhile
-    )
-    items.run_event(
-        g.store,
-        run_id,
-        module,
-        job,
-        "succeeded",
-        actor=actor,
-        detail={"stats": stats, "record_updated": n != 0},
-    )
-    if notify:
-        from gaia.services.notify import after_job
+        if notify:
+            from gaia.services.notify import after_job
 
-        after_job(g, started)
+            after_job(g, started)
     return result
 
 
 def job_setup(g: Gaia, module: str = "core") -> list[str]:
-    applied = setup_module(g, module)  # creates gaia_runs on first install, so record afterwards
-    run_job(g, module, f"gaia-{module}-setup", lambda _rid: {"applied": applied})
+    # setup creates gaia_runs on first install, so the run is recorded afterwards; the rows setup writes (role
+    # reload diff, setup) already carry its run and correlation ids and the job principal as actor (D-112)
+    rid = items.new_id()
+    with audit_context.bind(run_id=rid, correlation_id=audit_context.current().correlation_id or rid):
+        applied = setup_module(g, module, actor=_principal(g))
+        run_job(g, module, f"gaia-{module}-setup", lambda _rid: {"applied": applied}, run_id=rid)
     return applied
 
 
@@ -154,10 +235,47 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--pipeline", default="", help="pipelines jobs: pipeline id (pl:<subject area>)")
     ap.add_argument("--update-id", default="", help="pipelines jobs: the pipeline update to check")
     ap.add_argument("--reason", default="", help="teardown with purge: why (goes in the audit log)")
-    ap.add_argument("--requested-by", default="", help="teardown with purge: who asked for it")
+    ap.add_argument("--requested-by", default="", help="who asked for the run (the app passes the user)")
+    ap.add_argument("--correlation-id", default="", help="ties the run to the app action that started it")
+    ap.add_argument("--platform-run-id", default="", help="the Databricks job run id ({{job.run_id}})")
     ap.add_argument("--no-seal", action="store_true", help="audit verify: check only, seal nothing")
+    ap.add_argument("--app-principal", default="", help="audit verify: the review app's principal (D-117)")
     args = ap.parse_args(argv)
-    return build_from_args(args), args
+    g = build_from_args(args)
+    from gaia.services import identity
+
+    me = identity.runtime_identity(g)
+    audit_context.update(
+        channel="job",
+        auth_method=me.auth_method,
+        principal=me.actor.name,
+        requested_by=_clean(args.requested_by),
+        correlation_id=_clean(args.correlation_id),
+        platform_run_id=_clean(args.platform_run_id),
+        request_id=None,
+        session_id=None,
+    )
+    g.extras["job_parameters"] = job_parameters(args)
+    if _clean(args.app_principal):
+        g.extras["app_principal"] = _clean(args.app_principal)
+    return g, args
+
+
+def _clean(v: Any) -> str | None:
+    """An unset job parameter arrives empty, or as the literal reference on old platforms."""
+    s = str(v or "").strip()
+    return None if not s or s.startswith("{{") else s
+
+
+def entry(fn: Callable[..., T]) -> Callable[..., T]:
+    """Wheel entry points: the job's audit context lives for the call only."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> T:
+        with audit_context.bind():
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def job_teardown(
@@ -169,10 +287,12 @@ def job_teardown(
     Everything runs inside the run record, so a refusal shows as a failed run; every purge request that gets as
     far as the audit log also gets an outcome row (refused, failed or done)."""
     from gaia.migrations import module_tables
-    from gaia.services import retention
+    from gaia.services import identity, retention
     from gaia.services.discovery import check_uninstall, uninstall_module
 
-    actor = requested_by.strip() or _principal(g)
+    claim = requested_by.strip()
+    # On Databricks rows are the job principal's; the claim is kept in after (D-110). Locally --as is the actor.
+    actor = _principal(g) if identity.on_databricks(g) else (claim or _principal(g))
 
     def fn(_rid: str) -> dict[str, Any]:
         check_uninstall(g, module)  # before any audit row, so a refused uninstall lists no tables
@@ -181,7 +301,7 @@ def job_teardown(
             if not reason.strip():
                 raise ValueError(f"Deleting {module}'s tables needs a reason. It goes in the audit log.")
             tables = [t for t in module_tables(module) if g.store.table_exists(t)]
-            who = {"reason": reason, "requested_by": actor, "principal": _principal(g)}
+            who = {"reason": reason, "requested_by": claim or actor, "principal": _principal(g)}
 
             def _log(action: str, extra: dict[str, Any]) -> None:
                 items.audit(
@@ -213,7 +333,8 @@ def job_teardown(
         uninstall_module(g, module)
         return {"purged": [], "archived": []}
 
-    return list(run_job(g, module, f"gaia-{module}-teardown", fn)["purged"])
+    with audit_context.bind(reason=reason.strip() or None):
+        return list(run_job(g, module, f"gaia-{module}-teardown", fn)["purged"])
 
 
 def job_audit_verify(
@@ -230,7 +351,14 @@ def job_audit_verify(
 
     def fn(_rid: str) -> dict[str, Any]:
         res = audit_chain.verify(
-            g.store, lag=lag, now=now, admin_group=a.admin_group, anchor_path=a.anchor_path
+            g.store,
+            lag=lag,
+            now=now,
+            admin_group=a.admin_group,
+            anchor_path=a.anchor_path,
+            checks=audit_checks(g, now=now),
+            run_timeout=timedelta(hours=a.run_timeout_hours),
+            reconcile_since=a.reconcile_since,
         )
         fresh = audit_chain.new_acknowledgements(g.store, res)  # before this check's own record
         audit_chain.record(g.store, res, actor=audit_chain.AUDITOR)
@@ -252,6 +380,10 @@ def job_audit_verify(
                 {"finding_id": f.finding_id, "detail": f.detail, "by": f.acked_by, "at": f.acked_at}
                 for f in res.acknowledged
             ],
+            "notices": [
+                {"finding_id": f.finding_id, "kind": f.kind, "detail": f.detail} for f in res.notices
+            ],
+            "checks": res.checks,
             "last_seal_hash": s["seal_hash"] if s else res.last_seal_hash,
             "sealed": {k: s[k] for k in ("seq", "to_at", "row_count")} if s else None,
         }
@@ -259,6 +391,17 @@ def job_audit_verify(
     return run_job(g, "core", "gaia-core-audit-verify", fn)
 
 
+def audit_checks(g: Gaia, *, now: datetime | None = None) -> list[Callable[[], Any]]:
+    """Extra verify checks: the platform cross-check (D-117)."""
+    from gaia.services import platform_audit
+
+    def platform() -> Any:
+        return platform_audit.check(g, now=now)
+
+    return [platform]
+
+
+@entry
 def setup_main(argv: list[str] | None = None) -> None:
     """``core_setup`` / ``gaia_setup --module quality``: creates or upgrades a module's tables."""
     g, a = _build(argv)
@@ -267,18 +410,21 @@ def setup_main(argv: list[str] | None = None) -> None:
     print(job_setup(g, a.module))
 
 
+@entry
 def teardown_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     purge = a.purge or str(a.purge_flag).strip().lower() in ("true", "1", "yes")
     print(job_teardown(g, a.module, purge=purge, reason=a.reason, requested_by=a.requested_by))
 
 
+@entry
 def audit_verify_main(argv: list[str] | None = None) -> None:
     """``core_audit_verify``: the nightly gaia-core-audit-verify job."""
     g, a = _build(argv)
     print(json.dumps(job_audit_verify(g, seal=not a.no_seal), default=str))
 
 
+@entry
 def discover_main(argv: list[str] | None = None) -> None:
     g, _ = _build(argv)
     print(job_discover(g))
@@ -290,23 +436,27 @@ def job_scope(a: argparse.Namespace) -> tuple[list[str] | None, bool]:
     return (assets or None), bool(a.force) or str(a.force_flag).lower() == "true"
 
 
+@entry
 def profile_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     assets, force = job_scope(a)
     print(job_profile(g, force=force, assets=assets))
 
 
+@entry
 def infer_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     assets, force = job_scope(a)
     print(job_infer(g, force=force, assets=assets))
 
 
+@entry
 def publish_main(argv: list[str] | None = None) -> None:
     g, _ = _build(argv)
     print(job_publish(g))
 
 
+@entry
 def drift_main(argv: list[str] | None = None) -> None:
     g, _ = _build(argv)
     print(job_drift(g))

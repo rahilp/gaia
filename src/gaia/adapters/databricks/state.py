@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Collection, Sequence
 from datetime import date, datetime
 from enum import Enum
@@ -16,6 +17,8 @@ from gaia.domain.evidence import ARCHIVE_INFIX
 
 # Rows per INSERT statement; keeps statements and parameter lists a sensible size.
 INSERT_BATCH = 200
+# Table schemas are cached this long, so a running app sees columns a newer setup added (D-111).
+TYPES_TTL_S = 600.0
 _TABLE_REF = re.compile(r"\$\{catalog\}\.\$\{schema\}\.(\w+)")
 
 
@@ -50,6 +53,7 @@ class DeltaStateStore:
         self.routed = {t.lower() for t in routed}
         self.audit_owner = audit_owner
         self._types: dict[str, dict[str, str]] = {}
+        self._types_at: dict[str, float] = {}
         self._exists: set[str] = set()
         self._lock = threading.RLock()
 
@@ -67,10 +71,10 @@ class DeltaStateStore:
         return quote_name(*self._home(name), plain_ident(name))
 
     def column_types(self, table: str) -> dict[str, str]:
-        """Column name (lower case) -> SQL type, read once per table."""
+        """Column name (lower case) -> SQL type, read once per table and again after ``TYPES_TTL_S``."""
         key = table.lower()
         with self._lock:
-            if key not in self._types:
+            if key not in self._types or time.monotonic() - self._types_at.get(key, 0.0) > TYPES_TTL_S:
                 rows = self.runner.query(f"DESCRIBE TABLE {self.qualified(table)}")
                 types: dict[str, str] = {}
                 for r in rows:
@@ -79,6 +83,7 @@ class DeltaStateStore:
                         break  # partition / detail sections follow a blank or '#' row
                     types[name.lower()] = str(r.get("data_type") or "string")
                 self._types[key] = types
+                self._types_at[key] = time.monotonic()
             return self._types[key]
 
     def _cast(self, table: str, col: str, pname: str) -> str:

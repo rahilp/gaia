@@ -19,6 +19,21 @@ from typing import Any
 
 from gaia.domain import Actor
 
+AS_HELP = "local adapter only: who is acting (recorded as unverified). On Databricks: the signed-in identity"
+# Commands that record a person's decision: locally they need --as (D-110).
+PERSON_CMDS = {
+    "dq-import",
+    "dq-incident",
+    "map-create",
+    "kpi-certify",
+    "glossary-import",
+    "approve",
+    "reject",
+    "bulk-approve",
+    "audit-ack",
+    "audit-drop-archive",
+}
+
 
 def _print(obj: Any) -> None:
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
@@ -58,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--include-proposed", action="store_true")
     p = sub.add_parser("dq-import")
     p.add_argument("file")
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p = sub.add_parser("dq-scores")
     p.add_argument("--asset")
     p = sub.add_parser("dq-incidents")
@@ -66,14 +81,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("dq-incident")
     p.add_argument("incident_id")
     p.add_argument("status", choices=["acknowledged", "resolved", "dismissed", "open"])
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     # Mapping (spec 10)
     p = sub.add_parser("map-create", help="create or update a mapping project from a target model YAML")
     p.add_argument("name")
     p.add_argument("--target", help="target model YAML (Appendix E.1)")
     p.add_argument("--from-table", help="load an existing catalog.schema.table: import its columns and key")
     p.add_argument("--source", action="append", required=True)
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     for name in ("map-propose", "map-codegen"):
         p = sub.add_parser(name)
         p.add_argument("--project", action="append")
@@ -99,13 +114,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--definition", action="append", default=[], metavar="NAME=TEXT")
     p.add_argument("--note")
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p.add_argument("--groups", default="")
     sub.add_parser("kpi-list", help="certified KPIs and where they are published")
     sub.add_parser("glossary", help="business terms: column meanings, KPIs, imported terms")
     p = sub.add_parser("glossary-import", help="import a glossary CSV (term, definition[, synonyms, owner])")
     p.add_argument("file")
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p = sub.add_parser("grants", help="print the grant script for an admin (spec 13.1); runs nothing")
     p.add_argument("--principal", required=True, help="GAIA's service principal (application id)")
     p.add_argument("--app-principal", help="the review app's service principal")
@@ -117,18 +132,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--purge", action="store_true", help="archive, then drop the module's tables (D-107)")
     p.add_argument("--reason", default="", help="with --purge: why (goes in the audit log)")
     p.add_argument("--confirm", default="", help='with --purge: "purge <module>"')
-    p.add_argument(
-        "--as", dest="actor", default="", help="who asked for it (default: the signed-in principal)"
-    )
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     # Audit evidence (D-103, D-104, D-107)
     p = sub.add_parser("audit-verify", help="check the audit seals, platform history and archives, then seal")
     p.add_argument("--no-seal", action="store_true")
     p = sub.add_parser("audit-seal", help="seal audit rows older than audit.seal_lag_hours")
-    p.add_argument("--as", dest="actor", default="")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p = sub.add_parser("audit-ack", help="admin: accept one audit finding once its cause is known")
     p.add_argument("finding_id")
     p.add_argument("--reason", required=True)
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p.add_argument("--groups", default="", help="comma list; one of them must hold the admin role")
     p = sub.add_parser(
         "audit-drop-archive", help="delete a purge archive (only after 6 years, no legal hold)"
@@ -136,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p.add_argument("--reason", required=True)
     p.add_argument("--confirm", default="", help='"drop <name>"')
-    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p = sub.add_parser("dq-export-dqx", help="approved rules as Databricks Labs DQX checks (YAML)")
     p.add_argument("asset")
     p = sub.add_parser("app", help="run the review app locally (Streamlit) against this config")
@@ -149,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("item_ids", nargs="+")
         p.add_argument("--type", default="column_meaning")
-        p.add_argument("--as", dest="actor", required=True)
+        p.add_argument("--as", dest="actor", default="", help=AS_HELP)
         p.add_argument("--groups", default="")
         if name == "approve":
             p.add_argument("--note")
@@ -174,10 +187,54 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.state).parent.mkdir(parents=True, exist_ok=True)
     from gaia.factory import build_from_args
     from gaia.jobs import core as jobs
+
+    g = build_from_args(args)
+    from gaia.domain import audit_context
+    from gaia.services import access, identity
+
+    rid = audit_context.new_id()
+    with audit_context.bind(channel="cli", request_id=rid, correlation_id=rid):
+        try:
+            ident = identity.cli_identity(
+                g,
+                getattr(args, "actor", ""),
+                getattr(args, "groups", ""),
+                needs_person=args.cmd in PERSON_CMDS,
+            )
+        except access.PermissionDenied as e:
+            print(f"Not allowed: {e}", file=sys.stderr)
+            return 2
+        if hasattr(args, "actor"):
+            args.actor = ident.actor.name
+        if hasattr(args, "groups"):
+            args.groups = ",".join(ident.actor.groups)
+        g.extras["job_parameters"] = jobs.job_parameters(args)
+        with audit_context.bind(
+            auth_method=ident.auth_method, principal=ident.actor.name, roles=_roles(g, ident.actor)
+        ):
+            try:
+                return _dispatch(g, args, ident.actor)
+            except PermissionError as e:
+                if not access.is_refusal(e):  # a file the process can't write, not a role refusal
+                    raise
+                access.note_unaudited(g.store, ident.actor, e, action=args.cmd)
+                print(f"Not allowed: {e}", file=sys.stderr)
+                return 3
+
+
+def _roles(g: Any, actor: Actor) -> list[str] | None:
+    if not g.store.table_exists("gaia_roles"):
+        return None
+    from gaia.services.review import ReviewService
+
+    return sorted(r.value for r in ReviewService(g.store).roles_for(actor, None))
+
+
+def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
+    from gaia.jobs import core as jobs
     from gaia.services.publish import auto_publish_hook
     from gaia.services.review import ReviewService
 
-    g = build_from_args(args)
     if args.cmd == "setup":
         _print(jobs.job_setup(g, args.module))
     elif args.cmd == "discover":
@@ -222,7 +279,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(f"{len(rows)} item(s)", file=sys.stderr)
             return 0
-        actor = Actor(name=args.actor, groups=[x for x in args.groups.split(",") if x])
         if args.cmd == "approve":
             edits = dict(kv.split("=", 1) for kv in args.set) or None
             for iid in args.item_ids:
@@ -248,9 +304,7 @@ def _teardown(g: Any, args: argparse.Namespace) -> int:
             )
         if args.confirm.strip().lower() != f"purge {args.module}":
             raise SystemExit(f'gaia teardown --purge needs --confirm "purge {args.module}" to go ahead.')
-    # The CLI trusts --as until the signed-in identity is enforced (audit report gap 7); the runtime principal
-    # is recorded next to it.
-    actor = args.actor or g.runtime.current_principal()
+    actor = args.actor  # the identity: the signed-in one on Databricks, --as locally (D-110)
     try:
         _print(jobs.job_teardown(g, args.module, purge=args.purge, reason=args.reason, requested_by=actor))
     except LegalHoldError as e:
@@ -288,6 +342,9 @@ def _audit(g: Any, args: argparse.Namespace) -> int:
                 lag=lag,
                 admin_group=a.admin_group,
                 anchor_path=a.anchor_path,
+                checks=jobs.audit_checks(g),
+                run_timeout=timedelta(hours=a.run_timeout_hours),
+                reconcile_since=a.reconcile_since,
             )
         except (ValueError, PermissionError) as e:
             raise SystemExit(str(e)) from e
@@ -493,8 +550,18 @@ def _run_app(args: argparse.Namespace) -> int:
     import subprocess
     from importlib.util import find_spec
 
+    from gaia.domain import load_config
     from gaia.ui.theme import env as theme_env
 
+    if (
+        load_config(args.config).adapter != "local"
+    ):  # D-110: off Databricks Apps, sign-in headers are forgeable
+        print(
+            "Not allowed: `gaia app` runs the local demo only. On Databricks, deploy the app bundle and open it "
+            "through its Databricks App URL.",
+            file=sys.stderr,
+        )
+        return 2
     env = dict(os.environ, **theme_env(), GAIA_CONFIG=str(Path(args.config).resolve()))
     if args.data_dir:
         env["GAIA_DATA_DIR"] = str(Path(args.data_dir).resolve())

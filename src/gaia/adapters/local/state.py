@@ -6,7 +6,8 @@ import json
 import re
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -44,6 +45,7 @@ class SQLiteStateStore:
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._types: dict[str, dict[str, str]] = {}
+        self._tx = 0  # transaction() depth; insert() then runs inside it
         self._conn.execute(
             "PRAGMA journal_mode=WAL" if self.path != ":memory:" else "PRAGMA foreign_keys=OFF"
         )
@@ -71,8 +73,31 @@ class SQLiteStateStore:
         return " WHERE " + " AND ".join(clauses), params
 
     # -- StateStore --------------------------------------------------------------------------------
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """One transaction for the block (re-entrant): an item change and its audit row commit together."""
+        with self._lock:
+            if self._tx:
+                self._tx += 1
+                try:
+                    yield
+                finally:
+                    self._tx -= 1
+                return
+            self._conn.execute("BEGIN")
+            self._tx = 1
+            try:
+                yield
+            except BaseException:
+                self._tx = 0
+                self._conn.execute("ROLLBACK")
+                raise
+            self._tx = 0
+            self._conn.execute("COMMIT")
+
     def execute_script(self, sql: str) -> None:
         with self._lock:
+            assert not self._tx, "execute_script commits implicitly; not inside transaction()"
             self._conn.executescript(sql)
             self._types.clear()
 
@@ -97,6 +122,9 @@ class SQLiteStateStore:
             _ident(c)
         sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
         with self._lock:
+            if self._tx:
+                self._conn.executemany(sql, [[_to_db(r.get(c)) for c in cols] for r in rows])
+                return
             self._conn.execute("BEGIN")
             try:
                 self._conn.executemany(sql, [[_to_db(r.get(c)) for c in cols] for r in rows])
@@ -147,6 +175,7 @@ class SQLiteStateStore:
     def create_or_replace_view(self, name: str, select_sql: str) -> None:
         _ident(name)
         with self._lock:
+            assert not self._tx, "executescript commits implicitly; not inside transaction()"
             self._conn.executescript(f"DROP VIEW IF EXISTS {name}; CREATE VIEW {name} AS {select_sql};")
 
     def table_exists(self, name: str) -> bool:

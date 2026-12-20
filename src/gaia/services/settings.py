@@ -139,7 +139,9 @@ def _need_note(section: str, note: str) -> None:
         raise SettingsError(msg, {"legal_hold": msg})
 
 
-def _audit(store: StateStore, actor: str, section: str, action: str, before: Any, after: Any) -> None:
+def _audit(
+    store: StateStore, actor: str, section: str, action: str, before: Any, after: Any, note: str = ""
+) -> None:
     items.audit(
         store,
         actor=actor,
@@ -149,6 +151,7 @@ def _audit(store: StateStore, actor: str, section: str, action: str, before: Any
         action=action,
         before=before,
         after=after,
+        reason=note or None,
     )
 
 
@@ -161,7 +164,7 @@ def save(
     before = saved(store).get(section, {})
     after = {**before, **values}
     _write(store, section, after, actor, note)
-    _audit(store, actor, section, "update", before, after)
+    _audit(store, actor, section, "update", before, after, note)
     return new_cfg
 
 
@@ -171,7 +174,7 @@ def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = 
     before = saved(store).get(section, {})
     after = {k: v for k, v in before.items() if keys is not None and k not in keys}
     _write(store, section, after, actor, note or "back to install defaults")
-    _audit(store, actor, section, "reset", before, after)
+    _audit(store, actor, section, "reset", before, after, note)
 
 
 def history(store: StateStore, section: str | None = None) -> list[dict[str, Any]]:
@@ -216,7 +219,7 @@ def revert(
         raise SettingsError(f"version {version} is no longer valid: {e}") from e
     before = current.get(section, {})
     _write(store, section, target, actor, note or f"reverted to version {version}")
-    _audit(store, actor, section, "revert", before, target)
+    _audit(store, actor, section, "revert", before, target, note)
     return new_cfg
 
 

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import evidence
+from gaia.domain import audit_context, evidence
 from gaia.domain.enums import ActorType, Module, Status
 from gaia.domain.review import check_transition
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -262,6 +268,32 @@ def loads(value: Any, default: Any = None) -> Any:
     return json.loads(value)
 
 
+def existing(store: StateStore, table: str, row: Row) -> Row:
+    """Drop keys the table lacks: an app or job running before migration core/0009 still writes its rows."""
+    types_of = getattr(store, "column_types", None)
+    if not callable(types_of):
+        return row
+    cols = types_of(table)
+    if not cols:
+        return row
+    return {k: v for k, v in row.items() if k.lower() in cols}
+
+
+def transactional(store: StateStore) -> bool:
+    return callable(getattr(store, "transaction", None))
+
+
+@contextmanager
+def atomic(store: StateStore) -> Iterator[None]:
+    """One transaction where the store has them (SQLite); Delta SQL statements commit one by one."""
+    tx = getattr(store, "transaction", None)
+    if callable(tx):
+        with tx():
+            yield
+    else:
+        yield
+
+
 def audit(
     store: StateStore,
     *,
@@ -272,8 +304,13 @@ def audit(
     action: str,
     before: Any = None,
     after: Any = None,
-) -> None:
-    row = {
+    reason: str | None = None,
+    outcome: str | None = None,
+) -> str:
+    """Append one audit row with the current context (D-111). Returns its event id."""
+    ctx = audit_context.current()
+    why = reason if reason is not None else ctx.reason
+    row: Row = {
         "event_id": new_id(),
         "event_at": now(),
         "actor": actor,
@@ -283,8 +320,67 @@ def audit(
         "action": action,
         "before_json": dumps(before) if before is not None else None,
         "after_json": dumps(after) if after is not None else None,
+        **audit_context.audit_fields(actor),
+        "reason": str(why) if why else None,
+        "outcome": outcome,
     }
+    row = existing(store, "gaia_audit_log", row)
     store.insert("gaia_audit_log", [evidence.stamp(store, "gaia_audit_log", row)])
+    return str(row["event_id"])
+
+
+def logged_change(
+    store: StateStore,
+    apply: Callable[[], T],
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    before: Any = None,
+    after: Any = None,
+    reason: str | None = None,
+    undo: Callable[[], object] | None = None,
+) -> T:
+    """A change and its audit row, kept consistent (D-116).
+
+    SQLite: one transaction. Delta (no multi-statement transactions): the audit row first with outcome
+    ``attempt``, then the change, then a ``done`` row naming the attempt; if it fails, a best-effort ``undo``
+    and a ``failed`` row naming the attempt. An attempt with neither is reported by verify."""
+    kw: dict[str, Any] = dict(
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        before=before,
+        reason=reason,
+    )
+    if transactional(store):
+        with atomic(store):
+            result = apply()
+            audit(store, after=after, **kw)
+        return result
+    attempt = audit(store, after=after, outcome="attempt", **kw)
+    try:
+        result = apply()
+    except Exception as e:
+        if undo is not None:
+            try:
+                undo()
+            except Exception as ue:  # the failed row still records the attempt
+                log.warning("couldn't undo %s on %s %s: %s", action, entity_type, entity_id, ue)
+        try:
+            audit(store, after={"attempt": attempt, "error": str(e)[:500]}, outcome="failed", **kw)
+        except Exception as le:
+            log.warning("couldn't record the failed %s on %s %s: %s", action, entity_type, entity_id, le)
+        raise
+    try:
+        audit(store, after={"attempt": attempt}, outcome="done", **kw)
+    except Exception as le:  # the change landed; verify reports the attempt as unconfirmed
+        log.warning("couldn't record the done %s on %s %s: %s", action, entity_type, entity_id, le)
+    return result
 
 
 def run_event(
@@ -300,7 +396,7 @@ def run_event(
     """Append-only history of a run's status (D-102); ``gaia_runs`` keeps only the latest."""
     if not store.table_exists("gaia_run_events"):  # before migration core/0008
         return
-    row = {
+    row: Row = {
         "event_id": new_id(),
         "event_at": now(),
         "run_id": run_id,
@@ -309,7 +405,9 @@ def run_event(
         "status": status,
         "actor": actor,
         "detail_json": dumps(detail) if detail is not None else None,
+        **audit_context.run_event_fields(),
     }
+    row = existing(store, "gaia_run_events", row)
     store.insert("gaia_run_events", [evidence.stamp(store, "gaia_run_events", row)])
 
 
@@ -339,10 +437,11 @@ def set_status(
     if check:
         check_transition(row["status"], status)
     values: Row = {"status": status.value, **(extra or {})}
-    store.update(t.table, values, {t.id_col: row[t.id_col], "version": row["version"]})
     after = {**row, **values}
-    audit(
+    key = {t.id_col: row[t.id_col], "version": row["version"]}
+    logged_change(
         store,
+        lambda: store.update(t.table, values, key),
         actor=actor,
         actor_type=actor_type,
         entity_type=item_type,
@@ -350,6 +449,7 @@ def set_status(
         action=f"status:{status.value}",
         before={"status": row["status"], "version": row["version"]},
         after={k: after[k] for k in ("status", "version", *values.keys()) if k in after},
+        undo=lambda: store.update(t.table, {"status": row["status"]}, key),
     )
     return after
 
@@ -367,16 +467,27 @@ def add_version(
     """Insert ``new_row`` as the current version; the previous current version stays as history."""
     t = ITEM_TYPES[item_type]
     if previous is not None:
-        store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
         new_row[t.id_col] = previous[t.id_col]
         new_row["version"] = int(previous["version"]) + 1
     else:
         new_row.setdefault(t.id_col, new_id())
         new_row["version"] = 1
     new_row["is_current"] = True
-    store.insert(t.table, [new_row])
-    audit(
+
+    def apply() -> None:
+        if previous is not None:
+            store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
+        store.insert(t.table, [new_row])
+
+    def undo() -> None:
+        if previous is not None:
+            store.update(
+                t.table, {"is_current": True}, {t.id_col: previous[t.id_col], "version": previous["version"]}
+            )
+
+    logged_change(
         store,
+        apply,
         actor=actor,
         actor_type=actor_type,
         entity_type=item_type,
@@ -384,5 +495,6 @@ def add_version(
         action=action,
         before={"version": previous["version"], "status": previous["status"]} if previous else None,
         after={k: v for k, v in new_row.items() if k not in ("evidence_json", "alternatives_json")},
+        undo=undo,
     )
     return new_row

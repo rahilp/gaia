@@ -1,8 +1,9 @@
 """Building GAIA for the app and working out who is signed in (spec 12.2).
 
-On Databricks the app reads and writes GAIA's tables through a SQL warehouse as the app's service principal,
-and attributes every decision to the user the Apps platform forwards in ``X-Forwarded-Email``. Locally (the
-demo) there is no sign-in, so the sidebar picks who to act as.
+On Databricks the app reads and writes GAIA's tables and customer data through a SQL warehouse as the app's
+service principal, and attributes every decision to the user the Apps platform forwards in ``X-Forwarded-Email``
+(auth method ``databricks_headers``, D-110). The forwarded user token is used only to list the user's groups.
+Locally (the demo) there is no sign-in, so the sidebar picks who to act as; those rows are ``local_unverified``.
 """
 
 from __future__ import annotations
@@ -52,6 +53,11 @@ def build_app_gaia(cfg: GaiaConfig) -> Gaia:
     from gaia.factory import build_databricks
 
     return build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
+
+
+def behind_apps_proxy() -> bool:
+    """True inside Databricks Apps, whose proxy sets the forwarded headers; anywhere else a client can."""
+    return bool(os.environ.get("DATABRICKS_APP_NAME") or os.environ.get("DATABRICKS_APP_PORT"))
 
 
 def databricks_actor(headers: Mapping[str, str], groups_for: Any = None) -> Actor:

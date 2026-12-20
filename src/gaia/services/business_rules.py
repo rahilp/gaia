@@ -16,6 +16,7 @@ from typing import Any
 from gaia.adapters.base import Row, StateStore
 from gaia.domain.business_rules import BusinessRule, expand
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.review import Actor
 from gaia.services import items
 
 RULE_REF = re.compile(r"RULE\(\s*'([^']+)'\s*\)", re.IGNORECASE)
@@ -136,15 +137,27 @@ def pending_half(row: Row) -> str | None:
     return None
 
 
-def approve_half(store: StateStore, row: Row, actor: str, roles: set[Role], note: str | None) -> Row:
+def approve_half(store: StateStore, row: Row, actor: str | Actor, roles: set[Role], note: str | None) -> Row:
     """One approval: the owner's for the statement, then an engineer's for the SQL (admins can do either,
     one at a time). Returns the updated row; its status is ``approved`` once both halves are in."""
+    from gaia.services import access
+
+    who_acts = actor if isinstance(actor, Actor) else Actor(name=str(actor))
+    actor = who_acts.name
     half = pending_half(row)
     if half is None:
         raise ValueError("both halves of this rule are already approved")
     if Role.ADMIN not in roles and (Role.OWNER if half == "statement" else Role.ENGINEER) not in roles:
         who = "the business owner (or a steward)" if half == "statement" else "an engineer"
-        raise PermissionError(f"the {half} of this rule needs {who} to approve it")
+        raise access.deny(
+            store,
+            who_acts,
+            action=f"approve_rule_{half}",
+            required=who,
+            message=f"the {half} of this rule needs {who} to approve it",
+            entity_type="business_rule",
+            entity_id=str(row.get("rule_id") or ""),
+        )
     stamp = {f"{half}_approved_by": actor, f"{half}_approved_at": items.now()}
     done = pending_half({**row, **stamp}) is None
     extra: Row = {**stamp, "review_note": note}
@@ -505,7 +518,18 @@ def after_item_approved(store: StateStore, item_type: str, row: Row) -> None:
         else:
             params = items.loads(row.get("params_json"), {}) or {}
             values = {"params_json": items.dumps({**params, "row_condition": expanded})}
-        store.update(t.table, values, {t.id_col: item_id, "version": row["version"]})
+        key = {t.id_col: item_id, "version": row["version"]}
+        items.logged_change(  # rewrites the approved version in place, so it is logged with it (D-116)
+            store,
+            lambda: store.update(t.table, values, key),
+            actor=SERVICE,
+            actor_type=ActorType.SERVICE,
+            entity_type=item_type,
+            entity_id=item_id,
+            action="expand_rules",
+            before={"version": row["version"], "template": text},
+            after={"version": row["version"], **values},
+        )
     for rid in ids:
         link(store, rid, used_by, item_id, actor=SERVICE, template_sql=template)
     if ids and item_type not in EXPAND_IN_PLACE:

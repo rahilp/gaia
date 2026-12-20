@@ -60,7 +60,8 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
   archives (D-103, D-104); `gaia audit-seal` seals without checking. Keep the latest seal hash from the job output
   or webhook. For an outside copy GAIA checks itself, set `audit.anchor_path` to a file in an admin-owned volume
   that GAIA's job can append to (the first seal writes the whole chain).
-- **Findings.** Only an admin can accept one: `gaia audit-ack <id> --reason ... --as you@x --groups <admin group>`.
+- **Findings.** Only an admin can accept one: `gaia audit-ack <id> --reason ...` (locally also `--as you@x
+  --groups <admin group>`; on Databricks your signed-in identity and groups count).
   Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
   once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
   two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.
@@ -71,7 +72,8 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
   `gaia teardown <m> --purge --reason "..." --confirm "purge <m>" --as you@x`. Job: `purge=true reason=...
   requested_by=you@x`. Tables are copied to `<table>__archived_<UTC>` first and checked row for row.
   `gaia audit-drop-archive <name> --reason ... --confirm "drop <name>" --as you@x` works only after 6 years and
-  without a hold. The CLI trusts `--as` for now (report gap 7); the runtime principal is recorded with it.
+  without a hold. On Databricks the CLI acts as the signed-in identity; `--as` works only locally and is
+  recorded as unverified (D-110).
 - **Separate audit schema (D-105).** For an existing install: stop the app and jobs; run grant script section 1b
   (`audit.audit_schema` and `audit.admin_group` set in gaia.yaml); `CREATE TABLE <audit>.<t> DEEP CLONE <gaia>.<t>`
   for `gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`, `gaia_audit_seals`; redeploy; run
@@ -79,6 +81,20 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
   moved table as re-created (`table_recreated`); an admin accepts each once. If setup reports it couldn't hand
   a table over (`secure_failed` in the audit log), an admin runs `ALTER TABLE ... OWNER TO <admin group>`. Later
   migrations that change audit tables must be run by a member of the admin group.
+- **Context and correlation.** Everything one click or command caused shares a correlation id:
+  `SELECT * FROM gaia_audit_log WHERE correlation_id = '...'`, plus `gaia_runs` and `gaia_run_events` with the
+  same id. `channel` and `auth_method` say where it came from and how the person was identified (D-110, D-111).
+  Refusals are rows with action `denied:<action>` (D-114).
+- **Reconciliation findings.** `item_unaudited` (an item version with no audit row) and `audit_without_item` (an
+  audit row whose version never landed). Find the cause, then `gaia audit-ack`. To skip rows from before a known
+  clean point, set `audit.reconcile_since` (D-116).
+- **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
+  and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
+  `audit.known_principals`. "skipped" in the check output means the system tables can't be read (grant script
+  section 3); the check doesn't fail then. The first run is a baseline (D-117).
+- **Stuck runs.** A run still running after `audit.run_timeout_hours` is listed as a notice; cancel it on the
+  Run screen (only that run is cancelled).
+- **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
 
@@ -88,8 +104,17 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
   KPI library). Each start is in the audit log. "Couldn't start" means the job isn't deployed, or the module
   bundle was deployed without `app_principal`.
 
-- The app runs as the signed-in user (`X-Forwarded-Email`, user token for reads). If everyone shows as
-  `unknown`, check that user authorization is on for the app and `user_api_scopes` includes `sql`.
+- The app records who did what from `X-Forwarded-Email` (auth method `databricks_headers`) but reads GAIA's
+  tables and customer data as its own service principal; the user's token is used only to list their groups.
+  Databricks' own logs therefore show the app, not the person, for data the app reads. GAIA's access log
+  (slice 3) will record who viewed sample data. If the app says there is no signed-in user, open it through its
+  Databricks App URL; each such refusal is logged once per session.
+- Deploy every module bundle together with the app: the app passes `requested_by` and `correlation_id` to each
+  job, and a job deployed before D-112 doesn't define them (the app then starts it without them).
+- Cancel on the Run screen stops only that run's Databricks run. A record without one (CLI runs, older records)
+  is only marked cancelled: stop the run under Jobs & Pipelines. "Requested by" on a job run comes from job
+  parameters; the nightly check confirms it against the app or CLI action (`run_requester_unconfirmed`).
+- The app trusts sign-in headers only as a Databricks App; `gaia app` runs the local demo only.
 - Approvals trigger `gaia-core-publish` after a 20-second pause, so several approvals publish together. If
   comments don't appear, look at that job's runs, then `publish_error` on the item. The 15-minute sweep
   retries.
@@ -106,9 +131,36 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 6. If the box doesn't appear or errors, set `GAIA_MENTION_INPUT=off` on the app and restart it: the plain box
    comes back with everything else unchanged.
 
+## Jobs as a service principal
+
+By default jobs run as whoever deployed the bundles. To run them as a service principal (D-113):
+
+1. Run the grant script with `--principal <sp application id>` (section 0 explains the rest).
+2. Give the deploying user the Service Principal User role on that service principal.
+3. For an existing install, transfer ownership of GAIA's tables to the service principal (or grant it MANAGE).
+4. For an existing install, retire the `customer` deployment first, or every job exists twice (one copy still
+   running as the deployer). Keep the app (and its service principal and grants) by moving it:
+   `databricks bundle deployment unbind gaia_app -t customer`, then
+   `databricks bundle deployment bind gaia_app gaia-review -t customer_sp`, then
+   `databricks bundle destroy -t customer` in every bundle. Try this in a sandbox workspace first.
+5. Deploy every bundle with `databricks bundle deploy -t customer_sp --var job_principal=<application id>`
+   (core also `--var app_principal=<the app's application id>`), then run `gaia-core-setup`. Run
+   `databricks bundle validate -t customer_sp` first; core sets `run_as` per job because the app can't take one.
+
+The app reads each job's `run_as` to know the job principal; audit rows written by jobs carry it as the actor.
+
+The nightly check treats only these as GAIA's own writers: the job principal (the identity verify runs as),
+the app's service principal (core variable `app_principal`, or the app named exactly `gaia-review` if the job
+principal can see it) and `audit.known_principals`. Set `app_principal` on core, or add the app's application
+id to `audit.known_principals`; otherwise every write by the app shows as `unknown_writer`. Module bundles
+deployed by someone else than core: add that deployer too. Once the check has read `system.access.audit`, losing
+that access is a `platform_check_unavailable` finding.
+
 ## Where to look
 
-- `gaia_runs`: every job run, its stats and error.
+- `gaia_runs`: every job run, its stats and error, plus `requested_by`, `channel`, `correlation_id`,
+  `parameters_json`, `platform_run_id` (the Databricks run) and `config_hash` (D-112).
+- `gaia_role_history`: every role grant and revoke, with valid-from and valid-to times.
 - `gaia_llm_calls`: every model call, status (`ok`, `ok_after_retry`, `invalid`, `error`), tokens, cost.
 - `gaia_audit_log`: every state change, with actor and before/after.
 - `gaia_run_events`: every run status change (start, finish, failure, cancel); `gaia_audit_seals`: the seal chain.

@@ -16,7 +16,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
 from gaia.domain.review import Actor
-from gaia.services import items
+from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
 from gaia.services.pipelines.draft import load_spec
@@ -276,7 +276,15 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
     spec = load_spec(g, pid)
     roles = ReviewService(g.store).roles_for(actor, None)
     if not roles & PROMOTERS:
-        raise PermissionError("Only an engineer or admin can promote a pipeline to production.")
+        raise access.deny(
+            g.store,
+            actor,
+            action="promote_pipeline",
+            required="engineer or admin",
+            message="Only an engineer or admin can promote a pipeline to production.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     dev = deployed(g, pid).get("dev")
     if dev is None or dev.code_hash != art["code_hash"]:
         raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
@@ -464,7 +472,15 @@ def export(g: Gaia, pid: str, *, env: str = "dev") -> bytes:
 def approve_full_refresh(g: Gaia, pid: str, datasets: list[str], actor: Actor, *, note: str = "") -> None:
     """The business owner's half for tables that keep history (``pipelines.reset.allowed = false``)."""
     if not ReviewService(g.store).roles_for(actor, None) & {Role.OWNER, Role.ADMIN}:
-        raise PermissionError("Only the business owner (or an admin) can accept losing history.")
+        raise access.deny(
+            g.store,
+            actor,
+            action="approve_full_refresh",
+            required="owner or admin",
+            message="Only the business owner (or an admin) can accept losing history.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     items.audit(
         g.store,
         actor=actor.name,
@@ -490,7 +506,15 @@ def full_refresh(
     owner's approval (by someone else) from ``approve_full_refresh``; they are reset by redeploying with the
     property lifted for this one update, then redeploying the approved code."""
     if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
-        raise PermissionError("Only an engineer or admin can run a full refresh.")
+        raise access.deny(
+            g.store,
+            actor,
+            action="full_refresh",
+            required="engineer or admin",
+            message="Only an engineer or admin can run a full refresh.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     ref = deployed(g, pid).get(env)
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")

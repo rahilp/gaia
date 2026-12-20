@@ -250,3 +250,60 @@ def test_core_setup_creates_the_state_schema(store) -> None:
     )
     job_setup(g, "core")
     assert calls == ["schema"]
+
+
+BUNDLES = ("core", "quality", "mapping", "semantics", "pipelines")
+LINEAGE_FLAGS = ("--requested-by", "--correlation-id", "--platform-run-id")
+
+
+def _bundle(name: str) -> dict[str, Any]:
+    import yaml
+
+    import conftest
+
+    return yaml.safe_load((conftest.ROOT / f"platforms/databricks/{name}/databricks.yml").read_text())
+
+
+@pytest.mark.parametrize("name", BUNDLES)
+def test_bundle_jobs_carry_lineage(name: str) -> None:
+    b = _bundle(name)
+    jobs = b["resources"]["jobs"]
+    assert jobs
+    for job_key, job in jobs.items():
+        params = {p["name"] for p in job.get("parameters") or []}
+        assert {"requested_by", "correlation_id"} <= params, job_key
+        for task in job.get("tasks") or []:
+            wheel = task.get("python_wheel_task")
+            if wheel:
+                args = wheel.get("parameters") or []
+                assert all(f in args for f in LINEAGE_FLAGS), (job_key, task.get("task_key"))
+                assert args[args.index("--platform-run-id") + 1] == "{{job.run_id}}"
+    sp = b["targets"]["customer_sp"]
+    want = {"service_principal_name": "${var.job_principal}"}
+    if b["resources"].get("apps"):  # an app can't take target-level run_as: each job sets it instead
+        assert "run_as" not in sp
+        assert {k: v["run_as"] for k, v in sp["resources"]["jobs"].items()} == {k: want for k in jobs}
+    else:
+        assert sp["run_as"] == want
+    assert "job_principal" in b["variables"]
+
+
+def test_core_app_env_has_no_job_principal_override() -> None:
+    import conftest
+
+    assert (
+        "GAIA_JOB_PRINCIPAL" not in (conftest.ROOT / "platforms/databricks/core/databricks.yml").read_text()
+    )
+
+
+def test_grant_script_explains_jobs_as_service_principal() -> None:
+    assert "Jobs as a service principal" in grant_script(_cfg(), "gaia-sp", app_principal="gaia-app")
+
+
+def test_databricks_0009_role_history_is_append_only() -> None:
+    import conftest
+
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0009_audit_context.sql").read_text()
+    line = next(x for x in text.splitlines() if "gaia_role_history SET TBLPROPERTIES" in x)
+    assert "'delta.appendOnly' = 'true'" in line
+    assert "'delta.logRetentionDuration' = 'interval 2190 days'" in line

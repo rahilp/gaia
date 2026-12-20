@@ -16,7 +16,7 @@ import bisect
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -38,13 +38,19 @@ from gaia.domain.evidence import (
     sha256,
 )
 from gaia.domain.review import Actor
-from gaia.services import items
+from gaia.services import access, items
+from gaia.services.access import PermissionDenied
 
 log = logging.getLogger(__name__)
 
 SEALS = "gaia_audit_seals"
 AUDITOR = "gaia:audit-verify"
-_ID_COLS = {"gaia_audit_log": "event_id", "gaia_llm_calls": "call_id", "gaia_run_events": "event_id"}
+_ID_COLS = {
+    "gaia_audit_log": "event_id",
+    "gaia_llm_calls": "call_id",
+    "gaia_run_events": "event_id",
+    "gaia_role_history": "event_id",
+}
 # DESCRIBE HISTORY operations that leave append-only data as it was (D-104). Platform maintenance
 # (predictive optimization) is allowed: on append-only tables it removes nothing logical.
 _MAINTENANCE = {"OPTIMIZE", "VACUUM START", "VACUUM END", "UPGRADE PROTOCOL"}
@@ -73,6 +79,10 @@ class VerifyResult:
     unsealed_rows: int
     findings: list[Finding] = field(default_factory=list)
     last_seal_hash: str = GENESIS
+    notices: list[Finding] = field(default_factory=list)  # reported, never fail the check (stuck runs)
+    checks: dict[str, str] = field(
+        default_factory=dict
+    )  # extra check -> "ok" / "skipped: why" / "error: why"
 
     @property
     def failures(self) -> list[Finding]:
@@ -99,6 +109,16 @@ class VerifyResult:
             f"Audit check failed: {len(bad)} problem(s). {bad[0].detail} Run `gaia audit-verify` for the list; "
             "an admin can acknowledge each with `gaia audit-ack`."
         )
+
+
+@dataclass
+class CheckOutcome:
+    """An extra verify check (D-116, D-117): its status, findings (fail the check) and notices (don't)."""
+
+    name: str
+    status: str
+    findings: list[Finding] = field(default_factory=list)
+    notices: list[Finding] = field(default_factory=list)
 
 
 class AuditVerifyFailed(RuntimeError):
@@ -438,9 +458,13 @@ def verify(
     now: datetime | None = None,
     admin_group: str = "",
     anchor_path: str = "",
+    checks: Sequence[Callable[[], CheckOutcome]] = (),
+    run_timeout: timedelta = timedelta(hours=24),
+    reconcile_since: str = "",
 ) -> VerifyResult:
     """Recompute every seal from the rows as they are now, cross-check the seals against the audit log and the
-    anchor file, and check platform history, table properties and archives."""
+    anchor file, and check platform history, table properties and archives; reconcile item versions with their
+    audit rows; list stuck runs; then run the extra ``checks`` (platform cross-check)."""
     now = now or items.now()
     every = load_seals(store)
     seals, others = chain_of(every)
@@ -527,6 +551,37 @@ def verify(
             findings += history_findings(table, rows, append_only=table in APPEND_ONLY_TABLES, since=since)
     findings += property_findings(store)
     findings += archive_findings(store)
+    status: dict[str, str] = {}
+    try:
+        findings += reconcile_items(store, now=now, since=reconcile_since)
+        findings += unresolved_attempts(store, now=now)
+        status["reconcile"] = "ok"
+    except Exception as ex:  # a check that can't run is reported, not fatal
+        log.warning("item reconciliation failed: %s", ex)
+        status["reconcile"] = f"error: {str(ex)[:200]}"
+    try:
+        findings += confirm_run_requesters(store, now=now)
+        status["requesters"] = "ok"
+    except Exception as ex:
+        log.warning("run requester check failed: %s", ex)
+        status["requesters"] = f"error: {str(ex)[:200]}"
+    try:
+        findings += reconcile_roles(store)
+        status["roles"] = "ok"
+    except Exception as ex:
+        log.warning("role reconciliation failed: %s", ex)
+        status["roles"] = f"error: {str(ex)[:200]}"
+    notices = stuck_runs(store, now=now, timeout=run_timeout)
+    for check in checks:
+        try:
+            out = check()
+        except Exception as ex:
+            name = getattr(check, "__name__", "check")
+            status[name] = f"error: {type(ex).__name__}: {str(ex)[:200]}"
+            continue
+        status[out.name] = out.status
+        findings += out.findings
+        notices += out.notices
 
     acks, forged = _acknowledgements(store, entries, admin_group)
     findings += forged
@@ -544,7 +599,219 @@ def verify(
         unsealed_rows=len(tail),
         findings=findings,
         last_seal_hash=str(seals[-1]["seal_hash"]) if seals else GENESIS,
+        notices=notices,
+        checks=status,
     )
+
+
+def _ts(v: Any) -> str:
+    return canonical_time(v) or ""
+
+
+def reconcile_items(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1), since: str = ""
+) -> list[Finding]:
+    """Every item version has its creation audit row, and every creation row its item version (D-116).
+
+    A creation row is an audit row whose after has ``is_current`` and ``version`` (what ``add_version`` writes).
+    Attempts that failed (outcome ``failed`` naming them) don't count. Audit rows newer than ``now - grace`` (a
+    change may still be landing), older than the module's install (purged and installed again) or older than
+    ``since`` aren't checked for a missing item."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    installed = {
+        str(r["module"]): _ts(r.get("installed_at"))
+        for r in (store.select("gaia_install") if store.table_exists("gaia_install") else [])
+    }
+    cutoff = _ts(now - grace)
+    since_t = _ts(since) if since else ""
+    out: list[Finding] = []
+    for t in items.ITEM_TYPES.values():
+        if not store.table_exists(t.table):
+            continue
+        versions = {(str(r[t.id_col]), str(r["version"])) for r in store.select(t.table)}
+        rows = store.select("gaia_audit_log", {"entity_type": t.name})
+        failed = {
+            str(items.loads(r.get("after_json"), {}).get("attempt"))
+            for r in rows
+            if r.get("outcome") == "failed"
+        }
+        created: dict[tuple[str, str], Row] = {}
+        for r in rows:
+            if r.get("outcome") == "attempt" and str(r.get("event_id")) in failed:
+                continue
+            a = items.loads(r.get("after_json"), {})
+            if isinstance(a, dict) and "is_current" in a and "version" in a:
+                k = (str(r.get("entity_id")), str(a["version"]))
+                if k not in created or _ts(r.get("event_at")) > _ts(created[k].get("event_at")):
+                    created[k] = r  # the latest creation row decides
+        for iid, v in sorted(versions - set(created)):
+            out.append(
+                _finding(
+                    "item_unaudited",
+                    t.table,
+                    f"{t.name}:{iid}:v{v}",
+                    "missing",
+                    f"{t.name} {iid} version {v} has no audit row recording its creation: it was written "
+                    "outside Gaia, or its audit row was lost.",
+                )
+            )
+        floor = max(installed.get(t.module.value, ""), since_t)
+        for (iid, v), r in sorted(created.items()):
+            if (iid, v) in versions:
+                continue
+            at = _ts(r.get("event_at"))
+            if at > cutoff or (floor and at < floor):
+                continue
+            out.append(
+                _finding(
+                    "audit_without_item",
+                    t.table,
+                    f"{t.name}:{iid}:v{v}",
+                    str(r.get("event_id")),
+                    f"The audit log records {r.get('action')} of {t.name} {iid} version {v} by {r.get('actor')} "
+                    f"at {at}, but that version isn't in {t.table}: the change didn't land, or the row was "
+                    "removed.",
+                )
+            )
+    return out
+
+
+def unresolved_attempts(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
+) -> list[Finding]:
+    """On a store without transactions every change logs ``attempt`` first, then ``done`` or ``failed`` (D-116).
+    An attempt older than ``grace`` with neither: the process stopped between the audit row and the change, so
+    whether the change landed is unknown."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    rows = store.select("gaia_audit_log", {"outcome": "attempt"})
+    if not rows:
+        return []
+    closed = {
+        str((items.loads(r.get("after_json"), {}) or {}).get("attempt"))
+        for o in ("done", "failed")
+        for r in store.select("gaia_audit_log", {"outcome": o})
+    }
+    cutoff = _ts(now - grace)
+    return [
+        _finding(
+            "change_unconfirmed",
+            "gaia_audit_log",
+            str(r["event_id"]),
+            "attempt",
+            f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} at "
+            f"{_ts(r.get('event_at'))}, but no outcome was recorded: check whether the change landed.",
+        )
+        for r in rows
+        if str(r["event_id"]) not in closed and _ts(r.get("event_at")) < cutoff
+    ]
+
+
+def confirm_run_requesters(
+    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
+) -> list[Finding]:
+    """A job run's requested_by and correlation_id come from job parameters, which anyone who may run the job
+    can set. Each claim must match an app or CLI audit row with that correlation id by that person and, where
+    that row recorded the run it started, the same platform run (D-112)."""
+    if not store.table_exists("gaia_runs") or not store.table_exists("gaia_audit_log"):
+        return []
+    cutoff = _ts(now - grace)
+    out: list[Finding] = []
+    for r in store.select("gaia_runs", {"channel": "job"}):
+        who = str(r.get("requested_by") or "").strip().lower()
+        corr = str(r.get("correlation_id") or "")
+        if (not who and (not corr or corr == str(r["run_id"]))) or _ts(r.get("started_at")) > cutoff:
+            continue  # scheduled or plain run: nothing claimed
+        rows = [
+            a
+            for a in (store.select("gaia_audit_log", {"correlation_id": corr}) if corr else [])
+            if a.get("channel") in ("app", "cli") and (not who or str(a.get("actor") or "").lower() == who)
+        ]
+        started = {
+            str((items.loads(a.get("after_json"), {}) or {}).get("run_id") or "")
+            for a in rows
+            if isinstance(items.loads(a.get("after_json"), {}), dict)
+        } - {""}
+        pid = str(r.get("platform_run_id") or "")
+        if rows and not (pid and started and pid not in started):
+            continue
+        out.append(
+            _finding(
+                "run_requester_unconfirmed",
+                "gaia_runs",
+                str(r["run_id"]),
+                f"{who}|{corr}|{pid}",
+                f"{r.get('job')} run {r['run_id']} says it was asked for by {who or 'nobody named'} "
+                f"(correlation {corr or 'none'}), but no app or CLI action by them "
+                + ("started that platform run." if rows else "carries that correlation id.")
+                + " Someone may have started the job with copied parameters.",
+            )
+        )
+    return out
+
+
+def reconcile_roles(store: StateStore) -> list[Finding]:
+    """Roles in force (gaia_roles, which decides access) match the open intervals in gaia_role_history (D-115).
+
+    Per (principal, role, scope): grants, config adds and baseline rows open an interval, revokes and config
+    removes close one; the difference must equal the rows held. Skipped until the history has its baseline."""
+    from collections import Counter
+
+    from gaia.services import roles
+
+    if not store.table_exists("gaia_roles") or not store.table_exists(roles.HISTORY):
+        return []
+    hist = store.select(roles.HISTORY)
+    if not hist:
+        return []
+    held = Counter(roles._row_key(r) for r in store.select("gaia_roles"))
+    open_: Counter[tuple[str, str, str]] = Counter()
+    for h in hist:
+        k = roles._row_key(h)
+        if h.get("change_kind") in roles.START:
+            open_[k] += 1
+        elif h.get("change_kind") in roles.END:
+            open_[k] -= 1
+    out: list[Finding] = []
+    for k in sorted(set(held) | set(open_)):
+        have, want = held.get(k, 0), max(open_.get(k, 0), 0)
+        if have == want:
+            continue
+        who, role, scope = k
+        out.append(
+            _finding(
+                "role_unaudited" if have > want else "history_without_role",
+                "gaia_roles",
+                f"{who}:{role}:{scope}",
+                f"{have}/{want}",
+                f"{who} holds the {role} role on {scope} with no grant in the role history: it was written to "
+                "gaia_roles outside Gaia."
+                if have > want
+                else f"The role history says {who} holds the {role} role on {scope}, but gaia_roles doesn't: it "
+                "was removed outside Gaia.",
+            )
+        )
+    return out
+
+
+def stuck_runs(store: StateStore, *, now: datetime, timeout: timedelta) -> list[Finding]:
+    """Runs still ``running`` after ``timeout``: notices (the process probably died; Cancel clears them)."""
+    if not store.table_exists("gaia_runs"):
+        return []
+    cutoff = _ts(now - timeout)
+    return [
+        _finding(
+            "run_stuck",
+            "gaia_runs",
+            str(r["run_id"]),
+            "running",
+            f"{r.get('job')} run {r['run_id']} has been running since {_ts(r.get('started_at'))}: it probably "
+            "stopped. Cancel it on the Run screen.",
+        )
+        for r in store.select("gaia_runs", {"status": "running"})
+        if _ts(r.get("started_at")) and _ts(r.get("started_at")) < cutoff
+    ]
 
 
 def admin_principals(store: StateStore, admin_group: str = "") -> set[str]:
@@ -803,7 +1070,7 @@ def archive_findings(store: StateStore) -> list[Finding]:
     return out
 
 
-class NotAdmin(PermissionError):
+class NotAdmin(PermissionDenied):
     pass
 
 
@@ -816,14 +1083,34 @@ def acknowledge(
     lag: timedelta = timedelta(hours=6),
     admin_group: str = "",
     anchor_path: str = "",
+    checks: Sequence[Callable[[], CheckOutcome]] = (),
+    run_timeout: timedelta = timedelta(hours=24),
+    reconcile_since: str = "",
 ) -> Finding:
     """An admin accepts a current finding (cause found and explained). It stays accepted only while unchanged,
     and every later check still lists it with who accepted it."""
     if not {p.lower() for p in actor.principals} & admin_principals(store, admin_group):
-        raise NotAdmin(f"Only a Gaia admin can accept an audit finding; {actor.name} isn't one.")
+        raise access.deny(
+            store,
+            actor,
+            action="audit_ack",
+            required="admin",
+            message=f"Only a Gaia admin can accept an audit finding; {actor.name} isn't one.",
+            entity_type="audit_finding",
+            entity_id=fid,
+            exc=NotAdmin,
+        )
     if not reason.strip():
         raise ValueError("Say why this finding is accepted. It goes in the audit log.")
-    res = verify(store, lag=lag, admin_group=admin_group, anchor_path=anchor_path)
+    res = verify(
+        store,
+        lag=lag,
+        admin_group=admin_group,
+        anchor_path=anchor_path,
+        checks=checks,
+        run_timeout=run_timeout,
+        reconcile_since=reconcile_since,
+    )
     f = {x.finding_id: x for x in res.findings}.get(fid)
     if f is None:
         raise ValueError(f"No current audit finding has id {fid}. Run gaia audit-verify to list them.")
@@ -843,6 +1130,7 @@ def acknowledge(
             "groups": actor.groups,
             "last_seal_hash": res.last_seal_hash,  # the chain as it stood when accepted
         },
+        reason=reason,
     )
     f.acknowledged, f.acked_by = True, actor.name
     return f
@@ -880,5 +1168,7 @@ def record(store: StateStore, result: VerifyResult, *, actor: str) -> None:
                 for f in result.acknowledged[:MAX_RECORDED_FINDINGS]
             ],
             "findings": [asdict(f) for f in result.findings[:MAX_RECORDED_FINDINGS]],
+            "notices": [asdict(f) for f in result.notices[:MAX_RECORDED_FINDINGS]],
+            "checks": result.checks,
         },
     )

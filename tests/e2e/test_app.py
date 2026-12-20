@@ -101,9 +101,9 @@ def test_asset_quality_settings_roles(demo) -> None:
     assert admin.is_admin()
     with pytest.raises(PermissionError):
         m.add_role("new@x.example", "owner")
-    admin.add_role("new@x.example", "owner", "gaia_demo.crm.*")
+    admin.add_role("new@x.example", "owner", "gaia_demo.crm.*", "new CRM owner")
     assert any(r["principal"] == "new@x.example" for r in admin.settings()["roles"])
-    admin.remove_role("new@x.example", "owner", "gaia_demo.crm.*")
+    admin.remove_role("new@x.example", "owner", "gaia_demo.crm.*", "left the team")
     assert not any(r["principal"] == "new@x.example" for r in admin.settings()["roles"])
 
 

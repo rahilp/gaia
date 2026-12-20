@@ -156,8 +156,16 @@ class LocalRuntime:
     def __init__(self, principal: str = "gaia-local-sp") -> None:
         self.principal = principal
         self.triggered: list[tuple[str, dict[str, str] | None]] = []
+        self.lineage: list[dict[str, str]] = []  # the lineage parameters each trigger would pass (D-112)
+        self.cancelled_runs: list[str] = []
 
     def current_principal(self) -> str:
+        return self.principal
+
+    def principal_kind(self) -> str:
+        return "local"
+
+    def job_run_as(self, job_name: str) -> str | None:
         return self.principal
 
     def secret(self, scope: str, key: str) -> str:
@@ -166,13 +174,20 @@ class LocalRuntime:
         return os.environ.get(name, "")
 
     def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
+        from gaia.domain import audit_context
+
         self.triggered.append((job_name, params))
+        self.lineage.append({**audit_context.job_parameters(), **(params or {})})
         return f"local-{len(self.triggered)}"
 
     def cancel_job(self, job_name: str) -> int | None:
         """Locally jobs run in the caller's process; there is nothing to stop."""
         self.cancelled = [*getattr(self, "cancelled", []), job_name]
         return 0
+
+    def cancel_run(self, platform_run_id: str) -> bool | None:
+        self.cancelled_runs.append(str(platform_run_id))
+        return True
 
     def run_status(self, run_id: str) -> dict[str, str] | None:
         """Locally nothing runs a triggered job; GAIA's own run records give the state."""

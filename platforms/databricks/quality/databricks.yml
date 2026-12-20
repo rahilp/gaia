@@ -8,6 +8,9 @@ sync:
   paths: [".", "../config"]
 
 variables:
+  job_principal:
+    description: "Application id of the service principal GAIA's jobs run as (target customer_sp). Empty = jobs run as the deploying user"
+    default: ""
   catalog:        { description: "Catalog for GAIA state", default: "main" }
   gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
@@ -32,6 +35,16 @@ x-gaia-params: &params
   - "${var.chat_endpoint}"
   - "--embed-endpoint"
   - "${var.embed_endpoint}"
+  - "--requested-by"
+  - "{{job.parameters.requested_by}}"
+  - "--correlation-id"
+  - "{{job.parameters.correlation_id}}"
+  - "--platform-run-id"
+  - "{{job.run_id}}"
+
+x-gaia-job-params: &jobparams      # lineage parameters every job defines (D-112)
+  - { name: requested_by, default: "" }
+  - { name: correlation_id, default: "" }
 
 x-gaia-env: &env
   - environment_key: default
@@ -45,6 +58,7 @@ resources:
   jobs:
     gaia_quality_setup:
       name: gaia-quality-setup
+      parameters: *jobparams
       permissions:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       tasks:
@@ -53,7 +67,8 @@ resources:
             package_name: gaia
             entry_point: gaia_setup
             parameters: ["--module", "quality", "--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -65,6 +80,7 @@ resources:
         - { name: purge, default: "false" }
         - { name: reason, default: "" }          # needed with purge=true (D-107)
         - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: teardown
           python_wheel_task:
@@ -73,7 +89,8 @@ resources:
             parameters: ["--module", "quality", "--purge-flag", "{{job.parameters.purge}}",
                          "--reason", "{{job.parameters.reason}}", "--requested-by", "{{job.parameters.requested_by}}",
                          "--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}",
+                         "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
           environment_key: default
       environments: *env
 
@@ -85,13 +102,16 @@ resources:
       parameters:
         - { name: asset, default: "" }
         - { name: force, default: "false" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: draft
           python_wheel_task: { package_name: gaia, entry_point: quality_draft,
                                parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
                          "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
                          "--embed-endpoint", "${var.embed_endpoint}",
-                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}"] }
+                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"] }
           environment_key: default
       environments: *env
 
@@ -104,13 +124,16 @@ resources:
       parameters:
         - { name: asset, default: "" }
         - { name: force, default: "false" }
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
       tasks:
         - task_key: run
           python_wheel_task: { package_name: gaia, entry_point: quality_run,
                                parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
                          "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
                          "--embed-endpoint", "${var.embed_endpoint}",
-                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}"] }
+                         "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"] }
           environment_key: default
         - task_key: monitor
           depends_on: [{ task_key: run }]
@@ -126,3 +149,8 @@ targets:
     mode: production
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}   # restricted: the installing principal
+  customer_sp:                        # jobs run as a service principal (D-113): --var job_principal=<application id>
+    mode: production
+    run_as: { service_principal_name: "${var.job_principal}" }
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

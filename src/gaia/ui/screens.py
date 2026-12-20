@@ -5,6 +5,7 @@ Layout only: what to show and every action live in ``gaia.ui.model.AppModel``.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import re
@@ -16,6 +17,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.review import Actor
@@ -24,7 +26,13 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand
 from gaia.ui.model import DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
-from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
+from gaia.ui.session import (
+    behind_apps_proxy,
+    build_app_gaia,
+    config_from_env,
+    databricks_actor,
+    user_groups,
+)
 from gaia.ui.theme import CHART_COLORS
 
 
@@ -35,6 +43,11 @@ def _gaia() -> Any:
 
 def _actor(g: Any) -> Actor:
     if g.cfg.adapter == "databricks":
+        if not behind_apps_proxy():  # D-110: only the Apps proxy's forwarded headers identify a user
+            raise PermissionError(
+                "no signed-in user: Gaia on Databricks trusts sign-in only as a Databricks App. Open it through "
+                "its Databricks App URL; run the local demo for anything else"
+            )
         headers = dict(st.context.headers)
         host = g.extras["workspace"].config.host
 
@@ -46,7 +59,7 @@ def _actor(g: Any) -> Actor:
     # Local demo: no sign-in. Pick a principal from gaia_roles (or type one).
     known = sorted({str(r["principal"]) for r in g.store.select("gaia_roles")})
     with st.sidebar:
-        st.caption("Local demo: act as")
+        st.caption("Local demo: act as (unverified: every row is recorded as local_unverified)")
         who = st.selectbox("Principal", [*known, "(other)"], key="act_as")
         if who == "(other)":
             who = st.text_input("Name", "eng@crunchyfit.example")
@@ -73,11 +86,36 @@ def _header(eyebrow: str, title: str, sub: str = "") -> None:
     )
 
 
+def _session_id() -> str:
+    return str(st.session_state.setdefault("_gaia_sid", audit_context.new_id()))
+
+
 def _model() -> AppModel:
     if "model" not in _RUN:
         g = _gaia()
-        _RUN["model"] = AppModel(g, _actor(g))
+        _RUN["model"] = AppModel(g, _actor(g), session_id=_session_id())
     return _RUN["model"]
+
+
+def _signin_denied(g: Any, sid: str, message: str, state: Any = None) -> bool:
+    """Log a missing sign-in once per browser session (D-114). True if this call logged it."""
+    from gaia.services import access
+
+    state = st.session_state if state is None else state
+    if state.get("_signin_denied"):
+        return False
+    state["_signin_denied"] = True
+    with audit_context.bind(channel="app", auth_method=audit_context.AUTH_NONE, session_id=sid):
+        access.record(
+            g.store,
+            "(none)",
+            action="sign_in",
+            required="a signed-in Databricks user",
+            entity_type="app",
+            entity_id="gaia-review",
+            message=message,
+        )
+    return True
 
 
 HIDDEN_COLUMNS = {
@@ -92,6 +130,12 @@ HIDDEN_COLUMNS = {
     "project_id",
     "kpi_id",
     "version",
+    "correlation_id",
+    "parameters_json",
+    "platform_run_id",
+    "config_hash",
+    "settings_version",
+    "channel",
 }
 COLUMN_LABELS = {
     "asset_id": "Table",
@@ -110,6 +154,7 @@ COLUMN_LABELS = {
     "rows_failed": "Rows failed",
     "rule_id": "Rule",
     "migration_version": "Schema version",
+    "requested_by": "Requested by",
 }
 RATE_COLUMNS = {"confidence", "expected_match_rate"}
 
@@ -1667,18 +1712,33 @@ def run_screen() -> None:
 
 
 def _running(m: AppModel) -> None:
-    """Jobs running now, each with Cancel (engineers and admins)."""
-    rows = m.running_jobs()
+    """Runs going now, each with its own Cancel (engineers and admins)."""
+    from datetime import UTC, datetime
+
+    from gaia.domain.evidence import canonical_time
+
+    rows = m.running_runs()
     if not rows:
         return
+    stale = canonical_time(datetime.now(UTC) - m.run_timeout()) or ""
     with st.container(border=True):
         st.markdown("**Running now**")
         for r in rows:
-            job = str(r["job"])
+            job, rid = str(r["job"]), str(r["run_id"])
+            old = (canonical_time(r.get("started_at")) or "") < stale
             c = st.columns([4, 1], vertical_alignment="center")
             c[0].markdown(
                 f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
-                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC</span>",
+                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC"
+                + (
+                    # a job's requested_by is a job parameter: a claim until the nightly check confirms it
+                    f" · {'asked for by' if r.get('channel') == 'job' else 'started by'} "
+                    f"{html.escape(str(r['requested_by']))}"
+                    if r.get("requested_by")
+                    else ""
+                )
+                + (" · probably stopped; Cancel clears it" if old else "")
+                + "</span>",
                 unsafe_allow_html=True,
             )
             if m.can_run_jobs():
@@ -1687,11 +1747,18 @@ def _running(m: AppModel) -> None:
                     .container(horizontal=True, horizontal_alignment="right")
                     .popover("Cancel", icon=":material/stop_circle:")
                 ):
-                    st.caption("Stops the job. Work it already saved stays; run it again later to finish.")
-                    if st.button("Cancel the job", key=f"cancel_{job}", type="primary"):
-                        n = _guard(m.cancel_job, job)
+                    st.caption("Stops this run. Work it already saved stays; run it again later to finish.")
+                    if st.button("Cancel the run", key=f"cancel_{rid}", type="primary"):
+                        n = _guard(m.cancel_job, job, rid)
                         if n is not None:
-                            _done("Cancelled." if n else "Cleared: it had already stopped.")
+                            _done(
+                                "Cancelled."
+                                if n
+                                else "Marked cancelled. If it still runs in Databricks, stop it under Jobs & "
+                                "Pipelines."
+                                if m.g.cfg.adapter == "databricks"
+                                else "Cleared: it had already stopped."
+                            )
 
 
 def _start(m: Any, job: str, label: str) -> None:
@@ -4186,8 +4253,9 @@ def settings() -> None:
             who = _pick("User or group", "principals", "", "role_who", where=c[0])
             role = c[1].selectbox("Role", [r.value for r in Role])
             scope_p = c[2].text_input("Tables (pattern)", "*", help="Like sales.*.* or * for everything.")
+            why = st.text_input("Why", key="role_why", help="Required. It goes in the audit log.")
             if st.form_submit_button("Grant", type="primary") and who:
-                _guard(m.add_role, who, role, scope_p)
+                _guard(m.add_role, who, role, scope_p, why)
                 _RUN.clear()
                 st.rerun()
         app_roles = [r for r in s["roles"] if r.get("created_by") != "config"]
@@ -4197,8 +4265,11 @@ def settings() -> None:
                 app_roles,
                 format_func=lambda r: f"{r['principal']} - {r['role']} on {r['scope_pattern']}",
             )
+            why_rm = st.text_input(
+                "Why remove it", key="role_rm_why", help="Required. It goes in the audit log."
+            )
             if st.button("Remove role"):
-                _guard(m.remove_role, pick["principal"], pick["role"], pick["scope_pattern"])
+                _guard(m.remove_role, pick["principal"], pick["role"], pick["scope_pattern"], why_rm)
                 _RUN.clear()
                 st.rerun()
         st.caption("Roles from the install file come back on each setup; roles granted here stay.")
@@ -4715,6 +4786,18 @@ def main() -> None:
     _RUN.clear()
     try:
         m = _model()
+    except PermissionError as e:  # no signed-in user
+        st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
+        st.error(str(e))
+        with contextlib.suppress(Exception):  # logging must not hide the message
+            _signin_denied(_gaia(), _session_id(), str(e))
+        return
+    with audit_context.bind(m.audit_context(audit_context.new_id())):  # one request per rerun (D-111)
+        _page(m)
+
+
+def _page(m: AppModel) -> None:
+    try:
         if not m.setup_done():
             _finish_setup()
             return

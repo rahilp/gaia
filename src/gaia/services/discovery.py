@@ -43,7 +43,9 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
         {"module": module},
     )
     if module == "core":
-        seed_roles(g)
+        from gaia.services import roles
+
+        roles.reload_config_roles(g.store, g.cfg.roles, actor=actor)
         from gaia.services.retention import secure_audit_tables
 
         secure_audit_tables(g)
@@ -88,22 +90,10 @@ def uninstall_module(g: Gaia, module: str, *, actor: str = "gaia-teardown") -> N
 
 
 def seed_roles(g: Gaia) -> None:
-    """Roles from config are re-seeded each setup; roles added in the app (created_by != config) stay."""
-    g.store.delete("gaia_roles", {"created_by": "config"})
-    g.store.insert(
-        "gaia_roles",
-        [
-            {
-                "principal": r.principal,
-                "principal_type": "unknown",  # user vs group is resolved by the platform at check time
-                "role": r.role,
-                "scope_pattern": r.scope,
-                "created_by": "config",
-                "created_at": items.now(),
-            }
-            for r in g.cfg.roles
-        ],
-    )
+    """Kept for callers: config roles applied as a diff and audited (D-115); app roles stay."""
+    from gaia.services import roles
+
+    roles.reload_config_roles(g.store, g.cfg.roles)
 
 
 @dataclass

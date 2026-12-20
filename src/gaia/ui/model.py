@@ -6,19 +6,24 @@ attributed to the signed-in user; module screens exist only for modules register
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import threading
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, TypeVar
 
 from gaia.adapters.base import Row
+from gaia.domain import audit_context
 from gaia.domain.assets import AssetRef, ColumnSchema
+from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.review import Actor
-from gaia.services import items
+from gaia.services import access, items
 from gaia.services import settings as settings_svc
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
@@ -266,13 +271,48 @@ def _split(v: Any) -> list[str]:
     return [x.strip() for x in str(v or "").replace("\n", ",").split(",") if x.strip()]
 
 
+C = TypeVar("C")
+
+
+def _audited_actions(cls: C) -> C:
+    """Every public AppModel method runs in an app audit context (unless one is bound already, as under
+    ``screens.main``) and logs a refusal its raise site didn't (D-111, D-114)."""
+
+    def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def method(self: AppModel, *args: Any, **kwargs: Any) -> Any:
+            try:
+                if audit_context.current().channel == "system":
+                    with audit_context.bind(self.audit_context(audit_context.new_id())):
+                        return fn(self, *args, **kwargs)
+                return fn(self, *args, **kwargs)
+            except PermissionError as e:
+                access.note_unaudited(self.g.store, self.actor, e, action=fn.__name__)
+                raise
+
+        return method
+
+    for name, attr in list(vars(cls).items()):
+        if name.startswith("_") or name == "audit_context" or not inspect.isfunction(attr):
+            continue
+        setattr(cls, name, wrap(attr))
+    return cls
+
+
+@_audited_actions
 @dataclass
 class AppModel:
     g: Gaia
     actor: Actor
     review: ReviewService = field(init=False)
+    auth_method: str = ""  # how the actor was identified; set by the app on Databricks (D-110)
+    session_id: str = ""
 
     def __post_init__(self) -> None:
+        if not self.auth_method:
+            self.auth_method = (
+                audit_context.AUTH_HEADERS if self.g.cfg.adapter == "databricks" else audit_context.AUTH_LOCAL
+            )
         self.review = ReviewService(
             self.g.store,
             bulk_min_confidence=self.g.cfg.review.bulk_approve_min_confidence,
@@ -281,6 +321,35 @@ class AppModel:
         )
 
     # -- who and what ------------------------------------------------------------------------------
+    def audit_context(self, request_id: str | None = None) -> AuditContext:
+        """The context every row this user's actions write carries: channel, auth, session, request, roles."""
+        try:
+            held = sorted(r.value for r in self.review.roles_for(self.actor, None))
+        except Exception:  # no roles table yet
+            held = []
+        return AuditContext(
+            channel="app",
+            auth_method=self.auth_method,
+            principal=self.actor.name,
+            session_id=self.session_id or None,
+            request_id=request_id,
+            correlation_id=request_id,
+            roles=tuple(held),
+        )
+
+    def _deny(
+        self, action: str, required: str, message: str, entity_type: str = "access", entity_id: str = ""
+    ) -> access.PermissionDenied:
+        return access.deny(
+            self.g.store,
+            self.actor,
+            action=action,
+            required=required,
+            message=message,
+            entity_type=entity_type,
+            entity_id=entity_id,
+        )
+
     def installed(self) -> list[str]:
         return items.installed_modules(self.g.store)
 
@@ -634,7 +703,9 @@ class AppModel:
 
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
         if not self.can_run_jobs():
-            raise PermissionError("engineers and admins can start Gaia jobs")
+            raise self._deny(
+                "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
+            )
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a Gaia job for an installed module")
         run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
@@ -649,6 +720,13 @@ class AppModel:
         )
         return run_id
 
+    def running_runs(self) -> list[Row]:
+        """Every run Gaia has recorded as running, newest first."""
+        return self.g.store.select("gaia_runs", {"status": "running"}, order_by="started_at DESC")
+
+    def run_timeout(self) -> timedelta:
+        return timedelta(hours=self.g.cfg.audit.run_timeout_hours)
+
     def running_jobs(self) -> list[Row]:
         """Jobs Gaia has recorded as running, newest first, one row per job."""
         rows = self.g.store.select("gaia_runs", {"status": "running"}, order_by="started_at DESC")
@@ -657,43 +735,55 @@ class AppModel:
             seen.setdefault(str(r["job"]), r)
         return list(seen.values())
 
-    def cancel_job(self, job: str) -> int:
-        """Stop a running job: cancel its platform runs and mark Gaia's record. Returns runs cancelled.
+    def cancel_job(self, job: str, run_id: str | None = None) -> int:
+        """Stop one run of a job (``run_id``; default its newest running run) and mark its record. Returns
+        platform runs cancelled. Only a record with a Databricks run id cancels anything on the platform, and
+        only that run (D-112). A record without one (CLI runs, records from before lineage) is only marked;
+        a ``run_id`` that is no longer running changes nothing.
 
-        A job whose process died also shows as running forever; cancelling clears that too."""
+        Only a call without ``run_id`` for a job with no platform run id falls back to the job's active runs
+        (older callers); never for a CLI-started record. A run whose process died shows as running forever;
+        cancelling clears that too."""
         if not self.can_run_jobs():
-            raise PermissionError("engineers and admins can cancel Gaia jobs")
-        cancel = getattr(self.g.runtime, "cancel_job", None)
-        n, found, stopped = 0, False, None
-        for pj in PLATFORM_JOBS.get(job, [job]):
-            got = cancel(pj) if callable(cancel) else 0
-            found = found or got is not None
-            if got:
-                n, stopped = int(got), pj
-                break
-        if self.g.cfg.adapter == "databricks" and not found:
-            raise ValueError(
-                f"Gaia can't tell which Databricks job runs {job}. Cancel it under Jobs & Pipelines in Databricks."
+            raise self._deny(
+                "cancel_job", "engineer or admin", "engineers and admins can cancel Gaia jobs", "job", job
             )
-        # mark the record, and the other steps of the platform run that was stopped
-        names = {
-            job,
-            *([stopped] if stopped else []),
-            *[c for c, ps in PLATFORM_JOBS.items() if stopped in ps],
-        }
+        if run_id is not None:
+            running = [r for r in self.running_runs() if str(r["run_id"]) == str(run_id)]
+        else:
+            running = [r for r in self.running_runs() if str(r["job"]) == job]
+        chosen = running[0] if running else None
+        platform_id = str(chosen.get("platform_run_id") or "") if chosen else ""
+        n, stopped = 0, None
+        marks: list[Row] = []
+        if chosen is None:
+            pass  # nothing running (it finished since the page was drawn): nothing to stop or mark
+        elif platform_id:
+            cancel_run = getattr(self.g.runtime, "cancel_run", None)
+            got = cancel_run(platform_id) if callable(cancel_run) else None
+            n = 1 if got else 0
+            marks = [r for r in self.running_runs() if str(r.get("platform_run_id") or "") == platform_id]
+        elif run_id is not None or str(chosen.get("channel") or "") == "cli":
+            marks = [chosen]  # no platform run to single out: mark only (D-112)
+        else:  # older callers without a run id, on a record from before lineage
+            cancel = getattr(self.g.runtime, "cancel_job", None)
+            for pj in PLATFORM_JOBS.get(job, [job]):
+                got = cancel(pj) if callable(cancel) else 0
+                if got:
+                    n, stopped = int(got), pj
+                    break
+            marks = [chosen]
         now = items.now()
         why = (
             f"Cancelled by {self.actor.name}" if n else f"Not running any more; cleared by {self.actor.name}"
         )
-        running = self.g.store.select("gaia_runs", {"job": list(names), "status": "running"})
-        for name in names:
+        for r in marks:
             self.g.store.update(
                 "gaia_runs",
                 {"status": "cancelled", "ended_at": now, "error": why},
-                {"job": name, "status": "running"},
+                {"run_id": r["run_id"], "status": "running"},
             )
-        for r in running:  # the append-only record of each status change (D-102)
-            items.run_event(
+            items.run_event(  # the append-only record of each status change (D-102)
                 self.g.store,
                 str(r["run_id"]),
                 str(r["module"]),
@@ -708,8 +798,14 @@ class AppModel:
             actor_type=ActorType.USER,
             entity_type="job",
             entity_id=job,
-            action="cancel",
-            after={"platform_job": stopped, "platform_runs": n},
+            action="cancel" if chosen is not None else "cancel_noop",
+            after={
+                "run_id": chosen["run_id"] if chosen else run_id,
+                "platform_run_id": platform_id or None,
+                "platform_job": stopped,
+                "platform_runs": n,
+                "marked": [str(r["run_id"]) for r in marks],
+            },
         )
         return n
 
@@ -824,16 +920,18 @@ class AppModel:
     def set_incident(self, incident_id: str, status: str) -> None:
         from gaia.services.quality.monitor import set_incident_status
 
-        self._quality_guard()
+        self._quality_guard("set_incident")
         set_incident_status(self.g, incident_id, status, self.actor.name)
 
     def assign_incident(self, incident_id: str, assignee: str) -> None:
-        self._quality_guard()
+        self._quality_guard("assign_incident")
         if not assignee.strip():
             raise ValueError("Pick who should handle it.")
-        self.g.store.update("gaia_dq_incidents", {"assignee": assignee.strip()}, {"incident_id": incident_id})
-        items.audit(
+        items.logged_change(
             self.g.store,
+            lambda: self.g.store.update(
+                "gaia_dq_incidents", {"assignee": assignee.strip()}, {"incident_id": incident_id}
+            ),
             actor=self.actor.name,
             actor_type=ActorType.USER,
             entity_type="dq_incident",
@@ -842,9 +940,11 @@ class AppModel:
             after={"assignee": assignee.strip()},
         )
 
-    def _quality_guard(self) -> None:
+    def _quality_guard(self, action: str = "quality") -> None:
         if not self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
-            raise PermissionError("admins, engineers and owners work on data quality")
+            raise self._deny(
+                action, "admin, engineer or owner", "admins, engineers and owners work on data quality"
+            )
 
     # rule files and hand-written rules (Appendix C); proposals still go through review
     def export_rules(self, asset: str, include_proposed: bool = False) -> str:
@@ -865,7 +965,7 @@ class AppModel:
     def import_rules(self, yaml_text: str) -> dict[str, Any]:
         from gaia.services.quality.drafting import import_yaml
 
-        self._quality_guard()
+        self._quality_guard("import_rules")
         stats = import_yaml(self.g, yaml_text, self.actor.name)
         return {"proposed": stats.proposed, "invalid": stats.invalid, "errors": stats.errors}
 
@@ -918,7 +1018,9 @@ class AppModel:
         from gaia.services.mapping.target_draft import draft_target
 
         if not self.can_create_mapping_project():
-            raise PermissionError("engineers and admins create mapping projects")
+            raise self._deny(
+                "draft_target", "engineer or admin", "engineers and admins create mapping projects"
+            )
         try:
             return draft_target(self.g, sources, goal)
         except BudgetExceeded as e:
@@ -958,7 +1060,9 @@ class AppModel:
         from gaia.services.mapping.project import set_project_status
 
         if not self.can_create_mapping_project():
-            raise PermissionError("engineers and admins archive mapping projects")
+            raise self._deny(
+                "archive_project", "engineer or admin", "engineers and admins archive mapping projects"
+            )
         return set_project_status(self.g, project_id, "archived" if archived else None, self.actor.name)
 
     def project(self, project_id: str) -> Row:
@@ -980,7 +1084,9 @@ class AppModel:
         from gaia.services.mapping.project import load_project
 
         if not self.can_run_jobs():
-            raise PermissionError("Only engineers and admins can change a join.")
+            raise self._deny(
+                "revise_join", "engineer or admin", "Only engineers and admins can change a join."
+            )
         row = items.get_current(self.g.store, "map_join", join_id)
         if row is None:
             raise KeyError(f"no join {join_id}")
@@ -1000,7 +1106,9 @@ class AppModel:
         from gaia.services.mapping.project import load_project
 
         if not self.can_run_jobs():
-            raise PermissionError("Only engineers and admins can add a row filter.")
+            raise self._deny(
+                "add_row_filter", "engineer or admin", "Only engineers and admins can add a row filter."
+            )
         if not filter_sql.strip():
             raise ValueError("Write the condition for the rows to keep.")
         return add_filter(
@@ -1014,7 +1122,11 @@ class AppModel:
         from gaia.services.mapping.refdata import save_values
 
         if not self.can_edit_rules():
-            raise PermissionError("Only admins, engineers and owners change a reference table.")
+            raise self._deny(
+                "save_ref_values",
+                "admin, engineer or owner",
+                "Only admins, engineers and owners change a reference table.",
+            )
         return save_values(self.g.store, ref_table_id, rows, default_value, self.actor.name)
 
     # -- New mapping project (D-063) ---------------------------------------------------------------
@@ -1073,7 +1185,9 @@ class AppModel:
         from gaia.services.mapping.target import import_target
 
         if not self.can_create_mapping_project():
-            raise PermissionError("engineers and admins create mapping projects")
+            raise self._deny(
+                "create_mapping_project", "engineer or admin", "engineers and admins create mapping projects"
+            )
         table = table.strip()
         if table.count(".") != 2:
             raise ValueError("Name the table as catalog.schema.table.")
@@ -1087,7 +1201,9 @@ class AppModel:
         from gaia.ui.target_form import check_target
 
         if not self.can_create_mapping_project():
-            raise PermissionError("engineers and admins create mapping projects")
+            raise self._deny(
+                "create_mapping_project", "engineer or admin", "engineers and admins create mapping projects"
+            )
         if not name.strip():
             raise ValueError("Give the project a name.")
         check = check_target(target_yaml)
@@ -1276,7 +1392,8 @@ class AppModel:
     def withdraw_kpi(self, kpi_id: str, reason: str) -> Row:
         from gaia.services.semantics.decide import withdraw_kpi
 
-        return withdraw_kpi(self.g, self.review, kpi_id, self.actor, reason)
+        with audit_context.bind(reason=(reason or "").strip() or None):
+            return withdraw_kpi(self.g, self.review, kpi_id, self.actor, reason)
 
     def can_define_kpi(self, asset: str | None = None) -> bool:
         return bool(self.roles(asset) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
@@ -1291,7 +1408,11 @@ class AppModel:
         from gaia.services.semantics.decide import define_kpi
 
         if not self.can_define_kpi(source_asset):
-            raise PermissionError(f"you need the engineer or owner role on {source_asset} to add a KPI to it")
+            raise self._deny(
+                "define_kpi",
+                "engineer or owner",
+                f"you need the engineer or owner role on {source_asset} to add a KPI to it",
+            )
         return define_kpi(
             self.g,
             self.review,
@@ -1577,9 +1698,9 @@ class AppModel:
         raise ValueError(f"unknown module {module}")
 
     # -- Settings (admins only, D-071) --------------------------------------------------------------
-    def _admin(self) -> None:
+    def _admin(self, action: str = "settings") -> None:
         if not self.is_admin():
-            raise PermissionError("only admins see and change settings")
+            raise self._deny(action, "admin", "only admins see and change settings")
 
     def setup_done(self) -> bool:
         """Core setup has run: Gaia's own tables exist."""
@@ -1589,7 +1710,7 @@ class AppModel:
             return False
 
     def settings(self) -> dict[str, Any]:
-        self._admin()
+        self._admin("settings")
         cfg = self.g.cfg
         return {
             "installed": self.g.store.select("gaia_install"),
@@ -1607,12 +1728,12 @@ class AppModel:
 
     def save_settings(self, section: str, values: dict[str, Any], note: str = "") -> bool:
         """Validated, versioned, audited; every job uses it from its next run."""
-        self._admin()
+        self._admin("save_settings")
         self.g.cfg = settings_svc.save(self.g.store, self.base_cfg, section, values, self.actor.name, note)
         return True
 
     def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
-        self._admin()
+        self._admin("reset_settings")
         settings_svc.reset(self.g.store, section, self.actor.name, keys, note)
         self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
         return True
@@ -1623,17 +1744,17 @@ class AppModel:
         return self.g.extras.get("file_cfg") or self.g.cfg
 
     def settings_history(self, section: str | None = None) -> list[dict[str, Any]]:
-        self._admin()
+        self._admin("settings_history")
         return settings_svc.history(self.g.store, section)
 
     def revert_settings(self, section: str, version: int, note: str = "") -> bool:
-        self._admin()
+        self._admin("revert_settings")
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
         return True
 
     def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
         """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""
-        self._admin()
+        self._admin("scope_preview")
         from gaia.domain.assets import Scope
 
         new = Scope(include=include, exclude=exclude)
@@ -1680,7 +1801,7 @@ class AppModel:
 
     def check_scope_grants(self) -> list[str]:
         """A waiting schema passes once Gaia's jobs have discovered a table in it. Returns what still waits."""
-        self._admin()
+        self._admin("check_scope_grants")
         known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
         cats = {k.split(".")[0] for k in known}
         still = [w for w in settings_svc.waiting_for_grants(self.g.store) if w not in known and w not in cats]
@@ -1688,13 +1809,21 @@ class AppModel:
         return still
 
     def job_principal(self) -> str:
+        """Who Gaia's jobs run as: GAIA_JOB_PRINCIPAL if set, else the publish job's run_as (D-113)."""
         import os
 
-        return os.environ.get("GAIA_JOB_PRINCIPAL") or self.g.runtime.current_principal()
+        if os.environ.get("GAIA_JOB_PRINCIPAL"):
+            return os.environ["GAIA_JOB_PRINCIPAL"]
+        run_as = getattr(self.g.runtime, "job_run_as", None)
+        try:
+            who = run_as(PUBLISH_JOB) if callable(run_as) else None
+        except Exception:
+            who = None
+        return who or self.g.runtime.current_principal()
 
     def grant_script(self, patterns: list[str] | None = None) -> str:
         """The grants for Gaia's principals and the current scope (or only ``patterns``). Runs nothing."""
-        self._admin()
+        self._admin("grant_script")
         from gaia.adapters.databricks.grants import grant_script, scope_grant_script
 
         app_sp = self.g.runtime.current_principal() if self.g.cfg.adapter == "databricks" else None
@@ -1704,7 +1833,7 @@ class AppModel:
 
     def test_endpoints(self, chat: str, embed: str) -> dict[str, str]:
         """Call each model endpoint once with a tiny request. Endpoint -> "ok" or the error."""
-        self._admin()
+        self._admin("test_endpoints")
         from gaia.factory import make_backend
 
         cfg = self.g.cfg.model_copy(
@@ -1744,7 +1873,7 @@ class AppModel:
     def options(self, kind: str, arg: str = "") -> list[str]:
         """Names Settings offers in its dropdowns. Read from the workspace when there is one, else from what
         Gaia already knows. Empty means "can't list these here", and the field falls back to typing."""
-        self._admin()
+        self._admin("options")
         if kind not in self.OPTION_KINDS:
             raise ValueError(f"unknown option list {kind}")
         w = self.g.extras.get("workspace")
@@ -1815,7 +1944,7 @@ class AppModel:
         Dropping tables needs a reason and no legal hold; the teardown job archives them first (D-107)."""
         from gaia.services import retention
 
-        self._admin()
+        self._admin("module_action")
         if module not in ("quality", "mapping", "semantics", "pipelines"):
             raise ValueError(
                 "only Quality, Mapping, Pipelines and KPIs are installed or removed here; Core is set up at deploy"
@@ -1851,6 +1980,7 @@ class AppModel:
             entity_id=module,
             action=f"{action}{' purge' if purge else ''}",
             after={"job": job, "run_id": run_id, **({"reason": reason.strip()} if purge else {})},
+            reason=reason.strip() or None,
         )
         return run_id
 
@@ -1894,14 +2024,16 @@ class AppModel:
     def can_edit_glossary(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
-    def _glossary_guard(self) -> None:
+    def _glossary_guard(self, action: str = "glossary") -> None:
         if not self.can_edit_glossary():
-            raise PermissionError("only admins, engineers and owners change the glossary")
+            raise self._deny(
+                action, "admin, engineer or owner", "only admins, engineers and owners change the glossary"
+            )
 
     def import_glossary(self, csv_text: str) -> int:
         from gaia.services.semantics.glossary import import_glossary
 
-        self._glossary_guard()
+        self._glossary_guard("import_glossary")
         return import_glossary(self.g, csv_text, actor=self.actor.name, source="app import")
 
     def save_term(self, term: str, definition: str, synonyms: str = "", owner: str = "") -> int:
@@ -1918,7 +2050,7 @@ class AppModel:
         return self.import_glossary(buf.getvalue())
 
     def delete_term(self, term: str) -> None:
-        self._glossary_guard()
+        self._glossary_guard("delete_term")
         self.g.store.delete("gaia_glossary_terms", {"term": term})
         items.audit(
             self.g.store,
@@ -1993,30 +2125,15 @@ class AppModel:
         out |= {str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "owner"})}
         return sorted(out, key=str.lower)
 
-    def add_role(self, principal: str, role: str, scope: str = "*") -> None:
+    def add_role(self, principal: str, role: str, scope: str = "*", reason: str = "") -> None:
+        from gaia.services import roles
+
         if not self.is_admin():
-            raise PermissionError("only admins change roles")
-        Role(role)
-        self.g.store.insert(
-            "gaia_roles",
-            [
-                {
-                    "principal": principal.strip(),
-                    "principal_type": "unknown",
-                    "role": role,
-                    "scope_pattern": scope or "*",
-                    "created_by": self.actor.name,
-                    "created_at": items.now(),
-                }
-            ],
-        )
-        items.audit(
-            self.g.store,
-            actor=self.actor.name,
-            actor_type=ActorType.USER,
-            entity_type="role",
-            entity_id=f"{principal}:{role}:{scope}",
-            action="grant",
+            raise self._deny(
+                "grant_role", "admin", "only admins change roles", "role", f"{principal}:{role}:{scope}"
+            )
+        roles.grant(
+            self.g.store, principal, role, scope or "*", actor=self.actor.name, reason=reason, source="app"
         )
 
     # -- business rules (spec 10.9) -------------------------------------------------------------------
@@ -2080,7 +2197,11 @@ class AppModel:
         from gaia.services.ownership import reviewer_for
 
         if not self.can_edit_rules():
-            raise PermissionError("only admins, engineers and owners add business rules")
+            raise self._deny(
+                "propose_business_rule",
+                "admin, engineer or owner",
+                "only admins, engineers and owners add business rules",
+            )
         if not name.strip():
             raise ValueError("Give the rule a name.")
         rule = BusinessRule(
@@ -2116,20 +2237,22 @@ class AppModel:
         from gaia.services.rule_drafting import draft_rules
 
         if not self.can_edit_rules():
-            raise PermissionError("only admins, engineers and owners draft business rules")
+            raise self._deny(
+                "draft_business_rules",
+                "admin, engineer or owner",
+                "only admins, engineers and owners draft business rules",
+            )
         return draft_rules(self.g, origin=origin, text=text, origin_ref=origin_ref, actor=self.actor.name)
 
-    def remove_role(self, principal: str, role: str, scope: str = "*") -> None:
+    def remove_role(self, principal: str, role: str, scope: str = "*", reason: str = "") -> int:
+        from gaia.services import roles
+
         if not self.is_admin():
-            raise PermissionError("only admins change roles")
-        self.g.store.delete("gaia_roles", {"principal": principal, "role": role, "scope_pattern": scope})
-        items.audit(
-            self.g.store,
-            actor=self.actor.name,
-            actor_type=ActorType.USER,
-            entity_type="role",
-            entity_id=f"{principal}:{role}:{scope}",
-            action="revoke",
+            raise self._deny(
+                "revoke_role", "admin", "only admins change roles", "role", f"{principal}:{role}:{scope}"
+            )
+        return roles.revoke(
+            self.g.store, principal, role, scope or "*", actor=self.actor.name, reason=reason, source="app"
         )
 
 

@@ -2,7 +2,8 @@
 
 A row's hash is taken over its normalized storage form, so a hash computed when the row is written equals one
 computed after reading it back from SQLite or Delta. NULL fields are left out, so columns added later don't
-change old hashes, and the table name is part of the hash, so a row can't be moved between tables.
+change old hashes, and the table name is part of the hash, so a row can't be moved between tables. New columns
+are hashed only when non-null; values for them must be strings so the stored form equals the hashed form (D-111).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ SEALED_TABLES: dict[str, str] = {
     "gaia_llm_calls": "called_at",
     "gaia_settings": "updated_at",
     "gaia_run_events": "event_at",
+    "gaia_role_history": "recorded_at",  # insert time, so a baseline row never lands in a sealed window
 }
 # Refuse UPDATE and DELETE; also the tables that live in audit.audit_schema when it is set (D-105).
 APPEND_ONLY_TABLES: tuple[str, ...] = (*SEALED_TABLES, "gaia_audit_seals")
@@ -39,6 +41,9 @@ TIME_COLUMNS = frozenset(
         "started_at",
         "ended_at",
         "detected_at",
+        "recorded_at",
+        "valid_from",
+        "valid_to",
     }
 )
 RETENTION_DAYS = 2190  # 6 years (HIPAA 164.316(b)(2)(i)); also in migration core/0008

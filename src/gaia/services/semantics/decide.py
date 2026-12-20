@@ -324,9 +324,7 @@ def define_kpi(
     new = items.add_version(
         g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
     )
-    try:
-        rv._require(actor, new, "kpi", action="approve")
-    except PermissionError:
+    if not rv.may(actor, new, "kpi", "approve"):
         return new  # waits in the review queue for the owner
     rv.approve("kpi", kid, actor, note="written and certified by hand")
     return items.get_current(g.store, "kpi", kid) or new

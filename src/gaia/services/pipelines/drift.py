@@ -155,7 +155,16 @@ def _close(g: Gaia, ev: dict[str, Any], status: str, actor: Actor) -> None:
 
 def _engineer(g: Gaia, actor: Actor) -> None:
     if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
-        raise PermissionError("Only an engineer or admin can resolve pipeline drift.")
+        from gaia.services import access
+
+        raise access.deny(
+            g.store,
+            actor,
+            action="resolve_pipeline_drift",
+            required="engineer or admin",
+            message="Only an engineer or admin can resolve pipeline drift.",
+            entity_type="pipeline_drift",
+        )
 
 
 def restore(g: Gaia, drift_id: str, actor: Actor) -> None:

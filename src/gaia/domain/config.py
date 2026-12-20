@@ -273,6 +273,11 @@ class AuditConfig(BaseModel):
     # A file outside GAIA's tables (e.g. an admin-owned /Volumes path) that each seal hash is appended to and
     # verify reads back (D-104). "" = none: then only the job output and webhook keep a copy.
     anchor_path: str = ""
+    run_timeout_hours: int = Field(default=24, ge=1, le=168)  # a run 'running' longer is reported (D-112)
+    known_principals: list[str] = Field(default_factory=list)  # may write evidence tables directly (D-117)
+    platform_check: bool = True  # cross-check with Databricks table history and system.access.audit
+    platform_lookback_days: int = Field(default=90, ge=1, le=365)
+    reconcile_since: str = ""  # ISO time: item / audit reconciliation starts here; "" = everything (D-116)
 
     @field_validator("audit_schema")
     @classmethod
