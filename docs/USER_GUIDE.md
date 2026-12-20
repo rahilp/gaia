@@ -190,8 +190,9 @@ Nothing approved is final. Open an approved or published item:
 ## Glossary
 
 **Glossary** (under Define) lists business terms, synonyms and abbreviations Gaia uses when it reads column
-names. Search and filter it, add or edit one term, import a CSV (`term,kind,expansion,definition`), or remove
-a term. KPI owners, engineers and admins can edit it; changes are audited.
+names. Search and filter it, add or edit one term, import a CSV, or remove a term. The CSV needs `term` and
+`definition` columns and can add `synonyms` (separated by `;`) and `owner`; a term already there is replaced.
+KPI owners, engineers and admins can edit it; changes are audited.
 
 ## Data quality
 
