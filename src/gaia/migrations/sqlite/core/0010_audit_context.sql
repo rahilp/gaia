@@ -1,4 +1,4 @@
--- GENERATED from databricks/core/0009_audit_context.sql by tools/gen_sqlite_migrations.py
+-- GENERATED from databricks/core/0010_audit_context.sql by tools/gen_sqlite_migrations.py
 -- Audit context and lineage (D-110..D-116): channel, auth method, session/request/run/correlation ids, roles and
 -- reason on every audit row; who started each run and with what; append-only role history.
 ALTER TABLE gaia_audit_log ADD COLUMN channel TEXT;

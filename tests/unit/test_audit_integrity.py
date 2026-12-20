@@ -586,5 +586,5 @@ def test_gen_sqlite_dialect_blocks() -> None:
         "TBLPROPERTIES" not in out and "CREATE TRIGGER t_no BEFORE DELETE ON t\nBEGIN SELECT 1; END;" in out
     )
     assert "a TEXT" in out
-    sqlite = (conftest.ROOT / "src/gaia/migrations/sqlite/core/0008_audit_integrity.sql").read_text()
+    sqlite = (conftest.ROOT / "src/gaia/migrations/sqlite/core/0009_audit_integrity.sql").read_text()
     assert "CREATE TRIGGER" in sqlite and "TBLPROPERTIES" not in sqlite

@@ -36,6 +36,8 @@ class InferStats:
     ai_failed: int = 0
     pending_ai: int = 0
     llm_calls: int = 0
+    descriptions_drafted: int = 0
+    description_calls: int = 0  # kept apart from llm_calls, which counts column meaning calls
     budget_exhausted: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -426,10 +428,19 @@ def infer_meanings(
     where: dict[str, Any] = {"in_scope": True}
     if asset_ids:
         where["asset_id"] = asset_ids
+    done: list[str] = []
     for row in g.store.select("gaia_assets", where, order_by="asset_id"):
         try:
             infer_table(g, gateway, row, force=force, schemas=schemas, stats=stats)
+            done.append(str(row["asset_id"]))
         except Exception as e:  # keep going: one bad table must not stop the run
             log.exception("inference failed for %s", row["asset_id"])
             stats.errors.append(f"{row['asset_id']}: {e}")
+    if not stats.budget_exhausted:  # after the meanings: the description is written from them (D-140)
+        from gaia.services.table_descriptions import draft_descriptions
+
+        d = draft_descriptions(g, gateway, done, force=force)
+        stats.descriptions_drafted, stats.description_calls = d.drafted, d.llm_calls
+        stats.budget_exhausted = d.budget_exhausted
+        stats.errors += d.errors
     return stats

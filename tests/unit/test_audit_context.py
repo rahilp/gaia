@@ -90,8 +90,8 @@ def test_cli_rows_have_context(store, monkeypatch) -> None:
     assert {e["correlation_id"] for e in ev} == {run["correlation_id"]}
 
 
-def test_audit_before_migration_0009_drops_context_and_verifies(monkeypatch) -> None:
-    s = _store_up_to(monkeypatch, 8)
+def test_audit_before_migration_0010_drops_context_and_verifies(monkeypatch) -> None:
+    s = _store_up_to(monkeypatch, 9)
     assert "channel" not in s.column_types("gaia_audit_log")
     with ac.bind(channel="app", request_id="r", principal="a", roles=["admin"], reason="x"):
         items.audit(s, actor="a", actor_type="user", entity_type="t", entity_id="1", action="x")
@@ -127,14 +127,14 @@ def _old_rows(s: Any, at: Any) -> None:
     s.insert("gaia_llm_calls", [evidence.stamp(s, "gaia_llm_calls", call)])
 
 
-def test_old_rows_still_verify_after_0009(monkeypatch) -> None:
+def test_old_rows_still_verify_after_0010(monkeypatch) -> None:
     from gaia import migrations
 
-    s = _store_up_to(monkeypatch, 8)
+    s = _store_up_to(monkeypatch, 9)
     t0 = items.now() - timedelta(days=2)
     _old_rows(s, t0)
     assert audit_chain.seal(s, actor="test", lag=LAG, now=t0 + timedelta(hours=8))
-    assert migrations.apply_migrations(s, "core") == ["0009_audit_context", "0010_access_export_log"]
+    assert migrations.apply_migrations(s, "core") == ["0010_audit_context", "0011_access_export_log"]
     res = audit_chain.verify(s, lag=LAG)
     assert res.ok, res.findings
     with ac.bind(channel="app", request_id="r2", correlation_id="c2", principal="a@x", roles=["admin"]):

@@ -80,7 +80,11 @@ def grant_script(
         ]
     lines += ["", *audit_schema_grants(cfg, principal, app_principal)]
     lines += ["", *phi_store_section(cfg, principal, app_principal, state_grants)]
-    lines += ["", "-- 2. In-scope data: read for profiling and validation; MODIFY to set comments"]
+    lines += [
+        "",
+        "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
+        "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
+    ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
         lines += [

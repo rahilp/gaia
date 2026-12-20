@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 import pytest
 
@@ -64,7 +65,9 @@ def test_runs_and_llm_calls_are_logged(core) -> None:
     runs = {r["job"]: r["status"] for r in core.store.select("gaia_runs")}
     assert runs["gaia-core-infer-meanings"] == "succeeded"
     calls = core.store.select("gaia_llm_calls")
-    assert len(calls) == 6 and all(c["status"] == "ok" for c in calls)  # one call per table (<60 columns)
+    assert all(c["status"] == "ok" for c in calls)
+    by = Counter(c["purpose"] for c in calls)  # one call per table (<60 columns), then its description
+    assert by["column_meanings"] == 6 and by["table_description"] == 6
 
 
 def test_pii_never_reaches_the_model(gaia_local) -> None:
@@ -122,6 +125,7 @@ def test_approve_publishes_comment_then_drift_roundtrip(core) -> None:
 
 def test_keep_their_change_after_drift(core) -> None:
     g = core
+    g.cfg.publish.overwrite_existing_column_comments = True  # LOC_NM has a seeded customer comment (D-142)
     rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
     m = meaning(g, "gaia_demo.erp.loc", "LOC_NM")
     rv.approve("column_meaning", m["meaning_id"], ENGINEER)

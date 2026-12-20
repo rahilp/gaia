@@ -1,4 +1,4 @@
--- GENERATED from databricks/core/0008_audit_integrity.sql by tools/gen_sqlite_migrations.py
+-- GENERATED from databricks/core/0009_audit_integrity.sql by tools/gen_sqlite_migrations.py
 -- Audit integrity (D-102..D-105): row hashes, run events, seals; 6-year retention; append-only evidence.
 ALTER TABLE gaia_audit_log ADD COLUMN row_hash TEXT;
 ALTER TABLE gaia_llm_calls ADD COLUMN row_hash TEXT;

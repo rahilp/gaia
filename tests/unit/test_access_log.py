@@ -215,7 +215,7 @@ def test_tables_join_evidence_scheme() -> None:
     assert evidence.SEALED_TABLES["gaia_export_log"] == "exported_at"
     assert {"gaia_access_log", "gaia_export_log"} <= set(evidence.APPEND_ONLY_TABLES)
     sql = (
-        Path(__file__).parents[2] / "src/gaia/migrations/databricks/core/0010_access_export_log.sql"
+        Path(__file__).parents[2] / "src/gaia/migrations/databricks/core/0011_access_export_log.sql"
     ).read_text()
     for t in ("gaia_access_log", "gaia_export_log"):
         assert (

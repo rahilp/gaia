@@ -305,6 +305,7 @@ def _table_name(table: str) -> str:
 
 
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, row_filters
     from gaia.llm.backends.fake_intent import intent
     from gaia.llm.backends.fake_mapping import crosswalks, mappings
@@ -318,6 +319,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "kpi_formula": kpi_formula,
         "mappings": mappings,
         "column_meanings": column_meanings,
+        "table_description": table_description,
         "dq_rules": dq_rules,
         "dq_incident_explain": dq_incident_explain,
         "business_rules": business_rules,

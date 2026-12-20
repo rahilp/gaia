@@ -68,6 +68,7 @@ DONE = ("approved", "published")
 INLINE_APPROVE = {
     "column_meaning",
     "table_meaning",
+    "table_description",
     "dq_rule",
     "mapping",
     "map_join",
@@ -603,6 +604,15 @@ class AppModel:
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
             }
+        elif item_type == "table_description":
+            from gaia.services.publish import table_comment_plan
+
+            detail["table_comment"] = table_comment_plan(self.g, row) if row.get("description") else None
+            detail["described"] = {
+                "grain": row.get("grain"),
+                "keys": _loads(row.get("key_columns_json"), []) or [],
+                "source_system": row.get("source_system"),
+            }
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
         elif item_type == "business_rule":
@@ -997,6 +1007,88 @@ class AppModel:
                 "gaia_dq_incidents", {"asset_id": asset_id}, order_by="opened_at DESC"
             )
         return out
+
+    # -- Table descriptions (D-140) ---------------------------------------------------------------
+    def can_describe(self, asset_id: str) -> bool:
+        return bool(self.roles(asset_id) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
+
+    def table_description(self, asset_id: str) -> dict[str, Any]:
+        """The table's current description, and what approving or publishing it does to the table comment."""
+        from gaia.services import table_descriptions as td
+        from gaia.services.publish import table_comment_plan
+
+        cfg = self.g.cfg.descriptions
+        row = td.current(self.g, asset_id)
+        out: dict[str, Any] = {
+            "installed": td.installed(self.g),
+            "row": row,
+            "plan": None,
+            "drafting": cfg.draft,
+            "write_back": cfg.write_to_catalog,
+            "overwrite": cfg.overwrite_existing,
+            "can_edit": self.can_describe(asset_id),
+        }
+        live = row is not None and row.get("description") and row["status"] not in ("rejected", "retired")
+        if live and row is not None:
+            out["plan"] = table_comment_plan(self.g, row)
+        else:
+            try:  # a comment accepted in Catalog Explorer is shown, never silently replaced
+                out["current_comment"] = self.g.publisher.get_table_comment(AssetRef.parse(asset_id))
+            except Exception:
+                out["current_comment"] = None
+        return out
+
+    def regenerate_description(self, asset_id: str) -> Row:
+        """A new AI draft for one table, to review like any other (a person asked for it)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services import table_descriptions as td
+
+        if asset_id not in self.assets():
+            raise ValueError(f"{asset_id} isn't a table Gaia has found.")
+        if not self.can_describe(asset_id):
+            raise PermissionError("Engineers, admins and the table's owners describe tables.")
+        if not self.g.cfg.descriptions.draft:
+            raise ValueError(
+                "AI drafting of table descriptions is turned off in Settings. Write one instead."
+            )
+        try:
+            row = td.draft_description(
+                self.g,
+                self.g.gateway(run_id=None, module="core"),
+                asset_id,
+                regenerate=True,
+                actor=self.actor.name,
+            )
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget is used up. Write the description by hand.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or write the description by hand.") from e
+        if row is None:
+            raise ValueError("Table descriptions aren't set up yet. An admin runs Core setup.")
+        return row
+
+    def write_description(self, asset_id: str, text: str, note: str | None = None) -> Row:
+        """A description in a person's words: approves a waiting draft with it, changes an approved one,
+        or adds one where there is none (D-140)."""
+        from gaia.services import table_descriptions as td
+
+        if asset_id not in self.assets():
+            raise ValueError(f"{asset_id} isn't a table Gaia has found.")
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("Write the description first.")
+        if len(text) > 1000:
+            raise ValueError("Keep the description under 1,000 characters.")
+        cur = td.current(self.g, asset_id)
+        status = str(cur["status"]) if cur else ""
+        if cur is not None and status in WAITING:
+            return self.approve("table_description", asset_id, note=note, edits={"description": text})
+        if cur is not None and status in DONE:
+            return self.change_item("table_description", asset_id, {"description": text}, note)
+        row = td.write_by_hand(self.g, self.roles(asset_id), self.actor, asset_id, text)
+        if self.review.on_approved:
+            self.review.on_approved("table_description", row)
+        return items.get_current(self.g.store, "table_description", asset_id) or row
 
     def rerun_inference(self) -> str | None:
         return self.start_job("gaia-core-infer-meanings")

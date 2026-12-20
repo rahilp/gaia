@@ -1,4 +1,4 @@
--- GENERATED from databricks/core/0010_access_export_log.sql by tools/gen_sqlite_migrations.py
+-- GENERATED from databricks/core/0011_access_export_log.sql by tools/gen_sqlite_migrations.py
 -- Access and export logs (D-123, D-124): who saw customer data values, and every file that left GAIA.
 CREATE TABLE IF NOT EXISTS gaia_access_log (
   access_id TEXT, accessed_at TEXT, actor TEXT, actor_type TEXT,

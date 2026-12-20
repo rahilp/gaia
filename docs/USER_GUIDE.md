@@ -130,6 +130,26 @@ approve every one.
    **Publish now** does it right away.
 5. **Keep in sync**: if someone edits a comment outside Gaia, the table's owner decides whether to keep it.
 
+### Table descriptions
+
+With the column meanings, Gaia drafts a short description of each table: what one row is ("One row per member
+in the CRM"), the business keys by their approved names, the source system, and any known quality caveat, such
+as missing keys or an open incident. It's written from names, meanings and profile statistics only; the model
+never sees the table's values.
+
+Open the table on the **Tables** page. The **AI suggested description** card shows the draft and its confidence,
+next to the table's comment in Unity Catalog now and what it becomes after publishing:
+
+- **Accept** approves it, like approving it in the review queue.
+- **Edit** lets you change the text, then saves and approves it. **Write one** does the same when there's no draft.
+- **Dismiss** rejects the draft with a reason. Gaia doesn't draft that table again on its own.
+- **Regenerate** asks the AI for a new draft to review.
+
+Drafts also wait in the **Review queue** and in **Review meanings**. Once approved, Gaia writes the description
+as the table comment. If the table already has a comment someone else wrote (for example one accepted in Catalog
+Explorer), Gaia keeps it and the description stays in Gaia, unless an admin allows replacing it. Retiring a
+published description puts back the comment that was there before.
+
 ## Reviewing one item
 
 **Details** (or **Review item**) shows everything about one proposal:
@@ -373,7 +393,7 @@ it's on: turn on BI tools to see Power BI and Tableau, and turn on Power BI to s
 | Tab | What it controls |
 |---|---|
 | Scope | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
-| Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. |
+| Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. **Table descriptions**: whether the AI drafts them, whether approved ones are written as the table comment, and whether Gaia may replace a comment it didn't write (off by default). |
 | AI models | Chat and embedding endpoints, with **Test connection**, and the AI budget per run and per month. |
 | Privacy | Whether sample values go to the model, and masking of personal data. |
 | Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |

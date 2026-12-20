@@ -153,7 +153,7 @@ def test_delta_store_routes_audit_tables() -> None:
     assert s.qualified("gaia_dq_rules__archived_20261220T000000Z").startswith("`main`.`gaia_audit`.")
     assert s.qualified("gaia_runs") == "`main`.`gaia`.`gaia_runs`"
     s.execute_script(
-        (conftest.ROOT / "src/gaia/migrations/databricks/core/0008_audit_integrity.sql").read_text()
+        (conftest.ROOT / "src/gaia/migrations/databricks/core/0009_audit_integrity.sql").read_text()
     )
     sent = r.log
     assert any(
@@ -175,7 +175,7 @@ def test_databricks_0008_sets_properties() -> None:
 
     import conftest
 
-    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0008_audit_integrity.sql").read_text()
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0009_audit_integrity.sql").read_text()
     append_only = re.findall(r"\.(\w+) SET TBLPROPERTIES \('delta\.appendOnly' = 'true'", text)
     retained = re.findall(
         r"\.(\w+) SET TBLPROPERTIES \(.*'delta\.logRetentionDuration' = 'interval 2190 days'", text
@@ -303,16 +303,16 @@ def test_grant_script_explains_jobs_as_service_principal() -> None:
 def test_databricks_0009_role_history_is_append_only() -> None:
     import conftest
 
-    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0009_audit_context.sql").read_text()
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0010_audit_context.sql").read_text()
     line = next(x for x in text.splitlines() if "gaia_role_history SET TBLPROPERTIES" in x)
     assert "'delta.appendOnly' = 'true'" in line
     assert "'delta.logRetentionDuration' = 'interval 2190 days'" in line
 
 
-def test_databricks_0010_access_and_export_logs_are_retained() -> None:
+def test_databricks_0011_access_and_export_logs_are_retained() -> None:
     import conftest
 
-    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0010_access_export_log.sql").read_text()
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0011_access_export_log.sql").read_text()
     for t in ("gaia_access_log", "gaia_export_log"):
         line = next(x for x in text.splitlines() if f"{t} SET TBLPROPERTIES" in x)
         assert "'delta.appendOnly' = 'true'" in line

@@ -131,7 +131,7 @@ def record_view(
     }
     try:
         if not store.table_exists(ACCESS_LOG):
-            raise AccessLogUnavailable("the access log doesn't exist yet: finish setup (core migration 0010)")
+            raise AccessLogUnavailable("the access log doesn't exist yet: finish setup (core migration 0011)")
         store.insert(ACCESS_LOG, [evidence.stamp(store, ACCESS_LOG, row)])
     except AccessLogUnavailable:
         raise
@@ -205,7 +205,7 @@ def record_export(
     }
     try:
         if not store.table_exists(EXPORT_LOG):
-            raise AccessLogUnavailable("the export log doesn't exist yet: finish setup (core migration 0010)")
+            raise AccessLogUnavailable("the export log doesn't exist yet: finish setup (core migration 0011)")
         store.insert(EXPORT_LOG, [evidence.stamp(store, EXPORT_LOG, row)])
     except Exception as e:
         if strict:
