@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from gaia.adapters.base import StateStore
-from gaia.domain import ActorType
+from gaia.domain import ActorType, evidence
 from gaia.domain.config import EDITABLE, SECRET_FIELDS, GaiaConfig, with_overrides
 from gaia.services import items
 
@@ -117,20 +117,26 @@ def check(cfg: GaiaConfig, store: StateStore, section: str, values: dict[str, An
 
 def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, note: str) -> int:
     version = max((r["version"] for r in _rows(store, section)), default=0) + 1
-    store.insert(
-        TABLE,
-        [
-            {
-                "section": section,
-                "value_json": json.dumps(values, sort_keys=True),
-                "updated_by": actor,
-                "updated_at": items.now(),
-                "version": version,
-                "note": note,
-            }
-        ],
-    )
+    row = {
+        "section": section,
+        "value_json": json.dumps(values, sort_keys=True),
+        "updated_by": actor,
+        "updated_at": items.now(),
+        "version": version,
+        "note": note,
+    }
+    store.insert(TABLE, [evidence.stamp(store, TABLE, row)])
     return version
+
+
+# Sections whose changes need a reason in the audit log (D-106).
+NOTE_REQUIRED = {"audit": "Say why you're turning the legal hold on or off. It goes in the audit log."}
+
+
+def _need_note(section: str, note: str) -> None:
+    msg = NOTE_REQUIRED.get(section)
+    if msg and not (note or "").strip():
+        raise SettingsError(msg, {"legal_hold": msg})
 
 
 def _audit(store: StateStore, actor: str, section: str, action: str, before: Any, after: Any) -> None:
@@ -150,6 +156,7 @@ def save(
     store: StateStore, cfg: GaiaConfig, section: str, values: dict[str, Any], actor: str, note: str = ""
 ) -> GaiaConfig:
     """Validate and save one section as a new version. Returns the new effective config."""
+    _need_note(section, note)
     new_cfg = check(cfg, store, section, values)
     before = saved(store).get(section, {})
     after = {**before, **values}
@@ -160,6 +167,7 @@ def save(
 
 def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None, note: str = "") -> None:
     """Back to the gaia.yaml defaults: a whole section, or only ``keys`` of it. Saved as a new version."""
+    _need_note(section, note)
     before = saved(store).get(section, {})
     after = {k: v for k, v in before.items() if keys is not None and k not in keys}
     _write(store, section, after, actor, note or "back to install defaults")
@@ -196,6 +204,7 @@ def revert(
     store: StateStore, cfg: GaiaConfig, section: str, version: int, actor: str, note: str = ""
 ) -> GaiaConfig:
     """Make ``version`` of ``section`` current again, as a new version (history is never rewritten)."""
+    _need_note(section, note)
     rows = [r for r in _rows(store, section) if r["version"] == int(version)]
     if not rows:
         raise SettingsError(f"{section} has no version {version}")

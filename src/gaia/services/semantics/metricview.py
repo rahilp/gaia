@@ -19,7 +19,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.publish import PUBLISHER, PublishStats, text_hash
+from gaia.services.publish import PUBLISHER, PublishStats, resolve_drift, text_hash
 from gaia.services.semantics.sql import measure_value
 
 SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
@@ -260,9 +260,7 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     if not _close(got, want):
         return _fail(g, row, stats, f"metric view returns {got}, the certified SQL returns {want}")
     entry = measure_entry(row)
-    g.store.update(
-        "gaia_drift_events", {"status": "resolved"}, {"entity_id": row["kpi_id"], "status": "open"}
-    )
+    resolve_drift(g, str(row["kpi_id"]), PUBLISHER)
     for h in items.history(g.store, "kpi", row["kpi_id"]):
         if h["status"] in (Status.PUBLISHED.value, Status.DRIFTED.value) and int(h["version"]) != int(
             row["version"]

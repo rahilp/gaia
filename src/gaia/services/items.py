@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
+from gaia.domain import evidence
 from gaia.domain.enums import ActorType, Module, Status
 from gaia.domain.review import check_transition
 
@@ -272,22 +273,44 @@ def audit(
     before: Any = None,
     after: Any = None,
 ) -> None:
-    store.insert(
-        "gaia_audit_log",
-        [
-            {
-                "event_id": new_id(),
-                "event_at": now(),
-                "actor": actor,
-                "actor_type": ActorType(actor_type).value,
-                "entity_type": entity_type,
-                "entity_id": entity_id,
-                "action": action,
-                "before_json": dumps(before) if before is not None else None,
-                "after_json": dumps(after) if after is not None else None,
-            }
-        ],
-    )
+    row = {
+        "event_id": new_id(),
+        "event_at": now(),
+        "actor": actor,
+        "actor_type": ActorType(actor_type).value,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "action": action,
+        "before_json": dumps(before) if before is not None else None,
+        "after_json": dumps(after) if after is not None else None,
+    }
+    store.insert("gaia_audit_log", [evidence.stamp(store, "gaia_audit_log", row)])
+
+
+def run_event(
+    store: StateStore,
+    run_id: str,
+    module: str,
+    job: str,
+    status: str,
+    *,
+    actor: str,
+    detail: Any = None,
+) -> None:
+    """Append-only history of a run's status (D-102); ``gaia_runs`` keeps only the latest."""
+    if not store.table_exists("gaia_run_events"):  # before migration core/0008
+        return
+    row = {
+        "event_id": new_id(),
+        "event_at": now(),
+        "run_id": run_id,
+        "module": module,
+        "job": job,
+        "status": status,
+        "actor": actor,
+        "detail_json": dumps(detail) if detail is not None else None,
+    }
+    store.insert("gaia_run_events", [evidence.stamp(store, "gaia_run_events", row)])
 
 
 def get_current(store: StateStore, item_type: str, item_id: str) -> Row | None:

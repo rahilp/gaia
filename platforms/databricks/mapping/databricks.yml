@@ -1,5 +1,5 @@
 # GAIA Mapping bundle. Needs Core installed first. Deploy, then:  databricks bundle run gaia_mapping_setup -t dev
-# Uninstall: databricks bundle run gaia_mapping_teardown -t dev  (add --params purge to drop its tables), then
+# Uninstall: databricks bundle run gaia_mapping_teardown -t dev  (--params purge=true,reason=...,requested_by=you@x archives, then drops its tables), then
 # databricks bundle destroy -t dev
 bundle:
   name: gaia-mapping
@@ -63,12 +63,15 @@ resources:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       parameters:
         - { name: purge, default: "false" }
+        - { name: reason, default: "" }          # needed with purge=true (D-107)
+        - { name: requested_by, default: "" }
       tasks:
         - task_key: teardown
           python_wheel_task:
             package_name: gaia
             entry_point: gaia_teardown
             parameters: ["--module", "mapping", "--purge-flag", "{{job.parameters.purge}}",
+                         "--reason", "{{job.parameters.reason}}", "--requested-by", "{{job.parameters.requested_by}}",
                          "--config", "${workspace.file_path}/config/gaia.yaml",
                          "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}"]
           environment_key: default

@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.adapters.databricks.sql import SqlRunner, plain_ident, quote_name, split_statements
+from gaia.domain.evidence import ARCHIVE_INFIX
 
 # Rows per INSERT statement; keeps statements and parameter lists a sensible size.
 INSERT_BATCH = 200
+_TABLE_REF = re.compile(r"\$\{catalog\}\.\$\{schema\}\.(\w+)")
 
 
 def _to_param(value: Any) -> Any:
@@ -29,17 +32,39 @@ def _to_param(value: Any) -> Any:
 class DeltaStateStore:
     dialect = "databricks"
 
-    def __init__(self, runner: SqlRunner, catalog: str, schema: str) -> None:
+    def __init__(
+        self,
+        runner: SqlRunner,
+        catalog: str,
+        schema: str,
+        *,
+        audit_schema: tuple[str, str] | None = None,
+        routed: Collection[str] = (),
+        audit_owner: str = "",
+    ) -> None:
+        """``audit_schema``: where the ``routed`` tables (append-only evidence) and purge archives live (D-105)."""
         self.runner = runner
         self.catalog = catalog
         self.schema = schema
+        self.audit_schema = audit_schema
+        self.routed = {t.lower() for t in routed}
+        self.audit_owner = audit_owner
         self._types: dict[str, dict[str, str]] = {}
         self._exists: set[str] = set()
         self._lock = threading.RLock()
 
     # -- helpers -----------------------------------------------------------------------------------
+    def _home(self, name: str) -> tuple[str, str]:
+        key = name.lower()
+        if self.audit_schema and (key in self.routed or ARCHIVE_INFIX in key):
+            return self.audit_schema
+        return self.catalog, self.schema
+
+    def is_routed(self, name: str) -> bool:
+        return self._home(name) != (self.catalog, self.schema)
+
     def qualified(self, name: str) -> str:
-        return quote_name(self.catalog, self.schema, plain_ident(name))
+        return quote_name(*self._home(name), plain_ident(name))
 
     def column_types(self, table: str) -> dict[str, str]:
         """Column name (lower case) -> SQL type, read once per table."""
@@ -91,7 +116,9 @@ class DeltaStateStore:
 
     # -- StateStore --------------------------------------------------------------------------------
     def execute_script(self, sql: str) -> None:
-        text = sql.replace("${catalog}", f"`{self.catalog}`").replace("${schema}", f"`{self.schema}`")
+        # Each table goes to its home schema (audit tables may live elsewhere), then any other placeholder.
+        text = _TABLE_REF.sub(lambda m: self.qualified(m.group(1)), sql)
+        text = text.replace("${catalog}", f"`{self.catalog}`").replace("${schema}", f"`{self.schema}`")
         for stmt in split_statements(text):
             self.runner.execute(stmt)
         with self._lock:
@@ -167,7 +194,7 @@ class DeltaStateStore:
                 return True
         try:
             rows = self.runner.query(
-                f"SHOW TABLES IN {quote_name(self.catalog, self.schema)} LIKE '{plain_ident(name)}'"
+                f"SHOW TABLES IN {quote_name(*self._home(name))} LIKE '{plain_ident(name)}'"
             )
         except Exception as e:  # schema not created yet
             if "SCHEMA_NOT_FOUND" in str(e) or "not found" in str(e).lower():
@@ -181,3 +208,28 @@ class DeltaStateStore:
 
     def ensure_schema(self) -> None:
         self.runner.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(self.catalog, self.schema)}")
+
+    def audit_schema_ready(self) -> bool:
+        """False when audit.audit_schema is set but the admin hasn't created it yet (grant script, section 1b)."""
+        if not self.audit_schema:
+            return True
+        cat, sch = self.audit_schema
+        rows = self.runner.query(f"SHOW SCHEMAS IN {quote_name(cat)} LIKE '{plain_ident(sch)}'")
+        return any(str(next(iter(r.values()), "")).lower() == sch.lower() for r in rows)
+
+    def table_history(self, name: str) -> list[Row]:
+        """``DESCRIBE HISTORY``: every commit with its operation and parameters (audit verify, D-104)."""
+        return self.runner.query(f"DESCRIBE HISTORY {self.qualified(name)}")
+
+    def table_properties(self, name: str) -> dict[str, str]:
+        """``SHOW TBLPROPERTIES``: key -> value (audit verify checks append-only and retention, D-104)."""
+        return {
+            str(r.get("key")): str(r.get("value"))
+            for r in self.runner.query(f"SHOW TBLPROPERTIES {self.qualified(name)}")
+        }
+
+    def table_owner(self, name: str) -> str | None:
+        for r in self.runner.query(f"DESCRIBE TABLE EXTENDED {self.qualified(name)}"):
+            if str(r.get("col_name") or "").strip() == "Owner":
+                return str(r.get("data_type") or "").strip() or None
+        return None

@@ -120,7 +120,12 @@ def test_landing_pipeline_loads_each_file_once(ig):
     assert g.engine.sql(count)[0]["n"] == per_file
     ops.start_update(ref)  # no new files: nothing reloaded
     assert g.engine.sql(count)[0]["n"] == per_file
-    write_partner_drop(g.extras["data"], date(2026, 12, 19), batch=1)
+    from gaia.demo.changes import partner_dir
+
+    first = max(p.stem.rsplit("_", 1)[1] for p in partner_dir(g.extras["data"]).glob("partner_visits_*.csv"))
+    write_partner_drop(
+        g.extras["data"], date.fromisoformat(first), batch=1
+    )  # the day after the existing drop
     ops.start_update(ref)
     rows = g.engine.sql("SELECT _source_file, _rescued_data FROM curated.partner_visits_bronze")
     assert len(rows) == 2 * per_file and len({r["_source_file"] for r in rows}) == 2

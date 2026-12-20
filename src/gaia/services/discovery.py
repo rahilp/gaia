@@ -25,6 +25,12 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
         ensure = getattr(g.store, "ensure_schema", None)
         if callable(ensure):
             ensure()
+        ready = getattr(g.store, "audit_schema_ready", None)
+        if callable(ready) and not ready():
+            raise RuntimeError(
+                f"The audit schema {g.cfg.audit.audit_schema} doesn't exist yet. Ask an admin to run the grant "
+                "script (section 1b), then run setup again."
+            )
     installed = items.installed_modules(g.store)
     if module != "core" and "core" not in installed:
         raise RuntimeError(f"install core before {module}")
@@ -38,6 +44,9 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
     )
     if module == "core":
         seed_roles(g)
+        from gaia.services.retention import secure_audit_tables
+
+        secure_audit_tables(g)
     if module == "semantics":
         from gaia.services.semantics.glossary import refresh_glossary_view
 
@@ -55,12 +64,17 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
     return applied
 
 
-def uninstall_module(g: Gaia, module: str, *, actor: str = "gaia-teardown") -> None:
-    """Mark a module uninstalled; its tables are kept (``--purge`` is a platform teardown concern)."""
+def check_uninstall(g: Gaia, module: str) -> None:
+    """Raise if ``module`` can't be uninstalled now; run before anything (audit rows, archives) is written."""
     if module == "core":
         raise ValueError("core can't be uninstalled while GAIA is in use")
     if module == "mapping" and "pipelines" in items.installed_modules(g.store):
         raise ValueError("uninstall pipelines first: its pipelines are built from mappings")
+
+
+def uninstall_module(g: Gaia, module: str, *, actor: str = "gaia-teardown") -> None:
+    """Mark a module uninstalled; its tables are kept (``--purge`` is a platform teardown concern)."""
+    check_uninstall(g, module)
     g.store.update("gaia_install", {"status": "uninstalled"}, {"module": module})
     items.refresh_queue_view(g.store, items.installed_modules(g.store))
     items.audit(

@@ -114,7 +114,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     p = sub.add_parser("teardown", help="uninstall a module (tables kept unless --purge)")
     p.add_argument("module")
-    p.add_argument("--purge", action="store_true")
+    p.add_argument("--purge", action="store_true", help="archive, then drop the module's tables (D-107)")
+    p.add_argument("--reason", default="", help="with --purge: why (goes in the audit log)")
+    p.add_argument("--confirm", default="", help='with --purge: "purge <module>"')
+    p.add_argument(
+        "--as", dest="actor", default="", help="who asked for it (default: the signed-in principal)"
+    )
+    # Audit evidence (D-103, D-104, D-107)
+    p = sub.add_parser("audit-verify", help="check the audit seals, platform history and archives, then seal")
+    p.add_argument("--no-seal", action="store_true")
+    p = sub.add_parser("audit-seal", help="seal audit rows older than audit.seal_lag_hours")
+    p.add_argument("--as", dest="actor", default="")
+    p = sub.add_parser("audit-ack", help="admin: accept one audit finding once its cause is known")
+    p.add_argument("finding_id")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--as", dest="actor", required=True)
+    p.add_argument("--groups", default="", help="comma list; one of them must hold the admin role")
+    p = sub.add_parser(
+        "audit-drop-archive", help="delete a purge archive (only after 6 years, no legal hold)"
+    )
+    p.add_argument("name")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--confirm", default="", help='"drop <name>"')
+    p.add_argument("--as", dest="actor", required=True)
     p = sub.add_parser("dq-export-dqx", help="approved rules as Databricks Labs DQX checks (YAML)")
     p.add_argument("asset")
     p = sub.add_parser("app", help="run the review app locally (Streamlit) against this config")
@@ -169,7 +191,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "drift":
         _print(jobs.job_drift(g))
     elif args.cmd == "teardown":
-        _print(jobs.job_teardown(g, args.module, purge=args.purge))
+        return _teardown(g, args)
+    elif args.cmd.startswith("audit-"):
+        return _audit(g, args)
     elif args.cmd == "grants":
         return _grants_inspect(g, args)
     elif args.cmd == "dq-export-dqx":
@@ -210,6 +234,72 @@ def main(argv: list[str] | None = None) -> int:
                 _print({"item_id": iid, "status": rv.get(args.type, iid)["status"]})
         elif args.cmd == "bulk-approve":
             _print(rv.bulk_approve(args.type, args.item_ids, actor))
+    return 0
+
+
+def _teardown(g: Any, args: argparse.Namespace) -> int:
+    from gaia.jobs import core as jobs
+    from gaia.services.retention import LegalHoldError
+
+    if args.purge:
+        if not args.reason.strip():
+            raise SystemExit(
+                "gaia teardown --purge needs --reason: say why the tables are being deleted. It goes in the audit log."
+            )
+        if args.confirm.strip().lower() != f"purge {args.module}":
+            raise SystemExit(f'gaia teardown --purge needs --confirm "purge {args.module}" to go ahead.')
+    # The CLI trusts --as until the signed-in identity is enforced (audit report gap 7); the runtime principal
+    # is recorded next to it.
+    actor = args.actor or g.runtime.current_principal()
+    try:
+        _print(jobs.job_teardown(g, args.module, purge=args.purge, reason=args.reason, requested_by=actor))
+    except LegalHoldError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0
+
+
+def _audit(g: Any, args: argparse.Namespace) -> int:
+    from datetime import timedelta
+
+    from gaia.jobs import core as jobs
+    from gaia.services import audit_chain, retention
+
+    a = g.cfg.audit
+    lag = timedelta(hours=a.seal_lag_hours)
+    if args.cmd == "audit-verify":
+        try:
+            _print(jobs.job_audit_verify(g, seal=not args.no_seal))
+        except audit_chain.AuditVerifyFailed as e:
+            print(e.result.summary(), file=sys.stderr)
+            _print([f for f in e.result.findings if not f.acknowledged])
+            return 1
+    elif args.cmd == "audit-seal":
+        actor = args.actor or g.runtime.current_principal()
+        _print(audit_chain.seal(g.store, actor=actor, lag=lag, anchor_path=a.anchor_path))
+    elif args.cmd == "audit-ack":
+        who = Actor(name=args.actor, groups=[x for x in args.groups.split(",") if x])
+        try:
+            f = audit_chain.acknowledge(
+                g.store,
+                args.finding_id,
+                actor=who,
+                reason=args.reason,
+                lag=lag,
+                admin_group=a.admin_group,
+                anchor_path=a.anchor_path,
+            )
+        except (ValueError, PermissionError) as e:
+            raise SystemExit(str(e)) from e
+        _print(f)
+    elif args.cmd == "audit-drop-archive":
+        if args.confirm.strip() != f"drop {args.name}":
+            raise SystemExit(f'gaia audit-drop-archive needs --confirm "drop {args.name}" to go ahead.')
+        try:
+            retention.drop_archive(g, args.name, actor=args.actor, reason=args.reason)
+        except ValueError as e:
+            raise SystemExit(str(e)) from e
+        _print({"dropped": args.name})
     return 0
 
 

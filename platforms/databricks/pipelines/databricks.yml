@@ -1,6 +1,6 @@
 # GAIA Pipelines bundle (spec 12). Needs Core and Mapping installed first. Deploy, then:
 #   databricks bundle run gaia_pipelines_setup -t dev
-# Uninstall: databricks bundle run gaia_pipelines_teardown -t dev (add --params purge=true to drop its state tables),
+# Uninstall: databricks bundle run gaia_pipelines_teardown -t dev (--params purge=true,reason=...,requested_by=you@x archives, then drops its state tables),
 # then databricks bundle destroy -t dev. Deployed pipelines stay; delete them from the app first.
 bundle:
   name: gaia-pipelines
@@ -64,13 +64,16 @@ resources:
         - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
       parameters:
         - { name: purge, default: "false" }
+        - { name: reason, default: "" }          # needed with purge=true (D-107)
+        - { name: requested_by, default: "" }
       tasks:
         - task_key: run
           python_wheel_task:
             package_name: gaia
             entry_point: gaia_teardown
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
-                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines", "--purge-flag", "{{job.parameters.purge}}"]
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}", "--module", "pipelines", "--purge-flag", "{{job.parameters.purge}}",
+                         "--reason", "{{job.parameters.reason}}", "--requested-by", "{{job.parameters.requested_by}}"]
           environment_key: default
       environments: *env
 

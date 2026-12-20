@@ -12,6 +12,7 @@ from typing import Any, Protocol, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from gaia.adapters.base import StateStore
+from gaia.domain import evidence
 from gaia.domain.config import LLMConfig
 from gaia.llm.backends.base import ChatBackend
 from gaia.llm.templates import RenderedPrompt
@@ -143,26 +144,26 @@ class Gateway:
         in_t = res.input_tokens if res else 0
         out_t = res.output_tokens if res else 0
         cost = in_t / 1000 * self.cfg.cost_per_1k_input + out_t / 1000 * self.cfg.cost_per_1k_output
-        self.store.insert(
+        row = evidence.stamp(
+            self.store,
             "gaia_llm_calls",
-            [
-                {
-                    "call_id": str(uuid.uuid4()),
-                    "run_id": self.run_id,
-                    "module": self.module,
-                    "purpose": prompt.purpose,
-                    "backend": self.backend.name,
-                    "model": res.model if res else None,
-                    "prompt_template": prompt.template,
-                    "prompt_version": str(prompt.version),
-                    "prompt_hash": prompt.hash,  # never the prompt itself: it can hold sample values
-                    "input_tokens": in_t,
-                    "output_tokens": out_t,
-                    "latency_ms": latency,
-                    "est_cost": round(cost, 6),
-                    "status": status,
-                    "error": error,
-                    "called_at": datetime.now(UTC),
-                }
-            ],
+            {
+                "call_id": str(uuid.uuid4()),
+                "run_id": self.run_id,
+                "module": self.module,
+                "purpose": prompt.purpose,
+                "backend": self.backend.name,
+                "model": res.model if res else None,
+                "prompt_template": prompt.template,
+                "prompt_version": str(prompt.version),
+                "prompt_hash": prompt.hash,  # never the prompt itself: it can hold sample values
+                "input_tokens": in_t,
+                "output_tokens": out_t,
+                "latency_ms": latency,
+                "est_cost": round(cost, 6),
+                "status": status,
+                "error": error,
+                "called_at": datetime.now(UTC),
+            },
         )
+        self.store.insert("gaia_llm_calls", [row])

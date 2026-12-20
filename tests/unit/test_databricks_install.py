@@ -85,13 +85,104 @@ def test_teardown_and_purge(store) -> None:
     assert "quality" in items.installed_modules(store)
     assert job_teardown(g, "quality") == []
     assert "quality" not in items.installed_modules(store) and store.table_exists("gaia_dq_rules")
-    dropped = job_teardown(g, "quality", purge=True)
+    dropped = job_teardown(g, "quality", purge=True, reason="test", requested_by="t@x")
     assert "gaia_dq_rules" in dropped and not store.table_exists("gaia_dq_rules")
+    archives = [r["name"] for r in store.raw_query("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    assert any(a.startswith("gaia_dq_rules__archived_") for a in archives)  # archived before the drop (D-107)
     assert store.table_exists("gaia_assets")  # core is never dropped
     with pytest.raises(ValueError):
         job_teardown(g, "core")
     job_setup(g, "quality")  # reinstall recreates the tables
     assert store.table_exists("gaia_dq_rules") and "quality" in items.installed_modules(store)
+
+
+def test_grant_script_audit_schema() -> None:
+    cfg = _cfg()
+    cfg.audit.audit_schema, cfg.audit.admin_group = "main.gaia_audit", "gaia-admins"
+    text = grant_script(cfg, "gaia-sp", app_principal="gaia-app")
+    assert "ALTER SCHEMA `main`.`gaia_audit` OWNER TO `gaia-admins`;" in text
+    assert "GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA `main`.`gaia_audit` TO `gaia-sp`;" in text
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA `main`.`gaia_audit` TO `gaia-app`;" in text
+    # INSERT alone, after the rest: a workspace that rejects it still leaves the other grants in place
+    lines = text.splitlines()
+    for who in ("gaia-sp", "gaia-app"):
+        ins = lines.index(f"GRANT INSERT ON SCHEMA `main`.`gaia_audit` TO `{who}`;")
+        assert ins > next(
+            i for i, ln in enumerate(lines) if "USE SCHEMA" in ln and f"`{who}`" in ln and "gaia_audit" in ln
+        )
+    assert (
+        "MODIFY ON SCHEMA `main`.`gaia_audit`" not in text
+        and "ALL PRIVILEGES ON SCHEMA `main`.`gaia_audit`" not in text
+    )
+    default = grant_script(_cfg(), "gaia-sp")
+    assert "gaia_audit" not in default and "audit.audit_schema" in default
+    from gaia.domain.config import GaiaConfig
+
+    with pytest.raises(ValueError, match="admin_group is needed"):
+        GaiaConfig.model_validate({"audit": {"audit_schema": "main.x"}})
+
+
+class _Runner:
+    """Records statements; answers by the first matching regex."""
+
+    def __init__(self, answers: list[tuple[str, Any]] | None = None) -> None:
+        import re
+
+        self.answers = [(re.compile(p), a) for p, a in answers or []]
+        self.log: list[str] = []
+
+    def query(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.log.append(sql)
+        return next((a for p, a in self.answers if p.search(sql)), [])
+
+    def execute(self, sql: str, params: Any = None) -> int:
+        self.query(sql, params)
+        return 1
+
+
+AUDIT_ROUTED = ("gaia_audit_log", "gaia_llm_calls", "gaia_settings", "gaia_run_events", "gaia_audit_seals")
+
+
+def test_delta_store_routes_audit_tables() -> None:
+    import conftest
+    from gaia.adapters.databricks import DeltaStateStore
+
+    r = _Runner([(r"SHOW TABLES IN `main`.`gaia_audit`", [{"tableName": "gaia_audit_log"}])])
+    s = DeltaStateStore(r, "main", "gaia", audit_schema=("main", "gaia_audit"), routed=AUDIT_ROUTED)
+    assert s.qualified("gaia_audit_log") == "`main`.`gaia_audit`.`gaia_audit_log`"
+    assert s.qualified("gaia_dq_rules__archived_20261220T000000Z").startswith("`main`.`gaia_audit`.")
+    assert s.qualified("gaia_runs") == "`main`.`gaia`.`gaia_runs`"
+    s.execute_script(
+        (conftest.ROOT / "src/gaia/migrations/databricks/core/0008_audit_integrity.sql").read_text()
+    )
+    sent = r.log
+    assert any(
+        x.startswith("ALTER TABLE `main`.`gaia_audit`.`gaia_audit_log` SET TBLPROPERTIES") for x in sent
+    )
+    assert any(x.startswith("ALTER TABLE `main`.`gaia`.`gaia_runs` SET TBLPROPERTIES") for x in sent)
+    assert any(
+        x.startswith("CREATE TABLE IF NOT EXISTS `main`.`gaia_audit`.`gaia_audit_seals`") for x in sent
+    )
+    assert not any("CREATE TRIGGER" in x for x in sent)  # SQLite-only lines stay comments here
+    assert s.table_exists("gaia_audit_log")
+    assert r.log[-1] == "SHOW TABLES IN `main`.`gaia_audit` LIKE 'gaia_audit_log'"
+    plain = DeltaStateStore(_Runner(), "main", "gaia", routed=AUDIT_ROUTED)  # no audit schema: no routing
+    assert plain.qualified("gaia_audit_log") == "`main`.`gaia`.`gaia_audit_log`"
+
+
+def test_databricks_0008_sets_properties() -> None:
+    import re
+
+    import conftest
+
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0008_audit_integrity.sql").read_text()
+    append_only = re.findall(r"\.(\w+) SET TBLPROPERTIES \('delta\.appendOnly' = 'true'", text)
+    retained = re.findall(
+        r"\.(\w+) SET TBLPROPERTIES \(.*'delta\.logRetentionDuration' = 'interval 2190 days'", text
+    )
+    assert sorted(append_only) == sorted(AUDIT_ROUTED)
+    assert sorted(retained) == sorted([*AUDIT_ROUTED, "gaia_runs", "gaia_drift_events"])
+    assert text.count("'delta.deletedFileRetentionDuration' = 'interval 2190 days'") == 7
 
 
 class _Workspace:

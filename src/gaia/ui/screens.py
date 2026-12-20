@@ -3344,7 +3344,9 @@ def _settings_form(
     if mine:
         c = st.columns([4, 1])
         c[0].caption(f"Changed in the app: {', '.join(x.replace('_', ' ') for x in mine)}.")
-        if c[1].button("Reset to defaults", key=f"reset_{key}") and _guard(m.reset_settings, section, mine):
+        if c[1].button("Reset to defaults", key=f"reset_{key}") and _guard(
+            m.reset_settings, section, mine, note
+        ):
             _reload()
 
 
@@ -3506,16 +3508,20 @@ def _modules_tab(m: Any, s: dict[str, Any]) -> None:
                         )
                 continue
             with c[1].popover(f"Remove {label}"):
-                purge = st.checkbox("Also delete its tables and history", key=f"purge_{mod}")
+                hold = m.legal_hold()
+                purge = st.checkbox("Also delete its tables and history", key=f"purge_{mod}", disabled=hold)
+                if hold:
+                    st.caption("A legal hold is on, so tables can't be deleted.")
+                purge = purge and not hold
                 expected = f"purge {mod}" if purge else mod
                 st.caption(
-                    f"Its jobs stop and its screens go away. {'Its tables are dropped: this cannot be undone.' if purge else 'Its tables are kept, so installing again picks up where you left off.'}"
+                    f"Its jobs stop and its screens go away. {'Its tables are copied to an archive, then dropped.' if purge else 'Its tables are kept, so installing again picks up where you left off.'}"
                 )
+                why = st.text_input("Why (goes in the audit log)", key=f"why_{mod}") if purge else ""
                 confirm = st.text_input(f'Type "{expected}" to confirm', key=f"conf_{mod}")
-                if st.button(
-                    "Remove", key=f"rm_{mod}", type="primary", disabled=confirm.strip().lower() != expected
-                ):
-                    _guard(m.module_action, mod, "uninstall", purge, confirm)
+                ready = confirm.strip().lower() == expected and (not purge or bool(why.strip()))
+                if st.button("Remove", key=f"rm_{mod}", type="primary", disabled=not ready):
+                    _guard(m.module_action, mod, "uninstall", purge, confirm, why)
     st.markdown("**Set at deploy time**")
     st.caption(
         "Gaia needs these to find its own tables before it can read any setting, so they can't change in the app. "
@@ -3533,6 +3539,7 @@ SECTION_LABEL = {
     "context": "Query history and lineage",
     "llm": "AI models",
     "privacy": "Privacy",
+    "audit": "Audit and legal hold",
     "review": "Review thresholds",
     "publish": "Publishing",
     "quality": "Quality",
@@ -3831,7 +3838,7 @@ def settings() -> None:
             "Scope",
             "Review & publishing",
             "AI models",
-            "Privacy",
+            "Privacy & audit",
             "Quality",
             "Mapping & KPIs",
             "Pipelines",
@@ -3987,6 +3994,26 @@ def settings() -> None:
             return out
 
         _settings_form(m, "privacy", "Privacy", saved, privacy)
+
+        def audit_s() -> dict[str, Any]:
+            base = m.base_cfg.audit
+            if base.legal_hold:
+                st.info("The legal hold is set in gaia.yaml, so it can't be turned off here.")
+            return {
+                "legal_hold": st.toggle(
+                    "Legal hold: keep all history",
+                    bool(base.legal_hold or cfg.audit.legal_hold),
+                    key="au_hold",
+                    disabled=bool(base.legal_hold),
+                    help="While on, Gaia won't delete module tables, reset a demo, or delete archives.",
+                )
+            }
+
+        st.caption(
+            "Audit, AI-call, job-run and settings history is kept for 6 years. A change here needs a note. "
+            + m.audit_status()
+        )
+        _settings_form(m, "audit", "Audit and legal hold", saved, audit_s)
     with tabs[4]:
 
         def quality_s() -> dict[str, Any]:

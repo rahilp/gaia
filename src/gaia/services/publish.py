@@ -27,6 +27,25 @@ def comment_text(template: str, row: Row) -> str:
     return template.format(**fields).strip()
 
 
+def resolve_drift(g: Gaia, entity_id: str, actor: str) -> int:
+    """Mark an item's open drift events resolved; each one gets an audit row (D-102)."""
+    open_ = g.store.select("gaia_drift_events", {"entity_id": entity_id, "status": "open"})
+    if not open_:
+        return 0
+    g.store.update("gaia_drift_events", {"status": "resolved"}, {"entity_id": entity_id, "status": "open"})
+    for ev in open_:
+        items.audit(
+            g.store,
+            actor=actor,
+            actor_type=ActorType.SERVICE,
+            entity_type="drift_event",
+            entity_id=str(ev["drift_id"]),
+            action="resolved",
+            before=ev,
+        )
+    return len(open_)
+
+
 @dataclass
 class PublishStats:
     published: int = 0
@@ -66,11 +85,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 stats.blocked_by_drift += 1
                 detect_item_drift(g, "column_meaning", row, live)
                 return row
-            g.store.update(
-                "gaia_drift_events",
-                {"status": "resolved"},
-                {"entity_id": row["meaning_id"], "status": "open"},
-            )
+            resolve_drift(g, str(row["meaning_id"]), PUBLISHER)
     try:
         g.publisher.set_column_comment(asset, row["column_name"], text)
         if g.cfg.publish.write_tags:
@@ -85,9 +100,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
         stats.failed += 1
         stats.errors.append(f"{row['asset_id']}.{row['column_name']}: {e}")
         return row
-    g.store.update(
-        "gaia_drift_events", {"status": "resolved"}, {"entity_id": row["meaning_id"], "status": "open"}
-    )
+    resolve_drift(g, str(row["meaning_id"]), PUBLISHER)
     # The previously published version (if any) is now superseded.
     for h in items.history(g.store, "column_meaning", row["meaning_id"]):
         if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):

@@ -43,6 +43,7 @@ class SQLiteStateStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self._types: dict[str, dict[str, str]] = {}
         self._conn.execute(
             "PRAGMA journal_mode=WAL" if self.path != ":memory:" else "PRAGMA foreign_keys=OFF"
         )
@@ -73,6 +74,19 @@ class SQLiteStateStore:
     def execute_script(self, sql: str) -> None:
         with self._lock:
             self._conn.executescript(sql)
+            self._types.clear()
+
+    def column_types(self, table: str) -> dict[str, str]:
+        """Column name (lower case) -> declared type, read once per table."""
+        key = _ident(table).lower()
+        with self._lock:
+            if key in self._types:
+                return self._types[key]
+            rows = self._conn.execute(f"PRAGMA table_info({key})").fetchall()
+            types = {str(r["name"]).lower(): str(r["type"] or "") for r in rows}
+            if types:  # a table another connection creates later is read again
+                self._types[key] = types
+            return types
 
     def insert(self, table: str, rows: Sequence[Row]) -> None:
         if not rows:

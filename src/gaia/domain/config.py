@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from gaia.domain.assets import Scope
 
@@ -263,6 +263,36 @@ class DatabricksConfig(BaseModel):
     app_url: str = ""
 
 
+class AuditConfig(BaseModel):
+    """Audit evidence (D-102..D-106)."""
+
+    legal_hold: bool = False  # blocks module purges, the demo reset and archive deletion
+    audit_schema: str = ""  # catalog.schema for the append-only evidence tables; "" = GAIA's own schema
+    admin_group: str = ""  # owns the audit schema and its tables; needed with audit_schema
+    seal_lag_hours: int = Field(default=6, ge=1, le=48)  # newer rows aren't sealed yet (commit delay, skew)
+    # A file outside GAIA's tables (e.g. an admin-owned /Volumes path) that each seal hash is appended to and
+    # verify reads back (D-104). "" = none: then only the job output and webhook keep a copy.
+    anchor_path: str = ""
+
+    @field_validator("audit_schema")
+    @classmethod
+    def _two_part(cls, v: str) -> str:
+        v = v.strip()
+        if v and (len(v.split(".")) != 2 or not all(v.split("."))):
+            raise ValueError("audit.audit_schema must be catalog.schema")
+        return v
+
+    @model_validator(mode="after")
+    def _owner(self) -> AuditConfig:
+        if self.audit_schema and not self.admin_group.strip():
+            raise ValueError(
+                "audit.admin_group is needed with audit.audit_schema: name the admin group that owns the audit tables."
+            )
+        if "`" in self.admin_group:
+            raise ValueError("audit.admin_group can't contain backticks")
+        return self
+
+
 class Domain(BaseModel):
     """A business data domain (D-074): who is accountable for its tables, and who decides in Gaia for them."""
 
@@ -301,6 +331,7 @@ class GaiaConfig(BaseModel):
     pipelines: PipelinesConfig = Field(default_factory=PipelinesConfig)
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
+    audit: AuditConfig = Field(default_factory=AuditConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -380,6 +411,8 @@ EDITABLE: dict[str, set[str] | None] = {
         "bi_table_map",
     },
     "databricks": {"notify_webhook", "app_url"},
+    # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105)
+    "audit": {"legal_hold"},
 }
 # Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.
 SECRET_FIELDS = {("databricks", "notify_webhook"), ("quality", "notify_webhook")}

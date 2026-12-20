@@ -1,7 +1,8 @@
 """Dev only (D-066): reset a demo workspace to a fresh install.
 
 Teardown: destroy the five bundles, drop GAIA's schema (only gaia_* tables) and the demo catalog (only
-with its marker). Install: load the demo, deploy Core and its setup, run the grants for the new app
+with its marker). Refuses before anything is destroyed unless GAIA's schema is marked dev (gaia.env=dev,
+set by the demo loader) and no legal hold is on (D-108). Install: load the demo, deploy Core and its setup, run the grants for the new app
 principal, deploy the modules, start the app. Requires --confirm reset-demo.
 
   .venv/bin/python tools/demo_reset.py --warehouse-id <id> --chat-endpoint <endpoint> --confirm reset-demo
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLES = ROOT / "platforms" / "databricks"
@@ -81,6 +83,40 @@ class Sql:
         return [list(x) for x in (r.result.data_array or [])] if r.result else []
 
 
+def reset_guard(sql: Any, state: str, cfg: Any) -> None:
+    """Refuse unless ``state`` is marked as a dev schema and no legal hold is on. Runs before any teardown."""
+    from gaia.demo.load import dev_marked
+
+    if cfg.audit.audit_schema and cfg.audit.audit_schema != state:
+        raise SystemExit(
+            f"Audit evidence for this install is kept in {cfg.audit.audit_schema}. The demo reset never deletes "
+            "an audit schema; reset by hand."
+        )
+    cat, sch = state.split(".")
+    if not sql.run(f"SHOW SCHEMAS IN `{cat}` LIKE '{sch}'"):
+        return  # nothing to delete
+    if not dev_marked(v for r in sql.run(f"DESCRIBE SCHEMA EXTENDED `{cat}`.`{sch}`") for v in r):
+        raise SystemExit(
+            f"{state} isn't marked as a dev schema, so the reset won't delete it. If this really is a dev "
+            f"workspace, an admin can mark it once with: ALTER SCHEMA `{cat}`.`{sch}` SET DBPROPERTIES "
+            "('gaia.env' = 'dev')"
+        )
+    hold = bool(cfg.audit.legal_hold)
+    tables = {str(r[1]) for r in sql.run(f"SHOW TABLES IN `{cat}`.`{sch}`") if len(r) > 1}
+    if "gaia_settings" in tables:
+        rows = sql.run(
+            f"SELECT value_json FROM `{cat}`.`{sch}`.gaia_settings WHERE section = 'audit' "
+            "ORDER BY version DESC LIMIT 1"
+        )
+        if rows and rows[0] and rows[0][0]:
+            hold = hold or bool(json.loads(rows[0][0]).get("legal_hold", False))
+    if hold:
+        raise SystemExit(
+            f"A legal hold is on for {state}, so the reset won't delete its history. An admin must turn the "
+            "legal hold off in Settings → Privacy & audit (with a reason) first."
+        )
+
+
 def teardown(sql: Sql, state: str, demo_catalog: str, marker: str) -> None:
     step("Remove the review app and every GAIA job")
     for b in [*reversed(MODULES), "core"]:
@@ -122,8 +158,9 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
         f"--var=chat_endpoint={a.chat_endpoint}",
     ]
     step("Load the demo data")
-    cli("demo", "deploy", "-t", "dev", f"--var=warehouse_id={a.warehouse_id}")
-    cli("demo", "run", "gaia_demo_load", "-t", "dev", "--params", "confirm=load-demo-data")
+    demo_vars = [f"--var=warehouse_id={a.warehouse_id}", f"--var=gaia_state={cat}.{schema}"]
+    cli("demo", "deploy", "-t", "dev", *demo_vars)  # the loader marks GAIA's schema dev again (D-108)
+    cli("demo", "run", "gaia_demo_load", "-t", "dev", *demo_vars, "--params", "confirm=load-demo-data")
 
     step("Install Core and its setup")
     subprocess.run([sys.executable, str(ROOT / "tools" / "stage_app.py")], check=True, cwd=ROOT)
@@ -178,7 +215,7 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
     print(f"\nDone. Open {app.get('url')}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--warehouse-id", required=True)
     ap.add_argument("--chat-endpoint", default="databricks-gpt-oss-120b")
@@ -187,7 +224,7 @@ def main() -> int:
     ap.add_argument("--teardown-only", action="store_true")
     ap.add_argument("--skip-teardown", action="store_true", help="only install (after a teardown)")
     ap.add_argument("--confirm", default="")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.confirm != CONFIRM:
         print(f"This deletes GAIA's app, jobs and schema {a.state} and the demo catalog {a.demo_catalog}.")
         print(f"Run again with --confirm {CONFIRM} to go ahead.")
@@ -195,6 +232,11 @@ def main() -> int:
     from gaia.demo.load import MARKER
 
     cat, schema = a.state.split(".")
+    sql = Sql(a.warehouse_id)
+    if not a.skip_teardown:  # refuse before any bundle or table is touched (D-108)
+        from gaia.domain import load_config
+
+        reset_guard(sql, a.state, load_config(ROOT / "platforms" / "databricks" / "config" / "gaia.yaml"))
     # Every bundle command (destroy included) needs its required variables.
     os.environ.update(
         BUNDLE_VAR_catalog=cat,
@@ -203,7 +245,6 @@ def main() -> int:
         BUNDLE_VAR_chat_endpoint=a.chat_endpoint,
         BUNDLE_VAR_app_principal=app_principal() or "none",
     )
-    sql = Sql(a.warehouse_id)
     if not a.skip_teardown:
         teardown(sql, a.state, a.demo_catalog, MARKER)
     if not a.teardown_only:

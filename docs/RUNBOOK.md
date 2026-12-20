@@ -10,6 +10,7 @@
 | `gaia-core-infer-meanings` | After profile | Columns the model couldn't answer are `ai_failed`; columns past the token budget are `pending_ai`. Both are retried on the next run. |
 | `gaia-core-publish` | On approval and every 15 minutes | Failed writes keep the item `approved` with `publish_error` and retry next sweep. |
 | `gaia-core-drift` | Daily | Each drift creates a proposal for the owner: keep the change (approve) or restore (reject). |
+| `gaia-core-audit-verify` | Nightly 05:30 UTC | Run `gaia audit-verify` for the findings; each names the table and what changed. Find the cause first (platform audit log, `DESCRIBE HISTORY`). An admin then runs `gaia audit-ack <id> --reason ... --as you@x --groups <admin group>`. Nothing new is sealed until every finding is fixed or acknowledged. |
 
 ## Quality jobs
 
@@ -48,7 +49,38 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 | Job | When | If it fails |
 |---|---|---|
 | `gaia-<module>-setup` | After deploying a module's bundle | Installs Core first if it's missing. Safe to re-run. |
-| `gaia-<module>-teardown` | To remove a module | Marks it uninstalled and hides its screens and review items; its tables stay. With `purge=true` the tables and the module's migration record are dropped. Core can't be torn down. |
+| `gaia-<module>-teardown` | To remove a module | Marks it uninstalled and hides its screens and review items; its tables stay. With `purge=true` (plus `reason` and `requested_by`) each table is archived first, then the tables and the module's migration record are dropped. Refused under a legal hold; a refusal shows as a failed run. Core can't be torn down. |
+
+## Audit evidence, legal hold and archives
+
+- **Retention.** Audit, AI-call, run, run-event, settings, seal and drift tables keep 6 years of Delta history
+  (D-106). For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
+  <n> days', 'delta.deletedFileRetentionDuration' = 'interval <n> days')`.
+- **Tamper check.** `gaia audit-verify [--no-seal]` checks every seal, platform history, table properties and
+  archives (D-103, D-104); `gaia audit-seal` seals without checking. Keep the latest seal hash from the job output
+  or webhook. For an outside copy GAIA checks itself, set `audit.anchor_path` to a file in an admin-owned volume
+  that GAIA's job can append to (the first seal writes the whole chain).
+- **Findings.** Only an admin can accept one: `gaia audit-ack <id> --reason ... --as you@x --groups <admin group>`.
+  Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
+  once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
+  two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.
+- **Legal hold.** Settings → Privacy & audit (admins, note required), or `audit.legal_hold: true` in gaia.yaml
+  (can't be lifted in the app). While on: no module purge, no demo reset, no archive deletion. If the settings can't be
+  read, the hold counts as on.
+- **Purge.** App: Settings → Modules → Remove, tick "Also delete", give a reason. CLI:
+  `gaia teardown <m> --purge --reason "..." --confirm "purge <m>" --as you@x`. Job: `purge=true reason=...
+  requested_by=you@x`. Tables are copied to `<table>__archived_<UTC>` first and checked row for row.
+  `gaia audit-drop-archive <name> --reason ... --confirm "drop <name>" --as you@x` works only after 6 years and
+  without a hold. The CLI trusts `--as` for now (report gap 7); the runtime principal is recorded with it.
+- **Separate audit schema (D-105).** For an existing install: stop the app and jobs; run grant script section 1b
+  (`audit.audit_schema` and `audit.admin_group` set in gaia.yaml); `CREATE TABLE <audit>.<t> DEEP CLONE <gaia>.<t>`
+  for `gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`, `gaia_audit_seals`; redeploy; run
+  `gaia-core-setup` (it hands the tables to the admin group); keep the old tables. The next check reports each
+  moved table as re-created (`table_recreated`); an admin accepts each once. If setup reports it couldn't hand
+  a table over (`secure_failed` in the audit log), an admin runs `ALTER TABLE ... OWNER TO <admin group>`. Later
+  migrations that change audit tables must be run by a member of the admin group.
+- **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
+  Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
 
 ## Review app
 
@@ -79,6 +111,7 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - `gaia_runs`: every job run, its stats and error.
 - `gaia_llm_calls`: every model call, status (`ok`, `ok_after_retry`, `invalid`, `error`), tokens, cost.
 - `gaia_audit_log`: every state change, with actor and before/after.
+- `gaia_run_events`: every run status change (start, finish, failure, cancel); `gaia_audit_seals`: the seal chain.
 - `gaia_drift_events`: changes made outside GAIA.
 - `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`: rule results (plus `stat:*` monitor rows), scores per asset per run, incidents.
 - `gaia_v_review_queue`: everything waiting for a person.

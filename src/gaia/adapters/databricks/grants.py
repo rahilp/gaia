@@ -63,6 +63,7 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(state_cat)} TO {ap};",
             f"GRANT USE SCHEMA, SELECT, MODIFY ON SCHEMA {quote_name(state_cat, state_schema)} TO {ap};",
         ]
+    lines += ["", *audit_schema_grants(cfg, principal, app_principal)]
     lines += ["", "-- 2. In-scope data: read for profiling and validation; MODIFY to set comments"]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
@@ -130,6 +131,43 @@ def grant_script(
     if cfg.publish.governed_mode:
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
     return "\n".join(lines) + "\n"
+
+
+def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | None) -> list[str]:
+    """Section 1b (D-105): GAIA adds and reads audit rows but can't change, delete or unprotect them."""
+    a = cfg.audit
+    if not a.audit_schema:
+        return [
+            "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
+            "--     audit.admin_group (D-105).",
+        ]
+    cat, sch = a.audit_schema.split(".")
+    owner = _principal(a.admin_group)
+    sp = _principal(principal)
+    lines = [
+        f"-- 1b. Audit evidence (D-105). Owned by {a.admin_group}; GAIA adds rows and reads them, never changes",
+        "--     or deletes them.",
+        f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
+        f"ALTER SCHEMA {quote_name(cat, sch)} OWNER TO {owner};",
+        f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
+        "-- CREATE TABLE: setup creates the audit tables and a purge writes its archives here",
+        f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+        "-- INSERT on its own: where the workspace rejects it, the grants above still apply",
+        f"GRANT INSERT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+    ]
+    if app_principal:
+        ap = _principal(app_principal)
+        lines += [
+            f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
+            f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
+            f"GRANT INSERT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
+        ]
+    lines += [
+        "-- No MODIFY here: MODIFY would let GAIA change rows or turn off delta.appendOnly. If the workspace rejects",
+        "-- INSERT (a newer, fine-grained privilege), grant MODIFY instead and treat appendOnly as a guard rail only.",
+        f"-- gaia-core-setup hands each audit table to {a.admin_group} after creating it.",
+    ]
+    return lines
 
 
 def scope_grant_script(

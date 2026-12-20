@@ -685,11 +685,22 @@ class AppModel:
         why = (
             f"Cancelled by {self.actor.name}" if n else f"Not running any more; cleared by {self.actor.name}"
         )
+        running = self.g.store.select("gaia_runs", {"job": list(names), "status": "running"})
         for name in names:
             self.g.store.update(
                 "gaia_runs",
                 {"status": "cancelled", "ended_at": now, "error": why},
                 {"job": name, "status": "running"},
+            )
+        for r in running:  # the append-only record of each status change (D-102)
+            items.run_event(
+                self.g.store,
+                str(r["run_id"]),
+                str(r["module"]),
+                str(r["job"]),
+                "cancelled",
+                actor=self.actor.name,
+                detail={"reason": why},
             )
         items.audit(
             self.g.store,
@@ -1588,6 +1599,7 @@ class AppModel:
             "deploy_only": {
                 "Gaia's own catalog": cfg.state.catalog,
                 "Gaia's own schema": cfg.state.schema_,
+                "Audit schema": cfg.audit.audit_schema or "Gaia's own schema",
                 "Platform": cfg.platform,
             },
             "cfg": cfg,
@@ -1795,8 +1807,14 @@ class AppModel:
         groups = [g.display_name for g in w.groups.list(attributes="displayName") if g.display_name]
         return (groups + users)[:cap]
 
-    def module_action(self, module: str, action: str, purge: bool = False, confirm: str = "") -> str | None:
-        """Install (its setup job) or uninstall (its teardown job, keeping or dropping its tables)."""
+    def module_action(
+        self, module: str, action: str, purge: bool = False, confirm: str = "", reason: str = ""
+    ) -> str | None:
+        """Install (its setup job) or uninstall (its teardown job, keeping or dropping its tables).
+
+        Dropping tables needs a reason and no legal hold; the teardown job archives them first (D-107)."""
+        from gaia.services import retention
+
         self._admin()
         if module not in ("quality", "mapping", "semantics", "pipelines"):
             raise ValueError(
@@ -1807,13 +1825,21 @@ class AppModel:
             raise ValueError("install Mapping first: Pipelines builds approved mappings")
         if action == "uninstall" and module == "mapping" and "pipelines" in installed:
             raise ValueError("remove Pipelines first: its pipelines are built from mappings")
+        params: dict[str, str] | None
         if action == "install":
             job, params = f"gaia-{module}-setup", None
         elif action == "uninstall":
             expected = f"purge {module}" if purge else module
             if confirm.strip().lower() != expected:
                 raise ValueError(f'type "{expected}" to confirm')
-            job, params = f"gaia-{module}-teardown", {"purge": "true" if purge else "false"}
+            job, params = f"gaia-{module}-teardown", {"purge": "false"}
+            if purge:
+                if not reason.strip():
+                    raise ValueError("Say why the tables are being deleted. It goes in the audit log.")
+                retention.require_no_legal_hold(
+                    self.g, f"delete {module}'s tables. You can still remove the module and keep its tables"
+                )
+                params = {"purge": "true", "reason": reason.strip(), "requested_by": self.actor.name}
         else:
             raise ValueError(f"unknown action {action}")
         run_id = self.g.runtime.trigger_job(job, params)
@@ -1824,9 +1850,38 @@ class AppModel:
             entity_type="module",
             entity_id=module,
             action=f"{action}{' purge' if purge else ''}",
-            after={"job": job, "run_id": run_id},
+            after={"job": job, "run_id": run_id, **({"reason": reason.strip()} if purge else {})},
         )
         return run_id
+
+    def legal_hold(self) -> bool:
+        from gaia.services.retention import legal_hold_on
+
+        return legal_hold_on(self.g)
+
+    def audit_status(self) -> str:
+        """The latest nightly audit check, in a sentence."""
+        if not self.g.store.table_exists("gaia_audit_log"):
+            return "Not checked yet."
+        rows = self.g.store.select(
+            "gaia_audit_log",
+            {"entity_type": "audit_chain", "entity_id": "verify"},
+            order_by="event_at DESC",
+            limit=1,
+        )
+        if not rows:
+            return "Not checked yet."
+        r = rows[0]
+        when = str(r.get("event_at") or "")[:10]
+        after = _loads(r.get("after_json"), {})
+        if r.get("action") == "verify_passed":
+            accepted = after.get("acknowledged")
+            n_acc = len(accepted) if isinstance(accepted, list) else 0
+            return f"Last check passed on {when}" + (
+                f", with {n_acc} accepted finding(s) still listed." if n_acc else "."
+            )
+        n = after.get("problems", "some")
+        return f"Last check found {n} problem(s) on {when}."
 
     # -- glossary (spec 11.5) ------------------------------------------------------------------------
     def glossary(self) -> list[Row]:

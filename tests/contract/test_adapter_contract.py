@@ -89,6 +89,30 @@ def test_crud_roundtrip(fresh_store: StateStore) -> None:
     assert fresh_store.select("gaia_runs", {"run_id": []}) == []
 
 
+@pytest.mark.spark
+def test_audit_log_is_append_only_on_delta() -> None:
+    """D-102: Delta refuses changes to the audit log through GAIA's own store."""
+    from gaia.services import items
+
+    store = _delta()
+    apply_migrations(store, "core")
+    items.audit(store, actor="a", actor_type="user", entity_type="t", entity_id="1", action="x")
+    with pytest.raises(Exception, match=r"(?i)append"):
+        store.update("gaia_audit_log", {"action": "y"}, {"entity_id": "1"})
+    with pytest.raises(Exception, match=r"(?i)append"):
+        store.delete("gaia_audit_log", {"entity_id": "1"})
+    props = {
+        r["key"]: r["value"]
+        for r in store.runner.query(f"SHOW TBLPROPERTIES {store.qualified('gaia_audit_log')}")
+    }
+    assert props["delta.appendOnly"] == "true"
+    assert props["delta.logRetentionDuration"] == "interval 2190 days"
+    row = store.select("gaia_audit_log")[0]
+    from gaia.domain.evidence import row_hash
+
+    assert row["row_hash"] == row_hash("gaia_audit_log", row)  # the hash survives a Delta read
+
+
 def test_booleans_roundtrip(fresh_store: StateStore) -> None:
     apply_migrations(fresh_store, "core")
     fresh_store.insert("gaia_assets", [{"asset_id": "c.s.t", "in_scope": True}])

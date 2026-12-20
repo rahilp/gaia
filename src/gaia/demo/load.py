@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
@@ -104,6 +105,38 @@ def _require(confirm: str, expected: str, action: str) -> None:
         )
 
 
+# GAIA's own schema in a demo workspace is marked dev, so tools/demo_reset.py may drop it (D-108).
+DEV_PROPERTY = "gaia.env"
+DEV_VALUE = "dev"
+_DEV_RE = re.compile(r"gaia\.env[\s,=:'\"()]*dev\b")
+
+
+def dev_marked(values: Iterable[Any]) -> bool:
+    """Whether DESCRIBE SCHEMA EXTENDED output carries gaia.env=dev (Properties show as ((gaia.env,dev)))."""
+    return any(_DEV_RE.search(str(v)) for v in values)
+
+
+def mark_dev_schema(t: Target, gaia_schema: str) -> None:
+    """Create GAIA's schema if needed and mark it dev. Never marks a schema that already holds an install."""
+    cat, sch = gaia_schema.split(".")
+    exists = t.sql(f"SHOW SCHEMAS IN {quote_name(cat)} LIKE {string_literal(sch)}")
+    if exists:
+        described = t.sql(f"DESCRIBE SCHEMA EXTENDED {quote_name(cat, sch)}")
+        tables = t.sql(f"SHOW TABLES IN {quote_name(cat, sch)}")
+        installed = any("gaia_install" in {str(v) for v in r.values()} for r in tables)
+        if installed and not dev_marked(v for r in described for v in r.values()):
+            raise DemoRefused(
+                f"{gaia_schema} already holds a GAIA install that isn't marked as dev, so the loader won't mark "
+                f"it. If it really is a dev install, an admin can run: ALTER SCHEMA `{cat}`.`{sch}` SET "
+                "DBPROPERTIES ('gaia.env' = 'dev')"
+            )
+    t.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)}")
+    t.sql(
+        f"ALTER SCHEMA {quote_name(cat, sch)} SET DBPROPERTIES "
+        f"({string_literal(DEV_PROPERTY)} = {string_literal(DEV_VALUE)})"
+    )
+
+
 # ---- plan ----------------------------------------------------------------------------------------
 
 
@@ -172,8 +205,11 @@ def load(
     as_of: date,
     seed: int = 42,
     replay: Callable[[str], None] | None = None,
+    gaia_schema: str = "",
 ) -> LoadSummary:
-    """Write the demo into ``catalog``. ``replay`` runs one query (on a SQL warehouse); ``None`` skips it."""
+    """Write the demo into ``catalog``. ``replay`` runs one query (on a SQL warehouse); ``None`` skips it.
+
+    ``gaia_schema`` (catalog.schema): GAIA's own schema in this dev workspace, marked dev first (D-108)."""
     import pyarrow as pa
 
     from gaia.demo import generator as gen
@@ -185,6 +221,8 @@ def load(
             f"Catalog {catalog!r} already exists and isn't a GAIA demo catalog. Pick another name with "
             f"--catalog; the loader never writes into a catalog it didn't create."
         )
+    if gaia_schema:
+        mark_dev_schema(t, gaia_schema)
     if state == "missing":
         try:
             t.sql(f"CREATE CATALOG {quote_name(catalog)}")
@@ -298,6 +336,7 @@ def _args(argv: list[str] | None, confirm_word: str) -> argparse.Namespace:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--warehouse-id", default="", help="SQL warehouse for the query replay")
     ap.add_argument("--skip-queries", action="store_true")
+    ap.add_argument("--gaia-schema", default="", help="GAIA's catalog.schema to mark as dev (D-108)")
     return ap.parse_args(argv)
 
 
@@ -322,6 +361,7 @@ def load_main(argv: list[str] | None = None) -> None:
         as_of=date.fromisoformat(a.as_of) if a.as_of else date.today(),
         seed=a.seed,
         replay=replay,
+        gaia_schema=a.gaia_schema.strip(),
     )
     print(
         f"GAIA demo loaded into {s.catalog}: {len(s.tables)} tables, lineage via {s.lineage_tables}, "

@@ -227,7 +227,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 
 ## 3. Proposed build plan
 
-1. **Lock down the log (gaps 4, 5).** Make the log append-only with long retention and a separate audit schema with tight grants. Add the hash chain and nightly verify job, archive-before-purge with a retention hold, and the `demo_reset` guard. *About 1-2 weeks.* This comes first because every later slice depends on a log nobody can rewrite.
+1. **Lock down the log (gaps 4, 5).** Make the log append-only with long retention and a separate audit schema with tight grants. Add the hash chain and nightly verify job, archive-before-purge with a retention hold, and the `demo_reset` guard. *About 1-2 weeks.* This comes first because every later slice depends on a log nobody can rewrite. *Done in slice 1 (D-102 to D-108), except three items moved by D-109: profile and KPI-observation history (slice 4), a scheduled daily archive (slice 5), and the `system.access.audit` cross-check (slice 2).*
 
 2. **Know who and why on every row (gaps 7, 8, 11, 12, 17).** Use the signed-in identity on the command line. Add context columns (channel, session, run, correlation ID, roles, reason). Store triggered-by, parameters and Databricks run ID in `gaia_runs`. Run jobs as a service account. Log denials and full role changes. Write the log row before the change. *About 2 weeks.*
 

@@ -130,3 +130,40 @@ def test_demo_bundle_is_dev_only_and_unscheduled() -> None:
     for job in doc["resources"]["jobs"].values():
         assert "schedule" not in job and "trigger" not in job
         assert {"name": "confirm", "default": ""} in job["parameters"]
+
+
+class SchemaTarget(FakeTarget):
+    """Also answers for GAIA's own schema (D-108)."""
+
+    def __init__(self, *, schema_exists: bool = False, installed: bool = False, marked: bool = False) -> None:
+        super().__init__()
+        self.schema_exists, self.installed, self.marked = schema_exists, installed, marked
+
+    def sql(self, statement: str) -> list[dict[str, Any]]:
+        if statement.startswith("SHOW SCHEMAS IN"):
+            self.statements.append(statement)
+            return [{"databaseName": "gaia"}] if self.schema_exists else []
+        if statement.startswith("DESCRIBE SCHEMA EXTENDED"):
+            self.statements.append(statement)
+            return [{"info_name": "Properties", "info_value": "((gaia.env,dev))" if self.marked else ""}]
+        if statement.startswith("SHOW TABLES IN"):
+            self.statements.append(statement)
+            return [{"database": "gaia", "tableName": "gaia_install"}] if self.installed else []
+        return super().sql(statement)
+
+
+def test_load_marks_gaia_schema_dev() -> None:
+    t = SchemaTarget()
+    load(t, catalog="gaia_demo", confirm=CONFIRM_LOAD, as_of=AS_OF, gaia_schema="workspace.gaia")
+    assert "CREATE SCHEMA IF NOT EXISTS `workspace`.`gaia`" in t.statements
+    assert "ALTER SCHEMA `workspace`.`gaia` SET DBPROPERTIES ('gaia.env' = 'dev')" in t.statements
+    marked = SchemaTarget(schema_exists=True, installed=True, marked=True)  # a reload: marked again
+    load(marked, catalog="gaia_demo", confirm=CONFIRM_LOAD, as_of=AS_OF, gaia_schema="workspace.gaia")
+    assert any(s.startswith("ALTER SCHEMA `workspace`.`gaia`") for s in marked.statements)
+
+
+def test_loader_wont_mark_existing_unmarked_install() -> None:
+    t = SchemaTarget(schema_exists=True, installed=True)
+    with pytest.raises(DemoRefused, match="isn't marked as dev"):
+        load(t, catalog="gaia_demo", confirm=CONFIRM_LOAD, as_of=AS_OF, gaia_schema="workspace.gaia")
+    assert not any(s.startswith("ALTER SCHEMA") for s in t.statements) and t.tables == {}
