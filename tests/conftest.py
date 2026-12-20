@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "demo")]
+# GAIA_TEST_INSTALLED=1: test the installed gaia (the compiled release wheel, D-156), not src/
+sys.path[:0] = [*([] if os.environ.get("GAIA_TEST_INSTALLED") else [str(ROOT / "src")]), str(ROOT / "demo")]
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
 DEMO_CONFIG = ROOT / "demo" / "gaia.local.yaml"

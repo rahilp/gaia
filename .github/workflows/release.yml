@@ -13,11 +13,12 @@ permissions:
 jobs:
   wheel:
     runs-on: ubuntu-latest
-    container: quay.io/pypa/manylinux_2_28_x86_64
+    container: quay.io/pypa/manylinux_2_28_x86_64   # Java for the local-Spark unit tests comes from dnf below
     env:
       PY: /opt/python/cp311-cp311/bin/python
     steps:
       - uses: actions/checkout@v7
+      - run: dnf install -y -q java-17-openjdk-headless
       - run: $PY -m pip install -q build "cython>=3.0" setuptools auditwheel
       - run: $PY -m build --wheel -o pure .
       - run: $PY tools/build_compiled.py --wheel pure/*.whl -o raw
@@ -27,9 +28,8 @@ jobs:
           if $PY -m zipfile -l dist/*.whl | grep -E '^gaia/.*\.(py|c) '; then echo "source leaked"; exit 1; fi
       - name: Tests against the compiled wheel
         run: |
-          $PY -m venv /tmp/t && /tmp/t/bin/pip install -q dist/*.whl "pytest>=8" pandas pyarrow numpy openpyxl
-          mv src src.hidden   # the tests import the installed, compiled gaia
-          /tmp/t/bin/python -m pytest -q tests/unit -k "not local_platform and not spark"
+          $PY -m venv /tmp/t && /tmp/t/bin/pip install -q "$(ls dist/*.whl)[local,dev,databricks,app]"
+          GAIA_TEST_INSTALLED=1 /tmp/t/bin/python -m pytest -q tests/unit
       - uses: actions/upload-artifact@v4
         with: { name: gaia-compiled-wheel, path: dist/*.whl }
       - if: startsWith(github.ref, 'refs/tags/')

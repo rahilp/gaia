@@ -625,7 +625,13 @@ def _audited_actions(cls: C) -> C:
         return method
 
     for name, attr in list(vars(cls).items()):
-        if name.startswith("_") or name == "audit_context" or not inspect.isfunction(attr):
+        # isroutine, not isfunction: in the compiled wheel (D-156) methods are Cython functions
+        if (
+            name.startswith("_")
+            or name == "audit_context"
+            or isinstance(attr, (staticmethod, classmethod, property))
+            or not inspect.isroutine(attr)
+        ):
             continue
         setattr(cls, name, wrap(attr))
     return cls
