@@ -39,6 +39,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             ("business_name", "description", "semantic_type", "unit", "pii"),
         ),
         ItemType(
+            "table_meaning",
+            Module.CORE,
+            "gaia_table_meanings",
+            "table_meaning_id",
+            "asset_id",
+            "COALESCE(business_name, '')",
+            "COALESCE(description, '')",
+            ("business_name", "description"),
+        ),
+        ItemType(
             "dq_rule",
             Module.QUALITY,
             "gaia_dq_rules",

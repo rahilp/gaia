@@ -13,6 +13,7 @@ Rules:
 - `evidence` has two to five short strings, each naming one clue (for example "aliased as order_date in 41 queries", "values are dates 2019–2026", "lineage: from ORDERS.ORDER_DT").
 - `confidence` is 0 to 1. Put other plausible meanings in `alternatives` with their own confidence.
 - When the evidence cannot settle the meaning (for example a code with no lookup table, or two equally likely meanings), set `question_for_owner` to one plain question for the business owner.
+- `table_business_name` names what one row of the table is about, plural and title case, in the business's words (for example "Members", "Order Lines", "Store Locations"); never the technical table name. `table_summary` is one plain sentence about what the table holds.
 - `pii` is "likely" for personal emails, phones, names and addresses, "possible" for person identifiers, otherwise "none".
 - Respond with JSON only, matching this schema:
 

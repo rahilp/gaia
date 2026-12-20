@@ -277,7 +277,29 @@ def column_meanings(ctx: dict[str, Any]) -> dict[str, Any]:
                 "question_for_owner": question,
             }
         )
-    return {"table_summary": f"{ent.capitalize()} records from {table}.", "columns": out}
+    return {
+        "table_summary": f"{ent.capitalize()} records from {table}.",
+        "table_business_name": _table_name(table),
+        "columns": out,
+    }
+
+
+_NOISE = {"mstr", "master", "hdr", "header", "tbl", "dim", "fact", "raw"}
+
+
+def _table_name(table: str) -> str:
+    """'crm.mbr_mstr' -> 'Members', 'pos.txn_dtl' -> 'Transaction Details'."""
+    toks = [t for t in re.split(r"_", table.split(".")[-1].lower()) if t and t not in _NOISE]
+    words = [ENTITY.get(t, ABBREV.get(t, t)) for t in toks] or [_entity(table)]
+    words = " ".join(words).split()
+    last = words[-1]
+    if last.endswith(("ss", "x", "ch", "sh")):
+        words[-1] = last + "es"
+    elif last.endswith("y"):
+        words[-1] = last[:-1] + "ies"
+    elif not last.endswith("s"):
+        words[-1] = last + "s"
+    return _title(words)
 
 
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:

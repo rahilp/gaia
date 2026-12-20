@@ -457,6 +457,7 @@ MODULE_LABEL = {
 
 KIND_LABEL = {
     "column_meaning": "Column meaning",
+    "table_meaning": "Table name",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -697,6 +698,7 @@ WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"
 
 ITEM_LABELS = {
     "column_meaning": "Column meaning",
+    "table_meaning": "Table name",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -799,6 +801,8 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
+    if item_type == "table_meaning":
+        return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
 
 
@@ -870,6 +874,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 
 RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
+    "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -2006,6 +2011,7 @@ def _propose_progress(m: AppModel, pid: str) -> None:
 # --- guided flows (D-062) -----------------------------------------------------------------------------
 PLURAL = {
     "column_meaning": "column meanings",
+    "table_meaning": "table names",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2025,6 +2031,7 @@ PLURAL = {
 }
 SINGULAR = {
     "column_meaning": "column meaning",
+    "table_meaning": "table name",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2082,23 +2089,34 @@ def _card(r: dict[str, Any]) -> str:
     sub: list[str] = []
     body = ""
     table = _short(r.get("asset_id"))
+    tlabel = r.get("table_label")
     if t == "column_meaning":
         title = e(str(r.get("business_name") or r.get("column_name") or ""))
-        sub = [_raw(r.get("column_name")), e(table)]
+        sub = [_raw(r.get("column_name")), (f"{e(tlabel)} {_raw(table)}" if tlabel else e(table))]
         body = e(str(r.get("description") or ""))
         meta.append(f"Kind of value: {e(str(r.get('semantic_type') or '-'))}")
         if r.get("pii") not in (None, "", "none"):
             meta.append(f"Personal data: {e(PII_LABEL.get(str(r['pii']), str(r['pii'])))}")
+    elif t == "table_meaning":
+        title = e(str(r.get("business_name") or table))
+        sub = [_raw(table)]
+        body = e(str(r.get("description") or ""))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
             str(r.get("rule_type")), str(r.get("rule_type") or "").replace("_", " ").capitalize()
         )
         sub = [e(kind)]
-        if r.get("column_name"):
-            label = r.get("column_label")
-            sub.append(f"{e(str(label))} {_raw(r['column_name'])}" if label else _raw(r["column_name"]))
-        sub.append(e(table))
+        label, col = r.get("column_label"), r.get("column_name")
+        if col and (label or tlabel):
+            # "Member ID in Members" first, the technical names after
+            sub.append(e(f"{label or col} in {tlabel or table}"))
+            sub.append(_raw(f"{col} · {table}"))
+        elif col:
+            sub.append(_raw(col))
+            sub.append(e(table))
+        else:
+            sub.append(f"{e(tlabel)} {_raw(table)}" if tlabel else e(table))
         meta.append(f"Severity: {e(str(r.get('severity') or '-'))}")
         rate = r.get("dryrun_fail_rate")
         if rate is not None and not r.get("dryrun_rows_failed"):
@@ -2501,7 +2519,9 @@ def column_meanings() -> None:
             "Approve the meanings that are right, open <b>Details</b> to fix one that's close, and reject the wrong ones. "
             "Columns Gaia isn't sure about go to the table's owner."
         )
-        _review_list(m, ["column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None)
+        _review_list(
+            m, ["table_meaning", "column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None
+        )
 
     def publish() -> None:
         _why(
