@@ -186,3 +186,17 @@ def test_grant_script_section_1c_revokes_other_readers() -> None:
         assert f"FROM `{keep}`;" not in text
     assert f"GRANT USE SCHEMA, SELECT ON SCHEMA {state} TO `dv-group`;" in text
     assert "revoke SELECT from any other principal" in grant_script(_cfg(), "gaia-sp")  # without --inspect
+
+
+def test_grant_script_revokes_auditor_group_schema_read() -> None:
+    from gaia.adapters.databricks.grants import auditor_section, phi_store_section
+
+    cfg = _cfg(data_viewer_group="dv-group")
+    cfg.audit.auditor_group = "auditor-grp"
+    state = f"`{cfg.state.catalog}`.`{cfg.state.schema_}`"
+    lines = phi_store_section(cfg, "gaia-sp", "gaia-app", [("auditor-grp", "SELECT"), ("random", "SELECT")])
+    assert f"REVOKE SELECT ON SCHEMA {state} FROM `auditor-grp`;" in lines
+    assert f"REVOKE SELECT ON SCHEMA {state} FROM `random`;" in lines
+    section = "\n".join(auditor_section(cfg))
+    assert "GRANT SELECT" not in section  # raw evidence rows hold values: auditors read through the app
+    assert f"REVOKE SELECT ON SCHEMA {state} FROM `auditor-grp`;" in section

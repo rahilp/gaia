@@ -12,7 +12,7 @@ from gaia.domain.contracts import RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
@@ -192,7 +192,7 @@ def propose_filters(
                 ]
             ),
             "rationale": f.rationale,
-            "proposed_by": f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+            "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
             "proposed_at": items.now(),
             "assigned_role": routing.assigned_role.value,
             "assigned_to": owner if routing.assigned_role == Role.OWNER else None,

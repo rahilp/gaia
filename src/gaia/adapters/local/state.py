@@ -156,6 +156,56 @@ class SQLiteStateStore:
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    def select_window(
+        self,
+        table: str,
+        where: Row | None = None,
+        *,
+        column: str,
+        since: Any = None,
+        until: Any = None,
+        order_by: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[Row]:
+        """Rows with ``since <= column < until`` (either bound optional). Times are compared as instants
+        (stored ISO text varies in form), with an exact check after SQLite's millisecond-precision filter."""
+        from gaia.domain.evidence import canonical_time
+
+        _ident(table)
+        _ident(column)
+        clause, params = self._where(where)
+        conds = []
+        lo, hi = canonical_time(since), canonical_time(until)
+        if lo:
+            conds.append(f"julianday({column}) >= julianday(?) - 0.00002")
+            params.append(lo)
+        if hi:
+            conds.append(f"julianday({column}) < julianday(?) + 0.00002")
+            params.append(hi)
+        if conds:
+            clause = (clause + " AND " if clause else " WHERE ") + " AND ".join(conds)
+        sql = f"SELECT * FROM {table}{clause}"
+        if order_by:
+            for part in order_by.split(","):
+                bits = part.strip().split()
+                _ident(bits[0])
+                if len(bits) > 1 and bits[1].upper() not in ("ASC", "DESC"):
+                    raise ValueError(order_by)
+            sql += f" ORDER BY {order_by}"
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        if lo or hi:
+            rows = [
+                r
+                for r in rows
+                if (t := canonical_time(r.get(column))) is not None
+                and (not lo or t >= lo)
+                and (not hi or t < hi)
+            ]
+        start = int(offset or 0)
+        return rows[start : start + int(limit)] if limit is not None else rows[start:]
+
     def update(self, table: str, values: Row, where: Row) -> int:
         _ident(table)
         sets = ", ".join(f"{_ident(c)} = ?" for c in values)

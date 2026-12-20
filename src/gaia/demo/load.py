@@ -347,7 +347,9 @@ def _spark() -> Any:
 
 
 def load_main(argv: list[str] | None = None) -> None:
-    logging.basicConfig(level=logging.INFO)
+    from gaia.services import app_logs
+
+    app_logs.configure(None, process="demo", level="INFO")
     a = _args(argv, CONFIRM_LOAD)
     replay = None
     if not a.skip_queries:
@@ -373,7 +375,9 @@ def load_main(argv: list[str] | None = None) -> None:
 
 
 def drop_main(argv: list[str] | None = None) -> None:
-    logging.basicConfig(level=logging.INFO)
+    from gaia.services import app_logs
+
+    app_logs.configure(None, process="demo", level="INFO")
     a = _args(argv, CONFIRM_DROP)
     dropped = drop(SparkTarget(_spark()), catalog=a.catalog, confirm=a.confirm)
     print(f"Dropped {a.catalog}" if dropped else f"{a.catalog} doesn't exist; nothing to drop")

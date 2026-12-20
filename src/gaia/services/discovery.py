@@ -67,6 +67,13 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
             refresh_exceptions_view(g.store)
         except Exception as e:
             log.warning("couldn't create the approval exceptions view: %s", scrub_error(e))
+        from gaia.services import archive, masking_window
+
+        try:  # mask_pii: false in gaia.yaml or saved settings is no longer applied (D-150)
+            masking_window.ignored_overrides(g)
+        except Exception as e:
+            log.warning("couldn't check the masking settings: %s", scrub_error(e))
+        archive.ensure_volume(g, actor=actor)  # best effort; never fails setup (D-151)
     if module == "mapping":
         from gaia.services.mapping.project import baseline_versions
 

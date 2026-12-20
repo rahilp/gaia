@@ -48,13 +48,16 @@ def test_baseline_snapshots_current_profiles_once(store: Any) -> None:
     assert ev["profiles"][ASSET]["snapshot_id"] == h["snapshot_id"]
 
 
-def test_purge_keeps_the_latest_and_recent(store: Any) -> None:
+def test_purge_keeps_the_latest_and_recent(store: Any, tmp_path: Any) -> None:
+    from gaia.services import archive
+
     g = gaia(store)
     now = items.now()
     old = now - timedelta(days=g.cfg.audit.history_retention_days + 10)
     history.append_profile(g, [_profile("A", old)], snapshot_id="old1")
     history.append_profile(g, [_profile("A", old + timedelta(days=1))], snapshot_id="old2")
     history.append_profile(g, [_profile("A", now)], snapshot_id="new")
+    archive.run(g, actor="test", root=tmp_path, now=now + timedelta(hours=2))  # only archived rows are purged
     counts = history.purge(g, now)
     assert counts[history.PROFILES] == 2
     assert {r["snapshot_id"] for r in store.select(history.PROFILES)} == {"new"}

@@ -20,7 +20,7 @@ from gaia.domain.business_rules import BusinessRule, RuleInput
 from gaia.domain.contracts import BusinessRulesResponse
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.business_rules import propose_rule, rule_id_for
 from gaia.services.container import Gaia
@@ -177,7 +177,7 @@ def draft_rules(
             row = propose_rule(
                 g.store,
                 rule,
-                actor=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+                actor=f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
                 actor_type=ActorType.AI,
                 confidence=d.confidence,
                 evidence=ev,

@@ -171,6 +171,45 @@ class DeltaStateStore:
             sql += f" LIMIT {int(limit)}"
         return self.runner.query(sql, params or None)
 
+    def select_window(
+        self,
+        table: str,
+        where: Row | None = None,
+        *,
+        column: str,
+        since: Any = None,
+        until: Any = None,
+        order_by: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[Row]:
+        """Rows with ``since <= column < until`` (either bound optional), compared as timestamps."""
+        plain_ident(column)
+        params: dict[str, Any] = {}
+        clause = self._where(table, where, params)
+        conds = []
+        for op, v in ((">=", since), ("<", until)):
+            if v is None or v == "":
+                continue
+            p = f"t{len(params)}"
+            params[p] = _to_param(v)
+            conds.append(f"{column} {op} CAST(:{p} AS TIMESTAMP)")
+        if conds:
+            clause = (clause + " AND " if clause else " WHERE ") + " AND ".join(conds)
+        sql = f"SELECT * FROM {self.qualified(table)}{clause}"
+        if order_by:
+            for part in order_by.split(","):
+                bits = part.strip().split()
+                plain_ident(bits[0])
+                if len(bits) > 1 and bits[1].upper() not in ("ASC", "DESC"):
+                    raise ValueError(order_by)
+            sql += f" ORDER BY {order_by}"
+        if limit is not None:
+            sql += f" LIMIT {int(limit)}"
+        if offset:
+            sql += f" OFFSET {int(offset)}"
+        return self.runner.query(sql, params or None)
+
     def update(self, table: str, values: Row, where: Row) -> int:
         params: dict[str, Any] = {}
         sets = []

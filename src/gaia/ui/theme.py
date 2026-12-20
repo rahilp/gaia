@@ -194,6 +194,8 @@ CSS = f"""
   .gaia-facts b {{ display: block; font-size: 1rem; font-weight: 600; line-height: 1.35; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }}
   .gaia-facts small {{ display: block; margin-top: 3px; color: {MUTED}; font-size: 0.8rem; overflow-wrap: anywhere; }}
+  .gaia-ro {{ display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 12px; font-size: 0.78rem;
+      font-weight: 600; letter-spacing: 0.04em; color: {MUTED}; background: {SURFACE}; border: 1px solid {BORDER}; }}
   .gaia-card {{ padding: 2px 2px 4px; }}
   .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; line-height: 1.4; }}
   .gaia-card-sub {{ color: {MUTED}; font-size: 0.86rem; line-height: 1.45; margin-top: 3px; }}

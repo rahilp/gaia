@@ -13,7 +13,7 @@ from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
@@ -278,7 +278,7 @@ def draft_table(
     stats.baseline += len(kept)
     stats.ai += len(ai)
     owner = reviewer_for(g, asset.asset_id)
-    proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v1" if ai else "rule:baseline"
+    proposed_by = f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}" if ai else "rule:baseline"
     # baseline and AI rules are written with their own proposer
     propose(g, asset, schema, kept, proposed_by="rule:baseline", owner=owner, stats=stats)
     if ai:

@@ -14,7 +14,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import CrosswalkResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.llm.gateway import Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.profiling import _q
@@ -186,7 +186,7 @@ def ensure_ref_table(
         "confidence": round(min((v.confidence for v in proposed.values()), default=0.5), 2),
         "evidence_json": items.dumps(ev),
         "rationale": "Translations proposed from the codes in the data; the default covers anything else.",
-        "proposed_by": f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+        "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
         "proposed_at": items.now(),
         "assigned_role": Role.OWNER.value,
         "assigned_to": owner,

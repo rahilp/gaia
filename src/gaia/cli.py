@@ -14,6 +14,7 @@ import dataclasses
 import json
 import re
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,11 @@ PERSON_CMDS = {
     "bulk-approve",
     "audit-ack",
     "audit-drop-archive",
+    "audit",
 }
+# What an auditor may run: the audit tools and scores (D-144). Commands that print code, summaries or SQL can
+# carry customer values (code lists, literals), so they are refused and logged like any change.
+AUDITOR_CLI_OK = {"audit", "dq-scores"}
 
 
 def _print(obj: Any) -> None:
@@ -157,6 +162,41 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reason", required=True)
     p.add_argument("--confirm", default="", help='"drop <name>"')
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p = sub.add_parser(
+        "audit", help="auditors and admins: export the audit log, build an evidence pack, archive"
+    )
+    asub = p.add_subparsers(dest="audit_cmd", required=True)
+    from gaia.services.audit_view import SOURCES
+
+    x = asub.add_parser(
+        "export", help="audit log rows (no data values) plus a manifest with each file's sha256"
+    )
+    x.add_argument("--source", default="all", choices=[*SOURCES, "integrity", "all"])
+    x.add_argument("--since", help="first UTC day (YYYY-MM-DD)")
+    x.add_argument("--until", help="last UTC day (YYYY-MM-DD), inclusive")
+    x.add_argument("--actor", dest="actor_filter", default="", help="person (contains, any case)")
+    x.add_argument("--action", default="", help="action, or a prefix ending in * (platform:*)")
+    x.add_argument("--item", default="", help="TYPE:ID or ID")
+    x.add_argument("--channel", default="")
+    x.add_argument("--module", default="")
+    x.add_argument("--outcome", default="")
+    x.add_argument("--format", dest="fmt", default="jsonl", choices=["csv", "json", "jsonl"])
+    x.add_argument("--out", required=True, help="folder to write the files and manifest.json into")
+    x.add_argument("--as", dest="actor_as", default="", help=AS_HELP)
+    x.add_argument("--groups", default="")
+    x = asub.add_parser("pack", help="one item's evidence pack (zip, no data values)")
+    x.add_argument("item_type")
+    x.add_argument("item_id")
+    x.add_argument("--out", help="zip file to write (default: the pack's own name in this folder)")
+    x.add_argument("--as", dest="actor_as", default="", help=AS_HELP)
+    x.add_argument("--groups", default="")
+    x = asub.add_parser("archive", help="admin: run the daily archive now")
+    x.add_argument("--as", dest="actor_as", default="", help=AS_HELP)
+    x.add_argument("--groups", default="")
+    x = asub.add_parser("archive-verify", help="check an archive manifest (or archive folder) and its files")
+    x.add_argument("path")
+    x.add_argument("--as", dest="actor_as", default="", help=AS_HELP)
+    x.add_argument("--groups", default="")
     p = sub.add_parser("dq-export-dqx", help="approved rules as Databricks Labs DQX checks (YAML)")
     p.add_argument("asset")
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
@@ -199,8 +239,11 @@ def main(argv: list[str] | None = None) -> int:
 
     g = build_from_args(args)
     from gaia.domain import audit_context
-    from gaia.services import access, identity
+    from gaia.services import access, app_logs, identity
 
+    app_logs.configure(g, process="cli")
+    if hasattr(args, "actor_as"):
+        args.actor = args.actor_as
     rid = audit_context.new_id()
     with audit_context.bind(channel="cli", request_id=rid, correlation_id=rid):
         try:
@@ -218,10 +261,19 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(args, "groups"):
             args.groups = ",".join(ident.actor.groups)
         g.extras["job_parameters"] = jobs.job_parameters(args)
-        with audit_context.bind(
-            auth_method=ident.auth_method, principal=ident.actor.name, roles=_roles(g, ident.actor)
-        ):
+        held = _roles(g, ident.actor)
+        with audit_context.bind(auth_method=ident.auth_method, principal=ident.actor.name, roles=held):
             try:
+                if held and "auditor" in held and args.cmd not in AUDITOR_CLI_OK:
+                    raise access.deny(
+                        g.store,
+                        ident.actor,
+                        action=args.cmd,
+                        required="a role other than auditor",
+                        message="Auditors have read-only access: this command changes data or prints values.",
+                        entity_type="cli",
+                        entity_id=args.cmd,
+                    )
                 return _dispatch(g, args, ident.actor)
             except PermissionError as e:
                 if not access.is_refusal(e):  # a file the process can't write, not a role refusal
@@ -356,6 +408,8 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
         _print(jobs.job_drift(g))
     elif args.cmd == "teardown":
         return _teardown(g, args)
+    elif args.cmd == "audit":
+        return _audit_tools(g, args, actor)
     elif args.cmd.startswith("audit-"):
         return _audit(g, args)
     elif args.cmd == "grants":
@@ -473,6 +527,192 @@ def _audit(g: Any, args: argparse.Namespace) -> int:
         except ValueError as e:
             raise SystemExit(str(e)) from e
         _print({"dropped": args.name})
+    return 0
+
+
+def _require_auditor(g: Any, actor: Actor, *, action: str, entity_id: str, admin_only: bool = False) -> None:
+    """The audit tools need the auditor or admin role (``archive``: admin)."""
+    from gaia.domain.enums import Role
+    from gaia.services import access
+    from gaia.services.review import ReviewService
+
+    held = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains).roles_for(actor, None)
+    need = {Role.ADMIN} if admin_only else {Role.AUDITOR, Role.ADMIN}
+    if not held & need:
+        raise access.deny(
+            g.store,
+            actor,
+            action=action,
+            required="admin" if admin_only else "auditor or admin",
+            message=f"{actor.name} can't run gaia audit {entity_id or action}: it needs the "
+            + ("admin role" if admin_only else "auditor or admin role")
+            + " (locally: --as and --groups)",
+            entity_type="audit",
+            entity_id=entity_id,
+        )
+
+
+def _audit_filters(args: argparse.Namespace) -> Any:
+    from gaia.services.audit_view import AuditFilters
+
+    item_type, _, item_id = args.item.rpartition(":") if ":" in args.item else ("", "", args.item)
+    try:
+        return AuditFilters.from_dict(
+            {
+                "since": args.since,
+                "until": args.until,
+                "actor": args.actor_filter,
+                "action": args.action,
+                "item_type": item_type,
+                "item_id": item_id,
+                "channel": args.channel,
+                "module": args.module,
+                "outcome": args.outcome,
+            }
+        )
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
+
+
+def _audit_tools(g: Any, args: argparse.Namespace, actor: Actor) -> int:
+    """``gaia audit export|pack|archive|archive-verify`` (D-146, D-147, D-151)."""
+    from gaia.domain import audit_context, evidence
+    from gaia.services import audit_view
+
+    cmd = args.audit_cmd
+    ctx = audit_context.current()
+    if cmd == "export":
+        _require_auditor(g, actor, action="audit_export", entity_id=args.source)
+        f = _audit_filters(args)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [*audit_view.SOURCES, "integrity"] if args.source == "all" else [args.source]
+        files: list[dict[str, Any]] = []
+        counts: dict[str, int] = {}
+        for src in sources:
+            fmt = "json" if src == "integrity" else args.fmt
+            if src == "integrity":
+                data = audit_view.to_json(audit_view.integrity(g.store, g))
+                n = 1
+                table = "(several)"
+            else:
+                rows = audit_view.rows_all(g.store, src, f)
+                data = audit_view.SERIALIZERS[fmt](rows)
+                n = len(rows)
+                table = audit_view.SOURCES[src].table
+            name = f"gaia_audit_{src}.{fmt}"
+            _emit(
+                g,
+                actor,
+                data,
+                what=f"audit_export:{src}",
+                fmt=fmt,
+                items_=[{"type": "audit_query", "source": src, "filters": f.to_dict(), "rows": n}],
+                includes_values=False,
+                path=str(out / name),
+            )
+            counts[src] = n
+            files.append(
+                {
+                    "file": name,
+                    "source": src,
+                    "table": table,
+                    "format": fmt,
+                    "rows": n,
+                    "sha256": evidence.sha256(data),
+                    "size_bytes": len(data),
+                }
+            )
+        principal = ""
+        try:
+            principal = str(g.runtime.current_principal())
+        except Exception:
+            principal = ""
+        manifest = {
+            "format": "gaia-audit-export/1",
+            "generated_at": evidence.canonical_time(datetime.now(UTC)),
+            "generated_by": {
+                "actor": actor.name,
+                "auth_method": ctx.auth_method,
+                "channel": "cli",
+                "principal": principal,
+            },
+            "request_id": ctx.request_id,
+            "correlation_id": ctx.correlation_id,
+            "store": f"{g.cfg.state.catalog}.{g.cfg.state.schema_}",
+            "filters": f.to_dict(),
+            "values_included": False,
+            "files": files,
+        }
+        mdata = json.dumps(manifest, sort_keys=True, indent=2, default=str).encode("utf-8")
+        _emit(
+            g,
+            actor,
+            mdata,
+            what="audit_export_manifest",
+            fmt="json",
+            items_=[{"type": "audit_query", "files": [x["file"] for x in files], "filters": f.to_dict()}],
+            includes_values=False,
+            path=str(out / "manifest.json"),
+        )
+        _print(
+            {
+                "out": str(out),
+                "manifest": str(out / "manifest.json"),
+                "manifest_sha256": evidence.sha256(mdata),
+                "files": len(files),
+                "rows": counts,
+            }
+        )
+    elif cmd == "pack":
+        from gaia.services import evidence_pack
+
+        _require_auditor(g, actor, action="audit_pack", entity_id=f"{args.item_type}:{args.item_id}")
+        try:
+            res = evidence_pack.build(g, args.item_type, args.item_id, actor=actor.name)
+        except KeyError as e:
+            raise SystemExit(str(e).strip("'\"")) from e
+        path = args.out or res.file_name
+        _emit(
+            g,
+            actor,
+            res.data,
+            what="evidence_pack",
+            fmt="zip",
+            items_=[
+                {
+                    "type": args.item_type,
+                    "id": args.item_id,
+                    "version": res.manifest["item"]["current_version"],
+                }
+            ],
+            includes_values=False,
+            path=path,
+        )
+        summary = res.manifest["row_hash_summary"]
+        _print(
+            {
+                "file": path,
+                "sha256": res.sha256,
+                "manifest_sha256": res.manifest_sha256,
+                "files": len(res.manifest["files"]),
+                "rows_ok": summary["ok"],
+                "rows_mismatched": summary["mismatched"],
+                "omitted": res.manifest["omitted"],
+            }
+        )
+    elif cmd == "archive":
+        from gaia.jobs import core as jobs
+
+        _require_auditor(g, actor, action="audit_archive", entity_id="archive", admin_only=True)
+        _print(jobs.job_audit_archive(g))
+    elif cmd == "archive-verify":
+        from gaia.services import archive
+
+        _require_auditor(g, actor, action="audit_archive_verify", entity_id=str(args.path))
+        checked = archive.verify_archive(args.path, g.store)
+        _print(checked)
+        return 0 if checked["ok"] else 1
     return 0
 
 

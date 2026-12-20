@@ -20,6 +20,7 @@ import streamlit as st
 from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
+from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
@@ -40,7 +41,12 @@ from gaia.ui.theme import CHART_COLORS
 
 @st.cache_resource(show_spinner="Connecting to Gaia...")
 def _gaia() -> Any:
-    return build_app_gaia(config_from_env())
+    from gaia.services import app_logs
+
+    g = build_app_gaia(config_from_env())
+    with contextlib.suppress(Exception):  # JSON logs to stderr and gaia_app_logs (D-148); never stops the app
+        app_logs.configure(g, process="app")
+    return g
 
 
 def _actor(g: Any) -> Actor:
@@ -85,6 +91,24 @@ def _header(eyebrow: str, title: str, sub: str = "") -> None:
         + (f'<div class="gaia-sub">{sub}</div>' if sub else "")
         + "</div>",
         unsafe_allow_html=True,
+    )
+    _masking_banner()
+
+
+def _masking_banner() -> None:
+    """On every page while masking is off (D-150): until when, why and who turned it off."""
+    if "mask" not in _RUN:
+        try:
+            _RUN["mask"] = _model().masking_state()
+        except Exception:  # no model yet (sign-in, setup): no banner
+            _RUN["mask"] = None
+    ms = _RUN["mask"]
+    if not ms or ms.get("on", True):
+        return
+    st.warning(
+        f"Masking is off until {_when(ms.get('expires_at'))}: {ms.get('reason') or 'no reason given'} "
+        f"(turned off by {ms.get('actor') or 'an admin'}). Personal data is shown and stored unmasked.",
+        icon=":material/visibility:",
     )
 
 
@@ -140,6 +164,10 @@ HIDDEN_COLUMNS = {
     "channel",
 }
 COLUMN_LABELS = {
+    "entity_type": "Item type",
+    "entity_id": "Item",
+    "actor_type": "Actor kind",
+    "auth_method": "Signed in by",
     "asset_id": "Table",
     "asset": "Table",
     "column_name": "Column",
@@ -162,7 +190,8 @@ RATE_COLUMNS = {"confidence", "expected_match_rate"}
 
 
 def _label(col: str) -> str:
-    return COLUMN_LABELS.get(col, col.replace("_", " ").capitalize())
+    text = COLUMN_LABELS.get(col, col.replace("_", " ").capitalize())
+    return f"{text} (UTC)" if col.endswith("_at") else text
 
 
 def _table(
@@ -178,7 +207,7 @@ def _table(
     cfg: dict[str, Any] = {}
     for c in df.columns:
         if c.endswith("_at"):
-            df[c] = df[c].map(_when)
+            df[c] = df[c].map(lambda v: _when(v, suffix=False))
         elif c in WORD_COLUMNS:
             df[c] = df[c].map(lambda v: str(v).replace("_", " ").capitalize() if v != "" else v)
         if c in RATE_COLUMNS:
@@ -195,10 +224,27 @@ def _table(
 WORD_COLUMNS = {"status", "semantic_type", "severity", "rule_type", "pii", "join_type", "transform_type"}
 
 
-def _when(v: Any) -> str:
-    """ISO timestamp -> ``2026-12-18 11:03`` (UTC)."""
+def _utc(v: Any) -> str:
+    """Canonical UTC text of a time (``2026-12-18T11:03:00.000000Z``), or "" when it isn't one."""
     s = str(v or "")
-    return s[:16].replace("T", " ") if len(s) >= 16 and s[4] == "-" else s
+    if len(s) < 10 or s[4:5] != "-":
+        return ""
+    t = canonical_time(v)
+    return t if t and t.endswith("Z") else ""
+
+
+def _when(v: Any, *, suffix: bool = True) -> str:
+    """A time as ``2026-12-18 11:03 UTC`` (D-149); other text unchanged."""
+    t = _utc(v)
+    if not t:
+        return str(v or "")
+    return f"{t[:10]} {t[11:16]}" + (" UTC" if suffix else "")
+
+
+def _day(v: Any) -> str:
+    """A time as ``2026-12-18 (UTC)``."""
+    t = _utc(v)
+    return f"{t[:10]} (UTC)" if t else str(v or "")
 
 
 def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240) -> None:
@@ -210,7 +256,7 @@ def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240)
     df["scored_at"] = pd.to_datetime(df["scored_at"], utc=True, format="mixed")
     if df["scored_at"].dt.date.nunique() > 1:
         df["when"] = df["scored_at"].dt.strftime("%b %d")
-        x_label = ""
+        x_label = "Day (UTC)"
     else:
         df["when"] = df.groupby("asset").cumcount() + 1
         x_label = "run"
@@ -408,6 +454,7 @@ def home() -> None:
     from gaia.ui.intent import intent_panel
 
     m = _model()
+    _masking_banner()  # Home has no _header: the banner is drawn here (D-150)
     intent_panel(m)
     c = m.command()
     alerts = [x for x in c["modules"] if x["state"] == "alert"]
@@ -931,7 +978,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     status = str(row["status"])
     st.divider()
     who = row.get("reviewer") or "someone"
-    when = str(row.get("reviewed_at") or "")[:16]
+    when = _when(row.get("reviewed_at"))
     st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f" on {when}" if when else ""))
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
@@ -1005,7 +1052,7 @@ def _approval_exceptions(m: AppModel) -> None:
         return
     view = [
         {
-            "When": str(r.get("event_at") or "")[:16],
+            "When (UTC)": _when(r.get("event_at"), suffix=False),
             "Who": r.get("actor"),
             "What": ", ".join(
                 EXCEPTION_LABEL.get(x, x) for x in str(r.get("sod_exception") or "").split(",") if x
@@ -1063,7 +1110,7 @@ def _provenance(p: dict[str, Any]) -> None:
                 ("Statistics withheld", ", ".join(p.get("withheld_columns") or []) or "none"),
                 ("Privacy settings", str(p.get("privacy_version") or "-")),
                 ("Run", str(p.get("run_id") or "-")),
-                ("When", str(p.get("called_at") or "-")[:19]),
+                ("When", _when(p.get("called_at")) or "-"),
             ]
             for name, snap in (p.get("evidence") or {}).get("profiles", {}).items():
                 rows.append(
@@ -1080,9 +1127,18 @@ def _provenance(p: dict[str, Any]) -> None:
 
 def review_item() -> None:
     m = _model()
-    _header("Work", "Review item", "Check the proposal and its evidence, then decide.")
+    ro = m.read_only()
+    _header(
+        "Work",
+        "Review item",
+        "An item's proposal, evidence and history. Read only."
+        if ro
+        else "Check the proposal and its evidence, then decide.",
+    )
     current = st.session_state.get("item")
-    if not current:
+    if ro:
+        st.caption("Read only: auditors can't change items.")
+    if not current and not ro:
         nxt = m.queue(mine=True) or m.queue()
         with st.container(border=True):
             if nxt:
@@ -1194,9 +1250,9 @@ def review_item() -> None:
     if d.get("validation"):
         st.markdown("**Validation**")
         _validation(d["validation"])
-    if d.get("join"):
+    if d.get("join") and not ro:
         _join_panel(m, item_id, row, d["join"])
-    if d.get("ref"):
+    if d.get("ref") and not ro:
         _ref_panel(m, item_id, row, d["ref"])
     if d.get("rules"):
         st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
@@ -1220,7 +1276,12 @@ def review_item() -> None:
         st.markdown("  \n".join(f"**{k}:** {html.escape(str(v))}" for k, v in bits if v))
     if d.get("table_comment"):
         _comment_compare(d["table_comment"], f"rv_{item_id}")
-    if d.get("drift"):
+    if d.get("drift") and ro:
+        st.markdown("**Changed outside Gaia**")
+        st.caption(
+            f"Changed by {d['drift'].get('changed_by') or 'unknown'}. The texts are in the evidence pack."
+        )
+    elif d.get("drift"):
         dr = d["drift"]
         st.markdown("**Changed outside Gaia**")
         a, b = st.columns(2)
@@ -1231,6 +1292,11 @@ def review_item() -> None:
         )
     if d.get("provenance"):
         _provenance(d["provenance"])
+    if m.can_audit():
+        _pack_button(m, item_type, item_id)
+    if ro:
+        _read_only_item(row, d)
+        return
     if row["status"] not in ("proposed", "needs_owner"):
         _decided(m, item_type, item_id, row, _editable(d))
         return
@@ -1271,6 +1337,44 @@ def review_item() -> None:
         if st.button("Add question") and q:
             _guard(m.ask, item_type, item_id, q)
     with st.expander("History"):
+        _table(
+            _df(
+                d["history"],
+                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
+            ),
+            hide_index=True,
+        )
+
+
+def _pack_button(m: Any, item_type: str, item_id: str) -> None:
+    """Auditors and admins: everything recorded about this item, as a zip (D-147). Logged when downloaded."""
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    row = button_row(f"pack_{item_id}")
+    _download(
+        row,
+        "Evidence pack (zip)",
+        lambda: m.evidence_pack(item_type, item_id),
+        f"gaia_evidence_{item_type}_{item_id}_{stamp}.zip".replace(":", "_").replace("/", "_"),
+        "application/zip",
+        key=f"pack_{item_type}_{item_id}",
+        icon=":material/folder_zip:",
+        help="Every version, audit event, AI call, platform write, drift and access row for this item, with "
+        "a manifest of sha256 hashes. No data values.",
+    )
+
+
+def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
+    """The decision so far and the history; no actions (auditors)."""
+    st.divider()
+    status = str(row["status"])
+    if row.get("reviewer"):
+        st.markdown(
+            f"**{ITEM_STATUS.get(status, status)}** by {row['reviewer']}"
+            + (f" on {_when(row.get('reviewed_at'))}" if row.get("reviewed_at") else "")
+        )
+    else:
+        st.markdown(f"**{ITEM_STATUS.get(status, status)}**")
+    with st.expander("History", expanded=True):
         _table(
             _df(
                 d["history"],
@@ -1519,7 +1623,7 @@ RULE_ORIGIN = {
 def _rule_halves(r: dict[str, Any]) -> str:
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
-            return f"✅ {label} approved by {who} ({str(when)[:10]})"
+            return f"✅ {label} approved by {who} ({_day(when)})"
         return f"⏳ {label}: waiting for {waiting}"
 
     return "  \n".join(
@@ -2026,7 +2130,7 @@ def _running(m: AppModel) -> None:
             c = st.columns([4, 1], vertical_alignment="center")
             c[0].markdown(
                 f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
-                f"{html.escape(str(r.get('started_at') or '')[:16].replace('T', ' '))} UTC"
+                f"{html.escape(_when(r.get('started_at')))}"
                 + (
                     # a job's requested_by is a job parameter: a claim until the nightly check confirms it
                     f" · {'asked for by' if r.get('channel') == 'job' else 'started by'} "
@@ -2869,7 +2973,7 @@ def _last_run_line(m: AppModel, job: str) -> None:
     }.get(str(r["status"]), (str(r["status"]).title(), ""))
     st.markdown(
         f'<div class="gaia-meta">Last run <span class="gaia-chip {cls}">{label}</span>'
-        f" started {str(r['started_at'])[:16].replace('T', ' ')} UTC</div>",
+        f" started {html.escape(_when(r['started_at']))}</div>",
         unsafe_allow_html=True,
     )
     if r["status"] == "failed" and r.get("error"):
@@ -3039,7 +3143,7 @@ def _quality_results(m: AppModel) -> None:
             st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
             st.write(f"Suggested action: {inc.get('suggested_action') or '-'}")
             st.caption(
-                f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {str(inc.get('opened_at'))[:16]}"
+                f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {_when(inc.get('opened_at'))}"
             )
             nxt = INCIDENT_NEXT.get(str(inc["status"]), [])
             row = button_row(f"inc_{inc['incident_id']}")
@@ -3469,12 +3573,12 @@ def kpi_library() -> None:
                     {
                         "Name": k["name"],
                         "Metric view": pub["views"].get(str(k["source_asset"]), ""),
-                        "Certified": str(k.get("certified_at") or "")[:16].replace("T", " "),
+                        "Certified (UTC)": _when(k.get("certified_at"), suffix=False),
                         **(
                             {
                                 extra: k.get("publish_error")
                                 if extra == "Why"
-                                else str(k.get("published_at") or "")[:16].replace("T", " ")
+                                else _when(k.get("published_at"))
                             }
                             if extra
                             else {}
@@ -4422,8 +4526,17 @@ def settings() -> None:
             tags = list(pv.honor_platform_pii_tags)
             out: dict[str, Any] = {
                 "send_samples": send,
-                "mask_pii": pv.mask_pii,
                 "max_sample_values": pv.max_sample_values,
+                "masking_off_max_hours": int(
+                    st.number_input(
+                        "Masking can be off for at most (hours)",
+                        1,
+                        168,
+                        int(pv.masking_off_max_hours),
+                        key="pv_maxoff",
+                        help="An admin who turns masking off picks a time limit up to this.",
+                    )
+                ),
                 "honor_platform_pii_tags": st.multiselect(
                     "Tags that mark a column as personal",
                     list(dict.fromkeys([*tags, "pii", "sensitive", "confidential", "personal_data"])),
@@ -4434,16 +4547,15 @@ def settings() -> None:
                 ),
             }
             if send:
-                c = st.columns(2)
-                out["mask_pii"] = c[0].toggle("Mask personal data before sending", pv.mask_pii, key="pv_mask")
                 out["max_sample_values"] = int(
-                    c[1].number_input("Sample values per column", 0, 20, pv.max_sample_values, key="pv_n")
+                    st.number_input("Sample values per column", 0, 20, pv.max_sample_values, key="pv_n")
                 )
             else:
                 st.caption("Only column names and statistics go to the model.")
             return out
 
         _settings_form(m, "privacy", "Privacy", saved, privacy)
+        _masking_card(m)
 
         def audit_s() -> dict[str, Any]:
             base = m.base_cfg.audit
@@ -5113,6 +5225,298 @@ def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             )
 
 
+def _masking_card(m: AppModel) -> None:
+    """Masking off only with a reason and a time limit, and back on by hand or at expiry (D-150)."""
+    ms = m.masking_state()
+    with st.container(border=True):
+        st.markdown("**Masking**")
+        if ms.get("on", True):
+            st.caption(
+                "Personal data is masked before it is shown, stored or sent to the model. Turning masking off "
+                "needs a reason and a time limit; it turns back on by itself and every page shows a banner."
+            )
+            reason = st.text_area("Why masking needs to be off (required)", key="mk_reason")
+            top = int(ms.get("max_hours") or 24)
+            hours = st.number_input("Turn back on after (hours)", 1, top, min(24, top), key="mk_hours")
+            ok = st.checkbox("I have approval to show personal data unmasked", key="mk_ok")
+            if (
+                button_row("mk-off").button(
+                    "Turn masking off", type="primary", disabled=not (ok and reason.strip())
+                )
+                and _guard(m.turn_masking_off, reason, float(hours)) is not None
+            ):
+                _RUN.clear()
+                st.rerun()
+        else:
+            st.warning(
+                f"Masking is off until {_when(ms.get('expires_at'))}: {ms.get('reason')} "
+                f"(turned off by {ms.get('actor')})."
+            )
+            note = st.text_input("Note (optional)", key="mk_on_note")
+            if (
+                button_row("mk-on").button("Turn masking back on", type="primary")
+                and _guard(m.turn_masking_on, note) is not None
+            ):
+                _RUN.clear()
+                st.rerun()
+        with st.expander("Recent masking windows"):
+            _table(
+                _df(
+                    m.masking_windows(),
+                    ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"],
+                ),
+                empty="Masking hasn't been turned off.",
+            )
+
+
+# --- Audit (auditors and admins, D-144..D-147) --------------------------------------------------------
+AUDIT_ENTITY_TYPES = ["job", "module", "settings", "role", "audit_chain", "archive", "audit", "cli", "app"]
+AUDIT_CHANNELS = ["app", "cli", "job", "system"]
+AUDIT_OUTCOMES = ["done", "failed", "attempt", "succeeded", "error", "running"]
+
+
+def _audit_filters(m: AppModel) -> dict[str, Any]:
+    """The filter card; values kept in session state so each source shows the same filter."""
+    import datetime as dt
+
+    today = pd.Timestamp.now(tz="UTC").date()
+    f = st.session_state.setdefault("audit_f", {})
+    any_ = "Any"
+    with st.container(border=True):
+        a, b, c = st.columns(3)
+        since = a.date_input("From (UTC)", f.get("since") or today - dt.timedelta(days=30), key="audit_since")
+        until = b.date_input("To (UTC)", f.get("until") or today, key="audit_until")
+        actor = c.text_input("Person", f.get("actor", ""), key="audit_actor", placeholder="name or email")
+        a, b, c = st.columns(3)
+        action = a.text_input(
+            "Action", f.get("action", ""), key="audit_action", placeholder="approve or platform:*"
+        )
+        kinds = [any_, *ITEM_TYPES, *AUDIT_ENTITY_TYPES]
+        item_type = b.selectbox(
+            "Item type",
+            kinds,
+            index=kinds.index(f["item_type"]) if f.get("item_type") in kinds else 0,
+            key="audit_type",
+            format_func=lambda k: k if k == any_ else KIND_LABEL.get(k, k.replace("_", " ").capitalize()),
+        )
+        item_id = c.text_input("Item id", f.get("item_id", ""), key="audit_item")
+        a, b, c = st.columns(3)
+        chans = [any_, *AUDIT_CHANNELS]
+        channel = a.selectbox("Channel", chans, key="audit_channel")
+        mods = [any_, "core", *[x for x in m.installed() if x != "core"]]
+        module = b.selectbox("Module", mods, key="audit_module")
+        outs = [any_, *AUDIT_OUTCOMES]
+        outcome = c.selectbox("Outcome", outs, key="audit_outcome")
+        left = button_row("audit-filters")
+        if left.button("Clear filters", icon=":material/filter_alt_off:"):
+            for k in [k for k in st.session_state if str(k).startswith("audit_") and k != "audit_src"]:
+                del st.session_state[k]
+            st.session_state["audit_f"] = {}
+            st.rerun()
+    out = {
+        "since": since if isinstance(since, dt.date) else None,
+        "until": until if isinstance(until, dt.date) else None,
+        "actor": actor.strip(),
+        "action": action.strip(),
+        "item_type": "" if item_type == any_ else item_type,
+        "item_id": item_id.strip(),
+        "channel": "" if channel == any_ else channel,
+        "module": "" if module == any_ else module,
+        "outcome": "" if outcome == any_ else outcome,
+    }
+    st.session_state["audit_f"] = out
+    return out
+
+
+def _audit_source(m: AppModel, src: str, label: str, f: dict[str, Any]) -> None:
+    """One audit source: facts, the page of rows, the pager and the downloads."""
+    st_key = f"audit_pg_{src}"
+    state = st.session_state.setdefault(st_key, {"page": 1, "size": 50, "sort": None, "desc": True})
+    try:
+        res = m.audit_view(src, f, state["page"], state["size"], state["sort"], state["desc"])
+    except ValueError as e:
+        st.error(_err(e))
+        return
+    except Exception as e:  # the view couldn't be logged: nothing is shown (fails closed)
+        st.error(
+            f"Couldn't record this view, so nothing is shown. An admin may need to finish setup. ({_err(e)})"
+        )
+        return
+    esc = html.escape
+    facts = [
+        ("Rows", f"{res['total']:,}"),
+        ("From", f"{f['since']} (UTC)" if f.get("since") else "Any time"),
+        ("To", f"{f['until']} (UTC)" if f.get("until") else "Now"),
+        ("Latest", _when(res["last_at"]) if res.get("last_at") else "-"),
+    ]
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(f"<div><span>{esc(k)}</span><b>{esc(v)}</b></div>" for k, v in facts)
+        + "</div>"
+    )
+    rows = [
+        {k: (json.dumps(v, default=str) if isinstance(v, dict | list) else v) for k, v in r.items()}
+        for r in res["rows"]
+    ]
+    _table(pd.DataFrame(rows), empty=f"No {label.lower()} match these filters.", hide_index=True)
+    left, right = button_row(f"audit-pager-{src}", right=True)
+    if left.button(
+        "Previous", key=f"{st_key}_prev", icon=":material/chevron_left:", disabled=res["page"] <= 1
+    ):
+        state["page"] = max(1, res["page"] - 1)
+        st.rerun()
+    left.markdown(f"Page {res['page']} of {res['pages']}")
+    if left.button(
+        "Next", key=f"{st_key}_next", icon=":material/chevron_right:", disabled=res["page"] >= res["pages"]
+    ):
+        state["page"] = res["page"] + 1
+        st.rerun()
+    with left.popover("Sort", icon=":material/sort:"):
+        cols = [
+            c
+            for c in res["columns"]
+            if c.endswith("_at")
+            or c in ("actor", "action", "outcome", "status", "level", "job", "purpose", "what")
+        ]
+        sort = st.selectbox("Sort by", ["(time)", *cols], key=f"{st_key}_sort")
+        desc = st.toggle("Newest first", value=state["desc"], key=f"{st_key}_desc")
+        size = st.segmented_control(
+            "Rows per page", [25, 50, 100], default=state["size"], key=f"{st_key}_size"
+        )
+        new = {"sort": None if sort == "(time)" else sort, "desc": desc, "size": int(size or 50)}
+        if any(state[k] != v for k, v in new.items()):
+            state.update(new, page=1)
+            st.rerun()
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    for fmt, mime in (("csv", "text/csv"), ("json", "application/json")):
+        _download(
+            right,
+            f"Download {fmt.upper()}",
+            lambda fmt=fmt: m.audit_download(src, f, fmt),
+            f"gaia_audit_{src}_{stamp}.{fmt}",
+            mime,
+            key=f"{st_key}_dl_{fmt}",
+            icon=":material/download:",
+            help="Every matching row (no data values). The download is logged with its sha256.",
+        )
+    openable = [
+        r for r in res["rows"] if r.get("entity_type") in ITEM_TYPES and r.get("entity_id") not in (None, "")
+    ]
+    if openable:
+        pick_row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+        choices = list(dict.fromkeys((str(r["entity_type"]), str(r["entity_id"])) for r in openable))
+        pick = pick_row.selectbox(
+            "Open an item",
+            choices,
+            format_func=lambda x: f"{KIND_LABEL.get(x[0], x[0])} · {x[1]}",
+            key=f"{st_key}_open",
+            width=420,
+        )
+        if pick_row.button("Open", key=f"{st_key}_open_btn"):
+            _open_item(pick[0], pick[1])
+
+
+def _audit_integrity(m: AppModel) -> None:
+    try:
+        d = m.audit_integrity()
+    except Exception as e:
+        st.error(f"Couldn't record this view, so nothing is shown. ({_err(e)})")
+        return
+    esc = html.escape
+    lv = d.get("last_verify") or {}
+    seals = d.get("seals") or {}
+    ms = d.get("masking") or {}
+    seal_hash = str(lv.get("last_seal_hash") or seals.get("seal_hash") or "")
+    facts = [
+        (
+            "Last check",
+            ("Passed" if lv.get("passed") else f"Failed: {lv.get('problems', '?')} problem(s)")
+            if lv
+            else "Not run yet",
+            _when(lv.get("at")) if lv else "",
+        ),
+        (
+            "Seals",
+            f"{seals.get('count', 0)}",
+            f"to {_when(seals.get('to_at'))}" if seals.get("to_at") else "",
+        ),
+        ("Last seal hash", seal_hash[:12] + "…" if seal_hash else "-", seal_hash),
+        ("Legal hold", "On" if d.get("legal_hold") else "Off", ""),
+        (
+            "Masking",
+            "On" if ms.get("on", True) else "Off",
+            "" if ms.get("on", True) else f"until {_when(ms.get('expires_at'))}",
+        ),
+        ("Unconfirmed changes", str(len(d.get("unconfirmed") or [])), ""),
+    ]
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(
+            f"<div><span>{esc(k)}</span><b>{esc(v)}</b>"
+            + (f"<small>{esc(x)}</small>" if x else "")
+            + "</div>"
+            for k, v, x in facts
+        )
+        + "</div>"
+    )
+    st.markdown("**Open findings**")
+    _table(_df(d.get("open_findings") or [], ["kind", "table", "subject", "detail"]), empty="None.")
+    st.markdown("**Accepted findings**")
+    _table(_df(d.get("accepted") or [], ["kind", "table", "detail", "acked_by", "acked_at"]), empty="None.")
+    st.markdown("**Unconfirmed changes and platform writes**")
+    _table(_df(d.get("unconfirmed") or [], ["kind", "detail"]), empty="None.")
+    st.markdown("**Daily archive**")
+    _table(
+        _df(
+            d.get("archive") or [],
+            ["table", "archived_to", "rows", "last_status", "last_at", "manifest_sha256"],
+        ),
+        empty="Not archived yet.",
+    )
+    st.markdown("**Masking windows**")
+    _table(
+        _df(
+            ms.get("windows") or [], ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"]
+        ),
+        empty="Masking hasn't been turned off.",
+    )
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    _download(
+        button_row("audit-integrity-dl"),
+        "Download JSON",
+        lambda: m.audit_download("integrity", {}, "json"),
+        f"gaia_audit_integrity_{stamp}.json",
+        "application/json",
+        key="audit_integrity_dl",
+        icon=":material/download:",
+    )
+
+
+def audit_screen() -> None:
+    m = _model()
+    _header(
+        "Admin",
+        "Audit",
+        "Who did what, when, and through which channel. Times are UTC. The audit log never shows data values.",
+    )
+    if not m.can_audit():
+        with contextlib.suppress(PermissionError):
+            m.audit_view("changes", {})  # writes the denied:audit_view row
+        st.info("Only auditors and admins see the audit log.")
+        return
+    if m.read_only():
+        st.html('<span class="gaia-ro">Read only</span>')
+    f = _audit_filters(m)
+    sources = m.audit_sources()
+    labels = [*sources.values(), "Integrity"]
+    pick = st.segmented_control("Show", labels, default=labels[0], key="audit_src") or labels[0]
+    if pick == "Integrity":
+        _audit_integrity(m)
+        return
+    src = next(k for k, v in sources.items() if v == pick)
+    _audit_source(m, src, pick, f)
+
+
 SCREEN_FNS = {
     "Home": home,
     "Run": run_screen,
@@ -5126,6 +5530,7 @@ SCREEN_FNS = {
     "Mapping workbench": mapping_workbench,
     "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
+    "Audit": audit_screen,
     "Settings": settings,
     "Help": help_screen,
 }
@@ -5154,7 +5559,7 @@ NAV = {  # D-096: outcome first; Build follows engagement order
         ("KPI library", ":material/monitoring:"),
     ],
     "Browse": [("Asset", ":material/table_chart:")],
-    "Admin": [("Settings", ":material/tune:"), ("Help", ":material/help:")],
+    "Admin": [("Audit", ":material/policy:"), ("Settings", ":material/tune:"), ("Help", ":material/help:")],
 }
 TITLES = {"Asset": "Tables", "Mapping workbench": "Mapping", "Quality": "Data quality"}
 
@@ -5168,6 +5573,9 @@ def _sidebar(m: AppModel) -> None:
             + "</div>",
             unsafe_allow_html=True,
         )
+        if m.read_only():
+            st.caption("Auditor: read only. Nothing can be changed from this account.")
+            return
         from gaia.ui.intent import focus_switcher
 
         focus_switcher(m)
@@ -5207,17 +5615,34 @@ def _page(m: AppModel) -> None:
         st.error(_err(e))
         return
     _sidebar(m)
+    # The default page is served at "/" only, so a read-only user's Audit page gets a landing that
+    # forwards to it and keeps /audit routable.
+    home = "" if m.read_only() else "Home"
     nav: dict[str, list[Any]] = {}
     for group, pages in NAV.items():
         for name, icon in pages:
-            if name not in visible:
+            # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
+            hidden = name == "Audit" and name not in visible
+            if name not in visible and not hidden:
                 continue
             PAGES[name] = st.Page(
                 SCREEN_FNS[name],
                 title=TITLES.get(name, name),
                 icon=icon,
                 url_path=name.lower().replace(" ", "-"),
-                default=name == "Home",
+                default=name == home,
+                visibility="hidden" if hidden else "visible",
             )
             nav.setdefault(group, []).append(PAGES[name])
+    if not home and "Audit" in PAGES:
+        nav.setdefault("Admin", []).insert(
+            0,
+            st.Page(
+                lambda: st.switch_page(PAGES["Audit"]),
+                title="Start",
+                url_path="start",
+                default=True,
+                visibility="hidden",
+            ),
+        )
     st.navigation(nav, expanded=True).run()  # show every page; the default hides past 10

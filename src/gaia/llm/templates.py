@@ -51,6 +51,12 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "target_draft": (1, TargetDraftResponse),
 }
 
+
+def versioned(purpose: str) -> str:
+    """``purpose.vN`` with the template's declared version, for ``proposed_by`` and AI actor names (D-149)."""
+    return f"{purpose}.v{REGISTRY[purpose][0]}"
+
+
 GUARDRAIL = (
     "Use only the evidence provided. If you are unsure, lower your confidence and ask a question for the "
     "owner. Do not invent tables or columns."

@@ -80,6 +80,7 @@ def grant_script(
         ]
     lines += ["", *audit_schema_grants(cfg, principal, app_principal)]
     lines += ["", *phi_store_section(cfg, principal, app_principal, state_grants)]
+    lines += ["", *auditor_section(cfg)]
     lines += [
         "",
         "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
@@ -170,6 +171,7 @@ def phi_store_section(
     """Section 1c (D-126): GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
     and export logs), so only GAIA's principals, the audit admins and the data viewer group read it."""
     state = quote_name(cfg.state.catalog, cfg.state.schema_)
+    # the auditor group is never kept: it reads nothing in GAIA's schema directly (section 1d)
     keep = {p for p in (principal, app_principal, cfg.audit.admin_group, cfg.privacy.data_viewer_group) if p}
     out = [
         "-- 1c. GAIA's schema is a PHI store (D-126): masked profiles, failing-row samples, code lists, the access",
@@ -223,6 +225,49 @@ def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[st
     return out
 
 
+def _archive_volume(cfg: GaiaConfig, principal: str) -> list[str]:
+    """The daily archive's volume (D-151): the job principal writes it, the audit admins read it."""
+    a = cfg.audit
+    if a.archive_path.strip():
+        return [
+            f"-- Daily archive (D-151): written to {a.archive_path}; give {principal} write access there."
+        ]
+    cat, sch = a.audit_schema.split(".") if a.audit_schema else (cfg.state.catalog, cfg.state.schema_)
+    vol = quote_name(cat, sch, "gaia_archive")
+    sp = _principal(principal)
+    out = [
+        f"-- Daily archive (D-151): gaia-core-setup creates the volume {cat}.{sch}.gaia_archive; the archive job",
+        "-- writes JSONL files and manifests there. Run the two volume grants after setup has created it.",
+        f"GRANT CREATE VOLUME ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+        f"GRANT READ VOLUME, WRITE VOLUME ON VOLUME {vol} TO {sp};",
+    ]
+    if a.admin_group:
+        out.append(f"GRANT READ VOLUME ON VOLUME {vol} TO {_principal(a.admin_group)};")
+    return out
+
+
+def auditor_section(cfg: GaiaConfig) -> list[str]:
+    """Section 1d (D-144): auditors get no direct table access. Raw evidence rows carry values (before/after
+    of rules and code lists, drift values), which the app and the evidence pack redact; and an auditor's own
+    login couldn't write the export log the CLI requires. Auditors use the app, whose principal reads and logs."""
+    a = cfg.audit
+    out = [
+        "-- 1d. Auditors (D-144) work in the app (Audit screen, downloads, evidence packs): the app's principal",
+        "--     reads the evidence tables, withholds values and writes the access and export log rows. They get no",
+        "--     SELECT here: raw evidence rows hold values. `gaia audit export` / `gaia audit pack` against a",
+        "--     workspace are run by an audit admin (or the job principal), not under an auditor's login.",
+    ]
+    if not a.auditor_group:
+        return out
+    grp = _principal(a.auditor_group)
+    home = (cfg.state.catalog, cfg.state.schema_)
+    audit = tuple(a.audit_schema.split(".")) if a.audit_schema else home
+    out.append(f"--     Remove any earlier direct read by {a.auditor_group}:")
+    for cat, sch in sorted({home, audit}):
+        out.append(f"REVOKE SELECT ON SCHEMA {quote_name(cat, sch)} FROM {grp};")
+    return out
+
+
 def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | None) -> list[str]:
     """Section 1b (D-105): GAIA adds and reads audit rows but can't change, delete or unprotect them."""
     a = cfg.audit
@@ -230,6 +275,7 @@ def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | No
         return [
             "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
             "--     audit.admin_group (D-105).",
+            *_archive_volume(cfg, principal),
         ]
     cat, sch = a.audit_schema.split(".")
     owner = _principal(a.admin_group)
@@ -256,6 +302,7 @@ def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | No
         "-- No MODIFY here: MODIFY would let GAIA change rows or turn off delta.appendOnly. If the workspace rejects",
         "-- INSERT (a newer, fine-grained privilege), grant MODIFY instead and treat appendOnly as a guard rail only.",
         f"-- gaia-core-setup hands each audit table to {a.admin_group} after creating it.",
+        *_archive_volume(cfg, principal),
     ]
     return lines
 

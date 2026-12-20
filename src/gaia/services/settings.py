@@ -7,6 +7,7 @@ version of each section is merged over the file whenever a job, the CLI or the a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any
@@ -58,10 +59,26 @@ def saved(store: StateStore) -> dict[str, dict[str, Any]]:
 
 
 def effective(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
-    """``cfg`` with the app's saved settings applied. A store that can't be read yet leaves ``cfg`` as is."""
+    """``cfg`` with the app's saved settings applied, and masking from the masking-off windows (D-150). A store
+    that can't be read yet leaves ``cfg`` as is."""
+    from gaia.services import masking_window
+
+    with contextlib.suppress(Exception):  # before setup, or unreadable: the file's settings still work
+        cfg = with_overrides(cfg, saved(store))
     try:
-        return with_overrides(cfg, saved(store))
-    except Exception:  # before setup, or unreadable: the file's settings still work
+        return masking_window.apply(cfg, store)
+    except Exception:  # masking stays on (fail closed)
+        out = cfg.model_copy(deep=True)
+        out.privacy.mask_pii = True
+        return out
+
+
+def _masked(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
+    from gaia.services import masking_window
+
+    try:
+        return masking_window.apply(cfg, store)
+    except Exception:
         return cfg
 
 
@@ -167,7 +184,7 @@ def save(
     after = {**before, **values}
     _write(store, section, after, actor, note)
     _audit(store, actor, section, "update", before, after, note)
-    return new_cfg
+    return _masked(new_cfg, store)
 
 
 def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None, note: str = "") -> None:
@@ -222,7 +239,7 @@ def revert(
     before = current.get(section, {})
     _write(store, section, target, actor, note or f"reverted to version {version}")
     _audit(store, actor, section, "revert", before, target, note)
-    return new_cfg
+    return _masked(new_cfg, store)
 
 
 # -- Scope that waits for grants -----------------------------------------------------------------------

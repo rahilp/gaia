@@ -10,6 +10,7 @@
 | `gaia-core-infer-meanings` | After profile | Columns the model couldn't answer are `ai_failed`; columns past the token budget are `pending_ai`. Both are retried on the next run. It then drafts one description per table that has none (`descriptions_drafted`, `description_calls` in the run stats); a table the model didn't answer is drafted on the next run. |
 | `gaia-core-publish` | On approval and every 15 minutes | Failed writes keep the item `approved` with `publish_error` and retry next sweep. Approved table descriptions are written with `COMMENT ON TABLE` (needs `MODIFY` or ownership; the grant script gives `MODIFY` on in-scope schemas). A table whose comment someone else wrote keeps it: the description stays `approved` with a "kept the existing comment" `publish_error` and `kept_existing` in the stats, unless `descriptions.overwrite_existing` is on. Every write is in `gaia_audit_log` (`entity_type = table_description`) with the comment before and after. |
 | `gaia-core-drift` | Daily | Each drift creates a proposal for the owner: keep the change (approve) or restore (reject). |
+| `gaia-core-audit-archive` | Daily 06:30 UTC | Writes newly sealed rows, the seals and profile/KPI history to the archive (D-151) and ends any expired masking window. `count_mismatch` means a sealed table holds a different number of rows than its seals counted: run `gaia audit-verify`, find the cause, then re-run. A write error names the path: check the volume (or `audit.archive_path`) exists and the job principal can write it. Nothing is purged until it is archived. |
 | `gaia-core-audit-verify` | Nightly 05:30 UTC | Run `gaia audit-verify` for the findings; each names the table and what changed. Find the cause first (platform audit log, `DESCRIBE HISTORY`). An admin then runs `gaia audit-ack <id> --reason ... --as you@x --groups <admin group>`. Nothing new is sealed until every finding is fixed or acknowledged. |
 
 ## Quality jobs
@@ -53,8 +54,11 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 
 ## Audit evidence, legal hold and archives
 
-- **Retention.** Audit, AI-call, run, run-event, settings, seal, drift, profile-history, KPI-observation-history and
-  mapping-project-version tables keep 6 years of Delta history (D-106, D-138). For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
+- **Retention.** Every evidence table keeps 6 years of Delta history (D-106, D-138): the append-only ones
+  (`gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`, `gaia_role_history`, `gaia_access_log`,
+  `gaia_export_log`, `gaia_app_logs`, `gaia_archive_log`, `gaia_masking_windows`, `gaia_audit_seals`), the status
+  boards `gaia_runs` and `gaia_drift_events`, and the profile-history, KPI-observation-history and
+  mapping-project-version tables. For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
   <n> days', 'delta.deletedFileRetentionDuration' = 'interval <n> days')`.
 - **Tamper check.** `gaia audit-verify [--no-seal]` checks every seal, platform history, table properties and
   archives (D-103, D-104); `gaia audit-seal` seals without checking. Keep the latest seal hash from the job output
@@ -76,7 +80,9 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
   recorded as unverified (D-110).
 - **Separate audit schema (D-105).** For an existing install: stop the app and jobs; run grant script section 1b
   (`audit.audit_schema` and `audit.admin_group` set in gaia.yaml); `CREATE TABLE <audit>.<t> DEEP CLONE <gaia>.<t>`
-  for `gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`, `gaia_audit_seals`; redeploy; run
+  for every append-only table that exists (`gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`,
+  `gaia_role_history`, `gaia_access_log`, `gaia_export_log`, `gaia_app_logs`, `gaia_archive_log`,
+  `gaia_masking_windows`, `gaia_audit_seals`: the list is `evidence.APPEND_ONLY_TABLES`); redeploy; run
   `gaia-core-setup` (it hands the tables to the admin group); keep the old tables. The next check reports each
   moved table as re-created (`table_recreated`); an admin accepts each once. If setup reports it couldn't hand
   a table over (`secure_failed` in the audit log), an admin runs `ALTER TABLE ... OWNER TO <admin group>`. Later
@@ -134,6 +140,71 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to slice 5 (auditor tooling, app logs, masking windows, daily archive)
+
+1. **Order.** Deploy the new code, run `gaia-core-setup` before the app takes traffic (core migration 0013 adds
+   `gaia_app_logs`, `gaia_archive_log`, `gaia_masking_windows` and two access-log columns; audit tables in a
+   separate audit schema must be migrated by a member of `audit.admin_group`), then the module setup jobs. Until
+   setup has run, logs go to stderr only, masking can't be turned off, and the archive job does nothing.
+2. **Masking.** `privacy.mask_pii` is no longer a switch: masking is on. If gaia.yaml or a saved setting had it
+   off, setup records that it is ignored; an admin who needs values unmasked opens a masking-off window (above).
+3. **Archive.** On Databricks core setup creates the volume `gaia_archive` in the audit schema (or GAIA's). Re-run
+   the grant script (section 1b): the job principal gets read and write on it, the admin group read. To archive
+   elsewhere set `audit.archive_path` and give the job principal write access there. Deploy core to get the
+   `gaia-core-audit-archive` job. History purge now deletes only archived rows, so run the archive once before the
+   next nightly verify if you expect a purge.
+4. **Auditors.** Grant the `auditor` role (Settings → Roles, scope `*`, reason required) to each auditor; they
+   must hold no other role. Auditors work in the app (Audit screen, downloads, evidence packs): the app's
+   principal reads the tables, withholds values and writes the access and export log rows. Auditors get no
+   direct SELECT: raw evidence rows hold values (rule parameters, code lists, drift values). If an earlier
+   setup gave `audit.auditor_group` SELECT, grant script section 1d (and 1c) revokes it. `gaia audit export` and
+   `gaia audit pack` against a workspace are run by an audit admin or the job principal.
+5. **Identity.** Principals with `@` are now stored in lower case. Roles in gaia.yaml match case-insensitively;
+   history rows written before keep their original case.
+6. **Logs.** `logs.level` (default INFO) is what is shipped to `gaia_app_logs`; `logs.console_level` (default
+   WARNING) is what goes to stderr; set `GAIA_LOG_LEVEL=DEBUG` on a job or the app to see more for one run.
+
+## Auditors
+
+- **Give access.** Settings → Roles → add `auditor` with scope `*` and a reason. The person sees Audit, Review item
+  (status, history and the evidence pack, no values) and Help, and can change nothing.
+- **Lock out an auditor.** Settings → Roles → revoke `auditor` with a reason (they have no table grants of
+  their own; section 1d revokes any old `audit.auditor_group` read). The revoke is in
+  `gaia_role_history`; their views stay in `gaia_access_log`.
+- **Export.** Auditors: Audit screen → CSV or JSON on each tab (every download is in the export log). On a
+  workspace the CLI is for audit admins (an auditor's own login has no table access):
+  `gaia audit export --out DIR [--source changes|access|exports|ai_calls|runs|denials|exceptions|app_logs|integrity]
+  [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--actor ...] [--action approve|platform:*] [--item TYPE:ID]
+  [--format jsonl|csv|json]`. `DIR/manifest.json` lists each file's sha256; the export log records every file.
+- **Evidence pack.** Review item → Evidence pack, or `gaia audit pack <item_type> <item_id> --out pack.zip`.
+  `manifest.json` in the zip lists each file's sha256; `verify/row_hashes.json` shows GAIA's stored and
+  recomputed hash for every row it draws on and the seal covering it.
+
+## Sending logs to a SIEM
+
+The SIEM copy is the table `gaia_app_logs` (one row per record at `logs.level` and above, default INFO;
+append-only, kept 6 years). Pull it with a scheduled query from the SIEM (by `logged_at`, which is UTC), or
+forward the daily archive's `gaia_app_logs/date=.../*.jsonl` files from the archive volume. GAIA's jobs run on
+serverless compute and the app is a Databricks App: neither has cluster log delivery, so don't plan on
+forwarding stderr. Stderr carries JSON lines (`ts` in UTC, `level`, `logger`, `message`, `run_id`, `actor`,
+`session_id`, `request_id`, `correlation_id`, `channel`, `process`) at `logs.console_level` and above only
+(default WARNING), visible in the run and app logs; lines marked `"shipped": false` are records that couldn't
+be written to the table. Cluster log delivery applies only if you move a job to a classic job cluster. The
+audit log itself is best pulled from the daily archive files or with `gaia audit export --format jsonl`.
+
+## Restoring and checking the archive
+
+- **Check.** `gaia audit archive-verify <archive root or a manifest>` re-hashes every file against its manifest and
+  the manifest against its `.sha256`, recomputes each line's `row_hash`, checks the manifests chain together, and
+  (with access to GAIA's tables) that each manifest is in `gaia_archive_log` and its seal in `gaia_audit_seals`.
+  Exit code 1 means a problem; each is named. Locally: `.gaia/archive` next to the state file.
+- **Layout.** `<root>/<table>/date=YYYY-MM-DD/<batch>.jsonl` (one stored row per line, as GAIA hashed it) and
+  `<root>/_manifests/<batch>.json` plus `.sha256`.
+- **Restore.** Verify first. Then load the files into a new table, never into the live one:
+  `CREATE TABLE <cat>.<sch>.<table>__restored AS SELECT * FROM read_files('<root>/<table>/', format => 'json')`,
+  and compare row counts with the manifests. Time columns are UTC ISO text. The archive is evidence; GAIA itself
+  never reads it back.
+
 ## GAIA's tables hold PHI
 
 GAIA's own tables are treated as a PHI store (D-126), even with masking on.
@@ -165,8 +236,14 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   3. Re-draft pipelines that have quarantine rules, review and approve the new code version (it adds retention
      properties and `governance/quarantine.sql`), and redeploy.
   4. Give business reviewers the `data_viewer` role if they need to see sample values.
-- **Masking off.** `privacy.mask_pii: false` stores and shows raw values to data viewers. A required reason and a
-  visible banner come in slice 5; until then, turn it off only with the privacy officer's written approval.
+- **Masking off (D-150).** Only an admin, in Settings → Privacy → Masking, with a reason and a length (default 24
+  hours, at most `privacy.masking_off_max_hours`). While it is off, every page shows a banner with the end time,
+  raw values are stored and shown to data viewers, and access rows and runs carry the window's id. It turns back
+  on by itself at the end time, or when an admin turns it on. `mask_pii: false` in gaia.yaml is ignored (core setup
+  audits it once as `masking_override_ignored`). To forbid it for a healthcare customer, set
+  `privacy.allow_masking_off: false` in gaia.yaml and redeploy. Who turned it off and why:
+  `SELECT * FROM gaia_masking_windows ORDER BY recorded_at`, or Audit → Integrity. Get the privacy officer's
+  written approval before turning it off in production.
 
 ## Review app
 
@@ -176,9 +253,10 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
 
 - The app records who did what from `X-Forwarded-Email` (auth method `databricks_headers`) but reads GAIA's
   tables and customer data as its own service principal; the user's token is used only to list their groups.
-  Databricks' own logs therefore show the app, not the person, for data the app reads. GAIA's access log
-  (slice 3) will record who viewed sample data. If the app says there is no signed-in user, open it through its
-  Databricks App URL; each such refusal is logged once per session.
+  Databricks' own logs therefore show the app, not the person, for data the app reads; GAIA's access log
+  (`gaia_access_log`) records who was shown sample data. The app needs `X-Forwarded-Email` (D-149): a request
+  without it is refused ("open it through its Databricks App URL"), and each such refusal is logged once per
+  session. Names are stored in lower case.
 - Deploy every module bundle together with the app: the app passes `requested_by` and `correlation_id` to each
   job, and a job deployed before D-112 doesn't define them (the app then starts it without them).
 - Cancel on the Run screen stops only that run's Databricks run. A record without one (CLI runs, older records)
@@ -227,6 +305,10 @@ deployed by someone else than core: add that deployer too. Once the check has re
 that access is a `platform_check_unavailable` finding.
 
 ## Where to look
+
+- **Audit screen** (admins and auditors): every source below, filtered and downloadable, values withheld.
+- `gaia_app_logs`: the app's, CLI's and jobs' log records (JSON fields as columns), 6 years (D-148).
+- `gaia_masking_windows`: every masking-off window; `gaia_archive_log`: every archive batch per table.
 
 - `gaia_runs`: every job run, its stats and error, plus `requested_by`, `channel`, `correlation_id`,
   `parameters_json`, `platform_run_id` (the Databricks run) and `config_hash` (D-112).

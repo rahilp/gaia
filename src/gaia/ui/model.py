@@ -7,6 +7,7 @@ attributed to the signed-in user; module screens exist only for modules register
 from __future__ import annotations
 
 import functools
+import hashlib
 import inspect
 import json
 import logging
@@ -52,9 +53,11 @@ SCREENS = [
     "Mapping workbench",
     "Pipelines",
     "KPI library",
+    "Audit",
     "Settings",
     "Help",
 ]
+AUDITOR_SCREENS = ["Audit", "Review item", "Help"]
 MODULE_SCREENS = {
     "Quality": "quality",
     "Mapping workbench": "mapping",
@@ -309,6 +312,29 @@ VALUES_UNLOGGED = "Couldn't record this view, so its values are hidden. An admin
 _RAW_VALUE_COLS = frozenset(
     {"dryrun_samples_json", "variants_json", "evidence_json", "files_json", "diff_text"}
 )
+
+
+def _auditor_safe(obj: Any, key: str = "") -> Any:
+    """An auditor's copy of an item (D-144): value keys emptied, quoted literals in code replaced. Types stay,
+    so the page renders as usual."""
+    from gaia.domain.redact import VALUE_KEYS, _is_code
+
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            name = str(k).lower()
+            if name in VALUE_KEYS and v not in (None, "", [], {}):
+                out[k] = [] if isinstance(v, list | tuple) else {} if isinstance(v, dict) else "<withheld>"
+            else:
+                out[k] = _auditor_safe(v, name)
+        return out
+    if isinstance(obj, list | tuple):
+        return [_auditor_safe(x, key) for x in obj]
+    if isinstance(obj, str) and key and _is_code(key) and has_code_literals(obj):
+        return redact_code_literals(obj)
+    return obj
+
+
 HISTORY_COLS = ("version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note")
 CODE_WITHHELD = (
     "Code values are hidden: the quoted values in it need the data_viewer, engineer, owner or admin role."
@@ -336,6 +362,164 @@ def _split(v: Any) -> list[str]:
 
 C = TypeVar("C")
 
+# Every public AppModel method that changes something: refused for auditors, who are read-only (D-144).
+WRITE_ACTIONS = frozenset(
+    {
+        "approve",
+        "reject",
+        "change_item",
+        "retire_item",
+        "reopen_item",
+        "send_to_owner",
+        "ask",
+        "reassign",
+        "bulk_approve",
+        "approve_confident",
+        "start_job",
+        "cancel_job",
+        "start_pipeline_job",
+        "request_pipeline_action",
+        "approve_refresh_history",
+        "set_incident",
+        "assign_incident",
+        "import_rules",
+        "write_rule",
+        "run_for_table",
+        "run_for_tables",
+        "draft_target",
+        "set_project_archived",
+        "generate_code",
+        "revise_join",
+        "add_row_filter",
+        "save_ref_values",
+        "import_target_yaml",
+        "create_mapping_project",
+        "propose_project",
+        "fix_kpi",
+        "withdraw_kpi",
+        "define_kpi",
+        "certify",
+        "save_settings",
+        "reset_settings",
+        "revert_settings",
+        "save_scope",
+        "check_scope_grants",
+        "test_endpoints",
+        "module_action",
+        "import_glossary",
+        "save_term",
+        "delete_term",
+        "save_ownership",
+        "route_to_stewards",
+        "add_role",
+        "remove_role",
+        "propose_business_rule",
+        "draft_business_rules",
+        "regenerate_description",
+        "write_description",
+        "rerun_inference",
+        "turn_masking_off",
+        "turn_masking_on",
+    }
+)
+# Every other public method: reads (the classification test keeps the two lists complete).
+READ_ACTIONS = frozenset(
+    {
+        "approval_exceptions",
+        "approved_names",
+        "asset",
+        "assets",
+        "audit_context",
+        "audit_download",
+        "audit_integrity",
+        "audit_sources",
+        "audit_status",
+        "audit_view",
+        "business_rules",
+        "can_approve_history_loss",
+        "can_audit",
+        "can_bulk",
+        "can_create_mapping_project",
+        "can_define_kpi",
+        "can_describe",
+        "can_download_values",
+        "can_edit_glossary",
+        "can_edit_rules",
+        "can_run_jobs",
+        "can_view_values",
+        "command",
+        "download_dqx",
+        "download_grant_script",
+        "download_mapping_document",
+        "download_pipeline_bundle",
+        "download_rules",
+        "download_text",
+        "drift_for",
+        "evidence_pack",
+        "glossary",
+        "grant_script",
+        "home",
+        "installed",
+        "is_admin",
+        "item",
+        "item_counts",
+        "job_principal",
+        "kpi_columns",
+        "kpi_dims",
+        "kpi_library",
+        "kpi_publishing",
+        "kpi_tables",
+        "last_run",
+        "legal_hold",
+        "mapping_projects",
+        "mapping_source_options",
+        "mapping_sources",
+        "mapping_workbench",
+        "masking_state",
+        "masking_windows",
+        "options",
+        "owner_of",
+        "ownership",
+        "pipeline",
+        "pipeline_code",
+        "pipeline_files",
+        "pipelines",
+        "project",
+        "project_impact",
+        "project_proposals",
+        "project_sources",
+        "propose_status",
+        "quality",
+        "quality_trend",
+        "queue",
+        "read_only",
+        "recent_runs",
+        "reviewers",
+        "roles",
+        "rule_approvals",
+        "rule_tables",
+        "rule_uses",
+        "rules_used_by",
+        "run_timeout",
+        "runnable_jobs",
+        "running_jobs",
+        "running_runs",
+        "scope_preview",
+        "screens",
+        "settings",
+        "settings_history",
+        "setup_done",
+        "steps",
+        "table_columns",
+        "table_description",
+        "table_names",
+        "target_location",
+        "unfinished_candidates",
+        "waiting",
+    }
+)
+READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
+
 
 def _audited_actions(cls: C) -> C:
     """Every public AppModel method runs in an app audit context (unless one is bound already, as under
@@ -345,6 +529,8 @@ def _audited_actions(cls: C) -> C:
         @functools.wraps(fn)
         def method(self: AppModel, *args: Any, **kwargs: Any) -> Any:
             try:
+                if fn.__name__ in WRITE_ACTIONS and self.read_only():
+                    raise self._deny(fn.__name__, "a role other than auditor", READ_ONLY_MESSAGE)
                 if audit_context.current().channel == "system":
                     with audit_context.bind(self.audit_context(audit_context.new_id())):
                         return fn(self, *args, **kwargs)
@@ -431,13 +617,29 @@ class AppModel:
         return items.installed_modules(self.g.store)
 
     def screens(self) -> list[str]:
+        if self.read_only():
+            return list(AUDITOR_SCREENS)
         mods = set(self.installed())
         admin = self.is_admin()
         return [
             s
             for s in SCREENS
-            if (s not in MODULE_SCREENS or MODULE_SCREENS[s] in mods) and (s != "Settings" or admin)
+            if (s not in MODULE_SCREENS or MODULE_SCREENS[s] in mods)
+            and (s not in ("Settings", "Audit") or admin)
         ]
+
+    def read_only(self) -> bool:
+        """An auditor: sees the audit log, changes nothing, never sees values (D-144)."""
+        try:
+            return Role.AUDITOR in self.roles()
+        except Exception:  # no roles table yet
+            return False
+
+    def can_audit(self) -> bool:
+        try:
+            return bool(self.roles() & {Role.AUDITOR, Role.ADMIN})
+        except Exception:
+            return False
 
     def roles(self, asset: str | None = None) -> set[Role]:
         return self.review.roles_for(self.actor, asset)
@@ -662,6 +864,8 @@ class AppModel:
         }
         detail["history"] = [{k: h.get(k) for k in HISTORY_COLS} for h in hist]
         detail["provenance"] = self._provenance(item_type, item_id, row.get("version"))
+        if self.read_only():
+            detail = _auditor_safe(detail)
         return detail
 
     def _provenance(self, item_type: str, item_id: str, version: Any) -> dict[str, Any] | None:
@@ -888,6 +1092,9 @@ class AppModel:
         return key_v, col_v
 
     def _guard_values(self, item_type: str, item_id: str, detail: dict[str, Any]) -> None:
+        from gaia.services import masking_window
+
+        mask = masking_window.refresh(self.g)
         views = self._value_views(item_type, detail)
         if not views:
             return
@@ -914,7 +1121,8 @@ class AppModel:
                     asset_id=v.asset,
                     shown=v.shown,
                     row_count=v.row_count,
-                    masking_on=self.g.cfg.privacy.mask_pii,
+                    masking_on=mask.on,
+                    masking_off_id=None if mask.on else mask.masking_off_id,
                 )
             except AccessLogUnavailable:
                 v.withhold()
@@ -2667,7 +2875,7 @@ class AppModel:
         if not rows:
             return "Not checked yet."
         r = rows[0]
-        when = str(r.get("event_at") or "")[:10]
+        when = str(r.get("event_at") or "")[:10] + " (UTC)"
         after = _loads(r.get("after_json"), {})
         if r.get("action") == "verify_passed":
             accepted = after.get("acknowledged")
@@ -2677,6 +2885,159 @@ class AppModel:
             )
         n = after.get("problems", "some")
         return f"Last check found {n} problem(s) on {when}."
+
+    # -- Audit (auditors and admins, D-144..D-147) ---------------------------------------------------
+    def _audit_guard(self, action: str, entity_id: str = "") -> None:
+        if not self.can_audit():
+            raise self._deny(
+                action, "auditor or admin", "Only auditors and admins see the audit log.", "audit", entity_id
+            )
+
+    def audit_sources(self) -> dict[str, str]:
+        """Source key -> label, in screen order."""
+        from gaia.services import audit_view
+
+        return {k: s.label for k, s in audit_view.SOURCES.items()}
+
+    def _audit_logged(self, entity_id: str, detail: dict[str, Any], rows: int) -> None:
+        """One access row per distinct view in this session (fails closed: nothing shown if it can't be written)."""
+        from gaia.services import masking_window
+
+        st = masking_window.current(self.g)
+        key = json.dumps(detail, sort_keys=True, default=str)
+        access_log.record_view(
+            self.g.store,
+            self.actor,
+            purpose="audit_view",
+            entity_type="audit",
+            entity_id=entity_id,
+            shown=[],
+            row_count=rows,
+            masking_on=st.on,
+            masking_off_id=st.masking_off_id,
+            detail=detail,
+            dedupe_extra=hashlib.sha256(key.encode()).hexdigest(),
+        )
+
+    def audit_view(
+        self,
+        source: str,
+        filters: dict[str, Any] | None = None,
+        page: int = 1,
+        page_size: int = 50,
+        sort: str | None = None,
+        desc: bool = True,
+    ) -> dict[str, Any]:
+        """One page of an audit source, values withheld; the view is logged (purpose ``audit_view``)."""
+        from gaia.services import audit_view
+
+        self._audit_guard("audit_view", source)
+        f = audit_view.AuditFilters.from_dict(filters)
+        pg = audit_view.query(self.g.store, source, f, page=page, page_size=page_size, sort=sort, desc=desc)
+        detail = {
+            "source": source,
+            "filters": f.to_dict(),
+            "page": pg.page,
+            "page_size": page_size,
+            "sort": sort,
+            "desc": desc,
+            "total": pg.total,
+        }
+        self._audit_logged(source, detail, len(pg.rows))
+        return {
+            "rows": pg.rows,
+            "total": pg.total,
+            "page": pg.page,
+            "pages": pg.pages,
+            "columns": pg.columns,
+            "first_at": pg.first_at,
+            "last_at": pg.last_at,
+        }
+
+    def audit_integrity(self) -> dict[str, Any]:
+        """Verify and seal status, findings, unconfirmed changes, archive and masking (logged as a view)."""
+        from gaia.services import audit_view
+
+        self._audit_guard("audit_view", "integrity")
+        out = audit_view.integrity(self.g.store, self.g)
+        self._audit_logged("integrity", {"source": "integrity"}, len(out.get("open_findings") or []))
+        return out
+
+    def audit_download(self, source: str, filters: dict[str, Any] | None = None, fmt: str = "csv") -> bytes:
+        """A whole audit source as CSV or JSON (integrity: JSON only), logged in the export log."""
+        from gaia.services import audit_view
+
+        self._audit_guard("audit_download", source)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        f = audit_view.AuditFilters.from_dict(filters)
+        if source == "integrity":
+            fmt = "json"
+            content = audit_view.to_json(audit_view.integrity(self.g.store, self.g))
+            n = 1
+        else:
+            if fmt not in ("csv", "json"):
+                raise ValueError("download as csv or json")
+            rows = audit_view.rows_all(self.g.store, source, f)
+            content = audit_view.SERIALIZERS[fmt](rows)
+            n = len(rows)
+        return self._export(
+            what=f"audit_{source}",
+            fmt=fmt,
+            file_name=f"gaia_audit_{source}_{stamp}.{fmt}",
+            content=content,
+            items_=[{"type": "audit_query", "source": source, "filters": f.to_dict(), "rows": n}],
+            includes_values=False,
+        )
+
+    def evidence_pack(self, item_type: str, item_id: str) -> bytes:
+        """The item's evidence pack (zip, no values), logged in the export log (D-147)."""
+        from gaia.services import evidence_pack
+
+        self._audit_guard("evidence_pack", f"{item_type}:{item_id}")
+        res = evidence_pack.build(self.g, item_type, item_id, actor=self.actor.name)
+        return self._export(
+            what="evidence_pack",
+            fmt="zip",
+            file_name=res.file_name,
+            content=res.data,
+            items_=[{"type": item_type, "id": item_id, "version": res.manifest["item"]["current_version"]}],
+            includes_values=False,
+        )
+
+    # -- masking off (admins, D-150) -------------------------------------------------------------------
+    def masking_state(self) -> dict[str, Any]:
+        from gaia.services import masking_window
+
+        st = masking_window.refresh(self.g)
+        return {**st.as_dict(), "max_hours": int(self.g.cfg.privacy.masking_off_max_hours)}
+
+    def masking_windows(self, limit: int = 20) -> list[Row]:
+        from gaia.services import masking_window
+
+        self._admin("masking_windows")
+        return masking_window.windows(self.g.store, limit=limit)
+
+    def turn_masking_off(self, reason: str, hours: float | None = None) -> dict[str, Any]:
+        from gaia.services import masking_window
+
+        if not self.is_admin():
+            raise self._deny(
+                "masking_off", "admin", "only admins turn masking off", "settings", "privacy.mask_pii"
+            )
+        st = masking_window.turn_off(self.g, self.actor, reason=reason, hours=hours)
+        masking_window.refresh(self.g, force=True)
+        return st.as_dict()
+
+    def turn_masking_on(self, reason: str = "") -> dict[str, Any]:
+        from gaia.services import masking_window
+
+        if not self.is_admin():
+            raise self._deny(
+                "masking_on", "admin", "only admins change masking", "settings", "privacy.mask_pii"
+            )
+        st = masking_window.turn_on(self.g, self.actor, reason=reason)
+        masking_window.refresh(self.g, force=True)
+        return st.as_dict()
 
     # -- glossary (spec 11.5) ------------------------------------------------------------------------
     def glossary(self) -> list[Row]:

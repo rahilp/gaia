@@ -7,6 +7,7 @@ from ``--config`` and run one job.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -67,19 +68,24 @@ def job_parameters(args: Any) -> dict[str, Any]:
 
 
 def config_fingerprint(g: Gaia) -> tuple[str, str]:
-    """(sha256 of the effective config and settings versions, the settings versions as JSON)."""
+    """(sha256 of the effective config, settings versions and masking window; those versions as JSON). A run
+    that starts while masking is off carries the window id (D-149, D-150)."""
+    from gaia.services import masking_window
     from gaia.services import settings as settings_svc
 
-    versions: dict[str, int] = {}
+    versions: dict[str, Any] = {}
     try:
         versions = {k: int(v.get("version") or 0) for k, v in settings_svc._latest(g.store).items()}
     except Exception as e:  # no settings table yet
         log.debug("no settings versions: %s", e)
+    off = masking_window.current(g).masking_off_id
+    if off:
+        versions["masking_off_id"] = off
     try:
         cfg = g.cfg.model_dump(mode="json")
     except Exception:
         cfg = {}
-    text = json.dumps({"cfg": cfg, "settings": versions}, sort_keys=True, default=str)
+    text = json.dumps({"cfg": cfg, "settings": versions, "masking_off_id": off}, sort_keys=True, default=str)
     return hashlib.sha256(text.encode()).hexdigest(), json.dumps(versions, sort_keys=True)
 
 
@@ -104,6 +110,12 @@ def run_job(
     ctx = audit_context.current()
     correlation = ctx.correlation_id or run_id
     params = dict(params or g.extras.get("job_parameters") or {})  # type: ignore[call-overload]
+    from gaia.services import masking_window
+
+    try:
+        masking_window.refresh(g, force=True)
+    except Exception as e:  # masking stays as configured; the fingerprint still records it
+        log.warning("couldn't read the masking state: %s", scrub_error(e))
     cfg_hash, settings_version = config_fingerprint(g)
     g.store.insert(
         "gaia_runs",
@@ -259,9 +271,20 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
         session_id=None,
     )
     g.extras["job_parameters"] = job_parameters(args)
+    from gaia.services import app_logs
+
+    app_logs.configure(g, process=_job_name(argv))
     if _clean(args.app_principal):
         g.extras["app_principal"] = _clean(args.app_principal)
     return g, args
+
+
+def _job_name(argv: list[str] | None) -> str:
+    """The wheel entry point's name (process field of app logs)."""
+    import sys
+
+    name = (sys.argv[0] if argv is None and sys.argv else "") or "job"
+    return name.rsplit("/", 1)[-1] or "job"
 
 
 def _clean(v: Any) -> str | None:
@@ -271,12 +294,19 @@ def _clean(v: Any) -> str | None:
 
 
 def entry(fn: Callable[..., T]) -> Callable[..., T]:
-    """Wheel entry points: the job's audit context lives for the call only."""
+    """Wheel entry points: the job's audit context lives for the call only. App logs are flushed on the way
+    out (atexit may not run when the platform tears the task down)."""
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> T:
-        with audit_context.bind():
-            return fn(*args, **kwargs)
+        from gaia.services import app_logs
+
+        try:
+            with audit_context.bind():
+                return fn(*args, **kwargs)
+        finally:
+            with contextlib.suppress(Exception):  # never mask the job's own outcome
+                app_logs.flush()
 
     return wrapper
 
@@ -396,6 +426,18 @@ def job_audit_verify(
     return run_job(g, "core", "gaia-core-audit-verify", fn)
 
 
+def job_audit_archive(g: Gaia, *, now: datetime | None = None, root: str | None = None) -> dict[str, Any]:
+    """Daily (D-151): evidence rows since the last archive, as JSONL plus a sealed manifest; and turn masking
+    back on if its window has expired (D-150)."""
+    from gaia.services import archive, masking_window
+
+    def fn(_rid: str) -> dict[str, Any]:
+        masking = masking_window.expire_due(g, now)
+        return {**archive.run(g, actor=_principal(g), now=now, root=root).as_dict(), "masking": masking}
+
+    return run_job(g, "core", "gaia-core-audit-archive", fn)
+
+
 def _purge_history(g: Gaia, now: datetime | None) -> dict[str, int] | str:
     """Profile and KPI-observation history past retention (D-138); skipped under a legal hold."""
     from gaia.services import history
@@ -441,6 +483,13 @@ def audit_verify_main(argv: list[str] | None = None) -> None:
     """``core_audit_verify``: the nightly gaia-core-audit-verify job."""
     g, a = _build(argv)
     print(json.dumps(job_audit_verify(g, seal=not a.no_seal), default=str))
+
+
+@entry
+def audit_archive_main(argv: list[str] | None = None) -> None:
+    """``core_audit_archive``: the daily gaia-core-audit-archive job."""
+    g, _ = _build(argv)
+    print(json.dumps(job_audit_archive(g), default=str))
 
 
 @entry

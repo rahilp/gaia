@@ -129,8 +129,8 @@ def test_kpi_drift_blames_only_changes_after_the_publish(store: Any) -> None:
     assert ev["changed_by"] is None and ev["changed_by_source"] == "unknown"  # Alice's edit predates it
 
 
-def test_observation_purge_is_per_row(store: Any) -> None:
-    from gaia.services import history
+def test_observation_purge_is_per_row(store: Any, tmp_path: Any) -> None:
+    from gaia.services import archive, history
 
     g = gaia(store)
     old = items.now() - timedelta(days=4000)
@@ -140,6 +140,7 @@ def test_observation_purge_is_per_row(store: Any) -> None:
         {"snapshot_id": "s2", "obs_id": "a", "taken_at": items.now()},
     ]
     history.append_observations(g, rows)
+    archive.run(g, actor="test", root=tmp_path, now=items.now() + timedelta(hours=2))
     counts = history.purge(g)
     assert counts[history.OBSERVATIONS] == 1
     left = {(r["snapshot_id"], r["obs_id"]) for r in store.select(history.OBSERVATIONS)}

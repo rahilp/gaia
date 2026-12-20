@@ -141,7 +141,9 @@ def purge(g: Gaia, now: datetime | None = None) -> dict[str, int]:
     """Delete history rows older than the retention setting, keeping the latest row per column of an asset
     (profiles) and per observation; refused while a legal hold is on. Rows go one by one, not whole snapshots:
     a KPI snapshot covers a whole run, and one still-latest observation mustn't keep the rest of it. One
-    ``history_purge`` audit row with the counts."""
+    ``history_purge`` audit row with the counts. Only rows the daily archive has copied are deleted (D-151):
+    older ones not yet archived are kept and counted as ``<table>:kept_unarchived``."""
+    from gaia.services import archive
     from gaia.services.retention import legal_hold_on
 
     if legal_hold_on(g):
@@ -152,18 +154,24 @@ def purge(g: Gaia, now: datetime | None = None) -> dict[str, int]:
     for table, key in ((PROFILES, "asset_id"), (OBSERVATIONS, "obs_id")):
         if not _has(g, table):
             continue
+        archived_to = archive.watermark(g.store, table) or ""
         rows = g.store.select(table)
         keep = _latest(rows, key)
+        kept_unarchived = 0
         by_snap: dict[str, list[Row]] = {}
         for r in rows:
             by_snap.setdefault(str(r["snapshot_id"]), []).append(r)
         n = 0
         for sid, snap in sorted(by_snap.items()):
-            old = [
+            due = [
                 r
                 for r in snap
                 if (canonical_time(r.get("taken_at")) or "") < cutoff and (sid, str(r.get(key))) not in keep
             ]
+            old = [
+                r for r in due if archived_to and (canonical_time(r.get("recorded_at")) or "") <= archived_to
+            ]
+            kept_unarchived += len(due) - len(old)
             if not old:
                 continue
             if len(old) == len(snap):
@@ -172,6 +180,8 @@ def purge(g: Gaia, now: datetime | None = None) -> dict[str, int]:
             for k in sorted({str(r.get(key)) for r in old}):
                 n += int(g.store.delete(table, {"snapshot_id": sid, key: k}) or 0)
         counts[table] = n
+        if kept_unarchived:
+            counts[f"{table}:kept_unarchived"] = kept_unarchived
     if any(counts.values()):
         items.audit(
             g.store,

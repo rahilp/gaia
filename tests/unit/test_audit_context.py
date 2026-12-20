@@ -138,6 +138,7 @@ def test_old_rows_still_verify_after_0010(monkeypatch) -> None:
         "0010_audit_context",
         "0011_access_export_log",
         "0012_slice4_lineage_writes",
+        "0013_audit_tooling",
     ]
     res = audit_chain.verify(s, lag=LAG)
     assert res.ok, res.findings

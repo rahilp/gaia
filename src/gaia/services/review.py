@@ -72,6 +72,9 @@ class ReviewService:
                 asset is None or any(fnmatch.fnmatch(str(asset).lower(), p.lower()) for p in d.tables)
             ):
                 out.add(Role.OWNER)
+        # The auditor role is read-only and overrides every other role, a steward's owner role included (D-144)
+        if Role.AUDITOR in out:
+            return {Role.AUDITOR}
         return out
 
     def _roles_ok(self, actor: Actor, row: Row, item_type: str, action: str) -> tuple[bool, str, set[Role]]:

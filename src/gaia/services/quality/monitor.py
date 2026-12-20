@@ -14,7 +14,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import IncidentExplanation
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity, mask_rule_params
@@ -343,7 +343,7 @@ def monitor(
                             asset,
                             schema,
                             drafts,
-                            proposed_by=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+                            proposed_by=f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
                             owner=str(inc["assignee"]),
                             stats=ds,
                             actor_type=ActorType.AI,

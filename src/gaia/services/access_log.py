@@ -104,12 +104,28 @@ def record_view(
     shown: list[Shown],
     row_count: int,
     masking_on: bool,
+    masking_off_id: str | None = None,
+    detail: dict[str, Any] | None = None,
+    masked: bool | None = None,
+    dedupe_extra: Hashable = None,
     dedupe: SessionDedupe = DEDUPE,
 ) -> str | None:
-    """Log that ``actor`` was shown values. Returns the new row's id, or None if this session already
-    logged it. Raises ``AccessLogUnavailable`` when the row can't be written: the caller withholds values."""
+    """Log that ``actor`` was shown values (or, for ``audit_view``, opened the audit log). Returns the new row's
+    id, or None if this session already logged it. Raises ``AccessLogUnavailable`` when the row can't be
+    written: the caller withholds values. ``masking_off_id``: the window masking was off under (D-150);
+    ``detail``: what was asked for (audit views: source and filters); ``masked`` overrides the computed flag."""
     name = _name(actor)
-    key = (_session_key(), name.lower(), entity_type, str(entity_id), purpose)
+    # a view under a different masking state is a new view (D-150)
+    key = (
+        _session_key(),
+        name.lower(),
+        entity_type,
+        str(entity_id),
+        purpose,
+        dedupe_extra,
+        bool(masking_on),
+        masking_off_id,
+    )
     if dedupe.seen(key):
         return None
     row: dict[str, Any] = {
@@ -125,13 +141,16 @@ def record_view(
         "columns_json": json.dumps(
             [{"column": s.column, "masked": s.masked, "sensitive": s.sensitive} for s in shown]
         ),
-        "masked": bool(shown) and all(s.masked for s in shown),
+        "masked": (bool(shown) and all(s.masked for s in shown)) if masked is None else masked,
         "masking_on": masking_on,
         "row_count": int(row_count),
+        "masking_off_id": masking_off_id,
+        "detail_json": json.dumps(detail, sort_keys=True, default=str) if detail is not None else None,
     }
     try:
         if not store.table_exists(ACCESS_LOG):
             raise AccessLogUnavailable("the access log doesn't exist yet: finish setup (core migration 0011)")
+        row = evidence.known_columns(store, ACCESS_LOG, {k: v for k, v in row.items() if v is not None})
         store.insert(ACCESS_LOG, [evidence.stamp(store, ACCESS_LOG, row)])
     except AccessLogUnavailable:
         raise

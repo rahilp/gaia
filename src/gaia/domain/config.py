@@ -60,7 +60,11 @@ class PrivacyConfig(BaseModel):
     send_samples: bool = True
     max_sample_values: int = Field(default=20, le=20)
     max_value_chars: int = 200
+    # The baseline only: masking is on unless an admin turns it off for a time-limited window with a reason
+    # (D-150); mask_pii: false here or in saved settings is ignored.
     mask_pii: bool = True
+    masking_off_max_hours: int = Field(default=24, ge=1, le=168)
+    allow_masking_off: bool = True  # deploy-time only: false blocks turning masking off at all
     # Tag keys or values that mark a column sensitive; class.* and gaia_pii are always honored (D-118).
     honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive", "phi"])
     # Group that may read GAIA's PHI copies (quarantine tables, GAIA's schema): grant script sections 1c, 8.
@@ -304,6 +308,11 @@ class AuditConfig(BaseModel):
     reconcile_since: str = ""  # ISO time: item / audit reconciliation starts here; "" = everything (D-116)
     # Profile and KPI-observation history (not evidence): kept this long, the latest snapshot always (D-138).
     history_retention_days: int = Field(default=2190, ge=30, le=3650)
+    # Daily archive (D-151): "" = the gaia_archive volume in the audit (or GAIA's) schema on Databricks,
+    # .gaia/archive next to the state file locally.
+    archive_path: str = ""
+    archive_grace_hours: int = Field(default=1, ge=0, le=48)  # history tables: archived up to now minus this
+    auditor_group: str = ""  # read-only auditor group for the grant script, section 1d (D-144)
 
     @field_validator("audit_schema")
     @classmethod
@@ -321,7 +330,22 @@ class AuditConfig(BaseModel):
             )
         if "`" in self.admin_group:
             raise ValueError("audit.admin_group can't contain backticks")
+        if "`" in self.auditor_group:
+            raise ValueError("audit.auditor_group can't contain backticks")
         return self
+
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+
+class LogsConfig(BaseModel):
+    """Structured app logs (D-148): JSON lines on stderr and shipped to gaia_app_logs."""
+
+    level: LogLevel = "INFO"  # shipped to gaia_app_logs
+    console_level: LogLevel = "WARNING"  # stderr; GAIA_LOG_LEVEL overrides
+    ship: bool = True
+    batch_size: int = Field(default=100, ge=1, le=1000)
+    flush_seconds: float = Field(default=5.0, ge=0.5, le=60)
 
 
 class Domain(BaseModel):
@@ -340,7 +364,7 @@ class OwnershipConfig(BaseModel):
 
 class RoleGrant(BaseModel):
     principal: str
-    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer"]
+    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer", "auditor"]
     scope: str = "*"
 
 
@@ -364,6 +388,7 @@ class GaiaConfig(BaseModel):
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
+    logs: LogsConfig = Field(default_factory=LogsConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -391,7 +416,8 @@ EDITABLE: dict[str, set[str] | None] = {
         "cost_per_1k_input",
         "cost_per_1k_output",
     },
-    "privacy": {"send_samples", "mask_pii", "max_sample_values", "honor_platform_pii_tags"},
+    # mask_pii is not here: masking goes off only through a time-limited window with a reason (D-150)
+    "privacy": {"send_samples", "masking_off_max_hours", "max_sample_values", "honor_platform_pii_tags"},
     "review": None,
     "ownership": None,
     "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
@@ -446,6 +472,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "databricks": {"notify_webhook", "app_url"},
     # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105)
     "audit": {"legal_hold"},
+    "logs": {"level", "console_level"},
 }
 # Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.
 SECRET_FIELDS = {("databricks", "notify_webhook"), ("quality", "notify_webhook")}

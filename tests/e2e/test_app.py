@@ -160,8 +160,8 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     job_setup(g, "semantics")
     job_setup(g, "pipelines")
     visible = AppModel(g, ENGINEER).screens()
-    assert visible == [s for s in screens.SCREEN_FNS if s != "Settings"]
-    for name in [*visible, "Settings"]:
+    assert visible == [s for s in screens.SCREEN_FNS if s not in ("Settings", "Audit")]
+    for name in [*visible, "Settings", "Audit"]:
         at = AppTest.from_function(_screen, args=(name,), default_timeout=180)
         at.session_state["item"] = ("column_meaning", item["meaning_id"])
         at.run()

@@ -26,7 +26,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import KPIDifferencesResponse, KPIFormulaResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.llm.gateway import AIFailed, BudgetExceeded, embed_logged
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.readers.kpi_sql import KPIObservation, extract_observations
 from gaia.readers.sql_mask import mask_sql_literals
 from gaia.services import history as obs_history
@@ -491,7 +491,7 @@ def write_candidate(
         "confidence": 0.0,
         "evidence_json": items.dumps(evidence),
         "rationale": None,
-        "proposed_by": f"ai:{PURPOSE}.v1",
+        "proposed_by": f"ai:{versioned(PURPOSE)}",
         "proposed_at": items.now(),
         "assigned_role": Role.OWNER.value,
         "assigned_to": _owner(g, c.base_asset),

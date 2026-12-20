@@ -29,9 +29,15 @@ def _principal(g: Any) -> str:
         return "gaia-job"
 
 
+def _norm(name: str) -> str:
+    """An email-style principal in lower case, so one person has one id (D-149)."""
+    name = (name or "").strip()
+    return name.lower() if "@" in name else name
+
+
 def runtime_identity(g: Any) -> Identity:
     """The identity the process authenticated as: the job principal or the CLI user."""
-    name = _principal(g)
+    name = _norm(_principal(g))
     if not on_databricks(g):
         return Identity(Actor(name=name), ac.AUTH_LOCAL, False)
     groups_of = getattr(g.runtime, "current_groups", None)
@@ -70,7 +76,9 @@ def cli_identity(g: Any, as_name: str, groups: str, *, needs_person: bool) -> Id
         return me
     if as_name:
         return Identity(
-            Actor(name=as_name, groups=[x for x in (groups or "").split(",") if x]), ac.AUTH_LOCAL, False
+            Actor(name=_norm(as_name), groups=[x for x in (groups or "").split(",") if x]),
+            ac.AUTH_LOCAL,
+            False,
         )
     if needs_person:
         raise SystemExit("--as is required with the local adapter: say who is deciding.")

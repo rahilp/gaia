@@ -126,6 +126,7 @@ Each of these touches production objects with no audit row:
 - *Fix:* Add an Audit screen for a read-only auditor role, with filters and CSV/JSON download. Add a `gaia audit export` command. Add an evidence pack per item: all versions, events, AI calls, publish fingerprint, drift events and a manifest.
 - *Size:* M
 - *Evidence:* `screens.py:413-420, 1063-1070, 3510-3530`; `cli.py:37-127`
+- *Status:* Done in slice 5 (D-144..D-147): read-only `auditor` role; Audit screen for auditors and admins with eight sources and an integrity view, filters, paging and CSV/JSON downloads, values withheld for everyone and every view logged; `gaia audit export` with a hashed manifest; per-item evidence pack (zip) from Review item and `gaia audit pack`.
 
 **11. Refused actions (permission denials) are never recorded.**
 - *Missing:* Denied clicks show an on-screen error only. Bulk-approve skips and missing-identity refusals are not logged either.
@@ -166,7 +167,7 @@ Each of these touches production objects with no audit row:
 - *Why it matters:* The GAIA schema is an undocumented PHI store (§164.308(a)(1)(ii)(A), §164.310(d)(2), §164.316).
 - *Fix:* Mask sensitive columns at write time. Strip input values from error text. Exclude sample fields from audit rows. Add tags, restricted grants and retention to quarantine tables. Document that the GAIA schema can hold PHI.
 - *Size:* M
-- *Status:* Partly done in slice 3 (D-118..D-127): masking at write time with flags (D-119), scrubbed error text at every stored error site found (D-121, D-127), no samples in audit rows (D-122), quarantine tags, retention and purge in every environment, and the PHI-store grant section (D-126, D-127). Open: quarantine reads are not restricted, because Unity Catalog grants only add access and readers of a pipeline schema inherit read on its quarantine tables (needs a separate quarantine schema or tighter pipeline-schema grants, not verifiable locally); the masking-off reason, banner and time limit (slice 5). Profile and KPI-observation history done in slice 4 (D-138): appended per run, masked like the current profile, re-masked with it, 6-year retention.
+- *Status:* Partly done in slice 3 (D-118..D-127): masking at write time with flags (D-119), scrubbed error text at every stored error site found (D-121, D-127), no samples in audit rows (D-122), quarantine tags, retention and purge in every environment, and the PHI-store grant section (D-126, D-127). Open: quarantine reads are not restricted, because Unity Catalog grants only add access and readers of a pipeline schema inherit read on its quarantine tables (needs a separate quarantine schema or tighter pipeline-schema grants, not verifiable locally). Profile and KPI-observation history done in slice 4 (D-138): appended per run, masked like the current profile, re-masked with it, 6-year retention. Masking-off reason, banner and time limit done in slice 5 (D-150). Still open: the quarantine read restriction.
 
 **15. Approval integrity weaknesses.**
 - *Missing:*
@@ -212,6 +213,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 - *Fix:* A JSON log formatter carrying run, user and correlation IDs, shipped to a governed table or volume with documented retention.
 - *Size:* S
 - *Evidence:* `src/gaia/demo/load.py:311, 336` (the only logging configuration); `src/gaia/llm/backends/databricks.py:54`
+- *Status:* Done in slice 5 (D-148): one logging setup for the app, CLI and jobs; JSON lines with run, user, session, request and correlation ids to stderr (for a SIEM) and to `gaia_app_logs` (append-only, sealed, 6 years), shipped off the request thread, never raising.
 
 **19. Drift can blame the wrong person, and tag drift goes unnoticed.**
 - *Missing:* "Changed by" is simply the most recent table editor and can be GAIA itself, because GAIA publishes as the installer. PII tags are never checked for drift.
@@ -232,6 +234,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 
 *Fix:* Force UTC on warehouse connections and label times "UTC". Require the email header. Store a configuration fingerprint on each run. Require a reason and show a banner when masking is off.
 *Size:* S
+- *Status:* Done in slice 5 (D-149, D-150): UTC sessions and labels, email-only identity in lower case with logged group-lookup failures, the masking window in each run's fingerprint (the fingerprint itself came in slice 2), versioned prompt names, and masking off only through a time-limited window with a reason and banner, marked on every access row.
 
 ---
 
@@ -245,7 +248,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 
 4. **Close the write gaps and AI lineage (gaps 6, 9, 15, 16, 19).** Audit every platform write with attempt and outcome. Link items to their AI call. Add the data manifest to AI calls. Add structured on-behalf and separation-of-duties checks. Always record before values. Fix drift attribution. *About 2-3 weeks.* *Done in slice 4 (D-128 to D-139), with profile and KPI-observation history (D-138). Left (D-139): correlation-id tagging of warehouse queries; to verify on a workspace: the `DESCRIBE HISTORY` reads for write versions and drift attribution, and the staging metric view.*
 
-5. **Auditor tooling and documentation (gaps 10, 18, 20).** Audit screen and auditor role, export command, per-item evidence pack, structured app logs, UTC fixes. Write a new spec section 13.4, "Audit and identity evidence", and correct the runbook. *About 1-2 weeks.*
+5. **Auditor tooling and documentation (gaps 10, 18, 20).** Audit screen and auditor role, export command, per-item evidence pack, structured app logs, UTC fixes. Write a new spec section 13.4, "Audit and identity evidence", and correct the runbook. *About 1-2 weeks.* *Done in slice 5 (D-144 to D-152), with the scheduled daily archive moved here by D-109 (D-151) and the masking-off window (D-150).*
 
 ---
 
@@ -264,3 +267,20 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 | Can an admin override an owner, or one person give both halves of a two-person approval? | **Admin override: allowed but flagged** and shown in an exceptions report. **Both halves by one person: blocked.** |
 | Treat GAIA's own tables as a patient-data store? | **Yes.** Add them to the customer's PHI inventory, restrict access, apply retention, and document it in DECISIONS and the spec. |
 | Where do app logs go, and for how long? | **A governed table or volume in the customer workspace**, kept for the same 6 years. Feed the customer's security monitoring system if they have one. |
+
+---
+
+## 5. What is still open
+
+All five slices are built. These items are not done, or are done but not yet checked on a Databricks workspace:
+
+| Item | Where it stands |
+|---|---|
+| Correlation-id tagging of warehouse queries (gap 1) | Not done (D-139). GAIA's access log names the person; Databricks' own query history shows the app's service principal. |
+| Restricted quarantine reads (gap 14) | Not done. Unity Catalog grants only add access, so readers of a pipeline schema read its quarantine tables; needs a separate quarantine schema or tighter pipeline-schema grants. |
+| Reading customer data as the signed-in user | Not done (owner recommendation). The app reads as its service principal; GAIA's access log is the record of who saw values. |
+| Workspace checks | `DESCRIBE HISTORY` reads for mapping write versions and drift attribution (D-130, D-137); the staging metric view (D-129); Lakeflow quarantine TBLPROPERTIES, SET TAGS and DELETE on pipeline-owned tables, and the `class.*` tag keys (slice 3); the `gaia_archive` volume, its grants and the daily archive job writing to it (D-151); `SET TIME ZONE 'UTC'` on the SQL warehouse connection (D-149); that section 1d's revokes leave `audit.auditor_group` with no read on GAIA's schemas, and that an audit admin's login can write `gaia_export_log` for `gaia audit export`/`pack`; the Apps proxy email header (D-149); that a job's last app-log records reach `gaia_app_logs` when the task ends (flushed on exit, D-148). |
+| Names outside the HIPAA patterns (gap 3) | Columns with no tag and no approved meaning are judged by value patterns only until a meaning is approved. |
+| Archive restore | Documented (runbook) but manual: GAIA writes and verifies the archive, it never reads it back. |
+| Blocking masking off for healthcare customers | Available (`privacy.allow_masking_off: false`), not the default. Each healthcare install should set it. |
+

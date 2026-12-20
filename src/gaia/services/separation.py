@@ -109,25 +109,34 @@ def _one(r: Row) -> dict[str, Any]:
     return {k: r.get(k) for k in _VIEW_COLS}
 
 
-def exceptions(store: StateStore, since: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+def exceptions(
+    store: StateStore, since: Any = None, limit: int = 500, *, until: Any = None
+) -> list[dict[str, Any]]:
     """Flagged approvals (admin overrides, on-behalf, self-certification, self-promotion, self-grant) and
-    refused same-person second halves, newest first."""
+    refused same-person second halves, newest first. ``since``/``until`` read only that window of the log."""
+    from gaia.domain import evidence
+
     if not store.table_exists("gaia_audit_log"):
         return []
-    try:
-        flagged = store.select(EXCEPTIONS_VIEW) if store.table_exists(EXCEPTIONS_VIEW) else []
-    except Exception:
-        flagged = []
-    if not flagged:
-        flagged = [r for r in store.select("gaia_audit_log") if r.get("sod_exception")]
+    if since is not None or until is not None:
+        rows = evidence.select_window(
+            store, "gaia_audit_log", None, column="event_at", since=since, until=until
+        )
+        flagged = [r for r in rows if r.get("sod_exception")]
+    else:
+        try:
+            flagged = store.select(EXCEPTIONS_VIEW) if store.table_exists(EXCEPTIONS_VIEW) else []
+        except Exception:
+            flagged = []
+        rows = store.select("gaia_audit_log")
+        if not flagged:
+            flagged = [r for r in rows if r.get("sod_exception")]
     out = [_one(r) for r in flagged]
-    for r in store.select("gaia_audit_log"):
+    for r in rows:
         if not str(r.get("action") or "").startswith("denied:"):
             continue
         after = items.loads(r.get("after_json"), {}) or {}
         if isinstance(after, dict) and after.get("separation_of_duties"):
             out.append({**_one(r), "sod_exception": "blocked_same_person"})
-    if since:
-        out = [r for r in out if str(r.get("event_at") or "") >= since]
     out.sort(key=lambda r: str(r.get("event_at") or ""), reverse=True)
     return out[:limit]

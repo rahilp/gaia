@@ -17,9 +17,12 @@ The menu is grouped by what you're doing:
 | **Define** | Business rules, Glossary: the business's own definitions |
 | **Build** | Column meanings, Mapping, Data quality, Pipelines, KPI library, in the order an engagement usually goes |
 | **Browse** | Tables |
-| **Admin** | Settings (admins only), Help |
+| **Admin** | Audit (admins and auditors), Settings (admins only), Help |
 
 Order is a suggestion, not a gate: any page works whenever you need it.
+
+**Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
+own time zone.
 
 ## Say what you want (Home)
 
@@ -62,6 +65,7 @@ confident (in focus)* only approves what you can see. Your focus comes back for 
 | **Admin** | Sets up scope, models, budgets, notifications and roles on the **Settings** page. |
 | **Engineer** | Starts jobs on the **Run** page, does the first review pass, bulk-approves confident drafts, reviews generated code. |
 | **Owner** | Answers questions about their own tables and certifies KPIs. Sees only items for their tables. |
+| **Auditor** | Reads the audit log on the **Audit** page and downloads evidence. Can't change anything and never sees data values. |
 
 Your roles show under your name in the sidebar. Ask an admin if one is missing.
 
@@ -400,7 +404,7 @@ it's on: turn on BI tools to see Power BI and Tableau, and turn on Power BI to s
 | Scope | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
 | Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. **Table descriptions**: whether the AI drafts them, whether approved ones are written as the table comment, and whether Gaia may replace a comment it didn't write (off by default). |
 | AI models | Chat and embedding endpoints, with **Test connection**, and the AI budget per run and per month. |
-| Privacy | Whether sample values go to the model, and masking of personal data. |
+| Privacy | Whether sample values go to the model, how many, and which platform tags mean personal data. **Masking** is always on; to see real values for a while, turn it off with a reason and a length (up to the limit set here). A banner shows on every page until it turns back on by itself, or you turn it back on. Every step is in the audit log. |
 | Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
 | Mapping & KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, and the BI tools Gaia reads. |
 | Pipelines | How code reaches production (pull request or Gaia), the Git repository, dev and production schemas, the service principals runs use, schedule, time zone, what happens to rows that break an error rule, and the monthly cost alert. |
@@ -414,6 +418,39 @@ it's on: turn on BI tools to see Power BI and Tableau, and turn on Power BI to s
 Gaia's own catalog and schema are set at deploy time, because the app needs them to start. They're shown
 under **Modules**, read only. **Reset to defaults** goes back to the install values. Every change is in the
 audit log.
+
+## For auditors
+
+You get the **auditor** role from an admin. You see three pages: **Audit**, **Review item** and **Help**. You
+can't change anything, and you never see data values: where an item would show sample values, you see that
+they're withheld. Everything you open is itself recorded.
+
+**The Audit page.** Pick what to look at under **Show**:
+
+| Show | What it lists |
+|---|---|
+| Changes | Every change: who, when (UTC), through the app, the command line or a job, the item, the action, the reason, and what changed (values withheld). |
+| Data views | Who was shown data values, for which item and columns, and whether they were masked. |
+| Exports | Every download and command-line export, with a fingerprint (sha256) of the file. |
+| AI calls | Every call to the AI model: who asked, for what, which tables and columns it was given, and fingerprints of what was sent and received. The text itself is never stored. |
+| Runs | Every job run, who started it, and how it ended. |
+| Refusals | Every time someone tried something their role doesn't allow. |
+| Approval exceptions | Admin overrides, approvals on someone's behalf, and self-approvals. |
+| App logs | Gaia's own log messages. |
+| Integrity | Whether the audit log is intact: the last nightly check and anything it found, the seals, the daily archive, whether masking was ever off, and whether a legal hold is on. |
+
+Filter by dates (UTC days), person, action (end with `*` for "starts with", for example `platform:*`), item,
+channel, module and outcome. **Download** gives CSV or JSON of everything that matches, not just the page shown.
+
+**One item.** On **Review item**, **Evidence pack (zip)** downloads everything about that item: its versions,
+every event, the AI calls behind it, what was published, outside edits, who viewed or exported it, and a check of
+each record's fingerprint. `manifest.json` inside lists a fingerprint of every file, so you can show later that
+nothing in the pack was changed.
+
+**From the command line.** On a Databricks workspace your own login has no access to Gaia's tables, so use the
+Audit page and the evidence pack; an audit admin can run `gaia audit export --out DIR` (every source as files
+plus a `manifest.json`) or `gaia audit pack <item type> <item id>` for you. Both are recorded in the export log.
+In the local demo you can run them yourself. See the runbook for the options.
 
 ## Questions
 

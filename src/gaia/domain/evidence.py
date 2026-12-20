@@ -26,6 +26,9 @@ SEALED_TABLES: dict[str, str] = {
     "gaia_role_history": "recorded_at",  # insert time, so a baseline row never lands in a sealed window
     "gaia_access_log": "accessed_at",  # who saw customer values (D-123)
     "gaia_export_log": "exported_at",  # every file that left GAIA (D-124)
+    "gaia_app_logs": "logged_at",  # gaia.* log records (D-148)
+    "gaia_archive_log": "archived_at",  # daily archive batches (D-151)
+    "gaia_masking_windows": "recorded_at",  # masking turned off and back on (D-150)
 }
 # Refuse UPDATE and DELETE; also the tables that live in audit.audit_schema when it is set (D-105).
 APPEND_ONLY_TABLES: tuple[str, ...] = (*SEALED_TABLES, "gaia_audit_seals")
@@ -48,6 +51,10 @@ TIME_COLUMNS = frozenset(
         "valid_to",
         "accessed_at",
         "exported_at",
+        "logged_at",
+        "archived_at",
+        "starts_at",
+        "expires_at",
     }
 )
 RETENTION_DAYS = 2190  # 6 years (HIPAA 164.316(b)(2)(i)); also in migration core/0008
@@ -140,7 +147,38 @@ def stamp(store: Any, table: str, row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def storage_form(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A row as it is hashed, NULLs kept (archive and evidence-pack lines): ``row_hash(table, line)`` gives
+    the stored hash back."""
+    return {k.lower(): (_value(k.lower(), v) if v is not None else None) for k, v in row.items()}
+
+
 def content_fingerprint(rows: Iterable[Mapping[str, Any]]) -> tuple[int, str]:
     """(row count, order-free hash of the rows' content): compares a table with its archive copy."""
     hashes = sorted(sha256(canonical(None, r)) for r in rows)
     return len(hashes), sha256("\n".join(hashes))
+
+
+def select_window(
+    store: Any,
+    table: str,
+    where: dict[str, Any] | None = None,
+    *,
+    column: str,
+    since: Any = None,
+    until: Any = None,
+) -> list[dict[str, Any]]:
+    """``since <= column < until`` through the store's range read, or a full read filtered here (test fakes)."""
+    fn = getattr(store, "select_window", None)
+    if callable(fn):
+        return list(fn(table, where, column=column, since=since, until=until))
+    lo, hi = canonical_time(since), canonical_time(until)
+    out = []
+    for r in store.select(table, where):
+        t = canonical_time(r.get(column))
+        if (lo or hi) and t is None:
+            continue
+        if (lo and t < lo) or (hi and t >= hi):  # type: ignore[operator]
+            continue
+        out.append(r)
+    return out

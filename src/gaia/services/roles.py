@@ -95,6 +95,7 @@ def grant(
         raise ValueError("Name the user or group.")
     if not (reason or "").strip():
         raise ValueError("Say why this role is being given. It goes in the audit log.")
+    _auditor_rules(store, principal, role, scope)
     k = _key(principal, role, scope)
     if any(_row_key(r) == k for r in store.select("gaia_roles")):
         raise ValueError(f"{principal} already has the {role} role on {scope}.")
@@ -139,6 +140,27 @@ def grant(
         ),
     )
     return row
+
+
+def _auditor_rules(store: StateStore, principal: str, role: str, scope: str) -> None:
+    """The auditor role covers every table and isn't held with another role by the same principal (D-144)."""
+    held = {
+        str(r.get("role") or "").lower()
+        for r in store.select("gaia_roles")
+        if str(r.get("principal") or "").strip().lower() == principal.lower()
+    }
+    if role == Role.AUDITOR.value:
+        if scope != "*":
+            raise ValueError("The auditor role covers every table: give it with scope *.")
+        if held - {Role.AUDITOR.value}:
+            raise ValueError(
+                f"{principal} holds other roles ({', '.join(sorted(held))}): remove their other roles first. "
+                "An auditor is read-only, and the auditor role overrides the others."
+            )
+    elif Role.AUDITOR.value in held:
+        raise ValueError(
+            f"{principal} is an auditor: remove their auditor role first. An auditor holds no other role."
+        )
 
 
 def revoke(
