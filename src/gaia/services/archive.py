@@ -17,10 +17,11 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, evidence
@@ -365,50 +366,100 @@ def _store_name(g: Any) -> str:
     return f"{g.cfg.state.catalog}.{g.cfg.state.schema_}"
 
 
-def _manifests(path: Path) -> list[Path]:
-    if path.is_file():
-        return [path]
-    d = path / "_manifests" if (path / "_manifests").is_dir() else path
-    return sorted(p for p in d.glob("*.json"))
+class LocalFS:
+    """Archive files on the local filesystem (the CLI, local installs)."""
+
+    def read_bytes(self, path: str) -> bytes:
+        return Path(path).read_bytes()
+
+    def exists(self, path: str) -> bool:
+        return Path(path).exists()
+
+    def is_dir(self, path: str) -> bool:
+        return Path(path).is_dir()
+
+    def list(self, path: str) -> list[str]:
+        p = Path(path)
+        return sorted(x.name for x in p.iterdir()) if p.is_dir() else []
 
 
-def verify_archive(path: str | Path, store: StateStore | None = None) -> dict[str, Any]:
+class ArchiveFS(Protocol):
+    def read_bytes(self, path: str) -> bytes: ...
+
+    def exists(self, path: str) -> bool: ...
+
+    def is_dir(self, path: str) -> bool: ...
+
+    def list(self, path: str) -> list[str]: ...
+
+
+def _manifests(fs: ArchiveFS, path: str) -> list[str]:
+    if not fs.is_dir(path):
+        return [path] if fs.exists(path) else []
+    d = posixpath.join(path, "_manifests") if fs.is_dir(posixpath.join(path, "_manifests")) else path
+    return [posixpath.join(d, n) for n in sorted(fs.list(d)) if n.endswith(".json")]
+
+
+def manifests(path: str | Path, fs: ArchiveFS | None = None) -> list[str]:
+    """Manifest file names under an archive root, oldest first."""
+    return [posixpath.basename(m) for m in _manifests(fs or LocalFS(), str(path))]
+
+
+def verify_archive(
+    path: str | Path,
+    store: StateStore | None = None,
+    *,
+    fs: ArchiveFS | None = None,
+    manifest: str | None = None,
+) -> dict[str, Any]:
     """Re-hash every file against its manifest and the manifest against its ``.sha256``; recompute each line's
-    ``row_hash``; check the manifest chain, and (with ``store``) the archive log and the seal it names."""
-    p = Path(path)
+    ``row_hash``; check the manifest chain, and (with ``store``) the archive log and the seal it names.
+
+    ``fs`` reads the files (default: the local filesystem; the app passes a volume reader). ``manifest`` checks
+    one manifest (a file name under ``_manifests``) instead of all of them."""
+    fs = fs or LocalFS()
+    p = str(path)
+    found = _manifests(fs, p)
+    if manifest:
+        found = [m for m in found if posixpath.basename(m) == manifest]
     problems: list[str] = []
     checked: list[dict[str, Any]] = []
     shas: dict[str, str] = {}
     prevs: dict[str, str | None] = {}
-    for mpath in _manifests(p):
-        mdata = mpath.read_bytes()
+    for mpath in found:
+        name = posixpath.basename(mpath)
+        mdata = fs.read_bytes(mpath)
         msha = evidence.sha256(mdata)
-        side = mpath.with_name(mpath.name + ".sha256")
-        if side.exists():
-            if side.read_text().split()[0:1] != [msha]:
-                problems.append(f"{mpath.name}: manifest sha256 differs from {side.name}")
+        side = mpath + ".sha256"
+        if fs.exists(side):
+            if fs.read_bytes(side).decode("utf-8", "replace").split()[0:1] != [msha]:
+                problems.append(f"{name}: manifest sha256 differs from {posixpath.basename(side)}")
         else:
-            problems.append(f"{mpath.name}: no {side.name}")
+            problems.append(f"{name}: no {posixpath.basename(side)}")
         try:
             m = json.loads(mdata)
         except ValueError:
-            problems.append(f"{mpath.name}: not JSON")
+            problems.append(f"{name}: not JSON")
             continue
-        shas[msha] = m.get("batch_id", mpath.stem)
+        shas[msha] = m.get("batch_id", name.removesuffix(".json"))
         prevs[msha] = m.get("previous_manifest_sha256")
-        root = mpath.parent.parent
+        root = posixpath.dirname(posixpath.dirname(mpath))
         rows = 0
         for t in m.get("tables") or []:
             if not t.get("file"):
                 continue
-            f = root / t["file"]
-            if not f.exists():
+            f = posixpath.join(root, t["file"])
+            if not fs.exists(f):
                 problems.append(f"{t['table']}: {t['file']} is missing")
                 continue
-            data = f.read_bytes()
+            data = fs.read_bytes(f)
             if evidence.sha256(data) != t.get("sha256"):
                 problems.append(f"{t['table']}: {t['file']} sha256 differs from the manifest")
-            lines = [json.loads(x) for x in data.decode("utf-8").splitlines() if x.strip()]
+            try:
+                lines = [json.loads(x) for x in data.decode("utf-8").splitlines() if x.strip()]
+            except ValueError:
+                problems.append(f"{t['table']}: {t['file']} isn't JSON lines")
+                continue
             if len(lines) != int(t.get("rows") or 0):
                 problems.append(f"{t['table']}: {len(lines)} line(s), the manifest says {t.get('rows')}")
             bad = _mismatches(t["table"], lines)
@@ -421,20 +472,20 @@ def verify_archive(path: str | Path, store: StateStore | None = None) -> dict[st
                 for r in (store.select(LOG, {"batch_id": m.get("batch_id")}) if _has(store, LOG) else [])
             }
             if msha not in logged:
-                problems.append(f"{mpath.name}: its sha256 isn't in gaia_archive_log")
+                problems.append(f"{name}: its sha256 isn't in gaia_archive_log")
             seal = m.get("seal") or {}
             if (
                 seal.get("seal_hash")
                 and _has(store, SEALS)
                 and not store.select(SEALS, {"seal_hash": seal["seal_hash"]})
             ):
-                problems.append(f"{mpath.name}: seal {seal.get('seal_id')} isn't in gaia_audit_seals")
-        checked.append({"manifest": str(mpath), "sha256": msha, "rows": rows})
+                problems.append(f"{name}: seal {seal.get('seal_id')} isn't in gaia_audit_seals")
+        checked.append({"manifest": mpath, "sha256": msha, "rows": rows})
     for msha, prev in prevs.items():
         if prev and prev not in shas and len(prevs) > 1:
             problems.append(f"batch {shas[msha]}: previous manifest {prev[:12]} isn't in this archive")
     if not checked and not problems:
-        problems.append(f"no manifest found at {p}")
+        problems.append(f"no manifest found at {p}" + (f" named {manifest}" if manifest else ""))
     return {"ok": not problems, "problems": problems, "manifests": checked}
 
 

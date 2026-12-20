@@ -167,7 +167,9 @@ class InstallAnswers(_Strict):
     state: StateA = Field(default_factory=StateA)
     scope: ScopeA = Field(default_factory=ScopeA)
     admin_group: str = ""
-    modules: list[str] = Field(default_factory=lambda: list(MODULES))
+    # Pre-enabled modules only: every module is deployed; an admin normally turns them on in the app (D-155).
+    modules: list[str] = Field(default_factory=list)
+    secret_scope: str = "gaia"  # created by the installer; the app writes secret values there (D-155)
     models: ModelsA = Field(default_factory=ModelsA)
     models_approved: bool = False
     jobs: JobsA = Field(default_factory=JobsA)
@@ -191,6 +193,14 @@ class InstallAnswers(_Strict):
     @classmethod
     def _g(cls, v: str) -> str:
         return _group(v)
+
+    @field_validator("secret_scope")
+    @classmethod
+    def _scope(cls, v: str) -> str:
+        v = v.strip()
+        if not re.match(r"^[A-Za-z0-9_.-]{1,128}$", v):
+            raise ValueError(f"secret_scope must be a plain scope name, got {v!r}")
+        return v
 
     @field_validator("notify_email")
     @classmethod
@@ -492,14 +502,12 @@ def render_config(
     )
     privacy = raw.setdefault("privacy", {})
     privacy.update(data_viewer_group=a.privacy.data_viewer_group, allow_masking_off=masking_off)
-    raw.setdefault("mapping", {})["target_schema"] = a.mapping.target_schema if "mapping" in a.modules else ""
-    raw.setdefault("semantics", {})["metric_view_schema"] = (
-        a.semantics.metric_view_schema if "semantics" in a.modules else ""
-    )
+    # Target schemas are written whenever given: modules are turned on later in the app (D-155).
+    raw.setdefault("mapping", {})["target_schema"] = a.mapping.target_schema
+    raw.setdefault("semantics", {})["metric_view_schema"] = a.semantics.metric_view_schema
     pipes = raw.setdefault("pipelines", {})
-    on = "pipelines" in a.modules
-    pipes["dev_schema"] = a.pipelines.dev_schema if on else ""
-    pipes["prod_schema"] = a.pipelines.prod_schema if on else ""
+    pipes["dev_schema"] = a.pipelines.dev_schema
+    pipes["prod_schema"] = a.pipelines.prod_schema
     raw["modules"] = list(a.modules)
     try:
         cfg = GaiaConfig.model_validate(raw)

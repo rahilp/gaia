@@ -4,6 +4,10 @@ This guide installs GAIA in a customer's Databricks workspace. The main path is 
 `make install`. It checks the workspace first, then deploys everything, and stops once so the customer's
 Databricks admin can run the grants. Allow about an hour, plus however long your admin takes.
 
+**After the install, everything happens in the app** (D-155): turning modules on and off, applying updates,
+setting secret values, job schedules, grants and the audit checks. The one exception is deploying new code
+(`git pull && make upgrade`, section 7).
+
 > **Status:** GAIA has been deployed and run end to end on a Databricks test workspace (December 2026), by
 > hand and with the demo reset script. The one-command installer (`tools/install.py`, D-153) is new: it is
 > tested against a simulated Databricks CLI, not yet against a real workspace. For the first customer,
@@ -27,7 +31,8 @@ Databricks admin can run the grants. Allow about an hour, plus however long your
 ## 1. What gets installed
 
 GAIA ships as five Databricks Asset Bundles that share one config file
-(`platforms/databricks/config/gaia.yaml`). Core comes first, then the modules you choose.
+(`platforms/databricks/config/gaia.yaml`). The installer deploys all five; an admin turns each module on in
+**Settings → Modules** when the customer wants it (its jobs stay paused until then).
 
 | Bundle | Folder | What it adds |
 |---|---|---|
@@ -151,9 +156,10 @@ What you'll see:
 
    Leave it waiting and press Enter when the admin is done, or stop it (it exits with code 3) and run
    `make install-resume` later. The installer checks that the grants are there before it goes on.
-5. Core is deployed again with the app's principal, `gaia-core-setup` creates GAIA's tables, each module is
-   deployed and set up, and the app is started on the new code.
-6. A smoke check (app RUNNING, every setup run succeeded, each module's tables present), then the summary:
+5. Core is deployed again with the app's principal, every module bundle is deployed, `gaia-core-setup`
+   creates GAIA's tables (and pauses the jobs of modules that are off), modules you pre-enabled with
+   `modules:` or `--modules` are set up, and the app is started on the new code.
+6. A smoke check (app RUNNING, every setup run succeeded, each pre-enabled module's tables present), then the summary:
    the app URL, what to do next, admin to-dos still open, and the path of the install report.
 
 If a step fails, fix the cause and run `make install-resume`: finished steps are skipped, and every step is
@@ -184,6 +190,7 @@ and warehouse permissions). They review and run these files, all in the install'
 | Install pause | `grants-1.sql` (SQL editor) | Creates GAIA's schema and grants on it to the job principal and the app; the audit schema (owned by the audit admin group); the PHI store section (data viewer group, revokes); in-scope read and `MODIFY` (for comments); system tables; creates and grants the mapping, metric view and pipeline schemas. |
 | Install pause | `grants-1-permissions.sh` (Databricks CLI) | CAN QUERY on both model endpoints for the job principal and the app; CAN USE on the warehouse for the job principal. Uses `update-permissions`, which adds to the existing permissions and never replaces them. Pay-per-token endpoints may not accept permission changes; the script notes that and goes on. |
 | Install pause | Account console | Add the job principal to `databricks_pii_access`, if agreed (D-041). |
+| Only if the installer couldn't | `secrets-scope.sh` (Databricks CLI) | Creates the `gaia` secret scope with WRITE for the app and READ for the job principal. The installer does this itself; the file is written only when scope creation is restricted in the workspace. It never holds a value. |
 | After setup (not blocking) | `grants-2-after-setup.sql` | The archive volume grants (D-151): only possible once `gaia-core-setup` has created the `gaia_archive` volume. Listed as an open to-do in the summary and the report (upgrades remind you, but don't pause for it). |
 | Upgrades | `grants-upgrade-<time>.sql` | Only the lines that are new since the last install. The upgrade pauses only when there are some. |
 
@@ -200,11 +207,32 @@ Open the app URL from the summary. Then:
 
 1. **Settings**: check scope, models and budgets, and **Test connection** on the model endpoints.
 2. **Settings → People & roles**: add your engineers and table owners. GAIA's first admin came from the answers.
-3. **Settings → Notifications**: store each webhook URL in a Databricks secret scope, give the job principal
-   READ on it, and enter only the reference (`{{secrets/<scope>/<key>}}`).
-4. **Run → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.
-5. **Review queue**: engineers approve the confident drafts, owners answer their own. Approved column
+3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
+   Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
+4. **Settings → Notifications**: **Set value…** next to each webhook stores the URL in Databricks secrets
+   (scope `gaia`); GAIA keeps only the reference and never shows the value again.
+5. **Run → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.
+6. **Review queue**: engineers approve the confident drafts, owners answer their own. Approved column
    meanings appear in Catalog Explorer within minutes.
+
+If Core setup didn't finish, the install doesn't stop: it still starts the app and the summary lists it under
+"First, in the app". Open the app as a GAIA admin and press **Finish setup** (fix the cause first if the run
+says what it is, such as a missing grant). A pre-enabled module whose setup didn't finish is turned on again in
+Settings → Modules. The archive volume grant file stays an admin to-do until then.
+
+### After install: everything is in the app
+
+| Task | Where |
+|---|---|
+| Turn a module on or off | Settings → Modules (removing pauses its jobs; its job definitions stay deployed) |
+| Apply new code after `make upgrade` | Settings → Updates → Apply update (also shown on Home for admins) |
+| Set a webhook, Power BI, Tableau or Git token | Settings → the field's **Set value…** |
+| Change when jobs run, or pause one | Settings → Schedules |
+| Email people when a job fails | Settings → Notifications → Job failure emails |
+| Grants (with REVOKEs for governed mode) | Settings → Grants (copy into the SQL editor; GAIA runs nothing) |
+| Keep Delta history longer than 6 years | Settings → Privacy & audit (SQL to copy) |
+| Check the audit log or archive now, accept a finding | Audit → Integrity |
+| Check archive files, download all evidence | Audit → Integrity → Check files; Audit → Download everything (zip) |
 
 All later setting changes happen in the app, versioned, with no redeploy; `gaia.yaml` stays the install
 default. The [user guide](USER_GUIDE.md) (also on the app's **Help** page) covers day-to-day use.
@@ -219,8 +247,9 @@ make upgrade
 
 `make upgrade` reuses the saved answers (`.gaia/install/.../answers.yaml`). It stages the app, deploys Core
 with the app's principal, compares the grant script with the last one the admin ran (and pauses only for new
-lines), runs `gaia-core-setup` (new migrations only), deploys and sets up each installed module, restarts the
-app, runs the smoke check and writes `upgrade-report-<time>.md`.
+lines), runs `gaia-core-setup` (new migrations only), deploys every module and sets up the ones that are on,
+restarts the app, runs the smoke check and writes `upgrade-report-<time>.md`. If it couldn't read which modules
+are on, or Settings → Updates still lists pending changes, press **Apply update** there.
 
 - **Settings** changed in the app live in `gaia_settings` and are kept.
 - **gaia.yaml** is rendered again from the release's committed template plus the saved answers (the previous
@@ -240,13 +269,10 @@ app, runs the smoke check and writes `upgrade-report-<time>.md`.
 
 ## 8. Adding a module later
 
-```bash
-make upgrade ARGS="--add-module semantics"
-```
-
-Add the module's schema to the saved answers first if it needs one (`semantics.metric_view_schema`, and so
-on), or pass it as a flag (`--metric-view-schema acme_curated.gaia_metrics`). New grant lines pause for the
-admin as above. Admins can also install modules from **Settings → Modules** once the bundle is deployed.
+Every module is already deployed. An admin turns it on in **Settings → Modules** (set its schema in Settings
+first if it needs one). If the admin's grants for that schema aren't in place yet, Settings → Grants shows the
+lines to run. (Scripted installs only: `make upgrade ARGS="--add-module semantics"` does the same and also adds
+the module to the saved answers. Operators don't need it.)
 
 ## 9. Manual install (fallback)
 
@@ -299,7 +325,10 @@ opens a pull request itself (D-093).
 ## 10. Uninstalling
 
 The installer never removes anything. To remove a module, use **Settings → Modules** (keep or delete its
-tables), or from the command line in the module's folder (with the same `--var`s as the install):
+tables). Its jobs are paused and its screens go away; its job definitions stay deployed and paused.
+
+**Full removal only** (taking the bundles out of the workspace) is a command-line step, in the module's folder
+with the same `--var`s as the install:
 
 ```bash
 databricks bundle run gaia_quality_teardown -t <T> $VARS $SP --var=app_principal=<app id>
@@ -325,13 +354,15 @@ customer's admin drops them, which a legal hold and the 6-year retention may for
 | Paused for the admin (exit code 3) | Send the admin the files named in the box; then `make install-resume`. If you can't read grants yourself, `make install-resume ARGS=--grants-done` once the admin confirms. `--grants-done` only continues a paused install, and the report records it as "confirmed by the operator, not verified". |
 | `git pull` refuses: local changes to gaia.yaml | The installer rewrote it. `git checkout -- platforms/databricks/config/gaia.yaml`, pull, then `make upgrade` (it regenerates the file). |
 | `bundle deploy` fails with -t customer_sp | You lack the Service Principal User role on the service principal (W11b). |
-| `gaia-core-setup` fails naming the audit admin group | Audit tables in a separate schema are changed only by `audit.admin_group` (D-105): have an audit admin run the setup job once, then `make install-resume`. |
+| `gaia-core-setup` fails naming the audit admin group | Audit tables in a separate schema are changed only by `audit.admin_group` (D-105): have an audit admin open `gaia-core-setup` in Databricks (Jobs) and press **Run now** once. Settings → Updates says when an update needs this and shows the last setup run. |
 | A setup job fails on compute | Serverless jobs aren't enabled (W4). |
 | "answers changed; rerun with --restart" | You edited the answers mid-install: `make install ANSWERS=... ARGS=--restart` (steps are safe to repeat). |
 | The app says PERMISSION_DENIED | The admin hasn't run `grants-1.sql` with the app's lines, or ran an older copy. |
-| "Couldn't start" on a Run button | The module was deployed without `app_principal`. `make upgrade` deploys it again with it. |
+| "Couldn't start" on a Run button | The module was deployed without `app_principal`. Run `make upgrade` once. |
+| The summary lists a `secrets-scope.sh` to-do | Secret scope creation is restricted here. A workspace admin runs the file; then **Set value…** works in the app. |
+| Settings → Schedules says a job couldn't change | The job principal lacks CAN MANAGE on that job (customer_sp). Run `make upgrade` once so the bundles grant it. |
 | "Project saved, but GAIA couldn't start proposing" | The Mapping bundle isn't deployed, or was deployed without `app_principal`. |
-| The mapping form says GAIA doesn't know where to create tables | Set **Settings → Mapping & KPIs → Target schema** (`catalog.schema`). |
+| The mapping form says GAIA doesn't know where to create tables | Set **Settings → Mapping & KPIs → Write mapped tables to** (`catalog.schema`). |
 | No column meanings after discovery | Check the job's run on the app's Run page, then **Settings → Scope**. |
 | GAIA learns nothing from past queries | Query history is redacted for the job principal (`databricks_pii_access`, section 2). |
 | Comments don't show up in Catalog Explorer | Look at Home → Recent jobs for a failed publish job. |

@@ -1,6 +1,5 @@
-# GAIA Mapping bundle. Needs Core installed first. Deploy, then:  databricks bundle run gaia_mapping_setup -t dev
-# Uninstall: databricks bundle run gaia_mapping_teardown -t dev  (--params purge=true,reason=...,requested_by=you@x archives, then drops its tables), then
-# databricks bundle destroy -t dev
+# GAIA Mapping bundle. The installer deploys it with Core; an admin turns the module on or off in
+# the app (Settings → Modules), which runs gaia-mapping-setup or -teardown. Its jobs do nothing until then.
 bundle:
   name: gaia-mapping
 

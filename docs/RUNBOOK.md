@@ -1,17 +1,24 @@
 # GAIA runbook
 
+After the install, operators do everything in the app (D-155). The `gaia ...` commands below are for the local
+demo and for the few admin exceptions that stay on the command line: deploying new code (`make upgrade`), moving
+jobs to a service principal, sealing without checking (`gaia audit-seal`, expert use), deleting an archive after
+6 years (`gaia audit-drop-archive`), checking an archive kept outside a volume (`gaia audit archive-verify`), and
+removing the bundles entirely.
+
 ## Core jobs
 
 | Job | When | If it fails |
 |---|---|---|
 | `gaia-core-setup` | Install and upgrade | Safe to re-run; migrations are additive and tracked per module in `gaia_install`. |
-| `gaia-core-discover` | Daily / on demand | Check scope patterns in `gaia.yaml` and the service principal's `USE`/`SELECT` grants. |
+| `gaia-core-discover` | Daily / on demand | Check the scope in Settings → Scope and the job principal's `USE`/`SELECT` grants (Settings → Grants). |
 | `gaia-core-profile` | After discover | Per-table errors are in `gaia_runs.stats_json.errors`; other tables continue. |
 | `gaia-core-infer-meanings` | After profile | Columns the model couldn't answer are `ai_failed`; columns past the token budget are `pending_ai`. Both are retried on the next run. It then drafts one description per table that has none (`descriptions_drafted`, `description_calls` in the run stats); a table the model didn't answer is drafted on the next run. |
 | `gaia-core-publish` | On approval and every 15 minutes | Failed writes keep the item `approved` with `publish_error` and retry next sweep. Approved table descriptions are written with `COMMENT ON TABLE` (needs `MODIFY` or ownership; the grant script gives `MODIFY` on in-scope schemas). A table whose comment someone else wrote keeps it: the description stays `approved` with a "kept the existing comment" `publish_error` and `kept_existing` in the stats, unless `descriptions.overwrite_existing` is on. Every write is in `gaia_audit_log` (`entity_type = table_description`) with the comment before and after. |
 | `gaia-core-drift` | Daily | Each drift creates a proposal for the owner: keep the change (approve) or restore (reject). |
-| `gaia-core-audit-archive` | Daily 06:30 UTC | Writes newly sealed rows, the seals and profile/KPI history to the archive (D-151) and ends any expired masking window. `count_mismatch` means a sealed table holds a different number of rows than its seals counted: run `gaia audit-verify`, find the cause, then re-run. A write error names the path: check the volume (or `audit.archive_path`) exists and the job principal can write it. Nothing is purged until it is archived. |
-| `gaia-core-audit-verify` | Nightly 05:30 UTC | Run `gaia audit-verify` for the findings; each names the table and what changed. Find the cause first (platform audit log, `DESCRIBE HISTORY`). An admin then runs `gaia audit-ack <id> --reason ... --as you@x --groups <admin group>`. Nothing new is sealed until every finding is fixed or acknowledged. |
+| `gaia-core-audit-archive` | Daily 06:30 UTC | Writes newly sealed rows, the seals and profile/KPI history to the archive (D-151) and ends any expired masking window. `count_mismatch` means a sealed table holds a different number of rows than its seals counted: open Audit → Integrity (or **Check audit log now**), find the cause, then **Archive now**. A write error names the path: check the volume (or `audit.archive_path`) exists and the job principal can write it. Nothing is purged until it is archived. |
+| `gaia-core-audit-verify` | Nightly 05:30 UTC | Audit → Integrity lists the findings; each names the table and what changed. Find the cause first (platform audit log, `DESCRIBE HISTORY`). An admin then presses **Accept…** on the finding with a reason (Gaia checks again first). Nothing new is sealed until every finding is fixed or accepted. **Check audit log now** runs it at once. |
+| `gaia-core-schedules` | After schedules are saved in the app | Applies Settings → Schedules as the job principal. A job it can't change is a failed `platform:job_schedule` row (customer_sp: the job principal needs CAN MANAGE on the job; `make upgrade` grants it). Core and module setup apply schedules too. |
 
 ## Quality jobs
 
@@ -22,7 +29,7 @@
 | `gaia-dq-monitor` | After each `gaia-dq-run` | Needs 3 runs of history before it flags anything. If the model can't explain an incident, it is still opened with a plain fallback summary. |
 
 Pipeline hook: `gaia.quality.check(df, gaia=g, asset_id="cat.schema.table")` raises `DQCheckFailed` when an
-error-severity rule fails. Incidents: `gaia dq-incidents`, then `gaia dq-incident <id> acknowledged|resolved|dismissed --as you@x` (resolving or dismissing needs `--reason "..."`).
+error-severity rule fails. Incidents: on the Data quality screen (acknowledge, resolve or dismiss; resolving or dismissing needs a reason).
 
 ## Mapping jobs
 
@@ -31,8 +38,8 @@ error-severity rule fails. Incidents: `gaia dq-incidents`, then `gaia dq-inciden
 | `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample is kept with confidence 0.4 and a question for the owner. |
 | `gaia-map-codegen` | After mappings and joins are approved | Waits (listed under `waiting`) until every required column and the join path are approved. Unchanged inputs are skipped. A failed validation is saved as `needs_owner` with the report; nothing is written. |
 
-The target is written only when a person approves the artifact (never in bulk). Set `mapping.target_schema` first.
-Projects: `gaia map-create NAME --target model.yaml --source cat.sch.tbl ... --as you@x`, then `gaia map-show NAME --code`.
+The target is written only when a person approves the artifact (never in bulk). Set Settings → Mapping & KPIs →
+Write mapped tables to first. Projects are created and reviewed on the Mapping screen.
 
 ## Semantics jobs
 
@@ -40,19 +47,20 @@ Projects: `gaia map-create NAME --target model.yaml --source cat.sch.tbl ... --a
 |---|---|---|
 | `gaia-kpi-discover` | Weekly, or after new dashboards and reports | Statements that don't parse are skipped. KPIs used fewer than `semantics.min_usage` times are listed under `below_min_usage`. If the model fails, the candidate is still written (`ai_failed`, or `pending_ai` when the budget ran out) with its variants, and the next run retries. Certified candidates are kept unless new variants appear. |
 
-KPIs publish when an owner certifies them (`gaia kpi-certify`), through the same publish step as comments. A publish
+KPIs publish when an owner certifies them (KPI library), through the same publish step as comments. A publish
 that fails (no `semantics.metric_view_schema`, the view returns a different value from the certified SQL, or an
 outside edit on the same view is waiting for review) leaves the KPI approved with `publish_error` set.
 Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI's owner.
 
 ## Module install and uninstall
 
-The installer does the install side: `make install` (all chosen modules) or
-`make upgrade ARGS="--add-module <module>"` (docs/INSTALL_DATABRICKS.md, D-153). It never uninstalls.
+The installer deploys every module bundle; an admin turns a module on or off in Settings → Modules, which runs
+its setup or teardown job (D-155). Removing a module pauses its scheduled jobs; a run that still happens records
+a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`) is a command-line step.
 
 | Job | When | If it fails |
 |---|---|---|
-| `gaia-<module>-setup` | After deploying a module's bundle | Installs Core first if it's missing. Safe to re-run. |
+| `gaia-<module>-setup` | Turning a module on, or Settings → Updates → Apply update | Installs Core first if it's missing. Unpauses the module's schedules. Safe to re-run (**Run setup again**). |
 | `gaia-<module>-teardown` | To remove a module | Marks it uninstalled and hides its screens and review items; its tables stay. With `purge=true` (plus `reason` and `requested_by`) each table is archived first, then the tables and the module's migration record are dropped. Refused under a legal hold; a refusal shows as a failed run. Core can't be torn down. |
 
 ## Audit evidence, legal hold and archives
@@ -61,23 +69,23 @@ The installer does the install side: `make install` (all chosen modules) or
   (`gaia_audit_log`, `gaia_llm_calls`, `gaia_settings`, `gaia_run_events`, `gaia_role_history`, `gaia_access_log`,
   `gaia_export_log`, `gaia_app_logs`, `gaia_archive_log`, `gaia_masking_windows`, `gaia_audit_seals`), the status
   boards `gaia_runs` and `gaia_drift_events`, and the profile-history, KPI-observation-history and
-  mapping-project-version tables. For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
-  <n> days', 'delta.deletedFileRetentionDuration' = 'interval <n> days')`.
-- **Tamper check.** `gaia audit-verify [--no-seal]` checks every seal, platform history, table properties and
-  archives (D-103, D-104); `gaia audit-seal` seals without checking. Keep the latest seal hash from the job output
+  mapping-project-version tables. For longer, copy the SQL from Settings → Privacy & audit → Keep Delta history
+  longer and run it as the tables' owner.
+- **Tamper check.** The nightly job (or Audit → Integrity → **Check audit log now**) checks every seal, platform
+  history, table properties and archives (D-103, D-104); `gaia audit-seal` seals without checking (expert use). Keep the latest seal hash from the job output
   or webhook. For an outside copy GAIA checks itself, set `audit.anchor_path` to a file in an admin-owned volume
   that GAIA's job can append to (the first seal writes the whole chain).
-- **Findings.** Only an admin can accept one: `gaia audit-ack <id> --reason ...` (locally also `--as you@x
-  --groups <admin group>`; on Databricks your signed-in identity and groups count).
+- **Findings.** Only an admin can accept one: Audit → Integrity → **Accept…**, with a reason. Gaia checks again
+  first; a finding that doesn't show up again isn't accepted.
   Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
   once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
   two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.
 - **Legal hold.** Settings → Privacy & audit (admins, note required), or `audit.legal_hold: true` in gaia.yaml
   (can't be lifted in the app). While on: no module purge, no demo reset, no archive deletion. If the settings can't be
   read, the hold counts as on.
-- **Purge.** App: Settings → Modules → Remove, tick "Also delete", give a reason. CLI:
-  `gaia teardown <m> --purge --reason "..." --confirm "purge <m>" --as you@x`. Job: `purge=true reason=...
-  requested_by=you@x`. Tables are copied to `<table>__archived_<UTC>` first and checked row for row.
+- **Purge.** Settings → Modules → Remove, tick "Also delete", give a reason. Tables are copied to
+  `<table>__archived_<UTC>` first and checked row for row. Deleting an archive copy is the one admin exception on
+  the command line (the app's principal can't drop tables):
   `gaia audit-drop-archive <name> --reason ... --confirm "drop <name>" --as you@x` works only after 6 years and
   without a hold. On Databricks the CLI acts as the signed-in identity; `--as` works only locally and is
   recorded as unverified (D-110).
@@ -95,11 +103,12 @@ The installer does the install side: `make install` (all chosen modules) or
   same id. `channel` and `auth_method` say where it came from and how the person was identified (D-110, D-111).
   Refusals are rows with action `denied:<action>` (D-114).
 - **Reconciliation findings.** `item_unaudited` (an item version with no audit row) and `audit_without_item` (an
-  audit row whose version never landed). Find the cause, then `gaia audit-ack`. To skip rows from before a known
-  clean point, set `audit.reconcile_since` (D-116).
+  audit row whose version never landed). Find the cause, then **Accept…** in Audit → Integrity. To skip rows from
+  before a known clean point, set Settings → Privacy & audit → "Check items against the audit log from" (D-116;
+  needs a note, is announced on the webhook and listed in the next check).
 - **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
-  `audit.known_principals`. "skipped" in the check output means the system tables can't be read (grant script
+  Settings → Privacy & audit → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
   section 3); the check doesn't fail then. The first run is a baseline (D-117).
 - **Stuck runs.** A run still running after `audit.run_timeout_hours` is listed as a notice; cancel it on the
   Run screen (only that run is cancelled).
@@ -109,9 +118,12 @@ The installer does the install side: `make install` (all chosen modules) or
 
 ## Upgrading
 
-`make upgrade` (D-153) does the order below for every release: deploy, Core setup, each module's setup, then
+`git pull && make upgrade` (D-153) is the one routine command-line step after install. It does the order below
+for every release: deploy every bundle, Core setup, the setup of each module that is on, then
 `bundle run gaia_app` (the app on the new code), a smoke check and a report. It pauses only if the grant script has new lines (the after-setup archive volume grants are not re-asked). It renders gaia.yaml from the committed template and the saved answers, and keeps a legal hold, `allow_masking_off: false` and extra roles set there by hand. Before `git pull`, run `git checkout -- platforms/databricks/config/gaia.yaml`. The
-release notes below say what each upgrade changes and what to check.
+release notes below say what each upgrade changes and what to check. Afterwards, Settings → Updates shows whether
+anything is still pending (for example if the upgrade couldn't read which modules are on); **Apply update** runs the
+setup jobs from the app.
 
 ## Upgrading to slice 4 (platform writes, AI lineage, separation of duties)
 
@@ -129,11 +141,11 @@ release notes below say what each upgrade changes and what to check.
    the nightly `gaia-core-audit-verify` job purges older rows (never the latest per column or observation, never
    under a legal hold). Core setup also masks any history snapshot still unmasked.
 4. **New verify findings.** `platform_write_unconfirmed`: GAIA started a write to the platform and recorded no
-   outcome; check the named object, then `gaia audit-ack`. `history_protection_off`: a full refresh couldn't
+   outcome; check the named object, then accept it in Audit → Integrity (**Accept…**), with a reason. `history_protection_off`: a full refresh couldn't
    re-protect a pipeline's history tables; redeploy the approved code at once (Pipelines → Deploy; a successful
    redeploy or re-protect to that pipeline and environment clears it).
-5. **Incidents.** Resolving or dismissing an incident now needs a reason (`gaia dq-incident <id> resolved
-   --reason "..."`).
+5. **Incidents.** Resolving or dismissing an incident now needs a reason (Quality → the incident → Resolve or
+   Dismiss).
 6. **Separation of duties.** The same person can't give both halves of a business rule, breaking pipeline
    change or full refresh, can't promote a pipeline whose code they approved, can't certify a KPI they wrote
    by hand, and an admin can't grant a role to themselves or a group they are in. Teams of one need a second
@@ -166,8 +178,8 @@ release notes below say what each upgrade changes and what to check.
    must hold no other role. Auditors work in the app (Audit screen, downloads, evidence packs): the app's
    principal reads the tables, withholds values and writes the access and export log rows. Auditors get no
    direct SELECT: raw evidence rows hold values (rule parameters, code lists, drift values). If an earlier
-   setup gave `audit.auditor_group` SELECT, grant script section 1d (and 1c) revokes it. `gaia audit export` and
-   `gaia audit pack` against a workspace are run by an audit admin or the job principal.
+   setup gave `audit.auditor_group` SELECT, grant script section 1d (and 1c) revokes it. Exports are in the app:
+   Audit → **Download everything (zip)**, and Review item → **Evidence pack**.
 5. **Identity.** Principals with `@` are now stored in lower case. Roles in gaia.yaml match case-insensitively;
    history rows written before keep their original case.
 6. **Logs.** `logs.level` (default INFO) is what is shipped to `gaia_app_logs`; `logs.console_level` (default
@@ -180,12 +192,13 @@ release notes below say what each upgrade changes and what to check.
 - **Lock out an auditor.** Settings → Roles → revoke `auditor` with a reason (they have no table grants of
   their own; section 1d revokes any old `audit.auditor_group` read). The revoke is in
   `gaia_role_history`; their views stay in `gaia_access_log`.
-- **Export.** Auditors: Audit screen → CSV or JSON on each tab (every download is in the export log). On a
-  workspace the CLI is for audit admins (an auditor's own login has no table access):
+- **Export.** Auditors: Audit screen → CSV or JSON on each tab, or **Download everything (zip)** (every source and
+  the integrity report for the dates in the filter, with `manifest.json`; every download is in the export log).
+  The same export from the command line (local demo, or an audit admin):
   `gaia audit export --out DIR [--source changes|access|exports|ai_calls|runs|denials|exceptions|app_logs|integrity]
   [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--actor ...] [--action approve|platform:*] [--item TYPE:ID]
   [--format jsonl|csv|json]`. `DIR/manifest.json` lists each file's sha256; the export log records every file.
-- **Evidence pack.** Review item → Evidence pack, or `gaia audit pack <item_type> <item_id> --out pack.zip`.
+- **Evidence pack.** Review item → Evidence pack (locally also `gaia audit pack <item_type> <item_id> --out pack.zip`).
   `manifest.json` in the zip lists each file's sha256; `verify/row_hashes.json` shows GAIA's stored and
   recomputed hash for every row it draws on and the seal covering it.
 
@@ -199,11 +212,13 @@ forwarding stderr. Stderr carries JSON lines (`ts` in UTC, `level`, `logger`, `m
 `session_id`, `request_id`, `correlation_id`, `channel`, `process`) at `logs.console_level` and above only
 (default WARNING), visible in the run and app logs; lines marked `"shipped": false` are records that couldn't
 be written to the table. Cluster log delivery applies only if you move a job to a classic job cluster. The
-audit log itself is best pulled from the daily archive files or with `gaia audit export --format jsonl`.
+audit log itself is best pulled from the daily archive files or with Audit → Download everything.
 
 ## Restoring and checking the archive
 
-- **Check.** `gaia audit archive-verify <archive root or a manifest>` re-hashes every file against its manifest and
+- **Check.** Audit → Integrity → Daily archive → **Check files** (auditors and admins; one day at a time; the app
+  reads the `gaia_archive` volume with READ VOLUME, not a custom `audit.archive_path`). Locally or for a custom path:
+  `gaia audit archive-verify <archive root or a manifest>`. Either re-hashes every file against its manifest and
   the manifest against its `.sha256`, recomputes each line's `row_hash`, checks the manifests chain together, and
   (with access to GAIA's tables) that each manifest is in `gaia_archive_log` and its seal in `gaia_audit_seals`.
   Exit code 1 means a problem; each is named. Locally: `.gaia/archive` next to the state file.
@@ -226,7 +241,7 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   code lists; people without the data-viewer capability see it with its quoted values redacted.
 - **Where.** GAIA's schema (`state.catalog`.`state.schema`), the audit schema if set, and the pipeline schemas.
 - **Who can read.** GAIA's job and app principals, `audit.admin_group` and `privacy.data_viewer_group`. Grant
-  script section 1c covers GAIA's schema (`gaia grants --inspect` writes the REVOKEs for anyone else); section 8
+  script section 1c covers GAIA's schema (Settings → Grants → Include REVOKEs writes them for anyone else); section 8
   covers quarantine tables in dev and prod, but grants only add access: anyone who can read a pipeline schema
   also reads its quarantine tables, so keep those schemas' readers to people cleared for PHI. In the app and CLI, values are shown only to admin, engineer, owner (and stewards on
   their domain) and `data_viewer` role holders; others see the item without values, and a `denied:view_values`
@@ -336,5 +351,5 @@ that access is a `platform_check_unavailable` finding.
 
 ## Budgets
 
-`llm.max_tokens_per_run` and `llm.max_tokens_per_month` stop runs cleanly. Raise them in `gaia.yaml`
-and re-run inference; `pending_ai` columns pick up where they stopped.
+`llm.max_tokens_per_run` and `llm.max_tokens_per_month` stop runs cleanly. Raise them in Settings → AI models
+(a note is required) and re-run inference; `pending_ai` columns pick up where they stopped.

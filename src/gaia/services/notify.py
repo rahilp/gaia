@@ -62,7 +62,7 @@ def audit_ack_notice(g: Gaia, accepted: list[Any], *, sender: Sender | None = No
     lines = [f"GAIA audit: {len(accepted)} finding(s) were accepted since the last check."]
     lines += [f"- {f.detail} Accepted by {f.acked_by}." for f in accepted[:5]]
     if len(accepted) > 5:
-        lines.append(f"- and {len(accepted) - 5} more: run `gaia audit-verify` for the list.")
+        lines.append(f"- and {len(accepted) - 5} more: see Audit → Integrity in the app.")
     try:
         (sender or post_json)(url, {"text": "\n".join(lines)})
         return True
@@ -80,7 +80,7 @@ def audit_alert(g: Gaia, result: Any, *, sender: Sender | None = None) -> bool:
     lines = [f"GAIA audit check failed: {len(bad)} problem(s)."]
     lines += [f"- {f.detail}" for f in bad[:5]]
     if len(bad) > 5:
-        lines.append(f"- and {len(bad) - 5} more: run `gaia audit-verify` for the list.")
+        lines.append(f"- and {len(bad) - 5} more: see Audit → Integrity in the app.")
     lines.append(f"Latest seal: {result.last_seal_hash}")
     try:
         (sender or post_json)(url, {"text": "\n".join(lines)})
@@ -100,4 +100,20 @@ def critical(g: Gaia, text: str, *, sender: Sender | None = None) -> bool:
         return True
     except Exception as e:
         log.warning("critical alert failed: %s", e)
+        return False
+
+
+def settings_notice(
+    g: Gaia, section: str, keys: list[str], actor: str, note: str, *, sender: Sender | None = None
+) -> bool:
+    """An admin changed audit settings that can clear findings (D-155): an outside record of the change."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url or not keys:
+        return False
+    text = f"GAIA audit: {actor} changed {section} {', '.join(keys)} in the app. Note: {note or '(none)'}"
+    try:
+        (sender or post_json)(url, {"text": text})
+        return True
+    except Exception as e:
+        log.warning("settings notice failed: %s", e)
         return False

@@ -11,12 +11,13 @@ from gaia.install.context import Ctx
 from gaia.install.preflight import Check, table_markdown
 from gaia.install.runner import scrub
 from gaia.install.state import utc_stamp
-from gaia.install.steps import Outcome, manual_todos
+from gaia.install.steps import APP_TODO, Outcome, manual_todos
 
 NEXT_STEPS = [
+    "**Settings → Modules**: turn on Quality, Mapping, KPIs and Pipelines as you need them.",
     "**Settings**: check scope, models and budgets, then **Test connection** on the model endpoints.",
     "**Settings → People & roles**: add your engineers and table owners (a reason is required).",
-    "**Settings → Notifications**: webhook URLs as secret references only (`{{secrets/<scope>/<key>}}`).",
+    "**Settings → Notifications**: **Set value…** stores a webhook URL in the secret scope; Gaia keeps only the reference.",
     "**Run → Find and describe tables**: the first discovery (it also runs nightly at 02:30 UTC).",
     "**Review queue**: engineers approve confident drafts; owners answer their own.",
 ]
@@ -39,12 +40,24 @@ def open_todos(ctx: Ctx) -> list[str]:
             todos.append(
                 f"Admin: run `{g['path']}` (archive volume grants; the audit admins read the archive)."
             )
+    sec = ctx.st.steps.get("secrets.scope") or {}
+    if str(sec.get("detail", "")).startswith("admin to-do"):
+        todos.append(
+            f"Workspace admin: run `{ctx.sdir / 'secrets-scope.sh'}` (GAIA's secret scope and its ACLs)."
+        )
     todos += manual_todos(ctx)
     if not ctx.a.privacy.data_viewer_group:
         todos.append(
             "Name a data viewer group (privacy.data_viewer_group) for GAIA's PHI copies, then rerun the grants."
         )
     return todos
+
+
+def app_todos(ctx: Ctx) -> list[str]:
+    """Setup runs that didn't finish during the install: each is finished in the app."""
+    return [
+        f"{name}: {s.get('detail', '')}" for name, s in ctx.st.steps.items() if s.get("status") == APP_TODO
+    ]
 
 
 def report_name(ctx: Ctx) -> str:
@@ -98,6 +111,7 @@ def build_report(ctx: Ctx, checks: list[Check]) -> str:
         f"- URL: {st.app.get('url') or '(not known yet)'}",
         f"- Service principal application id: `{st.app.get('principal', '')}`",
         "",
+        *(["## First, in the app", "", *[f"- {t}" for t in app_todos(ctx)], ""] if app_todos(ctx) else []),
         "## Admin to-dos still open",
         "",
         *[f"- {t}" for t in open_todos(ctx) or ["none"]],
@@ -109,7 +123,8 @@ def build_report(ctx: Ctx, checks: list[Check]) -> str:
         "## Later",
         "",
         "- Resume a stopped install: `make install-resume`",
-        "- Upgrade to a new GAIA version: `git pull`, then `make upgrade`",
+        "- Upgrade to a new GAIA version: `git pull`, then `make upgrade`; then Settings → Updates in the app",
+        "- Everything else (modules, schedules, secrets, audit) is done in the app.",
         "",
     ]
     return scrub("\n".join(lines))
@@ -131,6 +146,7 @@ def summary(ctx: Ctx) -> str:
         f"GAIA {'installed' if ctx.mode == 'install' else 'upgraded'} ({ctx.a.target}) in {ctx.a.workspace.host}",
         f"  App:     {st.app.get('url') or '(see Compute → Apps → gaia-review)'}",
         f"  Report:  {ctx.facts.get('report_path', '')}",
+        *(["  First, in the app:", *[f"    - {t}" for t in app_todos(ctx)]] if app_todos(ctx) else []),
         "  Next, in the app:",
         *[f"    {i}. {t.replace('**', '')}" for i, t in enumerate(NEXT_STEPS, 1)],
     ]

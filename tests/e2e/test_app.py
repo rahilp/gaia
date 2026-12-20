@@ -279,3 +279,64 @@ def test_navigation_groups_follow_the_engagement_order() -> None:
         "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
     ]  # fmt: skip
     assert 'a[href$="/review-item"]' in theme.CSS
+
+
+def _main() -> None:
+    from gaia.ui.screens import main
+
+    main()
+
+
+def _app_env(cfg, data, state, monkeypatch) -> None:
+    from gaia.ui import screens
+
+    monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(data))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+
+
+def test_finish_setup_in_the_app(demo, tmp_path, monkeypatch, cfg) -> None:
+    """No setup yet: an admin from gaia.yaml finishes it with a button; others are told to ask (D-155)."""
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    _app_env(cfg, demo.engine.data_dir, tmp_path / "fresh.db", monkeypatch)
+    admin = cfg.roles[0].principal
+    at = AppTest.from_function(_main, default_timeout=180)
+    at.session_state["act_as"] = admin
+    at.run()
+    assert not at.exception, at.exception
+    assert not at.code  # no command line
+    button = next(b for b in at.button if b.label == "Finish setup")
+    button.click().run()
+    assert not at.exception, at.exception
+    assert screens._gaia().runtime.triggered[-1][0] == "gaia-core-setup"
+    assert any("Setup is running" in i.value for i in at.info)
+    other = AppTest.from_function(_main, default_timeout=180)
+    other.session_state["act_as"] = "(other)"
+    other.run()
+    assert not other.exception, other.exception
+    assert any("Ask your Gaia admin" in i.value for i in other.info)
+    assert not [b for b in other.button if b.label == "Finish setup"] and not other.code
+    screens._gaia.clear()
+
+
+def test_home_tells_admins_about_a_pending_update(demo, tmp_path, monkeypatch, cfg) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.factory import build_local
+    from gaia.ui import screens
+
+    state = tmp_path / "state.db"
+    g = build_local(cfg, demo.engine.data_dir, state)
+    job_setup(g, "core")
+    g.store.raw_query("UPDATE gaia_install SET migration_version = 1 WHERE module = 'core'")
+    _app_env(cfg, demo.engine.data_dir, state, monkeypatch)
+    at = AppTest.from_function(_screen, args=("Home",), default_timeout=180)
+    at.session_state["act_as"] = cfg.roles[0].principal
+    at.run()
+    assert not at.exception, at.exception
+    assert any("Settings → Updates" in i.value for i in at.info)
+    screens._gaia.clear()

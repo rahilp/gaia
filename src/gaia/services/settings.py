@@ -20,6 +20,7 @@ from gaia.domain.config import EDITABLE, SECRET_FIELDS, GaiaConfig, with_overrid
 from gaia.services import items
 
 TABLE = "gaia_settings"
+_UNSET = object()
 SECRET_REF = re.compile(r"^\{\{\s*secrets/([\w.\-]+)/([\w.\-]+)\s*\}\}$")
 # Internal sections that aren't config: they ride along in the same table but are never merged.
 SCOPE_GRANTS = "_scope_grants"
@@ -148,14 +149,31 @@ def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, 
 
 # Sections whose changes need a reason in the audit log (D-106).
 NOTE_REQUIRED = {
-    "audit": "Say why you're changing audit settings (legal hold, history retention). It goes in the audit log."
+    "audit": "Say why you're changing audit settings. It goes in the audit log.",
+    "schedules": "Say why you're changing Gaia's job schedules. It goes in the audit log.",
+}
+# Single fields whose change needs a reason: (section, field) -> (the value that needs one, message).
+FIELD_NOTE_REQUIRED: dict[tuple[str, str], tuple[Any, str]] = {
+    ("pipelines", "promotion_second_person"): (
+        False,
+        "Say why one engineer may promote their own code. It goes in the audit log.",
+    ),
 }
 
 
-def _need_note(section: str, note: str) -> None:
+def _need_note(section: str, note: str, values: dict[str, Any] | None = None, current: Any = None) -> None:
+    """``current``: the section's effective config now, so a field rule fires only on a change."""
+    if (note or "").strip():
+        return
     msg = NOTE_REQUIRED.get(section)
-    if msg and not (note or "").strip():
-        raise SettingsError(msg, {"legal_hold": msg, "history_retention_days": msg})
+    if msg:
+        keys = list(values or {}) or [section]
+        raise SettingsError(msg, dict.fromkeys(keys, msg))
+    for (sec, field), (trigger, fmsg) in FIELD_NOTE_REQUIRED.items():
+        if sec != section or not values or values.get(field, _UNSET) != trigger:
+            continue
+        if current is None or getattr(current, field, _UNSET) != trigger:
+            raise SettingsError(fmsg, {field: fmsg})
 
 
 def _audit(
@@ -178,13 +196,26 @@ def save(
     store: StateStore, cfg: GaiaConfig, section: str, values: dict[str, Any], actor: str, note: str = ""
 ) -> GaiaConfig:
     """Validate and save one section as a new version. Returns the new effective config."""
-    _need_note(section, note)
-    new_cfg = check(cfg, store, section, values)
     before = saved(store).get(section, {})
+    try:
+        current = getattr(with_overrides(cfg, saved(store)), section, None)
+    except ValidationError:
+        current = None
+    _need_note(section, note, values, current)
+    new_cfg = check(cfg, store, section, values)
     after = {**before, **values}
     _write(store, section, after, actor, note)
     _audit(store, actor, section, "update", before, after, note)
     return _masked(new_cfg, store)
+
+
+def sensitive_changes(section: str, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """Audit keys that clear findings and changed in this save (D-155)."""
+    from gaia.domain.config import SENSITIVE_AUDIT_KEYS
+
+    if section != "audit":
+        return []
+    return [k for k in SENSITIVE_AUDIT_KEYS if before.get(k) != after.get(k)]
 
 
 def reset(store: StateStore, section: str, actor: str, keys: list[str] | None = None, note: str = "") -> None:

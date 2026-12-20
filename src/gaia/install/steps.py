@@ -23,6 +23,7 @@ from gaia.install.state import utc_stamp
 
 DONE, WAITING, FAILED = "done", "waiting_admin", "failed"
 TODO = "admin (to do)"
+APP_TODO = "to do in the app"  # install only: a setup run failed; the app finishes it (D-155)
 CONFIRMED = "admin (confirmed by the operator, not verified)"
 
 
@@ -45,35 +46,42 @@ class StepFailed(RuntimeError):
 
 
 def plan(a: InstallAnswers, mode: str) -> list[Step]:
+    """Every bundle is deployed; modules are turned on in the app (D-155). Module setups run here only for
+    modules pre-enabled in the answers (install) or already turned on (upgrade)."""
     t = a.target
     steps = [
         Step("config.write", "Write platforms/databricks/config/gaia.yaml"),
         Step("app.stage", "Stage the app (GAIA wheel and gaia.yaml next to app.py)"),
     ]
+    deploys = [
+        Step(f"{m}.deploy", f"Deploy {m.capitalize()} (-t {t}); turned on in the app") for m in MODULES
+    ]
     if mode == "install":
         steps += [
             Step("core.deploy", f"Deploy Core (-t {t}): jobs, the review app and its service principal"),
             Step("app.principal", "Look up the app's service principal"),
+            Step(
+                "secrets.scope", f"Secret scope {a.secret_scope}: the app writes values, the jobs read them"
+            ),
             Step("grants", "Grants for the job principal and the app", admin=True),
             Step("core.deploy.app_principal", "Deploy Core again with the app's principal (D-117)"),
+            *deploys,
             Step("core.setup", "Run gaia-core-setup (creates GAIA's tables)"),
             Step("grants.after_setup", "Archive volume grants (after setup created the volume)", admin=True),
+            *[Step(f"{m}.setup", f"Run gaia-{m}-setup (pre-enabled)") for m in MODULES if m in a.modules],
         ]
     else:
         steps += [
             Step("app.principal", "Look up the app's service principal"),
+            Step("secrets.scope", f"Secret scope {a.secret_scope} (already there: unchanged)"),
             Step("core.deploy", f"Deploy Core (-t {t}) with the app's principal"),
+            *deploys,
             Step(
                 "grants.refresh", "Grant script: only lines that are new since the last install", admin=True
             ),
             Step("core.setup", "Run gaia-core-setup (new migrations only)"),
+            *[Step(f"{m}.setup", f"Run gaia-{m}-setup if {m} is turned on") for m in MODULES],
         ]
-    for m in MODULES:
-        if m in a.modules:
-            steps += [
-                Step(f"{m}.deploy", f"Deploy {m.capitalize()} (-t {t})"),
-                Step(f"{m}.setup", f"Run gaia-{m}-setup"),
-            ]
     steps += [
         Step(
             "app.start",
@@ -99,6 +107,7 @@ def vars_for(ctx: Ctx, bundle: str, *, with_app: bool = True) -> list[str]:
         "notify_email": a.notify_email or None,
         "job_principal": a.jobs.service_principal if a.target == "customer_sp" else None,
         "app_principal": (ctx.app_principal or None) if with_app else None,
+        "secret_scope": a.secret_scope,
     }
     return bundle_vars(ctx.root / "platforms" / "databricks" / bundle, values)
 
@@ -118,13 +127,23 @@ def _deploy(ctx: Ctx, bundle: str, *, with_app: bool = True) -> Outcome:
     return Outcome()
 
 
-def _run_job(ctx: Ctx, bundle: str, key: str) -> Outcome:
+def _run_job(ctx: Ctx, bundle: str, key: str, *, in_app: str = "") -> Outcome:
+    """``in_app``: on a fresh install a failed run doesn't stop the install; the app is started and this
+    says what to do there (the operator never needs the terminal for it)."""
     vs = vars_for(ctx, bundle)
     r = ctx.db.bundle(bundle, "run", target=ctx.target, vars=vs, key=key, params=_params(ctx))
     run_id = run_url_id(r.text()) or ctx.db.latest_run_id(bundle, ctx.target, vs, key)
     if not r.ok:
+        if in_app and ctx.mode == "install":
+            ctx.out(f"  {key} didn't finish (run {run_id or '?'}):\n{_tail(r.text())}")
+            return Outcome(APP_TODO, run_id, f"{key} didn't finish (run {run_id or '?'}): {in_app}")
         raise StepFailed(f"{key} failed (run {run_id or '?'}):\n{_tail(r.text())}")
     return Outcome(run_id=run_id)
+
+
+def setup_pending(ctx: Ctx) -> bool:
+    """Core setup is left for the app's Finish setup."""
+    return (ctx.st.steps.get("core.setup") or {}).get("status") == APP_TODO
 
 
 # -- grant files -----------------------------------------------------------------------------------------
@@ -389,7 +408,7 @@ def s_grants(ctx: Ctx, step: Step) -> Outcome:
 
 
 def s_grants_after_setup(ctx: Ctx, step: Step) -> Outcome:
-    lines = archive_volume_grants(ctx.cfg, ctx.job_principal)
+    lines = archive_volume_grants(ctx.cfg, ctx.job_principal, app_principal=ctx.app_principal or None)
     if not lines:
         return Outcome(detail="no volume grants (audit.archive_path is set)")
     sql_text = (
@@ -397,12 +416,13 @@ def s_grants_after_setup(ctx: Ctx, step: Step) -> Outcome:
         + "\n"
     )
     [f] = write_grant_files(ctx, "grants-2-after-setup", sql_text, with_permissions=False)
-    if ctx.run_grants:
+    run = ctx.run_grants and not setup_pending(ctx)  # the volume isn't there until setup finishes
+    if run:
         _run_grant_files(ctx, sql_text, with_permissions=False)
     # Known to upgrades either way: the admin's to-do is tracked in grant_files, not re-asked by grants.refresh.
     cur = ctx.sdir / "grants-current.sql"
     cur.write_text((cur.read_text() if cur.exists() else "") + sql_text)
-    if ctx.run_grants:
+    if run:
         ctx.st.add_grant_file(f, _sha(f), "installer", ctx.now())
         return Outcome(detail="ran by the installer")
     ctx.st.add_grant_file(f, _sha(f), TODO, ctx.now())
@@ -445,13 +465,81 @@ def s_grants_refresh(ctx: Ctx, step: Step) -> Outcome:
     return out
 
 
+FINISH_IN_APP = "open the app as a GAIA admin and press Finish setup"
+
+
 def s_core_setup(ctx: Ctx, step: Step) -> Outcome:
-    return _run_job(ctx, "core", "gaia_core_setup")
+    return _run_job(ctx, "core", "gaia_core_setup", in_app=FINISH_IN_APP)
+
+
+def _upgrade_modules(ctx: Ctx) -> list[str] | None:
+    """Modules to set up in an upgrade: those turned on in GAIA, plus --add-module. None: can't tell."""
+    if "upgrade_modules" not in ctx.facts:
+        on = ctx.db.installed_modules(ctx.a.state_fq, ctx.a.warehouse_id)
+        add = ctx.facts.get("add_module")
+        ctx.facts["upgrade_modules"] = None if on is None else sorted({*on, *([add] if add else [])})
+    found: list[str] | None = ctx.facts["upgrade_modules"]
+    return found
 
 
 def s_module(ctx: Ctx, step: Step) -> Outcome:
     m, verb = step.name.split(".")
-    return _deploy(ctx, m) if verb == "deploy" else _run_job(ctx, m, f"gaia_{m}_setup")
+    if verb == "deploy":
+        return _deploy(ctx, m)
+    if ctx.mode != "install":
+        on = _upgrade_modules(ctx)
+        add = ctx.facts.get("add_module")
+        if on is None and m != add:
+            return Outcome(
+                detail="couldn't read which modules are on: apply the update in Settings → Updates"
+            )
+        if on is not None and m not in on:
+            return Outcome(detail="not turned on (Settings → Modules)")
+        return _run_job(ctx, m, f"gaia_{m}_setup")
+    if setup_pending(ctx):
+        return Outcome(APP_TODO, detail="after Finish setup, turn it on in Settings → Modules")
+    return _run_job(ctx, m, f"gaia_{m}_setup", in_app="turn it on again in Settings → Modules")
+
+
+SECRET_TODO = "admin to-do"
+
+
+def secret_scope_commands(ctx: Ctx) -> list[list[str]]:
+    """Create the scope, let the app write values (WRITE includes READ) and, for a job service principal,
+    let the jobs read them. The installer never writes a value (put-secret is forbidden)."""
+    scope = ctx.a.secret_scope
+    out = [["databricks", "secrets", "create-scope", scope]]
+    if ctx.app_principal:
+        out.append(["databricks", "secrets", "put-acl", scope, ctx.app_principal, "WRITE"])
+    if ctx.target == "customer_sp":  # with -t customer the installer owns the scope and runs the jobs
+        out.append(["databricks", "secrets", "put-acl", scope, ctx.a.jobs.service_principal, "READ"])
+    return out
+
+
+def s_secrets_scope(ctx: Ctx, step: Step) -> Outcome:
+    """Never blocks the install: a workspace that restricts scope creation gets an admin to-do instead."""
+    failed: list[tuple[list[str], str]] = []
+    for argv in secret_scope_commands(ctx):
+        r = ctx.db.r.run(argv)
+        if r.ok or (argv[2] == "create-scope" and "already exists" in r.text().lower()):
+            continue
+        failed.append((argv, _tail(r.text(), 1)))
+    if not failed:
+        return Outcome(detail=f"scope {ctx.a.secret_scope} ready")
+    ctx.sdir.mkdir(parents=True, exist_ok=True)
+    sh = ctx.sdir / "secrets-scope.sh"
+    lines = [
+        "#!/usr/bin/env bash",
+        "# GAIA's secret scope (D-155). Run as a workspace admin with the Databricks CLI signed in to",
+        f"# {ctx.a.workspace.host}. It creates the scope and its ACLs only; it never writes a secret value.",
+        "set -u",
+        *[shlex.join(argv) for argv in secret_scope_commands(ctx)],
+    ]
+    sh.write_text("\n".join(lines) + "\n")
+    sh.chmod(0o755)
+    for argv, why in failed:
+        ctx.out(f"  note: {shlex.join(argv)} failed: {why}")
+    return Outcome(detail=f"{SECRET_TODO}: run {sh.name} (until then, secret values can't be set in the app)")
 
 
 def s_app_start(ctx: Ctx, step: Step) -> Outcome:
@@ -483,7 +571,7 @@ def s_smoke(ctx: Ctx, step: Step) -> Outcome:
     if app.get("url"):
         ctx.st.app["url"] = str(app["url"])
     for name, s in ctx.st.steps.items():
-        if name.endswith(".setup") and s.get("run_id"):
+        if name.endswith(".setup") and s.get("run_id") and s.get("status") != APP_TODO:
             run = ctx.db.get_run(s["run_id"]) or {}
             result = str(
                 (run.get("state") or {}).get("result_state")
@@ -492,7 +580,9 @@ def s_smoke(ctx: Ctx, step: Step) -> Outcome:
             )
             if result != "SUCCESS":
                 problems.append(f"{name} run {s['run_id']} is {result or 'unknown'}")
-    tables = ["gaia_install"] + [t for m in ctx.a.modules for t in module_tables(m)[:1]]
+    pre = ctx.a.modules if ctx.mode == "install" else (ctx.facts.get("upgrade_modules") or [])
+    pre = [m for m in pre if (ctx.st.steps.get(f"{m}.setup") or {}).get("status") != APP_TODO]
+    tables = [] if setup_pending(ctx) else ["gaia_install"] + [t for m in pre for t in module_tables(m)[:1]]
     for t in tables:
         found = ctx.db.table_exists(f"{ctx.a.state_fq}.{t}")
         if found is False:
@@ -514,6 +604,7 @@ HANDLERS: dict[str, Callable[[Ctx, Step], Outcome]] = {
     "core.setup": s_core_setup,
     "grants.after_setup": s_grants_after_setup,
     "grants.refresh": s_grants_refresh,
+    "secrets.scope": s_secrets_scope,
     "app.start": s_app_start,
     "smoke": s_smoke,
 }
@@ -537,7 +628,7 @@ def execute(ctx: Ctx, steps: list[Step], *, report: Callable[[Ctx], Outcome]) ->
         if res.status == WAITING:
             return 3
         ctx.out(
-            "  done"
+            ("  to do in the app" if res.status == APP_TODO else "  done")
             + (f": run {res.run_id}" if res.run_id else "")
             + (f" ({res.detail})" if res.detail else "")
         )

@@ -13,6 +13,7 @@ import yaml
 
 from conftest import ROOT
 from gaia.domain import load_config
+from gaia.install import MODULES
 from gaia.install.answers import AnswersError, InstallAnswers, bundle_vars, render_config, validate
 from gaia.install.main import Paths, main
 from gaia.install.runner import Databricks, ForbiddenCommand, Result, SubprocessRunner, scrub
@@ -85,6 +86,9 @@ class Fake:
         self.fail: dict[str, str] = {}  # regex on the command -> error text
         self.run_results: dict[str, str] = {}
         self.runs = 100
+        self.scopes: set[str] = set()
+        self.acls: list[tuple[str, str, str]] = []
+        self.installed: set[str] = set()  # gaia_install rows with status installed
 
     def _j(self, data: Any) -> Result:
         return Result(0, json.dumps(data))
@@ -150,7 +154,9 @@ class Fake:
             self.sql.append(stmt)
             rows: list[list[str]] = []
             m = re.search(r"table_catalog = '(\w+)'", stmt)
-            if m:
+            if "gaia_install" in stmt:
+                rows = [[x] for x in sorted(self.installed)]
+            elif m:
                 rows = [t.split(".") for t in self.tables.get(m.group(1), [])]
             elif stmt.startswith("CREATE SCHEMA") and "acme_gaia" in stmt:
                 self.schema_exists = True
@@ -219,6 +225,14 @@ class Fake:
             return self._j({"state": {"result_state": self.run_results.get(a[2], "SUCCESS")}})
         if a[:2] in (["serving-endpoints", "update-permissions"], ["warehouses", "update-permissions"]):
             return Result(0, "{}")
+        if a[:2] == ["secrets", "create-scope"]:
+            if a[2] in self.scopes:
+                return Result(1, "", f"Error: Scope {a[2]} already exists!")
+            self.scopes.add(a[2])
+            return Result(0, "")
+        if a[:2] == ["secrets", "put-acl"]:
+            self.acls.append((a[2], a[3], a[4]))
+            return Result(0, "")
         if a[0] == "bundle":
             return self._bundle(a, cwd)
         raise AssertionError(f"unexpected command: {j}")
@@ -247,10 +261,12 @@ class Fake:
             if key == "gaia_core_setup":
                 self.gaia_tables.add("gaia_install")
                 self.gaia_tables.update({"gaia_assets", "gaia_settings"})
+                self.installed.add("core")
             else:
                 from gaia.migrations import module_tables
 
                 self.gaia_tables.update(module_tables(key.split("_")[1]))
+                self.installed.add(key.split("_")[1])
             return Result(0, f"Run URL: {HOST}/?o=1#job/11/run/{self.runs}\n\nTERMINATED SUCCESS")
         if a[1] == "summary":
             return self._j({"resources": {"jobs": {}}})
@@ -267,7 +283,7 @@ class Fake:
             j = " ".join(c)
             if c[-1].endswith("stage_app.py"):
                 out.append("stage")
-            elif c[:2] == ["databricks", "bundle"] or "update-permissions" in j:
+            elif c[:2] in (["databricks", "bundle"], ["databricks", "secrets"]) or "update-permissions" in j:
                 out.append(j)
             elif c[:3] == ["databricks", "api", "post"] and '"SELECT' not in j:
                 out.append("sql")
@@ -498,7 +514,10 @@ def test_step_order_customer(env: dict[str, Any]) -> None:
     assert fake.changes() == [
         "stage",
         "databricks bundle deploy -t customer --var=catalog=acme_gaia --var=gaia_schema=gaia "
-        "--var=warehouse_id=abc123 --var=chat_endpoint=chat-ep --var=embed_endpoint=embed-ep",
+        "--var=warehouse_id=abc123 --var=chat_endpoint=chat-ep --var=embed_endpoint=embed-ep "
+        "--var=secret_scope=gaia",
+        "databricks secrets create-scope gaia",
+        f"databricks secrets put-acl gaia {AP} WRITE",  # never MANAGE; no job READ with -t customer
     ]
     fake.grants_applied = True  # the admin ran grants-1.sql
     n = len(fake.log)
@@ -506,16 +525,18 @@ def test_step_order_customer(env: dict[str, Any]) -> None:
     assert rc == 0, out
     after = [" ".join(c[1:]) for c in fake.log[n:] if c[:2] == ["databricks", "bundle"]]
     ap = f"--var=app_principal={AP}"
-    expected = [("deploy", "core"), ("run gaia_core_setup", "core")]
-    for m in ["quality", "mapping", "semantics", "pipelines"]:
-        expected += [("deploy", m), (f"run gaia_{m}_setup", m)]
+    # every bundle is deployed before core setup; pre-enabled modules (all four here) are set up after it
+    expected = [("deploy", "core")]
+    expected += [("deploy", m) for m in ["quality", "mapping", "semantics", "pipelines"]]
+    expected.append(("run gaia_core_setup", "core"))
+    expected += [(f"run gaia_{m}_setup", m) for m in ["quality", "mapping", "semantics", "pipelines"]]
     expected.append(("run gaia_app", "core"))
     assert len(after) == len(expected)
     for cmd, (verb, _) in zip(after, expected, strict=True):
         assert cmd.startswith(f"bundle {verb} -t customer") and ap in cmd and "job_principal" not in cmd
     setups = [c for c in after if "_setup" in c]
     assert all(f"--params requested_by={ME},correlation_id=inst-" in c for c in setups)
-    assert "warehouse_id" in after[0] and not any("warehouse_id" in c for c in after[2:10])
+    assert "warehouse_id" in after[0] and not any("warehouse_id" in c for c in after[1:5] + after[6:10])
     assert ["databricks", "apps", "get", "gaia-review", "-o", "json"] in fake.log[n:]  # smoke
     assert URL in out and "Test connection" in out
 
@@ -559,6 +580,7 @@ def test_grants_pause_and_resume(env: dict[str, Any]) -> None:
         "app.stage",
         "core.deploy",
         "app.principal",
+        "secrets.scope",
     ]
     assert s["steps"]["grants"]["status"] == "waiting_admin"
     assert not any("gaia_core_setup" in c for c in fake.bundle_cmds())
@@ -621,16 +643,17 @@ def test_run_grants_requires_admin_then_runs_statements(env: dict[str, Any]) -> 
 
 def test_resume_skips_finished_steps(env: dict[str, Any]) -> None:
     fake = Fake(admin=True)
-    fake.fail["gaia_mapping_setup"] = "Error: run failed: table exists"
+    fake.fail["bundle run gaia_app"] = "Error: app compute didn't start"
     rc, out = run(env, fake, "--yes", "--run-grants", ans=answers())
     assert rc == 1 and "FAILED" in out and "make install-resume" in out
-    assert state(env)["steps"]["mapping.setup"]["status"] == "failed"
+    assert state(env)["steps"]["app.start"]["status"] == "failed"
     fake.fail.clear()
     n = len(fake.log)
     rc, _ = run(env, fake, "--resume", "--yes", "--run-grants")
     assert rc == 0
     again = [" ".join(c[1:]) for c in fake.log[n:] if c[:2] == ["databricks", "bundle"]]
-    assert again[0].startswith("bundle run gaia_mapping_setup")
+    assert again[0].startswith("bundle run gaia_app")
+    assert not any("gaia_mapping_setup" in " ".join(c) for c in fake.log[n:])
     assert not any("gaia_core_setup" in " ".join(c) for c in fake.log[n:])
     assert sum(1 for c in fake.log[n:] if c[1:3] == ["bundle", "deploy"] and "core" in str(c)) == 0
     assert not any(c[-1].endswith("stage_app.py") for c in fake.log[n:])
@@ -659,7 +682,10 @@ def test_existing_install_switches_to_upgrade(env: dict[str, Any]) -> None:
     assert (
         bundles[0].startswith("databricks bundle deploy -t customer") and f"app_principal={AP}" in bundles[0]
     )
-    assert "gaia_core_setup" in bundles[1] and bundles[-1].startswith("databricks bundle run gaia_app")
+    assert all("bundle deploy" in b for b in bundles[1:5])  # every module bundle is redeployed
+    assert "gaia_core_setup" in bundles[5] and bundles[-1].startswith("databricks bundle run gaia_app")
+    # the modules turned on in GAIA (all four here) are set up again
+    assert [b.split()[3] for b in bundles[6:-1]] == [f"gaia_{m}_setup" for m in MODULES]
     assert "sql" not in seq  # no grants: the script is unchanged
     assert load_config(env["cfg"]).roles == roles_before
     assert list(sdir(env).glob("upgrade-report-*.md"))
@@ -782,7 +808,7 @@ def test_report_contents_and_no_secrets(
 def test_example_answers_file_is_valid() -> None:
     raw = yaml.safe_load((ROOT / "platforms/databricks/config/install.example.yaml").read_text())
     a = InstallAnswers.model_validate(raw)
-    assert a.target == "customer_sp" and a.modules == ["quality", "mapping", "semantics", "pipelines"]
+    assert a.target == "customer_sp" and a.modules == [] and a.secret_scope == "gaia"
     assert not a.models_approved  # the operator must say yes themselves
 
 
@@ -913,3 +939,132 @@ def test_legal_hold_kept_even_without_the_installer_header(env: dict[str, Any]) 
     cfg, _, _ = render_config(env["cfg"], validate(answers()), notes=notes)
     assert cfg.audit.legal_hold is True and any("legal_hold" in n for n in notes)
     assert [r.principal for r in cfg.roles] == ["data-platform-admins", "internal-audit"]  # no template roles
+
+
+# -- GUI after install (D-155) ---------------------------------------------------------------------------
+
+
+def test_plan_deploys_every_module_and_sets_up_only_pre_enabled() -> None:
+    from gaia.install.steps import plan
+
+    a = validate(answers(modules=[]))
+    names = [s.name for s in plan(a, "install")]
+    assert [n for n in names if n.endswith(".deploy") and n != "core.deploy"] == [
+        f"{m}.deploy" for m in MODULES
+    ]
+    assert not [n for n in names if n.endswith(".setup") and n != "core.setup"]
+    # modules are deployed before core setup, so it can pause the jobs of modules that are off
+    assert names.index("pipelines.deploy") < names.index("core.setup")
+    assert names.index("secrets.scope") == names.index("app.principal") + 1
+    pre = [s.name for s in plan(validate(answers(modules=["quality"])), "install")]
+    assert "quality.setup" in pre and "mapping.setup" not in pre
+    assert pre.index("quality.setup") > pre.index("core.setup")
+
+
+def test_default_answers_pre_enable_nothing_and_keep_target_schemas() -> None:
+    raw = answers()
+    del raw["modules"]
+    a = validate(raw)
+    assert a.modules == []
+    cfg, _, _ = render_config(TEMPLATE, a)
+    assert cfg.mapping.target_schema == "acme_curated.targets"  # set now, used when Mapping is turned on
+    assert cfg.pipelines.prod_schema == "acme_prod.curated"
+
+
+def test_upgrade_sets_up_only_modules_turned_on_in_the_app(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    assert run(env, fake, "--yes", "--run-grants", ans=answers(modules=[]))[0] == 0
+    assert not any("gaia_quality_setup" in c for c in fake.bundle_cmds())
+    fake.installed.add("semantics")  # an admin turned KPIs on in the app
+    n = len(fake.log)
+    rc, out = run(env, fake, "--upgrade", "--yes", "--run-grants")
+    assert rc == 0, out
+    cmds = [" ".join(c[1:]) for c in fake.log[n:] if c[:2] == ["databricks", "bundle"]]
+    runs = [c.split()[2] for c in cmds if c.startswith("bundle run")]
+    assert runs == ["gaia_core_setup", "gaia_semantics_setup", "gaia_app"]
+    assert sum(c.startswith("bundle deploy") for c in cmds) == 5  # core and all four modules
+    assert state(env)["steps"]["quality.setup"]["detail"].startswith("not turned on")
+
+
+def test_upgrade_skips_module_setups_when_gaia_install_is_unreadable(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    assert run(env, fake, "--yes", "--run-grants", ans=answers(modules=["quality"]))[0] == 0
+    fake.fail[r"gaia_install WHERE"] = "PERMISSION_DENIED"
+    n = len(fake.log)
+    rc, out = run(env, fake, "--upgrade", "--yes", "--run-grants")
+    assert rc == 0, out
+    runs = [" ".join(c[1:]) for c in fake.log[n:] if c[:3] == ["databricks", "bundle", "run"]]
+    assert not any("gaia_quality_setup" in c for c in runs)
+    assert "Settings → Updates" in state(env)["steps"]["quality.setup"]["detail"]
+
+
+def test_secret_scope_step_customer_sp_and_idempotent(env: dict[str, Any]) -> None:
+    fake = Fake(sp=True, admin=True)
+    sp_answers = answers(jobs={"run_as": "service_principal", "service_principal": SP})
+    assert run(env, fake, "--yes", "--run-grants", ans=sp_answers)[0] == 0
+    assert fake.scopes == {"gaia"}
+    assert ("gaia", AP, "WRITE") in fake.acls and ("gaia", SP, "READ") in fake.acls
+    assert not any(p == "MANAGE" for _, _, p in fake.acls)
+    rc, out = run(env, fake, "--upgrade", "--yes", "--run-grants")  # the scope exists: still fine
+    assert rc == 0, out
+    assert "admin to-do" not in state(env)["steps"]["secrets.scope"]["detail"]
+    assert not any("put-secret" in " ".join(c) for c in fake.log)
+
+
+def test_secret_scope_failure_is_an_admin_todo_not_a_stop(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    fake.fail[r"secrets create-scope"] = "PERMISSION_DENIED: only admins may create scopes"
+    rc, out = run(env, fake, "--yes", "--run-grants", ans=answers())
+    assert rc == 0, out
+    sh = (sdir(env) / "secrets-scope.sh").read_text()
+    assert "databricks secrets create-scope gaia" in sh and f"put-acl gaia {AP} WRITE" in sh
+    assert "put-secret" not in sh
+    report = (sdir(env) / "install-report.md").read_text()
+    assert "secrets-scope.sh" in report
+
+
+def test_guard_refuses_secret_writes_and_scope_deletes(tmp_path: Path) -> None:
+    r = SubprocessRunner(log_path=tmp_path / "log")
+    for bad in (
+        ["databricks", "secrets", "put-secret", "gaia", "teams_webhook", "--string-value", "x"],
+        ["databricks", "secrets", "delete-scope", "gaia"],
+        ["databricks", "secrets", "delete-secret", "gaia", "k"],
+    ):
+        with pytest.raises(ForbiddenCommand):
+            r.run(bad)
+
+
+def test_failed_core_setup_on_install_starts_the_app_and_points_to_finish_setup(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    fake.fail[r"bundle run gaia_core_setup"] = "Error: migration 0009 failed"
+    rc, out = run(env, fake, "--yes", "--run-grants", ans=answers(modules=["quality"]))
+    assert rc == 0, out
+    runs = [c.split()[2] for c in fake.bundle_cmds() if c.startswith("bundle run")]
+    assert runs == ["gaia_core_setup", "gaia_app"]  # the module waits for Finish setup
+    steps = state(env)["steps"]
+    assert steps["core.setup"]["status"] == "to do in the app"
+    assert steps["quality.setup"]["status"] == "to do in the app"
+    assert steps["smoke"]["status"] == "done" and steps["report"]["status"] == "done"
+    assert all(
+        g["ran_by"] == "admin (to do)" for g in state(env)["grant_files"] if "after-setup" in g["path"]
+    )
+    report = (sdir(env) / "install-report.md").read_text()
+    assert "## First, in the app" in report and "press Finish setup" in report
+    assert "First, in the app:" in out and "press Finish setup" in out
+
+
+def test_failed_module_setup_on_install_is_finished_in_the_app(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    fake.fail[r"bundle run gaia_mapping_setup"] = "Error: run failed: table exists"
+    rc, out = run(env, fake, "--yes", "--run-grants", ans=answers(modules=["mapping"]))
+    assert rc == 0, out
+    assert state(env)["steps"]["mapping.setup"]["status"] == "to do in the app"
+    assert "Settings → Modules" in (sdir(env) / "install-report.md").read_text()
+
+
+def test_failed_core_setup_still_stops_an_upgrade(env: dict[str, Any]) -> None:
+    fake = Fake(admin=True)
+    assert run(env, fake, "--yes", "--run-grants", ans=answers())[0] == 0
+    fake.fail[r"bundle run gaia_core_setup"] = "Error: migration failed"
+    rc, out = run(env, fake, "--upgrade", "--yes", "--run-grants")
+    assert rc == 1 and "gaia_core_setup failed" in out

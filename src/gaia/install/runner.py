@@ -57,6 +57,10 @@ FORBIDDEN = (
     "--force-lock",
     "demo_reset",
     "deployment unbind",
+    "put-secret",  # the installer never writes secret values; admins set them in the app (D-155)
+    "delete-scope",
+    "delete-secret",
+    "delete-acl",
 )
 
 
@@ -228,6 +232,16 @@ class Databricks:
     def service_principal(self, app_id: str) -> list[dict[str, Any]]:
         r, data = self.get("service-principals", "list", "--filter", f'applicationId eq "{app_id}"')
         return _rows(data, "resources") if r.ok else []
+
+    def installed_modules(self, state_fq: str, warehouse_id: str) -> list[str] | None:
+        """Modules turned on in GAIA (gaia_install); None when the table can't be read."""
+        try:
+            cat, sch = state_fq.split(".", 1)
+            stmt = f"SELECT module FROM `{cat}`.`{sch}`.gaia_install WHERE status = 'installed'"
+            rows = self.sql(stmt, warehouse_id)
+        except (SqlFailed, ForbiddenCommand):
+            return None
+        return sorted({str(r[0]) for r in rows if r})
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         r, data = self.get("jobs", "get-run", str(run_id))

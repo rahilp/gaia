@@ -11,6 +11,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import threading
 import time
 from collections import Counter, defaultdict
@@ -66,6 +67,55 @@ MODULE_SCREENS = {
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
+CORE_SETUP_JOB = "gaia-core-setup"
+MODULES = ("quality", "mapping", "semantics", "pipelines")
+
+
+# What a module needs set before it's turned on: (setting path, where it is in Settings).
+TARGET_SETTING = {
+    "mapping": ("mapping.target_schema", "Mapping → Write mapped tables to"),
+    "semantics": ("semantics.metric_view_schema", "KPIs → Publish metric views to"),
+    "pipelines": ("pipelines.prod_schema", "Pipelines → Production tables go to"),
+}
+
+
+def _job_missing(job: str) -> str:
+    """A job the app couldn't start: not deployed, or the app has no CAN_MANAGE_RUN on it."""
+    return (
+        f"Nothing was started: the {job} job is not deployed, or the app is not allowed to run it. Whoever "
+        "installed Gaia runs `make upgrade` once."
+    )
+
+
+def _touches_audit(migs: list[Any], applied: int) -> bool:
+    """A pending migration changes an append-only audit table (with audit.audit_schema only its admins can)."""
+    from gaia.domain.evidence import APPEND_ONLY_TABLES
+
+    for mig in migs:
+        if mig.number > applied:
+            text = mig.path.read_text()
+            if any(re.search(rf"\b{t}\b", text) for t in APPEND_ONLY_TABLES):
+                return True
+    return False
+
+
+def _dump(obj: Any) -> dict[str, Any]:
+    return obj.model_dump() if hasattr(obj, "model_dump") else {}
+
+
+def _dig(obj: Any, path: str) -> Any:
+    for part in path.split("."):
+        obj = getattr(obj, part, None)
+    return obj
+
+
+def _version(v: str) -> tuple[int, ...]:
+    """'0.2.10' -> (0, 2, 10); anything unparsable counts as 0."""
+    import re
+
+    return tuple(int(x) for x in re.findall(r"\d+", v.split("+")[0])[:3]) or (0,)
+
+
 PIPELINE_INCIDENTS = {"pipeline_failed", "cost_cap", "schema_change_blocked"}
 WAITING = ("proposed", "needs_owner")
 DONE = ("approved", "published")
@@ -103,6 +153,7 @@ class RunnableJob:
     label: str
     what: str
     per_pipeline: bool = False  # started from the Pipelines screen with the pipeline's id
+    admin_only: bool = False
 
 
 def publish_reason(error: str) -> str:
@@ -161,6 +212,20 @@ RUNNABLE_JOBS = [
         "core",
         "Check for outside changes",
         "Finds comments and KPIs changed outside Gaia and sends them to their owners.",
+    ),
+    RunnableJob(
+        "gaia-core-audit-verify",
+        "core",
+        "Check audit log now",
+        "Checks seals and platform history, then seals what's due.",
+        admin_only=True,
+    ),
+    RunnableJob(
+        "gaia-core-audit-archive",
+        "core",
+        "Archive now",
+        "Writes today's sealed evidence to the archive.",
+        admin_only=True,
     ),
     RunnableJob(
         "gaia-dq-draft",
@@ -420,6 +485,11 @@ WRITE_ACTIONS = frozenset(
         "rerun_inference",
         "turn_masking_off",
         "turn_masking_on",
+        "finish_setup",
+        "apply_update",
+        "acknowledge_finding",
+        "set_secret",
+        "save_schedules",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -427,6 +497,14 @@ READ_ACTIONS = frozenset(
     {
         "approval_exceptions",
         "approved_names",
+        "archive_manifests",
+        "audit_download_all",
+        "can_finish_setup",
+        "schedules",
+        "secret_scope",
+        "updates",
+        "last_setup_run",
+        "verify_archive",
         "asset",
         "assets",
         "audit_context",
@@ -458,6 +536,8 @@ READ_ACTIONS = frozenset(
         "evidence_pack",
         "glossary",
         "grant_script",
+        "grant_links",
+        "retention_sql",
         "home",
         "installed",
         "is_admin",
@@ -1367,7 +1447,11 @@ class AppModel:
 
     def runnable_jobs(self) -> list[RunnableJob]:
         mods = {"core", *self.installed()}
-        return [j for j in RUNNABLE_JOBS if j.module in mods]
+        try:
+            admin = self.is_admin()
+        except Exception:
+            admin = False
+        return [j for j in RUNNABLE_JOBS if j.module in mods and (admin or not j.admin_only)]
 
     def start_job(self, job: str, params: dict[str, str] | None = None) -> str | None:
         """Start a Gaia job now. Engineers and admins only; recorded in the audit log.
@@ -1377,6 +1461,8 @@ class AppModel:
             raise self._deny(
                 "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
             )
+        if any(j.job == job and j.admin_only for j in RUNNABLE_JOBS) and not self.is_admin():
+            raise self._deny("start_job", "admin", "only admins can start this job", "job", job)
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a Gaia job for an installed module")
         run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
@@ -1874,10 +1960,11 @@ class AppModel:
             includes_values=True,
         )
 
-    def download_grant_script(self, patterns: list[str] | None = None) -> bytes:
+    def download_grant_script(self, patterns: list[str] | None = None, inspect: bool = False) -> bytes:
+        """The script shown on screen (same ``inspect``), so the logged sha256 is what the admin reviewed."""
         from gaia.jobs.core import config_fingerprint
 
-        script = self.grant_script(patterns)
+        script = self.grant_script(patterns, inspect=inspect)
         return self._export(
             what="grant_script",
             fmt="sql",
@@ -2014,8 +2101,8 @@ class AppModel:
         if not schema:
             raise ValueError(
                 "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
-                "Settings → Mapping & KPIs → Target schema (catalog.schema, for example main.gaia_targets), "
-                "or in gaia.yaml under mapping: target_schema."
+                "Settings → Mapping & KPIs → Write mapped tables to (catalog.schema, for example "
+                "main.gaia_targets)."
             )
         return f"{schema}.{target}" if target else f"{schema}.<target name>"
 
@@ -2173,8 +2260,8 @@ class AppModel:
                 {},
                 (
                     "Gaia doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
-                    "Settings → Mapping & KPIs (catalog.schema, for example main.gaia_metrics), or in gaia.yaml "
-                    "under semantics: metric_view_schema."
+                    "Settings → Mapping & KPIs → Publish metric views to (catalog.schema, for example "
+                    "main.gaia_metrics)."
                 ),
             )
         return {
@@ -2591,7 +2678,14 @@ class AppModel:
     def save_settings(self, section: str, values: dict[str, Any], note: str = "") -> bool:
         """Validated, versioned, audited; every job uses it from its next run."""
         self._admin("save_settings")
+        before = _dump(getattr(self.g.cfg, section, None))
         self.g.cfg = settings_svc.save(self.g.store, self.base_cfg, section, values, self.actor.name, note)
+        changed = settings_svc.sensitive_changes(section, before, _dump(getattr(self.g.cfg, section, None)))
+        if changed:
+            from gaia.services import notify
+
+            sender: Any = self.g.extras.get("sender")
+            notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
         return True
 
     def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
@@ -2683,10 +2777,18 @@ class AppModel:
             who = None
         return who or self.g.runtime.current_principal()
 
-    def grant_script(self, patterns: list[str] | None = None) -> str:
-        """The grants for Gaia's principals and the current scope (or only ``patterns``). Runs nothing."""
+    INSPECT_WARNING = (
+        "Gaia's app can't see every grant, so the REVOKE list may be incomplete. Check with SHOW GRANTS in the "
+        "SQL editor."
+    )
+
+    def grant_script(self, patterns: list[str] | None = None, inspect: bool = False) -> str:
+        """The grants for Gaia's principals and the current scope (or only ``patterns``). Runs nothing.
+
+        ``inspect`` reads the current grants (SHOW GRANTS, as the app) to add governed mode's REVOKEs. If any read
+        fails, or the app only sees its own grants, no REVOKE is written and the script says why."""
         self._admin("grant_script")
-        from gaia.adapters.databricks.grants import grant_script, scope_grant_script
+        from gaia.adapters.databricks.grants import grant_script, inspect_grants, scope_grant_script
 
         app_sp = self.g.runtime.current_principal() if self.g.cfg.adapter == "databricks" else None
         if patterns:
@@ -2699,7 +2801,47 @@ class AppModel:
                 quarantine = quarantine_tables(self.g)
             except Exception:  # the grants still print; section 8 says the list is missing
                 quarantine = []
-        return grant_script(self.g.cfg, self.job_principal(), app_principal=app_sp, quarantine=quarantine)
+        current: dict[str, list[tuple[str, str]]] | None = None
+        state: list[tuple[str, str]] | None = None
+        warning = ""
+        if inspect:
+            runner = self.g.extras.get("runner")
+            try:
+                if runner is None:
+                    raise RuntimeError("no SQL runner")
+                current, state = inspect_grants(runner, self.g.cfg)
+                seen = {str(p).lower() for rows in current.values() for p, _ in rows}
+                if not seen or seen <= {str(app_sp or "").lower()}:
+                    raise RuntimeError("only the app's own grants are visible")
+            except Exception as e:
+                log.info("grant inspection incomplete: %s", scrub_error(e, 200))
+                current, state, warning = None, None, self.INSPECT_WARNING
+        cfg = self.g.cfg.model_copy(update={"modules": self.installed()})  # turned on in the app (D-155)
+        text = grant_script(
+            cfg,
+            self.job_principal(),
+            app_principal=app_sp,
+            quarantine=quarantine,
+            current_grants=current,
+            state_grants=state,
+        )
+        return f"-- {warning}\n{text}" if warning else text
+
+    def grant_links(self) -> dict[str, str]:
+        """Workspace pages for the permissions that aren't SQL grants (empty without a workspace)."""
+        self._admin("grant_links")
+        w = self.g.extras.get("workspace")
+        host = str(getattr(getattr(w, "config", None), "host", "") or "").rstrip("/")
+        if not host:
+            return {}
+        cfg = self.g.cfg
+        out = {"Open SQL editor": f"{host}/sql/editor"}
+        for ep in {cfg.llm.chat_endpoint, cfg.llm.embed_endpoint} - {""}:
+            out[f"Model endpoint {ep} (CAN QUERY)"] = f"{host}/ml/endpoints/{ep}"
+        wid = str(getattr(cfg.databricks, "warehouse_id", "") or "")
+        if wid:
+            out["SQL warehouse (CAN USE)"] = f"{host}/sql/warehouses/{wid}"
+        return out
 
     def test_endpoints(self, chat: str, embed: str) -> dict[str, str]:
         """Call each model endpoint once with a tiny request. Endpoint -> "ok" or the error."""
@@ -2820,7 +2962,8 @@ class AppModel:
         self._admin("module_action")
         if module not in ("quality", "mapping", "semantics", "pipelines"):
             raise ValueError(
-                "only Quality, Mapping, Pipelines and KPIs are installed or removed here; Core is set up at deploy"
+                "only Quality, Mapping, Pipelines and KPIs are turned on or off here; Core updates are in "
+                "Settings → Updates"
             )
         installed = items.installed_modules(self.g.store)
         if action == "install" and module == "pipelines" and "mapping" not in installed:
@@ -2829,6 +2972,9 @@ class AppModel:
             raise ValueError("remove Pipelines first: its pipelines are built from mappings")
         params: dict[str, str] | None
         if action == "install":
+            need = TARGET_SETTING.get(module)
+            if need and not _dig(self.g.cfg, need[0]):
+                raise ValueError(f"Set {need[1]} first (Settings).")
             job, params = f"gaia-{module}-setup", None
         elif action == "uninstall":
             expected = f"purge {module}" if purge else module
@@ -2845,6 +2991,8 @@ class AppModel:
         else:
             raise ValueError(f"unknown action {action}")
         run_id = self.g.runtime.trigger_job(job, params)
+        if not run_id:
+            raise ValueError(_job_missing(job))
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -2856,6 +3004,362 @@ class AppModel:
             reason=reason.strip() or None,
         )
         return run_id
+
+    # -- Setup and updates in the app (D-155) -----------------------------------------------------------
+    def _setup_admin(self) -> bool:
+        """Admin before setup too: gaia.yaml's admin roles or audit.admin_group, then gaia_roles once it exists."""
+        me = self._me()
+        cfg = self.base_cfg
+        admins = {str(r.principal).lower() for r in cfg.roles if r.role == "admin"}
+        if cfg.audit.admin_group.strip():
+            admins.add(cfg.audit.admin_group.strip().lower())
+        if me & admins:
+            return True
+        try:
+            return self.is_admin()
+        except Exception:  # no roles table yet
+            return False
+
+    def can_finish_setup(self) -> bool:
+        return self._setup_admin()
+
+    def finish_setup(self) -> str | None:
+        """Start core setup from the app when the installer didn't finish it. Returns the run id."""
+        if not self._setup_admin():
+            raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
+        if self.setup_done():
+            raise ValueError("Gaia is already set up; updates are in Settings → Updates")
+        run_id = self.g.runtime.trigger_job(CORE_SETUP_JOB)
+        if not run_id:
+            raise ValueError("The setup job isn't deployed. Whoever installed Gaia runs the installer again.")
+        try:  # before first setup there is no audit table; the run record keeps requested_by (D-155)
+            items.audit(
+                self.g.store,
+                actor=self.actor.name,
+                actor_type=ActorType.USER,
+                entity_type="module",
+                entity_id="core",
+                action="finish_setup",
+                after={"job": CORE_SETUP_JOB, "run_id": run_id},
+            )
+        except Exception as e:
+            log.warning(
+                "finish setup by %s (run %s) not in the audit log yet: %s", self.actor.name, run_id, e
+            )
+        return run_id
+
+    def updates(self, schedules: bool = True) -> dict[str, Any]:
+        """For core and each installed module: installed version, this code's version and pending migrations;
+        with ``schedules``, also jobs whose schedule differs from the saved one (reads each job)."""
+        self._admin("updates")
+        from gaia import __version__
+        from gaia.migrations import current_version, list_migrations
+
+        store = self.g.store
+        rows = store.select("gaia_install") if store.table_exists("gaia_install") else []
+        out = []
+        for m in ["core", *[x for x in MODULES if x in self.installed()]]:
+            mine = [r for r in rows if r.get("module") == m]
+            latest_row = max(mine, key=lambda r: int(r.get("migration_version") or 0), default={})
+            try:
+                migs = list_migrations(store.dialect, m)
+            except FileNotFoundError:
+                migs = []
+            cur = current_version(store, m)
+            pending = [x.path.name for x in migs if x.number > cur]
+            audit_admin = m == "core" and bool(self.g.cfg.audit.audit_schema) and _touches_audit(migs, cur)
+            installed_v = str(latest_row.get("version") or "")
+            newer = bool(installed_v) and _version(__version__) > _version(installed_v)
+            out.append(
+                {
+                    "module": m,
+                    "installed_version": installed_v,
+                    "code_version": __version__,
+                    "migration_version": cur,
+                    "latest_migration": max((x.number for x in migs), default=0),
+                    "pending": pending,
+                    "code_newer": newer,
+                    "needs_update": bool(pending) or newer,
+                    "audit_admin": audit_admin,
+                }
+            )
+        from gaia.services import schedules as sched
+
+        drift: list[dict[str, Any]] = []
+        if schedules:
+            try:
+                drift = sched.drift(self.g)
+            except Exception:
+                drift = []
+        return {"modules": out, "schedules_drift": drift, "pending": any(r["needs_update"] for r in out)}
+
+    def last_setup_run(self, module: str = "core") -> dict[str, Any] | None:
+        """The latest setup run started from the app for ``module``, with its platform state when readable."""
+        self._admin("updates")
+        if not self.g.store.table_exists("gaia_audit_log"):
+            return None
+        rs = [
+            r
+            for r in self.g.store.select(
+                "gaia_audit_log",
+                {"entity_type": "module", "entity_id": module},
+                order_by="event_at DESC",
+                limit=20,
+            )
+            if r.get("action") in ("upgrade", "finish_setup", "install")
+        ]
+        if not rs:
+            return None
+        run_id = str(json.loads(rs[0].get("after_json") or "{}").get("run_id") or "")
+        if not run_id:
+            return None
+        status = getattr(self.g.runtime, "run_status", None)
+        state = status(run_id) if callable(status) else None
+        return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
+
+    def apply_update(self, module: str = "core", force: bool = False) -> str | None:
+        """Run a module's setup job to apply the deployed code's migrations (core first)."""
+        self._admin("apply_update")
+        if module != "core" and module not in self.installed():
+            raise ValueError(f"{module} isn't turned on; turn it on in Settings → Modules")
+        state = {r["module"]: r for r in self.updates(schedules=False)["modules"]}
+        row = state.get(module) or {}
+        if module != "core" and state.get("core", {}).get("needs_update"):
+            raise ValueError("Update Core first")
+        if not row.get("needs_update") and not force:
+            raise ValueError(f"{module} is up to date")
+        job = CORE_SETUP_JOB if module == "core" else f"gaia-{module}-setup"
+        run_id = self.g.runtime.trigger_job(job)
+        if not run_id:
+            raise ValueError(_job_missing(job))
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="module",
+            entity_id=module,
+            action="upgrade",
+            after={
+                "job": job,
+                "run_id": run_id,
+                "from_version": row.get("installed_version"),
+                "to_version": row.get("code_version"),
+                "pending": row.get("pending", []),
+                "forced": bool(force and not row.get("needs_update")),
+            },
+        )
+        return run_id
+
+    # -- Secrets (values go to Databricks secrets only, D-155) --------------------------------------------
+    def secret_scope(self) -> str:
+        import os
+
+        return os.environ.get("GAIA_SECRET_SCOPE", "").strip() or "gaia"
+
+    def set_secret(self, key: str, value: str) -> str:
+        """Write a secret value to Gaia's scope. Never stored, logged or echoed; returns the reference."""
+        import re
+
+        from gaia.services.platform_writes import platform_write
+
+        self._admin("set_secret")
+        key = (key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key):
+            raise ValueError("Use letters, digits, '.', '_' or '-' for the key name (up to 64).")
+        if not value:
+            raise ValueError("Type the value to save.")
+        if len(value.encode("utf-8")) > 10_000:
+            raise ValueError("The value is too long (10 KB at most).")
+        put = getattr(self.g.runtime, "put_secret", None)
+        if not callable(put):
+            raise ValueError("This Gaia can't write secrets.")
+        scope = self.secret_scope()
+        try:
+            with platform_write(
+                self.g.store,
+                actor=self.actor.name,
+                actor_type=ActorType.USER,
+                entity_type="secret",
+                entity_id=f"{scope}/{key}",
+                op="secret_put",
+                target={"scope": scope, "key": key},
+            ):
+                try:
+                    put(scope, key, value)
+                except Exception as e:  # redact before the failed row is written: the value is never logged
+                    raise RuntimeError(f"{type(e).__name__}: {str(e).replace(value, '<value>')}") from None
+        except Exception as e:
+            raise ValueError(f"Couldn't save the secret: {scrub_error(e, 300)}") from None
+        return "{{secrets/" + scope + "/" + key + "}}"
+
+    # -- Audit actions (admins) ---------------------------------------------------------------------------
+    def acknowledge_finding(self, finding_id: str, reason: str) -> dict[str, Any]:
+        """Accept an open audit finding with a reason. Gaia checks again first; it's never accepted blind."""
+        from gaia.jobs.core import audit_checks
+        from gaia.services import audit_chain
+
+        self._admin("audit_ack")
+        if not reason.strip():
+            raise ValueError("Say why this finding is accepted. It goes in the audit log.")
+        a = self.g.cfg.audit
+        f = audit_chain.acknowledge(
+            self.g.store,
+            finding_id.strip(),
+            actor=self.actor,
+            reason=reason.strip(),
+            lag=timedelta(hours=a.seal_lag_hours),
+            admin_group=a.admin_group,
+            anchor_path=a.anchor_path,
+            checks=audit_checks(self.g),
+            run_timeout=timedelta(hours=a.run_timeout_hours),
+            reconcile_since=a.reconcile_since,
+        )
+        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject}
+
+    def archive_manifests(self) -> dict[str, Any]:
+        """The archive's manifests, newest first, or why the app can't read it."""
+        self._audit_guard("archive_manifests")
+        root, fs, why = self._archive_fs()
+        if fs is None:
+            return {"root": root, "manifests": [], "note": why}
+        from gaia.services import archive
+
+        try:
+            names = archive.manifests(root, fs)
+        except Exception as e:
+            return {
+                "root": root,
+                "manifests": [],
+                "note": f"Gaia's app can't read {root}: {scrub_error(e, 200)}",
+            }
+        return {"root": root, "manifests": list(reversed(names)), "note": ""}
+
+    def _archive_fs(self) -> tuple[str, Any, str]:
+        from gaia.services import archive
+
+        root = archive.archive_root(self.g)
+        if self.g.cfg.adapter != "databricks":
+            return root, archive.LocalFS(), ""
+        w = self.g.extras.get("workspace")
+        if w is None or not root.startswith("/Volumes/"):
+            return root, None, f"Gaia's app can't read {root}; ask an admin to check it with the archive job."
+        from gaia.adapters.databricks.files import VolumeFS
+
+        return root, VolumeFS(w), ""
+
+    def verify_archive(self, manifest: str | None = None) -> dict[str, Any]:
+        """Re-hash one archive day (default: the newest) against its manifest and seal; logged."""
+        from gaia.services import archive
+
+        self._audit_guard("audit_archive_verify", manifest or "")
+        root, fs, why = self._archive_fs()
+        if fs is None:
+            return {"ok": False, "problems": [why], "manifests": [], "checked": False}
+        if not manifest:
+            names = archive.manifests(root, fs)
+            manifest = names[-1] if names else None
+        res = archive.verify_archive(root, self.g.store, fs=fs, manifest=manifest)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="archive",
+            entity_id=manifest or root,
+            action="archive_verify",
+            after={"ok": res["ok"], "files": len(res["manifests"]), "problems": res["problems"][:20]},
+            outcome="ok" if res["ok"] else "failed",
+        )
+        return {**res, "checked": True}
+
+    def audit_download_all(self, filters: dict[str, Any] | None = None, fmt: str = "csv") -> bytes:
+        """Every audit source plus integrity and a manifest, as one zip; logged once in the export log."""
+        import io
+        import zipfile
+
+        from gaia.services import audit_view
+
+        self._audit_guard("audit_download_all")
+        if fmt not in ("csv", "json"):
+            raise ValueError("download as csv or json")
+        f = audit_view.AuditFilters.from_dict(filters)
+        files = audit_view.export_files(self.g, f, fmt)
+        manifest = audit_view.export_manifest(
+            self.g, files, f, actor=self.actor.name, channel="app", ctx=audit_context.current()
+        )
+        mdata = audit_view.manifest_bytes(manifest)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for x in files:
+                data = x["data"].encode("utf-8") if isinstance(x["data"], str) else x["data"]
+                z.writestr(x["file"], data)
+            z.writestr("manifest.json", mdata)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        return self._export(
+            what="audit_export_all",
+            fmt="zip",
+            file_name=f"gaia_audit_export_{stamp}.zip",
+            content=buf.getvalue(),
+            items_=[
+                {
+                    "type": "audit_query",
+                    "files": [x["file"] for x in files],
+                    "filters": f.to_dict(),
+                    "manifest_sha256": hashlib.sha256(mdata).hexdigest(),
+                }
+            ],
+            includes_values=False,
+        )
+
+    # -- Schedules (applied by the job principal, D-155) ---------------------------------------------------
+    def schedules(self) -> dict[str, Any]:
+        self._admin("schedules")
+        from gaia.services import schedules
+
+        return {"jobs": schedules.rows(self.g), "last_applied": schedules.last_applied(self.g)}
+
+    def save_schedules(self, values: dict[str, Any], note: str = "") -> str | None:
+        """Save job schedules (versioned settings), then start the job that applies them."""
+        from gaia.services import schedules
+
+        self._admin("save_schedules")
+        unknown = set(values) - set(schedules.SCHEDULED)
+        if unknown:
+            raise ValueError(f"not a scheduled Gaia job: {', '.join(sorted(unknown))}")
+        current = {k: v.model_dump() for k, v in self.g.cfg.schedules.items()}
+        self.g.cfg = settings_svc.save(
+            self.g.store, self.base_cfg, "schedules", {**current, **values}, self.actor.name, note
+        )
+        run_id = self.g.runtime.trigger_job(schedules.SETUP_JOB)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=schedules.SETUP_JOB,
+            action="start",
+            after={"run_id": run_id, "jobs": sorted(values)},
+        )
+        return run_id
+
+    def retention_sql(self, days: int) -> str:
+        """ALTER TABLE lines that keep the evidence tables' Delta history longer. Runs nothing."""
+        self._admin("retention_sql")
+        from gaia.adapters.databricks.sql import quote_name
+        from gaia.domain.evidence import APPEND_ONLY_TABLES, RETAINED_TABLES, RETENTION_DAYS
+
+        days = max(int(days), RETENTION_DAYS)
+        cfg = self.g.cfg
+        home = (cfg.state.catalog, cfg.state.schema_)
+        audit = tuple(cfg.audit.audit_schema.split(".", 1)) if cfg.audit.audit_schema else home
+        props = (
+            f"'delta.logRetentionDuration' = 'interval {days} days', "
+            f"'delta.deletedFileRetentionDuration' = 'interval {days} days'"
+        )
+        lines = [f"-- Keep {days} days of Delta history on Gaia's evidence tables. Run as the tables' owner."]
+        for t in RETAINED_TABLES:
+            cat, sch = audit if t in APPEND_ONLY_TABLES else home
+            lines.append(f"ALTER TABLE {quote_name(cat, sch, t)} SET TBLPROPERTIES ({props});")
+        return "\n".join(lines) + "\n"
 
     def legal_hold(self) -> bool:
         from gaia.services.retention import legal_hold_on
