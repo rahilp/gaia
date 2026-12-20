@@ -49,7 +49,7 @@ def test_describe_plan_advances_with_the_work(g) -> None:
     rv = ReviewService(g.store)
     for item in rv.queue(module="core"):
         if item["asset"] == TABLE:
-            rv.approve("column_meaning", item["item_id"], Actor(name=g.admin_principal()))
+            rv.approve(item["item_type"], item["item_id"], Actor(name=g.admin_principal()))
     p = plan(g, GoalType.DESCRIBE, f"table:{TABLE}")
     assert state(p, "meanings_approve") == "done"
     assert state(p, "publish") in ("ready", "done")

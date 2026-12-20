@@ -114,7 +114,7 @@ def _examples(cat: Catalog) -> list[str]:
 # --- panel ------------------------------------------------------------------------------------------------
 def intent_panel(m: AppModel) -> None:
     cat = catalog(m)
-    with st.container(border=True):
+    with st.container(border=True, key="intent_card"):
         st.markdown(
             '<div class="intent-eyebrow">What do you want to get done?</div>',
             unsafe_allow_html=True,
@@ -143,7 +143,10 @@ def intent_panel(m: AppModel) -> None:
                     placeholder=placeholder,
                     label_visibility="collapsed",
                 )
-                go = c2.form_submit_button("Plan it", type="primary", use_container_width=True)
+                go = c2.form_submit_button("Plan it", type="primary", width="stretch")
+        st.caption(
+            "Type @ before a table, schema, KPI or project name. Start with / to pick the kind of goal."
+        )
         ex = _examples(cat)
         if ex and not st.session_state.get("intent_goal"):
             ex_row = st.container(horizontal=True, gap="small")
@@ -156,9 +159,6 @@ def intent_panel(m: AppModel) -> None:
                     type="tertiary",
                     icon=":material/north_east:",
                 )
-        st.caption(
-            "Type @ before a table, schema, KPI or project name. Start with / to pick the kind of goal."
-        )
         if go and text.strip():
             with st.spinner("Reading your request…"):
                 st.session_state["intent_goal"] = _interpret(m, cat, text)
@@ -213,10 +213,10 @@ def _saved_goals(m: AppModel, cat: Catalog) -> None:
     if not rows:
         return
     st.markdown('<div class="intent-sub">Team goals</div>', unsafe_allow_html=True)
-    cols = st.columns(min(len(rows), 4))
-    for i, r in enumerate(rows[:4]):
+    row = st.container(horizontal=True, gap="small", key="g-sm-goals")
+    for r in rows[:4]:
         label = f"{_md_escape(str(r['title']))} · {_type_label(str(r['goal_type']))}"
-        if cols[i].button(label, key=f"intent_open_{r['goal_id']}", use_container_width=True):
+        if row.button(label, key=f"intent_open_{r['goal_id']}"):
             goal, gone = goals_svc.to_goal(r, cat)
             st.session_state["intent_goal"] = goal
             st.session_state["_intent_gone"] = gone
@@ -429,11 +429,10 @@ def _step_row(m: AppModel, plan: Plan, s: PlanStep, roles: set[str], pages: dict
         return
     key = f"intent_step_{plan.goal.goal_id or 'draft'}_{s.id}"
     allowed = can_do(s, roles)
-    if c2.button(
+    if c2.container(horizontal=True, horizontal_alignment="right").button(
         s.action.label if allowed else f"Ask {who}",
         key=key,
         disabled=not allowed or s.action.screen not in pages,
-        use_container_width=True,
         type="primary" if s is plan.next_step() and allowed else "secondary",
     ):
         handoff.go(s.action.screen, s.action.handoff, pages, plan.goal.goal_id)
