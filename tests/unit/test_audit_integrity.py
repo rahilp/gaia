@@ -229,7 +229,7 @@ def test_acknowledged_finding_passes_until_more_tampering(sealed) -> None:
     store.raw_query("DROP TRIGGER gaia_audit_log_no_delete")
     store.raw_query("DELETE FROM gaia_audit_log WHERE event_id = ?", [rows[0]["event_id"]])
     (f,) = audit_chain.verify(store, lag=LAG, now=t).failures
-    with pytest.raises(ValueError, match="No current audit finding"):
+    with pytest.raises(ValueError, match=r"didn.t show up when Gaia checked again"):
         audit_chain.acknowledge(store, "nope", actor=ADMIN, reason="r")
     with pytest.raises(ValueError, match="Say why"):
         audit_chain.acknowledge(store, f.finding_id, actor=ADMIN, reason=" ")

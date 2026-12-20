@@ -71,7 +71,7 @@ def test_missing_metric_view_schema_says_what_to_set(kg) -> None:
     kg.cfg = kg.cfg.model_copy(update={"semantics": sem})
     try:
         pub = AppModel(kg, FINANCE).kpi_publishing()
-        assert "metric_view_schema" in pub["blocked"] and "Settings" in pub["blocked"]
+        assert "Publish metric views to" in pub["blocked"] and "Settings" in pub["blocked"]
     finally:
         kg.cfg = kg.cfg.model_copy(
             update={"semantics": sem.model_copy(update={"metric_view_schema": "gaia_demo.metrics"})}

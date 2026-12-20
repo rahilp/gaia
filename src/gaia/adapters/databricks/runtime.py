@@ -41,6 +41,66 @@ class DatabricksRuntime:
 
         return secret(self.w, scope, key)
 
+    def put_secret(self, scope: str, key: str, value: str) -> None:
+        """Write a secret value (D-155). The value is never logged or returned."""
+        self.w.secrets.put_secret(scope=scope, key=key, string_value=value)
+
+    def job_schedule(self, job_name: str) -> dict[str, Any] | None:
+        """The deployed schedule of a job: cron, timezone, every_minutes, paused, failure_emails, job_id."""
+        job_id = self._job_id(job_name, strict=True)
+        if job_id is None:
+            return None
+        st = self.w.jobs.get(job_id=job_id).settings
+        out: dict[str, Any] = {"job_id": job_id, "cron": None, "timezone": "UTC", "every_minutes": None}
+        sched = getattr(st, "schedule", None)
+        trig = getattr(st, "trigger", None)
+        pause = None
+        if sched is not None:
+            out["cron"], out["timezone"] = sched.quartz_cron_expression, sched.timezone_id or "UTC"
+            pause = sched.pause_status
+        elif trig is not None and getattr(trig, "periodic", None) is not None:
+            unit = str(getattr(trig.periodic.unit, "value", trig.periodic.unit) or "MINUTES")
+            mult = {"MINUTES": 1, "HOURS": 60, "DAYS": 1440, "WEEKS": 10080}.get(unit, 1)
+            out["every_minutes"] = int(trig.periodic.interval) * mult
+            pause = trig.pause_status
+        out["paused"] = str(getattr(pause, "value", pause) or "") == "PAUSED"
+        mails = getattr(st, "email_notifications", None)
+        out["failure_emails"] = list(getattr(mails, "on_failure", None) or [])
+        return out
+
+    def set_job_schedule(
+        self,
+        job_name: str,
+        *,
+        cron: str | None = None,
+        timezone: str | None = None,
+        every_minutes: int | None = None,
+        paused: bool = False,
+        failure_emails: list[str] | None = None,
+    ) -> None:
+        """A partial update: only the schedule or trigger, its pause status and failure emails change."""
+        from databricks.sdk.service import jobs
+
+        job_id = self._job_id(job_name, strict=True)
+        if job_id is None:
+            raise LookupError(f"{job_name} isn't deployed")
+        pause = jobs.PauseStatus.PAUSED if paused else jobs.PauseStatus.UNPAUSED
+        new = jobs.JobSettings()
+        if every_minutes:
+            new.trigger = jobs.TriggerSettings(
+                periodic=jobs.PeriodicTriggerConfiguration(
+                    interval=int(every_minutes), unit=jobs.PeriodicTriggerConfigurationTimeUnit.MINUTES
+                ),
+                pause_status=pause,
+            )
+        elif cron:
+            new.schedule = jobs.CronSchedule(
+                quartz_cron_expression=cron, timezone_id=timezone or "UTC", pause_status=pause
+            )
+        if failure_emails is not None:
+            new.email_notifications = jobs.JobEmailNotifications(on_failure=list(failure_emails))
+        self.w.jobs.update(job_id=job_id, new_settings=new)
+
     def _job_id(self, job_name: str, *, strict: bool = False) -> int | None:
         """The app gets job ids from its resources (``GAIA_JOB_GAIA_CORE_PUBLISH`` etc. in app.yaml), which also
         works in development mode where deployed job names carry a prefix."""

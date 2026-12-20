@@ -1,6 +1,5 @@
-# GAIA Semantics bundle. Needs Core installed first. Deploy, then:  databricks bundle run gaia_semantics_setup -t dev
-# Uninstall: databricks bundle run gaia_semantics_teardown -t dev  (--params purge=true,reason=...,requested_by=you@x archives, then drops its tables), then
-# databricks bundle destroy -t dev
+# GAIA Semantics bundle. The installer deploys it with Core; an admin turns the module on or off in
+# the app (Settings → Modules), which runs gaia-semantics-setup or -teardown. Its jobs do nothing until then.
 bundle:
   name: gaia-semantics
 
@@ -118,5 +117,9 @@ targets:
   customer_sp:                        # jobs run as a service principal (D-113): --var job_principal=<application id>
     mode: production
     run_as: { service_principal_name: "${var.job_principal}" }
+    resources:                        # the job principal applies schedules saved in the app (D-155)
+      jobs:
+        gaia_kpi_discover:
+          permissions: [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

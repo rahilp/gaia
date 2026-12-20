@@ -14,7 +14,6 @@ import dataclasses
 import json
 import re
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -640,64 +639,25 @@ def _audit_tools(g: Any, args: argparse.Namespace, actor: Actor) -> int:
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         sources = [*audit_view.SOURCES, "integrity"] if args.source == "all" else [args.source]
-        files: list[dict[str, Any]] = []
+        entries = audit_view.export_files(g, f, args.fmt, sources)
         counts: dict[str, int] = {}
-        for src in sources:
-            fmt = "json" if src == "integrity" else args.fmt
-            if src == "integrity":
-                data = audit_view.to_json(audit_view.integrity(g.store, g))
-                n = 1
-                table = "(several)"
-            else:
-                rows = audit_view.rows_all(g.store, src, f)
-                data = audit_view.SERIALIZERS[fmt](rows)
-                n = len(rows)
-                table = audit_view.SOURCES[src].table
-            name = f"gaia_audit_{src}.{fmt}"
+        for e in entries:
             _emit(
                 g,
                 actor,
-                data,
-                what=f"audit_export:{src}",
-                fmt=fmt,
-                items_=[{"type": "audit_query", "source": src, "filters": f.to_dict(), "rows": n}],
+                e["data"],
+                what=f"audit_export:{e['source']}",
+                fmt=e["format"],
+                items_=[
+                    {"type": "audit_query", "source": e["source"], "filters": f.to_dict(), "rows": e["rows"]}
+                ],
                 includes_values=False,
-                path=str(out / name),
+                path=str(out / e["file"]),
             )
-            counts[src] = n
-            files.append(
-                {
-                    "file": name,
-                    "source": src,
-                    "table": table,
-                    "format": fmt,
-                    "rows": n,
-                    "sha256": evidence.sha256(data),
-                    "size_bytes": len(data),
-                }
-            )
-        principal = ""
-        try:
-            principal = str(g.runtime.current_principal())
-        except Exception:
-            principal = ""
-        manifest = {
-            "format": "gaia-audit-export/1",
-            "generated_at": evidence.canonical_time(datetime.now(UTC)),
-            "generated_by": {
-                "actor": actor.name,
-                "auth_method": ctx.auth_method,
-                "channel": "cli",
-                "principal": principal,
-            },
-            "request_id": ctx.request_id,
-            "correlation_id": ctx.correlation_id,
-            "store": f"{g.cfg.state.catalog}.{g.cfg.state.schema_}",
-            "filters": f.to_dict(),
-            "values_included": False,
-            "files": files,
-        }
-        mdata = json.dumps(manifest, sort_keys=True, indent=2, default=str).encode("utf-8")
+            counts[e["source"]] = e["rows"]
+        manifest = audit_view.export_manifest(g, entries, f, actor=actor.name, channel="cli", ctx=ctx)
+        files = manifest["files"]
+        mdata = audit_view.manifest_bytes(manifest)
         _emit(
             g,
             actor,
@@ -952,31 +912,12 @@ if __name__ == "__main__":
 
 def _grants_inspect(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> int:
     """Governed mode with live grants: SHOW GRANTS on each in-scope schema or catalog (Databricks only)."""
-    from gaia.adapters.databricks.grants import grant_script, scope_targets
-    from gaia.adapters.databricks.sql import quote_name
+    from gaia.adapters.databricks.grants import grant_script, inspect_grants
 
     runner = g.extras.get("runner")
     if runner is None:
         raise SystemExit("--inspect needs the databricks adapter")
-    catalogs, schemas = scope_targets(g.cfg)
-    current: dict[str, list[tuple[str, str]]] = {}
-    for cat in catalogs:
-        rows = runner.query(f"SHOW GRANTS ON CATALOG {quote_name(cat)}")
-        current[f"{cat}.*"] = [
-            (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
-            for r in rows
-        ]
-    for cat, sch in schemas:
-        rows = runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(cat, sch)}")
-        current[f"{cat}.{sch}"] = [
-            (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
-            for r in rows
-        ]
-    state_rows = runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(g.cfg.state.catalog, g.cfg.state.schema_)}")
-    state_grants = [
-        (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
-        for r in state_rows
-    ]
+    current, state_grants = inspect_grants(runner, g.cfg)
     from gaia.services import access_log
     from gaia.services.pipelines.governance import quarantine_tables
 

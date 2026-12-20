@@ -110,3 +110,59 @@ def test_masking_banner_on_home_and_other_pages(app_env) -> None:
     for name in ("Home", "Help"):
         at = _run(name, app_env.admin_principal())
         assert any("Masking is off" in w.value for w in at.warning), name
+
+
+def _integrity(who: str) -> Any:
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_screen, args=("Audit",), default_timeout=180)
+    at.session_state["act_as"] = who
+    at.session_state["audit_src"] = "Integrity"
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path) -> None:
+    from datetime import timedelta
+
+    from gaia.jobs.core import job_audit_verify
+    from gaia.services.audit_chain import AuditVerifyFailed
+    from gaia.ui import screens
+
+    old = items.now() - timedelta(days=2)
+    row = {"event_id": "e-old", "event_at": old, "actor": "x", "actor_type": "user", "entity_type": "dq_rule"}
+    app_env.store.insert("gaia_audit_log", [{**row, "entity_id": "r9", "action": "edit"}])
+    job_audit_verify(app_env)
+    app_env.store.raw_query("DROP TRIGGER gaia_audit_log_no_delete")
+    app_env.store.raw_query("DELETE FROM gaia_audit_log WHERE event_id = 'e-old'")
+    with pytest.raises(AuditVerifyFailed):
+        job_audit_verify(app_env)
+    at = _integrity(app_env.admin_principal())
+    labels = [b.label for b in at.button]
+    assert "Check audit log now" in labels and "Archive now" in labels
+    at.button(key="btn_gaia-core-audit-verify").click().run()
+    assert screens._gaia().runtime.triggered[-1] == ("gaia-core-audit-verify", None)
+    accept = at.button(key="ack_go")
+    assert accept.disabled  # no reason yet
+    at.text_area(key="ack_reason").input("Deleted by a test; ticket 7").run()
+    at.button(key="ack_go").click().run()
+    assert not at.exception, at.exception
+    assert app_env.store.select("gaia_audit_log", {"action": "acknowledge"})
+
+
+def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> None:
+    from gaia.jobs.core import job_audit_archive, job_audit_verify
+
+    job_audit_verify(app_env)
+    job_audit_archive(app_env)
+    at = _integrity(AUDITOR)
+    labels = [b.label for b in at.button]
+    assert "Check audit log now" not in labels and "Accept finding" not in labels
+    at.button(key="arch_check").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert any("every file matches" in s.value for s in at.success)
+    row = app_env.store.select("gaia_audit_log", {"action": "archive_verify"})[-1]
+    assert row["outcome"] == "ok" and row["actor"] == AUDITOR
+    assert any(b.label == "Download everything (zip)" for b in at.get("download_button"))

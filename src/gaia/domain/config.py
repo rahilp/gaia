@@ -368,6 +368,43 @@ class RoleGrant(BaseModel):
     scope: str = "*"
 
 
+QUARTZ = re.compile(
+    r"^\S+(\s+\S+){5,6}$"
+)  # 6 or 7 fields: sec min hour day-of-month month day-of-week [year]
+
+
+class JobSchedule(BaseModel):
+    """A schedule saved in the app for one of GAIA's own jobs (D-155). The job principal applies it."""
+
+    paused: bool = False
+    cron: str | None = None  # Quartz cron, for jobs on a schedule
+    timezone: str = "UTC"
+    every_minutes: int | None = Field(default=None, ge=5, le=1440)  # periodic jobs (publish)
+
+    @field_validator("cron")
+    @classmethod
+    def _quartz(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v and not QUARTZ.match(v):
+            raise ValueError("cron must be a Quartz expression with 6 or 7 fields, like 0 30 2 * * ?")
+        return v
+
+
+class NotificationsConfig(BaseModel):
+    """Job failure emails (D-155): set on every GAIA job when schedules are applied."""
+
+    failure_emails: list[str] = Field(default_factory=list)
+
+    @field_validator("failure_emails")
+    @classmethod
+    def _emails(cls, v: list[str]) -> list[str]:
+        out = [x.strip() for x in v if x and x.strip()]
+        bad = [x for x in out if not re.fullmatch(r"[^@\s,]+@[^@\s,]+", x)]
+        if bad:
+            raise ValueError(f"not an email address: {', '.join(bad)}")
+        return out
+
+
 class GaiaConfig(BaseModel):
     platform: Literal["databricks"] = "databricks"
     # Which adapter set to use. "local" = SQLite + local Spark, for tests and demos (DECISIONS D-003).
@@ -389,6 +426,8 @@ class GaiaConfig(BaseModel):
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
     logs: LogsConfig = Field(default_factory=LogsConfig)
+    schedules: dict[str, JobSchedule] = Field(default_factory=dict)  # job name -> saved schedule (D-155)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -413,11 +452,18 @@ EDITABLE: dict[str, set[str] | None] = {
         "max_tokens_per_month",
         "concurrency",
         "response_format",
+        "max_columns_per_call",
         "cost_per_1k_input",
         "cost_per_1k_output",
     },
     # mask_pii is not here: masking goes off only through a time-limited window with a reason (D-150)
-    "privacy": {"send_samples", "masking_off_max_hours", "max_sample_values", "honor_platform_pii_tags"},
+    "privacy": {
+        "send_samples",
+        "masking_off_max_hours",
+        "max_sample_values",
+        "honor_platform_pii_tags",
+        "data_viewer_group",
+    },
     "review": None,
     "ownership": None,
     "publish": {
@@ -426,7 +472,9 @@ EDITABLE: dict[str, set[str] | None] = {
         "write_tags",
         "governed_mode",
         "overwrite_existing_column_comments",
+        "batch_size",
     },
+    "profile": None,
     "descriptions": None,
     "quality": {
         "max_dryrun_fail_rate",
@@ -456,6 +504,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "file_drops",
         "style",
         "promotion_second_person",
+        "quarantine_retention_days",
     },
     "mapping": {
         "target_schema",
@@ -477,10 +526,22 @@ EDITABLE: dict[str, set[str] | None] = {
         "bi_table_map",
     },
     "databricks": {"notify_webhook", "app_url"},
-    # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105)
-    "audit": {"legal_hold", "history_retention_days"},
+    # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105). known_principals
+    # and reconcile_since clear findings, so a change needs a note and sends a notice (D-155).
+    "audit": {
+        "legal_hold",
+        "history_retention_days",
+        "run_timeout_hours",
+        "auditor_group",
+        "known_principals",
+        "reconcile_since",
+    },
     "logs": {"level", "console_level"},
+    "schedules": None,
+    "notifications": {"failure_emails"},
 }
+# Audit keys that change what the nightly check reports: each change is announced (D-155).
+SENSITIVE_AUDIT_KEYS = ("known_principals", "reconcile_since")
 # Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.
 SECRET_FIELDS = {("databricks", "notify_webhook"), ("quality", "notify_webhook")}
 

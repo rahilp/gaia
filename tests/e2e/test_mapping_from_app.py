@@ -94,9 +94,9 @@ def test_bad_yaml_blocks_creation(g) -> None:
 def test_missing_target_schema_says_what_to_set(g) -> None:
     g.cfg = g.cfg.model_copy(update={"mapping": g.cfg.mapping.model_copy(update={"target_schema": ""})})
     m = AppModel(g, ENGINEER)
-    with pytest.raises(ValueError, match="Target schema"):
+    with pytest.raises(ValueError, match="Write mapped tables to"):
         m.target_location("customer")
-    with pytest.raises(ValueError, match="mapping: target_schema"):
+    with pytest.raises(ValueError, match="Settings → Mapping & KPIs"):
         m.create_mapping_project("Customer 360", CUSTOMER_YAML, SOURCES)
     assert not m.mapping_projects() and not g.runtime.triggered
 

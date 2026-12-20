@@ -1,5 +1,5 @@
-# GAIA Core bundle (spec 14.2). Deploy:  databricks bundle deploy -t dev --var="warehouse_id=..." ...
-# then:                                   databricks bundle run gaia_core_setup -t dev
+# GAIA Core bundle (spec 14.2): GAIA's jobs and the review app. The installer (make install) deploys it and
+# runs first setup; after that everything, updates included, happens in the app (D-154, D-155).
 bundle:
   name: gaia-core
 
@@ -27,6 +27,9 @@ variables:
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
   embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
   notify_email:   { description: "Who gets job failure emails", default: "" }
+  secret_scope:
+    description: "Secret scope the app writes webhook and token values to (the installer creates it, D-155)"
+    default: "gaia"
 
 artifacts:
   gaia_wheel:
@@ -53,6 +56,8 @@ x-gaia-params: &params
   - "{{job.run_id}}"
 
 x-gaia-sp: &sp { service_principal_name: "${var.job_principal}" }   # target customer_sp
+# The job principal applies the schedules saved in the app (D-155): CAN_MANAGE on the scheduled jobs only.
+x-gaia-manage: &manage [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
 
 x-gaia-job-params: &jobparams      # lineage parameters every job defines (D-112)
   - { name: requested_by, default: "" }
@@ -74,6 +79,16 @@ resources:
       tasks:
         - task_key: setup
           python_wheel_task: { package_name: gaia, entry_point: core_setup, parameters: *params }
+          environment_key: default
+      environments: *env
+
+    gaia_core_schedules:
+      name: gaia-core-schedules               # applies the schedules saved in the app (the app starts it, D-155)
+      parameters: *jobparams
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: schedules
+          python_wheel_task: { package_name: gaia, entry_point: core_schedules, parameters: *params }
           environment_key: default
       environments: *env
 
@@ -185,6 +200,11 @@ resources:
           - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }
           - { name: GAIA_JOB_GAIA_CORE_INFER_MEANINGS, value_from: infer-job }
           - { name: GAIA_JOB_GAIA_CORE_DRIFT, value_from: drift-job }
+          - { name: GAIA_JOB_GAIA_CORE_SETUP, value_from: setup-job }
+          - { name: GAIA_JOB_GAIA_CORE_AUDIT_VERIFY, value_from: audit-verify-job }
+          - { name: GAIA_JOB_GAIA_CORE_AUDIT_ARCHIVE, value_from: audit-archive-job }
+          - { name: GAIA_JOB_GAIA_CORE_SCHEDULES, value_from: schedules-job }
+          - { name: GAIA_SECRET_SCOPE, value: "${var.secret_scope}" }
           # Module jobs live in their own bundles, which install after Core, so the app can't list them as
           # resources (value_from only sees this bundle). Pass the id if you have it; otherwise the app finds
           # the job by name, dev-mode prefix included (D-046, D-063).
@@ -200,6 +220,15 @@ resources:
           job: { id: "${resources.jobs.gaia_core_infer.id}", permission: CAN_MANAGE_RUN }
         - name: drift-job
           job: { id: "${resources.jobs.gaia_core_drift.id}", permission: CAN_MANAGE_RUN }
+        # Finish setup / Apply update, Check audit log now, Archive now, and saved schedules (D-155)
+        - name: setup-job
+          job: { id: "${resources.jobs.gaia_core_setup.id}", permission: CAN_MANAGE_RUN }
+        - name: audit-verify-job
+          job: { id: "${resources.jobs.gaia_core_audit_verify.id}", permission: CAN_MANAGE_RUN }
+        - name: audit-archive-job
+          job: { id: "${resources.jobs.gaia_core_audit_archive.id}", permission: CAN_MANAGE_RUN }
+        - name: schedules-job
+          job: { id: "${resources.jobs.gaia_core_schedules.id}", permission: CAN_MANAGE_RUN }
 
 targets:
   dev:
@@ -215,10 +244,13 @@ targets:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     resources:                        # run_as per job, not per target: a bundle with an app can't set target run_as
       jobs:
+        # Scheduled jobs also give the job principal CAN_MANAGE, to apply saved schedules (D-155). A
+        # target's per-job permissions are added to the job's own list.
         gaia_core_setup: { run_as: *sp }
-        gaia_core_discover: { run_as: *sp }
+        gaia_core_schedules: { run_as: *sp }
+        gaia_core_discover: { run_as: *sp, permissions: *manage }
         gaia_core_infer: { run_as: *sp }
-        gaia_core_publish: { run_as: *sp }
-        gaia_core_drift: { run_as: *sp }
-        gaia_core_audit_verify: { run_as: *sp }
-        gaia_core_audit_archive: { run_as: *sp }
+        gaia_core_publish: { run_as: *sp, permissions: *manage }
+        gaia_core_drift: { run_as: *sp, permissions: *manage }
+        gaia_core_audit_verify: { run_as: *sp, permissions: *manage }
+        gaia_core_audit_archive: { run_as: *sp, permissions: *manage }

@@ -359,3 +359,53 @@ def test_grant_script_creates_target_schemas_and_pipeline_section() -> None:
     text = grant_script(cfg, "gaia-sp")  # pipelines installed, dev defaults to the mapping target
     assert "CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA `acme_curated`.`targets`" in text
     assert "CAN QUERY on both endpoints" in text
+
+
+def test_core_app_can_run_setup_audit_and_schedule_jobs() -> None:
+    """GUI after install (D-155): the app starts these jobs, so it holds CAN_MANAGE_RUN and their ids."""
+    app = _bundle("core")["resources"]["apps"]["gaia_app"]
+    res = {r["name"]: r for r in app["resources"]}
+    env = {e["name"]: e for e in app["config"]["env"]}
+    for name, job, var in [
+        ("setup-job", "gaia_core_setup", "GAIA_JOB_GAIA_CORE_SETUP"),
+        ("audit-verify-job", "gaia_core_audit_verify", "GAIA_JOB_GAIA_CORE_AUDIT_VERIFY"),
+        ("audit-archive-job", "gaia_core_audit_archive", "GAIA_JOB_GAIA_CORE_AUDIT_ARCHIVE"),
+        ("schedules-job", "gaia_core_schedules", "GAIA_JOB_GAIA_CORE_SCHEDULES"),
+    ]:
+        assert res[name]["job"] == {"id": f"${{resources.jobs.{job}.id}}", "permission": "CAN_MANAGE_RUN"}
+        assert env[var]["value_from"] == name
+    assert env["GAIA_SECRET_SCOPE"]["value"] == "${var.secret_scope}"
+    assert "gaia_core_schedules" in _bundle("core")["resources"]["jobs"]
+    assert all(
+        r.get("job", {}).get("permission") != "CAN_MANAGE" for r in app["resources"]
+    )  # never CAN_MANAGE
+
+
+@pytest.mark.parametrize(
+    ("name", "jobs"),
+    [
+        ("core", ["gaia_core_discover", "gaia_core_publish", "gaia_core_drift", "gaia_core_audit_verify",
+                  "gaia_core_audit_archive"]),
+        ("quality", ["gaia_dq_run"]),
+        ("semantics", ["gaia_kpi_discover"]),
+        ("pipelines", ["gaia_pipe_harvest", "gaia_pipe_drift"]),
+    ],
+)  # fmt: skip
+def test_job_principal_can_change_scheduled_jobs(name: str, jobs: list[str]) -> None:
+    """customer_sp: the job principal (not the app) gets CAN_MANAGE on the scheduled jobs, per job, so it can
+    apply schedules saved in the app. The target's list is added to the job's own permissions on deploy."""
+    b = _bundle(name)
+    over = b["targets"]["customer_sp"]["resources"]["jobs"]
+    for job in jobs:
+        assert job in b["resources"]["jobs"], job
+        perms = over[job]["permissions"]
+        assert perms == [{"level": "CAN_MANAGE", "service_principal_name": "${var.job_principal}"}], job
+    assert "permissions" not in b["targets"]["customer_sp"]  # target-wide would cover the app too
+
+
+def test_app_reads_the_archive_volume() -> None:
+    from gaia.adapters.databricks.grants import archive_volume_grants
+
+    lines = archive_volume_grants(_cfg(), "gaia-sp", app_principal="gaia-app")
+    assert any(ln.startswith("GRANT READ VOLUME") and "`gaia-app`" in ln for ln in lines)
+    assert not any("WRITE VOLUME" in ln and "gaia-app" in ln for ln in lines)

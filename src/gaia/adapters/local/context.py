@@ -169,6 +169,11 @@ class LocalRuntime:
         self.triggered: list[tuple[str, dict[str, str] | None]] = []
         self.lineage: list[dict[str, str]] = []  # the lineage parameters each trigger would pass (D-112)
         self.cancelled_runs: list[str] = []
+        self._secrets: dict[tuple[str, str], str] = {}  # values set in the app; memory only
+        self.secret_writes: list[tuple[str, str]] = []  # (scope, key) of each write, never the value
+        self.schedules: dict[str, dict[str, Any]] = {}  # job -> deployed schedule (tests set these)
+        self.schedule_writes: list[tuple[str, dict[str, Any]]] = []
+        self.schedule_error: Exception | None = None  # tests: refuse schedule changes
 
     def current_principal(self) -> str:
         return self.principal
@@ -181,8 +186,26 @@ class LocalRuntime:
 
     def secret(self, scope: str, key: str) -> str:
         """Locally a secret comes from GAIA_SECRET_<SCOPE>_<KEY>."""
+        if (scope, key) in self._secrets:
+            return self._secrets[(scope, key)]
         name = "GAIA_SECRET_" + re.sub(r"[^A-Z0-9]", "_", f"{scope}_{key}".upper())
         return os.environ.get(name, "")
+
+    def put_secret(self, scope: str, key: str, value: str) -> None:
+        self._secrets[(scope, key)] = value
+        self.secret_writes.append((scope, key))
+
+    def job_schedule(self, job_name: str) -> dict[str, Any] | None:
+        s = self.schedules.get(job_name)
+        return dict(s) if s is not None else None
+
+    def set_job_schedule(self, job_name: str, **schedule: Any) -> None:
+        if self.schedule_error is not None:
+            raise self.schedule_error
+        if job_name not in self.schedules:
+            raise LookupError(f"{job_name} isn't deployed")
+        self.schedules[job_name] = {**self.schedules[job_name], **schedule}
+        self.schedule_writes.append((job_name, schedule))
 
     def trigger_job(
         self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False

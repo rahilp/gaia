@@ -105,6 +105,9 @@ def run_job(
     The run records who asked, the channel, the correlation id, parameters, the platform run id and a config
     fingerprint (D-112); every row written inside it carries the run and correlation ids."""
     run_id = run_id or items.new_id()
+    if _module_off(g, module, job):  # deployed but not turned on: a recorded no-op (D-155)
+        fn = _skip(module)  # type: ignore[assignment]
+        notify = False
     started = items.now()
     actor = _principal(g)
     ctx = audit_context.current()
@@ -190,14 +193,65 @@ def run_job(
     return result
 
 
+# Tasks of deployed pipelines: they guard each update, so they keep running (fail closed) while the module is off.
+_ALWAYS_RUN = frozenset({"gaia-pipe-precheck", "gaia-pipe-checks", "gaia-pipe-act"})
+
+
+_MODULES = ("quality", "mapping", "semantics", "pipelines")  # core and demo jobs always run
+
+
+def _module_off(g: Gaia, module: str, job: str) -> bool:
+    """A module job whose module isn't installed. Its setup, teardown and pipeline guard tasks always run."""
+    if module not in _MODULES or job.endswith(("-setup", "-teardown")) or job in _ALWAYS_RUN:
+        return False
+    try:
+        return module not in items.installed_modules(g.store)
+    except Exception:  # can't tell: run as before
+        return False
+
+
+def _skip(module: str) -> Callable[[str], dict[str, str]]:
+    def fn(_rid: str) -> dict[str, str]:
+        log.info("%s isn't installed; run skipped", module)
+        return {"skipped": f"{module} isn't installed"}
+
+    return fn
+
+
 def job_setup(g: Gaia, module: str = "core") -> list[str]:
     # setup creates gaia_runs on first install, so the run is recorded afterwards; the rows setup writes (role
     # reload diff, setup) already carry its run and correlation ids and the job principal as actor (D-112)
     rid = items.new_id()
     with audit_context.bind(run_id=rid, correlation_id=audit_context.current().correlation_id or rid):
         applied = setup_module(g, module, actor=_principal(g))
-        run_job(g, module, f"gaia-{module}-setup", lambda _rid: {"applied": applied}, run_id=rid)
+
+        def fn(_rid: str) -> dict[str, Any]:
+            # a redeploy resets schedules: apply the saved ones (core: all, pausing modules that are off)
+            return {
+                "applied": applied,
+                "schedules": _apply_schedules(g, None if module == "core" else [module]),
+            }
+
+        run_job(g, module, f"gaia-{module}-setup", fn, run_id=rid)
     return applied
+
+
+def _apply_schedules(g: Gaia, modules: list[str] | None) -> dict[str, str]:
+    from gaia.services import schedules
+
+    try:
+        return schedules.apply(g, modules)
+    except Exception as e:  # never fails setup or teardown
+        log.warning("couldn't apply job schedules: %s", scrub_error(e))
+        return {}
+
+
+def job_schedules(g: Gaia) -> dict[str, str]:
+    """``gaia-core-schedules``: apply the schedules saved in the app (started by the app after a save)."""
+    return run_job(g, "core", SCHEDULES_JOB, lambda _rid: _apply_schedules(g, None))
+
+
+SCHEDULES_JOB = "gaia-core-schedules"
 
 
 def job_discover(g: Gaia) -> Any:
@@ -362,9 +416,13 @@ def job_teardown(
                 raise
             # purge_module writes its own outcome rows (archive, purge or purge_failed)
             archived = retention.purge_module(g, module, actor=actor, reason=reason, tables=tables)
-            return {"purged": tables, "archived": [a.archived_as for a in archived]}
+            return {
+                "purged": tables,
+                "archived": [a.archived_as for a in archived],
+                "schedules": _apply_schedules(g, [module]),  # its jobs are paused (D-155)
+            }
         uninstall_module(g, module)
-        return {"purged": [], "archived": []}
+        return {"purged": [], "archived": [], "schedules": _apply_schedules(g, [module])}
 
     with audit_context.bind(reason=reason.strip() or None):
         return list(run_job(g, module, f"gaia-{module}-teardown", fn)["purged"])
@@ -490,6 +548,13 @@ def audit_archive_main(argv: list[str] | None = None) -> None:
     """``core_audit_archive``: the daily gaia-core-audit-archive job."""
     g, _ = _build(argv)
     print(json.dumps(job_audit_archive(g), default=str))
+
+
+@entry
+def schedules_main(argv: list[str] | None = None) -> None:
+    """``core_schedules``: the gaia-core-schedules job."""
+    g, _ = _build(argv)
+    print(json.dumps(job_schedules(g), default=str))
 
 
 @entry

@@ -198,6 +198,250 @@ def test_pipelines_install_needs_mapping(g, admin) -> None:
         admin.module_action("pipelines", "install")
 
 
+# -- In the app (AppTest, D-155) -----------------------------------------------------------------------------
+
+
+def _screen(name: str) -> None:
+    from gaia.ui.screens import render
+
+    render(name)
+
+
+@pytest.fixture()
+def app_env(cfg, demo_data, tmp_path, monkeypatch):
+    import conftest
+    from gaia.ui import screens
+
+    state = tmp_path / "state.db"
+    g = build_local(cfg, demo_data, state)
+    job_setup(g, "core")
+    job_setup(g, "quality")
+    monkeypatch.setenv("GAIA_CONFIG", str(conftest.DEMO_CONFIG))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(demo_data))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+    yield g
+    screens._gaia.clear()
+
+
+def _settings_app(g):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_screen, args=("Settings",), default_timeout=300)
+    at.session_state["act_as"] = g.admin_principal()
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _live():
+    from gaia.ui import screens
+
+    return screens._gaia()
+
+
+def test_every_settings_card_saves(app_env) -> None:
+    at = _settings_app(app_env)
+    keys = [b.key for b in at.button if (b.key or "").startswith("save_")]
+    assert {
+        "save_publish",
+        "save_audit",
+        "save_pipelines",
+        "save_logs",
+        "save_profile",
+        "save_schedules",
+    } <= set(keys)
+    for k in keys:
+        note = "note_" + k.removeprefix("save_")
+        if [t for t in at.text_input if t.key == note]:
+            at.text_input(key=note).input("checking every card")
+        at.button(key=k).click().run()
+        assert not at.exception, (k, at.exception)
+        assert not at.error, (k, [e.value for e in at.error])
+    saved = svc.saved(app_env.store)
+    assert {"publish", "audit", "pipelines", "logs", "mapping"} <= set(saved)
+    assert app_env.store.select("gaia_audit_log", {"entity_id": "gaia-core-schedules", "action": "start"})
+
+
+def test_updates_tab_applies_core_then_modules(app_env) -> None:
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 1 WHERE module = 'core'")
+    at = _settings_app(app_env)
+    assert any(c.value.startswith("New code is deployed with `make upgrade`") for c in at.caption)
+    at.button(key="apply_core").click().run()
+    assert not at.exception, at.exception
+    assert _live().runtime.triggered[-1] == ("gaia-core-setup", None)
+    assert app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
+
+
+def test_secret_value_set_in_the_app_is_never_kept(app_env) -> None:
+    at = _settings_app(app_env)
+    at.text_input(key="nt_review_newval").input("https://hooks.example/SENTINEL_HOOK_42")
+    form_button = next(
+        b for b in at.button if b.label == "Save to Databricks" and "nt_review" in str(b.form_id)
+    )
+    form_button.click().run()
+    assert not at.exception, at.exception
+    rt = _live().runtime
+    assert rt.secret_writes[-1] == ("gaia", "teams_webhook")
+    assert at.text_input(key="nt_review_newval").value == ""  # the form clears it
+    assert any("Press Save on this card" in c.value for c in at.caption)
+    dump = json.dumps([app_env.store.select(t) for t in ("gaia_audit_log", "gaia_settings")], default=str)
+    assert "SENTINEL_HOOK_42" not in dump
+
+
+def test_grants_tab_has_the_revoke_toggle(app_env) -> None:
+    at = _settings_app(app_env)
+    toggle = next(t for t in at.toggle if t.key == "grants_inspect")
+    toggle.set_value(True).run()
+    assert not at.exception, at.exception
+    assert any(AppModel.INSPECT_WARNING in w.value for w in at.warning)  # no runner locally: no REVOKEs
+    assert not [b for b in at.get("link_button")]  # no workspace host locally
+
+
+def test_schedules_tab_saves_and_starts_the_apply_job(app_env) -> None:
+    at = _settings_app(app_env)
+    at.toggle(key="sch_on_gaia-core-discover").set_value(False)
+    at.text_input(key="note_schedules").input("quiet week")
+    at.button(key="save_schedules").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    live = _live()
+    assert live.runtime.triggered[-1] == ("gaia-core-schedules", None)
+    assert svc.saved(app_env.store)["schedules"]["gaia-core-discover"]["paused"] is True
+
+
+def _no_job(monkeypatch) -> None:
+    """The app can't start any job (not deployed, or no CAN_MANAGE_RUN): trigger_job returns None."""
+    monkeypatch.setattr(type(_live().runtime), "trigger_job", lambda self, job, params=None: None)
+
+
+def _texts(at) -> dict[str, list[str]]:
+    return {
+        "error": [e.value for e in at.error],
+        "warning": [w.value for w in at.warning],
+        "success": [s.value for s in at.success],
+    }
+
+
+def test_install_refusal_shows_only_the_real_reason(app_env) -> None:
+    at = _settings_app(app_env)
+    at.button(key="inst_pipelines").click().run()
+    assert not at.exception, at.exception
+    t = _texts(at)
+    assert any("install Mapping first" in e for e in t["error"])
+    assert not [w for w in t["warning"] if "make upgrade" in w] and "Done." not in t["success"]
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
+
+
+def test_install_starts_the_module_setup_job(app_env) -> None:
+    at = _settings_app(app_env)
+    at.button(key="inst_semantics").click().run()
+    assert not at.exception, at.exception
+    t = _texts(at)
+    assert not t["error"], t
+    assert _live().runtime.triggered[-1] == ("gaia-semantics-setup", None)
+    row = app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})[-1]
+    assert json.loads(row["after_json"])["run_id"]
+
+
+def test_install_with_the_job_missing_says_so_and_writes_no_row(app_env, monkeypatch) -> None:
+    at = _settings_app(app_env)
+    _no_job(monkeypatch)
+    at.button(key="inst_semantics").click().run()
+    assert not at.exception, at.exception
+    t = _texts(at)
+    assert t["error"] and "Done." not in t["success"]
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
+
+
+def test_module_apply_update_button(app_env) -> None:
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 1 WHERE module = 'quality'")
+    at = _settings_app(app_env)
+    at.button(key="upd_quality").click().run()
+    assert not at.exception, at.exception
+    assert _live().runtime.triggered[-1] == ("gaia-quality-setup", None)
+    row = app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})[-1]
+    assert row["entity_id"] == "quality" and json.loads(row["after_json"])["run_id"]
+
+
+def test_updates_tab_applies_pending_modules(app_env) -> None:
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 1 WHERE module = 'quality'")
+    at = _settings_app(app_env)
+    assert not [b for b in at.button if b.key == "apply_core"]
+    at.button(key="apply_mods").click().run()
+    assert not at.exception, at.exception
+    assert _live().runtime.triggered[-1] == ("gaia-quality-setup", None)
+    assert app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
+
+
+def test_run_setup_again_forces_a_setup_run(app_env) -> None:
+    at = _settings_app(app_env)
+    at.selectbox(key="repair_mod").set_value("quality")
+    at.button(key="repair_go").click().run()
+    assert not at.exception, at.exception
+    assert _live().runtime.triggered[-1] == ("gaia-quality-setup", None)
+    row = app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})[-1]
+    assert json.loads(row["after_json"])["forced"] is True
+    assert any("Last Core setup run" in c.value for c in at.caption) is False  # quality, not core
+
+
+def test_apply_update_with_the_job_missing_is_not_done(app_env, monkeypatch) -> None:
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 1 WHERE module = 'core'")
+    at = _settings_app(app_env)
+    _no_job(monkeypatch)
+    at.button(key="apply_core").click().run()
+    assert not at.exception, at.exception
+    t = _texts(at)
+    assert (
+        any("the gaia-core-setup job is not deployed" in e for e in t["error"])
+        and "Done." not in t["success"]
+    ), t
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
+    at.selectbox(key="repair_mod").set_value("quality")
+    at.button(key="repair_go").click().run()
+    assert "Done." not in _texts(at)["success"]
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
+
+
+def test_updates_tab_names_the_audit_admin_and_the_last_setup_run(app_env) -> None:
+    from gaia.domain.config import AuditConfig
+
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 8 WHERE module = 'core'")
+    at = _settings_app(app_env)
+    at.button(key="apply_core").click().run()
+    at.run()
+    assert any(c.value.startswith("Last Core setup run") for c in at.caption)
+    live = _live()
+    live.cfg = live.cfg.model_copy(
+        update={
+            "audit": AuditConfig(
+                **{
+                    **live.cfg.audit.model_dump(),
+                    "audit_schema": "main.gaia_audit",
+                    "admin_group": "audit-admins",
+                }
+            )
+        }
+    )
+    rows = {
+        r["module"]: r for r in AppModel(live, Actor(name=app_env.admin_principal())).updates()["modules"]
+    }
+    assert rows["core"]["audit_admin"] is True  # 0009+ change the audit tables
+
+
+def test_secret_saved_caption_goes_after_the_card_is_saved(app_env) -> None:
+    at = _settings_app(app_env)
+    at.text_input(key="nt_review_newval").input("https://hooks.example/SENTINEL_HOOK_43")
+    next(
+        b for b in at.button if b.label == "Save to Databricks" and "nt_review" in str(b.form_id)
+    ).click().run()
+    assert any("Press Save on this card" in c.value for c in at.caption)
+    at.button(key="save_databricks").click().run()
+    assert not at.exception, at.exception
+    at.run()
+    assert not any("Press Save on this card" in c.value for c in at.caption)
+
+
 @pytest.mark.parametrize(
     ("section", "values"),
     [

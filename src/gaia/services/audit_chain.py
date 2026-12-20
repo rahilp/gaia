@@ -108,8 +108,8 @@ class VerifyResult:
                 else "Audit check passed."
             )
         return (
-            f"Audit check failed: {len(bad)} problem(s). {bad[0].detail} Run `gaia audit-verify` for the list; "
-            "an admin can acknowledge each with `gaia audit-ack`."
+            f"Audit check failed: {len(bad)} problem(s). {bad[0].detail} See Audit → Integrity in the app for "
+            "the list; an admin can accept each there."
         )
 
 
@@ -575,6 +575,10 @@ def verify(
         log.warning("role reconciliation failed: %s", ex)
         status["roles"] = f"error: {str(ex)[:200]}"
     notices = stuck_runs(store, now=now, timeout=run_timeout)
+    try:
+        notices += sensitive_setting_notices(store)
+    except Exception as ex:  # a notice that can't be built never fails the check
+        log.warning("settings notices failed: %s", ex)
     for check in checks:
         try:
             out = check()
@@ -869,6 +873,40 @@ def stuck_runs(store: StateStore, *, now: datetime, timeout: timedelta) -> list[
         for r in store.select("gaia_runs", {"status": "running"})
         if _ts(r.get("started_at")) and _ts(r.get("started_at")) < cutoff
     ]
+
+
+def sensitive_setting_notices(store: StateStore) -> list[Finding]:
+    """App changes to audit.known_principals or audit.reconcile_since since the last check (D-155): notices,
+    so each one shows in Integrity and the job output."""
+    from gaia.domain.config import SENSITIVE_AUDIT_KEYS
+
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    prev = [
+        canonical_time(r.get("event_at")) or ""
+        for r in store.select("gaia_audit_log", {"entity_type": "audit_chain", "entity_id": "verify"})
+    ]
+    since = max(prev, default="")
+    out: list[Finding] = []
+    for r in store.select("gaia_audit_log", {"entity_type": "settings", "entity_id": "audit"}):
+        at = canonical_time(r.get("event_at")) or ""
+        if at <= since:
+            continue
+        before = items.loads(r.get("before_json"), {}) or {}
+        after = items.loads(r.get("after_json"), {}) or {}
+        keys = [k for k in SENSITIVE_AUDIT_KEYS if before.get(k) != after.get(k)]
+        if keys:
+            out.append(
+                _finding(
+                    "audit_setting_changed",
+                    "gaia_settings",
+                    str(r.get("event_id")),
+                    ",".join(keys),
+                    f"{r.get('actor')} changed {', '.join(k.replace('_', ' ') for k in keys)} in the app on "
+                    f"{at[:16]} (UTC): {r.get('reason') or 'no note'}.",
+                )
+            )
+    return out
 
 
 def admin_principals(store: StateStore, admin_group: str = "") -> set[str]:
@@ -1170,7 +1208,9 @@ def acknowledge(
     )
     f = {x.finding_id: x for x in res.findings}.get(fid)
     if f is None:
-        raise ValueError(f"No current audit finding has id {fid}. Run gaia audit-verify to list them.")
+        raise ValueError(
+            f"Finding {fid} didn't show up when Gaia checked again. Run 'Check audit log now', then try again."
+        )
     items.audit(
         store,
         actor=actor.name,

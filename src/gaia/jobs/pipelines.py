@@ -92,16 +92,20 @@ def release_main(argv: list[str] | None = None) -> None:
     _one(argv, job_release)
 
 
+def _pids(g: Gaia, pipeline: str) -> list[str]:
+    """``pipeline``, or every deployed one; read inside the run so a module-off run skips first."""
+    if pipeline:
+        return [pipeline]
+    return [r["pipeline_id"] for r in g.store.select("gaia_pipelines", {"is_current": True})]
+
+
 def job_harvest(g: Gaia, *, pipeline: str = "") -> Any:
     """Event log → runs, Quality results, incidents and the cost cap; empty = every deployed pipeline."""
     from gaia.services.pipelines.harvest import harvest
 
-    pids = (
-        [pipeline]
-        if pipeline
-        else [r["pipeline_id"] for r in g.store.select("gaia_pipelines", {"is_current": True})]
+    return run_job(
+        g, "pipelines", "gaia-pipe-harvest", lambda _rid: {p: harvest(g, p) for p in _pids(g, pipeline)}
     )
-    return run_job(g, "pipelines", "gaia-pipe-harvest", lambda _rid: {p: harvest(g, p) for p in pids})
 
 
 @entry
@@ -114,12 +118,9 @@ def job_drift(g: Gaia, *, pipeline: str = "") -> Any:
     """Daily: deployed code vs approved code in every environment; release states for CI/CD deploys."""
     from gaia.services.pipelines.drift import check
 
-    pids = (
-        [pipeline]
-        if pipeline
-        else [r["pipeline_id"] for r in g.store.select("gaia_pipelines", {"is_current": True})]
+    return run_job(
+        g, "pipelines", "gaia-pipe-drift", lambda _rid: {p: check(g, p) for p in _pids(g, pipeline)}
     )
-    return run_job(g, "pipelines", "gaia-pipe-drift", lambda _rid: {p: check(g, p) for p in pids})
 
 
 def job_precheck(g: Gaia, *, pipeline: str) -> Any:
@@ -127,7 +128,7 @@ def job_precheck(g: Gaia, *, pipeline: str) -> Any:
     from gaia.services.pipelines.precheck import precheck
 
     stats = run_job(g, "pipelines", "gaia-pipe-precheck", lambda _rid: precheck(g, pipeline))
-    if not stats.ok:
+    if not getattr(stats, "ok", True):  # a skipped run (module off) returns a dict
         raise SystemExit(f"source schema changed; pipeline paused: {stats.blocked}")
     return stats
 
@@ -148,7 +149,7 @@ def job_act(g: Gaia, *, pipeline: str = "") -> Any:
     from gaia.services.pipelines.requests import carry_out
 
     stats = run_job(g, "pipelines", "gaia-pipe-act", lambda _rid: carry_out(g, pipeline))
-    if stats.failed:
+    if getattr(stats, "failed", None):
         raise SystemExit("; ".join(stats.failed.values()))
     return stats
 

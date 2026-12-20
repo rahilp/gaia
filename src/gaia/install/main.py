@@ -102,7 +102,10 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--scope", action="append", help="table pattern GAIA may read, e.g. sales.* (repeatable)")
     g.add_argument("--scope-exclude", action="append")
     g.add_argument("--admin-group", help="first GAIA admin (group or user)")
-    g.add_argument("--modules", help=f"comma separated, default all: {','.join(MODULES)}")
+    g.add_argument(
+        "--modules",
+        help=f"pre-enable these ({','.join(MODULES)}); default none: turn modules on in the app (Settings → Modules)",
+    )
     g.add_argument("--chat-endpoint")
     g.add_argument("--embed-endpoint")
     g.add_argument(
@@ -124,7 +127,11 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument(
         "--upgrade", action="store_true", help="reuse saved answers: deploy, setup jobs, restart the app"
     )
-    m.add_argument("--add-module", choices=MODULES, help="upgrade with this module added")
+    m.add_argument(
+        "--add-module",
+        choices=MODULES,
+        help="upgrade and turn this module on (the app's Settings → Modules does it too)",
+    )
     m.add_argument("--resume", action="store_true", help="continue a stopped install")
     m.add_argument("--restart", action="store_true", help="start the steps over (they are safe to rerun)")
     m.add_argument(
@@ -224,7 +231,7 @@ def _answers_table(a: InstallAnswers) -> str:
             + (f" (except {', '.join(a.scope.exclude)})" if a.scope.exclude else ""),
         ),
         ("First admin", a.admin_group),
-        ("Modules", ", ".join(["core", *a.modules])),
+        ("Modules", "all deployed; on now: " + ", ".join(["core", *a.modules])),
         ("Models", f"{a.models.chat_endpoint}, {a.models.embed_endpoint}"),
         (
             "Jobs run as",
@@ -309,7 +316,7 @@ def main(
         for layer in layers:
             raw = deep_merge(raw, layer)
         if args.add_module:
-            raw["modules"] = [*raw.get("modules", MODULES), args.add_module]
+            raw["modules"] = [*raw.get("modules", []), args.add_module]
         raw = fill_missing(raw, asker, optional=interactive and not args.answers and not saved)
         a = validate(raw)
         require_complete(a)
@@ -392,6 +399,8 @@ def main(
         mode=mode,
         config_text=config_text,
     )
+    if args.add_module:
+        ctx.facts["add_module"] = args.add_module
 
     # -- preflight ---------------------------------------------------------------------------------------
     say(

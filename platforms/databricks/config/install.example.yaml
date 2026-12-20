@@ -12,7 +12,8 @@ scope:
   include: ["sales.*", "crm.core.*"]   # each pattern needs a fixed catalog
   exclude: []                          # GAIA's own and the audit schema are excluded for you
 admin_group: data-platform-admins      # first GAIA admin (more people later in the app)
-modules: [quality, mapping, semantics, pipelines]   # Pipelines needs Mapping
+modules: []                            # pre-enable only; normally turned on in the app (Settings → Modules)
+secret_scope: gaia                     # created by the installer; the app stores webhook and token values here
 models:
   chat_endpoint: databricks-claude-sonnet-5-5
   embed_endpoint: databricks-gte-large-en
@@ -31,7 +32,8 @@ privacy:
   allow_masking_off: true              # healthcare: false (no masking-off windows, D-150); upgrades keep false
 query_history:
   pii_access: true                     # will your admin add the job principal to databricks_pii_access? (D-041)
-mapping: { target_schema: acme_curated.gaia_targets }       # when mapping is installed
-semantics: { metric_view_schema: acme_curated.gaia_metrics } # when semantics is installed
-pipelines: { dev_schema: "", prod_schema: acme_prod.curated } # when pipelines is installed; dev "" = mapping target
+# Optional now; also set in the app (Settings → Mapping & KPIs, Pipelines) before turning a module on.
+mapping: { target_schema: acme_curated.gaia_targets }
+semantics: { metric_view_schema: acme_curated.gaia_metrics }
+pipelines: { dev_schema: "", prod_schema: acme_prod.curated } # dev "" = mapping target
 notify_email: ""                       # who gets job failure emails

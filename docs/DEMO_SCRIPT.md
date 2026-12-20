@@ -173,7 +173,7 @@ Wait for each to show *Finished* on Home → Activity.
 | 9 | `customer_projects` | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fan-out join, the union with precedence and the reference table wait for live decisions. |
 | 10 | `pipe_draft` | **Draft pipelines** | Run, after step 8's code is approved | The *Sales & Finance* and *Landing* pipelines appear. |
 | 11 | `pipe_dev` | **In the second engineer's window** (scripted: the prep's stand-in engineer): approve the *Sales & Finance* code, then **Deploy to dev and run** | Pipelines → Review code and checks → **Approve code**; Test in dev → **Deploy to dev and run** | So you can promote to production live in Act 8: the engineer who approved the code can't promote it. **Test without writing data** (`gaia-pipe-validate`) runs first; wait until Test in dev shows the validation report and "In dev: this version". Leave the *Landing* pipeline unapproved. |
-| 12 | `audit` (opt-in, `--audit-jobs`) | Check the audit jobs ran | Audit → **Show**: Integrity | **Last check** should read *Passed* and **Seals** at least 1. `gaia-core-audit-verify` runs nightly at 05:30 UTC and `gaia-core-audit-archive` at 06:30 UTC; if they haven't run since the reset, run them from Databricks Jobs (verify first). Rows younger than 6 hours aren't sealed yet, which is why you reset the day before. |
+| 12 | `audit` (opt-in, `--audit-jobs`) | Check the audit jobs ran | Audit → **Show**: Integrity | **Last check** should read *Passed* and **Seals** at least 1. `gaia-core-audit-verify` runs nightly at 05:30 UTC and `gaia-core-audit-archive` at 06:30 UTC; if they haven't run since the reset, press **Check audit log now**, then **Archive now** on the same page. Rows younger than 6 hours aren't sealed yet, which is why you reset the day before. |
 
 **If step 11 fails.** Pipelines deploy on Databricks was fixed only recently, so rehearse it. Read the error on
 Test in dev or Home → Activity and run it once more. If it still fails, plan Act 8 as steps 1 to 6 only
@@ -275,7 +275,7 @@ per act; the clicks below still confirm the app shows it.
 | Settings **History** and one-click revert | 10 | 2 |
 | Team goals and **Focus on this** | 2 | 2 |
 | Masking off with a reason and a time limit, the banner, then **Turn masking back on** | 11 | 2 |
-| `gaia audit export` on the local backup: files plus `manifest.json` with sha256 | 11 | 2 |
+| Audit → **Download everything (zip)**: every source plus `manifest.json` with sha256 | 11 | 2 |
 | A table comment someone else wrote (needs the optional comment in 2.3): **Tables** → `erp.loc` → **Description** card. **Now** and **After publishing** both show the customer's comment: "The table has a comment Gaia didn't write, so Gaia keeps it." Accept the draft; it stays in Gaia. | 4 | 2 |
 
 ---
@@ -907,7 +907,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   hashed, and the nightly check (05:30 UTC) re-hashes rows, checks the seal chain and reads the table
   history for anything but appends. A finding stays open until an admin accepts it with a reason, and nothing
   new is sealed until then. The daily archive (06:30 UTC) writes the sealed rows to files with chained
-  manifests; `gaia audit archive-verify` checks them.
+  manifests; **Check files** under Integrity re-checks a day against its manifest and seal.
 - *Where does the archive live?* By default in a volume in the same workspace. Point `audit.archive_path`
   somewhere else for a copy outside it. The audit tables can also live in their own schema, owned by an
   admin group. Say this plainly.
@@ -922,8 +922,8 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   breaking pipeline change or a full refresh. Promotion needs a second engineer unless an admin turns that
   off, and then every self-promotion is flagged.
 - *Can we pull it into our GRC tool or SIEM?* **Download CSV** or **JSON** on every view. For everything:
-  `gaia audit export --out DIR`, every source as files plus `manifest.json` with each file's sha256, run by an
-  audit admin. It is logged like any export. GAIA's own app logs are in a table for your SIEM.
+  **Download everything (zip)**, every source as files plus `manifest.json` with each file's sha256. It is
+  logged like any export. GAIA's own app logs are in a table for your SIEM.
 - *Retention?* Six years for audit, AI-call, run and settings history. **Legal hold** in **Settings →
   Privacy & audit** keeps everything.
 - *Is GAIA's own schema PHI?* Treat it as such: it holds masked samples and query text. The grant script

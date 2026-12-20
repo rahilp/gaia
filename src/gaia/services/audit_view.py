@@ -667,3 +667,69 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
 @dataclass
 class _Holder:
     store: StateStore
+
+
+# -- the whole export (CLI `gaia audit export` and the app's zip, D-146, D-155) ---------------------------
+
+EXPORT_FORMAT = "gaia-audit-export/1"
+
+
+def export_files(g: Any, f: AuditFilters, fmt: str, sources: list[str] | None = None) -> list[dict[str, Any]]:
+    """Each source (and integrity) as one file: {file, source, table, format, rows, data}. Values withheld."""
+    out: list[dict[str, Any]] = []
+    for src in sources or [*SOURCES, "integrity"]:
+        sfmt = "json" if src == "integrity" else fmt
+        if src == "integrity":
+            data, n, table = to_json(integrity(g.store, g)), 1, "(several)"
+        else:
+            rows = rows_all(g.store, src, f)
+            data, n, table = SERIALIZERS[sfmt](rows), len(rows), SOURCES[src].table
+        out.append(
+            {
+                "file": f"gaia_audit_{src}.{sfmt}",
+                "source": src,
+                "table": table,
+                "format": sfmt,
+                "rows": n,
+                "data": data,
+            }
+        )
+    return out
+
+
+def export_manifest(
+    g: Any, files: list[dict[str, Any]], f: AuditFilters, *, actor: str, channel: str, ctx: Any
+) -> dict[str, Any]:
+    """The manifest of an export: each file's sha256 and size, who made it and with which filters."""
+    principal = ""
+    try:
+        principal = str(g.runtime.current_principal())
+    except Exception:
+        principal = ""
+    return {
+        "format": EXPORT_FORMAT,
+        "generated_at": evidence.canonical_time(datetime.now(UTC)),
+        "generated_by": {
+            "actor": actor,
+            "auth_method": ctx.auth_method,
+            "channel": channel,
+            "principal": principal,
+        },
+        "request_id": ctx.request_id,
+        "correlation_id": ctx.correlation_id,
+        "store": f"{g.cfg.state.catalog}.{g.cfg.state.schema_}",
+        "filters": f.to_dict(),
+        "values_included": False,
+        "files": [
+            {
+                **{k: x[k] for k in ("file", "source", "table", "format", "rows")},
+                "sha256": evidence.sha256(x["data"]),
+                "size_bytes": len(x["data"]),
+            }
+            for x in files
+        ],
+    }
+
+
+def manifest_bytes(manifest: dict[str, Any]) -> bytes:
+    return json.dumps(manifest, sort_keys=True, indent=2, default=str).encode("utf-8")

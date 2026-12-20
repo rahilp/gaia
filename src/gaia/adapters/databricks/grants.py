@@ -195,7 +195,7 @@ def phi_store_section(
     if not grants:
         out += [
             f"-- Check with SHOW GRANTS ON SCHEMA {state}; and revoke SELECT from any other principal",
-            "-- (`gaia grants --inspect` writes those statements for you).",
+            "-- (Settings → Grants in the app can read the current grants and write those statements for you).",
         ]
         return out
     for who, privilege in sorted(set(grants)):
@@ -220,7 +220,7 @@ def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[st
         out.append("--    WARNING: privacy.data_viewer_group is not set; replace <data viewer group> below.")
     if not tables:
         out.append(
-            "--    No quarantine tables listed: run `gaia grants --inspect` or download the script from the app."
+            "--    No quarantine tables listed: download the script from Settings → Grants in the app."
         )
         return out
     for t in tables:
@@ -239,7 +239,8 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
     (streaming tables) and CREATE MATERIALIZED VIEW on the target schema; APPLY TAG for quarantine tables."""
     p = cfg.pipelines
     # A blank dev schema means the mapping target (services/pipelines/draft.py), whatever prod is.
-    dev = p.dev_schema or (cfg.mapping.target_schema if "pipelines" in cfg.modules else "")
+    # Modules are turned on in the app, so the app passes the installed ones in cfg.modules (D-155).
+    dev = p.dev_schema or (cfg.mapping.target_schema if "pipelines" in cfg.modules or p.prod_schema else "")
     schemas = list(dict.fromkeys(s for s in (dev, p.prod_schema) if s))
     if not schemas:
         return []
@@ -259,13 +260,16 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
     return out
 
 
-def archive_volume_grants(cfg: GaiaConfig, principal: str) -> list[str]:
+def archive_volume_grants(cfg: GaiaConfig, principal: str, app_principal: str | None = None) -> list[str]:
     """The archive volume grants alone (D-151): they need the volume, which gaia-core-setup creates."""
-    return [ln for ln in _archive_volume(cfg, principal) if " ON VOLUME " in ln]
+    return [ln for ln in _archive_volume(cfg, principal, app_principal=app_principal) if " ON VOLUME " in ln]
 
 
-def _archive_volume(cfg: GaiaConfig, principal: str, include_volume: bool = True) -> list[str]:
-    """The daily archive's volume (D-151): the job principal writes it, the audit admins read it."""
+def _archive_volume(
+    cfg: GaiaConfig, principal: str, include_volume: bool = True, *, app_principal: str | None = None
+) -> list[str]:
+    """The daily archive's volume (D-151): the job principal writes it, the audit admins read it, and the app
+    reads it to check archive files (Audit → Integrity, D-155)."""
     a = cfg.audit
     if a.archive_path.strip():
         return [
@@ -282,6 +286,8 @@ def _archive_volume(cfg: GaiaConfig, principal: str, include_volume: bool = True
     ]
     if a.admin_group:
         out.append(f"GRANT READ VOLUME ON VOLUME {vol} TO {_principal(a.admin_group)};")
+    if app_principal:
+        out.append(f"GRANT READ VOLUME ON VOLUME {vol} TO {_principal(app_principal)};")
     if not include_volume:
         out = [ln for ln in out if " ON VOLUME " not in ln]
         out.append("-- (the volume grants come after gaia-core-setup: grants-2-after-setup.sql)")
@@ -319,7 +325,7 @@ def audit_schema_grants(
         return [
             "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
             "--     audit.admin_group (D-105).",
-            *_archive_volume(cfg, principal, include_volume),
+            *_archive_volume(cfg, principal, include_volume, app_principal=app_principal),
         ]
     cat, sch = a.audit_schema.split(".")
     owner = _principal(a.admin_group)
@@ -346,7 +352,7 @@ def audit_schema_grants(
         "-- No MODIFY here: MODIFY would let GAIA change rows or turn off delta.appendOnly. If the workspace rejects",
         "-- INSERT (a newer, fine-grained privilege), grant MODIFY instead and treat appendOnly as a guard rail only.",
         f"-- gaia-core-setup hands each audit table to {a.admin_group} after creating it.",
-        *_archive_volume(cfg, principal, include_volume),
+        *_archive_volume(cfg, principal, include_volume, app_principal=app_principal),
     ]
     return lines
 
@@ -393,3 +399,25 @@ def governed_mode_revokes(
             kind, name = ("CATALOG", quote_name(cat)) if sch == "*" else ("SCHEMA", quote_name(cat, sch))
             out.append(f"REVOKE {privilege.upper()} ON {kind} {name} FROM {_principal(who)};")
     return out
+
+
+def inspect_grants(
+    runner: Any, cfg: GaiaConfig
+) -> tuple[dict[str, list[tuple[str, str]]], list[tuple[str, str]]]:
+    """SHOW GRANTS on each in-scope catalog and schema and on GAIA's schema: (current grants, state grants).
+    Raises if any SHOW GRANTS fails; callers never build REVOKEs from partial data."""
+
+    def pairs(rows: Iterable[Any]) -> list[tuple[str, str]]:
+        return [
+            (str(r.get("Principal") or r.get("principal")), str(r.get("ActionType") or r.get("action_type")))
+            for r in rows
+        ]
+
+    catalogs, schemas = scope_targets(cfg)
+    current: dict[str, list[tuple[str, str]]] = {}
+    for cat in catalogs:
+        current[f"{cat}.*"] = pairs(runner.query(f"SHOW GRANTS ON CATALOG {quote_name(cat)}"))
+    for cat, sch in schemas:
+        current[f"{cat}.{sch}"] = pairs(runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(cat, sch)}"))
+    state = pairs(runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(cfg.state.catalog, cfg.state.schema_)}"))
+    return current, state
