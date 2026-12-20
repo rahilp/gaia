@@ -16,6 +16,9 @@ the execution path.
 | **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
 | **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, five asset bundles, the `gaia-review` app | Deployed end to end on a test workspace ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
 
+To show GAIA to a customer, follow the [demo script](docs/DEMO_SCRIPT.md): every feature in order, with
+setup, timings and recovery steps.
+
 The full brief is [`docs/GAIA_PRD_and_Build_Spec.md`](docs/GAIA_PRD_and_Build_Spec.md); the build
 plan is [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md); deviations from the spec are in
 [`docs/DECISIONS.md`](docs/DECISIONS.md).
