@@ -14,7 +14,7 @@ the execution path.
 | **Data Mapping** | Proposes source-to-target mappings and joins, writes and validates the transform code | Built |
 | **Pipelines** | Turns approved mappings into Lakeflow Spark Declarative Pipelines with quality checks on every load; dev deploy, promotion through your Git and CI/CD, run harvest, drift and cost alerts ([spec](docs/GAIA_Pipelines_Module_Spec.md)) | Built (local simulator); not yet deployed to the test workspace |
 | **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
-| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, five asset bundles, the `gaia-review` app | Deployed end to end on a test workspace ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
+| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, five asset bundles, the `gaia-review` app | Deployed end to end on a test workspace; one-command customer install with `make install` ([install guide](docs/INSTALL_DATABRICKS.md), [user guide](docs/USER_GUIDE.md)) |
 
 To show GAIA to a customer, follow the [demo script](docs/DEMO_SCRIPT.md): every feature in order, with
 setup, timings and recovery steps.
@@ -67,8 +67,10 @@ $G dq-export-dqx gaia_demo.pos.txn_hdr --as you@x --groups data-engineers@crunch
 $G app                                              # the review app (Streamlit) on http://localhost:8501
 ```
 
-On Databricks: see [`docs/INSTALL_DATABRICKS.md`](docs/INSTALL_DATABRICKS.md) (grants, `make app-stage`,
-`databricks bundle deploy`, setup and teardown jobs).
+On Databricks: copy `platforms/databricks/config/install.example.yaml`, fill it in, then
+`make install-check ANSWERS=<file>` and `make install ANSWERS=<file>` (it pauses once for the customer's
+admin to run the grant file; `make upgrade` later). The [install guide](docs/INSTALL_DATABRICKS.md) has the
+decision checklist, what the admin runs, the manual commands, upgrades and troubleshooting.
 
 ## How it fits together
 

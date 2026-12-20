@@ -318,3 +318,44 @@ def test_databricks_0011_access_and_export_logs_are_retained() -> None:
         assert "'delta.appendOnly' = 'true'" in line
         assert "'delta.logRetentionDuration' = 'interval 2190 days'" in line
         assert "'delta.deletedFileRetentionDuration' = 'interval 2190 days'" in line
+
+
+def test_grant_script_volume_grants_can_wait_for_setup() -> None:
+    from gaia.adapters.databricks.grants import archive_volume_grants
+
+    cfg = _cfg()
+    cfg.scope.include = ["sales.*"]
+    cfg.audit.audit_schema, cfg.audit.admin_group = "acme_audit.evidence", "audit-admins"
+    full = grant_script(cfg, "gaia-sp")
+    early = grant_script(cfg, "gaia-sp", include_volume=False)
+    assert " ON VOLUME " in full and " ON VOLUME " not in early
+    assert "GRANT CREATE VOLUME ON SCHEMA `acme_audit`.`evidence` TO `gaia-sp`;" in early
+    later = archive_volume_grants(cfg, "gaia-sp")
+    assert later == [ln for ln in full.splitlines() if " ON VOLUME " in ln]
+    assert "GRANT READ VOLUME ON VOLUME `acme_audit`.`evidence`.`gaia_archive` TO `audit-admins`;" in later
+
+
+def test_grant_script_creates_target_schemas_and_pipeline_section() -> None:
+    cfg = _cfg()
+    cfg.scope.include = ["sales.*"]
+    cfg.mapping.target_schema = "acme_curated.targets"
+    cfg.semantics.metric_view_schema = "acme_curated.metrics"
+    cfg.pipelines.dev_schema = cfg.pipelines.prod_schema = ""
+    cfg.modules = []
+    text = grant_script(cfg, "gaia-sp")
+    assert "CREATE SCHEMA IF NOT EXISTS `acme_curated`.`targets`;" in text
+    assert "CREATE SCHEMA IF NOT EXISTS `acme_curated`.`metrics`;" in text
+    assert "-- 4b." not in text  # no pipeline schemas set
+    cfg.pipelines.prod_schema = "acme_prod.curated"
+    cfg.modules = ["mapping", "pipelines"]
+    text = grant_script(cfg, "gaia-sp")
+    assert "-- 4b. Pipeline schemas" in text
+    assert "CREATE SCHEMA IF NOT EXISTS `acme_prod`.`curated`;" in text
+    assert (
+        "GRANT USE SCHEMA, CREATE TABLE, CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA "
+        "`acme_prod`.`curated` TO `gaia-sp`;" in text
+    )
+    cfg.pipelines.prod_schema = ""
+    text = grant_script(cfg, "gaia-sp")  # pipelines installed, dev defaults to the mapping target
+    assert "CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA `acme_curated`.`targets`" in text
+    assert "CAN QUERY on both endpoints" in text

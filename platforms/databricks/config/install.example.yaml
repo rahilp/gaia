@@ -1,0 +1,37 @@
+# GAIA install answers (tools/install.py, D-153). Copy it out of the repo folder, fill it in, then:
+#   make install-check ANSWERS=gaia-install.yaml     # preflight and plan, changes nothing
+#   make install ANSWERS=gaia-install.yaml
+# No secrets go here: unknown keys and anything that looks like a token are refused.
+version: 1
+workspace:
+  host: https://adb-1234567890123456.7.azuredatabricks.net
+  profile: ""                          # Databricks CLI profile; "" = the one matching the host
+warehouse_id: 1a2b3c4d5e6f7a8b         # SQL Warehouses → the warehouse → Overview
+state: { catalog: acme_gaia, schema: gaia }   # the catalog must exist; GAIA's schema is created by the grant file
+scope:
+  include: ["sales.*", "crm.core.*"]   # each pattern needs a fixed catalog
+  exclude: []                          # GAIA's own and the audit schema are excluded for you
+admin_group: data-platform-admins      # first GAIA admin (more people later in the app)
+modules: [quality, mapping, semantics, pipelines]   # Pipelines needs Mapping
+models:
+  chat_endpoint: databricks-claude-sonnet-5-5
+  embed_endpoint: databricks-gte-large-en
+models_approved: false                 # set true once the customer has approved these endpoints (spec 14.3)
+jobs:
+  run_as: service_principal            # recommended (-t customer_sp, D-113); "installer" = jobs run as you
+  service_principal: 00000000-0000-0000-0000-000000000000   # the service principal's application id
+audit:
+  schema: ""                           # e.g. acme_audit.gaia_evidence for segregation of duties (D-105)
+  admin_group: ""                      # owns the audit schema; required with audit.schema
+  auditor_group: ""                    # read-only auditors, working in the app (D-144)
+  legal_hold: false
+privacy:
+  phi_store_acknowledged: false        # GAIA's schema holds PHI copies (D-126); must be true
+  data_viewer_group: ""                # group cleared to read those copies (grant sections 1c, 8)
+  allow_masking_off: true              # healthcare: false (no masking-off windows, D-150); upgrades keep false
+query_history:
+  pii_access: true                     # will your admin add the job principal to databricks_pii_access? (D-041)
+mapping: { target_schema: acme_curated.gaia_targets }       # when mapping is installed
+semantics: { metric_view_schema: acme_curated.gaia_metrics } # when semantics is installed
+pipelines: { dev_schema: "", prod_schema: acme_prod.curated } # when pipelines is installed; dev "" = mapping target
+notify_email: ""                       # who gets job failure emails

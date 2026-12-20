@@ -47,6 +47,9 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 
 ## Module install and uninstall
 
+The installer does the install side: `make install` (all chosen modules) or
+`make upgrade ARGS="--add-module <module>"` (docs/INSTALL_DATABRICKS.md, D-153). It never uninstalls.
+
 | Job | When | If it fails |
 |---|---|---|
 | `gaia-<module>-setup` | After deploying a module's bundle | Installs Core first if it's missing. Safe to re-run. |
@@ -103,6 +106,12 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
+
+## Upgrading
+
+`make upgrade` (D-153) does the order below for every release: deploy, Core setup, each module's setup, then
+`bundle run gaia_app` (the app on the new code), a smoke check and a report. It pauses only if the grant script has new lines (the after-setup archive volume grants are not re-asked). It renders gaia.yaml from the committed template and the saved answers, and keeps a legal hold, `allow_masking_off: false` and extra roles set there by hand. Before `git pull`, run `git checkout -- platforms/databricks/config/gaia.yaml`. The
+release notes below say what each upgrade changes and what to check.
 
 ## Upgrading to slice 4 (platform writes, AI lineage, separation of duties)
 
@@ -294,6 +303,10 @@ By default jobs run as whoever deployed the bundles. To run them as a service pr
 5. Deploy every bundle with `databricks bundle deploy -t customer_sp --var job_principal=<application id>`
    (core also `--var app_principal=<the app's application id>`), then run `gaia-core-setup`. Run
    `databricks bundle validate -t customer_sp` first; core sets `run_as` per job because the app can't take one.
+
+For a new install the installer does steps 1, 2 (as an admin to-do) and 5: answer `jobs.run_as:
+service_principal` (`make install`, D-153). It refuses to move an existing install from one target to the
+other (preflight W12): steps 3 and 4 stay manual.
 
 The app reads each job's `run_as` to know the job principal; audit rows written by jobs carry it as the actor.
 
