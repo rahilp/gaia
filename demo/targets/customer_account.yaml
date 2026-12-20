@@ -1,0 +1,10 @@
+target: customer_account
+description: One row per ERP2 customer account, with its main address.
+grain: one row per company and customer number
+columns:
+  - {name: company_code, type: string, required: true, business_key: true, description: "Company code"}
+  - {name: customer_no, type: string, required: true, business_key: true, description: "Customer number"}
+  - {name: customer_name, type: string, description: "Customer name"}
+  - {name: email, type: string, description: "Customer email address"}
+  - {name: region, type: string, description: "Sales region"}
+  - {name: city, type: string, description: "City of the customer's address"}

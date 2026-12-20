@@ -184,7 +184,9 @@ class LocalRuntime:
         name = "GAIA_SECRET_" + re.sub(r"[^A-Z0-9]", "_", f"{scope}_{key}".upper())
         return os.environ.get(name, "")
 
-    def trigger_job(self, job_name: str, params: dict[str, str] | None = None) -> str | None:
+    def trigger_job(
+        self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False
+    ) -> str | None:
         from gaia.domain import audit_context
 
         self.triggered.append((job_name, params))

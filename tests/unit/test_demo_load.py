@@ -121,7 +121,7 @@ def test_install_bundles_never_reference_demo_data() -> None:
     dbx = ROOT / "platforms" / "databricks"
     for bundle in ("core", "quality", "mapping", "semantics"):
         text = (dbx / bundle / "databricks.yml").read_text()
-        assert "demo_load" not in text and "gaia_demo" not in text, bundle
+        assert "demo_load" not in text and "demo_prep" not in text and "gaia_demo" not in text, bundle
 
 
 def test_demo_bundle_is_dev_only_and_unscheduled() -> None:

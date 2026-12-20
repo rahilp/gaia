@@ -3,9 +3,10 @@
 Teardown: destroy the five bundles, drop GAIA's schema (only gaia_* tables) and the demo catalog (only
 with its marker). Refuses before anything is destroyed unless GAIA's schema is marked dev (gaia.env=dev,
 set by the demo loader) and no legal hold is on (D-108). Install: load the demo, deploy Core and its setup, run the grants for the new app
-principal, deploy the modules, start the app. Requires --confirm reset-demo.
+principal, deploy the modules, start the app. Requires --confirm reset-demo. With --prep, then runs the scripted
+day-before prep (gaia-demo-prep, D-153) in the demo bundle.
 
-  .venv/bin/python tools/demo_reset.py --warehouse-id <id> --chat-endpoint <endpoint> --confirm reset-demo
+  .venv/bin/python tools/demo_reset.py --warehouse-id <id> --chat-endpoint <endpoint> --confirm reset-demo [--prep]
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLES = ROOT / "platforms" / "databricks"
 MODULES = ["quality", "mapping", "semantics", "pipelines"]  # install order; Pipelines needs Mapping
 CONFIRM = "reset-demo"
+PREP_CONFIRM = "prep-demo"
 APP = "gaia-review"
 
 
@@ -212,7 +214,28 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
     step("Start the review app")
     cli("core", "run", "gaia_app", "-t", "customer", *core_vars)
     set_thumbnail(APP)
+    if a.prep:
+        prep(a, demo_vars)
     print(f"\nDone. Open {app.get('url')}")
+
+
+def prep_params(a: argparse.Namespace) -> str:
+    """gaia_demo_prep's --params: comma-separated, so values never carry a comma."""
+    out = [f"confirm={PREP_CONFIRM}"]
+    for k in ("engineer", "auditor"):
+        v = str(getattr(a, k, "") or "").strip()
+        if "," in v or "=" in v:
+            raise SystemExit(f"--{k} must be one user name")
+        if v:
+            out.append(f"{k}={v}")
+    return ",".join(out)
+
+
+def prep(a: argparse.Namespace, demo_vars: list[str]) -> None:
+    """The scripted day-before prep (DEMO_SCRIPT 2.3/2.4), as a job in the dev-only demo bundle (D-153)."""
+    step("Day-before prep (gaia-demo-prep, about two hours)")
+    cli("demo", "deploy", "-t", "dev", *demo_vars)  # the prep job reads the new gaia.yaml
+    cli("demo", "run", "gaia_demo_prep", "-t", "dev", *demo_vars, "--params", prep_params(a))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -224,6 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--teardown-only", action="store_true")
     ap.add_argument("--skip-teardown", action="store_true", help="only install (after a teardown)")
     ap.add_argument("--confirm", default="")
+    ap.add_argument("--prep", action="store_true", help="then run the scripted day-before prep (D-153)")
+    ap.add_argument("--engineer", default="", help="with --prep: grant engineer to this helper login")
+    ap.add_argument("--auditor", default="", help="with --prep: grant auditor to this helper login")
     a = ap.parse_args(argv)
     if a.confirm != CONFIRM:
         print(f"This deletes GAIA's app, jobs and schema {a.state} and the demo catalog {a.demo_catalog}.")

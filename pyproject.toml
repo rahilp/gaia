@@ -51,12 +51,14 @@ pipelines_precheck = "gaia.jobs.pipelines:precheck_main"
 pipelines_act = "gaia.jobs.pipelines:act_main"
 demo_load = "gaia.demo.load:load_main"            # dev only, separate gaia-demo bundle (D-054)
 demo_drop = "gaia.demo.load:drop_main"
+demo_prep = "gaia.demo.prep:prep_main"            # dev only, scripted demo prep (D-153)
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gaia"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "docs/USER_GUIDE.md" = "gaia/ui/USER_GUIDE.md"   # the app's Help screen
+"demo/targets" = "gaia/demo/targets"              # demo prep's target models (D-153)
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

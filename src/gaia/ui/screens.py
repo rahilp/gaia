@@ -210,6 +210,10 @@ def _table(
             df[c] = df[c].map(lambda v: _when(v, suffix=False))
         elif c in WORD_COLUMNS:
             df[c] = df[c].map(lambda v: str(v).replace("_", " ").capitalize() if v != "" else v)
+        elif c == "auth_method":
+            from gaia.services.audit_view import AUTH_LABELS
+
+            df[c] = df[c].map(lambda v: AUTH_LABELS.get(str(v), v))
         if c in RATE_COLUMNS:
             df[c] = pd.to_numeric(df[c], errors="coerce")
             cfg[c] = st.column_config.ProgressColumn(_label(c), min_value=0.0, max_value=1.0, format="%.2f")
@@ -1036,6 +1040,7 @@ EXCEPTION_LABEL = {
     "self_certified": "Defined and certified by one person",
     "self_promotion": "Reviewed and promoted by one person",
     "self_grant": "Gave themselves a role",
+    "demo_prep_stand_in": "Approved by a demo-prep stand-in",
     "blocked_same_person": "Refused: same person for both approvals",
 }
 
