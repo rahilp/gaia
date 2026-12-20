@@ -136,11 +136,16 @@ def infer_table(
         str(r["column_name"]).lower(): r
         for r in store.select("gaia_column_meanings", {"asset_id": asset.asset_id, "is_current": True})
     }
+    unnamed = store.table_exists("gaia_table_meanings") and (
+        items.get_current(store, "table_meaning", asset.asset_id) is None
+    )
     if (
         not force
         and asset_row.get("meaning_signature") == sig
         and all(c.name.lower() in current for c in packet.schema_.columns)
     ):
+        if unnamed and not stats.budget_exhausted:
+            _name_only(g, gateway, packet, current, _owner_for(g, asset_row), stats)
         stats.skipped_cached += 1
         return stats
     todo = _columns_to_infer(packet.schema_, current, force)
@@ -190,6 +195,7 @@ def infer_table(
         if r["status"] in APPROVED
     }
     size = max(1, cfg.llm.max_columns_per_call)
+    table_named = False
     for i in range(0, len(todo), size):
         batch = todo[i : i + size]
         if budget_exhausted:
@@ -230,10 +236,101 @@ def infer_table(
             stats.columns_proposed += 1
             if row["status"] == Status.NEEDS_OWNER.value:
                 stats.needs_owner += 1
+        if not table_named:
+            table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
+    if not table_named and unnamed and not budget_exhausted:
+        _name_only(g, gateway, packet, current, owner, stats)
+        budget_exhausted = stats.budget_exhausted
     if not budget_exhausted:
         store.update("gaia_assets", {"meaning_signature": sig}, {"asset_id": asset.asset_id})
     stats.budget_exhausted = budget_exhausted
     return stats
+
+
+def _name_only(
+    g: Gaia,
+    gateway: Gateway,
+    packet: ContextPacket,
+    current: dict[str, dict[str, Any]],
+    owner: str,
+    stats: InferStats,
+) -> None:
+    """One model call to name a table whose columns already have meanings (upgrades, inherited columns).
+    Column answers from this call are discarded."""
+    approved_types = {
+        str(r["column_name"]).lower(): str(r["semantic_type"])
+        for r in current.values()
+        if r["status"] in APPROVED
+    }
+    cols = [c.name for c in packet.schema_.columns][: max(1, g.cfg.llm.max_columns_per_call)]
+    prompt = render(PURPOSE, prompt_context(packet, g.cfg.privacy, cols, approved_types))
+    try:
+        resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
+        stats.llm_calls += 1
+    except BudgetExceeded:
+        stats.budget_exhausted = True
+        return
+    except AIFailed as e:
+        stats.errors.append(f"{packet.schema_.asset.asset_id} table name: {e}")
+        return
+    _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
+
+
+TABLE_KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
+
+
+def _propose_table_name(
+    g: Gaia, asset_id: str, resp: ColumnMeaningsResponse, template: str, owner: str, force: bool
+) -> bool:
+    """Draft the table's business name from the same model answer (D-101). Never replaces a name a person
+    approved or edited; a forced run only replaces an AI draft still waiting for review."""
+    name = (resp.table_business_name or "").strip()
+    if not name or not g.store.table_exists("gaia_table_meanings"):
+        return False
+    cur = items.get_current(g.store, "table_meaning", asset_id)
+    if cur is not None and (
+        cur["status"] in TABLE_KEEP or not str(cur.get("proposed_by") or "").startswith("ai:") or not force
+    ):
+        return True
+    confs = [p.confidence for p in resp.columns] or [0.5]
+    conf = round(min(0.9, sum(confs) / len(confs)), 2)
+    rv = g.cfg.review
+    routing = route_proposal(
+        conf,
+        [],
+        None,
+        high_confidence=rv.high_confidence,
+        owner_threshold=rv.owner_threshold,
+        close_alternative_gap=rv.close_alternative_gap,
+        bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
+    )
+    by = f"ai:{g.llm_backend.name}:{template}"
+    items.add_version(
+        g.store,
+        "table_meaning",
+        cur,
+        {
+            "table_meaning_id": asset_id,
+            "asset_id": asset_id,
+            "business_name": name,
+            "description": (resp.table_summary or "").strip() or None,
+            "status": routing.status.value,
+            "confidence": conf,
+            "evidence_json": items.dumps([f"drafted with the meanings of {len(resp.columns)} columns"]),
+            "rationale": "Named from what its columns mean.",
+            "proposed_by": by,
+            "proposed_at": items.now(),
+            "assigned_role": routing.assigned_role.value,
+            "assigned_to": owner if routing.assigned_role == Role.OWNER else None,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+        },
+        actor=by,
+        actor_type=ActorType.AI,
+        action="propose:ai",
+    )
+    return True
 
 
 def _proposal_row(

@@ -184,7 +184,7 @@ def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240)
         )
         .properties(height=height)
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFrame:
@@ -258,14 +258,15 @@ def _open_picker(
     """Pick one row and open it on the review page: to change, retire, reopen or decide it."""
     if not rows:
         return
-    c = st.columns([4, 1], vertical_alignment="bottom")
-    pick = c[0].selectbox(
+    row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+    pick = row.selectbox(
         f"Open a {KIND_LABEL.get(item_type, item_type).lower()}",
         rows,
         format_func=lambda r: f"{label(r)} · {ITEM_STATUS.get(str(r['status']), r['status'])}",
         key=f"pick_{key}",
+        width=420,
     )
-    if c[1].button("Open", key=f"open_{key}", width="stretch"):
+    if row.button("Open", key=f"open_{key}"):
         _open_item(item_type, str(pick[id_col]))
 
 
@@ -393,8 +394,8 @@ def home() -> None:
 </div>"""
     )
     nxt = c["next"]
-    left, right = st.columns([3, 2], gap="large")
-    with left, st.container(border=True):
+    left, right = st.columns([3, 2], gap="medium")
+    with left, st.container(border=True, height="stretch"):
         st.markdown('<div class="gaia-stepno">Your next move</div>', unsafe_allow_html=True)
         if nxt:
             step = nxt.get("step")
@@ -418,7 +419,7 @@ def home() -> None:
             for r in c["recent_runs"][:6]
         )
         st.markdown(feed or '<div class="gaia-meta">No jobs have run yet.</div>', unsafe_allow_html=True)
-    with right, st.container(border=True):
+    with right, st.container(border=True, height="stretch"):
         st.markdown('<div class="gaia-stepno">Data health over time</div>', unsafe_allow_html=True)
         if c.get("quality_trend"):
             _trend(c["quality_trend"], height=260)
@@ -457,6 +458,7 @@ MODULE_LABEL = {
 
 KIND_LABEL = {
     "column_meaning": "Column meaning",
+    "table_meaning": "Table name",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -650,22 +652,26 @@ def review_queue() -> None:
     m = _model()
     _header("Work", "Review queue", "Everything Gaia drafted that is waiting for a person, in one place.")
     goal = _from_goal("Review queue")
-    f = st.columns([2, 1.2, 1.2, 1], vertical_alignment="bottom")
-    asset = f[0].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
-    who = f[1].selectbox(
+    f = st.columns([1.7, 1.5, 1.1, 1, 0.9], vertical_alignment="bottom")
+    asset = f[1].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
+    who = f[2].selectbox(
         "Waiting for",
         ["", "engineer", "owner"],
         format_func=lambda v: WAITING_FOR.get(v, v),
         key="queue_role",
     )
-    conf = f[2].select_slider(
-        "Confidence at least", [0, 50, 70, 80, 90], value=0, format_func=lambda v: f"{v}%", key="queue_conf"
+    conf = f[3].selectbox(
+        "Confidence at least",
+        [0, 50, 70, 80, 90],
+        format_func=lambda v: f"{v}%" if v else "Any",
+        key="queue_conf",
     )
-    mine = f[3].toggle("Only mine")
+    mine = f[4].container(key="g-togglealign").toggle("Only mine")
     like = (asset if "*" in asset else f"*{asset}*") if asset else None
     role, min_conf = who or None, (conf / 100 if conf else None)
     rows = m.queue(asset_like=like, mine=mine, role=role, min_confidence=min_conf)
     if not rows:
+        f[0].selectbox("What to review", ["Nothing waiting"], disabled=True, key="queue_type_none")
         st.success("Nothing is waiting for review.", icon=":material/task_alt:")
         return
     counts = Counter(r["item_type"] for r in rows)
@@ -676,10 +682,7 @@ def review_queue() -> None:
         st.session_state["queue_type"] = want
     if st.session_state.get("queue_type") not in order:
         st.session_state["queue_type"] = order[0]
-    pick = (
-        st.segmented_control("What to review", order, format_func=lambda t: labels[t], key="queue_type")
-        or order[0]
-    )
+    pick = f[0].selectbox("What to review", order, format_func=lambda t: labels[t], key="queue_type")
     _review_list(
         m,
         [pick],
@@ -697,6 +700,7 @@ WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"
 
 ITEM_LABELS = {
     "column_meaning": "Column meaning",
+    "table_meaning": "Table name",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -799,6 +803,8 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
+    if item_type == "table_meaning":
+        return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
 
 
@@ -870,6 +876,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 
 RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
+    "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -1126,7 +1133,7 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
             },
             num_rows="dynamic",
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
             key=f"ref_ed_{ref_id}",
         )
         default = st.text_input("Any other code becomes", value=str(row.get("default_value") or ""))
@@ -1366,7 +1373,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             if st.button("Open for review", key=f"br_open_{rid}"):
                 _open_item("business_rule", rid)
         elif r["status"] in ("approved", "published") and m.can_edit_rules():
-            with st.popover("Change this rule", width="stretch"):
+            with st.popover("Change this rule"):
                 st.caption(
                     "A change is a new version. It needs both approvals again; then everything that uses the "
                     "rule goes back to review, and code changes only after each is approved."
@@ -1527,20 +1534,32 @@ def asset_view() -> None:
         lens_banner(m, 0, 0, "", "asset")
     if want:
         st.session_state["asset_pick"] = goal["asset"]
-    aid = st.selectbox("Table", assets, key="asset_pick")
+    aid = st.selectbox("Table", assets, key="asset_pick", width=480)
     own = m.owner_of(aid)
     a = m.asset(aid)
     info = a["asset"]
     rows = info.get("row_count_est")
     facts = [
-        f"Business owner: {own.owner} ({own.domain})" if own.owner else "No business domain yet",
-        f"Catalog owner: {info.get('owner') or 'unknown'}",
-        f"About {int(rows):,} rows" if rows not in (None, "") else "Rows not counted yet",
-        f"Profiled {_when(info.get('last_profiled_at'))} UTC"
-        if info.get("last_profiled_at")
-        else "Not profiled yet",
+        ("Business owner", own.owner or "Not set", own.domain or ""),
+        ("Catalog owner", str(info.get("owner") or "Unknown"), ""),
+        ("Rows", f"About {int(rows):,}" if rows not in (None, "") else "Not counted yet", ""),
+        (
+            "Profiled",
+            _when(info.get("last_profiled_at")) if info.get("last_profiled_at") else "Not yet",
+            "UTC" if info.get("last_profiled_at") else "",
+        ),
     ]
-    st.caption("  ·  ".join(facts))
+    st.markdown(
+        '<div class="gaia-facts">'
+        + "".join(
+            f'<div><span>{html.escape(k)}</span><b title="{html.escape(v)}">{html.escape(v)}</b>'
+            + (f"<small>{html.escape(sm)}</small>" if sm else "")
+            + "</div>"
+            for k, v, sm in facts
+        )
+        + "</div>",
+        unsafe_allow_html=True,
+    )
     st.subheader("Columns")
     _table(
         _df(
@@ -1553,12 +1572,10 @@ def asset_view() -> None:
         m, "column_meaning", a["columns"], "meaning_id", lambda r: str(r["column_name"]), f"col_{aid}"
     )
     if m.can_run_jobs():
-        c = st.columns([2, 2, 3], vertical_alignment="center")
-        again = c[1].checkbox("Redo approved meanings too", key=f"redo_{aid}")
-        if (
-            c[0].button("Re-run meanings for this table", key=f"rerun_{aid}")
-            and _guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again) is not None
-        ):
+        row = st.container(horizontal=True, gap="medium", vertical_alignment="center")
+        go = row.button("Re-run meanings for this table", key=f"rerun_{aid}", icon=":material/refresh:")
+        again = row.checkbox("Redo approved meanings too", key=f"redo_{aid}")
+        if go and _guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again) is not None:
             st.caption("Started. It takes a few minutes.")
     st.subheader("Lineage")
     lin = a["lineage"] or {}
@@ -1567,8 +1584,8 @@ def asset_view() -> None:
         (lc[0], "upstream", "Feeds this table"),
         (lc[1], "downstream", "Fed by this table"),
     ):
-        with col, st.container(border=True):
-            st.markdown(f"**{title}**")
+        with col, st.container(key=f"g-inset-lin_{key}"):
+            st.markdown(f'<div class="gaia-cardtitle">{title}</div>', unsafe_allow_html=True)
             names = [x if isinstance(x, str) else str(x.get("asset_id") or x) for x in lin.get(key) or []]
             if names:
                 st.markdown("\n".join(f"- `{n}`" for n in names))
@@ -1628,15 +1645,21 @@ def run_screen() -> None:
         names = {"core": "Core", **{k: v for k, v in MODULE_LABEL.items() if k != "core"}}
         jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
         for mod in dict.fromkeys(j.module for j in jobs):
-            st.markdown(f"**{names.get(mod, mod)}**")
+            st.markdown(
+                f'<div class="gaia-section">{html.escape(names.get(mod, mod))}</div>', unsafe_allow_html=True
+            )
             group = [j for j in jobs if j.module == mod]
-            cols = st.columns(3)
-            for i, j in enumerate(group):
-                with cols[i % 3], st.container(border=True):
-                    st.markdown(f"**{j.label}**")
-                    st.caption(j.what)
-                    if st.button("Run now", key=f"run_{j.job}", icon=":material/play_arrow:"):
-                        _start(m, j.job, j.label)
+            for at in range(0, len(group), 3):
+                cols = st.columns(3)
+                for i, j in enumerate(group[at : at + 3]):
+                    with cols[i], st.container(border=True, key=f"rc_job_{j.job}", height="stretch"):
+                        st.markdown(
+                            f'<div class="gaia-card-title">{html.escape(j.label)}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(j.what)
+                        if st.button("Run now", key=f"run_{j.job}", icon=":material/play_arrow:"):
+                            _start(m, j.job, j.label)
     _running(m)
     with st.container(border=True):
         st.markdown("**Recent runs**")
@@ -1659,7 +1682,11 @@ def _running(m: AppModel) -> None:
                 unsafe_allow_html=True,
             )
             if m.can_run_jobs():
-                with c[1].popover("Cancel", icon=":material/stop_circle:", width="stretch"):
+                with (
+                    c[1]
+                    .container(horizontal=True, horizontal_alignment="right")
+                    .popover("Cancel", icon=":material/stop_circle:")
+                ):
                     st.caption("Stops the job. Work it already saved stays; run it again later to finish.")
                     if st.button("Cancel the job", key=f"cancel_{job}", type="primary"):
                         n = _guard(m.cancel_job, job)
@@ -2006,6 +2033,7 @@ def _propose_progress(m: AppModel, pid: str) -> None:
 # --- guided flows (D-062) -----------------------------------------------------------------------------
 PLURAL = {
     "column_meaning": "column meanings",
+    "table_meaning": "table names",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2025,6 +2053,7 @@ PLURAL = {
 }
 SINGULAR = {
     "column_meaning": "column meaning",
+    "table_meaning": "table name",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2082,23 +2111,34 @@ def _card(r: dict[str, Any]) -> str:
     sub: list[str] = []
     body = ""
     table = _short(r.get("asset_id"))
+    tlabel = r.get("table_label")
     if t == "column_meaning":
         title = e(str(r.get("business_name") or r.get("column_name") or ""))
-        sub = [_raw(r.get("column_name")), e(table)]
+        sub = [_raw(r.get("column_name")), (f"{e(tlabel)} {_raw(table)}" if tlabel else e(table))]
         body = e(str(r.get("description") or ""))
         meta.append(f"Kind of value: {e(str(r.get('semantic_type') or '-'))}")
         if r.get("pii") not in (None, "", "none"):
             meta.append(f"Personal data: {e(PII_LABEL.get(str(r['pii']), str(r['pii'])))}")
+    elif t == "table_meaning":
+        title = e(str(r.get("business_name") or table))
+        sub = [_raw(table)]
+        body = e(str(r.get("description") or ""))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
             str(r.get("rule_type")), str(r.get("rule_type") or "").replace("_", " ").capitalize()
         )
         sub = [e(kind)]
-        if r.get("column_name"):
-            label = r.get("column_label")
-            sub.append(f"{e(str(label))} {_raw(r['column_name'])}" if label else _raw(r["column_name"]))
-        sub.append(e(table))
+        label, col = r.get("column_label"), r.get("column_name")
+        if col and (label or tlabel):
+            # "Member ID in Members" first, the technical names after
+            sub.append(e(f"{label or col} in {tlabel or table}"))
+            sub.append(_raw(f"{col} · {table}"))
+        elif col:
+            sub.append(_raw(col))
+            sub.append(e(table))
+        else:
+            sub.append(f"{e(tlabel)} {_raw(table)}" if tlabel else e(table))
         meta.append(f"Severity: {e(str(r.get('severity') or '-'))}")
         rate = r.get("dryrun_fail_rate")
         if rate is not None and not r.get("dryrun_rows_failed"):
@@ -2274,9 +2314,11 @@ def _review_list(
         ]
         bulk = [(t, n) for t, n in bulk if n]
         if bulk:
-            cols = st.columns(len(bulk) + 1)
-            for i, (t, n) in enumerate(bulk):
-                if cols[i].button(
+            brow = st.container(
+                horizontal=True, gap="small", vertical_alignment="center", key=f"{key}_bulkrow"
+            )
+            for t, n in bulk:
+                if brow.button(
                     (
                         f"Approve all {n} confident {PLURAL[t]}"
                         if n > 1
@@ -2290,31 +2332,31 @@ def _review_list(
                     res = _guard(m.approve_confident, t, asset_like, in_focus)
                     if res:
                         _done(f"Approved {len(res.approved)} {PLURAL[t]}.")
-            st.caption(
-                f"Confident means {thr:.0%} or more. Everything you approve is logged, and you can still change it later."
+            brow.markdown(
+                f'<span class="gaia-meta">Confident means {thr:.0%} or more. Approvals are logged and can be changed later.</span>',
+                unsafe_allow_html=True,
             )
     pages = max(1, -(-len(rows) // page_size))
     page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
     start = page * page_size
     for r in rows[start : start + page_size]:
         t, iid = r["item_type"], r["item_id"]
-        with st.container(border=True):
-            c = st.columns([4.6, 1.3, 1.3, 1], vertical_alignment="center")
+        with st.container(border=True, key=f"rc_{key}_{iid}"):
+            c = st.columns([3, 1.4], vertical_alignment="center")
             c[0].markdown(_card(r), unsafe_allow_html=True)
+            act = c[1].container(
+                horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
+            )
             if t in INLINE_APPROVE:
-                if c[1].button("Approve", key=f"{key}_ok_{iid}", type="primary", width="stretch") and _guard(
-                    m.approve, t, iid
-                ):
+                if act.button("Approve", key=f"{key}_ok_{iid}", type="primary") and _guard(m.approve, t, iid):
                     _done("Approved.")
-                with c[2].popover("Reject", width="stretch"):
+                with act.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
                     if st.button("Reject", key=f"{key}_no_{iid}") and _guard(m.reject, t, iid, reason):
                         _done("Rejected.")
-                if c[3].button("Details", key=f"{key}_open_{iid}", type="tertiary"):
+                if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
                     _open_item(t, iid)
-            elif c[1].button(
-                "Review", key=f"{key}_open_{iid}", type="primary", icon=":material/open_in_new:"
-            ):
+            elif act.button("Review", key=f"{key}_open_{iid}", icon=":material/open_in_new:"):
                 _open_item(t, iid)
     if pages > 1:
         a, b, c2 = st.columns([1, 2, 1], vertical_alignment="center")
@@ -2401,25 +2443,32 @@ def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
         )
     st.markdown(f'<div class="gaia-wizard">{"".join(parts)}</div>', unsafe_allow_html=True)
     step = steps[idx]
-    with st.container(border=True):
+    with st.container(border=True, key=f"wizstep_{module}"):
         st.markdown(
             f'<div class="gaia-stepno">Step {idx + 1} of {len(steps)}</div>'
             f'<div class="gaia-steptitle">{html.escape(step.title)}</div>',
             unsafe_allow_html=True,
         )
         panels[step.key]()
-    a, _, b = st.columns([1, 3, 1])
-    if idx > 0 and a.button(f"← {steps[idx - 1].title}", key=f"{key}_back", width="stretch"):
-        st.session_state[key] = idx - 1
-        st.rerun()
-    if idx < len(steps) - 1 and b.button(
-        f"Next: {steps[idx + 1].title} →",
-        key=f"{key}_fwd",
-        width="stretch",
-        type="primary" if step.done else "secondary",
-    ):
-        st.session_state[key] = idx + 1
-        st.rerun()
+        st.markdown('<div class="gaia-hr"></div>', unsafe_allow_html=True)
+        nav = st.container(
+            horizontal=True,
+            horizontal_alignment="distribute" if idx > 0 else "right",
+            vertical_alignment="center",
+            key=f"wiznav_{module}",
+        )
+        if idx > 0 and nav.button(
+            "← Back", key=f"{key}_back", type="tertiary", help=f"Back to {steps[idx - 1].title}"
+        ):
+            st.session_state[key] = idx - 1
+            st.rerun()
+        if idx < len(steps) - 1 and nav.button(
+            f"Next: {steps[idx + 1].title} →",
+            key=f"{key}_fwd",
+            type="primary" if step.done else "secondary",
+        ):
+            st.session_state[key] = idx + 1
+            st.rerun()
 
 
 def _why(text: str) -> None:
@@ -2431,13 +2480,17 @@ def _last_run_line(m: AppModel, job: str) -> None:
     if not r:
         st.caption("Not run yet.")
         return
-    status = {
-        "succeeded": "✅ finished",
-        "failed": "❌ failed",
-        "running": "⏳ running",
-        "cancelled": "⏹ cancelled",
-    }.get(str(r["status"]), str(r["status"]))
-    st.caption(f"Last run: {status} · started {str(r['started_at'])[:16].replace('T', ' ')} UTC")
+    label, cls = {
+        "succeeded": ("Finished", "hi"),
+        "failed": ("Failed", "lo"),
+        "running": ("Running", "mid"),
+        "cancelled": ("Cancelled", ""),
+    }.get(str(r["status"]), (str(r["status"]).title(), ""))
+    st.markdown(
+        f'<div class="gaia-meta">Last run <span class="gaia-chip {cls}">{label}</span>'
+        f" started {str(r['started_at'])[:16].replace('T', ' ')} UTC</div>",
+        unsafe_allow_html=True,
+    )
     if r["status"] == "failed" and r.get("error"):
         with st.expander("What went wrong"):
             st.code(str(r["error"])[-1500:])
@@ -2449,10 +2502,10 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
     if not m.can_run_jobs():
         st.info("An engineer or admin starts this. It also runs on its own schedule.")
         return
-    a, b = st.columns([1.2, 1])
-    if a.button(label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:", width="stretch"):
+    row = st.container(horizontal=True, gap="small", vertical_alignment="center")
+    if row.button(label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:"):
         _start(m, job, label)
-    if b.button("Refresh", key=f"wiz_refresh_{job}", icon=":material/refresh:", width="stretch"):
+    if row.button("Refresh", key=f"wiz_refresh_{job}", icon=":material/refresh:", type="tertiary"):
         st.rerun()
     st.caption(note or "Jobs run in the background and take a few minutes. Press Refresh to see the result.")
 
@@ -2501,7 +2554,9 @@ def column_meanings() -> None:
             "Approve the meanings that are right, open <b>Details</b> to fix one that's close, and reject the wrong ones. "
             "Columns Gaia isn't sure about go to the table's owner."
         )
-        _review_list(m, ["column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None)
+        _review_list(
+            m, ["table_meaning", "column_meaning"], "wiz_core", only=set(goal.get("assets") or []) or None
+        )
 
     def publish() -> None:
         _why(
@@ -2659,13 +2714,11 @@ def _one_table(m: AppModel, job: str, label: str, key: str, *, force: bool) -> N
     if not m.can_run_jobs() or not m.assets():
         return
     with st.expander(label):
-        c = st.columns([3, 1], vertical_alignment="bottom")
-        asset = c[0].selectbox("Table", m.assets(), format_func=_short, key=f"{key}_t")
+        row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+        asset = row.selectbox("Table", m.assets(), format_func=_short, key=f"{key}_t", width=420)
+        go = row.button("Start", key=f"{key}_go", type="primary")
         again = st.checkbox("Redo decisions already made for this table", key=f"{key}_f") if force else False
-        if (
-            c[1].button("Start", key=f"{key}_go", type="primary", width="stretch")
-            and _guard(m.run_for_table, job, asset, force=again) is not None
-        ):
+        if go and _guard(m.run_for_table, job, asset, force=again) is not None:
             st.caption("Started. It takes a few minutes; Refresh shows the result.")
 
 
@@ -2714,21 +2767,19 @@ def _rule_files(m: AppModel) -> None:
             c = st.columns([3, 2], vertical_alignment="bottom")
             asset = c[0].selectbox("Table", tables, format_func=_short, key="rf_t")
             proposed = c[1].checkbox("Include rules still in review", key="rf_p")
-            d = st.columns(2)
+            d = st.container(horizontal=True, gap="small")
             name = asset.split(".")[-1]
-            d[0].download_button(
+            d.download_button(
                 "Download rules (YAML)",
                 m.export_rules(asset, proposed),
                 f"{name}.rules.yaml",
                 "text/yaml",
-                width="stretch",
             )
-            d[1].download_button(
+            d.download_button(
                 "Download as DQX checks",
                 m.export_dqx(asset),
                 f"{name}.dqx.yaml",
                 "text/yaml",
-                width="stretch",
                 help="Databricks Labs DQX format, approved rules only.",
             )
         else:
@@ -2769,7 +2820,9 @@ def mapping_workbench() -> None:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
             ss["map_project"] = projects[0]["project_id"]
-        pid = st.selectbox("Project", list(names), format_func=lambda i: names[i], key="map_project")
+        pid = st.selectbox(
+            "Project", list(names), format_func=lambda i: names[i], key="map_project", width=420
+        )
     if ss.pop("np_not_deployed", False):
         st.warning(
             "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "
@@ -2793,17 +2846,18 @@ def mapping_workbench() -> None:
             return
         st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
         if not ss.get("np_open"):
-            c = st.columns(3)
-            if c[0].button("New mapping project", icon=":material/add:", type="primary", width="stretch"):
+            row = st.container(horizontal=True, gap="small", horizontal_alignment="distribute")
+            left = row.container(horizontal=True, gap="small")
+            if left.button("New mapping project", icon=":material/add:"):
                 _clear_project_form()
                 ss["np_open"] = True
                 st.rerun()
-            if pid and c[1].button("Edit this project", icon=":material/edit:", width="stretch"):
+            if pid and left.button("Edit this project", icon=":material/edit:"):
                 _load_project_form(m, pid)
                 ss["np_open"] = True
                 st.rerun()
             if pid:
-                with c[2].popover("Archive this project", icon=":material/archive:", width="stretch"):
+                with row.popover("Archive this project", icon=":material/archive:"):
                     st.caption(
                         "Its waiting proposals are rejected (you can reopen them) and jobs skip it. "
                         "Tables Gaia already created stay as they are."
@@ -2868,7 +2922,9 @@ def mapping_workbench() -> None:
         if projects:
             with st.expander("See the whole target table"):
                 names = {p["name"]: p["project_id"] for p in projects}
-                w = m.mapping_workbench(names[st.selectbox("Project", list(names), key="wiz_map_proj")])
+                w = m.mapping_workbench(
+                    names[st.selectbox("Project", list(names), key="wiz_map_proj", width=420)]
+                )
                 by_col = {(r["target_entity"], r["target_column"]): r for r in w["mappings"]}
                 rows = []
                 for t in w["targets"]:
@@ -3260,15 +3316,15 @@ def _settings_form(
     ``extra(values)`` runs for a second button (e.g. Test connection) without saving."""
     key = key or section
     errs: dict[str, str] = st.session_state.get(f"errs_{key}", {})
-    with st.container(border=True):
-        st.markdown(f"**{title}**")
+    with st.container(border=True, key=f"setcard_{key}"):
+        st.markdown(f'<div class="gaia-cardtitle">{html.escape(title)}</div>', unsafe_allow_html=True)
         values = body()
         for msg in errs.values():
             st.error(msg)
-        c = st.columns([3, 1, 1], vertical_alignment="bottom")
-        note = c[0].text_input("Note (optional)", key=f"note_{key}", placeholder="Why this change")
-        test = c[1].button(extra[0], key=f"test_{key}") if extra else False
-        ok = c[2].button("Save", type="primary", key=f"save_{key}")
+        row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+        note = row.text_input("Note (optional)", key=f"note_{key}", placeholder="Why this change", width=420)
+        test = row.button(extra[0], key=f"test_{key}") if extra else False
+        ok = row.button("Save", type="primary", key=f"save_{key}")
     if test and extra:
         extra[1](values)
     if ok:
@@ -4145,7 +4201,6 @@ def _guide() -> str:
 
 
 def help_screen() -> None:
-    st.markdown(f'<div class="gaia-brand">{brand.mark(36)}</div>', unsafe_allow_html=True)
     _header("Admin", "Help", "How to use Gaia, screen by screen.")
     text = _guide()
     body = text.split("\n", 1)[1] if text.startswith("# ") else text  # the page header replaces the H1
@@ -4180,10 +4235,26 @@ DEPLOY_MODE = {
 REQUEST_STATE = {"pending": "⏳ Waiting to run", "done": "✅ Done", "failed": "❌ Failed"}
 
 
-def _pipe_job(m: AppModel, job: str, label: str, pid: str, *, disabled: bool = False, help: str = "") -> None:
+def _pipe_job(
+    m: AppModel,
+    job: str,
+    label: str,
+    pid: str,
+    *,
+    disabled: bool = False,
+    help: str = "",
+    primary: bool = True,
+    where: Any = None,
+) -> None:
     if not m.can_run_jobs():
         return
-    if st.button(label, key=f"pj_{job}_{pid}", type="primary", disabled=disabled, help=help or None):
+    if (where or st).button(
+        label,
+        key=f"pj_{job}_{pid}",
+        type="primary" if primary else "secondary",
+        disabled=disabled,
+        help=help or None,
+    ):
         try:
             with st.spinner(f"Starting {label.lower()}…"):
                 run_id = m.start_pipeline_job(job, pid)
@@ -4249,7 +4320,9 @@ def pipelines_screen() -> None:
             st.session_state["pipe_pick"] = goal["pipeline"]
         if st.session_state.get("pipe_pick") not in names:
             st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
-        pid = st.selectbox("Pipeline", list(names), format_func=lambda i: names[i], key="pipe_pick")
+        pid = st.selectbox(
+            "Pipeline", list(names), format_func=lambda i: names[i], key="pipe_pick", width=420
+        )
     d = m.pipeline(pid) if pid else None
     art = d["artifact"] if d else None
     approved = bool(art and art.get("status") in DONE)
@@ -4323,16 +4396,16 @@ def pipelines_screen() -> None:
             _review_list(m, ["pipeline"], "wiz_pset")
             _pipe_report(art)
         if art and art.get("status") in WAITING:
-            with st.container(border=True):
-                st.markdown("**Approve this code**")
-                note = st.text_input("Note (optional)", key=f"pnote_{pid}")
-                c1, c2 = st.columns(2)
-                if c1.button(
+            with st.container(key=f"g-inset-approve_{pid}"):
+                st.markdown('<div class="gaia-cardtitle">Approve this code</div>', unsafe_allow_html=True)
+                note = st.text_input("Note (optional)", key=f"pnote_{pid}", width=560)
+                reason = st.text_input("Reason to reject", key=f"preason_{pid}", width=560)
+                row = st.container(horizontal=True, gap="small")
+                if row.button(
                     "Approve code", key=f"papprove_{pid}", type="primary", icon=":material/check:"
                 ) and _guard(m.approve, "pipeline_artifact", art["artifact_id"], note=note or None):
                     _done("Approved. Test it in dev next.")
-                reason = c2.text_input("Reason to reject", key=f"preason_{pid}")
-                if c2.button("Reject", key=f"preject_{pid}", disabled=not reason.strip()) and _guard(
+                if row.button("Reject", key=f"preject_{pid}", disabled=not reason.strip()) and _guard(
                     m.reject, "pipeline_artifact", art["artifact_id"], reason
                 ):
                     _done("Rejected.")
@@ -4345,19 +4418,19 @@ def pipelines_screen() -> None:
             "First a check that writes nothing: Gaia deploys the definition to dev, validates it and estimates "
             "the cost. Once the code is approved, deploy it to dev and run it once; Gaia reconciles row counts."
         )
-        a, b, c = st.columns(3)
-        with a:
-            _pipe_job(m, "gaia-pipe-validate", "Test without writing data", pid)
-        with b:
-            _pipe_job(
-                m,
-                "gaia-pipe-deploy",
-                "Deploy to dev and run",
-                pid,
-                disabled=not approved,
-                help="Approve the code first.",
-            )
-        if c.button("Refresh", key=f"pref_dev_{pid}", icon=":material/refresh:"):
+        row = st.container(horizontal=True, gap="small", vertical_alignment="center")
+        _pipe_job(m, "gaia-pipe-validate", "Test without writing data", pid, primary=not approved, where=row)
+        _pipe_job(
+            m,
+            "gaia-pipe-deploy",
+            "Deploy to dev and run",
+            pid,
+            disabled=not approved,
+            help="Approve the code first.",
+            primary=approved,
+            where=row,
+        )
+        if row.button("Refresh", key=f"pref_dev_{pid}", icon=":material/refresh:", type="tertiary"):
             st.rerun()
         if not m.can_run_jobs():
             st.info("An engineer or admin tests and deploys pipelines.")
@@ -4377,11 +4450,11 @@ def pipelines_screen() -> None:
         ref = d["deployed"].get("dev")
         ready = approved and ref is not None and art is not None and ref.code_hash == art.get("code_hash")
         if m.can_run_jobs():
-            with st.container(border=True):
-                st.markdown("**Promote to production**")
+            with st.container(key=f"g-inset-promote_{pid}"):
+                st.markdown('<div class="gaia-cardtitle">Promote to production</div>', unsafe_allow_html=True)
                 if not ready:
                     st.caption("Approve the code and run this version in dev first.")
-                note = st.text_input("Note for the release (optional)", key=f"prnote_{pid}")
+                note = st.text_input("Note for the release (optional)", key=f"prnote_{pid}", width=560)
                 label = (
                     "Approve and deploy to prod"
                     if d["mode"] == "gaia"

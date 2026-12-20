@@ -57,7 +57,16 @@ WAITING = ("proposed", "needs_owner")
 DONE = ("approved", "published")
 # Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
 # versions to choose between), so lists only link to them.
-INLINE_APPROVE = {"column_meaning", "dq_rule", "mapping", "map_join", "kpi", "map_branch", "map_filter"}
+INLINE_APPROVE = {
+    "column_meaning",
+    "table_meaning",
+    "dq_rule",
+    "mapping",
+    "map_join",
+    "kpi",
+    "map_branch",
+    "map_filter",
+}
 
 
 @dataclass(frozen=True)
@@ -1345,10 +1354,14 @@ class AppModel:
             for r in q:
                 if r["item_type"] == item_type and r["item_id"] in full:
                     out.append({**full[r["item_id"]], **r})
-        names = self.approved_names({str(r.get("asset_id")) for r in out if r.get("asset_id")})
+        assets = {str(r.get("asset_id")) for r in out if r.get("asset_id")}
+        names = self.approved_names(assets)
+        tables = self.table_names(assets)
         for r in out:
             if r.get("column_name"):
                 r["column_label"] = names.get((str(r.get("asset_id")), str(r["column_name"]).lower()))
+            if r.get("asset_id"):
+                r["table_label"] = tables.get(str(r["asset_id"]))
         return sorted(out, key=lambda r: -float(r.get("confidence") or 0))
 
     def approved_names(self, asset_ids: set[str]) -> dict[tuple[str, str], str]:
@@ -1362,6 +1375,21 @@ class AppModel:
         return {
             (str(r["asset_id"]), str(r["column_name"]).lower()): str(r["business_name"])
             for r in rows
+            if r.get("business_name")
+        }
+
+    def table_names(self, asset_ids: set[str] | None = None) -> dict[str, str]:
+        """asset_id -> approved table business name (D-101)."""
+        if not self.g.store.table_exists("gaia_table_meanings"):
+            return {}
+        where: dict[str, Any] = {"is_current": True, "status": ["approved", "published"]}
+        if asset_ids is not None:
+            if not asset_ids:
+                return {}
+            where["asset_id"] = sorted(asset_ids)
+        return {
+            str(r["asset_id"]): str(r["business_name"])
+            for r in self.g.store.select("gaia_table_meanings", where)
             if r.get("business_name")
         }
 

@@ -140,6 +140,11 @@
       "title": "Columns",
       "type": "array"
     },
+    "table_business_name": {
+      "default": "",
+      "title": "Table Business Name",
+      "type": "string"
+    },
     "table_summary": {
       "title": "Table Summary",
       "type": "string"

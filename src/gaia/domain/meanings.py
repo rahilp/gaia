@@ -35,6 +35,7 @@ class ColumnMeaningsResponse(BaseModel):
     """Output of prompt ``column_meanings.v1``."""
 
     table_summary: str
+    table_business_name: str = ""
     columns: list[ColumnMeaningProposal]
 
 

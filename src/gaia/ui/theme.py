@@ -15,6 +15,10 @@ SURFACE = "#F7F7FA"
 BORDER = "#E6E6EC"
 MUTED = "#5C5C66"
 GRADIENT = f"linear-gradient(90deg, {PRIMARY} 0%, {ORANGE} 100%)"
+# elevation: e1 resting card, e2 floating panel, e3 brand glow (hover, popovers)
+E1 = "0 1px 2px rgba(16,24,40,.04), 0 4px 12px rgba(16,24,40,.05)"
+E2 = "0 1px 2px rgba(16,24,40,.04), 0 12px 32px -8px rgba(23,20,42,.12), 0 0 0 1px rgba(227,48,111,.05)"
+E3 = "0 2px 6px rgba(16,24,40,.06), 0 16px 40px -12px rgba(227,48,111,.22)"
 FONT = "Poppins"
 FONT_URL = "https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap"
 
@@ -68,23 +72,63 @@ def config_toml() -> str:
 
 CSS = f"""
 <style>
-  .block-container {{ padding-top: 3.6rem; max-width: 1280px; }}
+  /* page frame */
+  [data-testid="stMainBlockContainer"], .block-container {{ max-width: 1120px; padding: 3.5rem 2.5rem 3rem;
+    margin: 0 auto; }}
   h1, h2, h3 {{ letter-spacing: -0.01em; font-weight: 700 !important; }}
-  .block-container h2 {{ font-size: 1.4rem !important; padding-top: 1.1rem; }}
-  .block-container h3 {{ font-size: 1.15rem !important; padding-top: 1rem; }}
-  /* primary buttons: the pink-to-orange pill */
+  .block-container h2 {{ font-size: 1.25rem !important; font-weight: 600 !important; padding-top: 0; margin-top: 2rem; }}
+  .block-container h3 {{ font-size: 1.05rem !important; font-weight: 600 !important; padding-top: 0; margin-top: 1.2rem; }}
+  /* buttons: one pill shape, 40px; small (32px) inside cards and chip rows */
+  .stButton button, .stDownloadButton button, .stFormSubmitButton button, [data-testid="stPopoverButton"] {{
+    min-height: 40px; padding: 0 18px; border-radius: 999px; font-size: 0.9rem; white-space: nowrap; }}
+  .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p {{ white-space: nowrap; }}
+  .stButton button[data-testid="stBaseButton-tertiary"] {{ min-height: 32px; padding: 0 8px; color: {PRIMARY};
+    font-weight: 500; }}
   .stButton button[kind="primary"], .stFormSubmitButton button[kind="primaryFormSubmit"],
   .stButton button[data-testid="stBaseButton-primary"],
   .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] {{
-    background: {GRADIENT} !important; border: none !important; border-radius: 999px !important;
-    font-weight: 600; padding: 0.45rem 1.4rem; box-shadow: 0 6px 18px rgba(227, 48, 111, 0.25);
+    background: {GRADIENT} !important; border: none !important; color: #fff !important; font-weight: 600;
+    box-shadow: 0 1px 2px rgba(227,48,111,.22); transition: box-shadow .15s, transform .15s;
   }}
-  .stButton button[data-testid="stBaseButton-secondary"] {{ border-radius: 999px; font-weight: 500; }}
-  /* stat cards with the brand dots */
-  [data-testid="stMetric"] {{ min-height: 138px;
-    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 16px; padding: 18px 20px;
-    box-shadow: 0 1px 2px rgba(17, 17, 17, 0.04);
+  .stButton button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
+  .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]:hover:not(:disabled) {{
+    box-shadow: 0 4px 12px rgba(227,48,111,.24); transform: translateY(-1px); }}
+  .stButton button[data-testid="stBaseButton-primary"]:disabled {{ background: #F2F2F5 !important;
+    color: #9A98A8 !important; box-shadow: none; }}
+  .stButton button[data-testid="stBaseButton-secondary"], .stDownloadButton button,
+  [data-testid="stPopoverButton"] {{ font-weight: 500; background: #FFFFFF; }}
+  [class*="st-key-rc_"] .stButton button, [class*="st-key-rc_"] [data-testid="stPopoverButton"],
+  .st-key-g-sm-goals .stButton button {{ min-height: 32px; padding: 0 14px; font-size: 0.84rem; }}
+  [class*="st-key-rc_"] .stButton button[data-testid="stBaseButton-tertiary"] {{ padding: 0 6px; }}
+  /* inputs */
+  [data-testid="stTextInputRootElement"]:focus-within {{ box-shadow: 0 0 0 3px rgba(227,48,111,.16); }}
+  /* elevation: only panels that float get a shadow */
+  [class*="st-key-wizstep_"], [class*="st-key-setcard_"], .st-key-intent_card {{
+    border: 1px solid rgba(23,20,42,.07) !important; border-radius: 18px !important; box-shadow: {E2};
+    background: #FFFFFF; padding: 24px 28px !important; }}
+  [class*="st-key-rc_"] {{ border-radius: 14px !important; box-shadow: {E1}; background: #FFFFFF;
+    padding: 14px 18px !important; transition: box-shadow .18s, transform .18s; }}
+  [class*="st-key-rc_"]:hover {{ box-shadow: {E3}; transform: translateY(-1px); }}
+  [data-testid="stPopoverBody"] {{ border-radius: 14px; box-shadow: {E3}; border: 1px solid rgba(23,20,42,.06); }}
+  [class*="st-key-g-inset"] {{ background: {SURFACE}; border-radius: 12px; padding: 18px 20px !important; }}
+  [class*="st-key-wizstep_"] [data-testid="stVerticalBlock"] {{ box-shadow: none; }}
+  .gaia-hr {{ height: 1px; background: {BORDER}; margin: 8px 0 0; }}
+  [data-testid="stButtonGroup"] button {{ min-height: 40px !important; }}
+  .gaia-cardtitle {{ font-size: 1.05rem; font-weight: 600; color: {INK}; margin-bottom: 4px; }}
+  .gaia-section {{ font-weight: 600; font-size: 1.02rem; color: {INK}; margin: 1.6rem 0 0.2rem; }}
+  [class*="st-key-"][class*="_bulkrow"] {{ margin: 4px 0 8px; flex-wrap: wrap; }}
+  /* alerts and tabs */
+  [data-testid="stAlertContainer"] {{ border-radius: 12px; }}
+  .stTabs [data-baseweb="tab-list"] {{ gap: 4px; border-bottom: 1px solid {BORDER}; margin-bottom: 8px; }}
+  .stTabs [data-baseweb="tab"] {{ padding: 8px 12px; height: auto; }}
+  .stTabs [aria-selected="true"] {{ font-weight: 600; }}
+  .stTabs [data-baseweb="tab-highlight"] {{ background: {GRADIENT}; height: 2px; }}
+  [data-testid="stExpander"] details {{ border-radius: 12px; }}
+  /* stat cards with the brand dots; flat, they sit inside panels */
+  [data-testid="stMetric"] {{
+    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 14px; padding: 14px 18px;
   }}
+  [data-testid="stMetricValue"] {{ font-size: 1.75rem !important; }}
   [data-testid="stMetricValue"] {{ font-weight: 700; color: {INK}; }}
   [data-testid="stMetricLabel"] p {{ color: {MUTED}; font-weight: 500; }}
   [data-testid="stMetricLabel"] p::before {{
@@ -122,7 +166,7 @@ CSS = f"""
   .gaia-step b {{ color: {INK}; font-weight: 600; }}
   .gaia-step span {{ color: {MUTED}; font-size: 0.9rem; }}
   /* Guided flow: numbered steps across the top of a module page (D-062) */
-  .gaia-wizard {{ display: flex; gap: 0; margin: 0.4rem 0 1.4rem 0; }}
+  .gaia-wizard {{ display: flex; gap: 0; margin: 0.6rem 0 1.5rem 0; }}
   .gaia-ws {{ flex: 1; position: relative; padding-right: 12px; }}
   .gaia-ws:not(:last-child)::after {{ content: ""; position: absolute; top: 17px; left: 44px; right: 8px;
       height: 2px; background: {BORDER}; }}
@@ -133,20 +177,22 @@ CSS = f"""
   .gaia-ws.done .gaia-wn {{ background: #E3F7EC; color: #15803D; border-color: #9BDDB5; }}
   .gaia-ws.current .gaia-wn {{ background: {GRADIENT}; color: #fff; border: none;
       box-shadow: 0 6px 16px rgba(227, 48, 111, 0.35); }}
-  .gaia-wt {{ margin-top: 8px; font-weight: 600; color: {INK}; font-size: 0.95rem; line-height: 1.25; }}
+  .gaia-wt {{ margin-top: 8px; font-weight: 600; color: {INK}; font-size: 0.9rem; line-height: 1.25;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .gaia-ws.todo .gaia-wt {{ color: {MUTED}; }}
   .gaia-wd {{ color: {MUTED}; font-size: 0.82rem; margin-top: 2px; }}
   .gaia-stepno {{ color: {PRIMARY}; font-weight: 600; font-size: 0.8rem; letter-spacing: 0.14em;
       text-transform: uppercase; }}
-  .gaia-steptitle {{ font-size: 1.45rem; font-weight: 700; color: {INK}; margin: 2px 0 4px 0; }}
-  .gaia-why {{ color: {MUTED}; font-size: 0.98rem; margin-bottom: 0.6rem; }}
+  .gaia-steptitle {{ font-size: 1.375rem; font-weight: 650; color: {INK}; margin: 2px 0 6px 0; }}
+  .gaia-why {{ color: {MUTED}; font-size: 0.94rem; line-height: 1.55; max-width: 68ch; margin-bottom: 0.9rem; }}
   /* review cards (D-068) */
   .gaia-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px;
       margin: 4px 0 8px; font-family: inherit; }}
   .gaia-facts > div {{ border: 1px solid {BORDER}; border-radius: 12px; padding: 12px 16px; background: {SURFACE}; }}
   .gaia-facts span {{ display: block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em;
       text-transform: uppercase; color: {MUTED}; margin-bottom: 6px; }}
-  .gaia-facts b {{ display: block; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }}
+  .gaia-facts b {{ display: block; font-size: 1rem; font-weight: 600; line-height: 1.35; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; }}
   .gaia-facts small {{ display: block; margin-top: 3px; color: {MUTED}; font-size: 0.8rem; overflow-wrap: anywhere; }}
   .gaia-card {{ padding: 2px 2px 4px; }}
   .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; line-height: 1.4; }}
@@ -167,6 +213,32 @@ CSS = f"""
   .gaia-err {{ color: #B0124A; background: #FDE7EF; border-radius: 8px; padding: 6px 10px; margin: 4px 0;
       font-size: 0.9rem; }}
   .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
+  .gaia-meta .gaia-chip {{ margin: 0 6px; }}
+  /* Streamlit pulls markdown up by 1rem for paragraph margins; our HTML blocks have none */
+  [data-testid="stMarkdownContainer"]:has(.gaia-card, .gaia-facts, .gaia-cardtitle, .gaia-section, .cc, .gaia-wizard,
+    .gaia-steptitle, .gaia-hr, .cc-feed, .gaia-meta) {{ margin-bottom: 0; }}
+  .st-key-g-togglealign {{ padding-bottom: 10px; }}
+  [class*="_bulkrow"] [data-testid="stMarkdownContainer"] p, [class*="st-key-wiznav_"] p {{ margin: 0; }}
+  /* segmented controls read as pill chips */
+  [data-testid="stButtonGroup"] {{ gap: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
+  [data-testid="stButtonGroup"] button {{ border-radius: 999px !important; border: 1px solid {BORDER} !important;
+    min-height: 34px; padding: 0 14px; margin: 0 !important; }}
+  [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: #FDEAF1; color: #B0174E;
+    border-color: #F6C3D6 !important; }}
+  @media (max-width: 640px) {{
+    [data-testid="stMainBlockContainer"], .block-container {{ padding: 4rem 1.1rem 2rem; }}
+    .gaia-title {{ font-size: 1.6rem; }}
+    [class*="st-key-wizstep_"], [class*="st-key-setcard_"] {{ box-shadow: none; border: none !important;
+      padding: 4px 0 !important; background: transparent; }}
+    .st-key-intent_card {{ padding: 16px !important; }}
+    [class*="st-key-rc_"] {{ padding: 12px 14px !important; }}
+    [class*="st-key-rcact_"] {{ justify-content: flex-start !important; }}
+    .gaia-wt, .gaia-wd {{ display: none; }}
+    .gaia-wizard {{ margin-bottom: 1rem; }}
+    .gaia-wn {{ width: 28px; height: 28px; font-size: .8rem; }}
+    .gaia-ws:not(:last-child)::after {{ top: 13px; left: 34px; }}
+    .stTabs [data-baseweb="tab-list"] {{ overflow-x: auto; scrollbar-width: none; }}
+  }}
 </style>
 """
 
@@ -316,5 +388,7 @@ def command_css() -> str:
   .cc-fjob {{ color: {INK}; font-weight: 500; }}
   .cc-fwhen {{ color: {MUTED}; font-size: .8rem; }}
   @media (max-width: 900px) {{ .cc-grid, .cc-mods {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media (max-width: 640px) {{ .cc {{ padding: 20px 18px 18px; }} .cc-top {{ flex-direction: column-reverse; gap: 10px; }}
+    .cc-head {{ font-size: 1.45rem; }} .cc-grid, .cc-mods {{ gap: 10px; }} }}
 </style>
 """
