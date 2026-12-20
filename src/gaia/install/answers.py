@@ -252,13 +252,8 @@ class InstallAnswers(_Strict):
         need(not self.workspace.host, "workspace.host", "Workspace URL (https://...)")
         need(not self.warehouse_id, "warehouse_id", "SQL warehouse id for the app")
         need(not self.state.catalog, "state.catalog", "Catalog for GAIA's own tables (must exist)")
-        need(not self.scope.include, "scope.include", "Tables GAIA may read, comma separated (e.g. sales.*)")
-        need(not self.admin_group, "admin_group", "First GAIA admin (a group or user)")
-        need(
-            not self.jobs.run_as,
-            "jobs.run_as",
-            "Job service principal application id (blank = jobs run as you)",
-        )
+        # Scope, the first admin, who runs the jobs and the customer's two approvals are optional here: they
+        # default (scope empty, admin = you, jobs run as you) and are set in the app's Get started steps (D-157).
         need(
             "mapping" in self.modules and not self.mapping.target_schema,
             "mapping.target_schema",
@@ -273,17 +268,6 @@ class InstallAnswers(_Strict):
             "pipelines" in self.modules and not self.pipelines.prod_schema,
             "pipelines.prod_schema",
             "Pipelines production schema (catalog.schema)",
-        )
-        need(
-            not self.models_approved,
-            "models_approved",
-            f"Has the customer approved the model endpoints {self.models.chat_endpoint} and "
-            f"{self.models.embed_endpoint}? (y/N)",
-        )
-        need(
-            not self.privacy.phi_store_acknowledged,
-            "privacy.phi_store_acknowledged",
-            "GAIA's schema will hold PHI copies (masked profiles, failing-row samples; D-126). Acknowledged? (y/N)",
         )
         return out
 
@@ -410,10 +394,6 @@ def fill_missing(
 
 
 def require_complete(a: InstallAnswers) -> None:
-    if not a.models_approved:
-        raise AnswersError("models_approved must be true: the customer approves the model endpoints (D-053)")
-    if not a.privacy.phi_store_acknowledged:
-        raise AnswersError("privacy.phi_store_acknowledged must be true (D-126)")
     todo = a.missing()
     if todo:
         raise AnswersError("missing answers: " + ", ".join(p for p, _ in todo))
@@ -427,8 +407,10 @@ HEADER = (
 )
 
 
-def _answer_roles(a: InstallAnswers) -> list[dict[str, str]]:
-    roles = [{"principal": a.admin_group, "role": "admin", "scope": "*"}]
+def _answer_roles(a: InstallAnswers, first_admin: str = "") -> list[dict[str, str]]:
+    """``first_admin``: who becomes admin when the answers name no admin group (the person installing)."""
+    admin = a.admin_group or first_admin
+    roles = [{"principal": admin, "role": "admin", "scope": "*"}] if admin else []
     if a.audit.auditor_group:
         roles.append({"principal": a.audit.auditor_group, "role": "auditor", "scope": "*"})
     return roles
@@ -442,6 +424,7 @@ def render_config(
     base_text: str | None = None,
     notes: list[str] | None = None,
     prev: InstallAnswers | None = None,
+    first_admin: str = "",
 ) -> tuple[GaiaConfig, str, str]:
     """(config, new gaia.yaml text, unified diff against the file at ``template``).
 
@@ -472,9 +455,11 @@ def render_config(
     llm = raw.setdefault("llm", {})
     llm["chat_endpoint"] = a.models.chat_endpoint
     llm["embed_endpoint"] = a.models.embed_endpoint
+    # False until an admin approves in the app (D-157); a saved approval there wins over this file
+    llm["models_approved"] = a.models_approved
     raw.setdefault("databricks", {})["warehouse_id"] = a.warehouse_id
-    roles = _answer_roles(a)
-    known = {(r["principal"], r["role"]) for r in roles + (_answer_roles(prev) if prev else [])}
+    roles = _answer_roles(a, first_admin)
+    known = {(r["principal"], r["role"]) for r in roles + (_answer_roles(prev, first_admin) if prev else [])}
     extra = [
         r
         for r in (cur.get("roles") or [] if ours else [])
@@ -501,7 +486,11 @@ def render_config(
         legal_hold=hold,
     )
     privacy = raw.setdefault("privacy", {})
-    privacy.update(data_viewer_group=a.privacy.data_viewer_group, allow_masking_off=masking_off)
+    privacy.update(
+        data_viewer_group=a.privacy.data_viewer_group,
+        allow_masking_off=masking_off,
+        phi_store_acknowledged=a.privacy.phi_store_acknowledged,
+    )
     # Target schemas are written whenever given: modules are turned on later in the app (D-155).
     raw.setdefault("mapping", {})["target_schema"] = a.mapping.target_schema
     raw.setdefault("semantics", {})["metric_view_schema"] = a.semantics.metric_view_schema

@@ -370,8 +370,6 @@ def test_config_write_keeps_a_backup(env: dict[str, Any]) -> None:
         ({"jobs": {"run_as": "service_principal"}}, "needs jobs.service_principal"),
         ({"audit": {"schema": "a.b"}}, "audit.schema needs audit.admin_group"),
         ({"scope": {"include": ["*.crm.*"]}}, "needs a fixed catalog"),
-        ({"models_approved": False}, "models_approved"),
-        ({"privacy": {"phi_store_acknowledged": False}}, "phi_store_acknowledged"),
         ({"token": "x"}, "secrets never go"),
         ({"notify_email": "dapi" + "0123456789abcdef" * 2}, "access token"),
         ({"admin_group": "bad`group"}, "backticks"),
@@ -417,9 +415,9 @@ def test_flags_override_file_and_prompt_fills_missing(env: dict[str, Any]) -> No
 
 def test_yes_with_missing_inputs_exits_2(env: dict[str, Any]) -> None:
     ans = answers()
-    del ans["warehouse_id"], ans["admin_group"]
+    del ans["warehouse_id"], ans["state"]
     rc, out = run(env, Fake(), "--yes", ans=ans)
-    assert rc == 2 and "warehouse_id" in out and "admin_group" in out
+    assert rc == 2 and "warehouse_id" in out and "state.catalog" in out
 
 
 def test_bundle_vars_only_declared() -> None:
@@ -808,8 +806,26 @@ def test_report_contents_and_no_secrets(
 def test_example_answers_file_is_valid() -> None:
     raw = yaml.safe_load((ROOT / "platforms/databricks/config/install.example.yaml").read_text())
     a = InstallAnswers.model_validate(raw)
-    assert a.target == "customer_sp" and a.modules == [] and a.secret_scope == "gaia"
-    assert not a.models_approved  # the operator must say yes themselves
+    assert a.target == "customer" and a.modules == [] and a.secret_scope == "gaia"
+    assert not a.models_approved  # an admin approves in the app (D-157)
+    assert a.missing() == []  # the three required lines are all an install needs
+
+
+def test_minimal_answers_leave_the_rest_to_the_app(env: dict[str, Any]) -> None:
+    """D-157: no scope, admin or approvals in the answers. The person installing becomes the first admin, and
+    gaia.yaml says the models aren't approved and the sensitive copies aren't agreed, so the jobs wait."""
+    minimal = {
+        "workspace": {"host": answers()["workspace"]["host"]},
+        "warehouse_id": answers()["warehouse_id"],
+        "state": answers()["state"],
+    }
+    rc, out = run(env, Fake(), "--dry-run", "--yes", ans=minimal)
+    assert rc == 0, out
+    proposed = yaml.safe_load(next((env["tmp"] / "state").glob("*/gaia.yaml.proposed")).read_text())
+    assert proposed["llm"]["models_approved"] is False
+    assert proposed["privacy"]["phi_store_acknowledged"] is False
+    assert proposed["scope"]["include"] == []
+    assert [r["role"] for r in proposed["roles"]] == ["admin"] and proposed["roles"][0]["principal"]
 
 
 # -- review fixes ---------------------------------------------------------------------------------------

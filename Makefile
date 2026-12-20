@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade demo-prep-dev demo-prep-local
+.PHONY: venv test test-fast lint typecheck gen demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade wheel-compiled fetch-release demo-prep-dev demo-prep-local
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -23,16 +23,25 @@ $(PY):
 # Customer install (D-154, docs/INSTALL_DATABRICKS.md). ANSWERS = your answers file (copy of
 # platforms/databricks/config/install.example.yaml); ARGS = extra flags, e.g. ARGS="--run-grants".
 install: $(PY)  ## make install ANSWERS=gaia-install.yaml [WAREHOUSE_ID=..] [PROFILE=..] [ARGS=..]
-	$(PY) tools/install.py $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(ARGS)
+	$(PY) tools/install.py $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(WHEEL),--wheel "$(WHEEL)") $(ARGS)
 
 install-resume: $(PY)  ## continue after your admin ran the grant files (or after a fixed failure)
-	$(PY) tools/install.py --resume $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(ARGS)
+	$(PY) tools/install.py --resume $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(WHEEL),--wheel "$(WHEEL)") $(ARGS)
 
 install-check: $(PY)  ## preflight and plan only; changes nothing
-	$(PY) tools/install.py --dry-run $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(ARGS)
+	$(PY) tools/install.py --dry-run $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(WHEEL),--wheel "$(WHEEL)") $(ARGS)
 
 upgrade: $(PY)  ## new GAIA version: reuses the saved answers; deploy, setup jobs, restart the app
-	$(PY) tools/install.py --upgrade $(ARGS)
+	$(PY) tools/install.py --upgrade $(if $(WHEEL),--wheel "$(WHEEL)") $(ARGS)
+
+wheel-compiled: $(PY)  ## Linux only: dist/gaia-*-cp311-*.whl with no readable source (D-156); releases use CI
+	uv pip install -p .venv -q "cython>=3.0" setuptools
+	$(PY) tools/build_compiled.py -o dist
+
+fetch-release:  ## make fetch-release [VERSION=v0.2.0]: the compiled wheel from a GitHub release into releases/
+	mkdir -p releases
+	gh release download $(VERSION) --repo rahilp/gaia --pattern 'gaia-*-cp311-*.whl' --dir releases --clobber
+	@ls -1 releases/gaia-*.whl
 
 bundle-validate:  ## needs the databricks CLI and a configured profile
 	for b in core quality mapping semantics; do (cd platforms/databricks/$$b && databricks bundle validate) || exit 1; done

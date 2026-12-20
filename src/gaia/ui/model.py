@@ -490,6 +490,8 @@ WRITE_ACTIONS = frozenset(
         "acknowledge_finding",
         "set_secret",
         "save_schedules",
+        "approve_models",
+        "acknowledge_sensitive_copies",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -500,6 +502,7 @@ READ_ACTIONS = frozenset(
         "archive_manifests",
         "audit_download_all",
         "can_finish_setup",
+        "get_started",
         "schedules",
         "secret_scope",
         "updates",
@@ -2687,6 +2690,55 @@ class AppModel:
             sender: Any = self.g.extras.get("sender")
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
         return True
+
+    # -- Get started (D-157): what the installer no longer asks, an admin settles here -------------------
+    def get_started(self) -> list[dict[str, Any]]:
+        """The steps an admin finishes in the app after an install. Empty for everyone else, and once all done."""
+        if not self.is_admin():
+            return []
+        cfg = self.g.cfg
+        endpoints = ", ".join(e for e in (cfg.llm.chat_endpoint, cfg.llm.embed_endpoint) if e)
+        try:
+            modules = [m for m in items.installed_modules(self.g.store) if m != "core"]
+        except Exception:
+            modules = []
+        steps = [
+            {
+                "key": "models",
+                "title": "Approve the AI models",
+                "done": cfg.llm.models_approved,
+                "detail": f"Gaia uses {endpoints or 'the model endpoints in Settings'} to draft descriptions "
+                "and rules. Nothing is sent to a model until you approve.",
+            },
+            {
+                "key": "sensitive",
+                "title": "Agree that Gaia keeps copies of sensitive data",
+                "done": cfg.privacy.phi_store_acknowledged,
+                "detail": f"Gaia's schema ({cfg.state.catalog}.{cfg.state.schema_}) holds masked profiles and "
+                "failing-row samples, which can include sensitive data. Treat it like the source tables.",
+            },
+            {
+                "key": "scope",
+                "title": "Choose which tables Gaia looks at",
+                "done": bool(cfg.scope.include),
+                "detail": "Settings → Scope. Gaia shows the grants your Databricks admin runs.",
+            },
+            {
+                "key": "modules",
+                "title": "Turn on the modules you want",
+                "done": bool(modules),
+                "detail": "Settings → Modules: Data quality, Mapping, KPIs and Pipelines.",
+            },
+        ]
+        return [] if all(x["done"] for x in steps) else steps
+
+    def approve_models(self, note: str = "") -> bool:
+        return self.save_settings("llm", {"models_approved": True}, note or "Approved in Get started")
+
+    def acknowledge_sensitive_copies(self, note: str = "") -> bool:
+        return self.save_settings(
+            "privacy", {"phi_store_acknowledged": True}, note or "Agreed in Get started"
+        )
 
     def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
         self._admin("reset_settings")

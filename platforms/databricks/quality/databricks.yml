@@ -21,7 +21,7 @@ artifacts:
   gaia_wheel:
     type: whl
     path: ../../..
-    build: uv build --wheel -o dist   # pyproject.toml project; no setup.py
+    build: sh tools/bundle_wheel.sh   # $GAIA_WHEEL (compiled release wheel) or a source build
 
 x-gaia-params: &params
   - "--config"

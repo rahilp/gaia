@@ -54,6 +54,10 @@ class LLMConfig(BaseModel):
     fake_responses_dir: str | None = None
     # Ask the endpoint for JSON output: none (prompt only), json_object or json_schema (DECISIONS D-044).
     response_format: Literal["none", "json_object", "json_schema"] = "none"
+    # The customer approved these endpoints (D-053, D-157). An install writes false until an admin approves them
+    # in the app (Home, Get started); until then GAIA sends nothing to a model. A gaia.yaml written before
+    # this setting existed was approved at install, so a missing key means approved.
+    models_approved: bool = True
 
 
 class PrivacyConfig(BaseModel):
@@ -69,6 +73,9 @@ class PrivacyConfig(BaseModel):
     honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive", "phi"])
     # Group that may read GAIA's PHI copies (quarantine tables, GAIA's schema): grant script sections 1c, 8.
     data_viewer_group: str = ""
+    # The customer agreed that GAIA's schema holds copies of sensitive data (D-126, D-157). False until an admin
+    # agrees in the app; until then GAIA keeps no samples. Missing (older gaia.yaml) = agreed at install.
+    phi_store_acknowledged: bool = True
 
     @field_validator("data_viewer_group")
     @classmethod
@@ -455,6 +462,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "max_columns_per_call",
         "cost_per_1k_input",
         "cost_per_1k_output",
+        "models_approved",
     },
     # mask_pii is not here: masking goes off only through a time-limited window with a reason (D-150)
     "privacy": {
@@ -463,6 +471,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "max_sample_values",
         "honor_platform_pii_tags",
         "data_viewer_group",
+        "phi_store_acknowledged",
     },
     "review": None,
     "ownership": None,

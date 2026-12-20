@@ -462,6 +462,32 @@ def _ago(ts: Any) -> str:
 LIGHT = {"ok": "All good", "attention": "Needs you", "alert": "Alert", "idle": "Not started", "off": "Off"}
 
 
+def _get_started(m: Any) -> None:
+    """After an install, the admin's remaining steps (D-157): approvals, scope and modules."""
+    steps = m.get_started()
+    if not steps:
+        return
+    left = sum(1 for x in steps if not x["done"])
+    with st.container(border=True):
+        st.markdown(f"**Get started** · {left} of {len(steps)} steps left")
+        if not all(x["done"] for x in steps if x["key"] in ("models", "sensitive")):
+            st.caption("Gaia's jobs wait until the first two steps are done.")
+        for x in steps:
+            c = st.columns([4, 2], vertical_alignment="center")
+            c[0].markdown(f"{'✅' if x['done'] else '⬜'} **{x['title']}**")
+            c[0].caption(x["detail"])
+            if x["done"]:
+                continue
+            if x["key"] == "models" and c[1].button("Approve", key="gs_models", type="primary"):
+                if _guard(m.approve_models) is not None:
+                    _reload()
+            elif x["key"] == "sensitive" and c[1].button("I agree", key="gs_sensitive", type="primary"):
+                if _guard(m.acknowledge_sensitive_copies) is not None:
+                    _reload()
+            elif x["key"] in ("scope", "modules") and "Settings" in PAGES:
+                c[1].page_link(PAGES["Settings"], label="Open Settings", icon=":material/settings:")
+
+
 def home() -> None:
     from gaia.ui.intent import intent_panel
 
@@ -472,6 +498,8 @@ def home() -> None:
             st.info(
                 "A new Gaia version is deployed. Apply it in Settings → Updates.", icon=":material/upgrade:"
             )
+    with contextlib.suppress(Exception):  # never breaks Home
+        _get_started(m)
     intent_panel(m)
     c = m.command()
     alerts = [x for x in c["modules"] if x["state"] == "alert"]

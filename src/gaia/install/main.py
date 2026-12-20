@@ -12,6 +12,7 @@ Exit codes: 0 done, 1 preflight or step failed, 2 bad or missing answers, 3 paus
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from collections.abc import Callable
@@ -150,7 +151,28 @@ def parser() -> argparse.ArgumentParser:
         "--skip-check", action="append", default=[], metavar="ID", help="skip a skippable preflight check"
     )
     b.add_argument("--state-dir", type=Path)
+    b.add_argument(
+        "--wheel",
+        type=Path,
+        help="GAIA's compiled release wheel (make fetch-release): the customer's workspace gets no source code",
+    )
     return ap
+
+
+def check_wheel(path: Path) -> str:
+    """Why ``path`` can't be deployed as GAIA's compiled wheel; "" when it can (D-156)."""
+    import zipfile
+
+    if not path.is_file():
+        return f"{path} doesn't exist"
+    if not path.name.startswith("gaia-") or "-cp311-" not in path.name or "linux" not in path.name:
+        return f"{path.name} isn't a compiled GAIA wheel for Databricks (gaia-*-cp311-*linux*.whl)"
+    try:
+        names = zipfile.ZipFile(path).namelist()
+    except zipfile.BadZipFile:
+        return f"{path.name} isn't a wheel"
+    source = [n for n in names if n.endswith((".py", ".c")) and n.startswith("gaia/")]
+    return f"{path.name} holds source files ({source[0]}, ...)" if source else ""
 
 
 def _flag_answers(args: argparse.Namespace) -> dict[str, Any]:
@@ -227,10 +249,13 @@ def _answers_table(a: InstallAnswers) -> str:
         ("Warehouse", a.warehouse_id),
         (
             "Scope",
-            ", ".join(a.scope.include)
-            + (f" (except {', '.join(a.scope.exclude)})" if a.scope.exclude else ""),
+            (
+                ", ".join(a.scope.include)
+                + (f" (except {', '.join(a.scope.exclude)})" if a.scope.exclude else "")
+            )
+            or "none yet: chosen in the app (Settings, Scope)",
         ),
-        ("First admin", a.admin_group),
+        ("First admin", a.admin_group or "you, the person installing"),
         ("Modules", "all deployed; on now: " + ", ".join(["core", *a.modules])),
         ("Models", f"{a.models.chat_endpoint}, {a.models.embed_endpoint}"),
         (
@@ -276,6 +301,18 @@ def main(
     interactive = not args.yes and (ask is not None or sys.stdin.isatty())
     asker: Ask | None = (ask or _tty_ask) if interactive else None
     config_path = paths.config_path
+    if args.wheel:
+        bad = check_wheel(args.wheel.expanduser())
+        if bad:
+            say(f"--wheel: {bad}")
+            return 2
+        # the bundles' build step and the app staging deploy this wheel instead of building from source
+        os.environ["GAIA_WHEEL"] = str(args.wheel.expanduser().resolve())
+    elif not args.allow_dev:
+        say(
+            "note: no --wheel given, so GAIA is built from this checkout and its Python source is readable in "
+            "the workspace. For a customer, use the compiled release wheel: make fetch-release, then WHEEL=..."
+        )
 
     # -- answers ---------------------------------------------------------------------------------------
     sdir: Path | None = args.state_dir.expanduser() if args.state_dir else None
@@ -409,6 +446,19 @@ def main(
     )
     say("\nPreflight (read-only; W9 lists tables through the warehouse, which may start it)")
     checks = run_preflight(ctx, skip=set(args.skip_check))
+    if not a.admin_group and ctx.me.user:  # no admin group given: the person installing is the first admin
+        try:
+            ctx.cfg, ctx.config_text, _ = render_config(
+                config_path,
+                a,
+                src=src,
+                base_text=committed_template(paths.root, config_path),
+                prev=prev,
+                first_admin=ctx.me.user,
+            )
+        except AnswersError as e:
+            say(f"Answers: {e}")
+            return 2
     if resuming and a.target == "customer" and st.operator and ctx.me.user and st.operator != ctx.me.user:
         checks.append(
             Check(
@@ -433,9 +483,9 @@ def main(
     # -- dry run -----------------------------------------------------------------------------------------
     if args.dry_run:
         sdir.mkdir(parents=True, exist_ok=True)
-        (sdir / "gaia.yaml.proposed").write_text(config_text)
+        (sdir / "gaia.yaml.proposed").write_text(ctx.config_text)
         jp = ctx.job_principal
-        preview = grant_script(cfg, jp, app_principal=ctx.app_principal or None, include_volume=False)
+        preview = grant_script(ctx.cfg, jp, app_principal=ctx.app_principal or None, include_volume=False)
         (sdir / "grants-1.preview.sql").write_text(
             "-- PREVIEW: the real file is written during the install, with the app's principal once it exists.\n"
             + preview

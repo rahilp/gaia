@@ -97,21 +97,37 @@ Agree these with the customer before you install. Each one becomes an answer in 
 
 ## 4. Install in one command
 
-**1. Write your answers.** Copy the example and fill it in. Keep it out of the repository folder or don't
-commit it; it holds no secrets, but it is the customer's setup.
+**0. Get the compiled release wheel** (D-156). Customers get GAIA compiled, with no readable Python source in
+their workspace. Download the release you're installing (needs the GitHub CLI, signed in):
 
 ```bash
-cp platforms/databricks/config/install.example.yaml "$HOME/acme-gaia-install.yaml"
+make fetch-release VERSION=v0.2.0      # writes releases/gaia-<version>-cp311-...-manylinux_2_28_x86_64.whl
 ```
 
-Every answer is explained in the file. `models_approved` and `privacy.phi_store_acknowledged` must be set to
-`true` by you, after the customer agreed. Anything missing is asked for at the prompt (or given as a flag:
-`.venv/bin/python tools/install.py --help`). Tokens and passwords are refused.
+Pass it as `WHEEL=` to every install, resume and upgrade command below. Without it the installer warns and
+builds a source wheel from your checkout, which is fine for your own dev workspace but not for a customer.
+Releases are built by CI (`.github/workflows/release.yml`) when a `v*` tag is pushed; `make wheel-compiled`
+builds one locally on Linux.
+
+**1. Write your answers.** Copy the example, name it after the customer, and fill in the three required lines:
+the workspace URL, the SQL warehouse id and GAIA's catalog. Keep it out of the repository folder; it holds no
+secrets, but it is the customer's setup, and upgrades reuse it.
+
+```bash
+cp platforms/databricks/config/install.example.yaml "$HOME/acme-gaia.yaml"
+```
+
+Everything else is optional (D-157). Left out, the person installing is GAIA's first admin, the jobs run as
+them, no tables are in scope yet, and the customer's two approvals (the AI models, and GAIA keeping copies of
+sensitive data) are given by an admin in the app on **Home → Get started**. Until both are given, GAIA's data
+jobs are recorded as skipped and nothing is sent to a model. Give any of them in the file to skip that step.
+Anything missing is asked for at the prompt (or given as a flag: `.venv/bin/python tools/install.py --help`).
+Tokens and passwords are refused.
 
 **2. Check, without changing anything:**
 
 ```bash
-make install-check ANSWERS="$HOME/acme-gaia-install.yaml"
+make install-check ANSWERS="$HOME/acme-gaia.yaml" WHEEL=releases/gaia-...whl
 ```
 
 This runs the preflight, shows the plan, and writes the proposed `gaia.yaml` and a preview of the grant file
@@ -135,7 +151,7 @@ only the job principal can see the tables.
 **3. Install:**
 
 ```bash
-make install ANSWERS="$HOME/acme-gaia-install.yaml"
+make install ANSWERS="$HOME/acme-gaia.yaml" WHEEL=releases/gaia-...whl
 ```
 
 What you'll see:
@@ -205,8 +221,11 @@ The grant script is the same one `gaia grants` prints (spec 13.1), so the admin 
 
 Open the app URL from the summary. Then:
 
-1. **Settings**: check scope, models and budgets, and **Test connection** on the model endpoints.
-2. **Settings → People & roles**: add your engineers and table owners. GAIA's first admin came from the answers.
+1. **Home → Get started** (admins): approve the AI models, agree that GAIA keeps copies of sensitive data,
+   choose the tables GAIA looks at (Settings → Scope shows the grants your Databricks admin runs), and turn on
+   modules. The card goes away when all four are done.
+2. **Settings → People & roles**: add your engineers and table owners. GAIA's first admin came from the
+   answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
    Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
 4. **Settings → Notifications**: **Set value…** next to each webhook stores the URL in Databricks secrets

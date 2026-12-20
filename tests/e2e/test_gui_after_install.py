@@ -345,3 +345,41 @@ def test_new_actions_are_classified() -> None:
         "can_finish_setup",
     } <= READ_ACTIONS
     assert access  # imported for refusal rows
+
+
+# -- Get started (D-157) ------------------------------------------------------------------------------------
+
+
+def test_jobs_wait_until_an_admin_finishes_get_started(g, admin) -> None:
+    """A fresh install has no approvals: data jobs are recorded as skipped and nothing reaches a model. The
+    admin approves on Home; the next run goes ahead, and each approval is a versioned, audited setting."""
+    from gaia.factory import make_backend
+    from gaia.jobs.core import job_discover, setup_pending
+    from gaia.llm.backends.base import ModelsNotApproved, NotApprovedBackend
+
+    g.cfg.llm.models_approved = False
+    g.cfg.privacy.phi_store_acknowledged = False
+    admin.g.cfg = g.cfg
+    assert setup_pending(g, "gaia-core-setup") == []  # setup itself never waits
+    assert job_discover(g) == {
+        "skipped": "setup isn't finished: an admin needs to approve the AI models and agree that GAIA keeps "
+        "copies of sensitive data in GAIA (Home, Get started)"
+    }
+    cfg = g.cfg.model_copy(deep=True)
+    cfg.llm.backend = "databricks"
+    backend = make_backend(cfg, workspace=object())
+    assert isinstance(backend, NotApprovedBackend)
+    with pytest.raises(ModelsNotApproved, match="until an admin approves"):
+        backend.embed(["x"])
+
+    steps = {x["key"]: x["done"] for x in admin.get_started()}
+    assert steps["models"] is False and steps["sensitive"] is False
+    assert AppModel(g, ENGINEER).get_started() == []  # only admins see the card
+    admin.approve_models()
+    admin.acknowledge_sensitive_copies()
+    assert admin.g.cfg.llm.models_approved and admin.g.cfg.privacy.phi_store_acknowledged
+    saved = svc.saved(g.store)
+    assert saved["llm"]["models_approved"] is True and saved["privacy"]["phi_store_acknowledged"] is True
+    g.cfg = svc.effective(g.cfg, g.store)  # what the next job starts with
+    assert setup_pending(g, "gaia-core-discover") == []
+    assert not isinstance(job_discover(g), dict)  # ran: real stats, not a skip
