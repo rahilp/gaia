@@ -69,8 +69,6 @@ class DatabricksPipelineOps:
 
     # -- PipelineOps -------------------------------------------------------------------------------------
     def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef:
-        from databricks.sdk.service.pipelines import PathPattern, PipelineLibrary
-
         spec.order()
         folder = self._folder(spec, env)
         self._upload(folder, files)
@@ -85,13 +83,14 @@ class DatabricksPipelineOps:
                 code_hash=code_hash(files),
                 spec_hash=spec.spec_hash(),
             )
-        args: dict[str, Any] = {
+        # Raw REST body: the SDK preinstalled on job compute can predate glob libraries and root_path
+        body: dict[str, Any] = {
             "name": name,
             "catalog": spec.catalog,
             "schema": spec.schema_,
             "serverless": True,
             "root_path": folder,
-            "libraries": [PipelineLibrary(glob=PathPattern(include=f"{folder}/transformations/**"))],
+            "libraries": [{"glob": {"include": f"{folder}/transformations/**"}}],
             "configuration": dict(spec.configuration),
             "development": env != "prod",
             "tags": {"gaia_pipeline": spec.pipeline_id, "gaia_env": env},
@@ -100,10 +99,10 @@ class DatabricksPipelineOps:
             p for p in self.w.pipelines.list_pipelines(filter=f"name LIKE '{name}'") if p.name == name
         ]
         if existing:
-            pid = existing[0].pipeline_id
-            self.w.pipelines.update(pid, **args)
+            pid = str(existing[0].pipeline_id)
+            self.w.api_client.do("PUT", f"/api/2.0/pipelines/{pid}", body={**body, "id": pid})
         else:
-            pid = self.w.pipelines.create(**args).pipeline_id
+            pid = str(self.w.api_client.do("POST", "/api/2.0/pipelines", body=body)["pipeline_id"])
         job_id = self._job(spec, name, pid, env)
         return DeployedRef(
             pipeline_id=spec.pipeline_id,
@@ -320,7 +319,8 @@ class DatabricksPipelineOps:
             first = next(t for t in job.settings.tasks if t.sql_task and t.sql_task.file)
             root = first.sql_task.file.path.rsplit("/tasks/", 1)[0]
         else:
-            root = self.w.pipelines.get(ref.platform_id).spec.root_path
+            got = self.w.api_client.do("GET", f"/api/2.0/pipelines/{ref.platform_id}")
+            root = got["spec"]["root_path"]
         files: dict[str, str] = {}
         stack = [root]
         while stack:
