@@ -6,6 +6,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,9 +23,9 @@ APP_DEPS = [
 
 
 def main() -> int:
-    dist = ROOT / "dist"
-    if dist.exists():
-        shutil.rmtree(dist)
+    # A temp folder, not dist/: the job bundles install dist/*.whl, and pip would prefer this stamped wheel
+    # over their fresh 0.1.0 one even when it is older.
+    dist = Path(tempfile.mkdtemp(prefix="gaia-app-wheel-"))
     if shutil.which("uv"):
         cmd = ["uv", "build", "--wheel", "-o", str(dist), str(ROOT)]
     else:
@@ -48,6 +49,7 @@ def main() -> int:
     for old in APP.glob("gaia-*.whl"):
         old.unlink()
     shutil.copy2(wheels[0], APP / wheels[0].name)
+    shutil.rmtree(dist, ignore_errors=True)
     shutil.copy2(CONFIG, APP / "gaia.yaml")
     from gaia.ui.theme import config_toml
 
