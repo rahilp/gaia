@@ -1,5 +1,5 @@
 -- Table descriptions (D-140): drafted after the column meanings, reviewed, then written as the Unity Catalog
--- table comment when the setting allows. Numbered 0020 to leave room for other core migrations (D-141).
+-- table comment when the setting allows.
 CREATE TABLE IF NOT EXISTS ${catalog}.${schema}.gaia_table_descriptions (
   description_id STRING, asset_id STRING, description STRING, grain STRING, key_columns_json STRING,
   source_system STRING, status STRING, confidence DOUBLE, evidence_json STRING, rationale STRING,

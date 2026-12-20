@@ -206,7 +206,7 @@ def test_core_migrations_may_leave_a_gap() -> None:
     from gaia.migrations import list_migrations
 
     numbers = [m.number for m in list_migrations("sqlite", "core")]
-    assert numbers[0] == 1 and 20 in numbers and len(set(numbers)) == len(numbers)
+    assert numbers[0] == 1 and 8 in numbers and len(set(numbers)) == len(numbers)
 
 
 def test_queue_card_reads_as_a_description(core) -> None:
@@ -255,3 +255,34 @@ def test_tables_screen_accepts_the_ai_suggestion(demo_data, tmp_path, monkeypatc
     assert cur["status"] == "approved" and cur["reviewer"]  # kept: someone else's comment is there
     assert g.publisher.platform.get_comment(MBR) == "Member master table."
     screens._gaia.clear()
+
+
+def test_a_customer_column_comment_is_kept_on_first_publish(core) -> None:
+    """D-142: the same keep-what-is-there rule applies to column comments."""
+    from gaia.services.publish import KEPT_COLUMN_COMMENT
+
+    g = core
+    row = next(
+        r
+        for r in g.store.select("gaia_column_meanings", {"asset_id": MBR, "is_current": True})
+        if r["status"] in ("proposed", "needs_owner")
+    )
+    key = f"{MBR}.{row['column_name']}"
+    g.publisher.platform.set_comment(key, "Written by the CRM team.", actor=CUSTOMER)
+    _review(g).approve("column_meaning", row["meaning_id"], ENGINEER)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    assert cur["status"] == "approved" and cur["publish_error"] == KEPT_COLUMN_COMMENT
+    assert g.publisher.platform.get_comment(key) == "Written by the CRM team."
+    assert publish_pending(g).kept_existing >= 1
+    kept = [
+        a
+        for a in g.store.select("gaia_audit_log", {"entity_id": row["meaning_id"]})
+        if a["action"] == "publish:kept_existing_comment"
+    ]
+    assert len(kept) == 1  # once, not per sweep
+    g.cfg.publish.overwrite_existing_column_comments = True
+    publish_pending(g)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    assert (
+        cur["status"] == "published" and g.publisher.platform.get_comment(key) != "Written by the CRM team."
+    )

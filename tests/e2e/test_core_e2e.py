@@ -125,6 +125,7 @@ def test_approve_publishes_comment_then_drift_roundtrip(core) -> None:
 
 def test_keep_their_change_after_drift(core) -> None:
     g = core
+    g.cfg.publish.overwrite_existing_column_comments = True  # LOC_NM has a seeded customer comment (D-142)
     rv = ReviewService(g.store, on_approved=auto_publish_hook(g))
     m = meaning(g, "gaia_demo.erp.loc", "LOC_NM")
     rv.approve("column_meaning", m["meaning_id"], ENGINEER)

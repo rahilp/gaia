@@ -1,6 +1,6 @@
--- GENERATED from databricks/core/0020_table_descriptions.sql by tools/gen_sqlite_migrations.py
+-- GENERATED from databricks/core/0008_table_descriptions.sql by tools/gen_sqlite_migrations.py
 -- Table descriptions (D-140): drafted after the column meanings, reviewed, then written as the Unity Catalog
--- table comment when the setting allows. Numbered 0020 to leave room for other core migrations (D-141).
+-- table comment when the setting allows.
 CREATE TABLE IF NOT EXISTS gaia_table_descriptions (
   description_id TEXT, asset_id TEXT, description TEXT, grain TEXT, key_columns_json TEXT,
   source_system TEXT, status TEXT, confidence REAL, evidence_json TEXT, rationale TEXT,

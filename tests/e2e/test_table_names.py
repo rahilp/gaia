@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from test_core_e2e import ENGINEER, run_core
+
 from gaia.domain import Actor
 from gaia.jobs.core import job_infer
 from gaia.services import items
 from gaia.services.review import ReviewService
 from gaia.ui.model import AppModel
 from gaia.ui.screens import _card
-from test_core_e2e import ENGINEER, run_core
 
 ADMIN = Actor(name="admin@crunchyfit.example", groups=["gaia-admin@crunchyfit.example"])
 MBR = "gaia_demo.crm.mbr_mstr"
@@ -43,7 +44,8 @@ def test_cards_lead_with_business_names(gaia_local) -> None:
     rv = ReviewService(g.store)
     rv.approve("table_meaning", MBR, ENGINEER)
     m = items.get_current(g.store, "column_meaning", f"{MBR}.MBR_ID") or next(
-        r for r in g.store.select("gaia_column_meanings", {"asset_id": MBR, "is_current": True})
+        r
+        for r in g.store.select("gaia_column_meanings", {"asset_id": MBR, "is_current": True})
         if r["column_name"] == "MBR_ID"
     )
     rv.approve("column_meaning", m["meaning_id"], ENGINEER, edits={"business_name": "Member ID"})

@@ -23,6 +23,7 @@ from gaia.services import settings as settings_svc
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand
+from gaia.ui.layout import button_row
 from gaia.ui.model import DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import build_app_gaia, config_from_env, databricks_actor, user_groups
 from gaia.ui.theme import CHART_COLORS
@@ -603,19 +604,19 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     """Spec 10.8 #16: the source-to-target spec for sign-off, built on request."""
     ss = st.session_state
     if st.button("Prepare the mapping document", icon=":material/description:", key=f"mdoc_{pid}"):
-        ss[f"mdoc_{pid}"] = _guard(m.mapping_document, pid)
-    doc = ss.get(f"mdoc_{pid}")
+        ss[f"mdoc_doc_{pid}"] = _guard(m.mapping_document, pid)
+    doc = ss.get(f"mdoc_doc_{pid}")  # not the button key: widget state is read-only
     if doc:
         safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
-        c = st.columns(2)
-        c[0].download_button(
+        c = button_row(f"mdoc_{pid}")
+        c.download_button(
             "Download Excel",
             doc[0],
             file_name=f"{safe}_mapping.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key=f"mdoc_x_{pid}",
         )
-        c[1].download_button(
+        c.download_button(
             "Download markdown",
             doc[1],
             file_name=f"{safe}_mapping.md",
@@ -1051,14 +1052,14 @@ def review_item() -> None:
             note = (
                 f"Owner sign-off: {own.owner}" + (f" ({how})" if how else "") + (f". {note}" if note else "")
             )
-    a, b, c2, d2 = st.columns(4)
+    a, d2 = button_row(f"decide_{item_id}", right=True)
     if a.button("Approve", type="primary"):
         _guard(m.approve, item_type, item_id, note=note or None)
-    with b.popover("Edit and approve"):
+    with a.popover("Edit and approve"):
         edits = _field_editor(row, list(d["editable"]), f"edit_{item_id}", LONG_TEXT.get(item_type))
         if st.button("Save and approve", type="primary", disabled=edits is None):
             _guard(m.approve, item_type, item_id, note=note or None, edits=edits)
-    with c2.popover("Reject"):
+    with a.popover("Reject"):
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item"):
             _guard(m.reject, item_type, item_id, reason)
@@ -2813,14 +2814,14 @@ def _quality_results(m: AppModel) -> None:
                 f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {str(inc.get('opened_at'))[:16]}"
             )
             nxt = INCIDENT_NEXT.get(str(inc["status"]), [])
-            cols = st.columns(len(nxt) + 1, vertical_alignment="bottom")
-            for col, status in zip(cols, nxt, strict=False):
+            row = button_row(f"inc_{inc['incident_id']}")
+            for status in nxt:
                 if (
-                    col.button(INCIDENT_ACTION[status], key=f"{inc['incident_id']}_{status}")
+                    row.button(INCIDENT_ACTION[status], key=f"{inc['incident_id']}_{status}")
                     and _guard(m.set_incident, inc["incident_id"], status) is not None
                 ):
                     st.rerun()
-            with cols[-1].popover("Assign"):
+            with row.popover("Assign"):
                 who = st.text_input("Databricks user or group", key=f"inc_who_{inc['incident_id']}")
                 if (
                     st.button("Assign", key=f"inc_as_{inc['incident_id']}", disabled=not who.strip())
@@ -3401,13 +3402,13 @@ def _certify(m: AppModel, cand: dict[str, Any]) -> None:
             definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
             if name:
                 choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-        c = st.columns([1, 1, 4])
-        if c[0].button(
+        c = button_row(f"certify_{cand['candidate_id']}")
+        if c.button(
             "Certify", key=f"c_{cand['candidate_id']}", type="primary", disabled=not choices
         ) and _guard(m.certify, cand["candidate_id"], choices):
             _done("Certified.")
         if not cand.get("unfinished"):
-            with c[1].popover("Not a KPI"):
+            with c.popover("Not a KPI"):
                 reason = st.text_input(
                     "Why not?", key=f"nk_{cand['candidate_id']}", placeholder="e.g. a one-off analysis query"
                 )
@@ -4068,6 +4069,11 @@ def settings() -> None:
                 "governed_mode": st.toggle(
                     "Governed mode: only Gaia changes comments", cfg.publish.governed_mode
                 ),
+                "overwrite_existing_column_comments": st.toggle(
+                    "Replace column comments someone else wrote",
+                    cfg.publish.overwrite_existing_column_comments,
+                    help="Off: the first publish keeps a column comment that is already there.",
+                ),
             }
 
         _settings_form(m, "publish", "Publishing", saved, publish)
@@ -4672,10 +4678,8 @@ def pipelines_screen() -> None:
             )
             if m.can_run_jobs() and st.button("Resume the schedule", key=f"unpause_{pid}", type="primary"):
                 _pipe_request(m, pid, "unpause", {}, "Resuming once the source check passes.")
-        c1, _ = st.columns([1, 4])
-        with c1:
-            if st.button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
-                st.rerun()
+        if button_row(f"pref_{pid}").button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
+            st.rerun()
         st.markdown("**Runs**")
         runs = d["runs"]
         df = _df(
@@ -4716,11 +4720,11 @@ def pipelines_screen() -> None:
             with st.expander(f"{label} · {inc.get('summary') or inc['kind']}"):
                 st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
                 st.write(f"What to do: {inc.get('suggested_action') or '-'}")
-                cols = st.columns(4)
-                for i, nxt in enumerate(INCIDENT_NEXT.get(str(inc["status"]), [])):
-                    if cols[i].button(
-                        INCIDENT_ACTION[nxt], key=f"pinc_{inc['incident_id']}_{nxt}"
-                    ) and _guard(m.set_incident, inc["incident_id"], nxt):
+                row = button_row(f"pinc_{inc['incident_id']}")
+                for nxt in INCIDENT_NEXT.get(str(inc["status"]), []):
+                    if row.button(INCIDENT_ACTION[nxt], key=f"pinc_{inc['incident_id']}_{nxt}") and _guard(
+                        m.set_incident, inc["incident_id"], nxt
+                    ):
                         st.rerun()
         if d["drift"]:
             st.markdown("**Changed outside Gaia**")
@@ -4729,16 +4733,16 @@ def pipelines_screen() -> None:
                 with st.container(border=True):
                     st.markdown(f"Someone edited the code running in **{env}**.")
                     if m.can_run_jobs():
-                        a, b = st.columns(2)
+                        row = button_row(f"drift_{ev['drift_id']}")
                         git_prod = env == "prod" and d["mode"] == "git"
-                        if a.button(
+                        if row.button(
                             "Restore the approved code",
                             key=f"restore_{ev['drift_id']}",
                             disabled=git_prod,
                             help="In git mode, revert the change in your repository." if git_prod else None,
                         ):
                             _pipe_request(m, pid, "restore", {"drift_id": ev["drift_id"]}, "Restoring.")
-                        if b.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
+                        if row.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
                             _pipe_request(m, pid, "keep", {"drift_id": ev["drift_id"]}, "Keeping the edit.")
         _full_refresh(m, pid, d)
         if d["requests"]:
@@ -4776,16 +4780,16 @@ def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
         )
         env = st.radio("Where", ["dev", "prod"], horizontal=True, key=f"fr_env_{pid}")
         note = st.text_input("Why", key=f"fr_note_{pid}")
-        a, b = st.columns(2)
+        row = button_row(f"fr_{pid}")
         losing = sorted(set(pick) & locked)
         if (
             losing
             and m.can_approve_history_loss()
-            and a.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
+            and row.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
             and _guard(m.approve_refresh_history, pid, losing, note)
         ):
             _done("Recorded. An engineer can run the refresh now.")
-        if m.can_run_jobs() and b.button(
+        if m.can_run_jobs() and row.button(
             "Run the full refresh", key=f"fr_run_{pid}", type="primary", disabled=not pick or not note.strip()
         ):
             _pipe_request(

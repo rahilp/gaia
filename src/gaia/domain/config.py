@@ -77,6 +77,7 @@ class PublishConfig(BaseModel):
     write_tags: bool = False
     governed_mode: bool = False
     batch_size: int = 50
+    overwrite_existing_column_comments: bool = False  # replace a column comment someone else wrote (D-142)
 
 
 class DescriptionsConfig(BaseModel):

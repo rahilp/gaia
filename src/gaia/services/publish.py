@@ -33,7 +33,7 @@ class PublishStats:
     failed: int = 0
     blocked_by_drift: int = 0
     withdrawn: int = 0
-    kept_existing: int = 0  # table comments someone else wrote, left alone (D-140)
+    kept_existing: int = 0  # comments someone else wrote, left alone (D-140, D-142)
     errors: list[str] = field(default_factory=list)
 
 
@@ -51,6 +51,29 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
     text = comment_text(g.cfg.publish.comment_template, row)
     # Never overwrite a platform value someone changed outside GAIA: that goes through drift first.
     last_hash = _last_published_hash(g, "column_meaning", row["meaning_id"])
+    if not last_hash and not g.cfg.publish.overwrite_existing_column_comments:
+        # First publish: keep a comment someone else wrote (D-142).
+        live = (g.publisher.get_column_comment(asset, row["column_name"]) or "").strip() or None
+        if live is not None and live != text:
+            stats.kept_existing += 1
+            if row.get("publish_error") != KEPT_COLUMN_COMMENT:
+                g.store.update(
+                    "gaia_column_meanings",
+                    {"publish_error": KEPT_COLUMN_COMMENT},
+                    {"meaning_id": row["meaning_id"], "version": row["version"]},
+                )
+                items.audit(
+                    g.store,
+                    actor=PUBLISHER,
+                    actor_type=ActorType.SERVICE,
+                    entity_type="column_meaning",
+                    entity_id=row["meaning_id"],
+                    action="publish:kept_existing_comment",
+                    before={"comment": live},
+                    after={"comment": live, "not_written": text},
+                )
+                return {**row, "publish_error": KEPT_COLUMN_COMMENT}
+            return row
     if last_hash:
         live = g.publisher.get_column_comment(asset, row["column_name"])
         if text_hash(live) != last_hash and text_hash(live) != text_hash(text):
@@ -107,6 +130,10 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
     )
 
 
+KEPT_COLUMN_COMMENT = (
+    "The column already has a comment Gaia didn't write, so Gaia kept it. "
+    "An admin can allow replacing it in Settings → Publishing."
+)
 KEPT_COMMENT = (
     "The table already has a comment Gaia didn't write, so Gaia kept it. "
     "An admin can allow replacing it in Settings → Table descriptions."
