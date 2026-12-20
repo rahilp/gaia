@@ -60,14 +60,14 @@ def test_a_hand_written_rule_is_test_run_and_reviewed(g, admin) -> None:
 
 
 def test_rules_export_import_and_dqx(g, admin) -> None:
-    text = admin.export_rules(TABLE, include_proposed=True)
+    text = admin._export_rules(TABLE, include_proposed=True)
     data = yaml.safe_load(text)
     assert data["asset"] == TABLE and data["rules"]
     data["rules"] = [{**data["rules"][0], "id": "copied_rule", "severity": "warn"}]
     assert admin.import_rules(yaml.safe_dump(data))["proposed"] == 1
     r = next(r for r in admin.review.queue() if r["item_type"] == "dq_rule" and r["asset"] == TABLE)
     admin.approve("dq_rule", r["item_id"])
-    assert "check" in admin.export_dqx(TABLE)
+    assert "check" in admin._export_dqx(TABLE)
     assert TABLE in admin.rule_tables()
 
 

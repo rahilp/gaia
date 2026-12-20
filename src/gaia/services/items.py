@@ -15,6 +15,7 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, evidence
 from gaia.domain.enums import ActorType, Module, Status
 from gaia.domain.review import check_transition
+from gaia.domain.scrub import scrub_error
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -294,6 +295,32 @@ def atomic(store: StateStore) -> Iterator[None]:
         yield
 
 
+# Item columns kept out of audit rows: long evidence, and customer values (samples, examples; D-122).
+_NOT_AUDITED = frozenset(
+    {"evidence_json", "alternatives_json", "dryrun_samples_json", "samples_json", "variants_json"}
+)
+_SAMPLE_KEYS = frozenset(
+    {
+        "samples",
+        "top_values",
+        "examples",
+        "dryrun_samples_json",
+        "samples_json",
+        "failing_rows",
+        "variants_json",
+    }
+)
+
+
+def _without_samples(v: Any) -> Any:
+    """Drop sample-bearing keys at any depth: audit rows record decisions, not customer values (D-122)."""
+    if isinstance(v, dict):
+        return {k: _without_samples(x) for k, x in v.items() if str(k).lower() not in _SAMPLE_KEYS}
+    if isinstance(v, list | tuple):
+        return [_without_samples(x) for x in v]
+    return v
+
+
 def audit(
     store: StateStore,
     *,
@@ -318,8 +345,8 @@ def audit(
         "entity_type": entity_type,
         "entity_id": entity_id,
         "action": action,
-        "before_json": dumps(before) if before is not None else None,
-        "after_json": dumps(after) if after is not None else None,
+        "before_json": dumps(_without_samples(before)) if before is not None else None,
+        "after_json": dumps(_without_samples(after)) if after is not None else None,
         **audit_context.audit_fields(actor),
         "reason": str(why) if why else None,
         "outcome": outcome,
@@ -372,7 +399,7 @@ def logged_change(
             except Exception as ue:  # the failed row still records the attempt
                 log.warning("couldn't undo %s on %s %s: %s", action, entity_type, entity_id, ue)
         try:
-            audit(store, after={"attempt": attempt, "error": str(e)[:500]}, outcome="failed", **kw)
+            audit(store, after={"attempt": attempt, "error": scrub_error(e, 500)}, outcome="failed", **kw)
         except Exception as le:
             log.warning("couldn't record the failed %s on %s %s: %s", action, entity_type, entity_id, le)
         raise
@@ -494,7 +521,7 @@ def add_version(
         entity_id=new_row[t.id_col],
         action=action,
         before={"version": previous["version"], "status": previous["status"]} if previous else None,
-        after={k: v for k, v in new_row.items() if k not in ("evidence_json", "alternatives_json")},
+        after={k: v for k, v in new_row.items() if k not in _NOT_AUDITED},
         undo=undo,
     )
     return new_row

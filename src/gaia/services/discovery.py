@@ -10,9 +10,11 @@ from typing import Any
 from gaia import __version__
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType
+from gaia.domain.scrub import scrub_error
 from gaia.migrations import apply_migrations
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.masking import Sensitivity, mask_profile
 from gaia.services.profiling import profile_rows, profile_table
 
 log = logging.getLogger(__name__)
@@ -49,6 +51,12 @@ def setup_module(g: Gaia, module: str, *, actor: str = "gaia-setup") -> list[str
         from gaia.services.retention import secure_audit_tables
 
         secure_audit_tables(g)
+        from gaia.services.masking import remask_all_profiles
+
+        try:  # profiles written before masking at write time (D-119)
+            remask_all_profiles(g)
+        except Exception as e:
+            log.warning("couldn't re-mask stored profiles: %s", scrub_error(e))
     if module == "semantics":
         from gaia.services.semantics.glossary import refresh_glossary_view
 
@@ -178,9 +186,11 @@ def profile_assets(
         try:
             schema = g.collector.describe(asset)
             prof = profile_table(g.engine, schema, g.cfg.profile)
+            # The stored copy is masked (D-119): GAIA's tables are a PHI store, not a second copy of the data.
+            prof = mask_profile(prof, Sensitivity(g).for_schema(schema), g.cfg.privacy)
         except Exception as e:
-            log.exception("profiling failed for %s", row["asset_id"])
-            stats.errors.append(f"{row['asset_id']}: {e}")
+            log.warning("profiling failed for %s: %s", row["asset_id"], scrub_error(e))
+            stats.errors.append(f"{row['asset_id']}: {scrub_error(e)}")
             continue
         g.store.delete("gaia_profiles", {"asset_id": row["asset_id"]})
         g.store.insert("gaia_profiles", profile_rows(prof, run_id or "adhoc"))

@@ -97,3 +97,12 @@ def note_unaudited(store: StateStore, actor: str | Actor | None, e: BaseExceptio
     record(store, actor, action=action, required=getattr(e, "required", "") or "", message=str(e))
     with contextlib.suppress(AttributeError):
         e.audited = True  # type: ignore[attr-defined]
+
+
+# Who may see customer data values (D-125). The auditor role (slice 5) is deliberately not here.
+VALUE_ROLES = frozenset({"admin", "engineer", "owner", "data_viewer"})
+VALUES_REQUIRED = "data_viewer, engineer, owner or admin"
+
+
+def can_view_values(roles: Any) -> bool:
+    return any(str(getattr(r, "value", r)) in VALUE_ROLES for r in roles or ())

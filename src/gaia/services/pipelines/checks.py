@@ -21,11 +21,15 @@ class CheckStats:
     rules: int = 0
     failed: list[str] = field(default_factory=list)  # "<table>: <rule>"
     errors: list[str] = field(default_factory=list)
+    governance: list[str] = field(default_factory=list)  # quarantine tags and purge outcomes (D-126)
 
 
 def post_update(g: Gaia, pid: str, update_id: str) -> CheckStats:
     spec = load_spec(g, pid)
     stats = CheckStats(run_id=PIPE_PREFIX + update_id)
+    from gaia.services.pipelines import governance
+
+    stats.governance = governance.apply(g, spec, update_id)  # quarantine tags and purge (D-126)
     only = set(spec.post_update_rules)
     if not only:
         return stats

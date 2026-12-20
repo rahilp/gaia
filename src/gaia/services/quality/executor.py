@@ -14,9 +14,10 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.contracts import RuleSpec
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.masking import column_is_sensitive, mask_value
+from gaia.services.masking import Sensitivity, mask_rows
 from gaia.services.profiling import _q
 from gaia.services.quality.compiler import Compiled, RuleCompileError, compile_rule
 
@@ -76,17 +77,9 @@ def _tolerance(spec: RuleSpec) -> float:
 
 
 def _mask_samples(g: Gaia, schema: TableSchema, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for r in rows:
-        masked = {}
-        for k, v in r.items():
-            col = schema.column(k)
-            sensitive = column_is_sensitive(col, g.cfg.privacy) if col else True
-            masked[k] = (
-                None if v is None else mask_value(str(v), sensitive_column=sensitive, privacy=g.cfg.privacy)
-            )
-        out.append(masked)
-    return out
+    """Failing-row samples as stored (D-119): one sensitivity check (tags, approved meanings, names, stored
+    profile flags); a column the schema doesn't have is treated as sensitive."""
+    return mask_rows(rows, Sensitivity(g).for_schema(schema), g.cfg.privacy)
 
 
 def evaluate_asset(
@@ -114,7 +107,7 @@ def evaluate_asset(
             try:
                 ref_table = engine.table_name(AssetRef.parse(str(r.spec.params.get("ref_asset"))))
             except Exception as e:  # malformed ref_asset
-                res.error, res.passed = f"bad ref_asset: {e}", False
+                res.error, res.passed = f"bad ref_asset: {scrub_error(e)}", False
                 continue
         try:
             c = compile_rule(r.spec, schema, table, ref_table=ref_table)
@@ -166,8 +159,8 @@ def evaluate_asset(
                 res.rows_checked = int(row.get("checked") or 0)
                 res.rows_failed = int(row.get("failed") or 0)
         except Exception as e:  # a broken rule must not stop the others
-            log.warning("rule %s failed to run: %s", r.rule_id, e)
-            res.error = str(e)[:500]
+            res.error = scrub_error(e, 500)  # platform errors can quote row values (D-121)
+            log.warning("rule %s failed to run: %s", r.rule_id, res.error)
         res.fail_rate = res.rows_failed / res.rows_checked if res.rows_checked else 0.0
         if res.metric_value is None and c.kind != "freshness" and r.spec.type != "row_count_change":
             res.metric_value = round(res.fail_rate, 6)

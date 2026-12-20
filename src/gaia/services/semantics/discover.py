@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -26,10 +27,12 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.llm.gateway import AIFailed, BudgetExceeded
 from gaia.llm.templates import render
 from gaia.readers.kpi_sql import KPIObservation, extract_observations
+from gaia.readers.sql_mask import mask_sql_literals
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.context import SchemaCache
+from gaia.services.context import SchemaCache, history
 from gaia.services.mapping.candidates import cosine, dice, tokens
+from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
 from gaia.services.semantics.sql import SQLCheckError, check_measure, variant_sql
 
@@ -121,8 +124,9 @@ def collect_query_history(
 ) -> tuple[int, list[KPIObservation]]:
     seen: set[tuple[str, str | None, str | None]] = set()
     records: list[QueryRecord] = []
+    sens = Sensitivity(g)
     for aid in assets:
-        for rec in g.collector.query_history(AssetRef.parse(aid), g.cfg.context.query_history_days):
+        for rec in history(g, AssetRef.parse(aid), sens):
             key = (rec.statement_text, rec.start_time, rec.executed_by)
             if key not in seen:
                 seen.add(key)
@@ -230,7 +234,11 @@ def collect_bi(
             continue
         more, notes = measure_records(measures, assets, g.cfg.semantics.bi_table_map, fallback=fallback)
         stats.bi_notes += notes
-        obs = extract_observations([*records, *more], lookup, default_catalog=default_catalog)
+        bi = [
+            dataclasses.replace(x, statement_text=mask_sql_literals(x.statement_text))
+            for x in [*records, *more]
+        ]
+        obs = extract_observations(bi, lookup, default_catalog=default_catalog)
         for o in obs:
             o.source = source_type
         out[source_type] += [o for o in obs if o.base_asset.lower() in wanted]
@@ -253,7 +261,7 @@ def write_observations(g: Gaia, obs: list[KPIObservation], source_type: str) -> 
             {
                 "obs_id": hashlib.sha256(json.dumps([source_type, name, key]).encode()).hexdigest()[:24],
                 "source_type": source_type,
-                "source_ref": first.statement[:500],
+                "source_ref": mask_sql_literals(first.statement)[:500],
                 "raw_name": first.name,
                 "raw_expression": first.expression,
                 "normalized_json": items.dumps(
@@ -386,7 +394,9 @@ def model_context(g: Gaia, c: Cluster) -> dict[str, Any]:
         "kpi_name": c.name,
         "source_asset": c.base_asset,
         "columns": columns,
-        "variants": [{**v.as_dict(), "examples": [e[:300] for e in v.examples]} for v in c.variants],
+        "variants": [
+            {**v.as_dict(), "examples": [mask_sql_literals(e)[:300] for e in v.examples]} for v in c.variants
+        ],
     }
 
 

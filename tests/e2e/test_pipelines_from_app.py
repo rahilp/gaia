@@ -123,7 +123,7 @@ def test_review_test_deploy_and_promote_from_the_app(app) -> None:
     d = m.pipeline(PID)
     assert d["artifact"]["status"] == "proposed" and d["expectations"] and d["mode"] == "gaia"
     assert any(f.endswith(".sql") for f in m.pipeline_files(PID))
-    assert m.pipeline_export(PID)[:2] == b"PK"
+    assert m._pipeline_export(PID)[:2] == b"PK"
     assert [s.done for s in m.steps("pipelines")][:2] == [True, False]
 
     assert m.start_pipeline_job("gaia-pipe-validate", PID)

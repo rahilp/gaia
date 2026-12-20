@@ -279,3 +279,38 @@ def to_markdown(doc: dict[str, list[dict[str, Any]]]) -> str:
         out += ["| " + " | ".join(_md_cell(r.get(k)) for k in cols) + " |" for r in rows]
         out.append("")
     return "\n".join(out)
+
+
+_DOC_TABLES = (
+    ("mapping", "gaia_mappings", "mapping_id"),
+    ("map_join", "gaia_map_joins", "join_id"),
+    ("map_filter", "gaia_map_filters", "filter_id"),
+    ("map_precedence", "gaia_map_precedence", "precedence_id"),
+    ("map_artifact", "gaia_map_artifacts", "artifact_id"),
+)
+
+
+def document_items(g: Gaia, project_name: str) -> list[dict[str, Any]]:
+    """The project and every current item the document is built from, with versions (export log, D-124)."""
+    p = load_project(g, project_name)
+    pid = p.project_id
+    out: list[dict[str, Any]] = [{"type": "map_project", "id": pid, "name": p.name}]
+    for kind, table, id_col in _DOC_TABLES:
+        if not g.store.table_exists(table):
+            continue
+        for r in g.store.select(table, {"project_id": pid, "is_current": True}):
+            out.append(
+                {"type": kind, "id": r.get(id_col), "version": r.get("version"), "status": r.get("status")}
+            )
+    ref_ids = {
+        str(m["ref_table_id"])
+        for m in g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
+        if m.get("ref_table_id")
+    }
+    for rid in sorted(ref_ids):
+        ref = items.get_current(g.store, "ref_table", rid)
+        if ref is not None:
+            out.append(
+                {"type": "ref_table", "id": rid, "version": ref.get("version"), "status": ref.get("status")}
+            )
+    return out

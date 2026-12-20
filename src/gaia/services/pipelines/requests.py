@@ -11,6 +11,7 @@ from typing import Any
 
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService
@@ -140,7 +141,7 @@ def carry_out(g: Gaia, pid: str = "") -> ActStats:
             result, status = _run(g, r), "done"
             stats.done.append(r["request_id"])
         except Exception as e:  # recorded for the person who asked
-            result, status = str(e)[:500], "failed"
+            result, status = scrub_error(e, 500), "failed"
             stats.failed[r["request_id"]] = result
         g.store.update(
             TABLE,

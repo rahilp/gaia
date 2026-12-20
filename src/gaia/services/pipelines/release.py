@@ -16,6 +16,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
 from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
@@ -122,7 +123,7 @@ def _record(
         "approved_by": art.get("reviewer"),
         "deployed_at": items.now(),
         "result": result,
-        "error": error,
+        "error": scrub_error(error, 500) if error else error,  # platform errors quote row values (D-121)
         "pr_url": pr_url,
         "release_state": release_state,
     }
@@ -209,7 +210,7 @@ def deploy_dev(
     try:
         ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
     except Exception as e:
-        _record(g, art, "dev", actor=actor, result="failed", error=str(e)[:500])
+        _record(g, art, "dev", actor=actor, result="failed", error=str(e))
         raise
     ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
     _remember(g, pid, ref)
@@ -220,7 +221,9 @@ def deploy_dev(
     if out.ok:
         out.messages = reconcile(g, spec)
     else:
-        out.messages = [f"First dev run {state.lower()}: {err or 'see the pipeline event log'}"]
+        out.messages = [
+            f"First dev run {state.lower()}: {scrub_error(err) if err else 'see the pipeline event log'}"
+        ]
     _record(g, art, "dev", actor=actor, result="deployed" if out.ok else "failed", ref=ref, error=err)
     report = {
         **items.loads(art["validation_report_json"], {}),
@@ -257,7 +260,7 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
         try:
             got = int(g.engine.sql(f"SELECT count(*) AS n FROM {table}{where}")[0]["n"])
         except Exception as e:
-            out.append(f"{d.name}: couldn't count rows ({str(e)[:120]})")
+            out.append(f"{d.name}: couldn't count rows ({scrub_error(e, 120)})")
             continue
         if expected is None:
             out.append(f"{d.name}: {got:,} rows (the mapping report has no row count)")
@@ -316,7 +319,7 @@ def _deploy_prod(g: Gaia, spec: PipelineSpec, art: dict[str, Any], *, actor: str
             "prod",
         )
     except Exception as e:
-        _record(g, art, "prod", actor=actor, result="failed", error=str(e)[:500])
+        _record(g, art, "prod", actor=actor, result="failed", error=str(e))
         raise
     ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
     _remember(g, spec.pipeline_id, ref)
@@ -384,7 +387,7 @@ def _open_pr(
             body,
         )
     except Exception as e:
-        _record(g, art, "prod", actor=actor, result="failed", error=str(e)[:500])
+        _record(g, art, "prod", actor=actor, result="failed", error=str(e))
         raise
     _record(g, art, "prod", actor=actor, result="pr_opened", pr_url=url, release_state="pending")
     return ReleaseResult(

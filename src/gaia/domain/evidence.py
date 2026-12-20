@@ -24,6 +24,8 @@ SEALED_TABLES: dict[str, str] = {
     "gaia_settings": "updated_at",
     "gaia_run_events": "event_at",
     "gaia_role_history": "recorded_at",  # insert time, so a baseline row never lands in a sealed window
+    "gaia_access_log": "accessed_at",  # who saw customer values (D-123)
+    "gaia_export_log": "exported_at",  # every file that left GAIA (D-124)
 }
 # Refuse UPDATE and DELETE; also the tables that live in audit.audit_schema when it is set (D-105).
 APPEND_ONLY_TABLES: tuple[str, ...] = (*SEALED_TABLES, "gaia_audit_seals")
@@ -44,6 +46,8 @@ TIME_COLUMNS = frozenset(
         "recorded_at",
         "valid_from",
         "valid_to",
+        "accessed_at",
+        "exported_at",
     }
 )
 RETENTION_DAYS = 2190  # 6 years (HIPAA 164.316(b)(2)(i)); also in migration core/0008

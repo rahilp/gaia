@@ -71,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("dq-export")
     p.add_argument("asset")
     p.add_argument("--include-proposed", action="store_true")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p.add_argument("--groups", default="")
     p = sub.add_parser("dq-import")
     p.add_argument("file")
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
@@ -96,9 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("project")
     p.add_argument("--xlsx", help="write the Excel workbook here")
     p.add_argument("--md", help="write markdown here (default: print it)")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p.add_argument("--groups", default="")
     p = sub.add_parser("map-show")
     p.add_argument("project")
     p.add_argument("--code", action="store_true")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p.add_argument("--groups", default="")
     # Semantics (spec 11)
     sub.add_parser("kpi-discover", help="find KPI variants in query history and metric views")
     p = sub.add_parser("kpi-show", help="KPI candidates, or one candidate's variants side by side")
@@ -152,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     p = sub.add_parser("dq-export-dqx", help="approved rules as Databricks Labs DQX checks (YAML)")
     p.add_argument("asset")
+    p.add_argument("--as", dest="actor", default="", help=AS_HELP)
+    p.add_argument("--groups", default="")
     p = sub.add_parser("app", help="run the review app locally (Streamlit) against this config")
     p.add_argument("--port", default="8501")
     q = sub.add_parser("queue")
@@ -177,9 +185,9 @@ def main(argv: list[str] | None = None) -> int:
         from gaia.adapters.databricks.grants import grant_script
         from gaia.domain.config import load_config
 
-        print(
-            grant_script(load_config(args.config), args.principal, app_principal=args.app_principal), end=""
-        )
+        text = grant_script(load_config(args.config), args.principal, app_principal=args.app_principal)
+        print(text, end="")
+        _log_grants_best_effort(args, text)
         return 0
     if args.cmd == "app":
         return _run_app(args)
@@ -222,6 +230,104 @@ def main(argv: list[str] | None = None) -> int:
                 return 3
 
 
+def _log_grants_best_effort(args: argparse.Namespace, text: str) -> None:
+    """The plain ``gaia grants`` runs before GAIA's state may exist: log the export if it can (D-124)."""
+    from gaia.domain import audit_context, load_config
+    from gaia.services import access_log, identity
+
+    try:
+        cfg = load_config(args.config)
+        if cfg.adapter == "local" and not (args.state and Path(args.state).exists()):
+            raise FileNotFoundError(args.state)
+        from gaia.factory import build_from_args
+
+        g = build_from_args(args)
+        rid = audit_context.new_id()
+        with audit_context.bind(channel="cli", request_id=rid, correlation_id=rid):
+            ident = identity.cli_identity(g, "", "", needs_person=False)
+            with audit_context.bind(auth_method=ident.auth_method, principal=ident.actor.name):
+                if not g.store.table_exists(access_log.EXPORT_LOG):
+                    raise FileNotFoundError(access_log.EXPORT_LOG)
+                access_log.record_export(
+                    g.store,
+                    ident.actor,
+                    what="grant_script",
+                    fmt="sql",
+                    file_name="(stdout)",
+                    content=text,
+                    items_=[{"type": "config", "principal": args.principal}],
+                    includes_values=False,
+                    destination="stdout",
+                    strict=False,
+                )
+    except Exception:
+        print("note: this export is not logged: no GAIA state yet.", file=sys.stderr)
+
+
+def _require_values(g: Any, actor: Actor, assets: list[str | None], entity_type: str, entity_id: str) -> None:
+    """Files that carry customer values need data_viewer, engineer, owner or admin (D-125)."""
+    from gaia.services import access
+    from gaia.services.review import ReviewService
+
+    rv = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains)
+    for a in assets or [None]:
+        if not access.can_view_values(rv.roles_for(actor, a)):
+            raise access.deny(
+                g.store,
+                actor,
+                action="export_values",
+                required=access.VALUES_REQUIRED,
+                message=f"this export holds values from {a or 'customer tables'}: it needs the "
+                f"{access.VALUES_REQUIRED} role (locally: --as and --groups)",
+                entity_type=entity_type,
+                entity_id=entity_id,
+            )
+
+
+def _emit(
+    g: Any,
+    actor: Actor,
+    content: bytes | str,
+    *,
+    what: str,
+    fmt: str,
+    items_: list[dict[str, Any]],
+    includes_values: bool,
+    path: str | None = None,
+) -> None:
+    """Write ``content`` to ``path`` (or stdout) and log it with the sha256 of exactly those bytes (D-124)."""
+    from gaia.services import access_log
+
+    data, _ = access_log.fingerprint(content)
+    access_log.record_export(
+        g.store,
+        actor,
+        what=what,
+        fmt=fmt,
+        file_name=Path(path).name if path else "(stdout)",
+        content=data,
+        items_=items_,
+        includes_values=includes_values,
+        destination=f"file:{path}" if path else "stdout",
+    )
+    if path:
+        Path(path).write_bytes(data)
+    else:
+        sys.stdout.write(data.decode("utf-8"))
+        sys.stdout.flush()
+
+
+def _rule_items(g: Any, asset: str, include_proposed: bool) -> list[dict[str, Any]]:
+    from gaia.services.quality.rules import runnable_rules
+
+    rows = (
+        g.store.select("gaia_dq_rules", {"asset_id": asset, "is_current": True})
+        if include_proposed
+        else runnable_rules(g.store, asset)
+    )
+    return [{"type": "dq_rule", "id": r["rule_id"], "version": r.get("version")} for r in rows]
+
+
 def _roles(g: Any, actor: Actor) -> list[str] | None:
     if not g.store.table_exists("gaia_roles"):
         return None
@@ -252,15 +358,24 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
     elif args.cmd.startswith("audit-"):
         return _audit(g, args)
     elif args.cmd == "grants":
-        return _grants_inspect(g, args)
+        return _grants_inspect(g, args, actor)
     elif args.cmd == "dq-export-dqx":
         from gaia.services.quality.dqx import export_dqx
 
-        print(export_dqx(g, args.asset), end="")
+        _require_values(g, actor, [args.asset], "asset", args.asset)
+        _emit(
+            g,
+            actor,
+            export_dqx(g, args.asset),
+            what="dqx_checks",
+            fmt="yaml",
+            items_=_rule_items(g, args.asset, False),
+            includes_values=True,
+        )
     elif args.cmd.startswith("dq-"):
-        return _quality(g, args)
+        return _quality(g, args, actor)
     elif args.cmd.startswith("map-"):
-        return _mapping(g, args)
+        return _mapping(g, args, actor)
     elif args.cmd.startswith(("kpi-", "glossary")):
         return _semantics(g, args)
     else:
@@ -423,7 +538,7 @@ def _semantics(g: Any, args: argparse.Namespace) -> int:
     return 0
 
 
-def _mapping(g: Any, args: argparse.Namespace) -> int:
+def _mapping(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> int:
     from gaia.jobs import mapping as mjobs
     from gaia.services.mapping.project import create_project, load_project
 
@@ -440,15 +555,20 @@ def _mapping(g: Any, args: argparse.Namespace) -> int:
     elif args.cmd == "map-codegen":
         _print(mjobs.job_codegen(g, projects=args.project))
     elif args.cmd == "map-export":
-        from gaia.services.mapping.export import document, to_markdown, to_xlsx
+        from gaia.services.mapping.export import document, document_items, to_markdown, to_xlsx
 
+        who = actor or Actor(name=args.actor or "")
+        p = load_project(g, args.project)
+        _require_values(g, who, list(p.sources), "map_project", p.project_id)
         doc = document(g, args.project)
+        its = document_items(g, args.project)
+        kw: dict[str, Any] = {"what": "mapping_document", "items_": its, "includes_values": True}
         if args.xlsx:
-            Path(args.xlsx).write_bytes(to_xlsx(doc))
+            _emit(g, who, to_xlsx(doc), fmt="xlsx", path=args.xlsx, **kw)
         if args.md:
-            Path(args.md).write_text(to_markdown(doc))
+            _emit(g, who, to_markdown(doc), fmt="md", path=args.md, **kw)
         elif not args.xlsx:
-            print(to_markdown(doc))
+            _emit(g, who, to_markdown(doc) + "\n", fmt="md", **kw)
     elif args.cmd == "map-show":
         p = load_project(g, args.project)
         print(f"{p.name}: target {p.entity} from {', '.join(p.sources)}")
@@ -465,12 +585,22 @@ def _mapping(g: Any, args: argparse.Namespace) -> int:
             print(
                 f"  code  {a['status']:<11} validation {a['validation_status']} -> {a['target_object']} ({a['write_mode']})"
             )
-            if args.code:
-                print(a["code"])
+            if args.code:  # generated code embeds code lists (CODE_MAP CASE): an export of values
+                who = actor or Actor(name=args.actor or "")
+                _require_values(g, who, list(p.sources), "map_artifact", str(a["artifact_id"]))
+                _emit(
+                    g,
+                    who,
+                    str(a["code"]) + "\n",
+                    what="map_code",
+                    fmt="sql",
+                    items_=[{"type": "map_artifact", "id": a["artifact_id"], "version": a.get("version")}],
+                    includes_values=True,
+                )
     return 0
 
 
-def _quality(g: Any, args: argparse.Namespace) -> int:
+def _quality(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> int:
     from gaia.jobs import quality as qjobs
     from gaia.services.quality import drafting
     from gaia.services.quality.monitor import set_incident_status
@@ -490,7 +620,17 @@ def _quality(g: Any, args: argparse.Namespace) -> int:
             return 2
         print(report.summary())
     elif args.cmd == "dq-export":
-        print(drafting.export_yaml(g, args.asset, include_proposed=args.include_proposed), end="")
+        who = actor or Actor(name=args.actor or "")
+        _require_values(g, who, [args.asset], "asset", args.asset)
+        _emit(
+            g,
+            who,
+            drafting.export_yaml(g, args.asset, include_proposed=args.include_proposed),
+            what="dq_rules",
+            fmt="yaml",
+            items_=_rule_items(g, args.asset, args.include_proposed),
+            includes_values=True,
+        )
     elif args.cmd == "dq-import":
         _print(drafting.import_yaml(g, Path(args.file).read_text(), args.actor))
     elif args.cmd == "dq-scores":
@@ -516,7 +656,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-def _grants_inspect(g: Any, args: argparse.Namespace) -> int:
+def _grants_inspect(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> int:
     """Governed mode with live grants: SHOW GRANTS on each in-scope schema or catalog (Databricks only)."""
     from gaia.adapters.databricks.grants import grant_script, scope_targets
     from gaia.adapters.databricks.sql import quote_name
@@ -538,8 +678,38 @@ def _grants_inspect(g: Any, args: argparse.Namespace) -> int:
             (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
             for r in rows
         ]
-    print(
-        grant_script(g.cfg, args.principal, app_principal=args.app_principal, current_grants=current), end=""
+    state_rows = runner.query(f"SHOW GRANTS ON SCHEMA {quote_name(g.cfg.state.catalog, g.cfg.state.schema_)}")
+    state_grants = [
+        (r.get("Principal") or r.get("principal"), r.get("ActionType") or r.get("action_type"))
+        for r in state_rows
+    ]
+    from gaia.services import access_log
+    from gaia.services.pipelines.governance import quarantine_tables
+
+    try:
+        quarantine = quarantine_tables(g) if g.store.table_exists("gaia_pipelines") else []
+    except Exception:
+        quarantine = []
+    text = grant_script(
+        g.cfg,
+        args.principal,
+        app_principal=args.app_principal,
+        current_grants=current,
+        quarantine=quarantine,
+        state_grants=state_grants,
+    )
+    print(text, end="")
+    access_log.record_export(
+        g.store,
+        actor or g.runtime.current_principal(),
+        what="grant_script",
+        fmt="sql",
+        file_name="(stdout)",
+        content=text,
+        items_=[{"type": "config", "principal": args.principal}],
+        includes_values=False,
+        destination="stdout",
+        strict=False,
     )
     return 0
 

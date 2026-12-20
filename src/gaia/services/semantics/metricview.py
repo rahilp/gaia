@@ -17,6 +17,7 @@ import yaml
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.publish import PUBLISHER, PublishStats, resolve_drift, text_hash
@@ -256,7 +257,7 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         got = g.publisher.measure_value(view, measure_name(str(row["name"])))
         want = measure_value(g, str(row["source_asset"]), str(row["expression_sql"]))
     except Exception as e:
-        return _fail(g, row, stats, str(e))
+        return _fail(g, row, stats, scrub_error(e))
     if not _close(got, want):
         return _fail(g, row, stats, f"metric view returns {got}, the certified SQL returns {want}")
     entry = measure_entry(row)

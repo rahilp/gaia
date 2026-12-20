@@ -13,6 +13,7 @@ from typing import Any
 
 from gaia.domain.enums import ActorType
 from gaia.domain.pipelines import DeployedRef, PipelineEvent, PipelineSpec, UpdateStatus
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import cost
@@ -121,7 +122,7 @@ def _record(
         "rows_quarantined": sum(v["rows"] for k, v in datasets.items() if k in quarantine),
         "cost_estimate": round(est["dbu_per_update"] * est["dbu_price"], 4),
         "cost_measured": 0,
-        "error": st.error or (errors[0] if errors else None),
+        "error": scrub_error(st.error or (errors[0] if errors else None)) or None,  # D-121
         "harvested_at": items.now(),
     }
     g.store.insert("gaia_pipeline_runs", [row])

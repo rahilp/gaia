@@ -19,6 +19,7 @@ from typing import Any, TypeVar
 
 from gaia.domain import audit_context
 from gaia.domain.enums import ActorType
+from gaia.domain.scrub import scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.discovery import discover, profile_assets, setup_module
@@ -137,7 +138,7 @@ def run_job(
             result = fn(run_id)
         except Exception as e:
             access.note_unaudited(g.store, ctx.principal or actor, e, action=job)
-            tail = "".join(traceback.format_exception(e))
+            tail = scrub_error("".join(traceback.format_exception(e)))  # errors can quote row values (D-121)
             n = g.store.update(
                 "gaia_runs",
                 {"status": "failed", "ended_at": items.now(), "error": tail[-4000:]},
@@ -154,6 +155,8 @@ def run_job(
             )
             raise
         stats = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result  # type: ignore[arg-type]
+        if isinstance(stats, dict) and isinstance(stats.get("errors"), list):
+            stats["errors"] = [scrub_error(str(x)) for x in stats["errors"]]
         n = g.store.update(
             "gaia_runs",
             {"status": "succeeded", "ended_at": items.now(), "stats_json": json.dumps(stats, default=str)},
@@ -325,7 +328,7 @@ def job_teardown(
             try:
                 uninstall_module(g, module)
             except Exception as e:
-                _log("purge_failed", {"stage": "uninstall", "error": str(e)[:1000]})
+                _log("purge_failed", {"stage": "uninstall", "error": scrub_error(e, 1000)})
                 raise
             # purge_module writes its own outcome rows (archive, purge or purge_failed)
             archived = retention.purge_module(g, module, actor=actor, reason=reason, tables=tables)

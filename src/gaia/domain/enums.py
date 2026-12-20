@@ -28,6 +28,7 @@ class Role(StrEnum):
     ENGINEER = "engineer"
     OWNER = "owner"
     VIEWER = "viewer"
+    DATA_VIEWER = "data_viewer"  # may see sample values without engineer or owner rights (D-125)
 
 
 class ActorType(StrEnum):

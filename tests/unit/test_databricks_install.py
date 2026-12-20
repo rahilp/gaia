@@ -307,3 +307,14 @@ def test_databricks_0009_role_history_is_append_only() -> None:
     line = next(x for x in text.splitlines() if "gaia_role_history SET TBLPROPERTIES" in x)
     assert "'delta.appendOnly' = 'true'" in line
     assert "'delta.logRetentionDuration' = 'interval 2190 days'" in line
+
+
+def test_databricks_0010_access_and_export_logs_are_retained() -> None:
+    import conftest
+
+    text = (conftest.ROOT / "src/gaia/migrations/databricks/core/0010_access_export_log.sql").read_text()
+    for t in ("gaia_access_log", "gaia_export_log"):
+        line = next(x for x in text.splitlines() if f"{t} SET TBLPROPERTIES" in x)
+        assert "'delta.appendOnly' = 'true'" in line
+        assert "'delta.logRetentionDuration' = 'interval 2190 days'" in line
+        assert "'delta.deletedFileRetentionDuration' = 'interval 2190 days'" in line

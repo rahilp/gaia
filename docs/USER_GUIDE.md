@@ -256,11 +256,13 @@ report shows how much they added up to, so a difference has an explanation. Anyt
 the checks, and code that failed its checks can't be approved. You'll find the report under each table in
 **Approve and build**.
 
-**Mapping document.** In **Approve and build**, **Prepare the mapping document** builds the source-to-target
+**Mapping document.** In **Approve and build**, **Download Excel** and **Download markdown** build the source-to-target
 spec for sign-off, as Excel or markdown. It has one row per target column (sources, transform in plain
 English and SQL, business rules, default, null policy, owner, status, approver), and sheets for joins,
 filters, precedence, aggregation, reference tables, business rules and the last validation. From the
-command line: `gaia map-export <project> --xlsx mapping.xlsx --md mapping.md`.
+command line: `gaia map-export <project> --xlsx mapping.xlsx --md mapping.md` (locally add `--as you@x --groups
+<engineer group>`; the document holds code values, so it needs the data_viewer, engineer, owner or admin role).
+Every download and export is logged with a fingerprint of the file (D-124).
 
 **When a source table changes.** Each time Gaia proposes a project, it remembers the source columns it
 used. If Core later finds a source's schema changed, the next proposal lists what was removed, added or

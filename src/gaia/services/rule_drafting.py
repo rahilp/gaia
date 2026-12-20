@@ -23,7 +23,8 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.business_rules import propose_rule, rule_id_for
 from gaia.services.container import Gaia
-from gaia.services.context import SchemaCache
+from gaia.services.context import SchemaCache, history
+from gaia.services.masking import Sensitivity
 
 log = logging.getLogger(__name__)
 PURPOSE = "business_rules"
@@ -63,13 +64,14 @@ def _columns(g: Gaia, assets: list[str]) -> list[dict[str, Any]]:
 def repeated_logic(g: Gaia, assets: list[str], min_repeats: int = MIN_REPEATS) -> list[dict[str, Any]]:
     """Predicates and CASE expressions written again and again in query history, most frequent first."""
     schemas = SchemaCache(g)
+    sens = Sensitivity(g)
     seen: Counter[str] = Counter()
     where: dict[str, str] = {}
     for aid in assets:
         ref = AssetRef.parse(aid)
         schema = schemas.get(aid)
         cols = {c.name.lower() for c in schema.columns} if schema else set()
-        for rec in g.collector.query_history(ref, g.cfg.context.query_history_days):
+        for rec in history(g, ref, sens):
             try:
                 tree = sqlglot.parse_one(rec.statement_text, read="databricks")
             except sqlglot.errors.ParseError:

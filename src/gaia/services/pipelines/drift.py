@@ -45,7 +45,8 @@ def approved_artifact(g: Gaia, pid: str) -> dict[str, Any] | None:
 
 
 def _code(files: dict[str, str]) -> dict[str, str]:
-    return {k: v for k, v in files.items() if k.startswith("transformations/")}
+    # governance/ is reviewed and hashed with the code (D-126), so it is compared too
+    return {k: v for k, v in files.items() if k.startswith(("transformations/", "governance/"))}
 
 
 def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:

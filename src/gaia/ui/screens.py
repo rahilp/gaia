@@ -21,6 +21,7 @@ from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
@@ -277,16 +278,47 @@ BUSY = {
 }
 
 
+def _err(e: BaseException | str) -> str:
+    """Error text as shown: data values stripped (D-121)."""
+    return scrub_error(e)
+
+
+def _download(
+    target: Any,
+    label: str,
+    make: Any,
+    file_name: str,
+    mime: str,
+    *,
+    key: str,
+    disabled_reason: str | None = None,
+    **kw: Any,
+) -> None:
+    """A download whose bytes are built and logged only when clicked (D-124): ``make`` runs in Streamlit's
+    deferred-download call, so the export row's sha256 is of exactly the bytes served."""
+    target.download_button(
+        label,
+        data=make,
+        file_name=file_name,
+        mime=mime,
+        key=key,
+        on_click="ignore",
+        disabled=bool(disabled_reason),
+        help=disabled_reason or kw.pop("help", None),
+        **kw,
+    )
+
+
 def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Run an action under a spinner and report the outcome."""
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             out = fn(*args, **kwargs)
     except (PermissionDenied, PermissionError) as e:
-        st.error(f"Not allowed: {e}")
+        st.error(f"Not allowed: {_err(e)}")
         return None
     except (ValueError, KeyError) as e:
-        st.error(str(e))
+        st.error(_err(e))
         return None
     st.success("Done.")
     return out
@@ -643,28 +675,32 @@ def _reconciliation(report: dict[str, Any]) -> None:
 
 
 def _mapping_document(m: AppModel, pid: str, name: str) -> None:
-    """Spec 10.8 #16: the source-to-target spec for sign-off, built on request."""
-    ss = st.session_state
-    if st.button("Prepare the mapping document", icon=":material/description:", key=f"mdoc_{pid}"):
-        ss[f"mdoc_{pid}"] = _guard(m.mapping_document, pid)
-    doc = ss.get(f"mdoc_{pid}")
-    if doc:
-        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
-        c = st.columns(2)
-        c[0].download_button(
-            "Download Excel",
-            doc[0],
-            file_name=f"{safe}_mapping.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key=f"mdoc_x_{pid}",
-        )
-        c[1].download_button(
-            "Download markdown",
-            doc[1],
-            file_name=f"{safe}_mapping.md",
-            mime="text/markdown",
-            key=f"mdoc_m_{pid}",
-        )
+    """Spec 10.8 #16: the source-to-target spec for sign-off, built and logged when downloaded (D-124)."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "mapping"
+    reason = (
+        None
+        if m.can_download_values(m.project_sources(pid))
+        else "The document holds values from the source tables: it needs the data_viewer, engineer, owner or admin role."
+    )
+    c = st.columns(2)
+    _download(
+        c[0],
+        "Download Excel",
+        lambda: m.download_mapping_document(pid, "xlsx"),
+        f"{safe}_mapping.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=f"mdoc_x_{pid}",
+        disabled_reason=reason,
+    )
+    _download(
+        c[1],
+        "Download markdown",
+        lambda: m.download_mapping_document(pid, "md"),
+        f"{safe}_mapping.md",
+        "text/markdown",
+        key=f"mdoc_m_{pid}",
+        disabled_reason=reason,
+    )
 
 
 def _runs_table(rows: list[dict[str, Any]]) -> None:
@@ -843,6 +879,12 @@ def _field_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str,
     return edits if ok else None
 
 
+def _editable(d: dict[str, Any]) -> list[str]:
+    """Editable fields minus those shown masked (saving them would store the masks)."""
+    locked = set(d.get("locked_fields") or ())
+    return [f for f in d["editable"] if f not in locked]
+
+
 def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str:
     """What is being reviewed, in words: for a column meaning, the column itself."""
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
@@ -962,7 +1004,7 @@ def review_item() -> None:
     try:
         d = m.item(item_type, item_id)
     except KeyError as e:
-        st.error(str(e))
+        st.error(_err(e))
         return
     row = d["row"]
     st.subheader(_item_heading(item_type, row, d["asset"]))
@@ -1015,6 +1057,16 @@ def review_item() -> None:
     if d.get("alternatives"):
         st.markdown("**Alternatives**")
         _table(_df(d["alternatives"]), hide_index=True)
+    if d.get("values_withheld"):
+        st.info(d["values_withheld"], icon=":material/visibility_off:")
+    if d.get("code_withheld"):
+        st.info(d["code_withheld"], icon=":material/visibility_off:")
+    if d.get("locked_fields"):
+        st.caption(
+            "Masked fields can't be edited here: "
+            + ", ".join(FIELD_LABELS.get(f, f) for f in d["locked_fields"])
+            + "."
+        )
     if d.get("samples"):
         st.markdown("**Sample values (masked)**")
         _table(_df(d["samples"]), hide_index=True)
@@ -1060,7 +1112,7 @@ def review_item() -> None:
             f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
         )
     if row["status"] not in ("proposed", "needs_owner"):
-        _decided(m, item_type, item_id, row, list(d["editable"]))
+        _decided(m, item_type, item_id, row, _editable(d))
         return
     st.divider()
     note = st.text_input("Note (optional)")
@@ -1078,7 +1130,7 @@ def review_item() -> None:
     if a.button("Approve", type="primary"):
         _guard(m.approve, item_type, item_id, note=note or None)
     with b.popover("Edit and approve"):
-        edits = _field_editor(row, list(d["editable"]), f"edit_{item_id}")
+        edits = _field_editor(row, _editable(d), f"edit_{item_id}")
         if st.button("Save and approve", type="primary", disabled=edits is None):
             _guard(m.approve, item_type, item_id, note=note or None, edits=edits)
     with c2.popover("Reject"):
@@ -1134,12 +1186,17 @@ def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
     with st.container(height=440, border=False):
         st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
     if pid:
-        st.download_button(
+        _download(
+            st,
             "Download the bundle (.zip)",
-            m.pipeline_export(pid),
-            file_name=f"{pid.split(':')[-1]}.zip",
+            lambda: m.download_pipeline_bundle(pid),
+            f"{pid.split(':')[-1]}.zip",
+            "application/zip",
             icon=":material/download:",
             key=f"pzip_{key}",
+            disabled_reason=None
+            if m.can_download_values()
+            else "The bundle can hold code values: it needs the data_viewer, engineer, owner or admin role.",
         )
 
 
@@ -1155,6 +1212,13 @@ def _code_tabs(m: Any, pid: str, files: dict[str, str], diff: str, *, key: str) 
 def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) -> None:
     """Translations of a reference table; an edit becomes a new version for review."""
     vals = ref["values"]
+    if ref.get("withheld"):
+        w = ref["withheld"]
+        st.markdown("**Translations**")
+        st.caption(
+            f"{w['codes']} codes, {w['untranslated']} with no translation. The codes themselves are hidden."
+        )
+        return
     missing = [v["source_code"] for v in vals if not v.get("target_value")]
     st.markdown("**Translations**")
     if ref["used_by"]:
@@ -1189,7 +1253,7 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
                 st.toast("Saved. The new version is waiting for review.")
                 st.rerun()
             except (ValueError, PermissionError) as ex:
-                st.error(str(ex))
+                st.error(_err(ex))
 
 
 def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) -> None:
@@ -1766,7 +1830,7 @@ def _start(m: Any, job: str, label: str) -> None:
         with st.spinner(f"Starting {label}…"):
             run_id = m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
-        st.error(str(e))
+        st.error(_err(e))
         return
     if run_id:
         st.success(f"Started: {label}. It runs in the background; see Recent runs on the Run screen.")
@@ -1983,7 +2047,14 @@ def _new_mapping_project(m: AppModel) -> None:
                 st.warning(w.message, icon=":material/key:")
     with paste, st.expander("The target as YAML (what the builder holds now)"):
         st.code(text, language="yaml")
-        st.download_button("Download", text, file_name=f"{target or 'target'}.yaml", key="np_dl")
+        _download(
+            st,
+            "Download",
+            lambda: m.download_text("target_yaml", "yaml", f"{target or 'target'}.yaml", text),
+            f"{target or 'target'}.yaml",
+            "text/yaml",
+            key="np_dl",
+        )
     st.markdown("**Where it will be created**")
     location_ok = True
     try:
@@ -2003,7 +2074,7 @@ def _new_mapping_project(m: AppModel) -> None:
         pass
     except ValueError as e:
         location_ok = False
-        st.error(str(e), icon=":material/block:")
+        st.error(_err(e), icon=":material/block:")
     missing = []
     if not name.strip():
         missing.append("a project name")
@@ -2560,7 +2631,7 @@ def _last_run_line(m: AppModel, job: str) -> None:
     )
     if r["status"] == "failed" and r.get("error"):
         with st.expander("What went wrong"):
-            st.code(str(r["error"])[-1500:])
+            st.code(_err(str(r["error"]))[-1500:])
 
 
 def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
@@ -2836,17 +2907,28 @@ def _rule_files(m: AppModel) -> None:
             proposed = c[1].checkbox("Include rules still in review", key="rf_p")
             d = st.container(horizontal=True, gap="small")
             name = asset.split(".")[-1]
-            d.download_button(
+            reason = (
+                None
+                if m.can_download_values([asset])
+                else "Rule files can hold values from the table: they need the data_viewer, engineer, owner or admin role."
+            )
+            _download(
+                d,
                 "Download rules (YAML)",
-                m.export_rules(asset, proposed),
+                lambda: m.download_rules(asset, proposed),
                 f"{name}.rules.yaml",
                 "text/yaml",
+                key=f"rf_dl_{asset}_{proposed}",
+                disabled_reason=reason,
             )
-            d.download_button(
+            _download(
+                d,
                 "Download as DQX checks",
-                m.export_dqx(asset),
+                lambda: m.download_dqx(asset),
                 f"{name}.dqx.yaml",
                 "text/yaml",
+                key=f"rf_dqx_{asset}",
+                disabled_reason=reason,
                 help="Databricks Labs DQX format, approved rules only.",
             )
         else:
@@ -3204,7 +3286,7 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         )
         st.error(k["reason"], icon=":material/error:")
         with st.expander("Technical details"):
-            st.code(str(k["publish_error"])[:4000], language=None)
+            st.code(_err(str(k["publish_error"]))[:4000], language=None)
         fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
         with fix:
             _kpi_form(m, k, "fix", "Save and publish again")
@@ -3402,7 +3484,7 @@ def _settings_form(
             st.session_state[f"errs_{key}"] = e.fields or {"_": str(e)}
             st.rerun()
         except (PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
         else:
             st.session_state.pop(f"errs_{key}", None)
             st.toast(f"{title} saved. Jobs use it from their next run.")
@@ -3545,7 +3627,15 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
         )
         script = m.grant_script(p["new_patterns"])
         st.code(script, language="sql")
-        st.download_button("Download grants", script, "gaia_scope_grants.sql", "text/plain")
+        pats = list(p["new_patterns"])
+        _download(
+            st,
+            "Download grants",
+            lambda: m.download_grant_script(pats),
+            "gaia_scope_grants.sql",
+            "text/plain",
+            key="scope_grants_dl",
+        )
     note = st.text_input("Note (optional)", key="note_scope", placeholder="Why this change")
     if st.button("Save scope", type="primary") and _guard(m.save_scope, inc, exc, note) is not None:
         _reload()
@@ -3750,7 +3840,7 @@ def _owners_tab(m: Any) -> None:
         except settings_svc.SettingsError as e:
             st.error("Check the domains: " + "; ".join(e.fields.values() or [str(e)]))
         except (PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
         else:
             st.success(f"Saved. {moved} waiting decision(s) moved to their stewards." if moved else "Saved.")
     if o["uncovered"]:
@@ -4282,7 +4372,14 @@ def settings() -> None:
         )
         script = m.grant_script()
         st.code(script, language="sql")
-        st.download_button("Download grant script", script, "gaia_grants.sql", "text/plain")
+        _download(
+            st,
+            "Download grant script",
+            m.download_grant_script,
+            "gaia_grants.sql",
+            "text/plain",
+            key="grants_dl",
+        )
     with tabs[12]:
         _history_tab(m)
 
@@ -4357,7 +4454,7 @@ def _pipe_job(
             with st.spinner(f"Starting {label.lower()}…"):
                 run_id = m.start_pipeline_job(job, pid)
         except (PermissionDenied, PermissionError, ValueError) as e:
-            st.error(str(e))
+            st.error(_err(e))
             return
         if run_id:
             st.success(f"Started: {label}. It runs in the background; press Refresh in a minute.")
@@ -4372,7 +4469,7 @@ def _pipe_request(m: AppModel, pid: str, kind: str, params: dict[str, Any], done
         with st.spinner("Recording your approval…"):
             run_id = m.request_pipeline_action(pid, kind, params)
     except Exception as e:  # role and state checks explain themselves
-        st.error(str(e))
+        st.error(_err(e))
         return
     if run_id:
         _done(done)
@@ -4469,10 +4566,13 @@ def pipelines_screen() -> None:
         diff_tab, code_tab, checks_tab, sched_tab = st.tabs(
             ["What changed", "Code", "Checks", "Schedule and cost"]
         )
+        code = m.pipeline_code(pid)
+        if code["withheld"]:
+            st.info(code["withheld"], icon=":material/visibility_off:")
         with diff_tab:
-            _diff_view(str(art.get("diff_text") or "") if art else "")
+            _diff_view(code["diff"])
         with code_tab:
-            _files_view(m, pid, m.pipeline_files(pid), key=pid)
+            _files_view(m, pid, code["files"], key=pid)
         with checks_tab:
             st.caption(
                 "Rows that break an error-level rule are kept aside in a quarantine table by default, so data "
@@ -4788,7 +4888,7 @@ def main() -> None:
         m = _model()
     except PermissionError as e:  # no signed-in user
         st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
-        st.error(str(e))
+        st.error(_err(e))
         with contextlib.suppress(Exception):  # logging must not hide the message
             _signin_denied(_gaia(), _session_id(), str(e))
         return
@@ -4804,7 +4904,7 @@ def _page(m: AppModel) -> None:
         visible = set(m.screens())
     except PermissionError as e:
         st.markdown(f'<div class="gaia-brand">{brand.mark(40)}</div>', unsafe_allow_html=True)
-        st.error(str(e))
+        st.error(_err(e))
         return
     _sidebar(m)
     nav: dict[str, list[Any]] = {}

@@ -15,6 +15,7 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
@@ -194,6 +195,7 @@ def infer_table(
         for r in current.values()
         if r["status"] in APPROVED
     }
+    verdicts = Sensitivity(g).for_schema(packet.schema_)
     size = max(1, cfg.llm.max_columns_per_call)
     table_named = False
     for i in range(0, len(todo), size):
@@ -201,7 +203,7 @@ def infer_table(
         if budget_exhausted:
             _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, "token budget reached", stats)
             continue
-        ctx = prompt_context(packet, cfg.privacy, batch, approved_types)
+        ctx = prompt_context(packet, cfg.privacy, batch, approved_types, verdicts)
         prompt = render(PURPOSE, ctx)
         try:
             resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
@@ -263,7 +265,12 @@ def _name_only(
         if r["status"] in APPROVED
     }
     cols = [c.name for c in packet.schema_.columns][: max(1, g.cfg.llm.max_columns_per_call)]
-    prompt = render(PURPOSE, prompt_context(packet, g.cfg.privacy, cols, approved_types))
+    prompt = render(
+        PURPOSE,
+        prompt_context(
+            packet, g.cfg.privacy, cols, approved_types, Sensitivity(g).for_schema(packet.schema_)
+        ),
+    )
     try:
         resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
         stats.llm_calls += 1

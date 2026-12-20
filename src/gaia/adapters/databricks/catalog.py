@@ -14,6 +14,7 @@ from typing import Any
 from gaia.adapters.base import QueryRecord, Row
 from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
 from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+from gaia.readers.sql_mask import mask_sql_literals
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +229,8 @@ class DatabricksContextCollector:
             text = r.get("statement_text") or ""
             if not text or text.strip() == REDACTED:
                 continue
-            out.append(QueryRecord(text, r.get("executed_by"), r.get("start_time")))
+            # literals masked before the text leaves the adapter (D-120); services re-mask with tags/meanings
+            out.append(QueryRecord(mask_sql_literals(text), r.get("executed_by"), r.get("start_time")))
         return out
 
     def neighbors(self, asset: AssetRef) -> list[AssetRef]:

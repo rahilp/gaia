@@ -14,6 +14,7 @@ from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import load_project, source_meanings
@@ -229,12 +230,12 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
     except Exception as e:
         g.store.update(
             "gaia_map_artifacts",
-            {"publish_error": str(e)[:1000]},
+            {"publish_error": scrub_error(e, 1000)},
             {"artifact_id": row["artifact_id"], "version": row["version"]},
         )
         if stats is not None:
             stats.failed += 1
-            stats.errors.append(f"{row['target_object']}: {e}")
+            stats.errors.append(f"{row['target_object']}: {scrub_error(e, 500)}")
         return row
     owner = next(
         (

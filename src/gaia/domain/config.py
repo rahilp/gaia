@@ -61,7 +61,17 @@ class PrivacyConfig(BaseModel):
     max_sample_values: int = Field(default=20, le=20)
     max_value_chars: int = 200
     mask_pii: bool = True
-    honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive"])
+    # Tag keys or values that mark a column sensitive; class.* and gaia_pii are always honored (D-118).
+    honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive", "phi"])
+    # Group that may read GAIA's PHI copies (quarantine tables, GAIA's schema): grant script sections 1c, 8.
+    data_viewer_group: str = ""
+
+    @field_validator("data_viewer_group")
+    @classmethod
+    def _no_backticks(cls, v: str) -> str:
+        if "`" in v:
+            raise ValueError("privacy.data_viewer_group can't contain backticks")
+        return v.strip()
 
 
 class ReviewConfig(BaseModel):
@@ -165,6 +175,8 @@ class PipelinesConfig(BaseModel):
     error_action: Literal["quarantine", "drop", "fail", "warn"] = "quarantine"  # decision 2
     # sql_job: every target loads through SQL job tasks (a jobs-first customer). Existing tables always do.
     style: Literal["sdp", "sql_job"] = "sdp"
+    # Quarantine tables hold whole failing rows (PHI): Delta retention and purge after this many days (D-126).
+    quarantine_retention_days: int = Field(default=30, ge=1, le=2190)
     external_sources: list[ExternalSource] = Field(default_factory=list)
     file_drops: list[FileDrop] = Field(default_factory=list)
 
@@ -314,7 +326,7 @@ class OwnershipConfig(BaseModel):
 
 class RoleGrant(BaseModel):
     principal: str
-    role: Literal["admin", "engineer", "owner", "viewer"]
+    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer"]
     scope: str = "*"
 
 

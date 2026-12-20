@@ -13,6 +13,7 @@ from gaia.adapters.base import QueryRecord
 from gaia.adapters.local.engine import LocalSparkEngine
 from gaia.adapters.local.platform import LocalPlatform
 from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+from gaia.readers.sql_mask import mask_sql_literals
 
 
 class LocalContextCollector:
@@ -77,7 +78,7 @@ class LocalContextCollector:
             ts = q.get("start_time")
             if ts and datetime.fromisoformat(ts) < since:
                 continue
-            out.append(QueryRecord(q["statement_text"], q.get("executed_by"), ts))
+            out.append(QueryRecord(mask_sql_literals(q["statement_text"]), q.get("executed_by"), ts))  # D-120
         return out
 
     def primary_key(self, asset: AssetRef) -> list[str]:

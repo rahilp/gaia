@@ -50,6 +50,8 @@ _ID_COLS = {
     "gaia_llm_calls": "call_id",
     "gaia_run_events": "event_id",
     "gaia_role_history": "event_id",
+    "gaia_access_log": "access_id",
+    "gaia_export_log": "export_id",
 }
 # DESCRIBE HISTORY operations that leave append-only data as it was (D-104). Platform maintenance
 # (predictive optimization) is allowed: on append-only tables it removes nothing logical.

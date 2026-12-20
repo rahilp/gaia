@@ -98,6 +98,40 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
 
+## GAIA's tables hold PHI
+
+GAIA's own tables are treated as a PHI store (D-126), even with masking on.
+
+- **What.** Profiles (masked, with per-column `sensitive` and `values_masked` flags); failing-row samples
+  (`gaia_dq_rules.dryrun_samples_json`, `gaia_dq_results.samples_json`, sensitive columns masked); accepted values
+  of non-sensitive code columns; reference codes (`gaia_ref_values`); KPI observations and candidates (query text
+  with literals masked); precedence and filter evidence (masked); the access and export logs; and quarantine tables
+  (whole failing rows, unmasked, in the pipeline schemas). Generated code (mapping code, pipeline files) holds
+  code lists; people without the data-viewer capability see it with its quoted values redacted.
+- **Where.** GAIA's schema (`state.catalog`.`state.schema`), the audit schema if set, and the pipeline schemas.
+- **Who can read.** GAIA's job and app principals, `audit.admin_group` and `privacy.data_viewer_group`. Grant
+  script section 1c covers GAIA's schema (`gaia grants --inspect` writes the REVOKEs for anyone else); section 8
+  covers quarantine tables in dev and prod, but grants only add access: anyone who can read a pipeline schema
+  also reads its quarantine tables, so keep those schemas' readers to people cleared for PHI. In the app and CLI, values are shown only to admin, engineer, owner (and stewards on
+  their domain) and `data_viewer` role holders; others see the item without values, and a `denied:view_values`
+  row is logged.
+- **Who saw what.** `gaia_access_log` (one row per person, item and purpose per session; columns shown and whether
+  they were masked) and `gaia_export_log` (every download and CLI export, with the sha256 of the bytes). To check a
+  file someone holds: `sha256sum file` and look the hash up in `gaia_export_log`.
+- **Retention.** Access and export logs: 6 years, append-only, sealed, under legal hold like the other evidence
+  tables. Quarantine tables: `pipelines.quarantine_retention_days` (default 30) of Delta history; rows older than
+  that are deleted from streaming quarantines after each pipeline update.
+- **Upgrade steps.**
+  1. Run `gaia-core-setup` before deploying the new app: it adds migration 0010 and re-masks stored profiles.
+     Until then the app hides sample values ("finish setup").
+  2. Set `privacy.data_viewer_group` and re-run the grant script (sections 1c and 8; the job principal now needs
+     APPLY TAG on target schemas).
+  3. Re-draft pipelines that have quarantine rules, review and approve the new code version (it adds retention
+     properties and `governance/quarantine.sql`), and redeploy.
+  4. Give business reviewers the `data_viewer` role if they need to see sample values.
+- **Masking off.** `privacy.mask_pii: false` stores and shows raw values to data viewers. A required reason and a
+  visible banner come in slice 5; until then, turn it off only with the privacy officer's written approval.
+
 ## Review app
 
 - Engineers and admins start any job from the app's **Run** screen (or the buttons on Quality, Mapping and

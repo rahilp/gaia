@@ -28,7 +28,7 @@ from gaia.services.mapping.codegen import Plan, artifact_id, build_plan, inputs_
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
-from gaia.services.pipelines import change, ingest, render
+from gaia.services.pipelines import change, governance, ingest, render
 from gaia.services.profiling import _q
 
 DELETE_HINT = re.compile(r"delet|purg|remov|active", re.I)  # a filter that leaves deleted rows out
@@ -582,7 +582,10 @@ def save(
     cur = items.get_current(g.store, "pipeline", pid)
     version = int(cur["version"]) + 1 if cur else 1
     carry_actions(g, spec)
-    files = render.files(spec, header(spec, version))
+    files = render.files(spec, header(spec, version), g.cfg.pipelines.quarantine_retention_days)
+    gov = governance.governance_sql(g, spec)
+    if gov:  # reviewed and shipped with the code; not built by the pipeline (D-126)
+        files[governance.FILE] = f"-- {header(spec, version)}\n{gov}"
     h = code_hash({k: v.split("\n", 1)[1] for k, v in files.items()})  # the version line doesn't count
     if cur is not None and cur["code_hash"] == h and cur["status"] not in (Status.REJECTED.value,):
         return False

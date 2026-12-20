@@ -7,6 +7,7 @@ comments on in-scope schemas: built from ``SHOW GRANTS`` output when it is given
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 from gaia.adapters.databricks.sql import quote_name
 from gaia.domain.config import GaiaConfig
@@ -43,7 +44,11 @@ def grant_script(
     *,
     app_principal: str | None = None,
     current_grants: Mapping[str, Iterable[tuple[str, str]]] | None = None,
+    quarantine: Iterable[Any] | None = None,
+    state_grants: Iterable[tuple[str, str]] | None = None,
 ) -> str:
+    """``quarantine``: ``QuarantineTable``s (section 8). ``state_grants``: ``SHOW GRANTS ON SCHEMA`` of GAIA's
+    schema as (principal, privilege), for section 1c's revokes (``gaia grants --inspect``)."""
     sp = _principal(principal)
     state_cat, state_schema = cfg.state.catalog, cfg.state.schema_
     catalogs, schemas = scope_targets(cfg)
@@ -74,6 +79,7 @@ def grant_script(
             f"GRANT USE SCHEMA, SELECT, MODIFY ON SCHEMA {quote_name(state_cat, state_schema)} TO {ap};",
         ]
     lines += ["", *audit_schema_grants(cfg, principal, app_principal)]
+    lines += ["", *phi_store_section(cfg, principal, app_principal, state_grants)]
     lines += ["", "-- 2. In-scope data: read for profiling and validation; MODIFY to set comments"]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
@@ -123,7 +129,8 @@ def grant_script(
             "",
             "-- 4. Mapping targets (written only after a person approves the generated code)",
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
-            f"GRANT USE SCHEMA, CREATE TABLE, MODIFY, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+            f"GRANT USE SCHEMA, APPLY TAG, CREATE TABLE, MODIFY, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+            "-- APPLY TAG: GAIA tags quarantine tables (PHI copies) after each pipeline update (D-126)",
         ]
     if cfg.semantics.metric_view_schema:
         cat, sch = cfg.semantics.metric_view_schema.split(".")
@@ -141,7 +148,75 @@ def grant_script(
     ]
     if cfg.publish.governed_mode:
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
+    lines += ["", *quarantine_section(cfg, quarantine)]
     return "\n".join(lines) + "\n"
+
+
+def _viewer_group(cfg: GaiaConfig) -> str:
+    g = cfg.privacy.data_viewer_group
+    return _principal(g) if g else "`<data viewer group>`"
+
+
+def phi_store_section(
+    cfg: GaiaConfig,
+    principal: str,
+    app_principal: str | None,
+    state_grants: Iterable[tuple[str, str]] | None = None,
+) -> list[str]:
+    """Section 1c (D-126): GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
+    and export logs), so only GAIA's principals, the audit admins and the data viewer group read it."""
+    state = quote_name(cfg.state.catalog, cfg.state.schema_)
+    keep = {p for p in (principal, app_principal, cfg.audit.admin_group, cfg.privacy.data_viewer_group) if p}
+    out = [
+        "-- 1c. GAIA's schema is a PHI store (D-126): masked profiles, failing-row samples, code lists, the access",
+        "--     and export logs. Only GAIA's principals, the audit admin group and the data viewer group read it.",
+    ]
+    if not cfg.privacy.data_viewer_group:
+        out.append("--     Set privacy.data_viewer_group to name the group that may read GAIA's PHI copies.")
+    else:
+        out.append(f"GRANT USE CATALOG ON CATALOG {quote_name(cfg.state.catalog)} TO {_viewer_group(cfg)};")
+        out.append(f"GRANT USE SCHEMA, SELECT ON SCHEMA {state} TO {_viewer_group(cfg)};")
+    grants = list(state_grants or [])
+    if not grants:
+        out += [
+            f"-- Check with SHOW GRANTS ON SCHEMA {state}; and revoke SELECT from any other principal",
+            "-- (`gaia grants --inspect` writes those statements for you).",
+        ]
+        return out
+    for who, privilege in sorted(set(grants)):
+        if not who or who in keep:
+            continue
+        p = str(privilege).upper()
+        if p in ("SELECT", "ALL PRIVILEGES", "MODIFY", "MANAGE"):
+            out.append(f"REVOKE {p} ON SCHEMA {state} FROM {_principal(who)};")
+    return out
+
+
+def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[str]:
+    """Section 8 (D-126): quarantine tables copy whole failing rows; tag them and limit who reads them."""
+    tables = list(tables or [])
+    out = [
+        "-- 8. Quarantine tables (PHI copies of failing rows). Unity Catalog grants only add access: anyone with",
+        "--    SELECT on the pipeline's schema or catalog still reads these tables; no table-level grant can stop",
+        "--    that. The GRANTs below give the data viewer group access; limiting everyone else means keeping the",
+        "--    pipeline schema's readers to people cleared for PHI (D-126).",
+    ]
+    if not cfg.privacy.data_viewer_group:
+        out.append("--    WARNING: privacy.data_viewer_group is not set; replace <data viewer group> below.")
+    if not tables:
+        out.append(
+            "--    No quarantine tables listed: run `gaia grants --inspect` or download the script from the app."
+        )
+        return out
+    for t in tables:
+        fq = quote_name(*str(t.fq_name).split("."))
+        out += [
+            f"-- {t.fq_name}: failing rows of {t.of}; kept {t.retention_days} days. Readers of "
+            f"{'.'.join(str(t.fq_name).split('.')[:2])} also read it.",
+            f"GRANT SELECT ON TABLE {fq} TO {_viewer_group(cfg)};",
+            f"ALTER TABLE {fq} SET TAGS ('gaia_phi' = 'true');",
+        ]
+    return out
 
 
 def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | None) -> list[str]:

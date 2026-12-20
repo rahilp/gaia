@@ -17,6 +17,7 @@ from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
+from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.profiling import _q
 
 PURPOSE = "row_filters"
@@ -33,6 +34,7 @@ def filter_id(project: Project, asset_id: str, n: int) -> str:
 def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
     """Flag columns and test-looking values in each source, with how often each value appears."""
     schemas = SchemaCache(g)
+    sens = Sensitivity(g)
     out: list[dict[str, Any]] = []
     for aid in project.sources:
         t = g.engine.table_name(AssetRef.parse(aid))
@@ -73,7 +75,11 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "kind": "test_values",
                         "rows_total": total,
                         "rows_matching": n,
-                        "example": hit["example"],
+                        "example": mask_value(  # stored as evidence and sent to the model (D-119)
+                            None if hit["example"] is None else str(hit["example"]),
+                            sensitive_column=sens.verdict(aid, col).sensitive,
+                            privacy=g.cfg.privacy,
+                        ),
                     }
                 )
     return out

@@ -125,7 +125,12 @@ def ensure_ref_table(
     system: str | None = None,
 ) -> dict[str, Any] | None:
     """Propose a reference table from the codes observed in ``asset_id.column``, or a new version adding
-    codes the current one doesn't have. Returns the live row."""
+    codes the current one doesn't have. Returns the live row, or None for a sensitive column (add it by hand)."""
+    from gaia.services.masking import Sensitivity
+
+    if Sensitivity(g).verdict(asset_id, column).sensitive:
+        # A crosswalk keeps raw codes and sends them to the model: never for a sensitive column (D-119).
+        return None
     rid = ref_id(name)
     head = version_at(g.store, rid, live=True)
     seen = observed(g, asset_id, column)

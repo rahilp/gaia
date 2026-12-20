@@ -696,12 +696,20 @@ Module screens appear only when that module is registered in `gaia_install`.
 
 The installer never grants permissions itself outside the GAIA schema. It generates a reviewed script for the customer's admin.
 
+**GAIA's own tables are a PHI store (D-126).** They hold masked profiles, masked failing-row samples, code lists of non-sensitive columns, reference codes, query text with masked literals, and the access and export logs; quarantine tables in the pipeline schemas hold whole failing rows. The grant script restricts reads of GAIA's schema to GAIA's job and app principals, `audit.admin_group` and `privacy.data_viewer_group` (section 1c; `gaia grants --inspect` writes REVOKEs for anyone else), grants SELECT on each quarantine table, in dev and prod, to the data viewer group and tags it `gaia_phi` (section 8; Unity Catalog grants only add access, so anyone who reads the pipeline schema also reads its quarantine tables: keep that schema's readers to people cleared for PHI), and gives the job principal `APPLY TAG` on target schemas so it can tag quarantine columns. The access and export logs keep 6 years, append-only, sealed and under legal hold; quarantines keep `pipelines.quarantine_retention_days` (default 30).
+
+**Who may see values (D-125).** Admin, engineer, owner (and domain stewards on their tables) and the optional `data_viewer` role, checked per table in the model layer. Others review items without sample values and get a note; each withheld item writes one `denied:view_values` row per session. Exports that carry values need the same capability.
+
 ### 13.2 Privacy
 
 - `privacy.send_samples` (default `true` with masking) controls whether any values go to the model. When `false`, only stats and pattern shapes are sent.
-- Masking before any model call: values in columns tagged PII on the platform, or detected as email, phone, SSN, card number or similar by regex, are replaced by their pattern shape (`aaaa@aaaa.aaa`, `999-99-9999`). Names and addresses detected by semantic type are masked the same way.
+- **One sensitivity check (D-118).** A column is sensitive if any source says so (nothing clears a hit): platform tags (`privacy.honor_platform_pii_tags`, default `pii`, `sensitive`, `phi`; any `class.*` data-classification tag; `gaia_pii`), the column meaning (approved semantic type name, address, email or phone, approved pii possible/likely, or a business name that matches; a proposal only with pii likely), HIPAA identifier name patterns (names, MRN, patient, member and subscriber ids, beneficiary ids, claim numbers, SSN/TIN, phone, fax, email, address, city, county, zip, geo, birth and service dates, account and customer numbers, licence, vehicle and device ids, IP addresses, URLs, biometrics, photos), or the flag stored with the column's profile.
+- Masking before any model call: values in sensitive columns, or values detected as email, phone, SSN, card number, IP address or URL, are replaced by their pattern shape (`aaaa@aaaa.aaa`, `999-99-9999`). Min/max and quantiles of sensitive columns (dates included) are not sent.
+- **Masked when stored (D-119).** With `mask_pii` on, profiles, failing-row samples, precedence examples and filter evidence are masked as they are written, with per-column flags. Values needed to work (a code column's accepted values, a join-fix literal) are kept only for non-sensitive columns: a sensitive column gets no accepted-values rule, crosswalk or join-fix filter.
+- **Query history (D-120).** Literals compared with sensitive columns, literals that look identifying, and numbers of 9+ digits are masked before query text is stored or sent to the model, whatever `mask_pii` says.
+- **Errors and audit rows (D-121, D-122).** Error text is stripped of quoted values and identifying patterns where it is stored or shown; audit rows carry no samples.
+- **Access and export logs (D-123, D-124).** `gaia_access_log` records each person who was shown customer values (once per item per session: columns, masked or not, rows); `gaia_export_log` records every download and CLI export with the sha256 of the bytes.
 - Max 20 distinct sample values per column, max 200 characters each.
-- Failure samples stored in results are masked the same way.
 - No data or prompts leave the platform except to the configured model endpoint. The README states which endpoints were used and where they're hosted, so the customer's security team can approve it.
 
 ### 13.3 Cost controls

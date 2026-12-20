@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain.assets import ColumnProfile, TableProfile, TableSchema
 from gaia.domain.contracts import DraftedRule
+from gaia.domain.sensitivity import Verdict, name_category
 from gaia.services.quality.rules import default_rule_slug
 
 KEY_TYPES = {"identifier", "foreign_key"}
@@ -72,7 +74,10 @@ def baseline_rules(
     meanings: dict[str, dict[str, Any]],
     *,
     freshness_hours: float = 30.0,
+    verdicts: Mapping[str, Verdict] | None = None,
 ) -> list[Draft]:
+    """``verdicts``: lower column name -> sensitivity verdict. A sensitive column never gets an accepted-values
+    rule: the rule would have to keep its raw values (D-119)."""
     if profile is None:
         return []
     out: list[Draft] = []
@@ -120,7 +125,11 @@ def baseline_rules(
         # never a pattern like "A" that only describes the shape of one letter.
         looks_code = st not in _NOT_CODE and bool(_CODE_NAME.search(col.name)) and 0 < p.distinct_count <= 20
         is_code = st in CODE_TYPES or looks_code
-        if is_code and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
+        v = (verdicts or {}).get(col.name.lower())
+        sensitive = bool(v) or bool(p.sensitive) or bool(name_category(col.name))
+        if is_code and sensitive:
+            pass  # values not kept: the column is sensitive
+        elif is_code and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
             values = sorted(v.value for v in p.top_values if v.value is not None)
             out.append(
                 Draft(

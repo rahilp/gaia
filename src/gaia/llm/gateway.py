@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from gaia.adapters.base import StateStore
 from gaia.domain import evidence
 from gaia.domain.config import LLMConfig
+from gaia.domain.scrub import scrub_error
 from gaia.llm.backends.base import ChatBackend
 from gaia.llm.templates import RenderedPrompt
 
@@ -112,8 +113,10 @@ class Gateway:
                     max_tokens=max_tokens,
                 )
             except Exception as e:  # backend/network failure: log and treat like an invalid answer
-                self._log(prompt, None, int((time.monotonic() - started) * 1000), "error", repr(e))
-                last_error = f"backend error: {e}"
+                self._log(
+                    prompt, None, int((time.monotonic() - started) * 1000), "error", scrub_error(repr(e))
+                )
+                last_error = f"backend error: {scrub_error(e)}"
                 continue
             latency = int((time.monotonic() - started) * 1000)
             self.run_tokens += res.input_tokens + res.output_tokens
@@ -122,7 +125,9 @@ class Gateway:
                 parsed = schema.model_validate(parse_json_text(res.text))
             except (ValueError, ValidationError) as e:
                 last_error = str(e)[:2000]
-                self._log(prompt, res, latency, "invalid", last_error)
+                self._log(
+                    prompt, res, latency, "invalid", scrub_error(last_error)
+                )  # raw text: retry prompt only
                 user = (
                     prompt.user
                     + "\n\nYour previous answer was not valid for the schema. Fix it and answer with JSON only.\n"
@@ -131,7 +136,7 @@ class Gateway:
                 continue
             self._log(prompt, res, latency, "ok" if attempt == 1 else "ok_after_retry", None)
             return parsed
-        raise AIFailed(f"{purpose}: no valid output after retry: {last_error}")
+        raise AIFailed(f"{purpose}: no valid output after retry: {scrub_error(last_error)}")
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return self.backend.embed(texts)

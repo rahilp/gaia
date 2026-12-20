@@ -6,13 +6,13 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, get_args
 
-from gaia.domain.assets import ColumnSchema
 from gaia.domain.contracts import MappingDecisionV2 as MappingDecision
 from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
 from gaia.domain.contracts import TransformType
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetColumn
 from gaia.domain.review import route_proposal
+from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
 from gaia.services import items
@@ -21,7 +21,7 @@ from gaia.services.mapping.candidates import Candidate, SourceColumn, family, lo
 from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
-from gaia.services.masking import column_is_sensitive, mask_top_values
+from gaia.services.masking import Sensitivity, mask_top_values
 from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
@@ -100,16 +100,15 @@ def model_context(
 ) -> dict[str, Any]:
     aliases = project.aliases()
     privacy = g.cfg.privacy
+    sens = Sensitivity(g)
     cols = []
     for t in project.model.columns:
         entries = []
         for c in cands.get(t.name, []):
             s, m = c.source, c.source.meaning or {}
-            sensitive = column_is_sensitive(
-                ColumnSchema(name=s.column, data_type=s.data_type),
-                privacy,
-                m.get("semantic_type") if m.get("status") in ("approved", "published") else None,
-            )
+            sensitive = sens.verdict(
+                s.asset_id, s.column, stored=s.profile.sensitive if s.profile else None
+            ).sensitive
             p = s.profile
             entries.append(
                 {
@@ -211,10 +210,17 @@ def code_map_table(
             owner,
             project.branch,
         )
-        stats.llm_calls += 1
     except (BudgetExceeded, AIFailed) as e:
         stats.errors.append(f"{project.name}: reference table {name} not proposed: {e}")
         return d
+    if row is None:
+        stats.errors.append(
+            f"{project.name}: reference table {name} not proposed: {src.ref} is sensitive; add it by hand"
+        )
+        return d.model_copy(
+            update={"question_for_owner": f"{src.column} is sensitive: add its reference table by hand."}
+        )
+    stats.llm_calls += 1
     rid = refdata.ref_id(name)
     expr = refdata.CODE_MAP.sub(f"CODE_MAP('{rid}',", d.transform_expr or "", count=1)
     return d.model_copy(update={"ref_table": rid if row else None, "transform_expr": expr})
@@ -262,7 +268,7 @@ def validate_sample(
     try:
         row = g.engine.sql(sql)[0]
     except Exception as e:
-        return {"compiled": False, "error": str(e).splitlines()[0][:300], "expr": qexpr}
+        return {"compiled": False, "error": scrub_error(str(e).splitlines()[0], 300), "expr": qexpr}
     rows, nulls = int(row["n"] or 0), int(row["nulls"] or 0)
     rtype = str(row["t"] or "void")
     return {

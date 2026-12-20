@@ -16,6 +16,7 @@ from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.quality.drafting import DraftStats, manual_drafts, propose
 from gaia.services.quality.executor import STAT_PREFIX
 from gaia.services.quality.notify import notify_incident
@@ -218,7 +219,12 @@ def explain_context(g: Gaia, c: Candidate) -> dict[str, Any]:
         rule = {
             "type": c.rule["rule_type"],
             "description": c.rule["description"],
-            "params": items.loads(c.rule["params_json"], {}),
+            "params": mask_rule_params(  # accepted values of a sensitive column are masked (D-119)
+                Sensitivity(g),
+                c.asset_id,
+                c.rule.get("column_name") or c.column,
+                items.loads(c.rule["params_json"], {}) or {},
+            ),
             "severity": c.rule["severity"],
         }
     return {

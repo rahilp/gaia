@@ -16,7 +16,7 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
-from gaia.services.masking import column_is_sensitive, mask_value
+from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
 from gaia.services.quality.baseline import Draft, baseline_rules
@@ -70,13 +70,8 @@ def _key(rule: RuleSpec) -> tuple[str, str]:
 
 
 def _masked_params(g: Gaia, schema: TableSchema, rule: RuleSpec) -> dict[str, Any]:
-    params = dict(rule.params)
     col = schema.column(rule.column) if rule.column else None
-    if col is not None and isinstance(params.get("values"), list) and column_is_sensitive(col, g.cfg.privacy):
-        params["values"] = [
-            mask_value(str(v), sensitive_column=True, privacy=g.cfg.privacy) for v in params["values"]
-        ]
-    return params
+    return mask_rule_params(Sensitivity(g), schema.asset.asset_id, col, rule.params)
 
 
 def model_context(
@@ -84,7 +79,9 @@ def model_context(
 ) -> dict[str, Any]:
     packet = build_packet(g, asset, schemas)
     approved_types = {k: str(m["semantic_type"]) for k, m in meanings.items() if m["status"] in APPROVED}
-    ctx = prompt_context(packet, g.cfg.privacy, None, approved_types)
+    ctx = prompt_context(
+        packet, g.cfg.privacy, None, approved_types, Sensitivity(g).for_schema(packet.schema_)
+    )
     for entry in ctx["columns"]:
         m = meanings.get(entry["name"].lower())
         entry["meaning"] = (
@@ -228,7 +225,11 @@ def draft_table(
     profile = profile_from_rows(asset, g.store.select("gaia_profiles", {"asset_id": asset.asset_id}))
     meanings = current_meanings(g, asset.asset_id)
     baseline = baseline_rules(
-        schema, profile, meanings, freshness_hours=g.cfg.quality.default_freshness_hours
+        schema,
+        profile,
+        meanings,
+        freshness_hours=g.cfg.quality.default_freshness_hours,
+        verdicts=Sensitivity(g).for_schema(schema),
     )
     stats.tables += 1
     ai: list[Draft] = []

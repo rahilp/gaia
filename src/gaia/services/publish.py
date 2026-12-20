@@ -10,6 +10,7 @@ from typing import Any
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 
@@ -94,11 +95,11 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
     except Exception as e:
         g.store.update(
             "gaia_column_meanings",
-            {"publish_error": str(e)[:1000]},
+            {"publish_error": scrub_error(e, 1000)},
             {"meaning_id": row["meaning_id"], "version": row["version"]},
         )
         stats.failed += 1
-        stats.errors.append(f"{row['asset_id']}.{row['column_name']}: {e}")
+        stats.errors.append(f"{row['asset_id']}.{row['column_name']}: {scrub_error(e)}")
         return row
     resolve_drift(g, str(row["meaning_id"]), PUBLISHER)
     # The previously published version (if any) is now superseded.
@@ -188,6 +189,15 @@ def auto_publish_hook(g: Gaia) -> Any:
     """``on_approved`` callback for ReviewService when ``publish.mode = auto_on_approve``."""
 
     def hook(item_type: str, row: Row) -> None:
+        if item_type == "column_meaning":  # a meaning that makes the column sensitive re-masks its profile
+            from gaia.services.masking import remask_profile_column
+
+            try:
+                remask_profile_column(g, str(row["asset_id"]), str(row["column_name"]))
+            except Exception as e:
+                log.warning(
+                    "couldn't re-mask the profile of %s.%s: %s", row["asset_id"], row["column_name"], e
+                )
         if g.cfg.publish.mode == "auto_on_approve":
             publish_item(g, item_type, row)
 
