@@ -196,3 +196,16 @@ def test_settings_dropdowns_list_names_from_the_system(g, admin) -> None:
 def test_pipelines_install_needs_mapping(g, admin) -> None:
     with pytest.raises(ValueError, match="install Mapping first"):
         admin.module_action("pipelines", "install")
+
+
+@pytest.mark.parametrize(
+    ("section", "values"),
+    [
+        ("publish", {"overwrite_existing_column_comments": True}),
+        ("audit", {"history_retention_days": 3000}),
+        ("pipelines", {"promotion_second_person": False}),
+    ],
+)
+def test_settings_cards_fields_save(g, section, values) -> None:
+    new = svc.save(g.store, g.cfg, section, values, "a", "test")
+    assert all(getattr(getattr(new, section), k) == v for k, v in values.items())
