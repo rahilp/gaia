@@ -420,7 +420,13 @@ EDITABLE: dict[str, set[str] | None] = {
     "privacy": {"send_samples", "masking_off_max_hours", "max_sample_values", "honor_platform_pii_tags"},
     "review": None,
     "ownership": None,
-    "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
+    "publish": {
+        "mode",
+        "comment_template",
+        "write_tags",
+        "governed_mode",
+        "overwrite_existing_column_comments",
+    },
     "descriptions": None,
     "quality": {
         "max_dryrun_fail_rate",
@@ -449,6 +455,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "external_sources",
         "file_drops",
         "style",
+        "promotion_second_person",
     },
     "mapping": {
         "target_schema",
@@ -471,7 +478,7 @@ EDITABLE: dict[str, set[str] | None] = {
     },
     "databricks": {"notify_webhook", "app_url"},
     # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105)
-    "audit": {"legal_hold"},
+    "audit": {"legal_hold", "history_retention_days"},
     "logs": {"level", "console_level"},
 }
 # Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.

@@ -3831,7 +3831,12 @@ def _settings_form(
         for msg in errs.values():
             st.error(msg)
         row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
-        note = row.text_input("Note (optional)", key=f"note_{key}", placeholder="Why this change", width=420)
+        note = row.text_input(
+            "Note (required)" if section in settings_svc.NOTE_REQUIRED else "Note (optional)",
+            key=f"note_{key}",
+            placeholder="Why this change",
+            width=420,
+        )
         test = row.button(extra[0], key=f"test_{key}") if extra else False
         ok = row.button("Save", type="primary", key=f"save_{key}")
     if test and extra:
