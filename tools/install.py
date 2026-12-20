@@ -1,4 +1,4 @@
-"""Install or upgrade GAIA in a customer's Databricks workspace with one command (D-153).
+"""Install or upgrade GAIA in a customer's Databricks workspace with one command (D-154).
 
   .venv/bin/python tools/install.py --answers gaia-install.yaml     (or: make install ANSWERS=...)
 

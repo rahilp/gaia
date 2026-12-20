@@ -1,4 +1,4 @@
-# GAIA install answers (tools/install.py, D-153). Copy it out of the repo folder, fill it in, then:
+# GAIA install answers (tools/install.py, D-154). Copy it out of the repo folder, fill it in, then:
 #   make install-check ANSWERS=gaia-install.yaml     # preflight and plan, changes nothing
 #   make install ANSWERS=gaia-install.yaml
 # No secrets go here: unknown keys and anything that looks like a token are refused.

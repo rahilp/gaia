@@ -5,7 +5,7 @@ This guide installs GAIA in a customer's Databricks workspace. The main path is 
 Databricks admin can run the grants. Allow about an hour, plus however long your admin takes.
 
 > **Status:** GAIA has been deployed and run end to end on a Databricks test workspace (December 2026), by
-> hand and with the demo reset script. The one-command installer (`tools/install.py`, D-153) is new: it is
+> hand and with the demo reset script. The one-command installer (`tools/install.py`, D-154) is new: it is
 > tested against a simulated Databricks CLI, not yet against a real workspace. For the first customer,
 > install into the customer's **dev workspace first** and get their sign-off before production (spec 14.3).
 

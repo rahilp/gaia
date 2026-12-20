@@ -20,7 +20,7 @@ app-stage:  ## wheel + gaia.yaml next to the app, before databricks bundle deplo
 $(PY):
 	$(MAKE) venv
 
-# Customer install (D-153, docs/INSTALL_DATABRICKS.md). ANSWERS = your answers file (copy of
+# Customer install (D-154, docs/INSTALL_DATABRICKS.md). ANSWERS = your answers file (copy of
 # platforms/databricks/config/install.example.yaml); ARGS = extra flags, e.g. ARGS="--run-grants".
 install: $(PY)  ## make install ANSWERS=gaia-install.yaml [WAREHOUSE_ID=..] [PROFILE=..] [ARGS=..]
 	$(PY) tools/install.py $(if $(ANSWERS),--answers "$(ANSWERS)") $(if $(WAREHOUSE_ID),--warehouse-id "$(WAREHOUSE_ID)") $(if $(PROFILE),--profile "$(PROFILE)") $(ARGS)

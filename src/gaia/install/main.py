@@ -1,4 +1,4 @@
-"""tools/install.py: install GAIA in a customer's Databricks workspace with one command (D-153).
+"""tools/install.py: install GAIA in a customer's Databricks workspace with one command (D-154).
 
   make install-check ANSWERS=gaia-install.yaml   # preflight and plan only; changes nothing
   make install ANSWERS=gaia-install.yaml         # install (pauses once for your Databricks admin)
