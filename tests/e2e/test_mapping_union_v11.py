@@ -92,6 +92,23 @@ def test_precedence_per_conflicting_column_blocks_until_the_owner_decides(ug):
         rs.approve("map_precedence", r["precedence_id"], ADMIN)
 
 
+def test_precedence_examples_are_masked(ug):
+    """The "for example" lines are stored and shown: no raw customer keys or names (D-119)."""
+    from gaia.domain.assets import AssetRef
+
+    g, _, _ = ug
+    ex = [
+        e
+        for r in g.store.select("gaia_map_precedence", {"is_current": True})
+        for e in json.loads(r["evidence_json"] or "[]")
+        if str(e).startswith("for example ")
+    ]
+    assert ex, "conflicts are illustrated"
+    t = g.engine.table_name(AssetRef.parse("gaia_demo.erp.cust"))
+    raw = {str(v) for r in g.engine.sql(f"SELECT CUST_NO, CUST_NM FROM {t}") for v in r.values() if v}
+    assert not [e for e in ex for v in raw if len(v) > 3 and v in e]
+
+
 def test_union_has_no_duplicate_keys_and_reconciles(ug):
     g, _, project = ug
     gold = _gold()

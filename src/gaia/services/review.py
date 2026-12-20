@@ -8,18 +8,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
+from gaia.domain import audit_context
 from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.review import Actor
-from gaia.services import business_rules, items
+from gaia.domain.review import Actor, Approval, OnBehalf
+from gaia.services import access, business_rules, items, separation
+from gaia.services.access import PermissionDenied
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
+
+__all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
 NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table"}
-
-
-class PermissionDenied(PermissionError):
-    pass
 
 
 @dataclass
@@ -29,6 +29,17 @@ class BulkResult:
 
 
 OnApproved = Callable[[str, Row], None]
+
+
+def kpi_owner(actor: Actor, row: Row, roles: set[Role], on_behalf: OnBehalf | None) -> str:
+    """Who owns a KPI being certified (D-134): whoever agreed on-behalf, the certifier if they hold the owner
+    role, else the assigned owner (an admin override doesn't make the admin the owner)."""
+    assigned = str(row.get("assigned_to") or row.get("owner") or "")
+    if on_behalf is not None:
+        return on_behalf.acting_for
+    if Role.OWNER in roles or not assigned:
+        return actor.name
+    return assigned
 
 
 class ReviewService:
@@ -61,28 +72,65 @@ class ReviewService:
                 asset is None or any(fnmatch.fnmatch(str(asset).lower(), p.lower()) for p in d.tables)
             ):
                 out.add(Role.OWNER)
+        # The auditor role is read-only and overrides every other role, a steward's owner role included (D-144)
+        if Role.AUDITOR in out:
+            return {Role.AUDITOR}
         return out
 
-    def _require(self, actor: Actor, row: Row, item_type: str, *, action: str) -> set[Role]:
+    def _roles_ok(self, actor: Actor, row: Row, item_type: str, action: str) -> tuple[bool, str, set[Role]]:
+        """(allowed, the role it needs, the actor's roles). Checks only; logs nothing."""
         t = ITEM_TYPES[item_type]
         asset = row.get(t.asset_sql) if t.asset_sql in row else None
         roles = self.roles_for(actor, asset)
-        if Role.ADMIN in roles:
-            return roles
         assigned = Role(row.get("assigned_role") or Role.ENGINEER.value)
         status = Status(row["status"])
         if action == "send_to_owner":
-            ok = Role.ENGINEER in roles
+            need = Role.ENGINEER
         elif assigned == Role.OWNER or status == Status.NEEDS_OWNER:
-            ok = Role.OWNER in roles
+            need = Role.OWNER
         else:
-            ok = Role.ENGINEER in roles
+            need = Role.ENGINEER
+        return (Role.ADMIN in roles or need in roles), need.value, roles
+
+    def _approval(
+        self, actor: Actor, row: Row, item_type: str, kind: str, on_behalf: OnBehalf | None = None
+    ) -> Approval:
+        """How this decision is given (D-134): an admin deciding where the owner is needed is a flagged
+        override; an approval agreed outside GAIA carries who, how and the evidence."""
+        _, need, roles = self._roles_ok(actor, row, item_type, "approve")
+        return separation.override_for(kind, roles, need, row, on_behalf)
+
+    def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
+        """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
+        return self._roles_ok(actor, row, item_type, action)[0]
+
+    def _require(self, actor: Actor, row: Row, item_type: str, *, action: str) -> set[Role]:
+        ok, need, roles = self._roles_ok(actor, row, item_type, action)
         if not ok:
-            raise PermissionDenied(
-                f"{actor.name} can't {action} {item_type} {row[t.id_col]} on {asset}: needs the "
-                f"{'owner' if assigned == Role.OWNER or status == Status.NEEDS_OWNER else 'engineer'} role for it"
+            t = ITEM_TYPES[item_type]
+            asset = row.get(t.asset_sql) if t.asset_sql in row else None
+            raise self._deny(
+                actor,
+                action,
+                f"{need} role",
+                f"{actor.name} can't {action} {item_type} {row[t.id_col]} on {asset}: needs the {need} role for it",
+                item_type,
+                str(row[t.id_col]),
             )
         return roles
+
+    def _deny(
+        self, actor: Actor, action: str, required: str, message: str, entity_type: str, entity_id: str
+    ) -> PermissionDenied:
+        return access.deny(
+            self.store,
+            actor,
+            action=action,
+            required=required,
+            message=message,
+            entity_type=entity_type,
+            entity_id=entity_id,
+        )
 
     # -- reads ------------------------------------------------------------------------------------
     def queue(
@@ -116,16 +164,53 @@ class ReviewService:
 
     # -- actions ----------------------------------------------------------------------------------
     def approve(
-        self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None, edits: Row | None = None
+        self,
+        item_type: str,
+        item_id: str,
+        actor: Actor,
+        *,
+        note: str | None = None,
+        edits: Row | None = None,
+        on_behalf: OnBehalf | None = None,
+        exceptions: tuple[str, ...] = (),
     ) -> Row:
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
             raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
         if item_type == "business_rule":
-            return self._approve_rule(row, actor, note, edits)
+            return self._approve_rule(row, actor, note, edits, on_behalf)
         if item_type == "pipeline_artifact" and "owner" in items.loads(row.get("approvals_needed_json"), []):
-            return self._approve_impact(row, actor, note)
+            return self._approve_impact(row, actor, note, on_behalf)
+        if item_type == "pipeline_artifact" and row.get("change_class") == "breaking":
+            separation.second_person(
+                self.store,
+                actor,
+                self._impact_approver(row),
+                action="approve_code_same_person",
+                entity_type="pipeline_artifact",
+                entity_id=str(row["artifact_id"]),
+                what="this breaking change (you accepted its impact)",
+            )
+        if item_type == "kpi" and not row.get("certified_at"):
+            separation.second_person(
+                self.store,
+                actor,
+                {str(row.get("proposed_by") or "").removeprefix("user:")},
+                action="certify_kpi_same_person",
+                entity_type="kpi",
+                entity_id=str(row["kpi_id"]),
+                what="this KPI (you wrote it)",
+            )
         self._require(actor, row, item_type, action="approve")
+        approval = self._approval(actor, row, item_type, "approve", on_behalf)
+        if exceptions:
+            approval = Approval(
+                approval.kind,
+                approval.on_behalf,
+                approval.override,
+                approval.override_of,
+                (*approval.exceptions, *exceptions),
+            )
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
         if item_type == "map_join":
@@ -134,10 +219,13 @@ class ReviewService:
             if problem := approval_problem(merged):
                 raise ValueError(problem)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
-        if item_type == "kpi" and not row.get(
-            "certified_at"
-        ):  # a KPI written by hand: its approver certifies it
-            stamp |= {"owner": actor.name, "certified_at": items.now(), "assigned_to": actor.name}
+        if item_type == "kpi" and not row.get("certified_at"):
+            # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
+            # agreed, the approver if they hold the owner role, else the assigned owner); D-134 amends D-100.
+            _, _, roles = self._roles_ok(actor, row, item_type, "approve")
+            owner = kpi_owner(actor, row, roles, on_behalf)
+            stamp |= {"owner": owner, "certified_at": items.now(), "assigned_to": owner}
+            stamp |= items.existing(self.store, "gaia_kpis", {"certified_by": actor.name})
         if edits:
             t = ITEM_TYPES[item_type]
             bad = set(edits) - set(t.editable)
@@ -162,10 +250,11 @@ class ReviewService:
                 actor=actor.name,
                 actor_type=ActorType.USER,
                 action="edit_and_approve",
+                approval=approval,
             )
         else:
             result = items.set_status(
-                self.store, item_type, row, Status.APPROVED, actor=actor.name, extra=stamp
+                self.store, item_type, row, Status.APPROVED, actor=actor.name, extra=stamp, approval=approval
             )
         business_rules.after_item_approved(self.store, item_type, result)
         if item_type == "ref_table" and result["status"] == Status.APPROVED.value:
@@ -176,15 +265,15 @@ class ReviewService:
             self.on_approved(item_type, result)
         return result
 
-    def _approve_rule(self, row: Row, actor: Actor, note: str | None, edits: Row | None) -> Row:
-        """Business rules need two approvals: the owner's statement, then an engineer's SQL (spec 10.9)."""
+    def _approve_rule(
+        self, row: Row, actor: Actor, note: str | None, edits: Row | None, on_behalf: OnBehalf | None = None
+    ) -> Row:
+        """Business rules need two approvals by two people: the owner's statement, then an engineer's SQL
+        (spec 10.9; D-134 amends D-078)."""
         if edits:
             raise ValueError("Edit a business rule before it's approved by rejecting it with what to change.")
         roles = self.roles_for(actor, row.get("asset_id"))
-        try:
-            result = business_rules.approve_half(self.store, row, actor.name, roles, note)
-        except PermissionError as e:
-            raise PermissionDenied(str(e)) from e
+        result = business_rules.approve_half(self.store, row, actor, roles, note, on_behalf=on_behalf)
         if result["status"] == Status.APPROVED.value:
             if int(result["version"]) > 1:
                 business_rules.apply_rule_change(self.store, result, actor.name)
@@ -193,14 +282,41 @@ class ReviewService:
                 self.on_approved("business_rule", result)
         return result
 
-    def _approve_impact(self, row: Row, actor: Actor, note: str | None) -> Row:
+    def _impact_approver(self, row: Row) -> set[str | None]:
+        """Who accepted this breaking change's impact (the latest ``pipeline_impact`` approval of this version),
+        and whoever they acted for."""
+        best: Row | None = None
+        for r in self.store.select(
+            "gaia_audit_log", {"entity_type": "pipeline_artifact", "entity_id": row["artifact_id"]}
+        ):
+            if r.get("approval_kind") != "pipeline_impact":
+                continue
+            if str((items.loads(r.get("after_json"), {}) or {}).get("version")) != str(row["version"]):
+                continue
+            if best is None or str(r.get("event_at")) > str(best.get("event_at")):
+                best = r
+        if best is None:
+            return set()
+        return {str(best["actor"]), str(best["acting_for"]) if best.get("acting_for") else None}
+
+    def _approve_impact(
+        self, row: Row, actor: Actor, note: str | None, on_behalf: OnBehalf | None = None
+    ) -> Row:
         """A breaking pipeline change: the business owner (or a steward, or an admin) accepts the impact first;
         an engineer then approves the code and migration plan (spec 12.9)."""
         roles = self.roles_for(actor, None)
         if not roles & {Role.OWNER, Role.ADMIN}:
-            raise PermissionDenied("A breaking change needs the business owner's approval first.")
+            raise self._deny(
+                actor,
+                "approve_impact",
+                "owner or admin",
+                "A breaking change needs the business owner's approval first.",
+                "pipeline_artifact",
+                str(row["artifact_id"]),
+            )
         need = [n for n in items.loads(row.get("approvals_needed_json"), []) if n != "owner"]
         ev = [*items.loads(row.get("evidence_json"), []), f"impact approved by {actor.name}"]
+        approval = separation.override_for("pipeline_impact", roles, Role.OWNER, row, on_behalf)
         return items.set_status(
             self.store,
             "pipeline_artifact",
@@ -215,17 +331,40 @@ class ReviewService:
                 "evidence_json": items.dumps(ev),
             },
             check=False,
+            approval=approval,
         )
 
     # -- after a decision (D-075): change, retire or reopen ---------------------------------------
-    def _next_version(self, row: Row, item_type: str, actor: Actor, values: Row, action: str) -> Row:
+    def _next_version(
+        self,
+        row: Row,
+        item_type: str,
+        actor: Actor,
+        values: Row,
+        action: str,
+        approval: Approval | None = None,
+    ) -> Row:
         new = {**row, **values, "reviewer": actor.name, "reviewed_at": items.now()}
         return items.add_version(
-            self.store, item_type, row, new, actor=actor.name, actor_type=ActorType.USER, action=action
+            self.store,
+            item_type,
+            row,
+            new,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action=action,
+            approval=approval,
         )
 
     def change(
-        self, item_type: str, item_id: str, actor: Actor, *, edits: Row, note: str | None = None
+        self,
+        item_type: str,
+        item_id: str,
+        actor: Actor,
+        *,
+        edits: Row,
+        note: str | None = None,
+        on_behalf: OnBehalf | None = None,
     ) -> Row:
         """A new approved version of something already approved or published; it publishes again."""
         row = self.get(item_type, item_id)
@@ -256,6 +395,7 @@ class ReviewService:
                 "publish_error": None,
             },
             "change",
+            self._approval(actor, row, item_type, "change", on_behalf),
         )
         business_rules.after_item_approved(self.store, item_type, result)
         if item_type == "ref_table" and result["status"] == Status.APPROVED.value:
@@ -266,7 +406,9 @@ class ReviewService:
             self.on_approved(item_type, result)
         return result
 
-    def retire(self, item_type: str, item_id: str, actor: Actor, *, reason: str) -> Row:
+    def retire(
+        self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
+    ) -> Row:
         """Stop using an approved item: rules stop running, KPIs leave their metric view."""
         if not reason or not reason.strip():
             raise ValueError("Say why it's being retired.")
@@ -274,9 +416,15 @@ class ReviewService:
         if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value, Status.DRIFTED.value):
             raise ValueError("Only approved or published items can be retired.")
         self._require(actor, row, item_type, action="approve")
-        return self._next_version(
-            row, item_type, actor, {"status": Status.RETIRED.value, "review_note": reason.strip()}, "retire"
-        )
+        with audit_context.bind(reason=reason.strip()):
+            return self._next_version(
+                row,
+                item_type,
+                actor,
+                {"status": Status.RETIRED.value, "review_note": reason.strip()},
+                "retire",
+                self._approval(actor, row, item_type, "retire", on_behalf),
+            )
 
     def reopen(self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None) -> Row:
         """Put a rejected or retired item back in the queue for a fresh decision."""
@@ -285,7 +433,14 @@ class ReviewService:
             raise ValueError("Only rejected or retired items can be reopened.")
         roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
         if not roles & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
-            raise PermissionDenied(f"{actor.name} can't reopen items on this table")
+            raise self._deny(
+                actor,
+                "reopen",
+                "admin, engineer or owner",
+                f"{actor.name} can't reopen items on this table",
+                item_type,
+                item_id,
+            )
         status = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
         return self._next_version(
             row,
@@ -300,20 +455,24 @@ class ReviewService:
             "reopen",
         )
 
-    def reject(self, item_type: str, item_id: str, actor: Actor, *, reason: str) -> Row:
+    def reject(
+        self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
+    ) -> Row:
         if not reason or not reason.strip():
             raise ValueError("a reason is required to reject")
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
-        result = items.set_status(
-            self.store,
-            item_type,
-            row,
-            Status.REJECTED,
-            actor=actor.name,
-            extra={"reviewer": actor.name, "reviewed_at": items.now(), "review_note": reason},
-        )
-        restored = self._restore_after_drift_reject(item_type, row, actor)
+        with audit_context.bind(reason=reason.strip()):
+            result = items.set_status(
+                self.store,
+                item_type,
+                row,
+                Status.REJECTED,
+                actor=actor.name,
+                extra={"reviewer": actor.name, "reviewed_at": items.now(), "review_note": reason},
+                approval=self._approval(actor, row, item_type, "reject", on_behalf),
+            )
+            restored = self._restore_after_drift_reject(item_type, row, actor)
         return restored or result
 
     def _restore_after_drift_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
@@ -371,15 +530,22 @@ class ReviewService:
         row = self.get(item_type, item_id)
         roles = self.roles_for(actor, None)
         if not roles & {Role.ADMIN, Role.ENGINEER}:
-            raise PermissionDenied(f"{actor.name} can't reassign items")
+            raise self._deny(
+                actor,
+                "reassign",
+                "engineer or admin",
+                f"{actor.name} can't reassign items",
+                item_type,
+                item_id,
+            )
         t = ITEM_TYPES[item_type]
-        self.store.update(
-            t.table,
-            {"assigned_to": assigned_to, "assigned_role": role.value},
-            {t.id_col: item_id, "version": row["version"]},
-        )
-        items.audit(
+        items.logged_change(
             self.store,
+            lambda: self.store.update(
+                t.table,
+                {"assigned_to": assigned_to, "assigned_role": role.value},
+                {t.id_col: item_id, "version": row["version"]},
+            ),
             actor=actor.name,
             actor_type=ActorType.USER,
             entity_type=item_type,
@@ -395,9 +561,11 @@ class ReviewService:
         t = ITEM_TYPES[item_type]
         stamp = f"[{items.now():%Y-%m-%d %H:%M} {actor.name}] {note}"
         merged = f"{row['review_note']}\n{stamp}" if row.get("review_note") else stamp
-        self.store.update(t.table, {"review_note": merged}, {t.id_col: item_id, "version": row["version"]})
-        items.audit(
+        items.logged_change(
             self.store,
+            lambda: self.store.update(
+                t.table, {"review_note": merged}, {t.id_col: item_id, "version": row["version"]}
+            ),
             actor=actor.name,
             actor_type=ActorType.USER,
             entity_type=item_type,
@@ -419,6 +587,15 @@ class ReviewService:
             roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
             if not roles & {Role.ENGINEER, Role.ADMIN}:
                 res.skipped[iid] = "bulk approve is for engineers"
+                access.record(
+                    self.store,
+                    actor,
+                    action="bulk_approve",
+                    required="engineer or admin",
+                    message=res.skipped[iid],
+                    entity_type=item_type,
+                    entity_id=iid,
+                )
                 continue
             if item_type in NO_BULK:
                 res.skipped[iid] = f"{item_type} items are approved one at a time"

@@ -119,6 +119,27 @@ def test_split_certify_publishes_metric_view_with_same_values(sg) -> None:
     assert "FILTER (WHERE MBR_STS_CD = 'A')" in active[0]["expression_sql"]
 
 
+def test_kpi_publish_is_checked_on_staging_and_lineage_reaches_the_ai_call(sg) -> None:
+    """D-128, D-129, D-132, D-138 (runs after the certifications above)."""
+    from gaia.services import provenance
+
+    rows = sg.store.select("gaia_audit_log", {"entity_type": "kpi"})
+    for op in ("verify_metric_view", "replace_metric_view"):
+        got = sorted(r["outcome"] for r in rows if r["action"] == f"platform:{op}")
+        assert "attempt" in got and "done" in got and "failed" not in got, (op, got)
+    assert all(not v.asset_id.endswith("__gaia_check") for v in sg.publisher.list_metric_views())
+    kpi = next(k for k in sg.store.select("gaia_kpis", {"is_current": True}) if k["name"] == "Gross revenue")
+    p = provenance.provenance(sg.store, "kpi", kpi["kpi_id"])
+    assert p is not None and str(p["derived_from"]).startswith(f"kpi_candidate:{REVENUE}:v")
+    assert p.get("call_id"), p  # reached through the candidate the model explained
+    (call,) = sg.store.select("gaia_llm_calls", {"call_id": p["call_id"]})
+    assert call["purpose"] == "kpi_differences"
+    snap = json.loads(call["manifest_json"])["kpi_observations"]["snapshot_id"]
+    assert sg.store.select("gaia_kpi_observation_history", {"snapshot_id": snap})
+    embeds = [c for c in sg.store.select("gaia_llm_calls") if c.get("call_kind") == "embed"]
+    assert embeds and all(c["purpose"] == "kpi_grouping" for c in embeds)
+
+
 def test_rediscovery_keeps_certified_candidates(sg) -> None:
     stats = job_discover(sg)
     assert stats.kept == 2 and stats.llm_calls == 2  # the model still explains; certified rows are kept
@@ -160,3 +181,50 @@ def test_glossary_lists_kpis_and_imported_terms(sg) -> None:
     rows = sg.store.select(GLOSSARY_VIEW, order_by="term")
     kinds = {(r["term"], r["kind"]) for r in rows}
     assert {("Gross revenue", "kpi"), ("Net revenue", "kpi"), ("Frozen member", "glossary")} <= kinds
+
+
+def test_glossary_edit_keeps_before_and_after(sg) -> None:
+    import_glossary(sg, "term,definition\nFrozen member,A member on a paused plan\n", actor="admin")
+    (row,) = [
+        r
+        for r in sg.store.select(
+            "gaia_audit_log", {"entity_type": "glossary_term", "entity_id": "Frozen member"}
+        )
+        if r["action"] == "import" and "paused plan" in (r["after_json"] or "")
+    ]
+    before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
+    assert before["replaced"][0]["definition"] == "A member whose plan is paused"
+    assert after["written"][0]["definition"] == "A member on a paused plan"
+
+
+def test_a_staging_mismatch_leaves_the_live_view_alone(sg, monkeypatch) -> None:
+    """D-129: verify-before-replace; a failed check is a failed platform write with its error."""
+    from gaia.services.semantics import metricview
+    from gaia.services.semantics.decide import fix_kpi
+
+    gross = items.get_current(sg.store, "kpi", "gaia_demo.pos.txn_hdr:gross_revenue")
+    live = sg.publisher.get_metric_view(VIEW)
+
+    def replaced() -> int:
+        return len(sg.store.select("gaia_audit_log", {"action": "platform:replace_metric_view"}))
+
+    n = replaced()
+    real = sg.publisher.measure_value
+    monkeypatch.setattr(
+        sg.publisher,
+        "measure_value",
+        lambda v, m: (real(v, m) or 0) + 1 if metricview.is_staging(v) else real(v, m),
+    )
+    row = fix_kpi(
+        sg,
+        rv(sg),
+        gross["kpi_id"],
+        FINANCE,
+        expression_sql=gross["expression_sql"],
+        dimensions=json.loads(gross["dimensions_json"]),
+        definition="Sales before refunds, tax included.",
+    )
+    assert "certified SQL returns" in str(row.get("publish_error"))
+    failed = sg.store.select("gaia_audit_log", {"action": "platform:verify_metric_view", "outcome": "failed"})
+    assert failed and "certified SQL returns" in json.loads(failed[-1]["after_json"])["error"]
+    assert sg.publisher.get_metric_view(VIEW) == live and replaced() == n  # the live view was never touched

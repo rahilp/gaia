@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from gaia.adapters.base import Row, StateStore
+from gaia.domain import ai_lineage, audit_context, evidence
 from gaia.domain.enums import ActorType, Module, Status
-from gaia.domain.review import check_transition
+from gaia.domain.review import Approval, check_transition
+from gaia.domain.scrub import scrub_error
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -271,6 +280,67 @@ def loads(value: Any, default: Any = None) -> Any:
     return json.loads(value)
 
 
+def existing(store: StateStore, table: str, row: Row) -> Row:
+    """Drop keys the table lacks: an app or job running before a migration still writes its rows."""
+    return evidence.known_columns(store, table, row)
+
+
+def transactional(store: StateStore) -> bool:
+    return callable(getattr(store, "transaction", None))
+
+
+# Set inside ``atomic``: a platform write there would lose its attempt row on rollback (D-128).
+_IN_TX: ContextVar[bool] = ContextVar("gaia_in_tx", default=False)
+
+
+def in_transaction() -> bool:
+    return _IN_TX.get()
+
+
+@contextmanager
+def atomic(store: StateStore) -> Iterator[None]:
+    """One transaction where the store has them (SQLite); Delta SQL statements commit one by one."""
+    tx = getattr(store, "transaction", None)
+    token = _IN_TX.set(True)
+    try:
+        if callable(tx):
+            with tx():
+                yield
+        else:
+            yield
+    finally:
+        _IN_TX.reset(token)
+
+
+# Item columns kept out of audit rows: long evidence, and customer values (samples, examples; D-122).
+_NOT_AUDITED = frozenset(
+    {"evidence_json", "alternatives_json", "dryrun_samples_json", "samples_json", "variants_json"}
+)
+_SAMPLE_KEYS = frozenset(
+    {
+        "samples",
+        "top_values",
+        "examples",
+        "dryrun_samples_json",
+        "samples_json",
+        "failing_rows",
+        "variants_json",
+    }
+)
+
+
+def _without_samples(v: Any) -> Any:
+    """Drop sample-bearing keys at any depth: audit rows record decisions, not customer values (D-122)."""
+    if isinstance(v, dict):
+        return {k: _without_samples(x) for k, x in v.items() if str(k).lower() not in _SAMPLE_KEYS}
+    if isinstance(v, list | tuple):
+        return [_without_samples(x) for x in v]
+    return v
+
+
+_BASE = frozenset({"event_id", "event_at", "actor", "actor_type", "entity_type", "entity_id", "action"})
+
+
 def audit(
     store: StateStore,
     *,
@@ -281,23 +351,118 @@ def audit(
     action: str,
     before: Any = None,
     after: Any = None,
-) -> None:
-    store.insert(
-        "gaia_audit_log",
-        [
-            {
-                "event_id": new_id(),
-                "event_at": now(),
-                "actor": actor,
-                "actor_type": ActorType(actor_type).value,
-                "entity_type": entity_type,
-                "entity_id": entity_id,
-                "action": action,
-                "before_json": dumps(before) if before is not None else None,
-                "after_json": dumps(after) if after is not None else None,
-            }
-        ],
+    reason: str | None = None,
+    outcome: str | None = None,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
+) -> str:
+    """Append one audit row with the current context (D-111), how it was approved (D-134) and its AI lineage
+    (D-132). Returns its event id."""
+    ctx = audit_context.current()
+    why = reason if reason is not None else ctx.reason
+    row: Row = {
+        "event_id": new_id(),
+        "event_at": now(),
+        "actor": actor,
+        "actor_type": ActorType(actor_type).value,
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "action": action,
+        "before_json": dumps(_without_samples(before)) if before is not None else None,
+        "after_json": dumps(_without_samples(after)) if after is not None else None,
+        **audit_context.audit_fields(actor),
+        "reason": str(why) if why else None,
+        "outcome": outcome,
+        **(approval.audit_fields() if approval is not None else {}),
+        **(lineage.audit_fields() if lineage is not None else {}),
+    }
+    row = existing(store, "gaia_audit_log", {k: v for k, v in row.items() if v is not None or k in _BASE})
+    store.insert("gaia_audit_log", [evidence.stamp(store, "gaia_audit_log", row)])
+    return str(row["event_id"])
+
+
+def logged_change(
+    store: StateStore,
+    apply: Callable[[], T],
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    before: Any = None,
+    after: Any = None,
+    reason: str | None = None,
+    undo: Callable[[], object] | None = None,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
+) -> T:
+    """A change and its audit row, kept consistent (D-116).
+
+    SQLite: one transaction. Delta (no multi-statement transactions): the audit row first with outcome
+    ``attempt``, then the change, then a ``done`` row naming the attempt; if it fails, a best-effort ``undo``
+    and a ``failed`` row naming the attempt. An attempt with neither is reported by verify."""
+    kw: dict[str, Any] = dict(
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        before=before,
+        reason=reason,
     )
+    if transactional(store):
+        with atomic(store):
+            result = apply()
+            audit(store, after=after, approval=approval, lineage=lineage, **kw)
+        return result
+    attempt = audit(store, after=after, outcome="attempt", approval=approval, lineage=lineage, **kw)
+    try:
+        result = apply()
+    except Exception as e:
+        if undo is not None:
+            try:
+                undo()
+            except Exception as ue:  # the failed row still records the attempt
+                log.warning("couldn't undo %s on %s %s: %s", action, entity_type, entity_id, ue)
+        try:
+            audit(store, after={"attempt": attempt, "error": scrub_error(e, 500)}, outcome="failed", **kw)
+        except Exception as le:
+            log.warning("couldn't record the failed %s on %s %s: %s", action, entity_type, entity_id, le)
+        raise
+    try:
+        audit(store, after={"attempt": attempt}, outcome="done", **kw)
+    except Exception as le:  # the change landed; verify reports the attempt as unconfirmed
+        log.warning("couldn't record the done %s on %s %s: %s", action, entity_type, entity_id, le)
+    return result
+
+
+def run_event(
+    store: StateStore,
+    run_id: str,
+    module: str,
+    job: str,
+    status: str,
+    *,
+    actor: str,
+    detail: Any = None,
+) -> None:
+    """Append-only history of a run's status (D-102); ``gaia_runs`` keeps only the latest."""
+    if not store.table_exists("gaia_run_events"):  # before migration core/0008
+        return
+    row: Row = {
+        "event_id": new_id(),
+        "event_at": now(),
+        "run_id": run_id,
+        "module": module,
+        "job": job,
+        "status": status,
+        "actor": actor,
+        "detail_json": dumps(detail) if detail is not None else None,
+        **audit_context.run_event_fields(),
+    }
+    row = existing(store, "gaia_run_events", row)
+    store.insert("gaia_run_events", [evidence.stamp(store, "gaia_run_events", row)])
 
 
 def get_current(store: StateStore, item_type: str, item_id: str) -> Row | None:
@@ -321,24 +486,59 @@ def set_status(
     actor_type: ActorType | str = ActorType.USER,
     extra: Row | None = None,
     check: bool = True,
+    approval: Approval | None = None,
 ) -> Row:
     t = ITEM_TYPES[item_type]
     if check:
         check_transition(row["status"], status)
     values: Row = {"status": status.value, **(extra or {})}
-    store.update(t.table, values, {t.id_col: row[t.id_col], "version": row["version"]})
     after = {**row, **values}
-    audit(
+    key = {t.id_col: row[t.id_col], "version": row["version"]}
+    keys = ("status", "version", *values.keys())
+    logged_change(
         store,
+        lambda: store.update(t.table, values, key),
         actor=actor,
         actor_type=actor_type,
         entity_type=item_type,
         entity_id=row[t.id_col],
         action=f"status:{status.value}",
-        before={"status": row["status"], "version": row["version"]},
-        after={k: after[k] for k in ("status", "version", *values.keys()) if k in after},
+        before={k: row.get(k) for k in keys},  # every field the change overwrites (D-136)
+        after={k: after[k] for k in keys if k in after},
+        undo=lambda: store.update(t.table, {"status": row["status"]}, key),
+        approval=approval,
     )
     return after
+
+
+def set_fields(
+    store: StateStore,
+    item_type: str,
+    row: Row,
+    values: Row,
+    *,
+    actor: str,
+    actor_type: ActorType | str = ActorType.SERVICE,
+    action: str,
+) -> Row:
+    """Change fields of one item version in place, with their before values (D-136). No-op when unchanged."""
+    t = ITEM_TYPES[item_type]
+    changed = {k: v for k, v in values.items() if row.get(k) != v}
+    if not changed:
+        return row
+    key = {t.id_col: row[t.id_col], "version": row["version"]}
+    logged_change(
+        store,
+        lambda: store.update(t.table, changed, key),
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=item_type,
+        entity_id=str(row[t.id_col]),
+        action=action,
+        before={"version": row["version"], **{k: row.get(k) for k in changed}},
+        after={"version": row["version"], **changed},
+    )
+    return {**row, **changed}
 
 
 def add_version(
@@ -350,26 +550,52 @@ def add_version(
     actor: str,
     actor_type: ActorType | str,
     action: str,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
 ) -> Row:
-    """Insert ``new_row`` as the current version; the previous current version stays as history."""
+    """Insert ``new_row`` as the current version; the previous current version stays as history.
+
+    Lineage (D-132): by default the AI call of the enclosing ``drafted_by`` block, and the previous version
+    this one was derived from."""
     t = ITEM_TYPES[item_type]
+    if lineage is None:
+        lineage = ai_lineage.Lineage(
+            ai_lineage.current(),
+            ai_lineage.ref(item_type, previous[t.id_col], previous["version"])
+            if previous
+            else ai_lineage.derived_source(),
+        )
     if previous is not None:
-        store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
         new_row[t.id_col] = previous[t.id_col]
         new_row["version"] = int(previous["version"]) + 1
     else:
         new_row.setdefault(t.id_col, new_id())
         new_row["version"] = 1
     new_row["is_current"] = True
-    store.insert(t.table, [new_row])
-    audit(
+
+    def apply() -> None:
+        if previous is not None:
+            store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
+        store.insert(t.table, [new_row])
+
+    def undo() -> None:
+        if previous is not None:
+            store.update(
+                t.table, {"is_current": True}, {t.id_col: previous[t.id_col], "version": previous["version"]}
+            )
+
+    logged_change(
         store,
+        apply,
         actor=actor,
         actor_type=actor_type,
         entity_type=item_type,
         entity_id=new_row[t.id_col],
         action=action,
         before={"version": previous["version"], "status": previous["status"]} if previous else None,
-        after={k: v for k, v in new_row.items() if k not in ("evidence_json", "alternatives_json")},
+        after={k: v for k, v in new_row.items() if k not in _NOT_AUDITED},
+        undo=undo,
+        approval=approval,
+        lineage=lineage,
     )
     return new_row

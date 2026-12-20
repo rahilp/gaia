@@ -9,6 +9,7 @@ Both take named parameters (``:name``) so values never get spliced into SQL text
 
 from __future__ import annotations
 
+import contextlib
 import re
 import threading
 from collections.abc import Iterator, Mapping
@@ -93,7 +94,7 @@ def normalize_value(v: Any) -> Any:
     """Values as the shared code expects them (the same shapes the SQLite store returns)."""
     if isinstance(v, datetime):
         if v.tzinfo is None:
-            v = v.replace(tzinfo=UTC)  # sessions run in UTC (spec 8.10)
+            v = v.replace(tzinfo=UTC)  # sessions run in UTC (spec 8.10; SET TIME ZONE on warehouses, D-149)
         return v.astimezone(UTC).isoformat()
     if isinstance(v, date):
         return v.isoformat()
@@ -123,6 +124,8 @@ class SparkRunner:
     def __init__(self, spark: Any) -> None:
         self.spark = spark
         self._lock = threading.RLock()
+        with contextlib.suppress(Exception):  # sessions in UTC (D-149); factory sets it too
+            spark.conf.set("spark.sql.session.timeZone", "UTC")
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
         with self._lock:
@@ -167,7 +170,10 @@ class WarehouseRunner:
 
                 cfg = Config()  # the app's or job's own identity (service principal)
                 kwargs["credentials_provider"] = lambda: cfg.authenticate
-            self._conn = connect(**kwargs)
+            conn = connect(**kwargs)
+            with conn.cursor() as cur:  # every session in UTC, so stored and shown times are UTC (D-149)
+                cur.execute("SET TIME ZONE 'UTC'", None)
+            self._conn = conn
         return self._conn
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:

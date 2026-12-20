@@ -35,7 +35,7 @@ def path(d: Dataset) -> str:
     )
 
 
-def files(spec: PipelineSpec, header: str = "") -> dict[str, str]:
+def files(spec: PipelineSpec, header: str = "", quarantine_days: int = 30) -> dict[str, str]:
     out: dict[str, str] = {}
     for d in spec.order():
         if d.kind == "merge_task":
@@ -43,16 +43,17 @@ def files(spec: PipelineSpec, header: str = "") -> dict[str, str]:
             out[path(d)] = write_task(spec, d, header)
             continue
         out[path(d)] = render(spec, d, header)
-        q = quarantine(d, header)
+        q = quarantine(d, header, retention_days=quarantine_days)
         if q:
             out[f"transformations/{d.layer}/{d.quarantine_name()}.sql"] = q
     return out
 
 
-def quarantine(d: Dataset, header: str = "") -> str:
+def quarantine(d: Dataset, header: str = "", *, retention_days: int = 30) -> str:
     """Rows failing a quarantine expectation, kept aside with the rules they failed (spec 12.7).
 
-    Reads what the dataset reads, before its expectations drop the rows; streams when that does."""
+    Reads what the dataset reads, before its expectations drop the rows; streams when that does. Whole rows
+    are PHI: marked, and Delta history kept only ``retention_days`` (D-126)."""
     rules = [e for e in d.expectations if e.action == "quarantine"]
     if not rules:
         return ""
@@ -64,8 +65,14 @@ def quarantine(d: Dataset, header: str = "") -> str:
     top = f"-- {header}\n" if header else ""
     top += f"-- quarantine for {d.name} · rows are kept aside, never dropped silently\n"
     note = f"Rows of {d.target or d.name} that failed a quarantine rule, with the rules they failed. Built by GAIA."
+    days = f"interval {int(retention_days)} days"
+    props = (
+        f"TBLPROPERTIES ('delta.logRetentionDuration' = {_lit(days)}, "
+        f"'delta.deletedFileRetentionDuration' = {_lit(days)}, 'gaia.phi' = 'true', "
+        f"'gaia.quarantine_of' = {_lit(d.target or d.name)})\n"
+    )
     return (
-        f"{top}CREATE OR REFRESH {kind} {d.quarantine_name()}\nCOMMENT {_lit(note)}\nAS SELECT\n  q.*,\n"
+        f"{top}CREATE OR REFRESH {kind} {d.quarantine_name()}\nCOMMENT {_lit(note)}\n{props}AS SELECT\n  q.*,\n"
         f"  array_join(filter(array({failed}), r -> r IS NOT NULL), ',') AS _gaia_failed_rules,\n"
         f"  current_timestamp() AS _gaia_quarantined_at\nFROM ({sql_refs(src)}) q\nWHERE {where};\n"
     )

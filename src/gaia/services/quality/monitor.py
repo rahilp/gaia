@@ -9,13 +9,15 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import IncidentExplanation
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.quality.drafting import DraftStats, manual_drafts, propose
 from gaia.services.quality.executor import STAT_PREFIX
 from gaia.services.quality.notify import notify_incident
@@ -218,7 +220,12 @@ def explain_context(g: Gaia, c: Candidate) -> dict[str, Any]:
         rule = {
             "type": c.rule["rule_type"],
             "description": c.rule["description"],
-            "params": items.loads(c.rule["params_json"], {}),
+            "params": mask_rule_params(  # accepted values of a sensitive column are masked (D-119)
+                Sensitivity(g),
+                c.asset_id,
+                c.rule.get("column_name") or c.column,
+                items.loads(c.rule["params_json"], {}) or {},
+            ),
             "severity": c.rule["severity"],
         }
     return {
@@ -279,9 +286,11 @@ def monitor(
             if open_:
                 stats.already_open += 1
                 continue
+            call = None
             try:
                 ctx = explain_context(g, c)
                 expl = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), IncidentExplanation)
+                call = getattr(gateway, "last_call", None)
                 stats.explained += 1
                 stats.llm_calls += 1
             except (AIFailed, BudgetExceeded) as e:
@@ -314,6 +323,7 @@ def monitor(
                 entity_id=str(inc["incident_id"]),
                 action="open",
                 after={"summary": inc["summary"]},
+                lineage=ai_lineage.Lineage(call) if call else None,
             )
             stats.incidents += 1
             if expl.proposed_rule is not None:
@@ -324,16 +334,20 @@ def monitor(
                     drafts = manual_drafts(
                         [expl.proposed_rule], "incident", f"proposed from incident: {expl.summary}", 0.7
                     )
-                    propose(
-                        g,
-                        asset,
-                        schema,
-                        drafts,
-                        proposed_by=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
-                        owner=str(inc["assignee"]),
-                        stats=ds,
-                        actor_type=ActorType.AI,
-                    )
+                    with (
+                        ai_lineage.drafted_by(call),
+                        ai_lineage.derived_from(f"dq_incident:{inc['incident_id']}"),
+                    ):
+                        propose(
+                            g,
+                            asset,
+                            schema,
+                            drafts,
+                            proposed_by=f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
+                            owner=str(inc["assignee"]),
+                            stats=ds,
+                            actor_type=ActorType.AI,
+                        )
                     stats.rules_proposed += ds.proposed
                 except Exception as e:
                     stats.errors.append(f"{aid}: proposed rule dropped: {e}")
@@ -342,20 +356,42 @@ def monitor(
     return stats
 
 
-def set_incident_status(g: Gaia, incident_id: str, status: str, actor: str) -> None:
-    if status not in ("open", "acknowledged", "resolved", "dismissed"):
+CLOSING = ("resolved", "dismissed")
+
+
+def set_incident_status(
+    g: Gaia, incident_id: str, status: str, actor: str, reason: str | None = None
+) -> None:
+    """Move an incident; resolving or dismissing it needs a reason, kept with who closed it (D-136)."""
+    if status not in ("open", "acknowledged", *CLOSING):
         raise ValueError("status must be open, acknowledged, resolved or dismissed")
-    closed = items.now() if status in ("resolved", "dismissed") else None
-    n = g.store.update(
-        "gaia_dq_incidents", {"status": status, "closed_at": closed}, {"incident_id": incident_id}
-    )
-    if not n:
+    why = (reason or "").strip()
+    if status in CLOSING and not why:
+        raise ValueError(f"Say why the incident is {status}.")
+    found = g.store.select("gaia_dq_incidents", {"incident_id": incident_id})
+    if not found:
         raise KeyError(f"no incident {incident_id}")
-    items.audit(
+    cur = found[0]
+    closing = status in CLOSING
+    values = items.existing(
         g.store,
+        "gaia_dq_incidents",
+        {
+            "status": status,
+            "closed_at": items.now() if closing else None,
+            "close_reason": why[:1000] if closing else None,
+            "closed_by": actor if closing else None,
+        },
+    )
+    items.logged_change(
+        g.store,
+        lambda: g.store.update("gaia_dq_incidents", values, {"incident_id": incident_id}),
         actor=actor,
         actor_type=ActorType.USER,
         entity_type="dq_incident",
         entity_id=incident_id,
         action=f"status:{status}",
+        before={k: cur.get(k) for k in values},
+        after={k: v for k, v in values.items()},
+        reason=why or None,
     )

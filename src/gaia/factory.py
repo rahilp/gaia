@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from gaia.domain.config import GaiaConfig, load_config
+from gaia.domain.evidence import APPEND_ONLY_TABLES
 from gaia.llm.backends.base import ChatBackend
 from gaia.services import settings
 from gaia.services.container import Gaia
@@ -83,7 +84,15 @@ def build_databricks(
     runtime = DatabricksRuntime(w)
     principal = runtime.current_principal()
     state = f"{cfg.state.catalog}.{cfg.state.schema_}"
-    store = DeltaStateStore(runner, cfg.state.catalog, cfg.state.schema_)
+    audit = cfg.audit.audit_schema
+    store = DeltaStateStore(
+        runner,
+        cfg.state.catalog,
+        cfg.state.schema_,
+        audit_schema=(audit.split(".")[0], audit.split(".")[1]) if audit else None,
+        routed=APPEND_ONLY_TABLES,
+        audit_owner=cfg.audit.admin_group,
+    )
     file_cfg, cfg = cfg, settings.effective(cfg, store)  # settings changed in the app win (D-059, D-071)
     return Gaia(
         cfg=cfg,
@@ -91,7 +100,7 @@ def build_databricks(
         engine=DatabricksEngine(runner),
         collector=DatabricksContextCollector(
             runner,
-            exclude_schemas=[state, cfg.semantics.metric_view_schema],
+            exclude_schemas=[state, cfg.semantics.metric_view_schema, cfg.audit.audit_schema],
             exclude_principals=[principal],
             lineage_days=cfg.context.query_history_days,
             history_table=cfg.context.query_history_table,

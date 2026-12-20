@@ -12,6 +12,7 @@ bundle:
 variables:
   demo_catalog: { description: "Catalog the demo is written to (created by the loader)", default: "gaia_demo" }
   warehouse_id: { description: "SQL warehouse used to replay the planted queries" }
+  gaia_state:   { description: "GAIA's catalog.schema to mark as dev (D-108); empty = don't", default: "" }
 
 artifacts:
   gaia_wheel:
@@ -47,6 +48,8 @@ resources:
               - "${var.warehouse_id}"
               - "--confirm"
               - "{{job.parameters.confirm}}"
+              - "--gaia-schema"
+              - "${var.gaia_state}"
           environment_key: default
       environments: *env
 

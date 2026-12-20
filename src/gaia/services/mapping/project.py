@@ -52,7 +52,74 @@ class Project:
         }
 
 
-def create_project(g: Gaia, name: str, target_yaml: str, sources: list[str], actor: str) -> Project:
+VERSIONS = "gaia_map_project_versions"
+
+
+def _columns(model: TargetModel, pid: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "project_id": pid,
+            "target_entity": model.target,
+            "target_column": c.name,
+            "data_type": c.type,
+            "description": c.description,
+            "required": c.required,
+            "is_business_key": c.business_key,
+            "null_policy": c.null_policy,
+            "default_value": c.default,
+        }
+        for c in model.columns
+    ]
+
+
+def _snapshot(row: dict[str, Any], columns: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a version records: the project fields and its target columns."""
+    return {
+        "name": row.get("name"),
+        "target_model_yaml": row.get("target_model_yaml"),
+        "sources": json.loads(row["sources_json"]) if row.get("sources_json") else [],
+        "status": row.get("status"),
+        "target_columns": [{k: v for k, v in c.items() if k != "project_id"} for c in columns],
+    }
+
+
+def _append_version(
+    g: Gaia, pid: str, version: int, snap: dict[str, Any], *, action: str, actor: str, at: Any, **kw: Any
+) -> None:
+    if not g.store.table_exists(VERSIONS):
+        return
+    g.store.insert(
+        VERSIONS,
+        [
+            {
+                "project_id": pid,
+                "version": version,
+                "name": snap["name"],
+                "target_model_yaml": snap["target_model_yaml"],
+                "sources_json": json.dumps(snap["sources"]),
+                "target_columns_json": json.dumps(snap["target_columns"], default=str),
+                "status": snap["status"],
+                "action": action,
+                "changed_by": actor,
+                "changed_at": at,
+                "ai_call_id": kw.get("ai_call_id"),
+                "note": kw.get("note"),
+            }
+        ],
+    )
+
+
+def create_project(
+    g: Gaia,
+    name: str,
+    target_yaml: str,
+    sources: list[str],
+    actor: str,
+    *,
+    ai_call_id: str | None = None,
+) -> Project:
+    """Create a project, or save a new version of the one with this name (D-136). The creator and creation
+    time are kept; every save appends to gaia_map_project_versions and its audit row carries before/after."""
     model = load_target_model(target_yaml)
     known = {str(a["asset_id"]).lower(): str(a["asset_id"]) for a in g.store.select("gaia_assets")}
     resolved = []
@@ -63,49 +130,104 @@ def create_project(g: Gaia, name: str, target_yaml: str, sources: list[str], act
     if not resolved:
         raise ValueError("a mapping project needs at least one source")
     existing = g.store.select("gaia_map_projects", {"name": name})
-    pid = str(existing[0]["project_id"]) if existing else items.new_id()
-    row = {
+    prev = existing[0] if existing else None
+    pid = str(prev["project_id"]) if prev else items.new_id()
+    at = items.now()
+    version = int((prev or {}).get("version") or (1 if prev else 0)) + 1
+    row: dict[str, Any] = {
         "project_id": pid,
         "name": name,
         "target_model_yaml": target_yaml,
         "sources_json": json.dumps(resolved),
-        "created_by": actor,
-        "created_at": items.now(),
+        "created_by": prev["created_by"] if prev else actor,
+        "created_at": prev["created_at"] if prev else at,
+        "version": version,
+        "updated_by": actor,
+        "updated_at": at,
+        "ai_call_id": ai_call_id,
     }
-    if existing:
-        g.store.update(
-            "gaia_map_projects", {k: v for k, v in row.items() if k != "project_id"}, {"project_id": pid}
+    if prev:
+        row["status"] = prev.get("status")
+    columns = _columns(model, pid)
+    before = (
+        _snapshot(
+            prev, g.store.select("gaia_map_target_columns", {"project_id": pid}, order_by="target_column")
         )
-        g.store.delete("gaia_map_target_columns", {"project_id": pid})
-    else:
-        g.store.insert("gaia_map_projects", [row])
-    g.store.insert(
-        "gaia_map_target_columns",
-        [
-            {
-                "project_id": pid,
-                "target_entity": model.target,
-                "target_column": c.name,
-                "data_type": c.type,
-                "description": c.description,
-                "required": c.required,
-                "is_business_key": c.business_key,
-                "null_policy": c.null_policy,
-                "default_value": c.default,
-            }
-            for c in model.columns
-        ],
+        if prev
+        else None
     )
-    items.audit(
+    after = _snapshot(row, columns)
+    action = "update" if prev else "create"
+
+    def apply() -> None:
+        saved = items.existing(g.store, "gaia_map_projects", row)
+        if prev:
+            g.store.update(
+                "gaia_map_projects",
+                {k: v for k, v in saved.items() if k not in ("project_id", "status")},
+                {"project_id": pid},
+            )
+            g.store.delete("gaia_map_target_columns", {"project_id": pid})
+        else:
+            g.store.insert("gaia_map_projects", [saved])
+        g.store.insert("gaia_map_target_columns", columns)
+        _append_version(g, pid, version, after, action=action, actor=actor, at=at, ai_call_id=ai_call_id)
+
+    lineage = None
+    if ai_call_id:
+        from gaia.domain import ai_lineage
+
+        lineage = ai_lineage.Lineage(ai_lineage.AICall(call_id=ai_call_id), None)
+    items.logged_change(
         g.store,
+        apply,
         actor=actor,
         actor_type=ActorType.USER,
         entity_type="map_project",
         entity_id=pid,
-        action="update" if existing else "create",
-        after={"name": name, "sources": resolved},
+        action=action,
+        before=before,
+        after={**after, "version": version},
+        lineage=lineage,
     )
-    return Project(pid, name, model, resolved, actor)
+    return Project(pid, name, model, resolved, str(row["created_by"]))
+
+
+def baseline_versions(g: Gaia, *, actor: str) -> int:
+    """Projects from before versioning get a v1 holding what they are now (D-136). Idempotent."""
+    if not g.store.table_exists(VERSIONS):
+        return 0
+    have = {str(r["project_id"]) for r in g.store.select(VERSIONS)}
+    n = 0
+    for p in g.store.select("gaia_map_projects"):
+        pid = str(p["project_id"])
+        if pid in have:
+            continue
+        cols = g.store.select("gaia_map_target_columns", {"project_id": pid}, order_by="target_column")
+        _append_version(
+            g,
+            pid,
+            int(p.get("version") or 1),
+            _snapshot(p, cols),
+            action="baseline",
+            actor=actor,
+            at=items.now(),
+            note="state when versioning was installed",
+        )
+        if not p.get("version"):
+            g.store.update("gaia_map_projects", {"version": 1}, {"project_id": pid})
+        n += 1
+    if n:
+        items.audit(
+            g.store,
+            actor=actor,
+            actor_type=ActorType.SERVICE,
+            entity_type="map_project",
+            entity_id="*",
+            action="baseline_versions",
+            after={"projects": n},
+        )
+    return n
 
 
 def load_project(g: Gaia, project: str) -> Project:
@@ -136,9 +258,11 @@ def list_projects(g: Gaia) -> list[Project]:
 def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str) -> int:
     """Archive (status "archived") or restore (None) a project. Archiving rejects its waiting proposals,
     which can be reopened; tables Gaia already wrote stay as they are."""
-    if not g.store.select("gaia_map_projects", {"project_id": project_id}):
+    found = g.store.select("gaia_map_projects", {"project_id": project_id})
+    if not found:
         raise KeyError(f"no mapping project {project_id}")
-    g.store.update("gaia_map_projects", {"status": status}, {"project_id": project_id})
+    prev = found[0]
+    old = prev.get("status")
     closed = 0
     if status == "archived":
         for item_type, table in (
@@ -161,14 +285,33 @@ def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str)
                         },
                     )
                     closed += 1
-    items.audit(
+    at = items.now()
+    version = int(prev.get("version") or 1) + 1
+    action = "archive" if status == "archived" else "restore"
+    snap = _snapshot(
+        {**prev, "status": status},
+        g.store.select("gaia_map_target_columns", {"project_id": project_id}, order_by="target_column"),
+    )
+    changes = items.existing(
         g.store,
+        "gaia_map_projects",
+        {"status": status, "version": version, "updated_by": actor, "updated_at": at},
+    )
+
+    def apply() -> None:  # the status change is a project version too (D-136)
+        g.store.update("gaia_map_projects", changes, {"project_id": project_id})
+        _append_version(g, project_id, version, snap, action=action, actor=actor, at=at)
+
+    items.logged_change(
+        g.store,
+        apply,
         actor=actor,
         actor_type=ActorType.USER,
         entity_type="map_project",
         entity_id=project_id,
-        action="archive" if status == "archived" else "restore",
-        after={"closed_proposals": closed},
+        action=action,
+        before={"status": old, "version": prev.get("version")},
+        after={"status": status, "version": version, "closed_proposals": closed},
     )
     return closed
 

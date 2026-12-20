@@ -6,17 +6,19 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
-from gaia.llm.templates import render
+from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
+from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.profiling import _q
 
 PURPOSE = "row_filters"
@@ -33,6 +35,7 @@ def filter_id(project: Project, asset_id: str, n: int) -> str:
 def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
     """Flag columns and test-looking values in each source, with how often each value appears."""
     schemas = SchemaCache(g)
+    sens = Sensitivity(g)
     out: list[dict[str, Any]] = []
     for aid in project.sources:
         t = g.engine.table_name(AssetRef.parse(aid))
@@ -73,7 +76,11 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "kind": "test_values",
                         "rows_total": total,
                         "rows_matching": n,
-                        "example": hit["example"],
+                        "example": mask_value(  # stored as evidence and sent to the model (D-119)
+                            None if hit["example"] is None else str(hit["example"]),
+                            sensitive_column=sens.verdict(aid, col).sensitive,
+                            privacy=g.cfg.privacy,
+                        ),
                     }
                 )
     return out
@@ -107,6 +114,7 @@ def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[d
     return [r for r in rows if r["status"] in keep]
 
 
+@ai_lineage.scoped
 def propose_filters(
     g: Gaia, gateway: Gateway, project: Project, owner: str, stats: Any, run_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -124,6 +132,7 @@ def propose_filters(
     }
     resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), RowFiltersResponse)
     stats.llm_calls += 1
+    ai_lineage.adopt(getattr(gateway, "last_call", None))
     rv = g.cfg.review
     by_asset: dict[str, int] = {}
     existing = {
@@ -183,7 +192,7 @@ def propose_filters(
                 ]
             ),
             "rationale": f.rationale,
-            "proposed_by": f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+            "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
             "proposed_at": items.now(),
             "assigned_role": routing.assigned_role.value,
             "assigned_to": owner if routing.assigned_role == Role.OWNER else None,

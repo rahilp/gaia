@@ -8,6 +8,10 @@ import re
 from typing import Any
 
 log = logging.getLogger(__name__)
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_GAIA_JOB = re.compile(r"^(\[.*\] )?gaia-")
+LINEAGE_KEYS = ("requested_by", "correlation_id")
+_UNRECORDED = ("gaia-demo-",)  # jobs that write no gaia_runs record
 
 
 class DatabricksRuntime:
@@ -20,6 +24,10 @@ class DatabricksRuntime:
             me = self.w.current_user.me()
             self._me = str(me.user_name or me.display_name or me.id)
         return self._me
+
+    def principal_kind(self) -> str:
+        """A service principal's user name is its application id (a UUID)."""
+        return "service_principal" if _UUID.match(self.current_principal()) else "user"
 
     def current_groups(self) -> list[str]:
         me = self.w.current_user.me()
@@ -54,7 +62,22 @@ class DatabricksRuntime:
         if job_id is None:
             log.warning("job %s is not deployed; skipped", job_name)
             return None
-        waiter = self.w.jobs.run_now(job_id=job_id, job_parameters=params or None)
+        from gaia.domain import audit_context
+
+        merged = {**audit_context.job_parameters(), **(params or {})}
+        try:
+            waiter = self.w.jobs.run_now(job_id=job_id, job_parameters=merged or None)
+        except Exception as e:
+            msg = str(e)
+            undefined = "parameter" in msg.lower() and any(
+                k in msg for k in ("not defined", "unknown", "Unknown", "INVALID_PARAMETER_VALUE")
+            )
+            if not undefined or not any(k in merged for k in LINEAGE_KEYS):
+                raise
+            # an older job definition without the lineage parameters (D-112): run it without them
+            log.warning("job %s doesn't take the lineage parameters; started without them: %s", job_name, e)
+            plain = {k: v for k, v in merged.items() if k not in LINEAGE_KEYS or k in (params or {})}
+            waiter = self.w.jobs.run_now(job_id=job_id, job_parameters=plain or None)
         run_id = getattr(waiter, "run_id", None)
         if run_id is None and getattr(waiter, "response", None) is not None:
             run_id = waiter.response.run_id
@@ -72,6 +95,33 @@ class DatabricksRuntime:
                 self.w.jobs.cancel_run(run_id=run.run_id)
                 n += 1
         return n
+
+    def cancel_run(self, platform_run_id: str) -> bool | None:
+        """Cancel one platform run. None when the id isn't a Databricks run id."""
+        if not str(platform_run_id).isdigit():
+            return None
+        self.w.jobs.cancel_run(run_id=int(platform_run_id))
+        return True
+
+    def job_run_as(self, job_name: str) -> str | None:
+        """Who the job runs as (its run_as user or service principal)."""
+        job_id = self._job_id(job_name, strict=True)
+        if job_id is None:
+            return None
+        job = self.w.jobs.get(job_id=job_id)
+        return getattr(job, "run_as_user_name", None) or None
+
+    def gaia_jobs(self) -> dict[str, str]:
+        """Platform job id -> name of every deployed GAIA job that records its runs (dev copies included). The
+        demo bundle's jobs don't go through run_job, so they are left out. For run comparison only: a job's
+        name proves nothing about who owns it."""
+        out: dict[str, str] = {}
+        for j in self.w.jobs.list():
+            name = str(getattr(getattr(j, "settings", None), "name", "") or "")
+            plain = re.sub(r"^\[.*\] ", "", name)
+            if _GAIA_JOB.match(name) and not plain.startswith(_UNRECORDED) and j.job_id is not None:
+                out[str(j.job_id)] = plain
+        return out
 
     def run_status(self, run_id: str) -> dict[str, str] | None:
         """A job run's state in plain terms: queued, running, done or failed (with the platform's message)."""

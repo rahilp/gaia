@@ -136,6 +136,8 @@ def _semantic_type(col: dict[str, Any], words: list[str], table_entity: str) -> 
         return "quantity"
     if w & {"name", "first", "last"}:
         return "name"
+    if words and words[-1] in ("type", "status"):  # ADDR_TYPE is a code about an address, not an address
+        return "code"
     if w & {"address", "city", "street", "zip"}:
         return "address"
     if w & {"code", "status", "type"}:

@@ -1,21 +1,30 @@
 """Building GAIA for the app and working out who is signed in (spec 12.2).
 
-On Databricks the app reads and writes GAIA's tables through a SQL warehouse as the app's service principal,
-and attributes every decision to the user the Apps platform forwards in ``X-Forwarded-Email``. Locally (the
-demo) there is no sign-in, so the sidebar picks who to act as.
+On Databricks the app reads and writes GAIA's tables and customer data through a SQL warehouse as the app's
+service principal, and attributes every decision to the user the Apps platform forwards in ``X-Forwarded-Email``
+(auth method ``databricks_headers``, D-110). The forwarded user token is used only to list the user's groups.
+Locally (the demo) there is no sign-in, so the sidebar picks who to act as; those rows are ``local_unverified``.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from typing import Any
 
 from gaia.domain.config import GaiaConfig, load_config
 from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
 from gaia.services.container import Gaia
 
-USER_HEADERS = ("X-Forwarded-Email", "X-Forwarded-Preferred-Username", "X-Forwarded-User")
+log = logging.getLogger(__name__)
+# Only the email identifies the user: other headers could record a different id for the same person (D-149).
+USER_HEADERS = ("X-Forwarded-Email",)
+NO_EMAIL = (
+    "no signed-in user email: Gaia needs the X-Forwarded-Email header Databricks Apps forwards. "
+    "Open Gaia through its Databricks App URL."
+)
 TOKEN_HEADER = "X-Forwarded-Access-Token"
 
 
@@ -54,17 +63,24 @@ def build_app_gaia(cfg: GaiaConfig) -> Gaia:
     return build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
 
 
+def behind_apps_proxy() -> bool:
+    """True inside Databricks Apps, whose proxy sets the forwarded headers; anywhere else a client can."""
+    return bool(os.environ.get("DATABRICKS_APP_NAME") or os.environ.get("DATABRICKS_APP_PORT"))
+
+
 def databricks_actor(headers: Mapping[str, str], groups_for: Any = None) -> Actor:
-    """The signed-in user from the Apps headers. ``groups_for(token)`` lists their groups (for group roles)."""
-    name = next((v for h in USER_HEADERS if (v := _get(headers, h))), None)
+    """The signed-in user from ``X-Forwarded-Email`` (trimmed, lower case); refused without it. ``groups_for(token)``
+    lists their groups (for group roles); a failed lookup is logged and the user carries on with none."""
+    name = (_get(headers, "X-Forwarded-Email") or "").strip().lower()
     if not name:
-        raise PermissionError("no signed-in user: open GAIA through its Databricks App URL")
+        raise PermissionError(NO_EMAIL)
     groups: list[str] = []
     token = _get(headers, TOKEN_HEADER)
     if token and groups_for is not None:
         try:
             groups = list(groups_for(token))
-        except Exception:  # groups are a convenience for group-based roles; the user's own name still works
+        except Exception as e:  # group roles don't apply this time; the user's own roles still do
+            log.warning("group lookup failed for %s: %s", name, scrub_error(e))
             groups = []
     return Actor(name=name, groups=groups)
 

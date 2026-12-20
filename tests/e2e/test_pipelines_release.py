@@ -25,6 +25,7 @@ pytestmark = pytest.mark.spark
 
 ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
 ANALYST = Actor(name="analyst@insightglobal.example", groups=[])
+PROMOTER = Actor(name="admin2@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
 LINES = """target: order_line_rel
 description: One row per ERP2 order line, as it arrives.
 write_mode: append
@@ -118,15 +119,29 @@ def test_only_an_engineer_promotes(rel) -> None:
         release.promote(g, pid, ANALYST)
 
 
+def test_the_code_reviewer_cannot_promote_it(rel) -> None:
+    g, _, pid = rel
+    g.cfg.pipelines.prod_deploy = "gaia"
+    with pytest.raises(PermissionError):
+        release.promote(g, pid, ADMIN)  # ADMIN approved the code (D-135)
+    (d,) = g.store.select("gaia_audit_log", {"action": "denied:promote_same_person"})
+    assert items.loads(d["after_json"], {})["separation_of_duties"] is True
+    assert not [
+        r for r in g.store.select("gaia_audit_log") if str(r["action"]).startswith("approve:promotion")
+    ]
+
+
 def test_git_mode_opens_a_pr_and_never_deploys_prod(rel) -> None:
     g, _, pid = rel
     g.cfg.pipelines.prod_deploy = "git"
-    out = release.promote(g, pid, ADMIN, note="sprint 12")
+    out = release.promote(g, pid, PROMOTER, note="sprint 12")
     assert out.action == "pr_opened" and out.pr_url
     git = g.extras["git_ops"]
     pr = git._pr(out.pr_url)[1]
     assert pr["base"] == "main" and pr["branch"].startswith("gaia/") and pr["branch"] != "main"
-    assert "Promotion approved by admin@insightglobal.example: sprint 12" in pr["body"]
+    assert "Promotion approved by admin2@insightglobal.example: sprint 12" in pr["body"]
+    pr_rows = g.store.select("gaia_audit_log", {"action": "platform:open_pull_request"})
+    assert sorted(r["outcome"] for r in pr_rows) == ["attempt", "done"]
     assert "Dev validation: passed" in pr["body"]
     assert release.sync_release(g, pid).action == "waiting_for_merge"
     git.merge(out.pr_url)
@@ -139,14 +154,14 @@ def test_git_then_gaia_deploys_only_the_approved_merge(rel) -> None:
     g, _, pid = rel
     g.cfg.pipelines.prod_deploy = "git_then_gaia"
     git = g.extras["git_ops"]
-    out = release.promote(g, pid, ADMIN)
+    out = release.promote(g, pid, PROMOTER)
     path = next(p for p in git_files(git, out.pr_url) if p.endswith(".sql"))
     git.merge(out.pr_url, edit={path: "-- hand edit\nSELECT 1"})
     refused = release.sync_release(g, pid)
     assert refused.action == "refused" and "isn't the approved code" in refused.messages[0]
     assert "prod" not in release.deployed(g, pid)
 
-    out = release.promote(g, pid, ADMIN)
+    out = release.promote(g, pid, PROMOTER)
     git.merge(out.pr_url)
     done = release.sync_release(g, pid)
     assert done.action == "released", done.messages
@@ -166,8 +181,17 @@ def test_gaia_mode_deploys_prod_after_promotion(rel) -> None:
     g, _, pid = rel
     g.cfg.pipelines.prod_deploy = "gaia"
     before = len(_deployments(g, pid, "prod"))
-    out = release.promote(g, pid, ADMIN)
+    out = release.promote(g, pid, PROMOTER)
     assert out.action == "released"
+    writes = [
+        r
+        for r in g.store.select("gaia_audit_log", {"action": "platform:deploy_pipeline", "entity_id": pid})
+        if (items.loads(r["after_json"], {}).get("target") or {}).get("env") == "prod"
+    ]
+    attempt = max((r for r in writes if r["outcome"] == "attempt"), key=lambda r: str(r["event_at"]))
+    (done,) = [r for r in writes if items.loads(r["after_json"], {}).get("attempt") == attempt["event_id"]]
+    assert done["outcome"] == "done" and done["actor"] == PROMOTER.name
+    assert items.loads(attempt["after_json"], {})["approval"]  # names the promotion approval row
     rows = _deployments(g, pid, "prod")
     assert len(rows) == before + 1
     assert sum(r["result"] == "deployed" for r in rows) == 2  # git_then_gaia's release, then this one

@@ -8,6 +8,7 @@ a measure; dimensions are the union of the KPIs' approved dimensions. The YAML t
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from typing import Any
@@ -17,15 +18,19 @@ import yaml
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.publish import PUBLISHER, PublishStats, text_hash
+from gaia.services.platform_writes import platform_write
+from gaia.services.publish import PUBLISHER, PublishStats, drift_resolution, resolve_drift, text_hash
 from gaia.services.semantics.sql import measure_value
 
 SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
+STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
+log = logging.getLogger(__name__)
 _CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
 
 
@@ -126,24 +131,32 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
     """Record a drift event and propose the platform's version for the owner (spec 8.9 applied to KPIs)."""
     view = view_ref(g, str(row["source_asset"]))
     live_text = json.dumps(live, sort_keys=True, default=str) if live is not None else None
+    from gaia.services.drift import attribute
+
+    att = attribute(g, view, None, "metric_view", row.get("published_at"))  # only changes since our publish
     g.store.insert(
         "gaia_drift_events",
         [
-            {
-                "drift_id": items.new_id(),
-                "entity_type": "kpi",
-                "entity_id": row["kpi_id"],
-                "platform_value": live_text,
-                "gaia_value": json.dumps(measure_entry(row), sort_keys=True),
-                "changed_by": g.publisher.last_changed_by(view),
-                "detected_at": items.now(),
-                "status": "open",
-            }
+            items.existing(
+                g.store,
+                "gaia_drift_events",
+                {
+                    "drift_id": items.new_id(),
+                    "entity_type": "kpi",
+                    "entity_id": row["kpi_id"],
+                    "platform_value": live_text,
+                    "gaia_value": json.dumps(measure_entry(row), sort_keys=True),
+                    "detected_at": items.now(),
+                    "status": "open",
+                    "drift_kind": "metric_view",
+                    **att,
+                },
+            )
         ],
     )
     if row["status"] == Status.PUBLISHED.value:
         items.set_status(g.store, "kpi", row, Status.DRIFTED, actor=DRIFT, actor_type=ActorType.SERVICE)
-    who = g.publisher.last_changed_by(view) or "unknown"
+    who = att["changed_by"] or "unknown"
     proposal = dict(row)
     if live is not None:
         proposal.update(
@@ -251,18 +264,18 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         for k in kpis
     ]
     text = build_yaml(asset, kpis)
+    mname = measure_name(str(row["name"]))
     try:
-        g.publisher.create_metric_view(view, text)
-        got = g.publisher.measure_value(view, measure_name(str(row["name"])))
         want = measure_value(g, str(row["source_asset"]), str(row["expression_sql"]))
+        _verify_on_staging(g, row, view, text, mname, want)
     except Exception as e:
-        return _fail(g, row, stats, str(e))
-    if not _close(got, want):
-        return _fail(g, row, stats, f"metric view returns {got}, the certified SQL returns {want}")
+        return _fail(g, row, stats, scrub_error(e))
+    try:
+        _replace(g, row, view, text, mname, want)
+    except Exception as e:
+        return _fail(g, row, stats, scrub_error(e))
     entry = measure_entry(row)
-    g.store.update(
-        "gaia_drift_events", {"status": "resolved"}, {"entity_id": row["kpi_id"], "status": "open"}
-    )
+    resolve_drift(g, str(row["kpi_id"]), PUBLISHER, resolution=drift_resolution(row))
     for h in items.history(g.store, "kpi", row["kpi_id"]):
         if h["status"] in (Status.PUBLISHED.value, Status.DRIFTED.value) and int(h["version"]) != int(
             row["version"]
@@ -302,13 +315,104 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     )
 
 
+def staging_ref(view: AssetRef) -> AssetRef:
+    return AssetRef(catalog=view.catalog, schema_=view.schema_, table=view.table + STAGING_SUFFIX)
+
+
+def is_staging(view: AssetRef | str) -> bool:
+    name = view.asset_id if isinstance(view, AssetRef) else str(view)
+    return name.lower().endswith(STAGING_SUFFIX)
+
+
+def _yaml_sha(text: str | None) -> str | None:
+    return text_hash(text) if text is not None else None
+
+
+class MeasureMismatch(RuntimeError):
+    pass
+
+
+def _verify_on_staging(g: Gaia, row: Row, view: AssetRef, text: str, mname: str, want: Any) -> None:
+    """Build the new YAML as a staging view and check the measure there first (D-129): the live view is only
+    replaced once its new definition returns what the certified SQL returns."""
+    stage = staging_ref(view)
+    with platform_write(
+        g.store,
+        actor=PUBLISHER,
+        entity_type="kpi",
+        entity_id=str(row["kpi_id"]),
+        op="verify_metric_view",
+        target={"object": stage.asset_id, "kind": "metric_view_staging", "view": view.asset_id},
+        intended={"yaml_sha256": _yaml_sha(text), "measure": mname},
+    ) as w:
+        w.note(staging=stage.asset_id)
+        try:
+            g.publisher.drop_metric_view(stage)
+            g.publisher.create_metric_view(stage, text)
+            got = g.publisher.measure_value(stage, mname)
+        finally:
+            try:
+                g.publisher.drop_metric_view(stage)
+            except Exception as e:  # dropped again on the next publish
+                log.warning("couldn't drop %s: %s", stage.asset_id, scrub_error(e))
+        ok = _close(got, want)
+        w.note(got=got, want=want, ok=ok)
+        if not ok:
+            raise MeasureMismatch(f"metric view returns {got}, the certified SQL returns {want}")
+
+
+def _replace(g: Gaia, row: Row, view: AssetRef, text: str, mname: str, want: Any) -> None:
+    """Replace the live view, check it again, and put the old one back if that check fails."""
+    old = g.publisher.get_metric_view(view)
+    old_measures = sorted((live_measures(g, view) or {}).keys()) if old is not None else []
+    with platform_write(
+        g.store,
+        actor=PUBLISHER,
+        entity_type="kpi",
+        entity_id=str(row["kpi_id"]),
+        op="replace_metric_view",
+        target={"object": view.asset_id, "kind": "metric_view", "version": row["version"]},
+        before={"yaml_sha256": _yaml_sha(old), "measures": old_measures},
+        intended={"yaml_sha256": _yaml_sha(text)},
+    ) as w:
+        g.publisher.create_metric_view(view, text)
+        w.note(yaml_sha256=_yaml_sha(text))
+        err: Exception | None
+        try:
+            got = g.publisher.measure_value(view, mname)
+        except Exception as e:
+            got, err = None, e
+        else:
+            err = None
+        w.note(measure_value_live=got)
+        if err is not None or not _close(got, want):
+            with platform_write(
+                g.store,
+                actor=PUBLISHER,
+                entity_type="kpi",
+                entity_id=str(row["kpi_id"]),
+                op="restore_metric_view",
+                target={"object": view.asset_id, "kind": "metric_view"},
+                intended={"yaml_sha256": _yaml_sha(old), "drop": old is None},
+            ) as rw:
+                if old is None:
+                    g.publisher.drop_metric_view(view)
+                    rw.note(dropped=True)
+                else:
+                    g.publisher.create_metric_view(view, old)
+                    rw.note(yaml_sha256=_yaml_sha(old))
+            if err is not None:
+                raise err
+            raise MeasureMismatch(f"metric view returns {got}, the certified SQL returns {want}")
+
+
 def _fail(g: Gaia, row: Row, stats: PublishStats, error: str) -> Row:
-    g.store.update(
-        "gaia_kpis", {"publish_error": error[:1000]}, {"kpi_id": row["kpi_id"], "version": row["version"]}
+    out = items.set_fields(
+        g.store, "kpi", row, {"publish_error": error[:1000]}, actor=PUBLISHER, action="publish_error"
     )
     stats.failed += 1
     stats.errors.append(f"{row['name']}: {error}")
-    return {**row, "publish_error": error[:1000]}
+    return out
 
 
 def withdraw_kpis(g: Gaia, stats: Any) -> None:
@@ -326,6 +430,8 @@ def withdraw_kpis(g: Gaia, stats: Any) -> None:
         if not live or not gone & set(live):
             continue
         keep = view_kpis(g, asset)
+        rid = next(str(r["kpi_id"]) for r in retired if r["source_asset"] == asset)
+        old = g.publisher.get_metric_view(view)
         try:
             if keep:
                 kpis = [
@@ -337,9 +443,31 @@ def withdraw_kpis(g: Gaia, stats: Any) -> None:
                     }
                     for k in keep
                 ]
-                g.publisher.create_metric_view(view, build_yaml(asset, kpis))
+                text = build_yaml(asset, kpis)
+                with platform_write(
+                    g.store,
+                    actor=PUBLISHER,
+                    entity_type="kpi",
+                    entity_id=rid,
+                    op="rebuild_metric_view",
+                    target={"object": view.asset_id, "kind": "metric_view"},
+                    before={"yaml_sha256": _yaml_sha(old), "measures_removed": sorted(gone & set(live))},
+                    intended={"yaml_sha256": _yaml_sha(text)},
+                ) as w:
+                    g.publisher.create_metric_view(view, text)
+                    w.note(yaml_sha256=_yaml_sha(text))
             else:
-                g.publisher.drop_metric_view(view)
+                with platform_write(
+                    g.store,
+                    actor=PUBLISHER,
+                    entity_type="kpi",
+                    entity_id=rid,
+                    op="drop_metric_view",
+                    target={"object": view.asset_id, "kind": "metric_view"},
+                    before={"yaml_sha256": _yaml_sha(old), "measures_removed": sorted(gone & set(live))},
+                ) as w:
+                    g.publisher.drop_metric_view(view)
+                    w.note(dropped=True)
             stats.withdrawn += 1
         except Exception as e:
-            stats.errors.append(f"{view.asset_id}: {e}")
+            stats.errors.append(f"{view.asset_id}: {scrub_error(e)}")

@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import Row, WriteResult
 from gaia.domain.assets import AssetRef
 
 _SPARK: Any = None
@@ -126,9 +126,10 @@ class LocalSparkEngine:
         *,
         columns: list[str] | None = None,
         create_columns: list[str] | None = None,
-    ) -> None:
+    ) -> WriteResult:
         """Local stand-in for the Databricks writes: parquet under ``data_dir`` (table, merge, append) or a
-        view. An identity column is filled with the next numbers after the table's largest."""
+        view. An identity column is filled with the next numbers after the table's largest. The table version
+        is a sidecar counter (``<table>.parquet.gaia_version``), like a Delta version."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
 
@@ -136,20 +137,27 @@ class LocalSparkEngine:
         self.spark.sql(f"CREATE DATABASE IF NOT EXISTS `{target.schema_}`")
         if mode == "view":
             self.spark.sql(f"CREATE OR REPLACE VIEW {name} AS {select_sql}")
-            return
+            return WriteResult(mode="view")
         if mode not in ("table", "merge", "append"):
             raise ValueError(f"unknown write mode {mode}")
+        path = self.data_dir / target.schema_ / f"{target.table}.parquet"
+        vfile = path.with_name(path.name + ".gaia_version")
+        existed = self.table_exists(target)
+        version_before = int(vfile.read_text()) if existed and vfile.exists() else (0 if existed else None)
         new = self.spark.sql(select_sql)
         if columns:
             new = new.select(*columns)
+        written = new.count()
         ident = next(
             (d.split()[0].strip("`") for d in create_columns or [] if "GENERATED ALWAYS AS IDENTITY" in d),
             None,
         )
         old = self.spark.table(name) if mode != "table" and self.table_exists(target) else None
+        updated = 0
         if old is not None and mode == "merge":
             if not keys:
                 raise ValueError("merge needs business keys")
+            updated = new.select(*keys).join(old.select(*keys), keys, "left_semi").count()
             kept = [c for c in old.columns if c not in new.columns]  # MERGE updates only the written columns
             if kept:
                 new = new.join(old.select(*keys, *kept), keys, "left")
@@ -166,7 +174,6 @@ class LocalSparkEngine:
             if mode == "merge":
                 old = old.join(new.select(*keys), keys, "left_anti")
             new = old.unionByName(new, allowMissingColumns=True)
-        path = self.data_dir / target.schema_ / f"{target.table}.parquet"
         tmp = path.with_name(path.name + ".tmp")
         new.write.mode("overwrite").parquet(str(tmp))
         self.spark.sql(f"DROP TABLE IF EXISTS {name}")
@@ -174,6 +181,23 @@ class LocalSparkEngine:
             shutil.rmtree(path)
         tmp.rename(path)
         self.spark.sql(f"CREATE TABLE {name} USING parquet OPTIONS (path '{path.resolve()}')")
+        version_after = (version_before if version_before is not None else -1) + 1
+        vfile.write_text(str(version_after))
+        after = int(self.spark.table(name).count())
+        return WriteResult(
+            mode=mode,
+            created=not existed or mode == "table",
+            rows_written=int(written),
+            rows_inserted=int(written - updated),
+            rows_updated=int(updated),
+            rows_deleted=0,
+            rows_after=after,
+            version_before=version_before,
+            version_after=version_after,
+            operation={"table": "CREATE OR REPLACE TABLE AS SELECT", "merge": "MERGE", "append": "WRITE"}[
+                mode
+            ],
+        )
 
     def sql(self, query: str) -> list[Row]:
         return [r.asDict(recursive=True) for r in self.spark.sql(query).collect()]

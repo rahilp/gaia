@@ -16,8 +16,9 @@ from gaia.services.context import SchemaCache
 from gaia.services.mapping.grain import unique_keys
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project
+from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.ownership import reviewer_for
-from gaia.services.profiling import _q, profile_from_rows
+from gaia.services.profiling import _lit, _q, profile_from_rows
 
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
 LIVE = APPROVED | {Status.PROPOSED.value, Status.NEEDS_OWNER.value}
@@ -283,11 +284,19 @@ def propose_precedence(
         return []
     k = _q(project.model.business_keys[0].name)
     order = [str(b.branch) for b in branches]
+    sens = Sensitivity(g)
+    key_v = sens.target(project, project.model.business_keys[0].name).sensitive
+    privacy = g.cfg.privacy
+
+    def _mask(v: Any, sensitive: bool) -> str:
+        return str(mask_value(str(v), sensitive_column=sensitive, privacy=privacy))
+
     out = []
     for c in project.model.columns:
         if c.business_key:
             continue
         col = _q(c.name)
+        col_v = sens.target(project, c.name).sensitive
         row = g.engine.sql(
             f"SELECT COUNT(*) AS shared, SUM(CASE WHEN nv > 1 THEN 1 ELSE 0 END) AS conflicts, "
             f"SUM(CASE WHEN nn > 0 AND nn < ns THEN 1 ELSE 0 END) AS gaps FROM ("
@@ -310,11 +319,21 @@ def propose_precedence(
             strategy = "system_of_record"
             sys_order = order
             why = f"{order[0]} is listed first, so it is the system of record; the others fill its gaps"
-        ex = g.engine.sql(
-            f"SELECT {k} AS k, concat_ws(' | ', collect_list(concat(_sys, ': ', COALESCE({col}, '(empty)')))) AS v "
-            f"FROM ({u}) u WHERE {k} IN (SELECT {k} FROM ({u}) u2 GROUP BY {k} "
-            f"HAVING COUNT(DISTINCT _sys) > 1 AND COUNT(DISTINCT {col}) > 1) GROUP BY {k} LIMIT 2"
+        # Examples are customer values: masked with the key's and the column's verdicts (D-119).
+        keys = g.engine.sql(
+            f"SELECT {k} AS k FROM ({u}) u WHERE {k} IS NOT NULL GROUP BY {k} "
+            f"HAVING COUNT(DISTINCT _sys) > 1 AND COUNT(DISTINCT {col}) > 1 ORDER BY {k} LIMIT 2"
         )
+        ex = []
+        for kr in keys:
+            pairs = g.engine.sql(
+                f"SELECT _sys, CAST({col} AS STRING) AS v FROM ({u}) u WHERE CAST({k} AS STRING) = "
+                f"{_lit(str(kr['k']))} ORDER BY _sys"
+            )
+            shown = " | ".join(
+                f"{p['_sys']}: {'(empty)' if p['v'] is None else _mask(p['v'], col_v)}" for p in pairs
+            )
+            ex.append({"k": _mask(kr["k"], key_v), "v": shown})
         pid = f"{project.project_id}:{c.name.lower()}"
         cur = items.get_current(g.store, "map_precedence", pid)
         new = {

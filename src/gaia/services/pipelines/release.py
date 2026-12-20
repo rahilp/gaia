@@ -15,11 +15,13 @@ from gaia.adapters.base import GitOps, PipelineOps
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
-from gaia.domain.review import Actor
-from gaia.services import items
+from gaia.domain.review import SELF_PROMOTION, Actor, Approval
+from gaia.domain.scrub import scrub_error
+from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
 from gaia.services.pipelines.draft import load_spec
+from gaia.services.platform_writes import Write, platform_write
 from gaia.services.review import ReviewService
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELED"}
@@ -88,12 +90,52 @@ def deployed(g: Gaia, pid: str) -> dict[str, DeployedRef]:
     return {env: DeployedRef.model_validate(r) for env, r in raw.items()}
 
 
-def _remember(g: Gaia, pid: str, ref: DeployedRef) -> None:
-    refs = {env: r.model_dump() for env, r in deployed(g, pid).items()}
-    refs[ref.env] = ref.model_dump()
-    g.store.update(
-        "gaia_pipelines", {"deployed_json": items.dumps(refs)}, {"pipeline_id": pid, "is_current": True}
+def _remember(g: Gaia, pid: str, ref: DeployedRef, *, actor: str = "gaia:pipe-deploy") -> None:
+    """Where the pipeline is deployed, changed with its before and after (D-131)."""
+    old = {env: r.model_dump() for env, r in deployed(g, pid).items()}
+    refs = {**old, ref.env: ref.model_dump()}
+    if refs == old:
+        return
+    items.logged_change(
+        g.store,
+        lambda: g.store.update(
+            "gaia_pipelines", {"deployed_json": items.dumps(refs)}, {"pipeline_id": pid, "is_current": True}
+        ),
+        actor=actor,
+        actor_type=_actor_type(actor),
+        entity_type="pipeline",
+        entity_id=pid,
+        action="deployed_ref",
+        before={"deployed": old},
+        after={"deployed": refs},
     )
+
+
+def _actor_type(actor: str) -> ActorType:
+    return ActorType.USER if "@" in actor else ActorType.SERVICE
+
+
+def _set_release_state(g: Gaia, row: dict[str, Any], state: str, *, actor: str) -> None:
+    """A deployment's release state, changed with its before and after (D-131)."""
+    if row.get("release_state") == state:
+        return
+    items.logged_change(
+        g.store,
+        lambda: g.store.update(
+            "gaia_pipeline_deployments", {"release_state": state}, {"deployment_id": row["deployment_id"]}
+        ),
+        actor=actor,
+        actor_type=_actor_type(actor),
+        entity_type="pipeline_deployment",
+        entity_id=str(row["deployment_id"]),
+        action="release_state",
+        before={"release_state": row.get("release_state")},
+        after={"release_state": state},
+    )
+
+
+def _target(spec: PipelineSpec, env: str, **kw: Any) -> dict[str, Any]:
+    return {"object": f"pipeline {spec.name} ({env})", "kind": "pipeline", "env": env, **kw}
 
 
 def _record(
@@ -107,6 +149,9 @@ def _record(
     error: str | None = None,
     pr_url: str | None = None,
     release_state: str | None = None,
+    update_id: str | None = None,
+    approval_ref: str | None = None,
+    attempt_id: str | None = None,
 ) -> str:
     did = uuid.uuid4().hex[:12]
     row = {
@@ -122,10 +167,14 @@ def _record(
         "approved_by": art.get("reviewer"),
         "deployed_at": items.now(),
         "result": result,
-        "error": error,
+        "error": scrub_error(error, 500) if error else error,  # platform errors quote row values (D-121)
         "pr_url": pr_url,
         "release_state": release_state,
+        "update_id": update_id,
+        "approval_ref": approval_ref,
+        "attempt_id": attempt_id,
     }
+    row = items.existing(g.store, "gaia_pipeline_deployments", row)
     g.store.insert("gaia_pipeline_deployments", [row])
     items.audit(
         g.store,
@@ -160,9 +209,25 @@ def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> Release
     art = _artifact(g, pid)
     spec = load_spec(g, pid)
     ops = _ops(g)
-    ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
-    _remember(g, pid, ref)
-    res = ops.validate(ref)
+    with platform_write(
+        g.store,
+        actor=actor,
+        entity_type="pipeline",
+        entity_id=pid,
+        op="validate_pipeline",
+        target=_target(spec, "dev", code_hash=art["code_hash"]),
+        before={
+            "deployed": (
+                items.loads((items.get_current(g.store, "pipeline", pid) or {}).get("deployed_json"), {})
+                or {}
+            ).get("dev")
+        },
+    ) as w:
+        ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+        w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id)
+        _remember(g, pid, ref, actor=actor)  # deployed even if validating fails, so pause/drift see it
+        res = ops.validate(ref)
+        w.note(ok=res.ok, errors=len(res.errors))
     est = cost.estimate(g, spec, cap=_cap(g, pid))
     report = {
         "ok": res.ok,
@@ -206,22 +271,46 @@ def deploy_dev(
     art = _approved(g, pid)
     spec = load_spec(g, pid)
     ops = _ops(g)
+    prev = deployed(g, pid).get("dev")
+    w: Write | None = None
     try:
-        ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+        with platform_write(
+            g.store,
+            actor=actor,
+            entity_type="pipeline",
+            entity_id=pid,
+            op="deploy_pipeline",
+            target=_target(spec, "dev", code_hash=art["code_hash"]),
+            before={"code_hash": prev.code_hash if prev else None},
+        ) as w:
+            ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+            w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
     except Exception as e:
-        _record(g, art, "dev", actor=actor, result="failed", error=str(e)[:500])
+        _record(
+            g, art, "dev", actor=actor, result="failed", error=str(e), attempt_id=w.attempt_id if w else None
+        )
         raise
     ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
-    _remember(g, pid, ref)
-    uid = ops.start_update(ref)
-    state = wait(ops, ref, uid, timeout_s=timeout_s)
-    err = ops.update_status(ref, uid).error if state != "COMPLETED" else None
+    _remember(g, pid, ref, actor=actor)
+    uid, state, err = _run_update(g, pid, spec, ref, "dev", actor=actor, timeout_s=timeout_s)
     out = ReleaseResult(pid, "dev", "deployed", ok=state == "COMPLETED", update_id=uid)
     if out.ok:
         out.messages = reconcile(g, spec)
     else:
-        out.messages = [f"First dev run {state.lower()}: {err or 'see the pipeline event log'}"]
-    _record(g, art, "dev", actor=actor, result="deployed" if out.ok else "failed", ref=ref, error=err)
+        out.messages = [
+            f"First dev run {state.lower()}: {scrub_error(err) if err else 'see the pipeline event log'}"
+        ]
+    _record(
+        g,
+        art,
+        "dev",
+        actor=actor,
+        result="deployed" if out.ok else "failed",
+        ref=ref,
+        error=err,
+        update_id=uid,
+        attempt_id=w.attempt_id if w else None,
+    )
     report = {
         **items.loads(art["validation_report_json"], {}),
         "first_run": {"update_id": uid, "state": state},
@@ -233,6 +322,55 @@ def deploy_dev(
         {"artifact_id": art["artifact_id"], "is_current": True},
     )
     return out
+
+
+def _run_update(
+    g: Gaia,
+    pid: str,
+    spec: PipelineSpec,
+    ref: DeployedRef,
+    env: str,
+    *,
+    actor: str,
+    timeout_s: float,
+    full_refresh: list[str] | None = None,
+    approval_ref: str | None = None,
+    history_lost: list[str] | None = None,
+) -> tuple[str, str, str | None]:
+    """Start an update and wait for it, audited as a platform write (D-131): failed unless it COMPLETED."""
+    ops = _ops(g)
+    op = "full_refresh" if full_refresh is not None else "start_update"
+    state, err = "", None
+    uid = ""
+    try:
+        with platform_write(
+            g.store,
+            actor=actor,
+            entity_type="pipeline",
+            entity_id=pid,
+            op=op,
+            target=_target(spec, env),
+            intended={"datasets": full_refresh, "history_lost": history_lost or []}
+            if full_refresh is not None
+            else None,
+            approval_ref=approval_ref,
+        ) as w:
+            uid = (
+                ops.start_update(ref, full_refresh=full_refresh)
+                if full_refresh is not None
+                else ops.start_update(ref)
+            )
+            w.note(update_id=uid)
+            state = wait(ops, ref, uid, timeout_s=timeout_s)
+            w.note(state=state)
+            if state != "COMPLETED":
+                err = ops.update_status(ref, uid).error
+                raise ReleaseError(
+                    f"update {state.lower()}: {scrub_error(err) if err else 'see the event log'}"
+                )
+    except ReleaseError:
+        pass  # the failed row is written; callers report the state
+    return uid, state, err
 
 
 def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
@@ -257,7 +395,7 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
         try:
             got = int(g.engine.sql(f"SELECT count(*) AS n FROM {table}{where}")[0]["n"])
         except Exception as e:
-            out.append(f"{d.name}: couldn't count rows ({str(e)[:120]})")
+            out.append(f"{d.name}: couldn't count rows ({scrub_error(e, 120)})")
             continue
         if expected is None:
             out.append(f"{d.name}: {got:,} rows (the mapping report has no row count)")
@@ -271,17 +409,44 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
 
 
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
+def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> bool:
+    """Refuse the code's reviewer as its promoter (D-135) unless an admin turned that off for a one-engineer
+    team. Returns whether it is a (flagged) self-promotion."""
+    same = str(art.get("reviewer") or "").lower() == actor.name.lower()
+    if same and g.cfg.pipelines.promotion_second_person:
+        raise access.deny(
+            g.store,
+            actor,
+            action="promote_same_person",
+            required="a second engineer",
+            message="You approved this code, so another engineer or admin has to promote it.",
+            entity_type="pipeline",
+            entity_id=pid,
+            extra={"separation_of_duties": True, "first_half_by": [art.get("reviewer")]},
+        )
+    return same
+
+
 def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult:
     art = _approved(g, pid)
     spec = load_spec(g, pid)
     roles = ReviewService(g.store).roles_for(actor, None)
     if not roles & PROMOTERS:
-        raise PermissionError("Only an engineer or admin can promote a pipeline to production.")
+        raise access.deny(
+            g.store,
+            actor,
+            action="promote_pipeline",
+            required="engineer or admin",
+            message="Only an engineer or admin can promote a pipeline to production.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     dev = deployed(g, pid).get("dev")
     if dev is None or dev.code_hash != art["code_hash"]:
         raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
+    same = second_promoter(g, pid, art, actor)
     mode = g.cfg.pipelines.deploy_mode()
-    items.audit(
+    approval = items.audit(
         g.store,
         actor=actor.name,
         actor_type=ActorType.USER,
@@ -290,29 +455,68 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
         action=f"approve:promotion:{mode}",
         before=None,
         after={"version": art["pipeline_version"], "code_hash": art["code_hash"], "note": note},
+        approval=Approval(kind="promotion", exceptions=(SELF_PROMOTION,) if same else ()),
     )
     if mode == "gaia":
-        return _deploy_prod(g, spec, art, actor=actor.name)
-    return _open_pr(g, spec, art, actor=actor.name, mode=mode, note=note)
+        return _deploy_prod(g, spec, art, actor=actor.name, approval_ref=approval)
+    return _open_pr(g, spec, art, actor=actor.name, mode=mode, note=note, approval_ref=approval)
 
 
-def _deploy_prod(g: Gaia, spec: PipelineSpec, art: dict[str, Any], *, actor: str) -> ReleaseResult:
+def _deploy_prod(
+    g: Gaia, spec: PipelineSpec, art: dict[str, Any], *, actor: str, approval_ref: str | None = None
+) -> ReleaseResult:
     ops = _ops(g)
     prod = for_env(g, spec, "prod")
+    prev = deployed(g, spec.pipeline_id).get("prod")
+    w: Write | None = None
     try:
-        ref = ops.deploy(
-            prod,
-            bundle.bundle_files(
-                g, prod, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
-            ),
-            "prod",
-        )
+        with platform_write(
+            g.store,
+            actor=actor,
+            actor_type=_actor_type(actor),
+            entity_type="pipeline",
+            entity_id=spec.pipeline_id,
+            op="deploy_pipeline",
+            target=_target(prod, "prod", code_hash=art["code_hash"]),
+            before={
+                "code_hash": prev.code_hash if prev else None,
+                "platform_pipeline_id": prev.platform_id if prev else None,
+            },
+            approval_ref=approval_ref,
+        ) as w:
+            ref = ops.deploy(
+                prod,
+                bundle.bundle_files(
+                    g, prod, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+                ),
+                "prod",
+            )
+            w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
     except Exception as e:
-        _record(g, art, "prod", actor=actor, result="failed", error=str(e)[:500])
+        _record(
+            g,
+            art,
+            "prod",
+            actor=actor,
+            result="failed",
+            error=str(e),
+            approval_ref=approval_ref,
+            attempt_id=w.attempt_id if w else None,
+        )
         raise
     ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
-    _remember(g, spec.pipeline_id, ref)
-    _record(g, art, "prod", actor=actor, result="deployed", ref=ref, release_state="released")
+    _remember(g, spec.pipeline_id, ref, actor=actor)
+    _record(
+        g,
+        art,
+        "prod",
+        actor=actor,
+        result="deployed",
+        ref=ref,
+        release_state="released",
+        approval_ref=approval_ref,
+        attempt_id=w.attempt_id if w else None,
+    )
     return ReleaseResult(
         spec.pipeline_id, "prod", "released", messages=[f"Deployed v{art['pipeline_version']} to prod"]
     )
@@ -338,7 +542,14 @@ def pr_branch(spec: PipelineSpec, version: int) -> str:
 
 
 def _open_pr(
-    g: Gaia, spec: PipelineSpec, art: dict[str, Any], *, actor: str, mode: str, note: str
+    g: Gaia,
+    spec: PipelineSpec,
+    art: dict[str, Any],
+    *,
+    actor: str,
+    mode: str,
+    note: str,
+    approval_ref: str | None = None,
 ) -> ReleaseResult:
     p = g.cfg.pipelines
     version = int(art["pipeline_version"])
@@ -367,18 +578,50 @@ def _open_pr(
             + (" GAIA deploys the merged commit itself once this merges." if mode == "git_then_gaia" else ""),
         ]
     )
+    w: Write | None = None
     try:
-        url = git_ops(g).open_pull_request(
-            branch,
-            p.release_branch,
-            {f"{root}/{k}": v for k, v in files.items()},
-            f"GAIA: {spec.name} v{version}",
-            body,
-        )
+        with platform_write(
+            g.store,
+            actor=actor,
+            actor_type=_actor_type(actor),
+            entity_type="pipeline",
+            entity_id=spec.pipeline_id,
+            op="open_pull_request",
+            target={"object": f"{p.git_remote or 'git'}:{branch}", "kind": "pull_request", "env": "prod"},
+            intended={"branch": branch, "base": p.release_branch, "code_hash": art["code_hash"]},
+            approval_ref=approval_ref,
+        ) as w:
+            url = git_ops(g).open_pull_request(
+                branch,
+                p.release_branch,
+                {f"{root}/{k}": v for k, v in files.items()},
+                f"GAIA: {spec.name} v{version}",
+                body,
+            )
+            w.note(pr_url=url, branch=branch)
     except Exception as e:
-        _record(g, art, "prod", actor=actor, result="failed", error=str(e)[:500])
+        _record(
+            g,
+            art,
+            "prod",
+            actor=actor,
+            result="failed",
+            error=str(e),
+            approval_ref=approval_ref,
+            attempt_id=w.attempt_id if w else None,
+        )
         raise
-    _record(g, art, "prod", actor=actor, result="pr_opened", pr_url=url, release_state="pending")
+    _record(
+        g,
+        art,
+        "prod",
+        actor=actor,
+        result="pr_opened",
+        pr_url=url,
+        release_state="pending",
+        approval_ref=approval_ref,
+        attempt_id=w.attempt_id if w else None,
+    )
     return ReleaseResult(
         spec.pipeline_id, "prod", "pr_opened", pr_url=url, messages=[f"Pull request opened: {url}"]
     )
@@ -401,18 +644,12 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
     state, sha = gops.pull_request_state(last["pr_url"])
     if state != "merged":
         if state == "closed":
-            g.store.update(
-                "gaia_pipeline_deployments",
-                {"release_state": "closed"},
-                {"deployment_id": last["deployment_id"]},
-            )
+            _set_release_state(g, last, "closed", actor=actor)
         return ReleaseResult(pid, "prod", "waiting_for_merge", ok=state == "open", pr_url=last["pr_url"])
     mode = g.cfg.pipelines.deploy_mode()
     art = _artifact(g, pid)
     if mode != "git_then_gaia":
-        g.store.update(
-            "gaia_pipeline_deployments", {"release_state": "merged"}, {"deployment_id": last["deployment_id"]}
-        )
+        _set_release_state(g, last, "merged", actor=actor)
         return ReleaseResult(
             pid, "prod", "merged", pr_url=last["pr_url"], messages=["Merged; your CI/CD deploys it."]
         )
@@ -424,11 +661,7 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
         or content_hash(code) != last["code_hash"]
         or len(code) != len(items.loads(art["files_json"], {}))
     ):
-        g.store.update(
-            "gaia_pipeline_deployments",
-            {"release_state": "blocked"},
-            {"deployment_id": last["deployment_id"]},
-        )
+        _set_release_state(g, last, "blocked", actor=actor)
         msg = "The merged code isn't the approved code (edited in the pull request?). Nothing was deployed."
         items.audit(
             g.store,
@@ -441,10 +674,8 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
             after={"sha": sha, "reason": msg},
         )
         return ReleaseResult(pid, "prod", "refused", ok=False, pr_url=last["pr_url"], messages=[msg])
-    g.store.update(
-        "gaia_pipeline_deployments", {"release_state": "merged"}, {"deployment_id": last["deployment_id"]}
-    )
-    out = _deploy_prod(g, spec, art, actor=actor)
+    _set_release_state(g, last, "merged", actor=actor)
+    out = _deploy_prod(g, spec, art, actor=actor, approval_ref=last.get("approval_ref"))
     out.pr_url = last["pr_url"]
     return out
 
@@ -461,11 +692,22 @@ def export(g: Gaia, pid: str, *, env: str = "dev") -> bytes:
 
 
 # -- full refresh guard (spec 12.9): never on GAIA's own initiative ---------------------------------------
-def approve_full_refresh(g: Gaia, pid: str, datasets: list[str], actor: Actor, *, note: str = "") -> None:
-    """The business owner's half for tables that keep history (``pipelines.reset.allowed = false``)."""
-    if not ReviewService(g.store).roles_for(actor, None) & {Role.OWNER, Role.ADMIN}:
-        raise PermissionError("Only the business owner (or an admin) can accept losing history.")
-    items.audit(
+def approve_full_refresh(g: Gaia, pid: str, datasets: list[str], actor: Actor, *, note: str = "") -> str:
+    """The business owner's half for tables that keep history (``pipelines.reset.allowed = false``). Used once
+    (D-135). An admin without the owner role gives it as a flagged override (D-134). Returns its event id."""
+    roles = ReviewService(g.store).roles_for(actor, None)
+    if not roles & {Role.OWNER, Role.ADMIN}:
+        raise access.deny(
+            g.store,
+            actor,
+            action="approve_full_refresh",
+            required="owner or admin",
+            message="Only the business owner (or an admin) can accept losing history.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
+    override = Role.OWNER not in roles
+    return items.audit(
         g.store,
         actor=actor.name,
         actor_type=ActorType.USER,
@@ -473,7 +715,40 @@ def approve_full_refresh(g: Gaia, pid: str, datasets: list[str], actor: Actor, *
         entity_id=pid,
         action="approve:owner",
         after={"datasets": sorted(datasets), "note": note},
+        approval=Approval(
+            kind="refresh_owner", override=override, override_of="owner role" if override else None
+        ),
     )
+
+
+def _owner_approvals(g: Gaia, pid: str, locked: list[str]) -> list[dict[str, Any]]:
+    """Owner approvals still usable for ``locked`` (D-135): they cover the datasets, no ``consume:owner`` row
+    names them, and they're newer than the last engineer refresh that lost history of the same datasets (so an
+    approval recorded before single use existed is used once too). Newest first."""
+    rows = g.store.select("gaia_audit_log", {"entity_type": "pipeline_full_refresh", "entity_id": pid})
+    consumed = {
+        str((items.loads(r.get("after_json"), {}) or {}).get("approval"))
+        for r in rows
+        if r.get("action") == "consume:owner"
+    }
+    last_used = max(
+        (
+            str(r.get("event_at"))
+            for r in rows
+            if r.get("action") == "approve:engineer"
+            and set((items.loads(r.get("after_json"), {}) or {}).get("history_lost") or []) & set(locked)
+        ),
+        default="",
+    )
+    out = [
+        a
+        for a in rows
+        if a.get("action") == "approve:owner"
+        and str(a["event_id"]) not in consumed
+        and str(a.get("event_at")) > last_used
+        and set(locked) <= set((items.loads(a.get("after_json"), {}) or {}).get("datasets", []))
+    ]
+    return sorted(out, key=lambda a: str(a.get("event_at")), reverse=True)
 
 
 def full_refresh(
@@ -487,10 +762,19 @@ def full_refresh(
     timeout_s: float = 3600,
 ) -> ReleaseResult:
     """An engineer's request, which is itself the recorded approval. Tables that keep history also need the
-    owner's approval (by someone else) from ``approve_full_refresh``; they are reset by redeploying with the
-    property lifted for this one update, then redeploying the approved code."""
+    owner's approval (by someone else, used once) from ``approve_full_refresh``; they are reset by redeploying
+    with the property lifted for this one update, then redeploying the approved code. A failed re-protect is a
+    critical incident (D-131)."""
     if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
-        raise PermissionError("Only an engineer or admin can run a full refresh.")
+        raise access.deny(
+            g.store,
+            actor,
+            action="full_refresh",
+            required="engineer or admin",
+            message="Only an engineer or admin can run a full refresh.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
     ref = deployed(g, pid).get(env)
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
@@ -498,21 +782,28 @@ def full_refresh(
     spec = for_env(g, load_spec(g, pid), env)
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
     locked = [n for n in names if not spec.dataset(n).resettable()]
+    approval_ref: str | None = None
     if locked:
-        owners = [
-            a
-            for a in g.store.select(
-                "gaia_audit_log", {"entity_type": "pipeline_full_refresh", "entity_id": pid}
+        usable = _owner_approvals(g, pid, locked)
+        others = [a for a in usable if str(a.get("actor")).lower() != actor.name.lower()]
+        if usable and not others:
+            raise access.deny(
+                g.store,
+                actor,
+                action="full_refresh_same_person",
+                required="the owner's approval given by someone else",
+                message="You gave the owner's approval for this full refresh, so someone else has to run it.",
+                entity_type="pipeline",
+                entity_id=pid,
+                extra={"separation_of_duties": True, "first_half_by": usable[0].get("actor")},
             )
-            if a["action"] == "approve:owner"
-            and str(a.get("actor")) != actor.name
-            and set(locked) <= set((items.loads(a.get("after_json"), {}) or {}).get("datasets", []))
-        ]
-        if not owners:
+        if not others:
             raise ReleaseError(
                 f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
-                "older history. The business owner has to approve that first (a second person)."
+                "older history. The business owner has to approve that first (a second person); each approval "
+                "is used once."
             )
+        approval_ref = str(others[0]["event_id"])
     items.audit(
         g.store,
         actor=actor.name,
@@ -520,26 +811,67 @@ def full_refresh(
         entity_type="pipeline_full_refresh",
         entity_id=pid,
         action="approve:engineer",
-        after={"datasets": sorted(names), "env": env, "note": note, "history_lost": locked},
+        after={
+            "datasets": sorted(names),
+            "env": env,
+            "note": note,
+            "history_lost": locked,
+            "owner_approval": approval_ref,
+        },
+        approval=Approval(kind="refresh_engineer"),
     )
+    if approval_ref:  # consumed before anything changes: a failed refresh still uses it (D-135)
+        items.audit(
+            g.store,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            entity_type="pipeline_full_refresh",
+            entity_id=pid,
+            action="consume:owner",
+            after={"approval": approval_ref, "datasets": locked},
+        )
     ops = _ops(g)
     files = bundle.bundle_files(
         g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
     )
-    if locked:
-        from gaia.domain.pipelines import RESET_ALLOWED
-
-        unlocked = spec.model_copy(deep=True)
-        for d in unlocked.datasets:
-            if d.name in locked:
-                d.properties.pop(RESET_ALLOWED, None)
-        ops.deploy(unlocked, files, env)
+    who = actor.name
+    uid, state = "", "FAILED"
     try:
-        uid = ops.start_update(ref, full_refresh=names)
-        state = wait(ops, ref, uid, timeout_s=timeout_s)
+        if locked:  # inside the try: a partly applied unprotect is re-protected too
+            from gaia.domain.pipelines import RESET_ALLOWED
+
+            unlocked = spec.model_copy(deep=True)
+            for d in unlocked.datasets:
+                if d.name in locked:
+                    d.properties.pop(RESET_ALLOWED, None)
+            with platform_write(
+                g.store,
+                actor=who,
+                actor_type=ActorType.USER,
+                entity_type="pipeline",
+                entity_id=pid,
+                op="unprotect_pipeline",
+                target=_target(spec, env),
+                before={"protected": locked},
+                approval_ref=approval_ref,
+            ) as w:
+                ops.deploy(unlocked, files, env)
+                w.note(unprotected=locked)
+        uid, state, _err = _run_update(
+            g,
+            pid,
+            spec,
+            ref,
+            env,
+            actor=who,
+            timeout_s=timeout_s,
+            full_refresh=names,
+            approval_ref=approval_ref,
+            history_lost=locked,
+        )
     finally:
         if locked:
-            ops.deploy(spec, files, env)  # the approved code, with history protection back on
+            _reprotect(g, pid, spec, files, env, art, actor=who, approval_ref=approval_ref)
     return ReleaseResult(
         pid,
         env,
@@ -548,3 +880,81 @@ def full_refresh(
         update_id=uid,
         messages=[f"full refresh {state.lower()}"],
     )
+
+
+def _reprotect(
+    g: Gaia,
+    pid: str,
+    spec: PipelineSpec,
+    files: dict[str, str],
+    env: str,
+    art: dict[str, Any],
+    *,
+    actor: str,
+    approval_ref: str | None,
+) -> None:
+    """Redeploy the approved code with history protection back on; retried once. A final failure is a critical
+    incident: failed row, critical audit row, incident or alert, an ``unprotected`` deployment record."""
+    ops = _ops(g)
+
+    def critical(e: BaseException, w: Write) -> None:
+        msg = (
+            f"History protection is OFF for {spec.name} ({env}) after a full refresh: redeploy the approved code "
+            f"now. {scrub_error(e, 200)}"
+        )
+        items.audit(
+            g.store,
+            actor=actor,
+            actor_type=ActorType.USER,
+            entity_type="pipeline",
+            entity_id=pid,
+            action="critical:history_protection_off",
+            after={"env": env, "attempt": w.attempt_id, "error": scrub_error(e, 300)},
+        )
+        from gaia.services.pipelines.harvest import INCIDENTS, HarvestStats, _incident
+
+        if g.store.table_exists(INCIDENTS):
+            _incident(
+                g,
+                HarvestStats(),
+                actor=actor,
+                run=f"full_refresh:{pid}:{items.now().strftime('%Y%m%dT%H%M%S')}",
+                asset=f"{spec.catalog}.{spec.schema_}",
+                kind="history_protection_off",
+                key=f"history_protection_off:{pid}:{env}",
+                summary=msg,
+                cause="The redeploy after a full refresh failed.",
+                action="Redeploy the approved code (Pipelines → Deploy) and check the history tables.",
+            )
+        else:
+            from gaia.services.notify import critical as notify_critical
+
+            notify_critical(g, msg)
+        _record(
+            g,
+            art,
+            env,
+            actor=actor,
+            result="unprotected",
+            error=str(e),
+            approval_ref=approval_ref,
+            attempt_id=w.attempt_id,
+        )
+
+    with platform_write(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type="pipeline",
+        entity_id=pid,
+        op="reprotect_pipeline",
+        target=_target(spec, env),
+        approval_ref=approval_ref,
+        critical=critical,
+    ) as w:
+        try:
+            ops.deploy(spec, files, env)
+            w.note(retried=False)
+        except Exception as first:
+            w.note(retried=True, first_error=scrub_error(first, 200))
+            ops.deploy(spec, files, env)

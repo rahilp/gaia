@@ -48,9 +48,14 @@ def translate(m: BIMeasure) -> Translated:
     raise Unsupported(f"unknown formula language {m.language}")
 
 
+def alias_of(name: str) -> str:
+    """The SQL alias a measure's statement uses for its name."""
+    return "".join(ch if ch.isalnum() else "_" for ch in name.strip()).strip("_").lower() or "measure"
+
+
 def to_statement(name: str, t: Translated, asset: str) -> str:
     where = f" WHERE {' AND '.join(f'({f})' for f in t.filters)}" if t.filters else ""
-    alias = "".join(ch if ch.isalnum() else "_" for ch in name.strip()).strip("_").lower() or "measure"
+    alias = alias_of(name)
     return f"SELECT {t.expression} AS {alias} FROM {asset}{where}"
 
 

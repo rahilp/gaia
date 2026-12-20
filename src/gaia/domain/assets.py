@@ -91,6 +91,10 @@ class ColumnProfile(BaseModel):
     avg_length: float | None = None
     type_shares: dict[str, float] = Field(default_factory=dict)
     quantiles: dict[str, float] = Field(default_factory=dict)
+    # Written with the profile (D-119): the column's verdict, why, and whether stored values were masked.
+    sensitive: bool | None = None
+    sensitivity: list[str] = Field(default_factory=list)
+    values_masked: bool | None = None
 
     @property
     def unique_ratio(self) -> float:

@@ -47,18 +47,20 @@ $G queue --module quality
 $G approve <rule_id> --type dq_rule --as you@x --groups data-engineers@crunchyfit.example
 $G dq-run && $G dq-monitor && $G dq-scores && $G dq-incidents
 $G dq-check gaia_demo.pos.txn_hdr          # what a pipeline sees; exit code 2 when an error rule fails
-$G dq-export gaia_demo.pos.txn_hdr > rules.yaml   # Appendix C format; dq-import rules.yaml --as you@x
+$G dq-export gaia_demo.pos.txn_hdr --as you@x --groups data-engineers@crunchyfit.example > rules.yaml
+   # Appendix C format; dq-import rules.yaml --as you@x. Exports that carry values need data_viewer,
+   # engineer, owner or admin and are logged in gaia_export_log (D-124, D-125)
 $G setup mapping && $G map-create crunchy_order --target demo/targets/order.yaml \
    --source gaia_demo.pos.txn_hdr --source gaia_demo.erp.loc --as you@x
 $G map-propose && $G map-show crunchy_order       # joins with match rates, mappings with confidence
 $G approve <mapping_id> --type mapping --as you@x # likewise map_join; then:
-$G map-codegen && $G map-show crunchy_order --code  # validated code; approve the map_artifact to write it
+$G map-codegen && $G map-show crunchy_order --code --as you@x --groups data-engineers@crunchyfit.example  # validated code; approve the map_artifact
 $G setup semantics && $G kpi-discover && $G kpi-show  # KPI variants found in query history, with differences
 $G kpi-show gaia_demo.pos.txn_hdr:revenue          # variants side by side with usage counts
 $G kpi-certify gaia_demo.pos.txn_hdr:revenue --kpi "Gross revenue=v1" --kpi "Net revenue=v2" \
    --as you@x --groups finance-stewards@crunchyfit.example   # owner decision; publishes the metric view
 $G kpi-list && $G glossary                          # glossary-import terms.csv --as you@x
-$G dq-export-dqx gaia_demo.pos.txn_hdr              # approved rules as Databricks Labs DQX checks
+$G dq-export-dqx gaia_demo.pos.txn_hdr --as you@x --groups data-engineers@crunchyfit.example  # approved rules as DQX checks
 $G app                                              # the review app (Streamlit) on http://localhost:8501
 ```
 

@@ -6,7 +6,8 @@ import json
 import re
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -43,6 +44,8 @@ class SQLiteStateStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self._types: dict[str, dict[str, str]] = {}
+        self._tx = 0  # transaction() depth; insert() then runs inside it
         self._conn.execute(
             "PRAGMA journal_mode=WAL" if self.path != ":memory:" else "PRAGMA foreign_keys=OFF"
         )
@@ -70,9 +73,45 @@ class SQLiteStateStore:
         return " WHERE " + " AND ".join(clauses), params
 
     # -- StateStore --------------------------------------------------------------------------------
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """One transaction for the block (re-entrant): an item change and its audit row commit together."""
+        with self._lock:
+            if self._tx:
+                self._tx += 1
+                try:
+                    yield
+                finally:
+                    self._tx -= 1
+                return
+            self._conn.execute("BEGIN")
+            self._tx = 1
+            try:
+                yield
+            except BaseException:
+                self._tx = 0
+                self._conn.execute("ROLLBACK")
+                raise
+            self._tx = 0
+            self._conn.execute("COMMIT")
+
     def execute_script(self, sql: str) -> None:
         with self._lock:
+            assert not self._tx, "execute_script commits implicitly; not inside transaction()"
             self._conn.executescript(sql)
+            self._types.clear()
+
+    def column_types(self, table: str) -> dict[str, str]:
+        """Column name (lower case) -> declared type, read once per table."""
+        key = _ident(table).lower()
+        with self._lock:
+            if key in self._types:
+                return self._types[key]
+            rows = self._conn.execute(f"PRAGMA table_info({key})").fetchall()
+            types = {str(r["name"]).lower(): str(r["type"] or "") for r in rows}
+            if types:  # a table another connection creates later is read again
+                self._types[key] = types
+            return types
 
     def insert(self, table: str, rows: Sequence[Row]) -> None:
         if not rows:
@@ -83,6 +122,9 @@ class SQLiteStateStore:
             _ident(c)
         sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
         with self._lock:
+            if self._tx:
+                self._conn.executemany(sql, [[_to_db(r.get(c)) for c in cols] for r in rows])
+                return
             self._conn.execute("BEGIN")
             try:
                 self._conn.executemany(sql, [[_to_db(r.get(c)) for c in cols] for r in rows])
@@ -114,6 +156,56 @@ class SQLiteStateStore:
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    def select_window(
+        self,
+        table: str,
+        where: Row | None = None,
+        *,
+        column: str,
+        since: Any = None,
+        until: Any = None,
+        order_by: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[Row]:
+        """Rows with ``since <= column < until`` (either bound optional). Times are compared as instants
+        (stored ISO text varies in form), with an exact check after SQLite's millisecond-precision filter."""
+        from gaia.domain.evidence import canonical_time
+
+        _ident(table)
+        _ident(column)
+        clause, params = self._where(where)
+        conds = []
+        lo, hi = canonical_time(since), canonical_time(until)
+        if lo:
+            conds.append(f"julianday({column}) >= julianday(?) - 0.00002")
+            params.append(lo)
+        if hi:
+            conds.append(f"julianday({column}) < julianday(?) + 0.00002")
+            params.append(hi)
+        if conds:
+            clause = (clause + " AND " if clause else " WHERE ") + " AND ".join(conds)
+        sql = f"SELECT * FROM {table}{clause}"
+        if order_by:
+            for part in order_by.split(","):
+                bits = part.strip().split()
+                _ident(bits[0])
+                if len(bits) > 1 and bits[1].upper() not in ("ASC", "DESC"):
+                    raise ValueError(order_by)
+            sql += f" ORDER BY {order_by}"
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        if lo or hi:
+            rows = [
+                r
+                for r in rows
+                if (t := canonical_time(r.get(column))) is not None
+                and (not lo or t >= lo)
+                and (not hi or t < hi)
+            ]
+        start = int(offset or 0)
+        return rows[start : start + int(limit)] if limit is not None else rows[start:]
+
     def update(self, table: str, values: Row, where: Row) -> int:
         _ident(table)
         sets = ", ".join(f"{_ident(c)} = ?" for c in values)
@@ -133,6 +225,7 @@ class SQLiteStateStore:
     def create_or_replace_view(self, name: str, select_sql: str) -> None:
         _ident(name)
         with self._lock:
+            assert not self._tx, "executescript commits implicitly; not inside transaction()"
             self._conn.executescript(f"DROP VIEW IF EXISTS {name}; CREATE VIEW {name} AS {select_sql};")
 
     def table_exists(self, name: str) -> bool:

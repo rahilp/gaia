@@ -202,9 +202,14 @@ def test_a_kpi_written_by_hand(kg) -> None:
         done["status"] in ("approved", "published") and done["certified_at"] and done["owner"] == FINANCE.name
     )
     own = fin.define_kpi("Refunds", TXN, "SUM(RFND_AMT)", "Money given back.", [])
-    assert (
-        own["status"] in ("approved", "published") and own["owner"] == FINANCE.name
-    )  # the owner certifies it at once
+    assert own["status"] == "proposed"  # its author can't certify it, even as the owner (D-135)
+    with pytest.raises(PermissionError):
+        fin.approve("kpi", own["kpi_id"])
+    denied = kg.store.select("gaia_audit_log", {"action": "denied:certify_kpi_same_person"})
+    assert denied and denied[-1]["entity_id"] == own["kpi_id"]
+    other = Actor(name="cfo2@crunchyfit.example", groups=FINANCE.groups)
+    done = AppModel(kg, other).approve("kpi", own["kpi_id"])
+    assert done["status"] in ("approved", "published") and done["owner"] == other.name
 
 
 def test_a_found_kpi_can_be_turned_down(kg) -> None:

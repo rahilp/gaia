@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from gaia.domain.assets import Scope
 
@@ -60,8 +60,22 @@ class PrivacyConfig(BaseModel):
     send_samples: bool = True
     max_sample_values: int = Field(default=20, le=20)
     max_value_chars: int = 200
+    # The baseline only: masking is on unless an admin turns it off for a time-limited window with a reason
+    # (D-150); mask_pii: false here or in saved settings is ignored.
     mask_pii: bool = True
-    honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive"])
+    masking_off_max_hours: int = Field(default=24, ge=1, le=168)
+    allow_masking_off: bool = True  # deploy-time only: false blocks turning masking off at all
+    # Tag keys or values that mark a column sensitive; class.* and gaia_pii are always honored (D-118).
+    honor_platform_pii_tags: list[str] = Field(default_factory=lambda: ["pii", "sensitive", "phi"])
+    # Group that may read GAIA's PHI copies (quarantine tables, GAIA's schema): grant script sections 1c, 8.
+    data_viewer_group: str = ""
+
+    @field_validator("data_viewer_group")
+    @classmethod
+    def _no_backticks(cls, v: str) -> str:
+        if "`" in v:
+            raise ValueError("privacy.data_viewer_group can't contain backticks")
+        return v.strip()
 
 
 class ReviewConfig(BaseModel):
@@ -174,6 +188,11 @@ class PipelinesConfig(BaseModel):
     error_action: Literal["quarantine", "drop", "fail", "warn"] = "quarantine"  # decision 2
     # sql_job: every target loads through SQL job tasks (a jobs-first customer). Existing tables always do.
     style: Literal["sdp", "sql_job"] = "sdp"
+    # Quarantine tables hold whole failing rows (PHI): Delta retention and purge after this many days (D-126).
+    quarantine_retention_days: int = Field(default=30, ge=1, le=2190)
+    # On: the engineer who approved the code can't promote it (refused). Off is an admin exception for a
+    # single-engineer team: self-promotion is then flagged and listed (D-135).
+    promotion_second_person: bool = True
     external_sources: list[ExternalSource] = Field(default_factory=list)
     file_drops: list[FileDrop] = Field(default_factory=list)
 
@@ -272,6 +291,63 @@ class DatabricksConfig(BaseModel):
     app_url: str = ""
 
 
+class AuditConfig(BaseModel):
+    """Audit evidence (D-102..D-106)."""
+
+    legal_hold: bool = False  # blocks module purges, the demo reset and archive deletion
+    audit_schema: str = ""  # catalog.schema for the append-only evidence tables; "" = GAIA's own schema
+    admin_group: str = ""  # owns the audit schema and its tables; needed with audit_schema
+    seal_lag_hours: int = Field(default=6, ge=1, le=48)  # newer rows aren't sealed yet (commit delay, skew)
+    # A file outside GAIA's tables (e.g. an admin-owned /Volumes path) that each seal hash is appended to and
+    # verify reads back (D-104). "" = none: then only the job output and webhook keep a copy.
+    anchor_path: str = ""
+    run_timeout_hours: int = Field(default=24, ge=1, le=168)  # a run 'running' longer is reported (D-112)
+    known_principals: list[str] = Field(default_factory=list)  # may write evidence tables directly (D-117)
+    platform_check: bool = True  # cross-check with Databricks table history and system.access.audit
+    platform_lookback_days: int = Field(default=90, ge=1, le=365)
+    reconcile_since: str = ""  # ISO time: item / audit reconciliation starts here; "" = everything (D-116)
+    # Profile and KPI-observation history (not evidence): kept this long, the latest snapshot always (D-138).
+    history_retention_days: int = Field(default=2190, ge=30, le=3650)
+    # Daily archive (D-151): "" = the gaia_archive volume in the audit (or GAIA's) schema on Databricks,
+    # .gaia/archive next to the state file locally.
+    archive_path: str = ""
+    archive_grace_hours: int = Field(default=1, ge=0, le=48)  # history tables: archived up to now minus this
+    auditor_group: str = ""  # read-only auditor group for the grant script, section 1d (D-144)
+
+    @field_validator("audit_schema")
+    @classmethod
+    def _two_part(cls, v: str) -> str:
+        v = v.strip()
+        if v and (len(v.split(".")) != 2 or not all(v.split("."))):
+            raise ValueError("audit.audit_schema must be catalog.schema")
+        return v
+
+    @model_validator(mode="after")
+    def _owner(self) -> AuditConfig:
+        if self.audit_schema and not self.admin_group.strip():
+            raise ValueError(
+                "audit.admin_group is needed with audit.audit_schema: name the admin group that owns the audit tables."
+            )
+        if "`" in self.admin_group:
+            raise ValueError("audit.admin_group can't contain backticks")
+        if "`" in self.auditor_group:
+            raise ValueError("audit.auditor_group can't contain backticks")
+        return self
+
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+
+class LogsConfig(BaseModel):
+    """Structured app logs (D-148): JSON lines on stderr and shipped to gaia_app_logs."""
+
+    level: LogLevel = "INFO"  # shipped to gaia_app_logs
+    console_level: LogLevel = "WARNING"  # stderr; GAIA_LOG_LEVEL overrides
+    ship: bool = True
+    batch_size: int = Field(default=100, ge=1, le=1000)
+    flush_seconds: float = Field(default=5.0, ge=0.5, le=60)
+
+
 class Domain(BaseModel):
     """A business data domain (D-074): who is accountable for its tables, and who decides in Gaia for them."""
 
@@ -288,7 +364,7 @@ class OwnershipConfig(BaseModel):
 
 class RoleGrant(BaseModel):
     principal: str
-    role: Literal["admin", "engineer", "owner", "viewer"]
+    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer", "auditor"]
     scope: str = "*"
 
 
@@ -311,6 +387,8 @@ class GaiaConfig(BaseModel):
     pipelines: PipelinesConfig = Field(default_factory=PipelinesConfig)
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
+    audit: AuditConfig = Field(default_factory=AuditConfig)
+    logs: LogsConfig = Field(default_factory=LogsConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -338,7 +416,8 @@ EDITABLE: dict[str, set[str] | None] = {
         "cost_per_1k_input",
         "cost_per_1k_output",
     },
-    "privacy": {"send_samples", "mask_pii", "max_sample_values", "honor_platform_pii_tags"},
+    # mask_pii is not here: masking goes off only through a time-limited window with a reason (D-150)
+    "privacy": {"send_samples", "masking_off_max_hours", "max_sample_values", "honor_platform_pii_tags"},
     "review": None,
     "ownership": None,
     "publish": {"mode", "comment_template", "write_tags", "governed_mode"},
@@ -391,6 +470,9 @@ EDITABLE: dict[str, set[str] | None] = {
         "bi_table_map",
     },
     "databricks": {"notify_webhook", "app_url"},
+    # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105)
+    "audit": {"legal_hold"},
+    "logs": {"level", "console_level"},
 }
 # Fields that hold a secret: only a reference like {{secrets/scope/key}} may be saved in the app.
 SECRET_FIELDS = {("databricks", "notify_webhook"), ("quality", "notify_webhook")}

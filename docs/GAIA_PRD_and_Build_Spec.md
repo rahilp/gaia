@@ -671,15 +671,16 @@ After publishing, the publisher records the platform object reference and `publi
 | **Quality** | Results | Scores per asset over time; rule results; incidents with plain-English summaries; acknowledge and resolve |
 | **Mapping workbench** | Build a mapping | Target columns with proposed source and transform; join plan; validation report; generate code; approve artifact |
 | **KPI library** | Definitions | Certified KPIs; candidates awaiting owners with variants side by side; publish status |
-| **Settings** | Admin | Scope, roles, thresholds, model endpoints, budgets, installed modules and versions |
+| **Settings** | Admin | Scope, roles, thresholds, model endpoints, budgets, installed modules and versions; Privacy holds the masking-off window (D-150) |
+| **Audit** | Admins and auditors | Changes, data views, exports, AI calls, runs, refusals, approval exceptions, app logs and integrity, filtered and downloadable, values withheld (13.4) |
 
-Module screens appear only when that module is registered in `gaia_install`.
+Module screens appear only when that module is registered in `gaia_install`. An auditor (D-144) sees Audit, Review item (status and history, no values, plus the evidence pack) and Help, and can change nothing. Every time on screen is UTC and says so (D-149).
 
 ### 12.2 Databricks UI
 
 - A **Databricks App** in the Core bundle (Python, **Streamlit** for v1 for build speed; FastAPI plus React later if needed).
 - Reads and writes GAIA's tables through a SQL warehouse (Databricks SQL connector) using the app's service principal.
-- Attributes every decision to the signed-in user from the identity the app platform forwards (check current Databricks Apps docs for the header or user-authorization method), and checks `gaia_roles` before allowing an action.
+- Attributes every decision to the signed-in user from the `X-Forwarded-Email` header the Apps proxy forwards (lower-cased; a request without it is refused, D-149), and checks `gaia_roles` before allowing an action.
 - Triggers jobs (for example publish now, re-run inference for a table) through the Jobs API.
 
 ## 13. Security, privacy and cost controls
@@ -696,12 +697,23 @@ Module screens appear only when that module is registered in `gaia_install`.
 
 The installer never grants permissions itself outside the GAIA schema. It generates a reviewed script for the customer's admin.
 
+**GAIA's own tables are a PHI store (D-126).** They hold masked profiles, masked failing-row samples, code lists of non-sensitive columns, reference codes, query text with masked literals, and the access and export logs; quarantine tables in the pipeline schemas hold whole failing rows. The grant script restricts reads of GAIA's schema to GAIA's job and app principals, `audit.admin_group` and `privacy.data_viewer_group` (section 1c; `gaia grants --inspect` writes REVOKEs for anyone else), grants SELECT on each quarantine table, in dev and prod, to the data viewer group and tags it `gaia_phi` (section 8; Unity Catalog grants only add access, so anyone who reads the pipeline schema also reads its quarantine tables: keep that schema's readers to people cleared for PHI), and gives the job principal `APPLY TAG` on target schemas so it can tag quarantine columns. The access and export logs keep 6 years, append-only, sealed and under legal hold; quarantines keep `pipelines.quarantine_retention_days` (default 30).
+
+**Who may see values (D-125).** Admin, engineer, owner (and domain stewards on their tables) and the optional `data_viewer` role, checked per table in the model layer. Others review items without sample values and get a note; each withheld item writes one `denied:view_values` row per session. Exports that carry values need the same capability.
+
+**Auditors (D-144).** The `auditor` role is read-only, covers every table, is never held with another role and never sees values. Auditors have no direct table access (raw evidence rows hold values): they use the app, whose principal reads, redacts and writes the access and export log rows. Grant script section 1d revokes any schema SELECT held by `audit.auditor_group`; on a workspace `gaia audit export`/`pack` are run by an audit admin.
+
 ### 13.2 Privacy
 
 - `privacy.send_samples` (default `true` with masking) controls whether any values go to the model. When `false`, only stats and pattern shapes are sent.
-- Masking before any model call: values in columns tagged PII on the platform, or detected as email, phone, SSN, card number or similar by regex, are replaced by their pattern shape (`aaaa@aaaa.aaa`, `999-99-9999`). Names and addresses detected by semantic type are masked the same way.
+- **One sensitivity check (D-118).** A column is sensitive if any source says so (nothing clears a hit): platform tags (`privacy.honor_platform_pii_tags`, default `pii`, `sensitive`, `phi`; any `class.*` data-classification tag; `gaia_pii`), the column meaning (approved semantic type name, address, email or phone, approved pii possible/likely, or a business name that matches; a proposal only with pii likely), HIPAA identifier name patterns (names, MRN, patient, member and subscriber ids, beneficiary ids, claim numbers, SSN/TIN, phone, fax, email, address, city, county, zip, geo, birth and service dates, account and customer numbers, licence, vehicle and device ids, IP addresses, URLs, biometrics, photos), or the flag stored with the column's profile.
+- Masking before any model call: values in sensitive columns, or values detected as email, phone, SSN, card number, IP address or URL, are replaced by their pattern shape (`aaaa@aaaa.aaa`, `999-99-9999`). Min/max and quantiles of sensitive columns (dates included) are not sent.
+- **Masking off is a time-limited window (D-150).** Masking is on unless an admin opens a window with a reason (Settings → Privacy, at most `privacy.masking_off_max_hours`); a banner shows on every page while it is open, access rows and run fingerprints carry its id, and it ends by itself. `mask_pii` in gaia.yaml is no longer read for this; `privacy.allow_masking_off: false` forbids windows.
+- **Masked when stored (D-119).** With masking on, profiles, failing-row samples, precedence examples and filter evidence are masked as they are written, with per-column flags. Values needed to work (a code column's accepted values, a join-fix literal) are kept only for non-sensitive columns: a sensitive column gets no accepted-values rule, crosswalk or join-fix filter.
+- **Query history (D-120).** Literals compared with sensitive columns, literals that look identifying, and numbers of 9+ digits are masked before query text is stored or sent to the model, whatever `mask_pii` says.
+- **Errors and audit rows (D-121, D-122).** Error text is stripped of quoted values and identifying patterns where it is stored or shown; audit rows carry no samples.
+- **Access and export logs (D-123, D-124).** `gaia_access_log` records each person who was shown customer values (once per item per session: columns, masked or not, rows); `gaia_export_log` records every download and CLI export with the sha256 of the bytes.
 - Max 20 distinct sample values per column, max 200 characters each.
-- Failure samples stored in results are masked the same way.
 - No data or prompts leave the platform except to the configured model endpoint. The README states which endpoints were used and where they're hosted, so the customer's security team can approve it.
 
 ### 13.3 Cost controls
@@ -710,6 +722,33 @@ The installer never grants permissions itself outside the GAIA schema. It genera
 - Caching by `schema_hash` and profile signature.
 - Batching columns per table; no model calls in rule execution.
 - `gaia_llm_calls` powers a cost panel on Home. This lines up with IG Labs' Helios governance and tokenomics story; a later integration can push GAIA's usage into Helios.
+
+### 13.4 Audit and identity evidence
+
+What an auditor can ask GAIA for, and where it comes from. Every table named here is kept 6 years and covered by legal hold (D-102..D-108). All are append-only, row-hashed and sealed into the hash chain except `gaia_runs` and `gaia_drift_events`, which are status boards GAIA updates: their history is in `gaia_run_events` and the audit log. The approval exceptions view reads `gaia_audit_log`; it holds nothing of its own.
+
+| Question | Evidence | Where |
+|---|---|---|
+| Who changed what, when, why, under which role and through which channel? | `gaia_audit_log`: actor, channel, auth method, roles, session, request, run and correlation ids, reason, before and after, attempt and outcome rows for platform writes (D-111, D-128) | Audit → Changes; `gaia audit export --source changes` |
+| Who saw customer values? | `gaia_access_log`: person, item, purpose, columns, masked or not, masking window (D-123, D-150) | Audit → Data views |
+| What left the system? | `gaia_export_log`: person, what, format, sha256 and size of the bytes, item versions, whether values were included (D-124) | Audit → Exports |
+| Which AI call produced an item, and what did it see? | `gaia_llm_calls`: prompt and response fingerprints, prompt version, manifest of tables, columns, sample counts, masked columns and privacy settings; no prompt text (D-132, D-133) | Audit → AI calls; the item's evidence pack |
+| What ran, for whom, with which settings? | `gaia_runs` and `gaia_run_events`: requester, parameters, platform run id, config fingerprint (D-112, D-149) | Audit → Runs |
+| What was refused? | `denied:<action>` rows (D-113) | Audit → Refusals |
+| Who approved their own or someone else's work? | Approval exceptions view (D-134, D-135) | Audit → Approval exceptions |
+| What did the application log? | `gaia_app_logs`: JSON log records with run, actor, session and request ids (D-148) | Audit → App logs |
+| Was masking ever off? | `gaia_masking_windows` and `masking_off`/`masking_on` audit rows (D-150) | Audit → Integrity |
+| Is the log intact? | Seals, nightly verify findings and acknowledgements, unconfirmed changes (D-104, D-108) | Audit → Integrity |
+| Is there a second copy outside the tables? | Daily archive files in a volume (in the same workspace unless `audit.archive_path` points elsewhere), manifests with sha256 chained to the previous manifest, `gaia_archive_log` (D-151) | `gaia audit archive-verify PATH` |
+| Everything about one item | Evidence pack: versions, events, platform writes, AI calls, fingerprints, drift, access and exports, row hashes and their seals, manifest (D-147) | Review item → Evidence pack; `gaia audit pack` |
+
+**Rules.** Only admins and auditors see the Audit screen and run `gaia audit`; every view is logged (one access row per distinct view per session) and every download is logged as an export. Customer values are withheld from every audit view and file, for admins too (D-145). Identity: the app trusts only the Apps proxy's email header; the CLI on Databricks acts as the signed-in principal and refuses `--as` (local and demo only, D-110). Times are stored and shown in UTC.
+
+**How to verify.** `gaia audit-verify` (also nightly) re-hashes every evidence row, checks the seal chain, platform history and table properties, and lists open findings (Audit → Integrity shows the latest). An export's `manifest.json` lists the sha256 of each file, and the export log row holds the same sha256. An evidence pack's `manifest.json` lists the sha256 of every file in the zip, `gaia audit pack` prints the sha256 of the zip and of `manifest.json`, and `verify/row_hashes.json` shows the stored and recomputed hash of each row and the seal covering it. `gaia audit archive-verify` checks archive files against their manifests, the manifest chain, `gaia_archive_log` and the seals.
+
+**PHI store.** GAIA's schema is a PHI store (D-126): masked profiles, failing-row samples, code lists and the access and export logs. Only GAIA's principals, the audit admin group and the data viewer group read it (grant script section 1c). Audit views, downloads, exports and evidence packs withhold values for everyone, and auditors get no direct table access at all: they read through the app.
+
+**Needs a workspace to confirm.** Local tests cover the logic; these depend on Databricks and are checked on a real workspace (AUDIT_READINESS section 5): `DESCRIBE HISTORY` reads for write versions and drift attribution; the staging metric view; Lakeflow quarantine table properties, tags and deletes; the `gaia_archive` volume, its grants and the archive job writing to it; `SET TIME ZONE 'UTC'` on the warehouse connection; the Apps proxy email header; that section 1d leaves the auditor group with no read and that an audit admin can write the export log from the CLI; delivery of the last app-log records when a job task ends.
 
 ## 14. Build plan, milestones and acceptance tests
 

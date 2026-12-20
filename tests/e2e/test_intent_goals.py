@@ -41,7 +41,7 @@ def test_save_share_edit_archive_and_audit(g) -> None:
     goals.archive(g.store, gid, "ana@x.com")
     assert goals.list_goals(g.store) == []
     actions = [r["action"] for r in g.store.select("gaia_audit_log", {"entity_type": "goal"})]
-    assert sorted(actions) == ["archive", "create", "update"]
+    assert sorted(actions) == ["archive", "create", "denied:change_goal", "denied:change_goal", "update"]
 
 
 def test_focus_comes_back_for_a_day(g) -> None:

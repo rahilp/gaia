@@ -177,5 +177,11 @@ def archive(files: dict[str, str], root: str = "") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for path, text in sorted(files.items()):
-            z.writestr(f"{root.rstrip('/')}/{path}" if root else path, text)
+            # fixed timestamps: the same bundle has the same sha256 in the export log (D-124)
+            info = zipfile.ZipInfo(
+                f"{root.rstrip('/')}/{path}" if root else path, date_time=(1980, 1, 1, 0, 0, 0)
+            )
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, text)
     return buf.getvalue()

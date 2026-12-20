@@ -89,6 +89,30 @@ def test_crud_roundtrip(fresh_store: StateStore) -> None:
     assert fresh_store.select("gaia_runs", {"run_id": []}) == []
 
 
+@pytest.mark.spark
+def test_audit_log_is_append_only_on_delta() -> None:
+    """D-102: Delta refuses changes to the audit log through GAIA's own store."""
+    from gaia.services import items
+
+    store = _delta()
+    apply_migrations(store, "core")
+    items.audit(store, actor="a", actor_type="user", entity_type="t", entity_id="1", action="x")
+    with pytest.raises(Exception, match=r"(?i)append"):
+        store.update("gaia_audit_log", {"action": "y"}, {"entity_id": "1"})
+    with pytest.raises(Exception, match=r"(?i)append"):
+        store.delete("gaia_audit_log", {"entity_id": "1"})
+    props = {
+        r["key"]: r["value"]
+        for r in store.runner.query(f"SHOW TBLPROPERTIES {store.qualified('gaia_audit_log')}")
+    }
+    assert props["delta.appendOnly"] == "true"
+    assert props["delta.logRetentionDuration"] == "interval 2190 days"
+    row = store.select("gaia_audit_log")[0]
+    from gaia.domain.evidence import row_hash
+
+    assert row["row_hash"] == row_hash("gaia_audit_log", row)  # the hash survives a Delta read
+
+
 def test_booleans_roundtrip(fresh_store: StateStore) -> None:
     apply_migrations(fresh_store, "core")
     fresh_store.insert("gaia_assets", [{"asset_id": "c.s.t", "in_scope": True}])
@@ -101,6 +125,44 @@ def test_rejects_injection_in_identifiers(fresh_store: StateStore) -> None:
         fresh_store.select("gaia_runs; DROP TABLE gaia_runs")
     with pytest.raises(ValueError):
         fresh_store.select("gaia_runs", order_by="run_id; DROP TABLE x")
+
+
+def test_select_window(fresh_store: StateStore) -> None:
+    """``since <= t < until`` on instants, whatever offset the bound carries (D-145)."""
+    from datetime import timedelta, timezone
+
+    apply_migrations(fresh_store, "core")
+    t0 = datetime(2026, 3, 1, 12, 0, 0, 500000, tzinfo=UTC)
+    fresh_store.insert(
+        "gaia_runs",
+        [
+            {
+                "run_id": str(i),
+                "module": "core",
+                "job": "j",
+                "status": "ok",
+                "started_at": t0 + timedelta(hours=i),
+            }
+            for i in range(4)
+        ],
+    )
+    win = fresh_store.select_window  # type: ignore[attr-defined]
+    got = win(
+        "gaia_runs", None, column="started_at", since=t0 + timedelta(hours=1), until=t0 + timedelta(hours=3)
+    )
+    assert sorted(r["run_id"] for r in got) == ["1", "2"]
+    plus2 = timezone(timedelta(hours=2))
+    got = win(
+        "gaia_runs",
+        {"module": "core"},
+        column="started_at",
+        since=(t0 + timedelta(hours=2)).astimezone(plus2),
+    )
+    assert sorted(r["run_id"] for r in got) == ["2", "3"]
+    got = win("gaia_runs", None, column="started_at", order_by="started_at DESC", limit=2, offset=1)
+    assert [r["run_id"] for r in got] == ["2", "1"]
+    with pytest.raises(ValueError):
+        win("gaia_runs", None, column="started_at; DROP TABLE x")
 
 
 # --- platform adapters ------------------------------------------------------------------------------
