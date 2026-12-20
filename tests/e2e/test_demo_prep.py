@@ -57,7 +57,17 @@ def prepped(tmp_path_factory, demo_data):
         job_setup(g, m)
     g.extras["platform"].set_tag("local.gaia", "gaia.env", "dev", actor="test")
     rid, report = _run(g, _opts())
-    return g, rid, report, data
+    yield g, rid, report, data
+    # The Spark session is shared: drop the target tables demo prep wrote (gaia_demo.curated.order, ...), so
+    # later tests that check nothing exists before approval start clean, and point the rest back at demo_data.
+    from gaia.adapters.local.engine import LocalSparkEngine, get_spark
+
+    spark = get_spark()
+    for db in spark.catalog.listDatabases():
+        for t in spark.catalog.listTables(db.name):
+            if not t.isTemporary and not (demo_data / db.name / f"{t.name}.parquet").exists():
+                spark.sql(f"DROP TABLE IF EXISTS `{db.name}`.`{t.name}`")
+    LocalSparkEngine(demo_data)
 
 
 def _st(rows: list[dict[str, Any]]) -> dict[str, str]:
