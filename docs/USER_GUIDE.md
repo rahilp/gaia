@@ -6,6 +6,9 @@ Catalog. **AI drafts, people approve.** Nothing reaches the catalog without a pe
 
 You only ever need this app. Everything runs from here.
 
+Showing Gaia to someone else? The [demo script](DEMO_SCRIPT.md) walks through every page in order, with
+the Crunchy Fit demo data.
+
 ## Finding your way
 
 The menu is grouped by what you're doing:
