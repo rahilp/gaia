@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from gaia.adapters.base import StateStore
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import CrosswalkResponse
 from gaia.domain.enums import ActorType, Role, Status
@@ -114,6 +115,7 @@ def observed(g: Gaia, asset_id: str, column: str) -> list[dict[str, Any]]:
     ]
 
 
+@ai_lineage.scoped
 def ensure_ref_table(
     g: Gaia,
     gateway: Gateway,
@@ -148,7 +150,13 @@ def ensure_ref_table(
             for v in (values(g.store, rid, int(head["version"])) if head else [])
         ],
     }
-    resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), CrosswalkResponse)
+    sent = {  # raw codes go to the model: name the column and count them (D-133)
+        "tables": [asset_id],
+        "columns": [f"{asset_id}.{column}"],
+        "sample_values_sent": len(ctx["observed"]) + len(ctx["existing"]),
+    }
+    resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx, manifest_extra=sent), CrosswalkResponse)
+    ai_lineage.adopt(getattr(gateway, "last_call", None))
     rows_of = {o["code"]: o["rows"] for o in seen}
     proposed = {v.source_code: v for v in resp.values if v.source_code in rows_of}
     unmapped = [
@@ -336,9 +344,9 @@ def after_approved(store: StateStore, row: dict[str, Any]) -> None:
         "proposed_at": items.now(),
         "assigned_role": Role.ENGINEER.value,
         "assigned_to": None,
-        "reviewer": row.get("reviewer"),
-        "reviewed_at": row.get("reviewed_at"),
-        "review_note": f"Follows approved reference table {row['name']} v{row['version']}.",
+        "reviewer": "rule:reference-table",  # derived (D-132): the person approved the table, not this rule
+        "reviewed_at": items.now(),
+        "review_note": f"Follows reference table {row['name']} v{row['version']} approved by {row.get('reviewer')}.",
         "published_at": None,
         "published_hash": None,
         "publish_error": None,
@@ -351,10 +359,11 @@ def after_approved(store: StateStore, row: dict[str, Any]) -> None:
         actor="rule:reference-table",
         actor_type=ActorType.SERVICE,
         action="derive:ref-alert",
+        lineage=ai_lineage.Lineage(
+            None, ai_lineage.ref("ref_table", str(row["ref_table_id"]), row["version"])
+        ),
     )
     if row.get("dq_rule_id") != rid:
-        store.update(
-            "gaia_ref_tables",
-            {"dq_rule_id": rid},
-            {"ref_table_id": row["ref_table_id"], "version": row["version"]},
+        items.set_fields(
+            store, "ref_table", row, {"dq_rule_id": rid}, actor="rule:reference-table", action="link_dq_rule"
         )

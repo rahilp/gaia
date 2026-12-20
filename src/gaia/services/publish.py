@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from gaia.adapters.base import Row
@@ -13,6 +14,7 @@ from gaia.domain.enums import ActorType, Status
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.platform_writes import platform_write
 
 log = logging.getLogger(__name__)
 
@@ -28,23 +30,45 @@ def comment_text(template: str, row: Row) -> str:
     return template.format(**fields).strip()
 
 
-def resolve_drift(g: Gaia, entity_id: str, actor: str) -> int:
-    """Mark an item's open drift events resolved; each one gets an audit row (D-102)."""
+def resolve_drift(g: Gaia, entity_id: str, actor: str, *, resolution: str = "republished") -> int:
+    """Mark an item's open drift events resolved, each with its before and after (D-102, D-136).
+
+    ``resolution``: ``republished`` (GAIA's value written again), ``kept`` (the platform value was approved)
+    or ``restored`` (the approved value is being put back)."""
     open_ = g.store.select("gaia_drift_events", {"entity_id": entity_id, "status": "open"})
     if not open_:
         return 0
-    g.store.update("gaia_drift_events", {"status": "resolved"}, {"entity_id": entity_id, "status": "open"})
     for ev in open_:
-        items.audit(
+        at = items.now()
+        values = items.existing(
             g.store,
+            "gaia_drift_events",
+            {"status": "resolved", "resolved_by": actor, "resolved_at": at, "resolution": resolution},
+        )
+        items.logged_change(
+            g.store,
+            partial(
+                g.store.update, "gaia_drift_events", values, {"drift_id": ev["drift_id"], "status": "open"}
+            ),
             actor=actor,
-            actor_type=ActorType.SERVICE,
+            actor_type=ActorType.SERVICE if ":" in actor and "@" not in actor else ActorType.USER,
             entity_type="drift_event",
             entity_id=str(ev["drift_id"]),
             action="resolved",
             before=ev,
+            after={"status": "resolved", "resolved_by": actor, "resolution": resolution},
         )
     return len(open_)
+
+
+def drift_resolution(row: Row) -> str:
+    """How publishing this version settles open drift: keeping the platform's value, restoring GAIA's, or a
+    plain republish."""
+    if str(row.get("proposed_by") or "").startswith("drift:"):
+        return "kept"
+    if "restored the approved value" in str(row.get("review_note") or ""):
+        return "restored"
+    return "republished"
 
 
 @dataclass
@@ -77,10 +101,13 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
         if live is not None and live != text:
             stats.kept_existing += 1
             if row.get("publish_error") != KEPT_COLUMN_COMMENT:
-                g.store.update(
-                    "gaia_column_meanings",
+                items.set_fields(
+                    g.store,
+                    "column_meaning",
+                    row,
                     {"publish_error": KEPT_COLUMN_COMMENT},
-                    {"meaning_id": row["meaning_id"], "version": row["version"]},
+                    actor=PUBLISHER,
+                    action="publish_error",
                 )
                 items.audit(
                     g.store,
@@ -110,22 +137,52 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 stats.blocked_by_drift += 1
                 detect_item_drift(g, "column_meaning", row, live)
                 return row
-            resolve_drift(g, str(row["meaning_id"]), PUBLISHER)
+            # resolved below, once the write has succeeded
+    obj = f"{row['asset_id']}.{row['column_name']}"
+    tags = {"gaia_semantic_type": row.get("semantic_type") or "", "gaia_pii": row.get("pii") or ""}
+    tags = {k: v for k, v in tags.items() if v}
+    written_tags: dict[str, str] | None = None
     try:
-        g.publisher.set_column_comment(asset, row["column_name"], text)
-        if g.cfg.publish.write_tags:
-            tags = {"gaia_semantic_type": row.get("semantic_type") or "", "gaia_pii": row.get("pii") or ""}
-            g.publisher.set_column_tags(asset, row["column_name"], {k: v for k, v in tags.items() if v})
+        with platform_write(
+            g.store,
+            actor=PUBLISHER,
+            entity_type="column_meaning",
+            entity_id=str(row["meaning_id"]),
+            op="set_column_comment",
+            target={"object": obj, "kind": "column_comment", "version": row["version"]},
+            before={"comment": g.publisher.get_column_comment(asset, row["column_name"])},
+            intended={"comment_sha256": text_hash(text)},
+        ) as w:
+            g.publisher.set_column_comment(asset, row["column_name"], text)
+            w.note(comment_sha256=text_hash(text), written=True)
+        if g.cfg.publish.write_tags and tags:
+            live_tags = g.publisher.get_column_tags(asset, row["column_name"]) or {}
+            with platform_write(
+                g.store,
+                actor=PUBLISHER,
+                entity_type="column_meaning",
+                entity_id=str(row["meaning_id"]),
+                op="set_column_tags",
+                target={"object": obj, "kind": "column_tags", "version": row["version"]},
+                before={"tags": {k: live_tags.get(k) for k in tags}},
+                intended={"tags": tags},
+            ) as w:
+                g.publisher.set_column_tags(asset, row["column_name"], tags)
+                w.note(tags=tags)
+            written_tags = tags
     except Exception as e:
-        g.store.update(
-            "gaia_column_meanings",
+        items.set_fields(
+            g.store,
+            "column_meaning",
+            row,
             {"publish_error": scrub_error(e, 1000)},
-            {"meaning_id": row["meaning_id"], "version": row["version"]},
+            actor=PUBLISHER,
+            action="publish_error",
         )
         stats.failed += 1
         stats.errors.append(f"{row['asset_id']}.{row['column_name']}: {scrub_error(e)}")
         return row
-    resolve_drift(g, str(row["meaning_id"]), PUBLISHER)
+    resolve_drift(g, str(row["meaning_id"]), PUBLISHER, resolution=drift_resolution(row))
     # The previously published version (if any) is now superseded.
     for h in items.history(g.store, "column_meaning", row["meaning_id"]):
         if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):
@@ -133,6 +190,13 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 g.store, "column_meaning", h, Status.SUPERSEDED, actor=PUBLISHER, actor_type=ActorType.SERVICE
             )
     stats.published += 1
+    extra: Row = {"published_at": items.now(), "published_hash": text_hash(text), "publish_error": None}
+    if written_tags is not None:
+        extra.update(
+            items.existing(
+                g.store, "gaia_column_meanings", {"published_tags_json": items.dumps(written_tags)}
+            )
+        )
     return items.set_status(
         g.store,
         "column_meaning",
@@ -140,7 +204,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
         Status.PUBLISHED,
         actor=PUBLISHER,
         actor_type=ActorType.SERVICE,
-        extra={"published_at": items.now(), "published_hash": text_hash(text), "publish_error": None},
+        extra=extra,
     )
 
 
@@ -202,10 +266,13 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
     if plan["action"] == "keep":
         stats.kept_existing += 1
         if row.get("publish_error") != KEPT_COMMENT:
-            g.store.update(
-                "gaia_table_descriptions",
+            items.set_fields(
+                g.store,
+                "table_description",
+                row,
                 {"publish_error": KEPT_COMMENT},
-                {"description_id": rid, "version": ver},
+                actor=PUBLISHER,
+                action="publish_error",
             )
             items.audit(
                 g.store,
@@ -222,15 +289,29 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
     before = _comment_before(g, row, plan)
     if plan["action"] == "write":
         try:
-            g.publisher.set_table_comment(AssetRef.parse(row["asset_id"]), plan["proposed"])
+            with platform_write(
+                g.store,
+                actor=PUBLISHER,
+                entity_type="table_description",
+                entity_id=str(rid),
+                op="set_table_comment",
+                target={"object": row["asset_id"], "kind": "table_comment", "version": ver},
+                before={"comment": plan["current"]},
+                intended={"comment_sha256": text_hash(plan["proposed"])},
+            ) as w:
+                g.publisher.set_table_comment(AssetRef.parse(row["asset_id"]), plan["proposed"])
+                w.note(comment_sha256=text_hash(plan["proposed"]))
         except Exception as e:
-            g.store.update(
-                "gaia_table_descriptions",
-                {"publish_error": str(e)[:1000]},
-                {"description_id": rid, "version": ver},
+            items.set_fields(
+                g.store,
+                "table_description",
+                row,
+                {"publish_error": scrub_error(e, 1000)},
+                actor=PUBLISHER,
+                action="publish_error",
             )
             stats.failed += 1
-            stats.errors.append(f"{row['asset_id']} table comment: {e}")
+            stats.errors.append(f"{row['asset_id']} table comment: {scrub_error(e)}")
             return row
         items.audit(
             g.store,
@@ -322,12 +403,23 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
             last = _last_published_hash(g, "column_meaning", r["meaning_id"])
             asset = AssetRef.parse(r["asset_id"])
             # only clear a comment that is still exactly what Gaia wrote
-            if last and text_hash(g.publisher.get_column_comment(asset, r["column_name"])) == last:
+            live = g.publisher.get_column_comment(asset, r["column_name"])
+            if last and text_hash(live) == last:
                 try:
-                    g.publisher.set_column_comment(asset, r["column_name"], "")
+                    with platform_write(
+                        g.store,
+                        actor=PUBLISHER,
+                        entity_type="column_meaning",
+                        entity_id=str(r["meaning_id"]),
+                        op="clear_column_comment",
+                        target={"object": f"{r['asset_id']}.{r['column_name']}", "kind": "column_comment"},
+                        before={"comment": live},
+                    ) as w:
+                        g.publisher.set_column_comment(asset, r["column_name"], "")
+                        w.note(written="")
                     stats.withdrawn += 1
                 except Exception as e:
-                    stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {e}")
+                    stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {scrub_error(e)}")
     if g.store.table_exists("gaia_table_descriptions"):
         for r in g.store.select(
             "gaia_table_descriptions", {"is_current": True, "status": Status.RETIRED.value}
@@ -360,9 +452,20 @@ def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
         None,
     )
     try:
-        g.publisher.set_table_comment(asset, before or "")
+        with platform_write(
+            g.store,
+            actor=PUBLISHER,
+            entity_type="table_description",
+            entity_id=str(r["description_id"]),
+            op="restore_table_comment",
+            target={"object": r["asset_id"], "kind": "table_comment"},
+            before={"comment": live},
+            intended={"comment": before or ""},
+        ) as w:
+            g.publisher.set_table_comment(asset, before or "")
+            w.note(restored=before or "")
     except Exception as e:
-        stats.errors.append(f"{r['asset_id']} table comment: {e}")
+        stats.errors.append(f"{r['asset_id']} table comment: {scrub_error(e)}")
         return
     items.audit(
         g.store,

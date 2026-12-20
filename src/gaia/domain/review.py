@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -111,6 +111,74 @@ class Actor(BaseModel):
     @property
     def principals(self) -> list[str]:
         return [self.name, *self.groups]
+
+
+OnBehalfMethod = Literal["email", "meeting", "chat", "phone", "document", "other"]
+ON_BEHALF_METHODS: tuple[str, ...] = ("email", "meeting", "chat", "phone", "document", "other")
+
+# Separation-of-duties exceptions (D-134): allowed, but flagged on the audit row and listed for review.
+ADMIN_OVERRIDE = "admin_override"
+ON_BEHALF = "on_behalf"
+SELF_CERTIFIED = "self_certified"
+SELF_PROMOTION = "self_promotion"
+SELF_GRANT = "self_grant"
+
+
+@dataclass(frozen=True)
+class OnBehalf:
+    """An approval agreed outside GAIA (D-134): who agreed, how, and where the evidence is."""
+
+    acting_for: str
+    method: OnBehalfMethod
+    evidence_ref: str
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if not str(self.acting_for or "").strip():
+            raise ValueError("Say who agreed (the person you're acting for).")
+        if self.method not in ON_BEHALF_METHODS:
+            raise ValueError(f"How they agreed must be one of: {', '.join(ON_BEHALF_METHODS)}.")
+        if not str(self.evidence_ref or "").strip():
+            raise ValueError(
+                "Give a reference to the evidence (an email subject, meeting date, document link)."
+            )
+
+    def note(self) -> str:
+        r = f" ({self.reason.strip()})" if self.reason.strip() else ""
+        return f"agreed by {self.acting_for} by {self.method}, evidence: {self.evidence_ref}{r}"
+
+
+@dataclass(frozen=True)
+class Approval:
+    """How a decision was given, written to its audit row (D-134)."""
+
+    kind: str
+    on_behalf: OnBehalf | None = None
+    override: bool = False
+    override_of: str | None = None
+    exceptions: tuple[str, ...] = ()
+
+    def all_exceptions(self) -> tuple[str, ...]:
+        out = list(self.exceptions)
+        if self.override and ADMIN_OVERRIDE not in out:
+            out.append(ADMIN_OVERRIDE)
+        if self.on_behalf is not None and ON_BEHALF not in out:
+            out.append(ON_BEHALF)
+        return tuple(out)
+
+    def audit_fields(self) -> dict[str, str | None]:
+        ob = self.on_behalf
+        exc = self.all_exceptions()
+        return {
+            "approval_kind": self.kind,
+            "acting_for": ob.acting_for if ob else None,
+            "on_behalf_method": ob.method if ob else None,
+            "on_behalf_reason": (ob.reason or None) if ob else None,
+            "evidence_ref": ob.evidence_ref if ob else None,
+            "is_override": "true" if self.override else None,
+            "override_of": self.override_of if self.override else None,
+            "sod_exception": ",".join(exc) if exc else None,
+        }
 
 
 def as_json_ready(value: Any) -> Any:

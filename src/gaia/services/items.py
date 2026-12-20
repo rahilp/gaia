@@ -7,14 +7,15 @@ import logging
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, evidence
+from gaia.domain import ai_lineage, audit_context, evidence
 from gaia.domain.enums import ActorType, Module, Status
-from gaia.domain.review import check_transition
+from gaia.domain.review import Approval, check_transition
 from gaia.domain.scrub import scrub_error
 
 log = logging.getLogger(__name__)
@@ -280,29 +281,35 @@ def loads(value: Any, default: Any = None) -> Any:
 
 
 def existing(store: StateStore, table: str, row: Row) -> Row:
-    """Drop keys the table lacks: an app or job running before migration core/0009 still writes its rows."""
-    types_of = getattr(store, "column_types", None)
-    if not callable(types_of):
-        return row
-    cols = types_of(table)
-    if not cols:
-        return row
-    return {k: v for k, v in row.items() if k.lower() in cols}
+    """Drop keys the table lacks: an app or job running before a migration still writes its rows."""
+    return evidence.known_columns(store, table, row)
 
 
 def transactional(store: StateStore) -> bool:
     return callable(getattr(store, "transaction", None))
 
 
+# Set inside ``atomic``: a platform write there would lose its attempt row on rollback (D-128).
+_IN_TX: ContextVar[bool] = ContextVar("gaia_in_tx", default=False)
+
+
+def in_transaction() -> bool:
+    return _IN_TX.get()
+
+
 @contextmanager
 def atomic(store: StateStore) -> Iterator[None]:
     """One transaction where the store has them (SQLite); Delta SQL statements commit one by one."""
     tx = getattr(store, "transaction", None)
-    if callable(tx):
-        with tx():
+    token = _IN_TX.set(True)
+    try:
+        if callable(tx):
+            with tx():
+                yield
+        else:
             yield
-    else:
-        yield
+    finally:
+        _IN_TX.reset(token)
 
 
 # Item columns kept out of audit rows: long evidence, and customer values (samples, examples; D-122).
@@ -331,6 +338,9 @@ def _without_samples(v: Any) -> Any:
     return v
 
 
+_BASE = frozenset({"event_id", "event_at", "actor", "actor_type", "entity_type", "entity_id", "action"})
+
+
 def audit(
     store: StateStore,
     *,
@@ -343,8 +353,11 @@ def audit(
     after: Any = None,
     reason: str | None = None,
     outcome: str | None = None,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
 ) -> str:
-    """Append one audit row with the current context (D-111). Returns its event id."""
+    """Append one audit row with the current context (D-111), how it was approved (D-134) and its AI lineage
+    (D-132). Returns its event id."""
     ctx = audit_context.current()
     why = reason if reason is not None else ctx.reason
     row: Row = {
@@ -360,8 +373,10 @@ def audit(
         **audit_context.audit_fields(actor),
         "reason": str(why) if why else None,
         "outcome": outcome,
+        **(approval.audit_fields() if approval is not None else {}),
+        **(lineage.audit_fields() if lineage is not None else {}),
     }
-    row = existing(store, "gaia_audit_log", row)
+    row = existing(store, "gaia_audit_log", {k: v for k, v in row.items() if v is not None or k in _BASE})
     store.insert("gaia_audit_log", [evidence.stamp(store, "gaia_audit_log", row)])
     return str(row["event_id"])
 
@@ -379,6 +394,8 @@ def logged_change(
     after: Any = None,
     reason: str | None = None,
     undo: Callable[[], object] | None = None,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
 ) -> T:
     """A change and its audit row, kept consistent (D-116).
 
@@ -397,9 +414,9 @@ def logged_change(
     if transactional(store):
         with atomic(store):
             result = apply()
-            audit(store, after=after, **kw)
+            audit(store, after=after, approval=approval, lineage=lineage, **kw)
         return result
-    attempt = audit(store, after=after, outcome="attempt", **kw)
+    attempt = audit(store, after=after, outcome="attempt", approval=approval, lineage=lineage, **kw)
     try:
         result = apply()
     except Exception as e:
@@ -469,6 +486,7 @@ def set_status(
     actor_type: ActorType | str = ActorType.USER,
     extra: Row | None = None,
     check: bool = True,
+    approval: Approval | None = None,
 ) -> Row:
     t = ITEM_TYPES[item_type]
     if check:
@@ -476,6 +494,7 @@ def set_status(
     values: Row = {"status": status.value, **(extra or {})}
     after = {**row, **values}
     key = {t.id_col: row[t.id_col], "version": row["version"]}
+    keys = ("status", "version", *values.keys())
     logged_change(
         store,
         lambda: store.update(t.table, values, key),
@@ -484,11 +503,42 @@ def set_status(
         entity_type=item_type,
         entity_id=row[t.id_col],
         action=f"status:{status.value}",
-        before={"status": row["status"], "version": row["version"]},
-        after={k: after[k] for k in ("status", "version", *values.keys()) if k in after},
+        before={k: row.get(k) for k in keys},  # every field the change overwrites (D-136)
+        after={k: after[k] for k in keys if k in after},
         undo=lambda: store.update(t.table, {"status": row["status"]}, key),
+        approval=approval,
     )
     return after
+
+
+def set_fields(
+    store: StateStore,
+    item_type: str,
+    row: Row,
+    values: Row,
+    *,
+    actor: str,
+    actor_type: ActorType | str = ActorType.SERVICE,
+    action: str,
+) -> Row:
+    """Change fields of one item version in place, with their before values (D-136). No-op when unchanged."""
+    t = ITEM_TYPES[item_type]
+    changed = {k: v for k, v in values.items() if row.get(k) != v}
+    if not changed:
+        return row
+    key = {t.id_col: row[t.id_col], "version": row["version"]}
+    logged_change(
+        store,
+        lambda: store.update(t.table, changed, key),
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=item_type,
+        entity_id=str(row[t.id_col]),
+        action=action,
+        before={"version": row["version"], **{k: row.get(k) for k in changed}},
+        after={"version": row["version"], **changed},
+    )
+    return {**row, **changed}
 
 
 def add_version(
@@ -500,9 +550,21 @@ def add_version(
     actor: str,
     actor_type: ActorType | str,
     action: str,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
 ) -> Row:
-    """Insert ``new_row`` as the current version; the previous current version stays as history."""
+    """Insert ``new_row`` as the current version; the previous current version stays as history.
+
+    Lineage (D-132): by default the AI call of the enclosing ``drafted_by`` block, and the previous version
+    this one was derived from."""
     t = ITEM_TYPES[item_type]
+    if lineage is None:
+        lineage = ai_lineage.Lineage(
+            ai_lineage.current(),
+            ai_lineage.ref(item_type, previous[t.id_col], previous["version"])
+            if previous
+            else ai_lineage.derived_source(),
+        )
     if previous is not None:
         new_row[t.id_col] = previous[t.id_col]
         new_row["version"] = int(previous["version"]) + 1
@@ -533,5 +595,7 @@ def add_version(
         before={"version": previous["version"], "status": previous["status"]} if previous else None,
         after={k: v for k, v in new_row.items() if k not in _NOT_AUDITED},
         undo=undo,
+        approval=approval,
+        lineage=lineage,
     )
     return new_row

@@ -21,7 +21,7 @@
 | `gaia-dq-monitor` | After each `gaia-dq-run` | Needs 3 runs of history before it flags anything. If the model can't explain an incident, it is still opened with a plain fallback summary. |
 
 Pipeline hook: `gaia.quality.check(df, gaia=g, asset_id="cat.schema.table")` raises `DQCheckFailed` when an
-error-severity rule fails. Incidents: `gaia dq-incidents`, then `gaia dq-incident <id> acknowledged|resolved|dismissed --as you@x`.
+error-severity rule fails. Incidents: `gaia dq-incidents`, then `gaia dq-incident <id> acknowledged|resolved|dismissed --as you@x` (resolving or dismissing needs `--reason "..."`).
 
 ## Mapping jobs
 
@@ -53,8 +53,8 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 
 ## Audit evidence, legal hold and archives
 
-- **Retention.** Audit, AI-call, run, run-event, settings, seal and drift tables keep 6 years of Delta history
-  (D-106). For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
+- **Retention.** Audit, AI-call, run, run-event, settings, seal, drift, profile-history, KPI-observation-history and
+  mapping-project-version tables keep 6 years of Delta history (D-106, D-138). For longer, an admin runs `ALTER TABLE ... SET TBLPROPERTIES ('delta.logRetentionDuration' = 'interval
   <n> days', 'delta.deletedFileRetentionDuration' = 'interval <n> days')`.
 - **Tamper check.** `gaia audit-verify [--no-seal]` checks every seal, platform history, table properties and
   archives (D-103, D-104); `gaia audit-seal` seals without checking. Keep the latest seal hash from the job output
@@ -97,6 +97,42 @@ Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
 - **Demo reset.** `tools/demo_reset.py` refuses unless GAIA's schema is marked dev and no hold is on (D-108).
   Mark an existing demo schema once: ``ALTER SCHEMA `<catalog>`.`<schema>` SET DBPROPERTIES ('gaia.env' = 'dev')``.
+
+## Upgrading to slice 4 (platform writes, AI lineage, separation of duties)
+
+1. **Order.** Deploy the new code, then run `gaia-core-setup` before the app takes traffic, then the setup job of
+   each installed module (`gaia-<module>-setup`). Core migration 0012 adds approval and lineage columns to
+   `gaia_audit_log`, the manifest columns to `gaia_llm_calls`, attribution columns to `gaia_drift_events`,
+   `gaia_profile_history`, and `published_tags_json` on meanings. Module migrations: mapping 0005 (project
+   versions), pipelines 0003 (update id, approval ref and attempt on deployments), quality 0002 (incident close
+   reason), semantics 0003 (KPI-observation history with the translating AI call, `certified_by`). Audit tables in a separate audit schema
+   must be migrated by a member of `audit.admin_group` (D-105). Until setup has run, the app and jobs write
+   without the new columns.
+2. **Baselines (once, automatic).** Core setup turns current profiles into one `baseline` snapshot each and
+   creates `gaia_v_approval_exceptions`; mapping setup gives each existing project a `baseline` version 1.
+3. **Retention.** `audit.history_retention_days` (default 2190, 6 years) for profile and KPI-observation history;
+   the nightly `gaia-core-audit-verify` job purges older rows (never the latest per column or observation, never
+   under a legal hold). Core setup also masks any history snapshot still unmasked.
+4. **New verify findings.** `platform_write_unconfirmed`: GAIA started a write to the platform and recorded no
+   outcome; check the named object, then `gaia audit-ack`. `history_protection_off`: a full refresh couldn't
+   re-protect a pipeline's history tables; redeploy the approved code at once (Pipelines → Deploy; a successful
+   redeploy or re-protect to that pipeline and environment clears it).
+5. **Incidents.** Resolving or dismissing an incident now needs a reason (`gaia dq-incident <id> resolved
+   --reason "..."`).
+6. **Separation of duties.** The same person can't give both halves of a business rule, breaking pipeline
+   change or full refresh, can't promote a pipeline whose code they approved, can't certify a KPI they wrote
+   by hand, and an admin can't grant a role to themselves or a group they are in. Teams of one need a second
+   approver (roles in the install file still apply on setup). A one-engineer team that must promote its own
+   changes can turn off `pipelines.promotion_second_person` (Settings → Pipelines); each self-promotion is
+   then flagged. Admin overrides, on-behalf approvals, self-promotions and refused same-person attempts are listed in
+   Settings → Privacy & audit → Approval exceptions, or `SELECT * FROM gaia_v_approval_exceptions`.
+7. **Lineage queries.** Which AI call drafted an item version:
+   `SELECT ai_call_id, prompt_template, derived_from FROM gaia_audit_log WHERE entity_type = '<type>' AND
+   entity_id = '<id>'`, then `SELECT * FROM gaia_llm_calls WHERE call_id = '<ai_call_id>'` for its manifest. No
+   prompt or response text is stored, only their sha256. Platform writes: `SELECT * FROM gaia_audit_log WHERE
+   action LIKE 'platform:%' ORDER BY event_at`.
+8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
+   (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
 ## GAIA's tables hold PHI
 

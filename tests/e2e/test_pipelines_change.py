@@ -132,6 +132,41 @@ def test_full_refresh_of_history_needs_the_owner_too(ch) -> None:
     assert acts.count("approve:owner") == 1 and "approve:engineer" in acts
 
 
+def test_full_refresh_is_audited_and_the_owner_approval_is_single_use(ch) -> None:
+    """D-131, D-135: the refresh above consumed the owner's approval; its platform writes all have outcomes."""
+    g, _ = ch
+    rows = g.store.select("gaia_audit_log", {"entity_type": "pipeline_full_refresh", "entity_id": PID})
+    (approval,) = [r for r in rows if r["action"] == "approve:owner"]
+    (consumed,) = [r for r in rows if r["action"] == "consume:owner"]
+    assert items.loads(consumed["after_json"], {})["approval"] == approval["event_id"]
+    with pytest.raises(release.ReleaseError, match="each approval is used once"):
+        release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
+    writes = g.store.select("gaia_audit_log", {"entity_type": "pipeline", "entity_id": PID})
+    for op in ("unprotect_pipeline", "full_refresh", "reprotect_pipeline"):
+        got = sorted(r["outcome"] for r in writes if r["action"] == f"platform:{op}")
+        assert "attempt" in got and "done" in got and "failed" not in got, (op, got)
+    from gaia.services import audit_chain
+
+    assert not audit_chain.protection_findings(g.store)
+
+
+def test_same_person_cannot_give_both_halves_of_a_refresh(ch) -> None:
+    g, _ = ch
+    release.approve_full_refresh(g, PID, ["erp2_account_ch"], ADMIN, note="admin as owner")
+    with pytest.raises(PermissionError):
+        release.full_refresh(g, PID, ["erp2_account_ch"], ADMIN)
+    (d,) = g.store.select("gaia_audit_log", {"action": "denied:full_refresh_same_person"})
+    assert items.loads(d["after_json"], {})["separation_of_duties"] is True
+    (ov,) = [
+        r
+        for r in g.store.select("gaia_audit_log", {"action": "approve:owner", "entity_id": PID})
+        if r["actor"] == ADMIN.name
+    ]
+    assert ov["is_override"] == "true" and "admin_override" in ov["sod_exception"]
+    out = release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER, timeout_s=60)  # a second person
+    assert out.ok, out.messages
+
+
 def test_hand_edit_is_drift_then_restore_or_keep(ch) -> None:
     g, _ = ch
     assert drift.check(g, PID).drifted == []

@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,8 @@ class RenderedPrompt:
     version: int
     system: str
     user: str
+    # Names and counts of what the prompt sends (D-133); not part of equality or the hash.
+    manifest: dict[str, Any] = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @property
     def template(self) -> str:
@@ -93,7 +95,15 @@ def load_template(purpose: str, version: int) -> tuple[str, str]:
     return sections["system"], sections["user"]
 
 
-def render(purpose: str, context: dict[str, Any], version: int | None = None) -> RenderedPrompt:
+def render(
+    purpose: str,
+    context: dict[str, Any],
+    version: int | None = None,
+    *,
+    manifest_extra: dict[str, Any] | None = None,
+) -> RenderedPrompt:
+    from gaia.llm.manifest import manifest_of, merge
+
     ver = version or REGISTRY[purpose][0]
     system, user = load_template(purpose, ver)
     schema = json.dumps(schema_for(purpose), indent=1)
@@ -103,6 +113,7 @@ def render(purpose: str, context: dict[str, Any], version: int | None = None) ->
         version=ver,
         system=system.replace("{{schema}}", schema),
         user=user.replace("{{context}}", ctx),
+        manifest=merge(manifest_of(context), manifest_extra),
     )
 
 

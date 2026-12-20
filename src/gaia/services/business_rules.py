@@ -16,7 +16,7 @@ from typing import Any
 from gaia.adapters.base import Row, StateStore
 from gaia.domain.business_rules import BusinessRule, expand
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.review import Actor
+from gaia.domain.review import Actor, OnBehalf
 from gaia.services import items
 
 RULE_REF = re.compile(r"RULE\(\s*'([^']+)'\s*\)", re.IGNORECASE)
@@ -60,6 +60,12 @@ def rule_id_for(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or items.new_id()
 
 
+def rule_asset(rule: BusinessRule) -> str | None:
+    """The table a rule is about: the table of its first input column."""
+    col = next((i.column for i in rule.inputs if i.column), None)
+    return ".".join(col.split(".")[:3]) if col and col.count(".") >= 3 else None
+
+
 # --- proposing and approving ---------------------------------------------------------------------------
 def propose_rule(
     store: StateStore,
@@ -72,8 +78,10 @@ def propose_rule(
     evidence: list[str] | None = None,
     rationale: str | None = None,
     rule_id: str | None = None,
+    assigned_to: str | None = None,
 ) -> Row:
-    """A new rule (or a new version of one that isn't approved yet), waiting for both approvals."""
+    """A new rule (or a new version of one that isn't approved yet), waiting for both approvals.
+    ``assigned_to`` names the owner who reviews it; set on the first version, not patched in after (D-136)."""
     problems = rule.problems()
     if problems:
         raise ValueError("; ".join(problems))
@@ -82,8 +90,7 @@ def propose_rule(
     if cur is not None and cur["status"] in APPROVED:
         raise ValueError(f"rule {rule.name} already exists; change it instead")
     if asset_id is None:
-        col = next((i.column for i in rule.inputs if i.column), None)
-        asset_id = ".".join(col.split(".")[:3]) if col and col.count(".") >= 3 else None
+        asset_id = rule_asset(rule)
     row = {
         "rule_id": rid,
         "name": rule.name,
@@ -97,7 +104,7 @@ def propose_rule(
         "effective_to": None,
         "origin": rule.origin,
         "origin_ref": rule.origin_ref,
-        **_fresh_review(store, rule.owner, asset_id),
+        **_fresh_review(store, assigned_to or rule.owner, asset_id),
         "confidence": confidence,
         "evidence_json": items.dumps(evidence or [f"origin: {rule.origin.replace('_', ' ')}"]),
         "rationale": rationale or rule.statement,
@@ -137,10 +144,32 @@ def pending_half(row: Row) -> str | None:
     return None
 
 
-def approve_half(store: StateStore, row: Row, actor: str | Actor, roles: set[Role], note: str | None) -> Row:
-    """One approval: the owner's for the statement, then an engineer's for the SQL (admins can do either,
-    one at a time). Returns the updated row; its status is ``approved`` once both halves are in."""
-    from gaia.services import access
+def _statement_acting_for(store: StateStore, row: Row) -> str | None:
+    """Whom this version's statement half was given for (on-behalf), from its latest audit row."""
+    best: Row | None = None
+    for r in store.select("gaia_audit_log", {"entity_type": "business_rule", "entity_id": row["rule_id"]}):
+        if r.get("approval_kind") != "rule_statement":
+            continue
+        if str((items.loads(r.get("after_json"), {}) or {}).get("version")) != str(row["version"]):
+            continue
+        if best is None or str(r.get("event_at")) > str(best.get("event_at")):
+            best = r
+    return str(best["acting_for"]) if best and best.get("acting_for") else None
+
+
+def approve_half(
+    store: StateStore,
+    row: Row,
+    actor: str | Actor,
+    roles: set[Role],
+    note: str | None,
+    *,
+    on_behalf: OnBehalf | None = None,
+) -> Row:
+    """One approval: the owner's for the statement, then an engineer's for the SQL. Admins can give either,
+    but never both for one rule (D-134 amends D-078); an admin giving the statement without the owner role is a
+    flagged override. Returns the updated row; its status is ``approved`` once both halves are in."""
+    from gaia.services import access, separation
 
     who_acts = actor if isinstance(actor, Actor) else Actor(name=str(actor))
     actor = who_acts.name
@@ -158,15 +187,30 @@ def approve_half(store: StateStore, row: Row, actor: str | Actor, roles: set[Rol
             entity_type="business_rule",
             entity_id=str(row.get("rule_id") or ""),
         )
+    if half == "sql":
+        separation.second_person(
+            store,
+            who_acts,
+            {row.get("statement_approved_by"), _statement_acting_for(store, row)},
+            action="approve_rule_sql_same_person",
+            entity_type="business_rule",
+            entity_id=str(row.get("rule_id") or ""),
+            what="this business rule (its statement)",
+        )
+    approval = separation.override_for(
+        f"rule_{half}", roles, Role.OWNER if half == "statement" else Role.ENGINEER, row, on_behalf
+    )
     stamp = {f"{half}_approved_by": actor, f"{half}_approved_at": items.now()}
     done = pending_half({**row, **stamp}) is None
     extra: Row = {**stamp, "review_note": note}
     if done:
         extra.update(reviewer=actor, reviewed_at=items.now())
-        return items.set_status(store, "business_rule", row, Status.APPROVED, actor=actor, extra=extra)
+        return items.set_status(
+            store, "business_rule", row, Status.APPROVED, actor=actor, extra=extra, approval=approval
+        )
     extra.update(assigned_role=Role.ENGINEER.value, assigned_to=None)
     return items.set_status(
-        store, "business_rule", row, Status.PROPOSED, actor=actor, extra=extra, check=False
+        store, "business_rule", row, Status.PROPOSED, actor=actor, extra=extra, check=False, approval=approval
     )
 
 
@@ -256,11 +300,13 @@ def link(
     *,
     actor: str,
     template_sql: str | None = None,
+    version: int | None = None,
 ) -> Row:
-    """Record that something uses a rule, pinned to the rule's latest approved version."""
+    """Record that something uses a rule, pinned to the rule's latest approved version (or ``version``: the
+    one that was expanded)."""
     if used_by_type not in CONSUMERS:
         raise ValueError(f"unknown rule consumer {used_by_type}")
-    row = rule_at(store, rule_id)
+    row = rule_at(store, rule_id, version)
     existing = store.select(
         "gaia_rule_usage", {"rule_id": rule_id, "used_by_type": used_by_type, "used_by_id": used_by_id}
     )
@@ -510,9 +556,11 @@ def after_item_approved(store: StateStore, item_type: str, row: Row) -> None:
     text = _template(item_type, row)
     ids = refs(text)
     template = None
+    pinned: dict[str, int] = {}
     if ids and item_type in EXPAND_IN_PLACE:
         template = text
-        expanded = expand_refs(store, text, _bare)
+        pinned = {rid: int(rule_at(store, rid)["version"]) for rid in ids}
+        expanded = expand_refs(store, text, _bare, pinned)
         if item_type == "kpi":
             values: Row = {"expression_sql": expanded}
         else:
@@ -528,10 +576,10 @@ def after_item_approved(store: StateStore, item_type: str, row: Row) -> None:
             entity_id=item_id,
             action="expand_rules",
             before={"version": row["version"], "template": text},
-            after={"version": row["version"], **values},
+            after={"version": row["version"], **values, "rule_versions": pinned},  # D-138
         )
     for rid in ids:
-        link(store, rid, used_by, item_id, actor=SERVICE, template_sql=template)
+        link(store, rid, used_by, item_id, actor=SERVICE, template_sql=template, version=pinned.get(rid))
     if ids and item_type not in EXPAND_IN_PLACE:
         unlink(store, used_by, item_id, set(ids))
     for u in store.select("gaia_rule_usage", {"used_by_type": used_by, "used_by_id": item_id}):

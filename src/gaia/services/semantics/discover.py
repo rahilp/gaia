@@ -21,13 +21,15 @@ from typing import Any
 import yaml
 
 from gaia.adapters.base import QueryRecord, Row
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import KPIDifferencesResponse, KPIFormulaResponse
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.llm.gateway import AIFailed, BudgetExceeded
+from gaia.llm.gateway import AIFailed, BudgetExceeded, embed_logged
 from gaia.llm.templates import render
 from gaia.readers.kpi_sql import KPIObservation, extract_observations
 from gaia.readers.sql_mask import mask_sql_literals
+from gaia.services import history as obs_history
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, history
@@ -70,6 +72,7 @@ class Variant:
     users: int
     sources: dict[str, int]
     examples: list[str]
+    ai_calls: list[str] = field(default_factory=list)  # AI calls that translated its BI measures (D-132)
 
     @property
     def sql(self) -> str:
@@ -88,6 +91,7 @@ class Variant:
             "sources": self.sources,
             "examples": self.examples,
             "sql": self.sql,
+            **({"translated_by_ai_calls": self.ai_calls} if self.ai_calls else {}),
         }
 
 
@@ -152,6 +156,8 @@ def collect_metric_views(g: Gaia, assets: list[str], schemas: SchemaCache) -> li
     except Exception:  # a platform without metric views
         return out
     for view in views:
+        if view.asset_id.lower().endswith("__gaia_check"):  # GAIA's transient staging view (D-129)
+            continue
         text = g.publisher.get_metric_view(view) or ""
         try:
             spec = yaml.safe_load(text) or {}
@@ -190,7 +196,7 @@ def collect_bi(
 ) -> dict[str, list[KPIObservation]]:
     """KPIs in BI tools (``g.extras["bi_sources"]``): dashboards' SQL, and Power BI / Tableau measures turned
     into SQL. A formula the rules can't translate goes to the model once; its answer is parsed like any SQL."""
-    from gaia.readers.bi import measure_records, resolve_asset
+    from gaia.readers.bi import alias_of, measure_records, resolve_asset
     from gaia.readers.formulas import Translated
 
     sources = g.extras.get("bi_sources") or []
@@ -199,12 +205,18 @@ def collect_bi(
         s = schemas.get(aid)
         return {c.name: c.data_type for c in s.columns} if s else None
 
+    calls: dict[str, str] = {}  # measure name -> the AI call that translated it
+
     def fallback(m: Any) -> Translated | None:
         cols: list[str] = []
+        sent: dict[str, list[str]] = {"tables": [], "columns": []}
         for t in m.tables:
             aid = resolve_asset(t, assets, g.cfg.semantics.bi_table_map)
             sch = schemas.get(aid) if aid else None
             cols += [c.name for c in sch.columns] if sch else []
+            if aid and sch:
+                sent["tables"].append(aid)
+                sent["columns"] += [f"{aid}.{c.name}" for c in sch.columns]
         ctx = {
             "name": m.name,
             "formula": m.formula,
@@ -213,11 +225,16 @@ def collect_bi(
             "columns": cols,
         }
         try:
-            resp = gateway.complete_json("kpi_formula", render("kpi_formula", ctx), KPIFormulaResponse)
+            resp = gateway.complete_json(
+                "kpi_formula", render("kpi_formula", ctx, manifest_extra=sent), KPIFormulaResponse
+            )
         except (AIFailed, BudgetExceeded) as e:
             stats.errors.append(f"{m.source_ref}: {e}")
             return None
         stats.llm_calls += 1
+        call = getattr(gateway, "last_call", None)
+        if call is not None and getattr(call, "call_id", None):
+            calls[alias_of(str(m.name))] = str(call.call_id)
         if not resp.supported or not resp.sql_expression:
             return None
         return Translated(resp.sql_expression, set(resp.tables), list(resp.filters))
@@ -227,6 +244,7 @@ def collect_bi(
     wanted = {a.lower() for a in assets}
     out: dict[str, list[KPIObservation]] = defaultdict(list)
     for source_type, fetch in sources:  # type: ignore[attr-defined]
+        calls.clear()
         try:
             records, measures = fetch()
         except Exception as e:  # one unreachable BI tool never stops discovery
@@ -241,15 +259,26 @@ def collect_bi(
         obs = extract_observations(bi, lookup, default_catalog=default_catalog)
         for o in obs:
             o.source = source_type
+            o.ai_call_id = calls.get(alias_of(o.name))
         out[source_type] += [o for o in obs if o.base_asset.lower() in wanted]
     for k, v in out.items():
         stats.bi_observations[k] = len(v)
     return dict(out)
 
 
-def write_observations(g: Gaia, obs: list[KPIObservation], source_type: str) -> int:
-    """``gaia_kpi_observations`` is a cache of what was seen: replaced on every run."""
+def write_observations(
+    g: Gaia,
+    obs: list[KPIObservation],
+    source_type: str,
+    *,
+    run_id: str | None = None,
+    snapshot_id: str | None = None,
+) -> int:
+    """``gaia_kpi_observations`` is what was seen last: replaced on every run. Each run's rows are also appended to
+    ``gaia_kpi_observation_history`` under one snapshot id, so a candidate can name what it was built from."""
     g.store.delete("gaia_kpi_observations", {"source_type": source_type})
+    snapshot_id = snapshot_id or items.new_id()
+    taken_at = items.now()
     groups: dict[tuple[str, tuple[str, str, tuple[str, ...], str]], list[KPIObservation]] = defaultdict(list)
     for o in obs:
         groups[(o.name.lower(), o.logic_key)].append(o)
@@ -278,10 +307,17 @@ def write_observations(g: Gaia, obs: list[KPIObservation], source_type: str) -> 
                 "usage_count": len(group),
                 "first_seen": times[0] if times else None,
                 "last_seen": times[-1] if times else None,
+                "snapshot_id": snapshot_id,
+                "run_id": run_id,
+                "taken_at": taken_at,
+                "ai_call_id": next((o.ai_call_id for o in group if o.ai_call_id), None),
             }
         )
     if rows:
-        g.store.insert("gaia_kpi_observations", rows)
+        g.store.insert(
+            "gaia_kpi_observations", [items.existing(g.store, "gaia_kpi_observations", r) for r in rows]
+        )
+        obs_history.append_observations(g, rows)
     return len(rows)
 
 
@@ -300,7 +336,11 @@ def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) 
     vecs: dict[tuple[str, str, str], list[float]] = {}
     if gateway is not None and names:
         try:
-            for n, v in zip(names, gateway.embed([n[1].replace("_", " ") for n in names]), strict=True):
+            texts = [n[1].replace("_", " ") for n in names]
+            embedded = embed_logged(
+                gateway, texts, purpose="kpi_grouping", manifest={"kpi_names": len(texts)}
+            )
+            for n, v in zip(names, embedded, strict=True):
                 vecs[n] = v
         except Exception:
             vecs = {}
@@ -350,6 +390,7 @@ def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) 
                     users=len({o.executed_by for o in vo if o.executed_by}),
                     sources=dict(Counter(o.source for o in vo)),
                     examples=list(dict.fromkeys(o.statement for o in vo))[:2],
+                    ai_calls=sorted({o.ai_call_id for o in vo if o.ai_call_id}),
                 )
             )
         # the KPI's name: the most used name whose words are just the core (revenue over net_revenue)
@@ -395,7 +436,11 @@ def model_context(g: Gaia, c: Cluster) -> dict[str, Any]:
         "source_asset": c.base_asset,
         "columns": columns,
         "variants": [
-            {**v.as_dict(), "examples": [mask_sql_literals(e)[:300] for e in v.examples]} for v in c.variants
+            {
+                **{k: x for k, x in v.as_dict().items() if k != "translated_by_ai_calls"},
+                "examples": [mask_sql_literals(e)[:300] for e in v.examples],
+            }
+            for v in c.variants
         ],
     }
 
@@ -498,12 +543,13 @@ def discover(g: Gaia, *, run_id: str | None = None) -> DiscoverStats:
     schemas = SchemaCache(g)
     stats.statements, qh = collect_query_history(g, assets, schemas)
     mv = collect_metric_views(g, assets, schemas)
-    stats.observations = write_observations(g, qh, "query_history")
-    stats.metric_view_measures = write_observations(g, mv, "metric_view")
+    snap = items.new_id()
+    stats.observations = write_observations(g, qh, "query_history", run_id=run_id, snapshot_id=snap)
+    stats.metric_view_measures = write_observations(g, mv, "metric_view", run_id=run_id, snapshot_id=snap)
     gateway = g.gateway(run_id=run_id, module="semantics")
     bi = collect_bi(g, assets, schemas, gateway, stats)
     for source_type, obs in bi.items():
-        write_observations(g, obs, source_type)
+        write_observations(g, obs, source_type, run_id=run_id, snapshot_id=snap)
     clusters = group_observations(g, qh + mv + [o for obs in bi.values() for o in obs], gateway)
     budget_out = False
     for c in clusters:
@@ -516,11 +562,22 @@ def discover(g: Gaia, *, run_id: str | None = None) -> DiscoverStats:
             stats.pending_ai += 1
             continue
         try:
+            evidence: dict[str, Any] = {
+                "kpi_observations": {"snapshot_id": snap, "variants": len(c.variants), "usage": c.usage}
+            }
+            if translated := sorted({x for v in c.variants for x in v.ai_calls}):
+                evidence["translated_by_ai_calls"] = translated  # BI measures the model turned into SQL
+            ctx = model_context(g, c)
+            evidence |= {
+                "tables": [c.base_asset],
+                "columns": [f"{c.base_asset}.{col}" for col in ctx["columns"]],
+            }
             resp = gateway.complete_json(
-                PURPOSE, render(PURPOSE, model_context(g, c)), KPIDifferencesResponse
+                PURPOSE, render(PURPOSE, ctx, manifest_extra=evidence), KPIDifferencesResponse
             )
             stats.llm_calls += 1
-            write_candidate(g, c, resp, Status.NEEDS_OWNER, stats)
+            with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+                write_candidate(g, c, resp, Status.NEEDS_OWNER, stats)
         except BudgetExceeded:
             budget_out = True
             write_candidate(g, c, None, Status.PENDING_AI, stats)

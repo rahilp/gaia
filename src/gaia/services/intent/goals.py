@@ -55,6 +55,9 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
         "status": "active",
         "updated_at": now,
     }
+    if goal.ai_call_id:
+        row["ai_call_id"] = goal.ai_call_id
+    row = items.existing(store, TABLE, row)
     if goal.goal_id:
         before = _get(store, goal.goal_id)
         _check_owner(store, before, actor, admin=admin)

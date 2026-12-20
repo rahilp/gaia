@@ -134,7 +134,11 @@ def test_old_rows_still_verify_after_0010(monkeypatch) -> None:
     t0 = items.now() - timedelta(days=2)
     _old_rows(s, t0)
     assert audit_chain.seal(s, actor="test", lag=LAG, now=t0 + timedelta(hours=8))
-    assert migrations.apply_migrations(s, "core") == ["0010_audit_context", "0011_access_export_log"]
+    assert migrations.apply_migrations(s, "core") == [
+        "0010_audit_context",
+        "0011_access_export_log",
+        "0012_slice4_lineage_writes",
+    ]
     res = audit_chain.verify(s, lag=LAG)
     assert res.ok, res.findings
     with ac.bind(channel="app", request_id="r2", correlation_id="c2", principal="a@x", roles=["admin"]):

@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
@@ -15,6 +16,7 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+from gaia.services.history import profile_evidence
 from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
 
@@ -206,7 +208,7 @@ def infer_table(
             _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, "token budget reached", stats)
             continue
         ctx = prompt_context(packet, cfg.privacy, batch, approved_types, verdicts)
-        prompt = render(PURPOSE, ctx)
+        prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
             stats.llm_calls += 1
@@ -231,17 +233,18 @@ def infer_table(
                 "model skipped the column",
                 stats,
             )
-        for col in batch:
-            p = got.get(col.lower())
-            if p is None:
-                continue
-            row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
-            write(col, row, "propose:ai", ActorType.AI)
-            stats.columns_proposed += 1
-            if row["status"] == Status.NEEDS_OWNER.value:
-                stats.needs_owner += 1
-        if not table_named:
-            table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):  # D-132
+            for col in batch:
+                p = got.get(col.lower())
+                if p is None:
+                    continue
+                row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
+                write(col, row, "propose:ai", ActorType.AI)
+                stats.columns_proposed += 1
+                if row["status"] == Status.NEEDS_OWNER.value:
+                    stats.needs_owner += 1
+            if not table_named:
+                table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
     if not table_named and unnamed and not budget_exhausted:
         _name_only(g, gateway, packet, current, owner, stats)
         budget_exhausted = stats.budget_exhausted
@@ -272,6 +275,7 @@ def _name_only(
         prompt_context(
             packet, g.cfg.privacy, cols, approved_types, Sensitivity(g).for_schema(packet.schema_)
         ),
+        manifest_extra=profile_evidence(g, [packet.schema_.asset.asset_id]),
     )
     try:
         resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
@@ -282,7 +286,8 @@ def _name_only(
     except AIFailed as e:
         stats.errors.append(f"{packet.schema_.asset.asset_id} table name: {e}")
         return
-    _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
+    with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+        _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
 
 
 TABLE_KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}

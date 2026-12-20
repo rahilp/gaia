@@ -31,14 +31,21 @@ def context(g: Any, sources: list[str], goal: str) -> dict[str, Any]:
 
 def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
     """Ask the model for a draft and check it like a typed target. Raises on AI failure or an unusable draft."""
+    return draft_target_call(g, sources, goal)[0]
+
+
+def draft_target_call(g: Any, sources: list[str], goal: str) -> tuple[TargetModel, str | None]:
+    """``draft_target`` plus the id of the AI call that drafted it, for the project's lineage (D-132)."""
     from gaia.llm import templates
 
     ctx = context(g, sources, goal)
     if not any(s["columns"] for s in ctx["sources"]):
         raise ValueError("Gaia hasn't described these tables' columns yet. Run Column meanings first.")
-    out: TargetDraftResponse = g.gateway(run_id=None, module="mapping").complete_json(
+    gateway = g.gateway(run_id=None, module="mapping")
+    out: TargetDraftResponse = gateway.complete_json(
         "target_draft", templates.render("target_draft", ctx), TargetDraftResponse, max_tokens=3000
     )
+    call = getattr(gateway, "last_call", None)
     known = {  # catalog.schema.table.column, schema.table.column or table.column
         ".".join([*s["table"].split(".")[-n:], c["column"]]).lower()
         for s in ctx["sources"]
@@ -62,7 +69,7 @@ def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
         )
     if not cols:
         raise ValueError("Gaia's draft had no columns it could trace to these sources. Add them by hand.")
-    return TargetModel.model_validate(
+    model = TargetModel.model_validate(
         {
             "target": _ident(out.target) or "new_table",
             "description": out.description,
@@ -70,6 +77,7 @@ def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
             "columns": cols,
         }
     )
+    return model, (call.call_id if call else None)
 
 
 def _ident(s: str) -> str:

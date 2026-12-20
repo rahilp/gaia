@@ -557,6 +557,7 @@ def verify(
     try:
         findings += reconcile_items(store, now=now, since=reconcile_since)
         findings += unresolved_attempts(store, now=now)
+        findings += protection_findings(store)
         status["reconcile"] = "ok"
     except Exception as ex:  # a check that can't run is reported, not fatal
         log.warning("item reconciliation failed: %s", ex)
@@ -696,18 +697,72 @@ def unresolved_attempts(
         for r in store.select("gaia_audit_log", {"outcome": o})
     }
     cutoff = _ts(now - grace)
-    return [
-        _finding(
-            "change_unconfirmed",
-            "gaia_audit_log",
-            str(r["event_id"]),
-            "attempt",
-            f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} at "
-            f"{_ts(r.get('event_at'))}, but no outcome was recorded: check whether the change landed.",
+    out: list[Finding] = []
+    for r in rows:
+        if str(r["event_id"]) in closed or _ts(r.get("event_at")) >= cutoff:
+            continue
+        if str(r.get("action") or "").startswith("platform:"):  # D-128
+            target = (items.loads(r.get("after_json"), {}) or {}).get("target") or {}
+            obj = target.get("object") if isinstance(target, dict) else None
+            out.append(
+                _finding(
+                    "platform_write_unconfirmed",
+                    "gaia_audit_log",
+                    str(r["event_id"]),
+                    "attempt",
+                    f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} "
+                    f"at {_ts(r.get('event_at'))}, but no outcome was recorded: check "
+                    f"{obj or 'the object'} on the platform.",
+                )
+            )
+            continue
+        out.append(
+            _finding(
+                "change_unconfirmed",
+                "gaia_audit_log",
+                str(r["event_id"]),
+                "attempt",
+                f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} at "
+                f"{_ts(r.get('event_at'))}, but no outcome was recorded: check whether the change landed.",
+            )
         )
-        for r in rows
-        if str(r["event_id"]) not in closed and _ts(r.get("event_at")) < cutoff
-    ]
+    return out
+
+
+def protection_findings(store: StateStore) -> list[Finding]:
+    """A full refresh whose re-protect failed and was never redone (D-131): history tables are unprotected. A
+    later successful deploy of the approved code to the same pipeline and env (Deploy, promote, drift restore)
+    turns protection back on and clears it."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    rows = sorted(
+        [
+            *store.select("gaia_audit_log", {"action": "platform:reprotect_pipeline"}),
+            *store.select("gaia_audit_log", {"action": "platform:deploy_pipeline", "outcome": "done"}),
+        ],
+        key=lambda r: _ts(r.get("event_at")),
+    )
+    state: dict[tuple[str, str], Row] = {}
+    for r in rows:
+        if r.get("outcome") not in ("done", "failed"):
+            continue
+        env = str(((items.loads(r.get("after_json"), {}) or {}).get("target") or {}).get("env") or "")
+        state[(str(r.get("entity_id")), env)] = r
+    out: list[Finding] = []
+    for (pid, env), r in sorted(state.items()):
+        if r.get("outcome") != "failed":
+            continue
+        out.append(
+            _finding(
+                "history_protection_off",
+                "gaia_audit_log",
+                f"pipeline:{pid}:{env}",
+                str(r.get("event_id")),
+                f"A full refresh of pipeline {pid} couldn't turn history protection back on at "
+                f"{_ts(r.get('event_at'))}: its history tables can be reset. Redeploy the approved code now.",
+            )
+        )
+    return out
 
 
 def confirm_run_requesters(

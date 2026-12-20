@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from gaia.adapters.base import QueryRecord, Row
+from gaia.adapters.base import PlatformChange, QueryRecord, Row
 from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
 from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
 from gaia.readers.sql_mask import mask_sql_literals
@@ -368,6 +368,32 @@ class DatabricksPublisher:
         return rows[0]["v"] if rows else None
 
     # audit ----------------------------------------------------------------------------------------
+    def change_history(self, asset: AssetRef, column: str | None = None) -> list[PlatformChange]:
+        """Best effort (D-137): metadata changes from the table's Delta history, newest first. Delta history is
+        per table, so a column's change is attributed at table scope."""
+        ops = {"CHANGE COLUMN": "comment", "CHANGE COLUMNS": "comment", "COMMENT": "comment",
+               "ALTER COLUMN": "comment", "SET TBLPROPERTIES": "tag", "SET TAGS": "tag", "UNSET TAGS": "tag"}  # fmt: skip
+        try:
+            rows = self.runner.query(f"DESCRIBE HISTORY {self._name(asset)} LIMIT 50")
+        except Exception as e:
+            log.debug("no Delta history for %s: %s", asset, e)
+            return []
+        out = []
+        for r in rows:
+            kind = ops.get(str(r.get("operation") or "").upper())
+            if kind:
+                at = r.get("timestamp")
+                out.append(
+                    PlatformChange(
+                        actor=str(r["userName"]) if r.get("userName") else None,
+                        at=str(at) if at is not None else None,
+                        kind=kind,
+                        source="delta_history:table",
+                        scope="table",
+                    )
+                )
+        return out
+
     def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
         """Best effort, from the Delta history (comment changes are ``CHANGE COLUMN`` / ``SET TBLPROPERTIES``
         operations), then the Unity Catalog audit log."""

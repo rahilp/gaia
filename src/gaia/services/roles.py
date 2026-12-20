@@ -14,6 +14,7 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, evidence
 from gaia.domain.config import RoleGrant
 from gaia.domain.enums import ActorType, Role
+from gaia.domain.review import Actor
 from gaia.services import items
 
 HISTORY = "gaia_role_history"
@@ -80,11 +81,14 @@ def grant(
     role: str,
     scope: str = "*",
     *,
-    actor: str,
+    actor: str | Actor,
     reason: str,
     source: str = "app",
 ) -> Row:
-    """Add a role. Needs a reason; a role already held is refused."""
+    """Add a role. Needs a reason; a role already held is refused, and so is a grant to the granting admin
+    or a group they belong to: another admin (or the install file) has to give it (D-135)."""
+    who = actor if isinstance(actor, Actor) else Actor(name=str(actor))
+    actor = who.name
     principal, scope = principal.strip(), (scope or "*").strip() or "*"
     Role(role)
     if not principal:
@@ -94,6 +98,19 @@ def grant(
     k = _key(principal, role, scope)
     if any(_row_key(r) == k for r in store.select("gaia_roles")):
         raise ValueError(f"{principal} already has the {role} role on {scope}.")
+    if principal.lower() in {p.lower() for p in who.principals}:
+        from gaia.services import access
+
+        raise access.deny(
+            store,
+            who,
+            action="grant_role_same_person",
+            required="a second admin",
+            message="You can't give a role to yourself or to a group you're in. Ask another admin.",
+            entity_type="role",
+            entity_id=f"{principal}:{role}:{scope}",
+            extra={"separation_of_duties": True, "first_half_by": [actor]},
+        )
     row: Row = {
         "principal": principal,
         "principal_type": "unknown",

@@ -374,7 +374,9 @@ def job_audit_verify(
             if seal
             else None
         )
+        history_purged = _purge_history(g, now)
         return {
+            "history_purged": history_purged,
             "seals_checked": res.seals_checked,
             "rows_checked": res.rows_checked,
             "unsealed_rows": res.unsealed_rows,
@@ -392,6 +394,20 @@ def job_audit_verify(
         }
 
     return run_job(g, "core", "gaia-core-audit-verify", fn)
+
+
+def _purge_history(g: Gaia, now: datetime | None) -> dict[str, int] | str:
+    """Profile and KPI-observation history past retention (D-138); skipped under a legal hold."""
+    from gaia.services import history
+    from gaia.services.retention import legal_hold_on
+
+    if legal_hold_on(g):
+        return "kept: legal hold"
+    try:
+        return history.purge(g, now)
+    except Exception as e:  # never fails the verify run
+        log.warning("history purge failed: %s", scrub_error(e))
+        return "failed"
 
 
 def audit_checks(g: Gaia, *, now: datetime | None = None) -> list[Callable[[], Any]]:

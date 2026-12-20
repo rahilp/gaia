@@ -14,6 +14,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.business_rules import BusinessRule, RuleInput
 from gaia.domain.contracts import BusinessRulesResponse
@@ -168,22 +169,20 @@ def draft_rules(
             ev.append(f"the same logic appears in {snippet['count']} queries: {snippet['sql']}")
         elif d.source_excerpt:
             ev.append(f"source: {d.source_excerpt[:200]}")
-        row = propose_rule(
-            g.store,
-            rule,
-            actor=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
-            actor_type=ActorType.AI,
-            confidence=d.confidence,
-            evidence=ev,
-            rationale=d.rationale,
-        )
+        from gaia.services.business_rules import rule_asset
         from gaia.services.ownership import reviewer_for
 
-        if row.get("asset_id"):
-            g.store.update(
-                "gaia_business_rules",
-                {"assigned_to": reviewer_for(g, str(row["asset_id"]))},
-                {"rule_id": row["rule_id"], "version": row["version"]},
+        asset = rule_asset(rule)
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+            row = propose_rule(
+                g.store,
+                rule,
+                actor=f"ai:{g.llm_backend.name}:{PURPOSE}.v1",
+                actor_type=ActorType.AI,
+                confidence=d.confidence,
+                evidence=ev,
+                rationale=d.rationale,
+                assigned_to=reviewer_for(g, asset) if asset else None,
             )
         stats.proposed.append(str(row["rule_id"]))
     items.audit(

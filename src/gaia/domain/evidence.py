@@ -114,6 +114,17 @@ def _is_text(sql_type: str) -> bool:
     return t in ("string", "text") or t.startswith(("varchar", "char"))
 
 
+def known_columns(store: Any, table: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Drop keys the table lacks: an app or job running before a migration still writes its rows."""
+    types_of = getattr(store, "column_types", None)
+    if not callable(types_of):
+        return row
+    cols = types_of(table)
+    if not cols:
+        return row
+    return {k: v for k, v in row.items() if k.lower() in cols}
+
+
 def stamp(store: Any, table: str, row: dict[str, Any]) -> dict[str, Any]:
     """Set ``row_hash`` if the table has the column (it may not, before migration core/0008 runs).
 

@@ -135,15 +135,19 @@ def test_review_test_deploy_and_promote_from_the_app(app) -> None:
 
     with pytest.raises(PermissionError):
         AppModel(g, OWNER).request_pipeline_action(PID, "promote")
-    assert m.request_pipeline_action(PID, "promote", {"note": "go"})
+    with pytest.raises(PermissionError):  # ENGINEER approved the code: a second person promotes (D-135)
+        m.request_pipeline_action(PID, "promote")
+    assert g.store.select("gaia_audit_log", {"action": "denied:promote_same_person"})
+    admin = AppModel(g, ADMIN)
+    assert admin.request_pipeline_action(PID, "promote", {"note": "go"})
     assert g.runtime.triggered[-1] == ("gaia-pipe-act", {"pipeline": PID})
     (req,) = requests.pending(g, PID)
-    assert req["requested_by"] == ENGINEER.name
+    assert req["requested_by"] == ADMIN.name
     assert "prod" not in release.deployed(g, PID)  # the app itself deploys nothing
     job_act(g, pipeline=PID)
     d = m.pipeline(PID)
     assert "prod" in d["deployed"] and d["requests"][0]["status"] == "done"
-    acts = {a["action"] for a in g.store.select("gaia_audit_log", {"actor": ENGINEER.name})}
+    acts = {a["action"] for a in g.store.select("gaia_audit_log", {"actor": ADMIN.name})}
     assert {"request:promote", "approve:promotion:gaia"} <= acts
 
 

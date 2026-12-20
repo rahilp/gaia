@@ -186,6 +186,9 @@ class PipelinesConfig(BaseModel):
     style: Literal["sdp", "sql_job"] = "sdp"
     # Quarantine tables hold whole failing rows (PHI): Delta retention and purge after this many days (D-126).
     quarantine_retention_days: int = Field(default=30, ge=1, le=2190)
+    # On: the engineer who approved the code can't promote it (refused). Off is an admin exception for a
+    # single-engineer team: self-promotion is then flagged and listed (D-135).
+    promotion_second_person: bool = True
     external_sources: list[ExternalSource] = Field(default_factory=list)
     file_drops: list[FileDrop] = Field(default_factory=list)
 
@@ -299,6 +302,8 @@ class AuditConfig(BaseModel):
     platform_check: bool = True  # cross-check with Databricks table history and system.access.audit
     platform_lookback_days: int = Field(default=90, ge=1, le=365)
     reconcile_since: str = ""  # ISO time: item / audit reconciliation starts here; "" = everything (D-116)
+    # Profile and KPI-observation history (not evidence): kept this long, the latest snapshot always (D-138).
+    history_retention_days: int = Field(default=2190, ge=30, le=3650)
 
     @field_validator("audit_schema")
     @classmethod

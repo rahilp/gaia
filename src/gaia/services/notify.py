@@ -88,3 +88,16 @@ def audit_alert(g: Gaia, result: Any, *, sender: Sender | None = None) -> bool:
     except Exception as e:  # a notification never hides the failure: the run still fails
         log.warning("audit alert failed: %s", e)
         return False
+
+
+def critical(g: Gaia, text: str, *, sender: Sender | None = None) -> bool:
+    """A critical platform problem (D-131) to the review webhook when no incident table can carry it."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url:
+        return False
+    try:
+        (sender or post_json)(url, {"text": f"GAIA critical: {text}"})
+        return True
+    except Exception as e:
+        log.warning("critical alert failed: %s", e)
+        return False

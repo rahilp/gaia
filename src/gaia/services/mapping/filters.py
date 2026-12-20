@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
@@ -113,6 +114,7 @@ def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[d
     return [r for r in rows if r["status"] in keep]
 
 
+@ai_lineage.scoped
 def propose_filters(
     g: Gaia, gateway: Gateway, project: Project, owner: str, stats: Any, run_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -130,6 +132,7 @@ def propose_filters(
     }
     resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), RowFiltersResponse)
     stats.llm_calls += 1
+    ai_lineage.adopt(getattr(gateway, "last_call", None))
     rv = g.cfg.review
     by_asset: dict[str, int] = {}
     existing = {

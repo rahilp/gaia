@@ -130,13 +130,15 @@ def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, 
 
 
 # Sections whose changes need a reason in the audit log (D-106).
-NOTE_REQUIRED = {"audit": "Say why you're turning the legal hold on or off. It goes in the audit log."}
+NOTE_REQUIRED = {
+    "audit": "Say why you're changing audit settings (legal hold, history retention). It goes in the audit log."
+}
 
 
 def _need_note(section: str, note: str) -> None:
     msg = NOTE_REQUIRED.get(section)
     if msg and not (note or "").strip():
-        raise SettingsError(msg, {"legal_hold": msg})
+        raise SettingsError(msg, {"legal_hold": msg, "history_retention_days": msg})
 
 
 def _audit(
@@ -236,9 +238,20 @@ def waiting_for_grants(store: StateStore) -> list[str]:
 
 
 def set_waiting(store: StateStore, schemas: list[str], actor: str) -> None:
-    if sorted(schemas) == sorted(waiting_for_grants(store)):
+    before = sorted(waiting_for_grants(store))
+    if sorted(schemas) == before:
         return
-    _write(store, SCOPE_GRANTS, {"waiting": sorted(set(schemas))}, actor, "scope grants")
+    version = _write(store, SCOPE_GRANTS, {"waiting": sorted(set(schemas))}, actor, "scope grants")
+    items.audit(  # before and after (D-136)
+        store,
+        actor=actor,
+        actor_type=ActorType.SERVICE if actor.startswith("gaia") else ActorType.USER,
+        entity_type="settings",
+        entity_id=SCOPE_GRANTS,
+        action="save",
+        before={"waiting": before},
+        after={"waiting": sorted(set(schemas)), "version": version},
+    )
 
 
 def resolve_secret(runtime: Any, value: str) -> str:

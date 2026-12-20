@@ -83,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("dq-incident")
     p.add_argument("incident_id")
     p.add_argument("status", choices=["acknowledged", "resolved", "dismissed", "open"])
+    p.add_argument("--reason", default="", help="why it is resolved or dismissed (required for those)")
     p.add_argument("--as", dest="actor", default="", help=AS_HELP)
     # Mapping (spec 10)
     p = sub.add_parser("map-create", help="create or update a mapping project from a target model YAML")
@@ -647,7 +648,7 @@ def _quality(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> in
                 f"{r['incident_id']}  {r['asset_id']}  {r['kind']}\n  {r['summary']}\n  -> {r['suggested_action']}"
             )
     elif args.cmd == "dq-incident":
-        set_incident_status(g, args.incident_id, args.status, args.actor)
+        set_incident_status(g, args.incident_id, args.status, args.actor, args.reason)
         _print({"incident_id": args.incident_id, "status": args.status})
     return 0
 

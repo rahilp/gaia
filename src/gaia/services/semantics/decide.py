@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.adapters.base import Row
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.review import Actor
+from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.review import ReviewService
+from gaia.services.review import ReviewService, kpi_owner
 from gaia.services.semantics.discover import slug
 from gaia.services.semantics.sql import check_measure, measure_columns, variant_sql
 
@@ -100,6 +101,16 @@ def _default_definition(cand: Row, c: KPIChoice, variants: dict[str, Any]) -> st
     return f"{c.name}: {v['sql']}{by}."
 
 
+def _drafting_call(g: Gaia, candidate_id: str) -> ai_lineage.AICall | None:
+    """The AI call that drafted the candidate (its first version's creation row), looked up once."""
+    from gaia.services.provenance import call_of
+
+    try:
+        return call_of(g.store, "kpi_candidate", candidate_id)
+    except Exception:
+        return None
+
+
 def certify(
     g: Gaia,
     rv: ReviewService,
@@ -108,6 +119,7 @@ def certify(
     choices: list[KPIChoice],
     *,
     note: str | None = None,
+    on_behalf: OnBehalf | None = None,
 ) -> list[Row]:
     if not choices:
         raise ValueError("choose at least one KPI to certify")
@@ -145,9 +157,12 @@ def certify(
         resolved.append((c, sql, dims))
 
     chosen = ", ".join(f"{c.name} = {c.variant or 'custom SQL'}" for c in choices)
+    approval: Approval | None = None
+    roles = rv.roles_for(actor, asset)
     if cand["status"] == Status.APPROVED.value:
         # Approved earlier without a version being chosen (D-065): finish it, with the same permission check.
         rv._require(actor, cand, "kpi_candidate", action="approve")
+        approval = rv._approval(actor, cand, "kpi_candidate", "certify", on_behalf)
     else:
         rv.approve(
             "kpi_candidate",
@@ -155,8 +170,14 @@ def certify(
             actor,
             note=note or f"certified: {chosen}",
             edits={"recommended_variant": choices[0].variant or cand["recommended_variant"]},
+            on_behalf=on_behalf,
         )
     out: list[Row] = []
+    cand_now = items.get_current(g.store, "kpi_candidate", candidate_id) or cand
+    lineage = ai_lineage.Lineage(
+        _drafting_call(g, candidate_id), ai_lineage.ref("kpi_candidate", candidate_id, cand_now["version"])
+    )
+    owner = kpi_owner(actor, cand, roles, on_behalf)  # D-134: the business owner, not an overriding admin
     for c, sql, dims in resolved:
         kid = kpi_id(asset, c.name)
         current = items.get_current(g.store, "kpi", kid)
@@ -169,7 +190,7 @@ def certify(
             "expression_dax": None,
             "source_asset": asset,
             "dimensions_json": items.dumps(dims),
-            "owner": actor.name,
+            "owner": owner,
             "certified_at": items.now(),
             "status": Status.APPROVED.value,
             "confidence": 1.0,
@@ -187,16 +208,25 @@ def certify(
             "proposed_by": f"candidate:{candidate_id}",
             "proposed_at": items.now(),
             "assigned_role": Role.OWNER.value,
-            "assigned_to": actor.name,
+            "assigned_to": owner,
             "reviewer": actor.name,
             "reviewed_at": items.now(),
             "review_note": note,
             "published_at": None,
             "published_hash": None,
             "publish_error": None,
+            **items.existing(g.store, "gaia_kpis", {"certified_by": actor.name}),
         }
         new = items.add_version(
-            g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="certify"
+            g.store,
+            "kpi",
+            current,
+            row,
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action="certify",
+            approval=approval,
+            lineage=lineage,
         )
         if rv.on_approved:
             rv.on_approved("kpi", new)
@@ -220,6 +250,7 @@ def fix_kpi(
     if current is None:
         raise ValueError(f"no KPI {kpi}")
     rv._require(actor, current, "kpi", action="approve")
+    approval = rv._approval(actor, current, "kpi", "fix")
     asset = str(current["source_asset"])
     sql = check_measure(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
@@ -237,7 +268,14 @@ def fix_kpi(
         "publish_error": None,
     }
     new = items.add_version(
-        g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="fix"
+        g.store,
+        "kpi",
+        current,
+        row,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        action="fix",
+        approval=approval,
     )
     if rv.on_approved:
         rv.on_approved("kpi", new)
@@ -261,6 +299,7 @@ def withdraw_kpi(g: Gaia, rv: ReviewService, kpi: str, actor: Actor, reason: str
         actor_type=ActorType.USER,
         extra={"review_note": reason or "withdrawn", "reviewer": actor.name, "reviewed_at": items.now()},
         check=False,
+        approval=rv._approval(actor, current, "kpi", "withdraw"),
     )
 
 
@@ -275,8 +314,8 @@ def define_kpi(
     definition: str,
     dimensions: list[Any] | None = None,
 ) -> Row:
-    """A KPI written by hand, not found by Gaia. It waits for the table's business owner, unless the person
-    writing it may approve it themselves, in which case it is certified now."""
+    """A KPI written by hand, not found by Gaia. It waits for the table's business owner; its author can't
+    certify it (D-135)."""
     name = name.strip()
     if not name:
         raise ValueError("give the KPI a name")
@@ -324,7 +363,4 @@ def define_kpi(
     new = items.add_version(
         g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
     )
-    if not rv.may(actor, new, "kpi", "approve"):
-        return new  # waits in the review queue for the owner
-    rv.approve("kpi", kid, actor, note="written and certified by hand")
-    return items.get_current(g.store, "kpi", kid) or new
+    return new  # waits in the review queue for someone other than its author

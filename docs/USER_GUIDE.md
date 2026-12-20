@@ -78,7 +78,11 @@ Gaia follows the usual data-governance split:
 
 Admins set these in **Settings → Business owners**. Decisions that need the business go to the domain's
 stewards, and the review page shows the accountable owner. If the owner agreed by email or in a meeting, the
-steward ticks **"<owner> agreed outside Gaia"** before approving, and the sign-off is kept in the history.
+steward ticks **"<owner> agreed outside Gaia"**, says how (email, meeting, chat, phone, document) and where the
+evidence is, then approves. The approval records who agreed, the method and the evidence, and it is listed under
+**Settings → Privacy & audit → Approval exceptions**, with admin decisions made for an owner. One person can't
+give both approvals of a two-person decision (a business rule's statement and SQL, a breaking pipeline change's
+impact and code, a full refresh's owner and engineer approvals).
 A table with no domain goes to its catalog owner, then to the Gaia admin.
 
 ## How each module works
@@ -332,6 +336,7 @@ so the business owner must first press **Accept losing history** (a second perso
 
 Actions that change a pipeline (promote, full refresh, restore, keep, resume) are approved on this page and
 carried out by the `gaia-pipe-act` job a moment later; **Approved actions** shows each one and its result.
+The engineer who approved a pipeline's code can't also promote it: a second engineer or admin does.
 
 ## KPIs
 
@@ -343,8 +348,8 @@ carried out by the `gaia-pipe-act` job a moment later; **Approved actions** show
    a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
 3. **KPI library**: certified KPIs and anything still waiting for you. **Add a KPI by hand** covers one
    Gaia didn't find: pick the table, name it, write the calculation (an aggregate such as `SUM(AMT)`) and
-   say what it means. Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner, unless
-   you are that owner, in which case it is certified at once.
+   say what it means. Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner. Someone
+   other than its author has to certify it, even when the author is the owner.
 4. **Publish**: each certified KPI becomes a measure in a Databricks metric view
    (`<metric view schema>.<table>_metrics`). Gaia publishes on its own a few minutes after you certify;
    this step shows what is **waiting to publish**, what is **published** (and where), and anything that

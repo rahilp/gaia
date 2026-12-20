@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
@@ -16,6 +17,7 @@ from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_context
+from gaia.services.history import profile_evidence
 from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
@@ -235,7 +237,7 @@ def draft_table(
     ai: list[Draft] = []
     if not stats.budget_exhausted:
         ctx = model_context(g, asset, schemas, meanings, baseline)
-        prompt = render(PURPOSE, ctx)
+        prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, DQRulesResponse)
             stats.llm_calls += 1
@@ -280,9 +282,17 @@ def draft_table(
     # baseline and AI rules are written with their own proposer
     propose(g, asset, schema, kept, proposed_by="rule:baseline", owner=owner, stats=stats)
     if ai:
-        propose(
-            g, asset, schema, ai, proposed_by=proposed_by, owner=owner, stats=stats, actor_type=ActorType.AI
-        )
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+            propose(
+                g,
+                asset,
+                schema,
+                ai,
+                proposed_by=proposed_by,
+                owner=owner,
+                stats=stats,
+                actor_type=ActorType.AI,
+            )
 
 
 def draft_rules(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | None = None) -> DraftStats:

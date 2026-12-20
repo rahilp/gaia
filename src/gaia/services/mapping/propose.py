@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, get_args
 
+from gaia.domain import ai_lineage
 from gaia.domain.contracts import MappingDecisionV2 as MappingDecision
 from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
 from gaia.domain.contracts import TransformType
@@ -93,6 +94,29 @@ def collapse_join_keys(cands: dict[str, list[Candidate]], edges: list[JoinEdge],
             keep.append(c)
         keep.sort(key=lambda c: (-c.score, c.source.asset_id != driving, c.source.ref))
         cands[t] = keep
+
+
+def sent_manifest(g: Gaia, project: Project, cands: dict[str, list[Candidate]]) -> dict[str, Any]:
+    """The source tables and columns a mappings prompt carries, and which had their values masked (D-133)."""
+    sens = Sensitivity(g)
+    cols: list[str] = []
+    masked: list[str] = []
+    for lst in cands.values():
+        for c in lst:
+            full = f"{c.source.asset_id}.{c.source.column}"
+            if full in cols:
+                continue
+            cols.append(full)
+            p = c.source.profile
+            stored = p.sensitive if p else None
+            pv = g.cfg.privacy
+            if (
+                pv.send_samples
+                and pv.mask_pii
+                and sens.verdict(c.source.asset_id, c.source.column, stored=stored).sensitive
+            ):
+                masked.append(full)
+    return {"tables": list(project.sources), "columns": cols, "masked_columns": masked}
 
 
 def model_context(
@@ -455,6 +479,7 @@ def propose_project(
     impact.record(g, project)
 
 
+@ai_lineage.scoped
 def propose_branch(
     g: Gaia,
     gateway: Gateway,
@@ -479,9 +504,16 @@ def propose_branch(
     joins = current_joins(g, project)
     try:
         resp = gateway.complete_json(
-            PURPOSE, render(PURPOSE, model_context(g, project, cands, driving, edges)), MappingsResponse
+            PURPOSE,
+            render(
+                PURPOSE,
+                model_context(g, project, cands, driving, edges),
+                manifest_extra=sent_manifest(g, project, cands),
+            ),
+            MappingsResponse,
         )
         stats.llm_calls += 1
+        ai_lineage.adopt(getattr(gateway, "last_call", None))
     except BudgetExceeded as e:
         _mark_all(g, project, Status.PENDING_AI, str(e), stats)
         stats.errors.append(f"{project.name}: {e}")

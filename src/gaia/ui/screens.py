@@ -983,6 +983,101 @@ RETIRE_EFFECT = {
 }
 
 
+EXCEPTION_LABEL = {
+    "admin_override": "Admin decided for the owner",
+    "on_behalf": "Recorded for someone else",
+    "self_certified": "Defined and certified by one person",
+    "self_promotion": "Reviewed and promoted by one person",
+    "self_grant": "Gave themselves a role",
+    "blocked_same_person": "Refused: same person for both approvals",
+}
+
+
+def _approval_exceptions(m: AppModel) -> None:
+    """Flagged approvals and refused second halves (D-134), newest first."""
+    st.markdown("**Approval exceptions**")
+    try:
+        rows = m.approval_exceptions()
+    except PermissionError:
+        return
+    if not rows:
+        st.caption("None yet.")
+        return
+    view = [
+        {
+            "When": str(r.get("event_at") or "")[:16],
+            "Who": r.get("actor"),
+            "What": ", ".join(
+                EXCEPTION_LABEL.get(x, x) for x in str(r.get("sod_exception") or "").split(",") if x
+            ),
+            "Item": f"{r.get('entity_type')} {r.get('entity_id')}",
+            "For": r.get("acting_for") or r.get("override_of") or "",
+            "Evidence": r.get("evidence_ref") or "",
+        }
+        for r in rows
+    ]
+    _table(_df(view), hide_index=True)
+
+
+ON_BEHALF_METHODS = ["email", "meeting", "chat", "phone", "document", "other"]
+
+
+def _on_behalf_form(item_id: str, owner: str | None) -> dict[str, str] | bool | None:
+    """Someone agreed outside Gaia (D-134): who, how, and where the evidence is. None when unchecked; False while
+    a required field is missing (the approve buttons stay disabled)."""
+    if not st.checkbox(
+        f"{owner} agreed outside Gaia" if owner else "I'm recording someone else's decision",
+        key=f"ob_{item_id}",
+        help="Record a decision made by email, chat or in a meeting. It's listed with the approval exceptions.",
+    ):
+        return None
+    c = st.columns(2)
+    who = c[0].text_input("Who agreed", value=owner or "", key=f"ob_who_{item_id}")
+    how = c[1].selectbox("How", ON_BEHALF_METHODS, key=f"ob_how_{item_id}")
+    ref = st.text_input(
+        "Evidence", key=f"ob_ref_{item_id}", placeholder="Email subject and date, meeting date, document link"
+    )
+    why = st.text_input("Why they couldn't approve here (optional)", key=f"ob_why_{item_id}")
+    if not who.strip() or not ref.strip():
+        st.caption("Say who agreed and where the evidence is.")
+        return False
+    return {"acting_for": who.strip(), "method": how, "evidence_ref": ref.strip(), "reason": why.strip()}
+
+
+def _provenance(p: dict[str, Any]) -> None:
+    """Which AI call drafted this, and what it was sent, as names and counts (D-132)."""
+    if p.get("call_id"):
+        bits = [f"Drafted by AI call {str(p['call_id'])[:8]}"]
+        if p.get("prompt_template"):
+            bits.append(f"template {p['prompt_template']}")
+        if p.get("model"):
+            bits.append(str(p["model"]))
+        st.caption(" · ".join(bits))
+        with st.expander("What the AI was sent"):
+            st.caption("The prompt and answer text are never stored, only their fingerprints.")
+            rows = [
+                ("Tables", ", ".join(p.get("tables") or []) or "-"),
+                ("Columns", str(len(p.get("columns") or []))),
+                ("Sample values sent", str(p.get("sample_values_sent") or 0)),
+                ("Masked columns", ", ".join(p.get("masked_columns") or []) or "none"),
+                ("Statistics withheld", ", ".join(p.get("withheld_columns") or []) or "none"),
+                ("Privacy settings", str(p.get("privacy_version") or "-")),
+                ("Run", str(p.get("run_id") or "-")),
+                ("When", str(p.get("called_at") or "-")[:19]),
+            ]
+            for name, snap in (p.get("evidence") or {}).get("profiles", {}).items():
+                rows.append(
+                    (f"Profile of {_short(name)}", f"{snap.get('snapshot_id')} ({snap.get('taken_at')})")
+                )
+            st.html(
+                "<div class='gaia-facts'>"
+                + "".join(f"<div><span>{html.escape(k)}</span><b>{html.escape(v)}</b></div>" for k, v in rows)
+                + "</div>"
+            )
+    if p.get("derived_from"):
+        st.caption(f"Derived from {p['derived_from']}")
+
+
 def review_item() -> None:
     m = _model()
     _header("Work", "Review item", "Check the proposal and its evidence, then decide.")
@@ -1134,28 +1229,21 @@ def review_item() -> None:
         st.caption(
             f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
         )
+    if d.get("provenance"):
+        _provenance(d["provenance"])
     if row["status"] not in ("proposed", "needs_owner"):
         _decided(m, item_type, item_id, row, _editable(d))
         return
     st.divider()
     note = st.text_input("Note (optional)")
-    if owner_call and own.owner:
-        signed = st.checkbox(
-            f"{own.owner} agreed outside Gaia",
-            help="Record the owner's sign-off when they decided by email, chat or in a meeting.",
-        )
-        if signed:
-            how = st.text_input("How they agreed", placeholder="Email on Dec 18")
-            note = (
-                f"Owner sign-off: {own.owner}" + (f" ({how})" if how else "") + (f". {note}" if note else "")
-            )
+    on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
     a, d2 = button_row(f"decide_{item_id}", right=True)
-    if a.button("Approve", type="primary"):
-        _guard(m.approve, item_type, item_id, note=note or None)
+    if a.button("Approve", type="primary", disabled=on_behalf is False):
+        _guard(m.approve, item_type, item_id, note=note or None, on_behalf=on_behalf or None)
     with a.popover("Edit and approve"):
         edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
-        if st.button("Save and approve", type="primary", disabled=edits is None):
-            _guard(m.approve, item_type, item_id, note=note or None, edits=edits)
+        if st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False):
+            _guard(m.approve, item_type, item_id, note=note or None, edits=edits, on_behalf=on_behalf or None)
     with a.popover("Reject"):
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item"):
@@ -2017,6 +2105,7 @@ NP_KEYS = (
     "np_editing",
     "np_goal",
     "np_drafted",
+    "np_ai_call",
 )
 
 
@@ -2098,6 +2187,7 @@ def _new_mapping_project(m: AppModel) -> None:
                 ss["np_target"] = model.target
                 ss["np_desc"] = model.description or ""
                 ss["np_drafted"] = len(model.columns)
+                ss["np_ai_call"] = getattr(m, "last_draft_call_id", None)
                 ss["np_grid"] += 1
                 st.rerun()
         c[1].caption(
@@ -2236,7 +2326,7 @@ def _new_mapping_project(m: AppModel) -> None:
         disabled=bool(missing) or not location_ok,
         icon=":material/add:",
     ):
-        res = _guard(m.create_mapping_project, name, text, sources)
+        res = _guard(m.create_mapping_project, name, text, sources, ai_call_id=ss.get("np_ai_call"))
         if res:
             ss["map_project"] = res["project_id"]
             ss["np_open"] = False
@@ -2954,10 +3044,7 @@ def _quality_results(m: AppModel) -> None:
             nxt = INCIDENT_NEXT.get(str(inc["status"]), [])
             row = button_row(f"inc_{inc['incident_id']}")
             for status in nxt:
-                if (
-                    row.button(INCIDENT_ACTION[status], key=f"{inc['incident_id']}_{status}")
-                    and _guard(m.set_incident, inc["incident_id"], status) is not None
-                ):
+                if _incident_action(m, row, inc, status, f"{inc['incident_id']}_{status}"):
                     st.rerun()
             with row.popover("Assign"):
                 who = st.text_input("Databricks user or group", key=f"inc_who_{inc['incident_id']}")
@@ -2966,6 +3053,21 @@ def _quality_results(m: AppModel) -> None:
                     and _guard(m.assign_incident, inc["incident_id"], who) is not None
                 ):
                     st.rerun()
+
+
+def _incident_action(m: AppModel, row: Any, inc: dict[str, Any], status: str, key: str) -> bool:
+    """One incident status button; resolving or dismissing asks why first (D-136)."""
+    if status not in ("resolved", "dismissed"):
+        return bool(
+            row.button(INCIDENT_ACTION[status], key=key)
+            and _guard(m.set_incident, inc["incident_id"], status) is not None
+        )
+    with row.popover(INCIDENT_ACTION[status]):
+        why = st.text_input("Why?", key=f"{key}_why", placeholder="What fixed it, or why it isn't a problem")
+        return bool(
+            st.button(INCIDENT_ACTION[status], key=key, disabled=not why.strip())
+            and _guard(m.set_incident, inc["incident_id"], status, why) is not None
+        )
 
 
 INCIDENT_STATUS = {
@@ -3576,7 +3678,7 @@ def _new_kpi(m: AppModel) -> None:
     with st.expander("Add a KPI by hand", icon=":material/add_chart:"):
         st.caption(
             "For a KPI Gaia didn't find in query history. Gaia checks the calculation runs on the table. "
-            "It waits for the table's business owner, unless you are that owner."
+            "It waits for the table's business owner; someone other than you certifies it."
         )
         asset = st.selectbox("Table", tables, format_func=_short, key="nkpi_asset")
         c = st.columns(2)
@@ -3603,11 +3705,7 @@ def _new_kpi(m: AppModel) -> None:
                 for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
                     st.session_state.pop(k, None)
                 _RUN.clear()
-                _done(
-                    "Certified."
-                    if row.get("status") in ("approved", "published")
-                    else "Added. It waits for the business owner."
-                )
+                _done("Added. It waits for the business owner.")
 
 
 def _lines(text: str) -> list[str]:
@@ -4125,6 +4223,13 @@ def _pipelines_settings(m: Any, cfg: Any, saved: dict[str, Any]) -> None:
             )
         )
         out["workspace_path"] = st.text_input("Bundle files live in", p.workspace_path, key="pl_path")
+        out["promotion_second_person"] = st.toggle(
+            "A second engineer promotes to production",
+            bool(p.promotion_second_person),
+            key="pl_2p",
+            help="On (recommended): the engineer who approved the code can't promote it. Off is for a one-engineer "
+            "team; each self-promotion is then listed under Approval exceptions.",
+        )
         return out
 
     _settings_form(m, "pipelines", "Pipelines", saved, body)
@@ -4351,7 +4456,17 @@ def settings() -> None:
                     key="au_hold",
                     disabled=bool(base.legal_hold),
                     help="While on, Gaia won't delete module tables, reset a demo, or delete archives.",
-                )
+                ),
+                "history_retention_days": int(
+                    st.number_input(
+                        "Keep profile and KPI-observation history (days)",
+                        30,
+                        3650,
+                        int(cfg.audit.history_retention_days),
+                        key="au_hist",
+                        help="What Gaia saw when it drafted something. The latest snapshot is always kept.",
+                    )
+                ),
             }
 
         st.caption(
@@ -4359,6 +4474,7 @@ def settings() -> None:
             + m.audit_status()
         )
         _settings_form(m, "audit", "Audit and legal hold", saved, audit_s)
+        _approval_exceptions(m)
     with tabs[4]:
 
         def quality_s() -> dict[str, Any]:
@@ -4920,9 +5036,7 @@ def pipelines_screen() -> None:
                 st.write(f"What to do: {inc.get('suggested_action') or '-'}")
                 row = button_row(f"pinc_{inc['incident_id']}")
                 for nxt in INCIDENT_NEXT.get(str(inc["status"]), []):
-                    if row.button(INCIDENT_ACTION[nxt], key=f"pinc_{inc['incident_id']}_{nxt}") and _guard(
-                        m.set_incident, inc["incident_id"], nxt
-                    ):
+                    if _incident_action(m, row, inc, nxt, f"pinc_{inc['incident_id']}_{nxt}"):
                         st.rerun()
         if d["drift"]:
             st.markdown("**Changed outside Gaia**")

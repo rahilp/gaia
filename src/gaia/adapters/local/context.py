@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from gaia.adapters.base import QueryRecord
+from gaia.adapters.base import PlatformChange, QueryRecord
 from gaia.adapters.local.engine import LocalSparkEngine
 from gaia.adapters.local.platform import LocalPlatform
 from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
@@ -151,6 +151,16 @@ class LocalPublisher:
     def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
         key = f"{asset.asset_id}.{column}" if column else asset.asset_id
         return self.platform.last_actor(key)
+
+    def change_history(self, asset: AssetRef, column: str | None = None) -> list[PlatformChange]:
+        """The object's changes, newest first (D-137)."""
+        key = f"{asset.asset_id}.{column}" if column else asset.asset_id
+        return [
+            PlatformChange(
+                actor=who, at=at, kind=kind, source="local_audit", scope="column" if column else "table"
+            )
+            for kind, who, at in self.platform.history(key)
+        ]
 
 
 class LocalRuntime:

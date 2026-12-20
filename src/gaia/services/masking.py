@@ -331,18 +331,72 @@ def remask_profile_column(g: Gaia, asset_id: str, column: str) -> bool:
             {"asset_id": r["asset_id"], "column_name": r["column_name"]},
         )
         changed = True
+    v = sens.verdict(asset_id, column)
+    if v.sensitive:
+        n = remask_history(g, asset_id, column, v)
+        if n:
+            _audit_remask(g, {f"{asset_id}.{column}": n})
     return changed
+
+
+def remask_history(g: Gaia, asset_id: str, column: str, verdict: Any) -> int:
+    """Mask the column in every stored history snapshot too (D-138). Returns rows changed."""
+    from gaia.services import items
+
+    if not g.store.table_exists("gaia_profile_history"):
+        return 0
+    n = 0
+    for r in g.store.select("gaia_profile_history", {"asset_id": asset_id}):
+        if str(r.get("column_name") or "").lower() != column.lower():
+            continue
+        try:
+            data = json.loads(r.get("profile_json") or "{}")
+        except ValueError:
+            continue
+        if data.get("sensitive") and data.get("values_masked"):
+            continue
+        extra = {k: data.pop(k) for k in ("table_row_count", "sampled") if k in data}
+        try:
+            prof = mask_column_profile(ColumnProfile.model_validate(data), verdict, g.cfg.privacy)
+        except Exception:
+            continue
+        g.store.update(
+            "gaia_profile_history",
+            {
+                "profile_json": json.dumps({**prof.model_dump(mode="json"), **extra}),
+                "remasked_at": items.now(),
+            },
+            {"snapshot_id": r["snapshot_id"], "asset_id": asset_id, "column_name": r["column_name"]},
+        )
+        n += 1
+    return n
+
+
+def _audit_remask(g: Gaia, counts: dict[str, int]) -> None:
+    from gaia.domain.enums import ActorType
+    from gaia.services import items
+
+    items.audit(
+        g.store,
+        actor="gaia:masking",
+        actor_type=ActorType.SERVICE,
+        entity_type="profile_history",
+        entity_id="remask",
+        action="profile_history:remask",
+        after={"rows": sum(counts.values()), "columns": sorted(counts)[:50]},
+    )
 
 
 def remask_all_profiles(g: Gaia) -> int:
     """Mask stored profiles written before masking at write time (D-119); run by core setup. Returns columns
-    changed. Name, meaning and stored-tag checks only: no DESCRIBE during setup."""
+    changed. Name, meaning and stored-tag checks only: no DESCRIBE during setup. History snapshots are swept
+    on their own: an older unmasked snapshot stays to be masked even when the current profile already is."""
     if not g.store.table_exists("gaia_profiles"):
+        return 0
+    if not g.cfg.privacy.mask_pii:
         return 0
     sens = Sensitivity(g, describe=False)
     n = 0
-    if not g.cfg.privacy.mask_pii:
-        return 0
     for r in g.store.select("gaia_profiles"):
         try:
             data = json.loads(r.get("profile_json") or "{}")
@@ -363,7 +417,35 @@ def remask_all_profiles(g: Gaia) -> int:
             {"asset_id": r["asset_id"], "column_name": r["column_name"]},
         )
         n += 1
+    hist = _sweep_history(g, sens)
+    if hist:
+        _audit_remask(g, hist)
     return n
+
+
+def _sweep_history(g: Gaia, sens: Sensitivity) -> dict[str, int]:
+    """Mask every unmasked history row of a sensitive column (D-138). Counts per column."""
+    if not g.store.table_exists("gaia_profile_history"):
+        return {}
+    seen: dict[tuple[str, str], Any] = {}
+    out: dict[str, int] = {}
+    for r in g.store.select("gaia_profile_history"):
+        try:
+            data = json.loads(r.get("profile_json") or "{}")
+        except ValueError:
+            continue
+        if data.get("values_masked"):
+            continue
+        key = (str(r["asset_id"]), str(r["column_name"]).lower())
+        if key not in seen:
+            seen[key] = sens.verdict(key[0], str(r["column_name"]))
+        if not seen[key].sensitive:
+            continue
+        h = remask_history(g, key[0], str(r["column_name"]), seen[key])
+        if h:
+            out[f"{key[0]}.{r['column_name']}"] = h
+        seen[key] = NOT_SENSITIVE  # that column's history is done
+    return out
 
 
 __all__ += ["NOT_SENSITIVE", "mask_column_profile"]

@@ -19,6 +19,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.platform_writes import platform_write
 
 log = logging.getLogger(__name__)
 
@@ -199,12 +200,36 @@ def apply(g: Gaia, spec: PipelineSpec, update_id: str, env: str | None = None) -
                 f"DELETE FROM {quote_name(*t.fq_name.split('.'))} WHERE _gaia_quarantined_at < "
                 f"current_timestamp() - INTERVAL {int(t.retention_days)} DAYS;"
             )
-        for sql in stmts:
+        tag_sql = [x for x in stmts if not x.startswith("DELETE")]
+        purge_sql = [x for x in stmts if x.startswith("DELETE")]
+        for op, group in (("set_quarantine_tags", tag_sql), ("purge_quarantine", purge_sql)):
+            if not group:
+                continue
             try:
-                g.engine.sql(sql.rstrip(";"))
-                outcomes.append(f"ok: {sql[:120]}")
-            except Exception as e:
-                outcomes.append(f"failed: {sql[:120]}: {scrub_error(e, 200)}")
+                with platform_write(
+                    g.store,
+                    actor="gaia:pipelines",
+                    entity_type="pipeline",
+                    entity_id=spec.pipeline_id,
+                    op=op,
+                    target={"object": t.fq_name, "kind": "quarantine_table", "env": env},
+                    intended={"statements": len(group), "update_id": update_id},
+                ) as w:
+                    failed = 0
+                    for sql in group:
+                        try:
+                            res = g.engine.sql(sql.rstrip(";"))
+                            outcomes.append(f"ok: {sql[:120]}")
+                            if op == "purge_quarantine" and res:
+                                w.note(num_affected_rows=res[0].get("num_affected_rows"))
+                        except Exception as e:
+                            failed += 1
+                            outcomes.append(f"failed: {sql[:120]}: {scrub_error(e, 200)}")
+                    w.note(statements=len(group), failed=failed)
+                    if failed:
+                        raise RuntimeError(f"{failed} of {len(group)} statements failed on {t.fq_name}")
+            except Exception as e:  # best effort: the failed row is written, other tables still run
+                log.warning("quarantine governance on %s: %s", t.fq_name, scrub_error(e))
     if outcomes:
         try:
             items.audit(

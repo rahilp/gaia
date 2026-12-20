@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import evidence
 from gaia.domain.enums import ActorType, Status
 from gaia.domain.review import Actor
 from gaia.services import items
@@ -20,10 +21,13 @@ from gaia.services.pipelines.release import (
     _ops,
     _record,
     _remember,
+    _set_release_state,
+    _target,
     content_hash,
     deployed,
     for_env,
 )
+from gaia.services.platform_writes import platform_write
 from gaia.services.review import ReviewService
 
 ENTITY = "pipeline_code"
@@ -88,12 +92,7 @@ def _release_state(g: Gaia, pid: str, state: str, h: str) -> None:
     ]
     if rows:
         last = max(rows, key=lambda r: str(r["deployed_at"]))
-        if last["release_state"] != state:
-            g.store.update(
-                "gaia_pipeline_deployments",
-                {"release_state": state},
-                {"deployment_id": last["deployment_id"]},
-            )
+        _set_release_state(g, last, state, actor="gaia:pipe-drift")
 
 
 def open_events(g: Gaia, pid: str) -> list[dict[str, Any]]:
@@ -140,17 +139,24 @@ def _event(g: Gaia, drift_id: str) -> dict[str, Any]:
 
 
 def _close(g: Gaia, ev: dict[str, Any], status: str, actor: Actor) -> None:
-    g.store.update(
-        "gaia_drift_events", {"status": status, "changed_by": actor.name}, {"drift_id": ev["drift_id"]}
-    )
-    items.audit(
+    """Resolve an event: who resolved it goes in ``resolved_by``; ``changed_by`` keeps who edited (D-137)."""
+    values = items.existing(
         g.store,
+        "gaia_drift_events",
+        {"status": status, "resolved_by": actor.name, "resolved_at": items.now(), "resolution": status},
+    )
+    if "resolved_by" not in values:  # before migration core/0012
+        values["changed_by"] = actor.name
+    items.logged_change(
+        g.store,
+        lambda: g.store.update("gaia_drift_events", values, {"drift_id": ev["drift_id"]}),
         actor=actor.name,
         actor_type=ActorType.USER,
         entity_type="drift_event",
         entity_id=str(ev["drift_id"]),
         action=status,
         before=ev,
+        after={"status": status, "resolved_by": actor.name, "resolution": status},
     )
 
 
@@ -182,10 +188,21 @@ def restore(g: Gaia, drift_id: str, actor: Actor) -> None:
     files = bundle.bundle_files(
         g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
     )
-    ref = _ops(g).deploy(spec, files, env)
+    with platform_write(
+        g.store,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type="pipeline",
+        entity_id=pid,
+        op="deploy_pipeline",
+        target=_target(spec, env, code_hash=art["code_hash"], restore=True),
+        before={"platform_value_sha256": evidence.sha256(str(ev.get("platform_value") or ""))},
+    ) as w:
+        ref = _ops(g).deploy(spec, files, env)
+        w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
     ref = ref.model_copy(update={"code_hash": art["code_hash"]})
-    _remember(g, pid, ref)
-    _record(g, art, env, actor=actor.name, result="restored", ref=ref)
+    _remember(g, pid, ref, actor=actor.name)
+    _record(g, art, env, actor=actor.name, result="restored", ref=ref, attempt_id=w.attempt_id)
     _close(g, ev, "restored", actor)
 
 
@@ -221,5 +238,5 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
         actor_type=ActorType.USER,
         action="approve:keep_drift",
     )
-    _remember(g, pid, ref.model_copy(update={"code_hash": row["code_hash"]}))  # it runs exactly this
+    _remember(g, pid, ref.model_copy(update={"code_hash": row["code_hash"]}), actor=actor.name)  # runs this
     _close(g, ev, "kept", actor)

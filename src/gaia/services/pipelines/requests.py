@@ -7,6 +7,7 @@ pauses, pull requests) runs in the job, as the app has no rights on pipelines or
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from gaia.domain.enums import ActorType, Role
@@ -28,7 +29,7 @@ class ActStats:
 
 
 def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -> None:
-    from gaia.services.pipelines.release import ReleaseError, _approved, deployed
+    from gaia.services.pipelines.release import ReleaseError, _approved, deployed, second_promoter
 
     if kind not in KINDS:
         raise ValueError(f"unknown action {kind}")
@@ -49,6 +50,7 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         dev = deployed(g, pid).get("dev")
         if dev is None or dev.code_hash != art["code_hash"]:
             raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
+        second_promoter(g, pid, art, actor)  # refused here, not later in the job
     if kind == "full_refresh" and not params.get("datasets"):
         raise ValueError("Pick at least one table to refresh.")
     if kind in ("restore", "keep") and not p_drift(params):
@@ -143,9 +145,16 @@ def carry_out(g: Gaia, pid: str = "") -> ActStats:
         except Exception as e:  # recorded for the person who asked
             result, status = scrub_error(e, 500), "failed"
             stats.failed[r["request_id"]] = result
-        g.store.update(
-            TABLE,
-            {"status": status, "result": result, "done_at": items.now()},
-            {"request_id": r["request_id"]},
+        values = {"status": status, "result": result, "done_at": items.now()}
+        items.logged_change(
+            g.store,
+            partial(g.store.update, TABLE, values, {"request_id": r["request_id"]}),
+            actor="gaia:pipe-requests",
+            actor_type=ActorType.SERVICE,
+            entity_type="pipeline_request",
+            entity_id=str(r["request_id"]),
+            action=f"request:{status}",
+            before={"status": r.get("status"), "result": r.get("result")},
+            after={"status": status, "result": result},
         )
     return stats

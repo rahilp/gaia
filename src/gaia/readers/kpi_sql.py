@@ -48,6 +48,7 @@ class KPIObservation:
     executed_by: str | None = None
     start_time: str | None = None
     source: str = "query_history"  # query_history | metric_view | dashboard | powerbi | tableau
+    ai_call_id: str | None = None  # the AI call that translated a BI measure into this SQL (D-132)
 
     @property
     def logic_key(self) -> tuple[str, str, tuple[str, ...], str]:

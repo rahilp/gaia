@@ -28,7 +28,7 @@ All file:line references are under `/home/user/gaia`. I checked a sample of the 
 - *Fix:* Add an access log: user, item, columns shown, masked yes/no. Write one row each time a screen shows sample data, skipping repeats within the same session. Tag warehouse queries with a correlation id so platform logs can be joined to GAIA's log.
 - *Size:* M
 - *Evidence:* `model.py:429-535, 597-619`; `screens.py:965-990`; `session.py:3-5, 54, 63-77`; `src/gaia/adapters/databricks/grants.py:80-88`
-- *Status:* Done in slice 3 (D-118..D-127): `gaia_access_log` (D-123; generated code views too, D-127), one row per person, item and purpose per session, with the columns shown and whether they were masked; values are withheld if the row can't be written. Not done: tagging warehouse queries with a correlation id (moved to slice 4).
+- *Status:* Done in slice 3 (D-118..D-127): `gaia_access_log` (D-123; generated code views too, D-127), one row per person, item and purpose per session, with the columns shown and whether they were masked; values are withheld if the row can't be written. Not done: tagging warehouse queries with a correlation id (moved to slice 4, still open: D-139).
 
 **2. Downloads and exports are not logged.**
 - *Missing:* Mapping documents, pipeline bundles, rule and DQX files (which can contain real code values), target YAML and grant scripts leave the system with no record, in both the app and the command line.
@@ -87,6 +87,7 @@ Each of these touches production objects with no audit row:
 - *Why it matters:* §164.312(b), §164.312(c)(1), and change-management evidence. Patient history loss on full refresh is the most destructive action the product can take.
 - *Fix:* Log an attempt row and an outcome row (success or failure, with before/after values, row counts and table versions) for every platform write. Treat a failed re-protect as a critical incident.
 - *Size:* M
+- *Status:* Done in slice 4 (D-128..D-131): every platform write found has an attempt and an outcome row (D-128); KPI views are checked on a staging view before the live one changes and restored on failure (D-129); mapping writes record row counts, table versions and the batch id (D-130); release state, deployments, updates and full refreshes are audited, and a failed re-protect is a critical incident and a verify finding until a re-protect or redeploy succeeds (D-131, D-143).
 
 **7. Command-line approvals trust a typed-in name and role.**
 - *Missing:* `--as <anyone> --groups <admin>` lets anyone with database access approve, certify or import as any person, and the log records the forged name. The local demo user picker has the same weakness and doesn't mark its rows as unverified.
@@ -117,6 +118,7 @@ Each of these touches production objects with no audit row:
 - *Fix:* Have the AI gateway return the call ID and store it, with the run ID, model and prompt fingerprint, on every item version. Add user, session, tables, columns, samples-sent, masked-columns and privacy-settings-version to the AI call log. Log embedding calls too.
 - *Size:* M
 - *Evidence:* `0001_core_tables.sql:19-36`; `gateway.py:101-176`; `src/gaia/services/meanings.py:349`; `review.py:149-153`; `src/gaia/services/intent/interpret.py:98`; `src/gaia/services/mapping/target_draft.py:39`
+- *Status:* Done in slice 4 (D-132, D-133): item versions carry the AI call id (or what they were derived from) on their creation audit row, the review page shows it, and the AI call log is a manifest of fingerprints, tables, columns, sample counts, masked columns, profile snapshots and the privacy settings in effect, with retries, embeddings and the admin connection test. Call sites state what they sent where the context alone doesn't show it (crosswalk codes, mapping source columns, grain and KPI tables, D-143). KPI-formula translations in BI discovery are linked through the observation and the candidate's variant. Owner decision: no prompt or response text is stored.
 
 **10. Auditors have no screen, filter, export or evidence pack.**
 - *Missing:* There is no way to view the audit log by user, date, item or action without writing SQL. The item "History" panel shows versions only, not events. There is no command-line export and no one-click "everything about this item" pack.
@@ -164,7 +166,7 @@ Each of these touches production objects with no audit row:
 - *Why it matters:* The GAIA schema is an undocumented PHI store (§164.308(a)(1)(ii)(A), §164.310(d)(2), §164.316).
 - *Fix:* Mask sensitive columns at write time. Strip input values from error text. Exclude sample fields from audit rows. Add tags, restricted grants and retention to quarantine tables. Document that the GAIA schema can hold PHI.
 - *Size:* M
-- *Status:* Partly done in slice 3 (D-118..D-127): masking at write time with flags (D-119), scrubbed error text at every stored error site found (D-121, D-127), no samples in audit rows (D-122), quarantine tags, retention and purge in every environment, and the PHI-store grant section (D-126, D-127). Open: quarantine reads are not restricted, because Unity Catalog grants only add access and readers of a pipeline schema inherit read on its quarantine tables (needs a separate quarantine schema or tighter pipeline-schema grants, not verifiable locally); the masking-off reason, banner and time limit (slice 5); profile history (slice 4).
+- *Status:* Partly done in slice 3 (D-118..D-127): masking at write time with flags (D-119), scrubbed error text at every stored error site found (D-121, D-127), no samples in audit rows (D-122), quarantine tags, retention and purge in every environment, and the PHI-store grant section (D-126, D-127). Open: quarantine reads are not restricted, because Unity Catalog grants only add access and readers of a pipeline schema inherit read on its quarantine tables (needs a separate quarantine schema or tighter pipeline-schema grants, not verifiable locally); the masking-off reason, banner and time limit (slice 5). Profile and KPI-observation history done in slice 4 (D-138): appended per run, masked like the current profile, re-masked with it, 6-year retention.
 
 **15. Approval integrity weaknesses.**
 - *Missing:*
@@ -177,6 +179,7 @@ Each of these touches production objects with no audit row:
 - *Fix:* Add structured on-behalf fields (who, method, evidence reference). Flag admin overrides. Block the same person giving both halves. Mark derived items as "derived from" instead of naming a human reviewer. Make full-refresh approvals single-use. Version the rule expansion.
 - *Size:* M
 - *Correction from verification:* the "one at a time" admin rule is decision D-078 (`docs/DECISIONS.md:84`).
+- *Status:* Done in slice 4 (D-134, D-135): structured on-behalf fields with evidence, flagged admin overrides and self-approvals listed under Approval exceptions, the same person refused for both halves (rule statement/SQL, pipeline impact/code, full-refresh owner/engineer, code approval/promotion, writing/certifying a KPI, and an admin granting a role to themselves or their group), derived items reviewed by the service with `derived_from`, single-use full-refresh approvals, rule expansion versions pinned (D-143). A one-engineer team may turn off second-person promotion (admin setting); its self-promotions are then flagged and listed.
 
 **16. Edits overwrite history with no before value.**
 Each of these changes data in place, and the audit row (if any) lacks the prior value:
@@ -191,6 +194,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 - *Fix:* Always record the full prior row. Version mapping projects. Require a reason to close an incident.
 - *Size:* M
 - *Correction from verification:* closing pipeline drift *is* audited (`src/gaia/services/pipelines/drift.py:141-153`).
+- *Status:* Done in slice 4 (D-136): prior values on status changes and in-place field changes, versioned mapping projects, glossary import/delete, drift resolution, scope and owner changes, waiting grants, incident assignment and a required close reason.
 
 **17. A change can happen with no log row, and run records are unreliable.**
 - *Missing:*
@@ -215,6 +219,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 - *Fix:* Filter by column and time window, exclude GAIA's own accounts, record where the attribution came from. Add tag drift detection.
 - *Size:* S
 - *Evidence:* `catalog.py:367-390`; `drift.py:38-53, 105-115`
+- *Status:* Done in slice 4 (D-137): attribution from the platform's change history after the last publish, never GAIA's own principals, with its source recorded; tag drift detected; resolution recorded separately. On Databricks, Delta history attributes at table scope (unverified on a workspace).
 
 ### Low
 
@@ -238,7 +243,7 @@ Each of these changes data in place, and the audit row (if any) lacks the prior 
 
 3. **Stop patient-data leaks, then log every read and export (gaps 1, 2, 3, 13, 14).** One masking check everywhere, with HIPAA identifier patterns. Mask SQL literals. Mask at write time. Strip values from error text. Add the access log and export log, and the data-viewer role. *About 2-3 weeks.* This is the largest HIPAA exposure. *Done in slice 3 (D-118 to D-126). Left: tagging warehouse queries with a correlation id (slice 4), a separate restricted quarantine schema (needs a workspace to verify), the masking-off reason, banner and time limit (slice 5), profile history (slice 4). To verify on a workspace: that Lakeflow accepts the quarantine TBLPROPERTIES, that SET TAGS and DELETE work on pipeline-owned quarantine tables, and the exact `class.*` tag keys of Databricks data classification.*
 
-4. **Close the write gaps and AI lineage (gaps 6, 9, 15, 16, 19).** Audit every platform write with attempt and outcome. Link items to their AI call. Add the data manifest to AI calls. Add structured on-behalf and separation-of-duties checks. Always record before values. Fix drift attribution. *About 2-3 weeks.*
+4. **Close the write gaps and AI lineage (gaps 6, 9, 15, 16, 19).** Audit every platform write with attempt and outcome. Link items to their AI call. Add the data manifest to AI calls. Add structured on-behalf and separation-of-duties checks. Always record before values. Fix drift attribution. *About 2-3 weeks.* *Done in slice 4 (D-128 to D-139), with profile and KPI-observation history (D-138). Left (D-139): correlation-id tagging of warehouse queries; to verify on a workspace: the `DESCRIBE HISTORY` reads for write versions and drift attribution, and the staging metric view.*
 
 5. **Auditor tooling and documentation (gaps 10, 18, 20).** Audit screen and auditor role, export command, per-item evidence pack, structured app logs, UTC fixes. Write a new spec section 13.4, "Audit and identity evidence", and correct the runbook. *About 1-2 weeks.*
 

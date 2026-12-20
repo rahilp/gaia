@@ -141,11 +141,20 @@ def test_mapping_write_error_scrubbed() -> None:
     stored: list[dict[str, Any]] = []
 
     class _Engine:
+        def table_exists(self, *a: Any) -> bool:
+            return False
+
         def write_target(self, *a: Any, **k: Any) -> None:
             raise RuntimeError(CAST)
 
+    audit: list[dict[str, Any]] = []
     g = SimpleNamespace(
-        engine=_Engine(), store=SimpleNamespace(update=lambda table, values, key: stored.append(values))
+        engine=_Engine(),
+        store=SimpleNamespace(
+            update=lambda table, values, key: stored.append(values),
+            insert=lambda table, rows: audit.extend(rows),
+            select=lambda *a, **k: [],
+        ),
     )
     row = {
         "artifact_id": "p1:member",
@@ -160,3 +169,4 @@ def test_mapping_write_error_scrubbed() -> None:
     writer.publish_artifact(g, row, stats)  # type: ignore[arg-type]
     assert stored and "John Smith" not in stored[0]["publish_error"]
     assert stats.errors and "John Smith" not in stats.errors[0]
+    assert "John Smith" not in json.dumps(audit, default=str)  # the failed platform-write row too

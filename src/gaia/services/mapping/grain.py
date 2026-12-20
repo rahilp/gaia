@@ -7,6 +7,7 @@ import itertools
 import re
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
@@ -183,6 +184,7 @@ def build_aggregation(g: Gaia, project: Project, driving: str, keys: list[str]) 
     return {"group_by": list(dict.fromkeys(group_by)), "aggregates": aggregates, "notes": notes}
 
 
+@ai_lineage.scoped
 def propose_grain(
     g: Gaia, gateway: Gateway, project: Project, driving: str, owner: str, stats: Any
 ) -> dict[str, Any] | None:
@@ -220,8 +222,18 @@ def propose_grain(
         "key_repeats": {"rows": rows, "distinct_keys": distinct},
         "measured_fit": fits,
     }
-    resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), GrainResponse)
+    sent = {
+        "tables": list(project.sources),
+        "columns": list(
+            dict.fromkeys(
+                [f"{driving}.{k}" for k in keys]
+                + [f"{s['asset_id']}.{k}" for s in sources for k in (s["unique_keys"] or [])]
+            )
+        ),
+    }
+    resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx, manifest_extra=sent), GrainResponse)
     stats.llm_calls += 1
+    ai_lineage.adopt(getattr(gateway, "last_call", None))
     stmt = {s.asset_id.lower(): s.statement for s in resp.sources}
     drv_stmt = stmt.get(driving.lower()) or (
         f"one row per {_names(g, driving, drv_keys)}" if drv_keys else "no unique key found"

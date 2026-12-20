@@ -98,6 +98,15 @@ class LocalPlatform:
             ).fetchone()
         return row[0] if row else None
 
+    def history(self, key: str, limit: int = 50) -> list[tuple[str, str, str]]:
+        """(action, actor, at) for the object, newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT action, actor, at FROM uc_audit WHERE object_key = ? ORDER BY rowid DESC LIMIT ?",
+                [key.lower(), limit],
+            ).fetchall()
+        return [(str(a), str(b), str(c)) for a, b, c in rows]
+
     # metric views -------------------------------------------------------------------------------
     def set_metric_view(self, key: str, yaml_text: str, *, actor: str) -> None:
         now = datetime.now(UTC).isoformat()

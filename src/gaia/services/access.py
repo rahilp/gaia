@@ -39,8 +39,10 @@ def record(
     message: str,
     entity_type: str = "access",
     entity_id: str = "",
+    extra: dict[str, Any] | None = None,
 ) -> None:
-    """One ``denied:<action>`` row. Never raises: a refusal must not turn into a different error."""
+    """One ``denied:<action>`` row. Never raises: a refusal must not turn into a different error. ``extra``
+    adds facts to the row (a separation-of-duties refusal names the first half's approver, D-134)."""
     from gaia.services import items
 
     name, groups = _who(actor)
@@ -52,7 +54,7 @@ def record(
             entity_type=entity_type,
             entity_id=str(entity_id or ""),
             action=f"denied:{action}",
-            after={"required": required, "message": str(message)[:300], "groups": groups},
+            after={"required": required, "message": str(message)[:300], "groups": groups, **(extra or {})},
         )
     except Exception as e:
         log.warning("couldn't record the refusal of %s for %s: %s", action, name, e)
@@ -68,6 +70,7 @@ def deny(
     entity_type: str = "access",
     entity_id: str = "",
     exc: type[PermissionDenied] = PermissionDenied,
+    extra: dict[str, Any] | None = None,
 ) -> PermissionDenied:
     """Record the refusal and return the exception to raise."""
     record(
@@ -78,6 +81,7 @@ def deny(
         message=message,
         entity_type=entity_type,
         entity_id=entity_id,
+        extra=extra,
     )
     return exc(message, required=required, audited=True)
 
