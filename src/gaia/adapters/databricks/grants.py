@@ -46,9 +46,12 @@ def grant_script(
     current_grants: Mapping[str, Iterable[tuple[str, str]]] | None = None,
     quarantine: Iterable[Any] | None = None,
     state_grants: Iterable[tuple[str, str]] | None = None,
+    include_volume: bool = True,
 ) -> str:
     """``quarantine``: ``QuarantineTable``s (section 8). ``state_grants``: ``SHOW GRANTS ON SCHEMA`` of GAIA's
-    schema as (principal, privilege), for section 1c's revokes (``gaia grants --inspect``)."""
+    schema as (principal, privilege), for section 1c's revokes (``gaia grants --inspect``).
+    ``include_volume=False`` leaves out the grants on the archive volume, which only work once
+    gaia-core-setup has created it (the installer runs them after setup: ``archive_volume_grants``)."""
     sp = _principal(principal)
     state_cat, state_schema = cfg.state.catalog, cfg.state.schema_
     catalogs, schemas = scope_targets(cfg)
@@ -78,7 +81,7 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(state_cat)} TO {ap};",
             f"GRANT USE SCHEMA, SELECT, MODIFY ON SCHEMA {quote_name(state_cat, state_schema)} TO {ap};",
         ]
-    lines += ["", *audit_schema_grants(cfg, principal, app_principal)]
+    lines += ["", *audit_schema_grants(cfg, principal, app_principal, include_volume=include_volume)]
     lines += ["", *phi_store_section(cfg, principal, app_principal, state_grants)]
     lines += ["", *auditor_section(cfg)]
     lines += [
@@ -133,15 +136,19 @@ def grant_script(
         lines += [
             "",
             "-- 4. Mapping targets (written only after a person approves the generated code)",
+            "-- GAIA never creates schemas itself: the admin running this script creates the target schema.",
+            f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, APPLY TAG, CREATE TABLE, MODIFY, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
             "-- APPLY TAG: GAIA tags quarantine tables (PHI copies) after each pipeline update (D-126)",
         ]
+    lines += pipeline_schema_grants(cfg, principal)
     if cfg.semantics.metric_view_schema:
         cat, sch = cfg.semantics.metric_view_schema.split(".")
         lines += [
             "",
             "-- 5. Metric views for certified KPIs",
+            f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
@@ -150,6 +157,8 @@ def grant_script(
         "-- 6. Not SQL: give the service principal CAN QUERY on the model serving endpoints",
         f"--    ({cfg.llm.chat_endpoint or '<chat endpoint>'}, {cfg.llm.embed_endpoint or '<embedding endpoint>'})",
         "--    and CAN USE on the SQL warehouse; the bundle gives the app CAN MANAGE RUN on GAIA's jobs.",
+        "--    The app calls the models too (Settings → Test connection, the goal box): give the app's service",
+        "--    principal CAN QUERY on both endpoints as well (tools/install.py writes these commands for you).",
     ]
     if cfg.publish.governed_mode:
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
@@ -225,7 +234,37 @@ def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[st
     return out
 
 
-def _archive_volume(cfg: GaiaConfig, principal: str) -> list[str]:
+def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
+    """Section 4b: the schemas Pipelines publishes to (dev and prod). Lakeflow pipelines need CREATE TABLE
+    (streaming tables) and CREATE MATERIALIZED VIEW on the target schema; APPLY TAG for quarantine tables."""
+    p = cfg.pipelines
+    # A blank dev schema means the mapping target (services/pipelines/draft.py), whatever prod is.
+    dev = p.dev_schema or (cfg.mapping.target_schema if "pipelines" in cfg.modules else "")
+    schemas = list(dict.fromkeys(s for s in (dev, p.prod_schema) if s))
+    if not schemas:
+        return []
+    sp = _principal(principal)
+    out = [
+        "",
+        "-- 4b. Pipeline schemas (dev and prod): Lakeflow pipelines publish tables and materialized views here",
+    ]
+    for s in schemas:
+        cat, sch = s.split(".", 1)
+        out += [
+            f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
+            f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
+            f"GRANT USE SCHEMA, CREATE TABLE, CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA "
+            f"{quote_name(cat, sch)} TO {sp};",
+        ]
+    return out
+
+
+def archive_volume_grants(cfg: GaiaConfig, principal: str) -> list[str]:
+    """The archive volume grants alone (D-151): they need the volume, which gaia-core-setup creates."""
+    return [ln for ln in _archive_volume(cfg, principal) if " ON VOLUME " in ln]
+
+
+def _archive_volume(cfg: GaiaConfig, principal: str, include_volume: bool = True) -> list[str]:
     """The daily archive's volume (D-151): the job principal writes it, the audit admins read it."""
     a = cfg.audit
     if a.archive_path.strip():
@@ -243,6 +282,9 @@ def _archive_volume(cfg: GaiaConfig, principal: str) -> list[str]:
     ]
     if a.admin_group:
         out.append(f"GRANT READ VOLUME ON VOLUME {vol} TO {_principal(a.admin_group)};")
+    if not include_volume:
+        out = [ln for ln in out if " ON VOLUME " not in ln]
+        out.append("-- (the volume grants come after gaia-core-setup: grants-2-after-setup.sql)")
     return out
 
 
@@ -268,14 +310,16 @@ def auditor_section(cfg: GaiaConfig) -> list[str]:
     return out
 
 
-def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | None) -> list[str]:
+def audit_schema_grants(
+    cfg: GaiaConfig, principal: str, app_principal: str | None, *, include_volume: bool = True
+) -> list[str]:
     """Section 1b (D-105): GAIA adds and reads audit rows but can't change, delete or unprotect them."""
     a = cfg.audit
     if not a.audit_schema:
         return [
             "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
             "--     audit.admin_group (D-105).",
-            *_archive_volume(cfg, principal),
+            *_archive_volume(cfg, principal, include_volume),
         ]
     cat, sch = a.audit_schema.split(".")
     owner = _principal(a.admin_group)
@@ -302,7 +346,7 @@ def audit_schema_grants(cfg: GaiaConfig, principal: str, app_principal: str | No
         "-- No MODIFY here: MODIFY would let GAIA change rows or turn off delta.appendOnly. If the workspace rejects",
         "-- INSERT (a newer, fine-grained privilege), grant MODIFY instead and treat appendOnly as a guard rail only.",
         f"-- gaia-core-setup hands each audit table to {a.admin_group} after creating it.",
-        *_archive_volume(cfg, principal),
+        *_archive_volume(cfg, principal, include_volume),
     ]
     return lines
 
