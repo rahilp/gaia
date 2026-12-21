@@ -1,39 +1,43 @@
-# GAIA install answers (tools/install.py, D-154). Copy it out of the repo folder, fill it in, then:
-#   make install-check ANSWERS=gaia-install.yaml     # preflight and plan, changes nothing
-#   make install ANSWERS=gaia-install.yaml
+# GAIA install answers (tools/install.py, D-154). Copy it out of the repo folder (e.g. ~/<customer>-gaia.yaml),
+# fill in the three required lines, then:
+#   make install-check ANSWERS=~/<customer>-gaia.yaml     # preflight and plan, changes nothing
+#   make install ANSWERS=~/<customer>-gaia.yaml
+# Everything else is chosen in the app after the install (Home, Get started; Settings). D-157.
 # No secrets go here: unknown keys and anything that looks like a token are refused.
 version: 1
+
+# -- Required ------------------------------------------------------------------------------------------------
 workspace:
-  host: https://adb-1234567890123456.7.azuredatabricks.net
-  profile: ""                          # Databricks CLI profile; "" = the one matching the host
+  host: https://adb-1234567890123456.7.azuredatabricks.net   # the workspace URL from the browser
 warehouse_id: 1a2b3c4d5e6f7a8b         # SQL Warehouses → the warehouse → Overview
-state: { catalog: acme_gaia, schema: gaia }   # the catalog must exist; GAIA's schema is created by the grant file
-scope:
-  include: ["sales.*", "crm.core.*"]   # each pattern needs a fixed catalog
-  exclude: []                          # GAIA's own and the audit schema are excluded for you
-admin_group: data-platform-admins      # first GAIA admin (more people later in the app)
-modules: []                            # pre-enable only; normally turned on in the app (Settings → Modules)
-secret_scope: gaia                     # created by the installer; the app stores webhook and token values here
-models:
-  chat_endpoint: databricks-claude-sonnet-5-5
-  embed_endpoint: databricks-gte-large-en
-models_approved: false                 # set true once the customer has approved these endpoints (spec 14.3)
-jobs:
-  run_as: service_principal            # recommended (-t customer_sp, D-113); "installer" = jobs run as you
-  service_principal: 00000000-0000-0000-0000-000000000000   # the service principal's application id
-audit:
-  schema: ""                           # e.g. acme_audit.gaia_evidence for segregation of duties (D-105)
-  admin_group: ""                      # owns the audit schema; required with audit.schema
-  auditor_group: ""                    # read-only auditors, working in the app (D-144)
-  legal_hold: false
-privacy:
-  phi_store_acknowledged: false        # GAIA's schema holds PHI copies (D-126); must be true
-  data_viewer_group: ""                # group cleared to read those copies (grant sections 1c, 8)
-  allow_masking_off: true              # healthcare: false (no masking-off windows, D-150); upgrades keep false
-query_history:
-  pii_access: true                     # will your admin add the job principal to databricks_pii_access? (D-041)
-# Optional now; also set in the app (Settings → Mapping & KPIs, Pipelines) before turning a module on.
-mapping: { target_schema: acme_curated.gaia_targets }
-semantics: { metric_view_schema: acme_curated.gaia_metrics }
-pipelines: { dev_schema: "", prod_schema: acme_prod.curated } # dev "" = mapping target
-notify_email: ""                       # who gets job failure emails
+state: { catalog: acme_gaia, schema: gaia }   # GAIA's own catalog (must exist); the schema is created for you
+
+# -- Optional: leave out to use the defaults ----------------------------------------------------------------
+# workspace: { profile: "" }           # Databricks CLI profile; "" = the one matching the host
+# admin_group: data-platform-admins    # first GAIA admin; default: you, the person installing
+# jobs:                                # default: jobs run as you
+#   run_as: service_principal          # recommended for production (-t customer_sp, D-113)
+#   service_principal: 00000000-0000-0000-0000-000000000000   # its application id
+# models:                              # the defaults; an admin approves them in the app
+#   chat_endpoint: databricks-claude-sonnet-5-5
+#   embed_endpoint: databricks-gte-large-en
+# secret_scope: gaia                   # created by the installer; the app stores webhook and token values here
+# notify_email: ""                     # who gets job failure emails
+# privacy:
+#   allow_masking_off: false           # healthcare: no masking-off windows (D-150); upgrades keep false
+#   data_viewer_group: ""              # group cleared to read GAIA's copies of sensitive data
+# audit:                               # segregation of duties (D-105, D-144)
+#   schema: acme_audit.gaia_evidence
+#   admin_group: audit-admins          # owns the audit schema; required with audit.schema
+#   auditor_group: auditors            # read-only auditors, working in the app
+#   legal_hold: false
+# query_history: { pii_access: true }  # will your admin add the job principal to databricks_pii_access? (D-041)
+
+# -- Also set in the app; give them here only to skip those steps ---------------------------------------------
+# scope: { include: ["sales.*"], exclude: [] }   # Settings → Scope (shows the grants to run)
+# models_approved: true                # Home → Get started (the customer approved the model endpoints)
+# privacy: { phi_store_acknowledged: true }      # Home → Get started (GAIA's schema holds sensitive copies)
+# modules: [quality, mapping]          # Settings → Modules
+# mapping: { target_schema: acme_curated.gaia_targets }       # Settings → Mapping & KPIs
+# semantics: { metric_view_schema: acme_curated.gaia_metrics }
+# pipelines: { dev_schema: "", prod_schema: acme_prod.curated }

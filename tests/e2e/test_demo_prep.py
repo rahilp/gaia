@@ -66,7 +66,8 @@ def prepped(tmp_path_factory, demo_data):
     for db in spark.catalog.listDatabases():
         for t in spark.catalog.listTables(db.name):
             if not t.isTemporary and not (demo_data / db.name / f"{t.name}.parquet").exists():
-                spark.sql(f"DROP TABLE IF EXISTS `{db.name}`.`{t.name}`")
+                kind = "VIEW" if t.tableType == "VIEW" else "TABLE"
+                spark.sql(f"DROP {kind} IF EXISTS `{db.name}`.`{t.name}`")
     LocalSparkEngine(demo_data)
 
 

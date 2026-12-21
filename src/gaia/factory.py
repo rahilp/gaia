@@ -19,6 +19,10 @@ def make_backend(cfg: GaiaConfig, workspace: Any = None) -> ChatBackend:
         from gaia.llm.backends.fake import FakeBackend
 
         return FakeBackend(cfg.llm.fake_responses_dir)
+    if not cfg.llm.models_approved:  # D-157: nothing goes to a model before an admin approves it
+        from gaia.llm.backends.base import NotApprovedBackend
+
+        return NotApprovedBackend(cfg.llm.chat_endpoint, cfg.llm.embed_endpoint)
     from gaia.llm.backends.databricks import DatabricksBackend
 
     return DatabricksBackend(

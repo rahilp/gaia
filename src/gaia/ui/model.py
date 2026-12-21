@@ -79,6 +79,43 @@ TARGET_SETTING = {
 }
 
 
+_WILD = re.compile(r"[*?\[\]]")
+
+
+def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
+    """Split scope patterns into what the table picker can show and the rest ("Advanced").
+
+    The picker writes three shapes: `cat.*` (a whole catalog), `cat.schema.*` (a whole schema) and
+    `cat.schema.table`. Both wildcard shapes take in tables added later. Anything else stays a typed pattern.
+    """
+    picks: list[str] = []
+    other: list[str] = []
+    for p in include:
+        parts = p.lower().split(".")
+        names = list(parts)
+        while names and names[-1] == "*":
+            names.pop()
+        if not names or any(not x or _WILD.search(x) for x in names):
+            other.append(p)
+        elif parts in ([names[0], "*"], [names[0], "*", "*"]):
+            picks.append(f"{names[0]}.*")  # cat.*.* means the same as cat.*
+        elif len(parts) == 3:
+            picks.append(".".join(parts))  # cat.schema.* or cat.schema.table
+        else:
+            other.append(p)
+    return picks, other
+
+
+def tables_in(tree: dict[str, dict[str, list[str]]], include: list[str], exclude: list[str]) -> int:
+    """How many listed tables a scope takes in."""
+    from gaia.domain.assets import Scope
+
+    sc = Scope(include=include, exclude=exclude)
+    return sum(
+        sc.matches(f"{c}.{s}.{t}") for c, schemas in tree.items() for s, ts in schemas.items() for t in ts
+    )
+
+
 def _job_missing(job: str) -> str:
     """A job the app couldn't start: not deployed, or the app has no CAN_MANAGE_RUN on it."""
     return (
@@ -490,6 +527,8 @@ WRITE_ACTIONS = frozenset(
         "acknowledge_finding",
         "set_secret",
         "save_schedules",
+        "approve_models",
+        "acknowledge_sensitive_copies",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -500,6 +539,8 @@ READ_ACTIONS = frozenset(
         "archive_manifests",
         "audit_download_all",
         "can_finish_setup",
+        "get_started",
+        "scope_catalog",
         "schedules",
         "secret_scope",
         "updates",
@@ -622,7 +663,13 @@ def _audited_actions(cls: C) -> C:
         return method
 
     for name, attr in list(vars(cls).items()):
-        if name.startswith("_") or name == "audit_context" or not inspect.isfunction(attr):
+        # isroutine, not isfunction: in the compiled wheel (D-156) methods are Cython functions
+        if (
+            name.startswith("_")
+            or name == "audit_context"
+            or isinstance(attr, (staticmethod, classmethod, property))
+            or not inspect.isroutine(attr)
+        ):
             continue
         setattr(cls, name, wrap(attr))
     return cls
@@ -2688,6 +2735,55 @@ class AppModel:
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
         return True
 
+    # -- Get started (D-157): what the installer no longer asks, an admin settles here -------------------
+    def get_started(self) -> list[dict[str, Any]]:
+        """The steps an admin finishes in the app after an install. Empty for everyone else, and once all done."""
+        if not self.is_admin():
+            return []
+        cfg = self.g.cfg
+        endpoints = ", ".join(e for e in (cfg.llm.chat_endpoint, cfg.llm.embed_endpoint) if e)
+        try:
+            modules = [m for m in items.installed_modules(self.g.store) if m != "core"]
+        except Exception:
+            modules = []
+        steps = [
+            {
+                "key": "models",
+                "title": "Approve the AI models",
+                "done": cfg.llm.models_approved,
+                "detail": f"Gaia uses {endpoints or 'the model endpoints in Settings'} to draft descriptions "
+                "and rules. Nothing is sent to a model until you approve.",
+            },
+            {
+                "key": "sensitive",
+                "title": "Agree that Gaia keeps copies of sensitive data",
+                "done": cfg.privacy.phi_store_acknowledged,
+                "detail": f"Gaia's schema ({cfg.state.catalog}.{cfg.state.schema_}) holds masked profiles and "
+                "failing-row samples, which can include sensitive data. Treat it like the source tables.",
+            },
+            {
+                "key": "scope",
+                "title": "Choose which tables Gaia looks at",
+                "done": bool(cfg.scope.include),
+                "detail": "Settings → Scope. Gaia shows the grants your Databricks admin runs.",
+            },
+            {
+                "key": "modules",
+                "title": "Turn on the modules you want",
+                "done": bool(modules),
+                "detail": "Settings → Modules: Data quality, Mapping, KPIs and Pipelines.",
+            },
+        ]
+        return [] if all(x["done"] for x in steps) else steps
+
+    def approve_models(self, note: str = "") -> bool:
+        return self.save_settings("llm", {"models_approved": True}, note or "Approved in Get started")
+
+    def acknowledge_sensitive_copies(self, note: str = "") -> bool:
+        return self.save_settings(
+            "privacy", {"phi_store_acknowledged": True}, note or "Agreed in Get started"
+        )
+
     def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
         self._admin("reset_settings")
         settings_svc.reset(self.g.store, section, self.actor.name, keys, note)
@@ -2707,6 +2803,23 @@ class AppModel:
         self._admin("revert_settings")
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
         return True
+
+    def scope_catalog(self) -> dict[str, Any]:
+        """Every table the app can see, as catalog -> schema -> tables, for the Scope picker."""
+        self._admin("scope_catalog")
+        from gaia.domain.assets import Scope
+
+        try:
+            assets = self.g.collector.list_assets(Scope(include=["*"]))
+        except Exception as e:
+            return {"tree": {}, "readable": False, "error": scrub_error(str(e))[:300]}
+        tree: dict[str, dict[str, list[str]]] = {}
+        for a in assets:
+            tree.setdefault(a.catalog.lower(), {}).setdefault(a.schema_.lower(), []).append(a.table.lower())
+        for schemas in tree.values():
+            for ts in schemas.values():
+                ts.sort()
+        return {"tree": {c: dict(sorted(v.items())) for c, v in sorted(tree.items())}, "readable": True}
 
     def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
         """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""

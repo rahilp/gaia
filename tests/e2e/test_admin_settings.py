@@ -119,6 +119,15 @@ def test_scope_preview_grants_and_waiting(g, admin) -> None:
     assert "GRANT" in admin.grant_script()
 
 
+def test_scope_catalog_lists_tables_for_the_picker(g, admin) -> None:
+    out = admin.scope_catalog()
+    assert out["readable"]
+    demo = out["tree"]["gaia_demo"]
+    assert {"crm", "erp", "pos"} <= set(demo) and demo["crm"] == sorted(demo["crm"])
+    with pytest.raises(PermissionError):
+        AppModel(g, ENGINEER).scope_catalog()
+
+
 def test_modules_install_and_remove_with_confirmation(g, admin) -> None:
     assert admin.module_action("quality", "install")
     assert g.runtime.triggered[-1] == ("gaia-quality-setup", None)
@@ -453,3 +462,21 @@ def test_secret_saved_caption_goes_after_the_card_is_saved(app_env) -> None:
 def test_settings_cards_fields_save(g, section, values) -> None:
     new = svc.save(g.store, g.cfg, section, values, "a", "test")
     assert all(getattr(getattr(new, section), k) == v for k, v in values.items())
+
+
+def test_scope_picker_ticks_a_schema_and_saves_it(app_env) -> None:
+    at = _settings_app(app_env)
+    assert at.session_state["scope_sel"] == {"gaia_demo.crm.*", "gaia_demo.pos.*", "gaia_demo.erp.*"}
+    assert at.session_state["scope_adv"] == ""
+    at.checkbox(key="sc_sch_gaia_demo.crm").uncheck().run()
+    assert not at.exception, at.exception
+    assert "gaia_demo.crm.*" not in at.session_state["scope_inc"]
+    tables = at.multiselect(key="sc_tbl_gaia_demo.crm")
+    first = tables.options[0]
+    tables.select(first).run()
+    assert f"gaia_demo.crm.{first}" in at.session_state["scope_inc"].split("\n")
+    assert any("Tables dropping out" in str(mt.label) for mt in at.metric)
+    at.button(key="scope_save").click().run()
+    assert not at.exception, at.exception
+    assert f"gaia_demo.crm.{first}" in _live().cfg.scope.include
+    assert "gaia_demo.crm.*" not in _live().cfg.scope.include

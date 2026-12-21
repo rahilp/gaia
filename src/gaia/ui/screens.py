@@ -462,6 +462,32 @@ def _ago(ts: Any) -> str:
 LIGHT = {"ok": "All good", "attention": "Needs you", "alert": "Alert", "idle": "Not started", "off": "Off"}
 
 
+def _get_started(m: Any) -> None:
+    """After an install, the admin's remaining steps (D-157): approvals, scope and modules."""
+    steps = m.get_started()
+    if not steps:
+        return
+    left = sum(1 for x in steps if not x["done"])
+    with st.container(border=True):
+        st.markdown(f"**Get started** · {left} of {len(steps)} steps left")
+        if not all(x["done"] for x in steps if x["key"] in ("models", "sensitive")):
+            st.caption("Gaia's jobs wait until the first two steps are done.")
+        for x in steps:
+            c = st.columns([4, 2], vertical_alignment="center")
+            c[0].markdown(f"{'✅' if x['done'] else '⬜'} **{x['title']}**")
+            c[0].caption(x["detail"])
+            if x["done"]:
+                continue
+            if x["key"] == "models" and c[1].button("Approve", key="gs_models", type="primary"):
+                if _guard(m.approve_models) is not None:
+                    _reload()
+            elif x["key"] == "sensitive" and c[1].button("I agree", key="gs_sensitive", type="primary"):
+                if _guard(m.acknowledge_sensitive_copies) is not None:
+                    _reload()
+            elif x["key"] in ("scope", "modules") and "Settings" in PAGES:
+                c[1].page_link(PAGES["Settings"], label="Open Settings", icon=":material/settings:")
+
+
 def home() -> None:
     from gaia.ui.intent import intent_panel
 
@@ -472,6 +498,8 @@ def home() -> None:
             st.info(
                 "A new Gaia version is deployed. Apply it in Settings → Updates.", icon=":material/upgrade:"
             )
+    with contextlib.suppress(Exception):  # never breaks Home
+        _get_started(m)
     intent_panel(m)
     c = m.command()
     alerts = [x for x in c["modules"] if x["state"] == "alert"]
@@ -3885,7 +3913,8 @@ def _settings_form(
 def _reload() -> None:
     """Settings changed: rebuild Gaia with them on the next run of the script."""
     _gaia.clear()
-    st.session_state.pop("scope_inc", None)  # re-read from the saved settings
+    for k in _SCOPE_KEYS:  # re-read the scope from the saved settings
+        st.session_state.pop(k, None)
     _RUN.clear()
     st.rerun()
 
@@ -4003,6 +4032,130 @@ SECRET_HELP = (
 )
 
 
+_SCOPE_KEYS = ("scope_sel", "scope_adv", "scope_exc", "scope_tree", "scope_inc")
+
+
+def _in_tree(tree: dict[str, dict[str, list[str]]], pick: str) -> bool:
+    c, *rest = pick.split(".")
+    if c not in tree:
+        return False
+    if rest == ["*"]:
+        return True
+    sch, t = rest
+    return sch in tree[c] and (t == "*" or t in tree[c][sch])
+
+
+def _sc_toggle(pattern: str, key: str) -> None:
+    sel: set[str] = st.session_state["scope_sel"]
+    if st.session_state.get(key):
+        prefix = pattern[:-1]  # "cat." or "cat.schema.": a whole catalog or schema replaces its own picks
+        sel -= {p for p in sel if p.startswith(prefix)}
+        sel.add(pattern)
+    else:
+        sel.discard(pattern)
+
+
+def _sc_tables(cat: str, sch: str, key: str) -> None:
+    sel: set[str] = st.session_state["scope_sel"]
+    sel -= {p for p in sel if p.startswith(f"{cat}.{sch}.")}
+    sel |= {f"{cat}.{sch}.{t}" for t in st.session_state.get(key) or []}
+
+
+def _scope_picker(m: Any, cfg: Any) -> tuple[list[str], list[str]]:
+    """Settings, Scope: tick catalogs, schemas or tables; typed patterns live under Advanced."""
+    from gaia.ui.model import scope_picks, tables_in
+
+    ss = st.session_state
+    if "scope_tree" not in ss:
+        ss["scope_tree"] = _guard(m.scope_catalog) or {"tree": {}, "readable": False}
+    tree: dict[str, dict[str, list[str]]] = ss["scope_tree"]["tree"]
+    if "scope_sel" not in ss:
+        picks, other = scope_picks(list(ss.pop("scope_seed", None) or cfg.scope.include))
+        ss["scope_sel"] = {p for p in picks if _in_tree(tree, p)}
+        ss["scope_adv"] = "\n".join([*other, *(p for p in dict.fromkeys(picks) if not _in_tree(tree, p))])
+        ss["scope_exc"] = "\n".join(cfg.scope.exclude)
+    sel: set[str] = ss["scope_sel"]
+
+    st.caption(
+        "Which tables Gaia looks at. Tick a whole catalog or schema to include every table in it, "
+        "including tables added later, or pick single tables."
+    )
+    top = st.columns([3, 2, 1], vertical_alignment="bottom")
+    q = (
+        top[0]
+        .text_input("Search", key="scope_q", placeholder="Find a catalog, schema or table")
+        .strip()
+        .lower()
+    )
+    count = top[1].empty()
+    if top[2].button("Refresh list", key="scope_refresh"):
+        ss.pop("scope_tree", None)
+        st.rerun()
+    if not tree:
+        st.info(
+            "Gaia can't list any tables yet. Give Gaia's app USE CATALOG, USE SCHEMA and SELECT on a catalog, "
+            "then press Refresh list. Or type patterns under Advanced."
+        )
+    for cat, schemas in tree.items():
+        shown = {
+            sch: ts for sch, ts in schemas.items() if not q or q in cat or q in sch or any(q in t for t in ts)
+        }
+        if not shown:
+            continue
+        whole = f"{cat}.*" in sel
+        picked = tables_in({cat: schemas}, sorted(sel), [])
+        label = f"{cat} · {len(schemas)} schemas" + (f" · {picked} tables picked" if picked else "")
+        with st.expander(label, expanded=bool(q) or len(tree) == 1 or bool(picked)):
+            key = f"sc_cat_{cat}"
+            ss[key] = whole
+            st.checkbox(
+                "Whole catalog, including schemas added later",
+                key=key,
+                on_change=_sc_toggle,
+                args=(f"{cat}.*", key),
+            )
+            if whole:
+                continue
+            for sch, ts in shown.items():
+                row = st.columns([2, 3], vertical_alignment="center")
+                k = f"sc_sch_{cat}.{sch}"
+                ss[k] = f"{cat}.{sch}.*" in sel
+                row[0].checkbox(
+                    f"**{sch}** · all {len(ts)} tables",
+                    key=k,
+                    on_change=_sc_toggle,
+                    args=(f"{cat}.{sch}.*", k),
+                    help="Includes tables added to this schema later.",
+                )
+                if ss[k]:
+                    row[1].caption("Every table, including new ones.")
+                    continue
+                kt = f"sc_tbl_{cat}.{sch}"
+                ss[kt] = [t for t in ts if f"{cat}.{sch}.{t}" in sel]
+                row[1].multiselect(
+                    f"Tables in {sch}",
+                    ts,
+                    key=kt,
+                    on_change=_sc_tables,
+                    args=(cat, sch, kt),
+                    placeholder="Or pick single tables",
+                    label_visibility="collapsed",
+                )
+    with st.expander("Advanced: typed patterns", expanded=not tree or bool(ss["scope_adv"].strip())):
+        st.caption(
+            "One pattern per line, like `sales.*.*` or `crm.customers.*`. "
+            "Use these for wildcards the picker can't express, or for tables Gaia can't list yet."
+        )
+        c = st.columns(2)
+        adv = _lines(c[0].text_area("Also include", height=120, key="scope_adv"))
+        exc = _lines(c[1].text_area("Exclude", height=120, key="scope_exc"))
+    inc = list(dict.fromkeys([*sorted(sel), *adv]))
+    ss["scope_inc"] = "\n".join(inc)
+    total = sum(len(ts) for schemas in tree.values() for ts in schemas.values())
+    count.metric("Tables in scope", f"{tables_in(tree, inc, exc)} of {total}")
+    return inc, exc
+
+
 def _scope_tab(m: Any, s: dict[str, Any]) -> None:
     cfg = s["cfg"]
     waiting = s["waiting_grants"]
@@ -4016,15 +4169,10 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
             if still is not None and not still:
                 st.toast("Grants are in place.")
             _reload()
-    st.caption("Which tables Gaia looks at. One pattern per line, like `sales.*.*` or `crm.customers.*`.")
-    c = st.columns(2)
-    if "scope_inc" not in st.session_state:
-        st.session_state["scope_inc"] = "\n".join(cfg.scope.include)
-    inc = _lines(c[0].text_area("Include", height=140, key="scope_inc"))
-    exc = _lines(c[1].text_area("Exclude", "\n".join(cfg.scope.exclude), height=140, key="scope_exc"))
-    changed = inc != list(cfg.scope.include) or exc != list(cfg.scope.exclude)
+    inc, exc = _scope_picker(m, cfg)
+    changed = sorted(set(inc)) != sorted(set(cfg.scope.include)) or exc != list(cfg.scope.exclude)
     if not changed:
-        st.caption("Edit the patterns to see which tables come into or drop out of scope.")
+        st.caption("Tick tables, schemas or catalogs above to see what comes into or drops out of scope.")
         return
     try:
         p = m.scope_preview(inc, exc)
@@ -4061,7 +4209,10 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
             key="scope_grants_dl",
         )
     note = st.text_input("Note (optional)", key="note_scope", placeholder="Why this change")
-    if st.button("Save scope", type="primary") and _guard(m.save_scope, inc, exc, note) is not None:
+    if (
+        st.button("Save scope", type="primary", key="scope_save")
+        and _guard(m.save_scope, inc, exc, note) is not None
+    ):
         _reload()
 
 
@@ -4679,8 +4830,9 @@ def settings() -> None:
         str(goal.get("section"))
     )
     if goal["_fresh"] and goal.get("include"):
-        st.session_state["scope_inc"] = "\n".join([*cfg.scope.include, *[str(p) for p in goal["include"]]])
-        st.info("Your goal's tables are added to Include below, not saved yet. Check the preview, then save.")
+        st.session_state["scope_seed"] = [*cfg.scope.include, *[str(p) for p in goal["include"]]]
+        st.session_state.pop("scope_sel", None)
+        st.info("Your goal's tables are ticked below, not saved yet. Check the preview, then save.")
     names = [
         "Scope",
         "Review & publishing",

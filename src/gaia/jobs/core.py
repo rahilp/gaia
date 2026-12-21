@@ -108,6 +108,9 @@ def run_job(
     if _module_off(g, module, job):  # deployed but not turned on: a recorded no-op (D-155)
         fn = _skip(module)  # type: ignore[assignment]
         notify = False
+    elif pending := setup_pending(g, job):  # installed, but an admin hasn't finished setup in the app (D-157)
+        fn = _skip_setup(pending)  # type: ignore[assignment]
+        notify = False
     started = items.now()
     actor = _principal(g)
     ctx = audit_context.current()
@@ -208,6 +211,33 @@ def _module_off(g: Gaia, module: str, job: str) -> bool:
         return module not in items.installed_modules(g.store)
     except Exception:  # can't tell: run as before
         return False
+
+
+# Jobs that touch no customer data and call no model: they run before setup is finished in the app.
+_SETUP_FREE = ("-setup", "-teardown", "-schedules", "-audit-verify", "-audit-archive")
+
+
+def setup_pending(g: Gaia, job: str) -> list[str]:
+    """What an admin still has to do in the app (Home, Get started) before this job may run (D-157): approve
+    the model endpoints, and agree that GAIA's schema holds copies of sensitive data. Empty = it may run."""
+    if job.endswith(_SETUP_FREE) or job in _ALWAYS_RUN:
+        return []
+    out = []
+    if not g.cfg.llm.models_approved:
+        out.append("approve the AI models")
+    if not g.cfg.privacy.phi_store_acknowledged:
+        out.append("agree that GAIA keeps copies of sensitive data")
+    return out
+
+
+def _skip_setup(pending: list[str]) -> Callable[[str], dict[str, str]]:
+    why = "setup isn't finished: an admin needs to " + " and ".join(pending) + " in GAIA (Home, Get started)"
+
+    def fn(_rid: str) -> dict[str, str]:
+        log.info("run skipped: %s", why)
+        return {"skipped": why}
+
+    return fn
 
 
 def _skip(module: str) -> Callable[[str], dict[str, str]]:
