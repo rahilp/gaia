@@ -41,3 +41,4 @@ state: { catalog: acme_gaia, schema: gaia }   # GAIA's own catalog (must exist);
 # mapping: { target_schema: acme_curated.gaia_targets }       # Settings → Mapping & KPIs
 # semantics: { metric_view_schema: acme_curated.gaia_metrics }
 # pipelines: { dev_schema: "", prod_schema: acme_prod.curated }
+# governance: { policy_schema: acme_curated.gaia_policies, security_group: data-security }   # who may see data

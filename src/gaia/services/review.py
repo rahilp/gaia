@@ -19,7 +19,10 @@ from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table"}
+NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table", "gov_control"}
+# Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
+# and undoing one is a new proposal.
+SECURITY_ITEMS = {"gov_control"}
 
 
 @dataclass
@@ -84,6 +87,12 @@ class ReviewService:
         roles = self.roles_for(actor, asset)
         assigned = Role(row.get("assigned_role") or Role.ENGINEER.value)
         status = Status(row["status"])
+        if item_type in SECURITY_ITEMS:
+            own = (
+                action == "reject" and str(row.get("proposed_by") or "") == f"user:{actor.name}"
+            )  # withdraw it
+            ok = Role.AUDITOR not in roles and (Role.SECURITY in roles or own) and action != "send_to_owner"
+            return ok, Role.SECURITY.value, roles
         if action == "send_to_owner":
             need = Role.ENGINEER
         elif assigned == Role.OWNER or status == Status.NEEDS_OWNER:
@@ -177,6 +186,8 @@ class ReviewService:
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
             raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        if item_type in SECURITY_ITEMS:
+            self._check_control(row, actor, item_type, edits, on_behalf)
         if item_type == "business_rule":
             return self._approve_rule(row, actor, note, edits, on_behalf)
         if item_type == "pipeline_artifact" and "owner" in items.loads(row.get("approvals_needed_json"), []):
@@ -265,6 +276,28 @@ class ReviewService:
             self.on_approved(item_type, result)
         return result
 
+    def _check_control(
+        self, row: Row, actor: Actor, item_type: str, edits: Row | None, on_behalf: OnBehalf | None
+    ) -> None:
+        from gaia.services import governance
+
+        self._require(actor, row, item_type, action="approve")
+        separation.second_person(
+            self.store,
+            actor,
+            {governance.proposer(row)},
+            action="approve_control_same_person",
+            entity_type=item_type,
+            entity_id=str(row["control_id"]),
+            what="this access change (you proposed it)",
+        )
+        if edits:
+            raise ValueError("Access changes are approved exactly as shown. Reject it and propose another.")
+        if on_behalf is not None:
+            raise ValueError("Someone with the security role has to approve access changes themselves.")
+        if problem := governance.approval_problem(row):
+            raise ValueError(problem)
+
     def _approve_rule(
         self, row: Row, actor: Actor, note: str | None, edits: Row | None, on_behalf: OnBehalf | None = None
     ) -> Row:
@@ -334,6 +367,14 @@ class ReviewService:
             approval=approval,
         )
 
+    @staticmethod
+    def _not_a_control(item_type: str, what: str) -> None:
+        """Undoing or changing who sees data is itself such a change: a new proposal, approved again."""
+        if item_type in SECURITY_ITEMS:
+            raise ValueError(
+                f"Access controls aren't {what} here. Propose the change on the Governance page."
+            )
+
     # -- after a decision (D-075): change, retire or reopen ---------------------------------------
     def _next_version(
         self,
@@ -367,6 +408,7 @@ class ReviewService:
         on_behalf: OnBehalf | None = None,
     ) -> Row:
         """A new approved version of something already approved or published; it publishes again."""
+        self._not_a_control(item_type, "changed")
         row = self.get(item_type, item_id)
         if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
             raise ValueError("Only approved or published items can be changed. Review this one instead.")
@@ -410,6 +452,7 @@ class ReviewService:
         self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
     ) -> Row:
         """Stop using an approved item: rules stop running, KPIs leave their metric view."""
+        self._not_a_control(item_type, "retired")
         if not reason or not reason.strip():
             raise ValueError("Say why it's being retired.")
         row = self.get(item_type, item_id)
@@ -428,6 +471,7 @@ class ReviewService:
 
     def reopen(self, item_type: str, item_id: str, actor: Actor, *, note: str | None = None) -> Row:
         """Put a rejected or retired item back in the queue for a fresh decision."""
+        self._not_a_control(item_type, "reopened")
         row = self.get(item_type, item_id)
         if row["status"] not in (Status.REJECTED.value, Status.RETIRED.value):
             raise ValueError("Only rejected or retired items can be reopened.")
@@ -472,6 +516,10 @@ class ReviewService:
                 extra={"reviewer": actor.name, "reviewed_at": items.now(), "review_note": reason},
                 approval=self._approval(actor, row, item_type, "reject", on_behalf),
             )
+            if item_type in SECURITY_ITEMS:
+                from gaia.services import governance
+
+                return governance.after_reject(self.store, result, actor.name) or result
             restored = self._restore_after_drift_reject(item_type, row, actor)
         return restored or result
 
@@ -528,6 +576,8 @@ class ReviewService:
 
     def reassign(self, item_type: str, item_id: str, actor: Actor, *, assigned_to: str, role: Role) -> Row:
         row = self.get(item_type, item_id)
+        if item_type in SECURITY_ITEMS and role != Role.SECURITY:
+            raise ValueError("Access changes stay with the security role.")
         roles = self.roles_for(actor, None)
         if not roles & {Role.ADMIN, Role.ENGINEER}:
             raise self._deny(

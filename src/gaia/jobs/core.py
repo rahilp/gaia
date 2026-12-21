@@ -200,7 +200,7 @@ def run_job(
 _ALWAYS_RUN = frozenset({"gaia-pipe-precheck", "gaia-pipe-checks", "gaia-pipe-act"})
 
 
-_MODULES = ("quality", "mapping", "semantics", "pipelines")  # core and demo jobs always run
+_MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")  # core and demo jobs always run
 
 
 def _module_off(g: Gaia, module: str, job: str) -> bool:

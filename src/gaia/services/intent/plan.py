@@ -235,6 +235,7 @@ MODULE_LABEL = {
     "mapping": "Mapping",
     "pipelines": "Pipelines",
     "semantics": "KPIs",
+    "governance": "Governance",
 }
 
 

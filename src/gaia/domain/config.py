@@ -289,6 +289,72 @@ class SemanticsConfig(BaseModel):
     bi_table_map: dict[str, str] = Field(default_factory=dict)
 
 
+class OwnerRule(BaseModel):
+    """Tables that a group should own (Governance)."""
+
+    tables: str = Field(min_length=1)  # a pattern like cat.schema.*
+    group: str = Field(min_length=1)
+
+    @field_validator("group")
+    @classmethod
+    def _group(cls, v: str) -> str:
+        return check_group(v)
+
+
+def check_group(name: str) -> str:
+    """A group's name, never one person or a service principal: access is given to groups (D-172)."""
+    v = str(name or "").strip()
+    if not v or "`" in v or "\n" in v:
+        raise ValueError("Give a group name, without backticks.")
+    if "@" in v or re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
+        raise ValueError(f"{v} is a person or service principal. Gaia gives access to groups only.")
+    return v
+
+
+class GovernanceConfig(BaseModel):
+    """Governance module (D-170): who may see data. Nothing here changes a table; each change is a proposal
+    that someone with the security role approves."""
+
+    # catalog.schema that holds the mask and filter functions. Not GAIA's own schema: dropping a function a
+    # table still uses makes the table unreadable.
+    policy_schema: str = ""
+    # Groups that see real values in masked columns. Empty = privacy.data_viewer_group.
+    clear_groups: list[str] = Field(default_factory=list)
+    # masks: GAIA attaches a mask to each column. policy_tags: the customer already runs tag-based (ABAC)
+    # policies, so GAIA only proposes the tag those policies look for.
+    protect_with: Literal["masks", "policy_tags"] = "masks"
+    policy_tag_key: str = ""
+    policy_tag_value: str = ""  # "" = the kind of data, like email or ssn
+    # Groups that are too broad to read sensitive tables; GAIA proposes removing their table access.
+    broad_groups: list[str] = Field(default_factory=lambda: ["account users"])
+    owner_groups: list[OwnerRule] = Field(default_factory=list)
+    # GAIA's jobs and pipelines keep seeing real values; otherwise profiles, rules and loads read masked ones.
+    exempt_gaia_jobs: bool = True
+
+    @field_validator("policy_schema")
+    @classmethod
+    def _two_part(cls, v: str) -> str:
+        v = v.strip()
+        if v and (len(v.split(".")) != 2 or not all(v.split(".")) or "`" in v):
+            raise ValueError("governance.policy_schema must be catalog.schema")
+        return v
+
+    @field_validator("clear_groups", "broad_groups")
+    @classmethod
+    def _groups(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(check_group(x) for x in v if str(x).strip()))
+
+    @field_validator("policy_tag_key")
+    @classmethod
+    def _tag_key(cls, v: str) -> str:
+        v = v.strip()
+        if v.lower().startswith("gaia_"):
+            raise ValueError(
+                "Tags starting with gaia_ describe data. Use the tag your access policies look for."
+            )
+        return v
+
+
 class DatabricksConfig(BaseModel):
     """Not in Appendix A (DECISIONS D-043). Jobs use their own Spark; the app and CLI use a SQL warehouse."""
 
@@ -371,7 +437,7 @@ class OwnershipConfig(BaseModel):
 
 class RoleGrant(BaseModel):
     principal: str
-    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer", "auditor"]
+    role: Literal["admin", "engineer", "owner", "viewer", "data_viewer", "security", "auditor"]
     scope: str = "*"
 
 
@@ -429,6 +495,7 @@ class GaiaConfig(BaseModel):
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
     pipelines: PipelinesConfig = Field(default_factory=PipelinesConfig)
+    governance: GovernanceConfig = Field(default_factory=GovernanceConfig)
     databricks: DatabricksConfig = Field(default_factory=DatabricksConfig)
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
@@ -437,6 +504,15 @@ class GaiaConfig(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _policy_schema_apart(self) -> GaiaConfig:
+        own = {f"{self.state.catalog}.{self.state.schema_}".lower(), self.audit.audit_schema.lower()}
+        if self.governance.policy_schema and self.governance.policy_schema.lower() in own:
+            raise ValueError(
+                "governance.policy_schema can't be Gaia's own schema: removing Gaia would make masked tables unreadable"
+            )
+        return self
 
 
 def load_config(path: str | Path) -> GaiaConfig:
@@ -534,6 +610,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "tableau",
         "bi_table_map",
     },
+    "governance": None,
     "databricks": {"notify_webhook", "app_url"},
     # audit_schema, admin_group, seal_lag_hours and anchor_path are deploy-time only (D-105). known_principals
     # and reconcile_since clear findings, so a change needs a note and sends a notice (D-155).

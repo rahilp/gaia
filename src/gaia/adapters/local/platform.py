@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS uc_tags (object_key TEXT, tag_key TEXT, tag_value TEX
 CREATE TABLE IF NOT EXISTS uc_audit (object_key TEXT, action TEXT, actor TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS uc_metric_views (object_key TEXT PRIMARY KEY, yaml_text TEXT, changed_by TEXT,
   changed_at TEXT);
+CREATE TABLE IF NOT EXISTS uc_governance (object_key TEXT PRIMARY KEY, state_json TEXT);
 """
 
 
@@ -134,6 +135,41 @@ class LocalPlatform:
     def list_metric_views(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute("SELECT object_key FROM uc_metric_views ORDER BY 1")]
+
+    # masks, row filters, grants, owner changes (Governance, D-170) --------------------------------
+    def governance(self, asset_id: str) -> dict[str, Any]:
+        """{masks, row_filter, grants, owner} of a table; grants start from the demo metadata."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT state_json FROM uc_governance WHERE object_key = ?", [asset_id.lower()]
+            ).fetchone()
+        if row:
+            return dict(json.loads(row[0]))
+        seeded = [
+            g
+            for pattern, gs in self.meta.get("grants", {}).items()
+            if fnmatch.fnmatch(asset_id.lower(), pattern.lower())
+            for g in gs
+        ]
+        return {"grants": seeded}
+
+    def set_governance(self, asset_id: str, state: dict[str, Any], *, actor: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO uc_governance VALUES (?,?) ON CONFLICT(object_key) DO UPDATE SET "
+                "state_json=excluded.state_json",
+                [asset_id.lower(), json.dumps(state)],
+            )
+            self._db.execute(
+                "INSERT INTO uc_audit VALUES (?,?,?,?)", [asset_id.lower(), "governance", actor, now]
+            )
+
+    def unset_tag(self, key: str, tag: str, *, actor: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute("DELETE FROM uc_tags WHERE object_key = ? AND tag_key = ?", [key.lower(), tag])
+            self._db.execute("INSERT INTO uc_audit VALUES (?,?,?,?)", [key.lower(), "tag", actor, now])
 
     # owners -------------------------------------------------------------------------------------
     def owner_of(self, asset_id: str) -> str | None:

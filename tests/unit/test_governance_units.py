@@ -1,0 +1,197 @@
+"""Governance (D-170): the rules and the exact SQL, without a platform."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from gaia.adapters.databricks.governance import DatabricksGovernanceOps, statements
+from gaia.adapters.databricks.grants import grant_script
+from gaia.domain import governance as gov
+from gaia.domain.assets import AssetRef
+from gaia.domain.config import GovernanceConfig, check_group
+from gaia.domain.governance import Control, FilterState, Grant, MaskState, TableState
+
+T = "main.crm.mbr_mstr"
+FN = "main.policies.gaia_mask_x"
+
+
+def _mask(strategy: str = "redact", **kw) -> Control:
+    params = {"strategy": strategy, "clear_groups": ["hr"], "exempt": ["app-id"], "function": FN, **kw}
+    return Control(kind="mask", asset_id=T, column_name="email", params=params)
+
+
+def _state(dtype: str = "string", **kw) -> TableState:
+    return TableState(asset_id=T, columns={"EMAIL": dtype, "REGION": "string"}, **kw)
+
+
+def test_mask_is_created_then_attached() -> None:
+    create, alter = statements(_mask(), _state())
+    assert create.startswith(
+        "CREATE OR REPLACE FUNCTION `main`.`policies`.`gaia_mask_x`(v STRING) RETURNS STRING"
+    )
+    assert "is_account_group_member('hr') OR session_user() IN ('app-id') THEN v" in create
+    assert (
+        alter
+        == "ALTER TABLE `main`.`crm`.`mbr_mstr` ALTER COLUMN `EMAIL` SET MASK `main`.`policies`.`gaia_mask_x`"
+    )
+
+
+def test_changing_a_mask_never_takes_it_off() -> None:
+    st = _state(masks={"email": MaskState(function=FN)})
+    out = statements(_mask("hash"), st)
+    assert len(out) == 1 and out[0].startswith("CREATE OR REPLACE FUNCTION")
+
+
+def test_mask_leaves_the_table_before_its_function_is_dropped() -> None:
+    st = _state(masks={"email": MaskState(function=FN)})
+    drop, fn = statements(_mask().model_copy(update={"operation": "remove"}), st)
+    assert drop.endswith("DROP MASK") and fn == "DROP FUNCTION IF EXISTS `main`.`policies`.`gaia_mask_x`"
+
+
+def test_mask_returns_the_column_type() -> None:
+    create = statements(_mask("redact"), _state("varchar(5)"))[0]
+    assert "RETURNS VARCHAR(5)" in create and "CAST(left(" in create and "AS VARCHAR(5))" in create
+    year = statements(_mask("year"), _state("date"))[0]
+    assert "CAST(make_date(year(v), 1, 1) AS DATE)" in year
+    assert "hash" not in gov.strategies_for("varchar(20)") and "hash" in gov.strategies_for("string")
+    assert gov.strategies_for("decimal(10,2)") == ["null"]
+    assert gov.default_strategy("email", "string") == "email_domain"
+    assert gov.default_strategy("ssn", "bigint") == "null"
+
+
+def test_row_filter_sql_quotes_values() -> None:
+    params = {
+        "column": "region",
+        "rules": [{"group": "west", "values": ["W", "O'Neil"]}],
+        "full_access_groups": ["hq"],
+        "exempt": [],
+        "function": "main.policies.gaia_filter_x",
+    }
+    c = Control(kind="row_filter", asset_id=T, params=params)
+    create, alter = statements(c, _state())
+    assert (
+        "RETURNS BOOLEAN RETURN is_account_group_member('hq') OR (is_account_group_member('west')" in create
+    )
+    assert "'O'Neil'" not in create  # escaped
+    assert alter.endswith("SET ROW FILTER `main`.`policies`.`gaia_filter_x` ON (`REGION`)")
+
+
+def test_nobody_listed_means_nobody_sees() -> None:
+    assert "CASE WHEN false THEN v" in statements(_mask(clear_groups=[], exempt=[]), _state())[0]
+
+
+def test_group_access_owner_and_tag_sql() -> None:
+    g = Control(
+        kind="grant", operation="remove", asset_id=T, params={"principal": "all", "privilege": "SELECT"}
+    )
+    assert statements(g, _state()) == ["REVOKE SELECT ON TABLE `main`.`crm`.`mbr_mstr` FROM `all`"]
+    o = Control(kind="owner", asset_id=T, params={"owner": "stewards"})
+    assert statements(o, _state()) == ["ALTER TABLE `main`.`crm`.`mbr_mstr` OWNER TO `stewards`"]
+    t = Control(kind="policy_tag", asset_id=T, column_name="email", params={"tag": "pii", "value": "email"})
+    assert statements(t, _state())[0].endswith("ALTER COLUMN `EMAIL` SET TAGS ('pii' = 'email')")
+    with pytest.raises(ValueError):
+        statements(
+            g.model_copy(update={"params": {"principal": "x`; DROP", "privilege": "SELECT"}}), _state()
+        )
+
+
+def test_groups_only() -> None:
+    assert check_group(" hr ") == "hr"
+    for bad in ("ana@x.example", "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "a`b", ""):
+        with pytest.raises(ValueError):
+            check_group(bad)
+    with pytest.raises(ValidationError):
+        GovernanceConfig(policy_tag_key="gaia_pii")
+    with pytest.raises(ValidationError):
+        GovernanceConfig(policy_schema="justone")
+
+
+def test_policy_schema_is_never_gaias_own(cfg) -> None:
+    raw = cfg.model_dump(by_alias=True)
+    raw["governance"]["policy_schema"] = f"{cfg.state.catalog}.{cfg.state.schema_}"
+    with pytest.raises(ValidationError, match="can't be Gaia's own schema"):
+        type(cfg).model_validate(raw)
+
+
+def test_a_changed_function_body_counts_as_drift() -> None:
+    st = _state(masks={"email": MaskState(function=FN, body="a")})
+    assert gov.satisfied(_mask(), st, "a")
+    assert not gov.satisfied(_mask(), st, "b")
+    f = FilterState(function="other.x.y", columns=["region"])
+    assert not gov.satisfied(_mask(), _state(row_filter=f))
+
+
+def test_inherited_access_is_not_table_access() -> None:
+    st = _state(grants=[Grant(principal="All", privilege="SELECT", level="SCHEMA")])
+    assert st.holds("all", "select") and not st.holds("all", "select", "TABLE")
+
+
+def test_grants_only_with_the_module(cfg) -> None:
+    cfg.governance.policy_schema = "main.policies"
+    assert "GRANT MANAGE" not in grant_script(cfg, "sp")
+    on = grant_script(cfg.model_copy(update={"modules": ["governance"]}), "sp")
+    assert "GRANT MANAGE ON SCHEMA `gaia_demo`.`crm` TO `sp`;" in on
+    assert "GRANT USE SCHEMA, CREATE FUNCTION, EXECUTE ON SCHEMA `main`.`policies` TO `sp`;" in on
+
+
+class _Runner:
+    def __init__(self, answers: dict[str, object]) -> None:
+        self.answers, self.log = answers, []
+
+    def query(self, sql: str, params=None):
+        self.log.append(sql)
+        for key, rows in self.answers.items():
+            if key in sql:
+                if isinstance(rows, Exception):
+                    raise rows
+                return rows
+        return []
+
+    def execute(self, sql: str, params=None) -> int:
+        self.log.append(sql)
+        return 1
+
+
+def _catalog(**extra) -> dict[str, object]:
+    key = {"s_": "crm", "t_": "MBR_MSTR"}
+    return {
+        ".tables ": [{**key, "table_type": "MANAGED", "table_owner": "ana"}],
+        ".columns ": [{**key, "column_name": "EMAIL", "full_data_type": "string"}],
+        ".column_masks ": [
+            {**key, "column_name": "EMAIL", "mask_catalog": "main", "mask_schema": "policies",
+             "mask_name": "gaia_mask_x", "mask_col_usage": None}
+        ],
+        ".routines ": [{"routine_name": "gaia_mask_x", "routine_definition": "BODY"}],
+        ".column_tags ": [{**key, "column_name": "EMAIL", "tag_name": "pii", "tag_value": "email"}],
+        **extra,
+    }  # fmt: skip
+
+
+def test_databricks_state_is_read_from_the_catalog() -> None:
+    states, errors = DatabricksGovernanceOps(_Runner(_catalog())).states([AssetRef.parse(T)])
+    st = states[T]
+    assert not errors and st.owner == "ana" and st.columns == {"EMAIL": "string"}
+    assert st.masks["email"].function == FN and st.masks["email"].body == "BODY"
+    assert st.tags == {"email": {"pii": "email"}} and st.policies == []
+
+
+def test_unreadable_is_an_error_not_unprotected() -> None:
+    boom = _Runner(_catalog(**{".column_masks ": RuntimeError("no permission")}))
+    states, errors = DatabricksGovernanceOps(boom).states([AssetRef.parse(T)])
+    assert not states and T in errors
+    ops = DatabricksGovernanceOps(_Runner(_catalog(**{"abac_policy_definitions": RuntimeError("x")})))
+    assert ops.states([AssetRef.parse(T)])[0][T].policies is None
+
+
+def test_grants_come_from_show_grants() -> None:
+    row = {
+        "Principal": "account users",
+        "ActionType": "SELECT",
+        "ObjectType": "SCHEMA",
+        "ObjectKey": "main.crm",
+    }
+    r = _Runner({"SHOW GRANTS ON TABLE `main`.`crm`.`mbr_mstr`": [row]})
+    assert DatabricksGovernanceOps(r).grants(AssetRef.parse(T)) == [
+        Grant(principal="account users", privilege="SELECT", level="SCHEMA")
+    ]

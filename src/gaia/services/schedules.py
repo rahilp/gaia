@@ -34,6 +34,7 @@ SCHEDULED: dict[str, tuple[str, str]] = {
     "gaia-kpi-discover": ("semantics", "cron"),
     "gaia-pipe-harvest": ("pipelines", "cron"),
     "gaia-pipe-drift": ("pipelines", "cron"),
+    "gaia-gov-scan": ("governance", "cron"),
 }
 LABELS = {
     "gaia-core-discover": "Find and describe tables",
@@ -45,6 +46,7 @@ LABELS = {
     "gaia-kpi-discover": "Find KPIs",
     "gaia-pipe-harvest": "Collect pipeline runs",
     "gaia-pipe-drift": "Check deployed pipeline code",
+    "gaia-gov-scan": "Check who can see sensitive data",
 }
 # Every GAIA job: failure emails are set on these too (notifications.failure_emails).
 SETUP_JOB = "gaia-core-schedules"

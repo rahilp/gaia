@@ -243,6 +243,7 @@ def run_preflight(ctx: Ctx, *, skip: set[str] | None = None) -> list[Check]:
                 a.semantics.metric_view_schema,
                 a.pipelines.dev_schema,
                 a.pipelines.prod_schema,
+                a.governance.policy_schema,
             ]
             if s
         )

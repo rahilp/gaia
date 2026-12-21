@@ -1,0 +1,271 @@
+"""The Governance module on the local demo (D-170..D-174): find, propose, approve, apply, watch, undo."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from gaia.domain import Actor
+from gaia.domain.assets import AssetRef
+from gaia.jobs.core import job_discover, job_setup
+from gaia.jobs.governance import job_apply, job_scan
+from gaia.services import governance as gov
+from gaia.services import items, roles
+from gaia.ui.model import AppModel
+
+SEC = Actor(name="sam@crunchyfit.example", groups=["data-security"])
+SEC2 = Actor(name="lee@crunchyfit.example", groups=["data-security"])
+ENGINEER = Actor(name="eng@crunchyfit.example", groups=["data-engineers@crunchyfit.example"])
+VIEWER = Actor(name="nobody@crunchyfit.example")
+CUST = "gaia_demo.crm.mbr_mstr"
+
+pytestmark = pytest.mark.spark
+
+
+def _configure(cfg) -> None:
+    cfg.governance.policy_schema = "gaia_demo.policies"
+    cfg.governance.clear_groups = ["member-care"]
+
+
+def _install(g):
+    job_setup(g, "core")
+    job_discover(g)
+    job_setup(g, "governance")
+    admin = Actor(name=g.admin_principal())
+    roles.grant(
+        g.store, "data-security", "security", "*", actor=admin, reason="approves access", source="app"
+    )
+    return g
+
+
+@pytest.fixture()
+def g(gaia_local):
+    _configure(gaia_local.cfg)
+    return _install(gaia_local)
+
+
+def _row(g, kind: str, column: str | None = None, asset: str = CUST):
+    return next(
+        r
+        for r in gov.controls(g)
+        if r["kind"] == kind and r["asset_id"] == asset and (column is None or r["column_name"] == column)
+    )
+
+
+def _live(g, asset: str = CUST):
+    return g.governance_ops.states([AssetRef.parse(asset)])[0][asset]
+
+
+def test_scan_proposes_and_changes_nothing(g) -> None:
+    job_scan(g)
+    r = _row(g, "mask", "C_EML")
+    assert r["status"] == "proposed" and r["assigned_role"] == "security"
+    assert "is_account_group_member('member-care')" in r["statements_json"]
+    assert g.runtime.current_principal() in r["statements_json"]  # GAIA's own jobs keep reading real values
+    assert not _live(g).masks
+    n = len(gov.controls(g))
+    job_scan(g)
+    assert len(gov.controls(g)) == n and _row(g, "mask", "C_EML")["version"] == 1
+
+
+def test_only_security_approves(g) -> None:
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    for who in (ENGINEER, Actor(name=g.admin_principal()), VIEWER):
+        with pytest.raises(PermissionError):
+            AppModel(g, who).approve("gov_control", cid)
+    m = AppModel(g, SEC)
+    with pytest.raises(ValueError, match="exactly as shown"):
+        m.approve("gov_control", cid, edits={"summary": "x"})
+    with pytest.raises(ValueError):
+        m.approve("gov_control", cid, on_behalf={"acting_for": "CISO", "evidence_ref": "mail"})
+    with pytest.raises(ValueError):
+        m.bulk_approve("gov_control", [cid])
+    m.approve("gov_control", cid)
+    r = _row(g, "mask", "C_EML")
+    assert r["status"] == "published" and r["reviewer"] == SEC.name
+    assert _live(g).masks["c_eml"].function == gov.control_of(r).function
+    writes = g.store.select("gaia_audit_log", {"entity_type": "gov_control", "entity_id": cid})
+    assert any(w["action"] == "platform:governance_mask" for w in writes)
+
+
+def test_nobody_approves_their_own(g) -> None:
+    m = AppModel(g, SEC)
+    r = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")
+    with pytest.raises(PermissionError):
+        m.approve("gov_control", r["control_id"])
+    AppModel(g, SEC2).approve("gov_control", r["control_id"])
+    assert _live(g).owner == "erp-stewards"
+
+
+def test_proposals_need_a_role_a_reason_and_a_group(g) -> None:
+    with pytest.raises(PermissionError):
+        AppModel(g, VIEWER).propose_control("owner", CUST, {"group": "x"}, "why")
+    m = AppModel(g, ENGINEER)
+    with pytest.raises(ValueError, match="Say why"):
+        m.propose_control("owner", CUST, {"group": "x"}, " ")
+    with pytest.raises(ValueError, match="groups only"):
+        m.propose_control("grant", CUST, {"group": "ana@x.example", "privilege": "SELECT"}, "why")
+    r = m.propose_control("owner", CUST, {"group": "x"}, "why")
+    m.reject("gov_control", r["control_id"], "changed my mind")  # the proposer may withdraw
+    assert _row(g, "owner")["status"] == "rejected"
+
+
+def test_changed_table_goes_back_to_review(g) -> None:
+    r = AppModel(g, ENGINEER).propose_control("owner", CUST, {"group": "erp-stewards"}, "why")
+    m = AppModel(g, SEC)
+    m.review.on_approved = None  # approved, not applied yet
+    m.approve("gov_control", r["control_id"])
+    g.governance_ops.platform.set_governance(CUST, {"owner": "somebody-else"}, actor="x")
+    job_apply(g)
+    now = _row(g, "owner")
+    assert now["status"] == "proposed" and "changed after" in now["evidence_json"]
+    assert _live(g).owner == "somebody-else"
+
+
+def test_outside_change_is_found_and_put_back(g) -> None:
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    g.governance_ops.platform.set_governance(CUST, {"masks": {}}, actor="someone")
+    job_scan(g)
+    r = _row(g, "mask", "C_EML")
+    assert r["status"] == "proposed" and r["proposed_by"].startswith("drift:")
+    m.approve("gov_control", cid)
+    assert "c_eml" in _live(g).masks and _row(g, "mask", "C_EML")["status"] == "published"
+    assert not g.store.select("gaia_drift_events", {"status": "open"})
+    job_scan(g)
+    assert _row(g, "mask", "C_EML")["status"] == "published"
+
+
+def test_removal_is_approved_too_and_not_proposed_again(g) -> None:
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    for undo in (m.retire_item, m.reopen_item):
+        with pytest.raises(ValueError):
+            undo("gov_control", cid, "x")
+    AppModel(g, ENGINEER).propose_control_removal(cid, "column is empty")
+    assert "c_eml" in _live(g).masks  # still masked while it waits
+    m.approve("gov_control", cid)
+    assert "c_eml" not in _live(g).masks
+    job_scan(g)
+    r = _row(g, "mask", "C_EML")
+    assert (r["status"], r["operation"]) == ("published", "remove")
+
+
+def test_rejected_change_keeps_what_is_in_place(g) -> None:
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    AppModel(g, ENGINEER).propose_control_removal(cid, "please")
+    m.reject("gov_control", cid, "no")
+    r = _row(g, "mask", "C_EML")
+    assert (r["status"], r["operation"]) == ("published", "apply") and "c_eml" in _live(g).masks
+
+
+def test_rejected_draft_is_not_drafted_again(g) -> None:
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    AppModel(g, SEC).reject("gov_control", cid, "test data")
+    job_scan(g)
+    assert items.get_current(g.store, "gov_control", cid)["status"] == "rejected"
+
+
+def test_broad_group_loses_direct_access_only(g) -> None:
+    g.governance_ops.platform.set_governance(
+        CUST,
+        {
+            "grants": [
+                {"principal": "account users", "privilege": "SELECT"},
+                {"principal": "account users", "privilege": "SELECT", "level": "SCHEMA"},
+            ]
+        },
+        actor="x",
+    )
+    stats = gov.scan(g)
+    assert stats.inherited_access and _row(g, "grant")["operation"] == "remove"
+    AppModel(g, SEC).approve("gov_control", _row(g, "grant")["control_id"])
+    left = g.governance_ops.grants(AssetRef.parse(CUST))
+    assert [x.level for x in left] == ["SCHEMA"]
+
+
+def test_app_on_databricks_never_reads_the_table(g) -> None:
+    """The app has no rights on customer tables: the apply job checks the request and adds the SQL."""
+    m = AppModel(g, ENGINEER)
+    g.cfg.adapter = "databricks"
+    m = AppModel(g, ENGINEER)
+    ops, g.governance_ops = g.governance_ops, None  # any read from the app would fail
+    g.governance_ops = type("NoReads", (), {})()
+    r = m.propose_control("mask", CUST, {"column": "C_EML", "strategy": "redact"}, "why")
+    assert gov.unchecked(r) and g.runtime.triggered[-1][0] == "gaia-gov-apply"
+    with pytest.raises(ValueError, match="still checking"):
+        AppModel(g, SEC).approve("gov_control", r["control_id"])
+    g.governance_ops = ops
+    job_apply(g)
+    r = _row(g, "mask", "C_EML")
+    assert r["status"] == "proposed" and "SET MASK" in r["statements_json"]
+    assert g.runtime.current_principal() in r["statements_json"]
+    before = len(g.runtime.triggered)
+    AppModel(g, SEC).approve("gov_control", r["control_id"])
+    assert [t[0] for t in g.runtime.triggered[before:]] == ["gaia-gov-apply"]
+    job_apply(g)
+    assert "c_eml" in _live(g).masks
+
+
+def test_request_that_cannot_be_done_says_why(g) -> None:
+    g.cfg.adapter = "databricks"
+    bad = AppModel(g, ENGINEER).propose_control("mask", CUST, {"column": "nope", "strategy": "redact"}, "why")
+    job_apply(g)
+    r = items.get_current(g.store, "gov_control", bad["control_id"])
+    assert r["status"] == "rejected" and "no column nope" in r["review_note"]
+
+
+def _screen(name: str) -> None:
+    from gaia.ui.screens import render
+
+    render(name)
+
+
+def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.factory import build_local
+    from gaia.services import settings as svc
+    from gaia.ui import screens
+
+    state = tmp_path / "state.db"
+    g = _install(build_local(cfg, demo_data, state))
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    with pytest.raises(svc.SettingsError):
+        admin.save_settings("governance", {"clear_groups": ["member-care"]})  # needs a note
+    admin.save_settings(
+        "governance", {"policy_schema": "gaia_demo.policies", "clear_groups": ["member-care"]}, "set up"
+    )
+    job_scan(g)
+    r = _row(g, "mask", "C_EML")
+    monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(demo_data))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    screens._gaia.clear()
+    try:
+        for step in range(4):
+            at = AppTest.from_function(_screen, args=("Governance",), default_timeout=180)
+            at.session_state["wizard_governance"] = step
+            at.run()
+            assert not at.exception, (step, at.exception)
+            assert not at.error, (step, [e.value for e in at.error])
+        for name in ("Review item", "Settings", "Review queue"):
+            at = AppTest.from_function(_screen, args=(name,), default_timeout=180)
+            at.session_state["item"] = ("gov_control", r["control_id"])
+            at.run()
+            assert not at.exception, (name, at.exception)
+            assert not at.error, (name, [e.value for e in at.error])
+            if name == "Review item":
+                assert any("SET MASK" in c.value for c in at.code)
+    finally:
+        screens._gaia.clear()

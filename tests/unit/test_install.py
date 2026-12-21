@@ -431,7 +431,7 @@ def test_bundle_vars_only_declared() -> None:
     core = bundle_vars(ROOT / "platforms/databricks/core", vals)
     assert "--var=warehouse_id=w" in core and "--var=app_principal=" + AP in core
     assert not any("notify_email" in v for v in core)
-    for m in ["quality", "mapping", "semantics", "pipelines"]:
+    for m in MODULES:
         mod = bundle_vars(ROOT / f"platforms/databricks/{m}", vals)
         assert not any("warehouse_id" in v for v in mod) and f"--var=job_principal={SP}" in mod
 
@@ -525,7 +525,7 @@ def test_step_order_customer(env: dict[str, Any]) -> None:
     ap = f"--var=app_principal={AP}"
     # every bundle is deployed before core setup; pre-enabled modules (all four here) are set up after it
     expected = [("deploy", "core")]
-    expected += [("deploy", m) for m in ["quality", "mapping", "semantics", "pipelines"]]
+    expected += [("deploy", m) for m in MODULES]
     expected.append(("run gaia_core_setup", "core"))
     expected += [(f"run gaia_{m}_setup", m) for m in ["quality", "mapping", "semantics", "pipelines"]]
     expected.append(("run gaia_app", "core"))
@@ -534,7 +534,7 @@ def test_step_order_customer(env: dict[str, Any]) -> None:
         assert cmd.startswith(f"bundle {verb} -t customer") and ap in cmd and "job_principal" not in cmd
     setups = [c for c in after if "_setup" in c]
     assert all(f"--params requested_by={ME},correlation_id=inst-" in c for c in setups)
-    assert "warehouse_id" in after[0] and not any("warehouse_id" in c for c in after[1:5] + after[6:10])
+    assert "warehouse_id" in after[0] and not any("warehouse_id" in c for c in after[1:-1] if "core" not in c)
     assert ["databricks", "apps", "get", "gaia-review", "-o", "json"] in fake.log[n:]  # smoke
     assert URL in out and "Test connection" in out
 
@@ -680,10 +680,15 @@ def test_existing_install_switches_to_upgrade(env: dict[str, Any]) -> None:
     assert (
         bundles[0].startswith("databricks bundle deploy -t customer") and f"app_principal={AP}" in bundles[0]
     )
-    assert all("bundle deploy" in b for b in bundles[1:5])  # every module bundle is redeployed
-    assert "gaia_core_setup" in bundles[5] and bundles[-1].startswith("databricks bundle run gaia_app")
-    # the modules turned on in GAIA (all four here) are set up again
-    assert [b.split()[3] for b in bundles[6:-1]] == [f"gaia_{m}_setup" for m in MODULES]
+    n_mod = len(MODULES)
+    assert all("bundle deploy" in b for b in bundles[1 : n_mod + 1])  # every module bundle is redeployed
+    assert "gaia_core_setup" in bundles[n_mod + 1] and bundles[-1].startswith(
+        "databricks bundle run gaia_app"
+    )
+    # the modules turned on in GAIA are set up again; Governance isn't one of them
+    assert [b.split()[3] for b in bundles[n_mod + 2 : -1]] == [
+        f"gaia_{m}_setup" for m in MODULES if m != "governance"
+    ]
     assert "sql" not in seq  # no grants: the script is unchanged
     assert load_config(env["cfg"]).roles == roles_before
     assert list(sdir(env).glob("upgrade-report-*.md"))
@@ -998,7 +1003,7 @@ def test_upgrade_sets_up_only_modules_turned_on_in_the_app(env: dict[str, Any]) 
     cmds = [" ".join(c[1:]) for c in fake.log[n:] if c[:2] == ["databricks", "bundle"]]
     runs = [c.split()[2] for c in cmds if c.startswith("bundle run")]
     assert runs == ["gaia_core_setup", "gaia_semantics_setup", "gaia_app"]
-    assert sum(c.startswith("bundle deploy") for c in cmds) == 5  # core and all four modules
+    assert sum(c.startswith("bundle deploy") for c in cmds) == 1 + len(MODULES)
     assert state(env)["steps"]["quality.setup"]["detail"].startswith("not turned on")
 
 

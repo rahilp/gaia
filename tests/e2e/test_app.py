@@ -159,6 +159,7 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     job_setup(g, "mapping")
     job_setup(g, "semantics")
     job_setup(g, "pipelines")
+    job_setup(g, "governance")
     visible = AppModel(g, ENGINEER).screens()
     assert visible == [s for s in screens.SCREEN_FNS if s not in ("Settings", "Audit")]
     for name in [*visible, "Settings", "Audit"]:
@@ -277,6 +278,7 @@ def test_navigation_groups_follow_the_engagement_order() -> None:
     assert sorted(names) == sorted(SCREEN_FNS) and len(names) == len(set(names))
     assert [n for n, _ in NAV["Build"]] == [
         "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
+        "Governance",
     ]  # fmt: skip
     assert 'a[href$="/review-item"]' in theme.CSS
 
