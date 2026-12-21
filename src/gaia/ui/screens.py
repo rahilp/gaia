@@ -366,6 +366,7 @@ def _download(
 ) -> None:
     """A download whose bytes are built and logged only when clicked (D-124): ``make`` runs in Streamlit's
     deferred-download call, so the export row's sha256 is of exactly the bytes served."""
+    hint = kw.pop("help", None)  # always taken out of kw, or a disabled download passes help twice
     target.download_button(
         label,
         data=make,
@@ -374,7 +375,7 @@ def _download(
         key=key,
         on_click="ignore",
         disabled=bool(disabled_reason),
-        help=disabled_reason or kw.pop("help", None),
+        help=disabled_reason or hint,
         **kw,
     )
 
