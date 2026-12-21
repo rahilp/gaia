@@ -49,6 +49,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "grain": (1, GrainResponse),
     "row_filters": (1, RowFiltersResponse),
     "row_filter_draft": (1, RowFilterDraftResponse),
+    "mapping_fix": (1, MappingsResponseV2),
     "join_fix": (1, JoinFixResponse),
     "crosswalks": (1, CrosswalkResponse),
     "intent": (1, IntentResponse),

@@ -217,7 +217,8 @@ More tools in Data quality:
 1. **Describe the target**: name the project, pick the source tables, and list the target columns (name, type,
    required, business key).
 2. **Propose mappings**: Gaia proposes which source column feeds each target column and how to join the sources.
-3. **Review mappings and joins**: approve each one, or open **Details** to change a transform.
+3. **Review mappings and joins**: approve each one, or open **Details** to change a transform. When a
+   column's SQL doesn't run, Gaia repairs it first and says what it changed; you're asked only if it can't.
 4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys.
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
 

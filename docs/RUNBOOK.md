@@ -35,7 +35,7 @@ error-severity rule fails. Incidents: on the Data quality screen (acknowledge, r
 
 | Job | When | If it fails |
 |---|---|---|
-| `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample is kept with confidence 0.4 and a question for the owner. |
+| `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample goes back to the model with its error, up to three times; if none runs it is kept with confidence 0.4 and a question for the owner. |
 | `gaia-map-codegen` | After mappings and joins are approved | Waits (listed under `waiting`) until every required column and the join path are approved. Unchanged inputs are skipped. A failed validation is saved as `needs_owner` with the report; nothing is written. |
 
 The target is written only when a person approves the artifact (never in bulk). Set Settings → Mapping & KPIs →

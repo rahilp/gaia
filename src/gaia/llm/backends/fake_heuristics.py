@@ -308,7 +308,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
     from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, row_filter_draft, row_filters
     from gaia.llm.backends.fake_intent import intent
-    from gaia.llm.backends.fake_mapping import crosswalks, join_fix, mappings
+    from gaia.llm.backends.fake_mapping import crosswalks, join_fix, mapping_fix, mappings
     from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
     from gaia.llm.backends.fake_rules import business_rules
     from gaia.llm.backends.fake_semantics import kpi_differences, kpi_formula
@@ -326,6 +326,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "grain": grain,
         "crosswalks": crosswalks,
         "join_fix": join_fix,
+        "mapping_fix": mapping_fix,
         "row_filters": row_filters,
         "row_filter_draft": row_filter_draft,
         "intent": intent,

@@ -145,3 +145,26 @@ def join_fix(ctx: dict[str, Any]) -> dict[str, Any]:
         "rationale": f"{best['what_it_does']}: it keeps the most matches, so one row stays one row.",
         "confidence": 0.8,
     }
+
+
+def mapping_fix(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Cast the first candidate to the target's type, else say it can't be filled."""
+    cols = {c["name"]: c for c in ctx.get("columns") or []}
+    out: list[dict[str, Any]] = []
+    for f in ctx.get("failed") or []:
+        c = cols.get(f["target_column"]) or {}
+        top = next(iter(c.get("candidates") or []), None)
+        expr = f"try_cast({top['alias_ref']} AS {str(c['data_type']).upper()})" if top else None
+        done = expr is None or any(t["transform_expr"] == expr for t in f["tried"])
+        out.append(
+            {
+                "target_column": f["target_column"],
+                "source_refs": [] if done or not top else [top["ref"]],
+                "transform_type": "unmapped" if done else "cast",
+                "transform_expr": None if done else expr,
+                "rationale": "The first expression failed, so this converts the source column directly.",
+                "confidence": 0.3 if done else 0.7,
+                "question_for_owner": f"How should {f['target_column']} be filled?" if done else None,
+            }
+        )
+    return {"target_entity": ctx.get("target_entity", ""), "mappings": out}
