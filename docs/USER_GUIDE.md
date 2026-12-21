@@ -96,8 +96,8 @@ A table with no domain goes to its catalog owner, then to the Gaia admin.
 
 Every page under **Build** (**Column meanings**, **Data quality**, **Mapping**, **Pipelines**, **KPI library**) is a short set of
 numbered steps. The steps across the top show what's done (✓) and where you are. The page opens on the first
-step that still needs you. Each step says what it's for and has one main button. Use **Next** and **Back** to move
-between steps.
+step that still needs you. Each step says what it's for and has one main button. Click any step
+across the top to jump straight to it, forward or back, or use **Next** and **Back**.
 
 You approve and reject right on the step: every item is a card with **Approve**, **Reject** and **Details**.
 Engineers also get **Approve all confident …**, which approves every item Gaia is at least 90% sure of (you can
