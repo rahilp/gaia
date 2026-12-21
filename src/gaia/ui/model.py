@@ -79,6 +79,43 @@ TARGET_SETTING = {
 }
 
 
+_WILD = re.compile(r"[*?\[\]]")
+
+
+def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
+    """Split scope patterns into what the table picker can show and the rest ("Advanced").
+
+    The picker writes three shapes: `cat.*` (a whole catalog), `cat.schema.*` (a whole schema) and
+    `cat.schema.table`. Both wildcard shapes take in tables added later. Anything else stays a typed pattern.
+    """
+    picks: list[str] = []
+    other: list[str] = []
+    for p in include:
+        parts = p.lower().split(".")
+        names = list(parts)
+        while names and names[-1] == "*":
+            names.pop()
+        if not names or any(not x or _WILD.search(x) for x in names):
+            other.append(p)
+        elif parts in ([names[0], "*"], [names[0], "*", "*"]):
+            picks.append(f"{names[0]}.*")  # cat.*.* means the same as cat.*
+        elif len(parts) == 3:
+            picks.append(".".join(parts))  # cat.schema.* or cat.schema.table
+        else:
+            other.append(p)
+    return picks, other
+
+
+def tables_in(tree: dict[str, dict[str, list[str]]], include: list[str], exclude: list[str]) -> int:
+    """How many listed tables a scope takes in."""
+    from gaia.domain.assets import Scope
+
+    sc = Scope(include=include, exclude=exclude)
+    return sum(
+        sc.matches(f"{c}.{s}.{t}") for c, schemas in tree.items() for s, ts in schemas.items() for t in ts
+    )
+
+
 def _job_missing(job: str) -> str:
     """A job the app couldn't start: not deployed, or the app has no CAN_MANAGE_RUN on it."""
     return (
@@ -503,6 +540,7 @@ READ_ACTIONS = frozenset(
         "audit_download_all",
         "can_finish_setup",
         "get_started",
+        "scope_catalog",
         "schedules",
         "secret_scope",
         "updates",
@@ -2765,6 +2803,23 @@ class AppModel:
         self._admin("revert_settings")
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
         return True
+
+    def scope_catalog(self) -> dict[str, Any]:
+        """Every table the app can see, as catalog -> schema -> tables, for the Scope picker."""
+        self._admin("scope_catalog")
+        from gaia.domain.assets import Scope
+
+        try:
+            assets = self.g.collector.list_assets(Scope(include=["*"]))
+        except Exception as e:
+            return {"tree": {}, "readable": False, "error": scrub_error(str(e))[:300]}
+        tree: dict[str, dict[str, list[str]]] = {}
+        for a in assets:
+            tree.setdefault(a.catalog.lower(), {}).setdefault(a.schema_.lower(), []).append(a.table.lower())
+        for schemas in tree.values():
+            for ts in schemas.values():
+                ts.sort()
+        return {"tree": {c: dict(sorted(v.items())) for c, v in sorted(tree.items())}, "readable": True}
 
     def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
         """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""
