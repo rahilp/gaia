@@ -137,6 +137,27 @@ def test_bulk_approve_rules(store, rv) -> None:
     assert res.approved == []
 
 
+def test_bulk_approve_reports_progress(store, rv) -> None:
+    """The approve-all bar shows approved vs still to go after every item, never a frozen spinner."""
+    ids = [_meaning(store, conf=0.95, col=f"P{i}")["meaning_id"] for i in range(3)]
+    ids.append(_meaning(store, conf=0.8, col="P_low")["meaning_id"])
+    seen: list[tuple[int, int, int]] = []
+    rv.bulk_approve(
+        "column_meaning", ids, ENG, progress=lambda r, n: seen.append((len(r.approved), len(r.skipped), n))
+    )
+    assert seen == [(0, 0, 4), (1, 0, 4), (2, 0, 4), (3, 0, 4), (3, 1, 4)]
+
+
+def test_bulk_progress_text() -> None:
+    from gaia.ui.screens import _bulk_progress_text
+
+    assert (
+        _bulk_progress_text(12, 0, 66, "column meanings")
+        == "Approved 12 of 66 column meanings · 54 still to go"
+    )
+    assert _bulk_progress_text(60, 6, 66, "column meanings").endswith("6 skipped · finishing up…")
+
+
 def test_queue_view_only_includes_installed_modules(store) -> None:
     items.refresh_queue_view(store, ["core"])
     assert "gaia_dq_rules" not in items.queue_view_sql(store, ["core"])

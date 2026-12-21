@@ -575,37 +575,53 @@ class ReviewService:
         )
         return self.get(item_type, item_id)
 
-    def bulk_approve(self, item_type: str, item_ids: list[str], actor: Actor) -> BulkResult:
-        """Engineers only, and only items at or above ``bulk_approve_min_confidence`` (spec 8.4)."""
+    def bulk_approve(
+        self,
+        item_type: str,
+        item_ids: list[str],
+        actor: Actor,
+        progress: Callable[[BulkResult, int], None] | None = None,
+    ) -> BulkResult:
+        """Engineers only, and only items at or above ``bulk_approve_min_confidence`` (spec 8.4).
+        ``progress(res, total)`` is called before the first item and after each one, so a screen can show
+        how many are approved and how many are still to go."""
         res = BulkResult()
+        total = len(item_ids)
+        if progress:
+            progress(res, total)
         for iid in item_ids:
-            try:
-                row = self.get(item_type, iid)
-            except KeyError as e:
-                res.skipped[iid] = str(e)
-                continue
-            roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
-            if not roles & {Role.ENGINEER, Role.ADMIN}:
-                res.skipped[iid] = "bulk approve is for engineers"
-                access.record(
-                    self.store,
-                    actor,
-                    action="bulk_approve",
-                    required="engineer or admin",
-                    message=res.skipped[iid],
-                    entity_type=item_type,
-                    entity_id=iid,
-                )
-                continue
-            if item_type in NO_BULK:
-                res.skipped[iid] = f"{item_type} items are approved one at a time"
-                continue
-            if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
-                res.skipped[iid] = f"status {row['status']} / assigned to {row.get('assigned_role')}"
-                continue
-            if float(row["confidence"] or 0) < self.bulk_min_confidence:
-                res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
-                continue
-            self.approve(item_type, iid, actor, note="bulk approve")
-            res.approved.append(iid)
+            self._bulk_one(item_type, iid, actor, res)
+            if progress:
+                progress(res, total)
         return res
+
+    def _bulk_one(self, item_type: str, iid: str, actor: Actor, res: BulkResult) -> None:
+        try:
+            row = self.get(item_type, iid)
+        except KeyError as e:
+            res.skipped[iid] = str(e)
+            return
+        roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+        if not roles & {Role.ENGINEER, Role.ADMIN}:
+            res.skipped[iid] = "bulk approve is for engineers"
+            access.record(
+                self.store,
+                actor,
+                action="bulk_approve",
+                required="engineer or admin",
+                message=res.skipped[iid],
+                entity_type=item_type,
+                entity_id=iid,
+            )
+            return
+        if item_type in NO_BULK:
+            res.skipped[iid] = f"{item_type} items are approved one at a time"
+            return
+        if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
+            res.skipped[iid] = f"status {row['status']} / assigned to {row.get('assigned_role')}"
+            return
+        if float(row["confidence"] or 0) < self.bulk_min_confidence:
+            res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
+            return
+        self.approve(item_type, iid, actor, note="bulk approve")
+        res.approved.append(iid)
