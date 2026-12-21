@@ -222,8 +222,8 @@ nothing with the customer's data until the first two are done.
 When all four are done, the card disappears. That's the install finished.
 
 **What happens next:** GAIA looks at the chosen tables every night at 02:30 UTC, or straight away from
-**Run → Find and describe tables**. Its drafts then show up in the **Review queue** for people to approve.
-Add the customer's engineers and table owners in **Settings → People & roles**. The
+**Jobs → Find and describe tables**. Its drafts then show up in **To review** for people to approve.
+Add the customer's engineers and table owners in **Settings → People → Roles**. The
 [user guide](USER_GUIDE.md), also on the app's **Help** page, covers day-to-day use.
 
 ---
@@ -256,5 +256,5 @@ make fetch-release VERSION=v0.2.0
 make upgrade WHEEL=<the new .whl file it printed>
 ```
 
-Run it as the same person who did the install. Then an admin opens **Settings → Updates** in the app and
+Run it as the same person who did the install. Then an admin opens **Settings → Advanced → Updates** in the app and
 clicks **Apply update** if it asks.

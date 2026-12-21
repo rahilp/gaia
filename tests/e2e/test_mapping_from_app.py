@@ -96,7 +96,7 @@ def test_missing_target_schema_says_what_to_set(g) -> None:
     m = AppModel(g, ENGINEER)
     with pytest.raises(ValueError, match="Write mapped tables to"):
         m.target_location("customer")
-    with pytest.raises(ValueError, match="Settings → Mapping & KPIs"):
+    with pytest.raises(ValueError, match="Settings → Modules → Mapping and KPIs"):
         m.create_mapping_project("Customer 360", CUSTOMER_YAML, SOURCES)
     assert not m.mapping_projects() and not g.runtime.triggered
 

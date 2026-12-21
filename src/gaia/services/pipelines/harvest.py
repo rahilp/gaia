@@ -250,7 +250,7 @@ def _cost_cap(g: Gaia, spec: PipelineSpec, stats: HarvestStats, *, actor: str) -
                 + (f"; heaviest dataset: {heavy}" if heavy else "")
                 + "."
             ),
-            action="Run it less often, avoid full refreshes, or raise the cap in Settings → Pipelines.",
+            action="Run it less often, avoid full refreshes, or raise the cap in Settings → Modules → Pipelines.",
             detected=spent,
             baseline=cap,
         )

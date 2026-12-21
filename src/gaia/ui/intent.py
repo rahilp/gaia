@@ -182,7 +182,7 @@ def intent_panel(m: AppModel) -> None:
 def _no_tables(m: AppModel) -> None:
     """Say exactly what's missing before a goal can be planned, with the one button that fixes it."""
     if not m.g.cfg.scope.include:
-        st.caption("Nothing to plan yet. An admin chooses which schemas Gaia covers in Settings → Scope.")
+        st.caption("Nothing to plan yet. An admin chooses which schemas Gaia covers in Settings → Tables.")
         return
     running = {str(r["job"]) for r in m.running_jobs()}
     if running & {"gaia-core-discover", "gaia-core-profile"}:

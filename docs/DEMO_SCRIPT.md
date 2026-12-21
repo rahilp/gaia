@@ -49,7 +49,7 @@ All demo data lives in its own catalog, `gaia_demo`. It is dev-only and never pa
 | Revenue (`pos.txn_hdr`) | `SUM(AMT)` by order date · net of refunds · excluding tax · `SUM(AMT)` by invoice date | 30 · 20 · 12 · 8 (70 in all) |
 | Active Members (`crm.mbr_mstr`) | status `A` only · status `A` or `F` (frozen) | 15 · 8 |
 
-**Business domains** (Settings → Business owners)
+**Business domains** (Settings → People → Business owners)
 
 | Domain | Tables | Accountable owner | Stewards |
 |---|---|---|---|
@@ -88,7 +88,7 @@ SQL, a pipeline's code approval and its promotion, a full refresh's owner and en
 author of a hand-written KPI can't certify it. The auditor role is read only and can't be combined with any
 other role. A steward window is optional (Act 4, Act 5).
 
-**Presenting alone?** In **Settings → Pipelines**, turn off **A second engineer promotes to production** so you
+**Presenting alone?** In **Settings → Modules → Pipelines**, turn off **A second engineer promotes to production** so you
 can approve and promote yourself; each self-promotion is then listed under **Approval exceptions**, which you
 can show in Act 11. Business rules have no such switch: in Act 6, show the refusal and skip the row filter
 that uses the rule. Act 11 still needs the auditor login, or show the Audit page as yourself (admins see it too)
@@ -111,7 +111,7 @@ and say what the auditor sees.
    runs the grants and starts the app. 20 to 30 minutes on Free Edition. It refuses while a legal hold is on,
    so never turn on **Legal hold** in a demo.
 3. **Open the app as an admin.** Check the sidebar shows your name and the `admin` pill.
-4. **Give the other two logins their roles** in **Settings → People & roles → Grant a role** (a **Why** is
+4. **Give the other two logins their roles** in **Settings → People → Roles → Grant a role** (a **Why** is
    required; it goes in the audit log):
    - the second engineer: **Role** `engineer`, **Tables** `*`;
    - the auditor: **Role** `auditor`, **Tables** `*`. Pick a user with no other Gaia role who isn't in an
@@ -123,16 +123,16 @@ and say what the auditor sees.
    can grant both for you: add `ENGINEER=<second engineer>` and `AUDITOR=<auditor>` to `make demo-prep-dev`
    (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
    from this account." and the app opens on **Audit**.
-5. **Settings → Scope**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
-   script** and run it if the scope changed. **Settings → AI models → Test connection** must pass.
-6. **Settings → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
+5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Advanced → Grants → Download grant
+   script** and run it if the scope changed. **Settings → AI & privacy → Test connection** must pass.
+6. **Settings → Modules → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
    `gaia_demo.curated` and `gaia_demo.curated_prod`). For **How code reaches production**, *No Git: Gaia
    deploys after approval* is simplest for a demo. Pick a pull request mode only if a demo Git repository
    is set up. Leave **A second engineer promotes to production** on, unless you present alone (2.1).
-7. **Settings → Review & publishing → Publishing**: leave **Replace column comments someone else wrote** off.
+7. **Settings → Advanced → Review & publishing → Publishing**: leave **Replace column comments someone else wrote** off.
    The demo data has one comment Gaia didn't write (`erp.loc.LOC_NM`, "Store name"), and Act 5 shows Gaia
    keeping it. Leave **Replace table comments Gaia didn't write** (under **Table descriptions**) off too.
-8. **Settings → Business owners**: check the three domains. Leave the **Members** domain out if you want
+8. **Settings → People → Business owners**: check the three domains. Leave the **Members** domain out if you want
    to add it live in Act 5.
 
 ### 2.3 Jobs to run in advance
@@ -157,18 +157,18 @@ After a failure, read the step's message in the job output, fix the cause and re
 Never run it on a customer install (D-153).
 
 The table below is what it does, and the manual fallback: each job takes a few minutes on serverless (longer
-on Free Edition), so run these before the audience arrives. Start them from **Run → Run now** unless noted.
+on Free Edition), so run these before the audience arrives. Start them from **Jobs → Run now** unless noted.
 Wait for each to show *Finished* on Home → Activity.
 
 | # | Step | What | Where | Why |
 |---|---|---|---|---|
 | 1 | `describe` | **Find and describe tables** | Run | Profiles every table and drafts all column meanings, table names and table descriptions (its last task drafts them). Leave them **unapproved**: Act 4 approves them live. |
 | 2 | `dq_draft` | **Draft quality rules** | Run | Drafts the rules with a dry run each. |
-| 3 | `dq_approve` | Approve the quality rules for `crm.mbr_addr`, `crm.mbr_mstr` and `erp.loc` | Review queue → **What to review**: Quality rules → **Find a table**: `mbr_addr` → **Approve all *N* confident quality rules**, then approve the rest of that table by hand. Repeat for `mbr_mstr` and `erp.loc`. | Leaves the `pos.*` and `erp.cust` rules for Act 7. |
+| 3 | `dq_approve` | Approve the quality rules for `crm.mbr_addr`, `crm.mbr_mstr` and `erp.loc` | To review → **What to review**: Quality rules → **Find a table**: `mbr_addr` → **Approve all *N***, then approve the rest of that table by hand. Repeat for `mbr_mstr` and `erp.loc`. | Leaves the `pos.*` and `erp.cust` rules for Act 7. |
 | 4 | `dq_baseline` | **Run approved rules** three times | Data quality → Run checks | Builds the baseline the anomaly check needs (three runs minimum). |
 | 5 | `zip_anomaly`, `dq_after` | Plant the ZIP anomaly, then **Run approved rules** once more | SQL editor, then Data quality | Opens the incident "Blanks in ZIP Code jumped from 1% to 20%". SQL below. |
 | 6 | `kpi_find` | **Find KPIs** | Run | Finds the two KPIs and their versions. |
-| 7 | `kpi_certify` | Certify **Active Members** v1 only | KPI library → Choose official versions → **Certify** | A metric view is already published when you reach Act 9. Leave **Revenue** for live. As an admin you stand in for the owner, so it is flagged under Approval exceptions: fine, Act 11 shows it (scripted: under `demo-prep-admin@gaia.demo`). |
+| 7 | `kpi_certify` | Certify **Active Members** v1 only | KPIs → Choose official versions → **Certify** | A metric view is already published when you reach Act 9. Leave **Revenue** for live. As an admin you stand in for the owner, so it is flagged under Approval exceptions: fine, Act 11 shows it (scripted: under `demo-prep-admin@gaia.demo`). |
 | 8 | `order_build` | Create and build the `crunchy_order` project | Mapping (see 2.4) | A built table with its reconciliation and mapping document, ready to show. |
 | 9 | `customer_projects` | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fan-out join, the union with precedence and the reference table wait for live decisions. |
 | 10 | `pipe_draft` | **Draft pipelines** | Run, after step 8's code is approved | The *Sales & Finance* and *Landing* pipelines appear. |
@@ -216,7 +216,7 @@ per act; the clicks below still confirm the app shows it.
 - [ ] Home loads. The headline reads "*N* decisions are waiting".
 - [ ] Home → Activity shows the jobs above as *Finished*, none *Failed*.
 - [ ] Data quality → Fix what fails shows the ZIP incident.
-- [ ] KPI library → Publish shows Active Members published.
+- [ ] KPIs → Publish shows Active Members published.
 - [ ] Mapping → Approve and build shows `order` built.
 - [ ] Pipelines → *Sales & Finance* → Test in dev shows "In dev: this version" (2.3 step 11).
 - [ ] No masking banner at the top of the page (masking is on).
@@ -305,7 +305,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 
 **Clicks**
 1. Open **Home**.
-2. Point at the **Command center**, then the four module tiles, then **Your next move**.
+2. Point at the card at the top (**N things need you**), then **Where things stand**, then open **Numbers and activity**.
 
 **Say**
 > "Crunchy Fit has three source systems and a second ERP from an acquisition. The column names are
@@ -314,18 +314,17 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 > in their catalog yet. Every one of these is waiting for a person."
 
 **They see**
-- The headline "*N* decisions are waiting", for example 122 on the local demo.
-- "*X* tables in scope · *Y* columns described · *Z* open incidents".
-- Gauges: **Data health**, **Meanings approved** (0%), **Decisions** with a bar per module, **AI budget
+- The headline "*N* things need you", with one line and one button for each.
+- Under **Numbers and activity**, gauges: **Data health**, **Meanings approved** (0%), **Decisions** with a bar per module, **AI budget
   this month**.
-- Module tiles marked **Needs you** or **Not started**.
-- **Your next move**: *Review meanings*, with **Go to Column meanings**.
+- One tile per module saying where it stands.
+- A row like *Review 89 drafts* with one **Review** button that opens the right step.
 
 **Wow.** "0% approved" next to a full set of drafts. The AI did the work; the decision is still theirs.
 
 **Questions**
 - *Where does this run?* Inside your own Databricks workspace, as an app and jobs. Data stays there.
-  Model calls go only to the serving endpoints you name in Settings → AI models.
+  Model calls go only to the serving endpoints you name in Settings → AI & privacy.
 - *Which model?* Whichever endpoints you approve. GAIA logs every call with tokens and cost.
 
 **If it fails.** Home shows "Gaia hasn't found your tables yet": discovery didn't run. Switch to the local
@@ -385,10 +384,10 @@ meanings, which you edit before anything exists.
 **Goal.** Show what GAIA learned about each table: profile, owners, meanings, table names and descriptions.
 
 **Clicks**
-1. **Tables** (under Browse). Pick `gaia_demo.crm.mbr_mstr`.
+1. **Tables**. Pick `gaia_demo.crm.mbr_mstr`.
 2. Show **Business owner**, **Catalog owner**, **Rows**, **Profiled**, the **Description** card (an AI
    suggestion, not approved yet: Act 4 approves one), then **Columns**, **Lineage**, **Rules**.
-3. **Column meanings** → step 2 **Find and describe**: show the last run and **Find and describe tables**.
+3. **Meanings** → step 2 **Find and describe**: show the last run and **Find and describe tables**.
 4. Step 3 **Review meanings**: show the first table-name card (**Members**) and a few column cards.
 
 **Say**
@@ -401,7 +400,7 @@ meanings, which you edit before anything exists.
 **They see**
 - `crm.mbr_mstr`: business owner *Priya Shah, VP Member Experience*, about 2,000 rows.
 - Table names: Members, Member Addresses, Transactions, Transaction Details, Locations, Customers.
-- Column cards like **Email** · `C_EML · crm.mbr_mstr` · "92% confident" · "Personal data: Likely".
+- Column cards like **Email** · `C_EML · crm.mbr_mstr` · **Sure** · "Personal data: Likely".
 
 **Wow.** `C_EML` becomes *Email*, flagged as personal data, with "aliased as email in 6 queries" as the
 evidence. GAIA learns from how people already use the data.
@@ -424,20 +423,19 @@ evidence. GAIA learns from how people already use the data.
 approve a table description that becomes the Unity Catalog table comment.
 
 **Clicks**
-1. **Column meanings → Review meanings**. Press **Approve all *N* confident column meanings**. Point at
-   "Confident means 90% or more. Approvals are logged and can be changed later." The same row has buttons
-   for confident table names and table descriptions; leave those.
+1. **Meanings → Review meanings**. Press **Approve all *N*** beside **Gaia is sure about …**. Point at
+   "90% confident or more", and at **… need a closer look** underneath: GAIA sorted the pile first.
 2. Find **Line Order Date** (`DT1 · pos.txn_dtl`). Press **Details**.
-3. On **Review item**, walk down: **Proposal**, **Why**, **Evidence**, **Sample values (masked)**.
-   Press **Approve**.
+3. On **Review item**, walk down: **Proposal**, **Why**, then open **Evidence** for the masked samples.
+   Press **Approve**. The next item opens by itself.
 4. Open **Home Location** (`HM_LOC_NO · crm.mbr_mstr`) → **Edit and approve**. Change the meaning to
    *Home Club* → **Save and approve**.
 5. Open any meaning you disagree with → **Reject** → type a reason → **Reject item**.
-6. **Review queue**. **Waiting for**: *Business owners*. Open **Customer Status** (`STATUS · erp.cust`).
+6. **To review**. **Filters** → **Waiting for**: *Business owners*. Open **Customer Status** (`STATUS · erp.cust`).
 7. Show the 40% confidence, **Waiting for the business owner**, **Business owner** *Elena Ruiz, COO*,
    and the question "What does STATUS on gaia_demo.erp.cust mean, and what do the values A, I, F, P
    stand for?".
-8. Open **Owner / reassign**. Show **Who decides**, **Reassign** and **Add question**. Close it.
+8. Open **Ask someone else**. Show **Who decides**, **Reassign** and **Add question**. Close it.
 9. Tick **Elena Ruiz, COO agreed outside Gaia**. **Who agreed** is filled in. Pick **How**: *email*. Type
    **Evidence**: *Email from Elena Ruiz, Dec 18*. (Approve stays greyed out until who and evidence are
    filled in.) Then **Edit and approve**: *Customer status: A active, I inactive, F frozen, P pending* →
@@ -473,7 +471,7 @@ approve a table description that becomes the Unity Catalog table comment.
 "aha" on `DT1`.
 
 **Questions**
-- *Who can approve what?* Roles in **Settings → People & roles**: admin, engineer, owner, per table, and a
+- *Who can approve what?* Roles in **Settings → People → Roles**: admin, engineer, owner, per table, and a
   read-only auditor. Owners only see items for their tables.
 - *Can someone approve their own AI draft in bulk?* Only engineers and admins get bulk approve, only
   above the confidence bar, and every approval is logged.
@@ -482,7 +480,7 @@ approve a table description that becomes the Unity Catalog table comment.
   `DT1` and the table comment in Catalog Explorer now or at the end of Act 5.
 - *We already wrote comments on some tables. Will GAIA overwrite them?* No. On first publish GAIA keeps a
   column or table comment it didn't write; the item stays approved in GAIA and the decision is logged. An
-  admin can allow replacing them in **Settings → Review & publishing** (**Replace column comments someone
+  admin can allow replacing them in **Settings → Advanced → Review & publishing** (**Replace column comments someone
   else wrote**; for tables, **Replace table comments Gaia didn't write**). Act 5 shows one kept.
 - *Does the model see table values for the description?* No: names, meanings, row counts, keys, lineage and
   null and unique ratios. No sample values, no min or max.
@@ -501,14 +499,14 @@ approve a table description that becomes the Unity Catalog table comment.
 **Goal.** Show that approvals become a shared vocabulary, owned by named people.
 
 **Clicks**
-1. **Glossary** (under Define). Search *member*. Filter **Show**: *Column meaning*.
+1. **Definitions → Glossary**. Search *member*. Filter **Show**: *Column meaning*.
 2. Show **Add or change a term** and **Import a CSV**. The CSV needs `term` and `definition` columns, and
    can add `synonyms` (separated by `;`) and `owner`. A term already there is replaced. Sample:
    ```csv
    term,definition,synonyms,owner
    Home Club,The club a member joined at and visits most,home location;home gym,Priya Shah
    ```
-3. **Settings → Business owners**. Show the domains, their tables, the accountable owner and stewards.
+3. **Settings → People → Business owners**. Show the domains, their tables, the accountable owner and stewards.
 4. Optional: add the **Members** domain live (`gaia_demo.crm.*`, *Priya Shah, VP Member Experience*,
    stewards) → **Save domains**. Show that waiting decisions move to the new stewards.
 5. Switch to Catalog Explorer: `gaia_demo.pos.txn_dtl`. The table comment is the description you approved
@@ -536,14 +534,14 @@ space sees them, and the one comment the customer wrote is untouched.
 - *Can we import our existing glossary?* Yes, **Import a CSV** (`term`, `definition`, optional `synonyms`
   and `owner`). Every import is audited with the definitions it replaced.
 - *Why didn't it replace "Store name"?* A comment someone else wrote is kept on first publish. An admin can
-  turn on **Replace column comments someone else wrote** in **Settings → Review & publishing**.
+  turn on **Replace column comments someone else wrote** in **Settings → Advanced → Review & publishing**.
 - *What if the owner is away?* Stewards can be a group, so work doesn't stop.
 
 **If it fails**
 - Glossary empty: no meanings approved yet. Approve two or three in Act 4 first.
 - `LOC_NM` shows GAIA's meaning: its meaning wasn't approved in Act 4 (press **Approve** on it), or someone
   turned on **Replace column comments someone else wrote**. Skip step 6.
-- The table comment isn't there yet: **Column meanings → Publish to the catalog → Publish now**.
+- The table comment isn't there yet: **Meanings → Publish to the catalog → Publish now**.
 
 ---
 
@@ -583,9 +581,9 @@ producing a signed-off mapping document.
 10. Press **Prepare the mapping document** → **Download Excel**. Open it.
 
 *Business rules and impact*
-11. **Business rules** (under Define) → **Find in query history** → **Find repeated logic**. GAIA
+11. **Definitions → Business rules** → **Find in query history** → **Find repeated logic**. GAIA
     drafts rules from the two filters analysts keep writing on member status.
-12. Or **Add a rule**: Name *Active member*, Kind **Classification**, Statement *Members with status A or
+12. Or **Write one yourself**: Name *Active member*, Kind **Classification**, Statement *Members with status A or
     F count as active.*, SQL `{status} IN ('A', 'F')`, Input `status` → *Member status* →
     `gaia_demo.crm.mbr_mstr.MBR_STS_CD` → **Propose the rule**.
 13. Show the card: two halves, owner approves the statement, engineer approves the SQL. Press **Approve
@@ -663,7 +661,7 @@ incident.
 4. **Reject** "Customer Code is one of the 3 values seen today." (`CD2 · erp.cust`) with the reason
    *We don't know what CD2 means yet; the owner hasn't answered.* The real model's wording may differ: pick
    any rule that only restates today's values.
-5. **Approve all *N* confident quality rules**.
+5. **Approve all *N***.
 6. Step 3 **Run checks** → **Run approved rules**. (Results for the other tables are already there.)
 7. Step 4 **Fix what fails**: scores, failing rules, then the incident
    *"Open · crm.mbr_addr: Blanks in ZIP Code jumped from 1% to 20%"*. Expand it: **Likely cause**,
@@ -752,7 +750,7 @@ an approval.
 - *Who can deploy?* The app approves; the `gaia-pipe-act` job carries it out as the person who asked.
   **Approved actions** lists each one and its result. The engineer who approved the code can't promote it.
 - *We're a one-engineer team.* An admin turns off **A second engineer promotes to production** in
-  **Settings → Pipelines**. Each self-promotion is then listed under **Approval exceptions**.
+  **Settings → Modules → Pipelines**. Each self-promotion is then listed under **Approval exceptions**.
 - *What if someone edits the pipeline by hand?* **Check deployed pipeline code** finds it. You choose
   **Restore the approved code** or **Keep the edit**. (Stretch topic.)
 - *Cost?* Alerts at 80% and 100% of the monthly cap. GAIA never stops a pipeline over cost.
@@ -771,7 +769,7 @@ an approval.
 **Goal.** Show GAIA finding conflicting definitions, the owner certifying, and a published metric view.
 
 **Clicks**
-1. **KPI library → Choose official versions**. Read the **Revenue** summary aloud.
+1. **KPIs → Choose official versions**. Read the **Revenue** summary aloud.
 2. In **Certify which versions**, pick **v1** and **v2**. Name them *Gross revenue* and *Net revenue*.
    Definition for v2: *Transaction amount minus refunds, by order date.* → **Certify**. Certifying is the
    owner's call; as an admin you stand in, and GAIA flags it as an admin decision for the owner (Act 11).
@@ -783,7 +781,7 @@ an approval.
 6. Step 4 **Publish**: **Published** (Active Members, already there) and **Waiting to publish** (Revenue).
    Press **Publish now**.
 7. In Databricks, open the metric view `gaia_demo.metrics.txn_hdr_metrics` (or the schema set in
-   Settings → Mapping & KPIs).
+   Settings → Modules → Mapping and KPIs).
 
 **Say**
 > "Seventy queries call something revenue. Thirty sum the amount by order date. Twenty take off refunds.
@@ -802,14 +800,14 @@ an approval.
 
 **Questions**
 - *Power BI and Tableau?* KPI discovery also reads AI/BI dashboards, Power BI and Tableau when turned on
-  in **Settings → Mapping & KPIs**.
+  in **Settings → Modules → Mapping and KPIs**.
 - *What if someone edits the metric view in Databricks?* GAIA flags it and sends it back for review.
 - *What if it's not really a KPI?* **Not a KPI**, with a reason. **Turned down** lists them to reopen.
 - *Can someone write a KPI and certify it themselves?* No. GAIA refuses the author and logs the attempt.
 
 **If it fails**
 - No KPIs found: query history is hidden from GAIA or redacted. On Free Edition, check **Settings →
-  Scope → Query history table** is `gaia_demo.raw.query_history`.
+  Advanced → Reading data → Query history table** is `gaia_demo.raw.query_history`.
 - Listed under **Couldn't publish**: the step says why in one sentence. Use **Fix and publish again**. Show Active
   Members, published yesterday.
 
@@ -914,8 +912,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 - *Who saw a member's data?* **Data views**: person, item, columns, masked or not, and whether masking was
   off at the time. GAIA reads data as its own service principal, so Databricks' own logs show the app;
   GAIA's log names the person.
-- *Can masking be turned off?* Only by an admin, with a reason and a time limit (**Settings → Privacy &
-  audit → Masking**). Every page shows a banner until it turns back on, by hand or at the time limit, and
+- *Can masking be turned off?* Only by an admin, with a reason and a time limit (**Settings → AI & privacy → Privacy → Masking**). Every page shows a banner until it turns back on, by hand or at the time limit, and
   every window is listed under **Integrity**. (Stretch topic.)
 - *Can an admin make themselves an auditor, or approve their own work?* No. An admin can't grant themselves
   a role, an auditor can't hold any other role, and the same person can't give both halves of a rule, a
@@ -925,7 +922,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   **Download everything (zip)**, every source as files plus `manifest.json` with each file's sha256. It is
   logged like any export. GAIA's own app logs are in a table for your SIEM.
 - *Retention?* Six years for audit, AI-call, run and settings history. **Legal hold** in **Settings →
-  Privacy & audit** keeps everything.
+  Advanced → Audit & logs** keeps everything.
 - *Is GAIA's own schema PHI?* Treat it as such: it holds masked samples and query text. The grant script
   limits reads to GAIA, the audit admin group and named data viewers. Auditors get no direct table access;
   they read through the app, which withholds values and logs the view.
@@ -959,7 +956,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 
 **Next steps to propose**
 1. Pick the pilot domain and its accountable owner.
-2. Workspace prerequisites: grants (from **Settings → Grants**), model endpoints, query history access, and
+2. Workspace prerequisites: grants (from **Settings → Advanced → Grants**), model endpoints, query history access, and
    who holds the admin and auditor roles.
 3. Install (about a day), then a weekly review rhythm with the stewards.
 4. Agree success measures: share of columns approved, rules running, time to a reconciled target, KPIs
@@ -973,15 +970,15 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 
 | Act | Screen → step | Press |
 |---|---|---|
-| 1 | Home | (point) **Go to Column meanings** |
+| 1 | Home | (point) the first **Review** button |
 | 2 | Home goal box | `/build … @crm.mbr_mstr … @erp.cust` → **Plan it** → **Start a mapping project** → **Draft the columns with AI** |
 | 3 | Tables → `crm.mbr_mstr`; Column meanings → Find and describe | — |
-| 4 | Column meanings → Review meanings; Tables → `pos.txn_dtl` | **Approve all *N* confident column meanings** → `DT1` **Details** → **Approve** → `HM_LOC_NO` **Edit and approve** → **Reject** → Review queue, *Business owners* → `STATUS` → **Owner / reassign** → "agreed outside Gaia" (**How**: email, **Evidence**) → **Edit and approve** → **History** → Description card → **Accept** |
-| 5 | Glossary; Settings → Business owners; Catalog Explorer | **Import a CSV** (show) → **Save domains** → `txn_dtl` table comment, `DT1`, `erp.loc.LOC_NM` kept |
+| 4 | Meanings → Review meanings; Tables → `pos.txn_dtl` | **Approve all *N*** → `DT1` **Details** → **Approve** → `HM_LOC_NO` **Edit and approve** → **Reject** → To review, *Business owners* → `STATUS` → **Ask someone else** → "agreed outside Gaia" (**How**: email, **Evidence**) → **Edit and approve** → **History** → Description card → **Accept** |
+| 5 | Glossary; Settings → People → Business owners; Catalog Explorer | **Import a CSV** (show) → **Save domains** → `txn_dtl` table comment, `DT1`, `erp.loc.LOC_NM` kept |
 | 6 | Mapping: `customer_account` → `customer_master` → `crunchy_customer` → `crunchy_order`; Business rules | **Only join cust_addr rows where ADDR_TYPE = 'PRI'** → approve precedence → **Prepare the mapping document** → **Download Excel** → **Find repeated logic** / **Propose the rule** → **Approve the statement** → **Approve the SQL** (refused) → second engineer: **Approve the SQL** → **Add a row filter** |
 | 7 | Data quality → Review rules → Run checks → Fix what fails | **Approve** / **Reject** → **Run approved rules** → **Acknowledge** → **Assign** → **Download as DQX checks** |
 | 8 | Pipelines → *Sales & Finance* | tabs → **Approve and deploy to prod** (code approved by the second engineer) → Run and watch |
-| 9 | KPI library → Choose official versions → Publish | v1 + v2 → **Certify** → **Publish now** |
+| 9 | KPIs → Choose official versions → Publish | v1 + v2 → **Certify** → **Publish now** |
 | 10 | Settings | **Test connection**, **Download grant script**, History |
 | 11 | Auditor window: Audit | **Show**: Approval exceptions → Refusals → Changes (**Download CSV**) → Exports → AI calls → **Open an item** `STATUS` → **Evidence pack (zip)** → Integrity |
 
@@ -1109,13 +1106,13 @@ $G app                               # http://localhost:8501
   engineer") or a stewards group (owner). This picker is for local demos only, and every row it writes is
   marked `local_unverified`.
 - For Act 11, as the admin grant `auditor` (**Tables** `*`) to a new name such as
-  `auditor@crunchyfit.example` in **Settings → People & roles**, then pick it in **Principal**.
+  `auditor@crunchyfit.example` in **Settings → People → Roles**, then pick it in **Principal**.
 - Audit locally: `$G audit-verify` checks and seals (rows younger than 6 hours aren't sealed, so a fresh
   setup shows few or no seals), `$G audit archive --as gaia-admin@insightglobal.example` runs the daily
   archive, and `$G audit export --out .gaia/audit_export --as gaia-admin@insightglobal.example` writes every
   source plus `manifest.json` (the stretch topic in Act 11).
 - The local scope covers crm, pos and erp. For Act 6's two-ERP story, add `gaia_demo.erp2.*` in
-  **Settings → Scope**, then run `$G discover && $G profile && $G infer` again.
+  **Settings → Tables**, then run `$G discover && $G profile && $G infer` again.
 - Job buttons and their commands: **Find and describe tables** → `discover`, `profile`, `infer`;
   **Draft quality rules** → `dq-draft`; **Run approved rules** → `dq-run` then `dq-monitor`; **Propose
   mappings** → `map-propose`; **Generate code** → `map-codegen`; **Find KPIs** → `kpi-discover`;

@@ -169,7 +169,8 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
         assert not at.error, (name, [e.value for e in at.error])
     home = AppTest.from_function(_screen, args=("Home",), default_timeout=180).run()
     panel = " ".join(str(e.proto) for e in home.get("html"))
-    assert "Command center" in panel or "COMMAND CENTER" in panel.upper()
+    top = " ".join(x.value for x in home.markdown)
+    assert any(x in top for x in ("need you", "needs you", "all caught up"))
     assert "Data health" in panel and "Decisions" in panel
     item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
     item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
@@ -268,17 +269,16 @@ def test_guided_steps_follow_the_work(demo) -> None:
 
 
 def test_navigation_groups_follow_the_engagement_order() -> None:
-    """D-096: every screen once, grouped by what people do, Build in engagement order, Review item hidden."""
-    from gaia.ui import theme
-    from gaia.ui.screens import NAV, SCREEN_FNS
+    """D-170: every screen once, in three groups, Build in engagement order (D-096), Review item off the menu."""
+    from gaia.ui.screens import NAV, OFF_MENU, SCREEN_FNS
 
-    assert list(NAV) == ["Overview", "Work", "Define", "Build", "Browse", "Admin"]
+    assert list(NAV) == ["", "Build", "Manage"]
     names = [n for pages in NAV.values() for n, _ in pages]
     assert sorted(names) == sorted(SCREEN_FNS) and len(names) == len(set(names))
     assert [n for n, _ in NAV["Build"]] == [
         "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
     ]  # fmt: skip
-    assert 'a[href$="/review-item"]' in theme.CSS
+    assert {"Review item", "Glossary"} == OFF_MENU
 
 
 def _main() -> None:
@@ -338,5 +338,5 @@ def test_home_tells_admins_about_a_pending_update(demo, tmp_path, monkeypatch, c
     at.session_state["act_as"] = cfg.roles[0].principal
     at.run()
     assert not at.exception, at.exception
-    assert any("Settings → Updates" in i.value for i in at.info)
+    assert any("Settings → Advanced → Updates" in i.value for i in at.info)
     screens._gaia.clear()

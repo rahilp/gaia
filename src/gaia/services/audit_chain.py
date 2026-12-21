@@ -868,7 +868,7 @@ def stuck_runs(store: StateStore, *, now: datetime, timeout: timedelta) -> list[
             str(r["run_id"]),
             "running",
             f"{r.get('job')} run {r['run_id']} has been running since {_ts(r.get('started_at'))}: it probably "
-            "stopped. Cancel it on the Run screen.",
+            "stopped. Cancel it on the Jobs screen.",
         )
         for r in store.select("gaia_runs", {"status": "running"})
         if _ts(r.get("started_at")) and _ts(r.get("started_at")) < cutoff

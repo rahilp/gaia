@@ -71,7 +71,7 @@ On Databricks: copy `platforms/databricks/config/install.example.yaml`, fill it 
 `make install-check ANSWERS=<file>` and `make install ANSWERS=<file>` (it pauses once for the customer's
 admin to run the grant file). It deploys Core, the app and every module, and runs Core setup. **Everything after
 install is in the app**: turning modules on, applying updates, secret values, job schedules, grants and the audit
-checks. The only command-line steps left are rare admin ones: deploying new code (`git pull && make upgrade`, then Settings → Updates), moving jobs to a service principal, removing the bundles entirely, deleting an archive after 6 years, sealing without checking (expert use) and checking an archive kept outside a volume. The
+checks. The only command-line steps left are rare admin ones: deploying new code (`git pull && make upgrade`, then Settings → Advanced → Updates), moving jobs to a service principal, removing the bundles entirely, deleting an archive after 6 years, sealing without checking (expert use) and checking an archive kept outside a volume. The
 [install guide](docs/INSTALL_DATABRICKS.md) has the decision checklist, what the admin runs, upgrades and
 troubleshooting.
 
@@ -97,7 +97,7 @@ be added later without touching it. A test enforces this.
 ## Data and model calls
 
 - GAIA runs inside the customer's workspace; model calls go only to the model serving endpoints set at install
-  (`llm.chat_endpoint`, `llm.embed_endpoint`; an admin can change them in Settings → AI models, audited). Customers list those endpoints and where they
+  (`llm.chat_endpoint`, `llm.embed_endpoint`; an admin can change them in Settings → AI & privacy, audited). Customers list those endpoints and where they
   are hosted for their security review.
 - Before any model call, values in PII-tagged or personal-looking columns (names, addresses, emails,
   phones, ZIP, city) and values that look like emails, phones, SSNs or card numbers are replaced by their

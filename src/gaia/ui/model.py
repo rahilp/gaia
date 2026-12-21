@@ -67,16 +67,55 @@ MODULE_SCREENS = {
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
+# Home's to-do list (D-170): what each module puts in front of a person, and the step that opens it.
+REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "core": (
+        ("column_meaning", "column meaning"),
+        ("table_meaning", "table name"),
+        ("table_description", "table description"),
+    ),
+    "quality": (("dq_rule", "quality rule"),),
+    "mapping": (
+        ("mapping", "column mapping"),
+        ("map_join", "join"),
+        ("map_branch", "source"),
+        ("map_filter", "row filter"),
+        ("map_aggregation", "roll-up"),
+        ("map_precedence", "source order"),
+        ("ref_table", "code list"),
+    ),
+    "pipelines": (
+        ("pipeline_artifact", "pipeline"),
+        ("pipeline_expectation", "pipeline check"),
+        ("pipeline_source", "pipeline source"),
+        ("pipeline", "pipeline setup"),
+    ),
+    "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
+}
+REVIEW_STEP = {"semantics": "choose"}
+# Steps only a person can take when nothing waits for review. The others are Gaia's own jobs.
+PERSON_STEPS = {
+    "core": ("scope", "sync"),
+    "quality": ("fix",),
+    "mapping": ("project", "build"),
+    "pipelines": ("dev", "release"),
+    "semantics": ("choose",),
+}
+CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
 CORE_SETUP_JOB = "gaia-core-setup"
 MODULES = ("quality", "mapping", "semantics", "pipelines")
 
 
 # What a module needs set before it's turned on: (setting path, where it is in Settings).
 TARGET_SETTING = {
-    "mapping": ("mapping.target_schema", "Mapping → Write mapped tables to"),
-    "semantics": ("semantics.metric_view_schema", "KPIs → Publish metric views to"),
-    "pipelines": ("pipelines.prod_schema", "Pipelines → Production tables go to"),
+    "mapping": ("mapping.target_schema", "Modules → Mapping and KPIs → Write mapped tables to"),
+    "semantics": ("semantics.metric_view_schema", "Modules → Mapping and KPIs → Publish metric views to"),
+    "pipelines": ("pipelines.prod_schema", "Modules → Pipelines → Production tables go to"),
 }
+
+
+def _n(n: int, one: str) -> str:
+    return f"{n:,} {one}{'' if n == 1 else 's'}"
 
 
 _WILD = re.compile(r"[*?\[\]]")
@@ -183,7 +222,7 @@ class Step:
 
 @dataclass(frozen=True)
 class RunnableJob:
-    """A Gaia job people start from the app (the Run screen and buttons on module screens)."""
+    """A Gaia job people start from the app (the Jobs screen and buttons on module screens)."""
 
     job: str
     module: str
@@ -212,7 +251,7 @@ def publish_reason(error: str) -> str:
     if measure:
         return f"Databricks couldn't read the calculation for “{measure.group(1).replace('_', ' ')}” ({text}). Fix it below."
     if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
-        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
+        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Advanced → Grants."
     if error.startswith("metric view returns"):
         return f"The published view gives a different number than the certified calculation: {error}."
     return text[:300]
@@ -467,6 +506,7 @@ C = TypeVar("C")
 # Every public AppModel method that changes something: refused for auditors, who are read-only (D-144).
 WRITE_ACTIONS = frozenset(
     {
+        "start_due_drafts",
         "approve",
         "reject",
         "change_item",
@@ -534,6 +574,9 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "due_drafts",
+        "needs_you",
+        "next_waiting",
         "approval_exceptions",
         "approved_names",
         "archive_manifests",
@@ -827,6 +870,7 @@ class AppModel:
             ("core", "Meanings", "Column meanings"),
             ("quality", "Data quality", "Quality"),
             ("mapping", "Mapping", "Mapping workbench"),
+            ("pipelines", "Pipelines", "Pipelines"),
             ("semantics", "KPIs", "KPI library"),
         ):
             if key not in installed:
@@ -836,14 +880,17 @@ class AppModel:
                 continue
             steps = self.steps(key)
             todo = next((s for s in steps if not s.done), None)
-            failed = any(r["status"] == "failed" for r in runs[:5] if str(r.get("module") or "") == key) or (
-                key == "quality" and h.get("open_incidents", 0) > 0
-            )
+            latest_runs: dict[str, str] = {}  # newest first: a job that has worked since isn't broken
+            for r in runs:
+                if str(r.get("module") or "") == key:
+                    latest_runs.setdefault(str(r["job"]), str(r["status"]))
+            broken = "failed" in latest_runs.values()
+            failed = broken or (key == "quality" and h.get("open_incidents", 0) > 0)
             state = (
                 "alert" if failed else "ok" if todo is None else "idle" if todo is steps[0] else "attention"
             )
             line = (
-                f"{h.get('open_incidents', 0)} open incidents"
+                f"{_n(h['open_incidents'], 'problem')} to look at"
                 if key == "quality" and h.get("open_incidents")
                 else "Last job failed"
                 if failed
@@ -852,8 +899,9 @@ class AppModel:
                 else f"{todo.title} · {todo.status}"
             )
             modules.append(
-                {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo}
-            )
+                {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
+                 "failed_job": broken}
+            )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
         return {
@@ -869,6 +917,146 @@ class AppModel:
             "modules": modules,
             "next": nxt,
         }
+
+    # -- What needs a person, and what Gaia starts itself (D-170) ----------------------------------
+    def needs_you(self, command: dict[str, Any]) -> list[dict[str, Any]]:
+        """Home's to-do list for this person, most urgent first: one line per thing, each with one screen to
+        open. Work Gaia does on its own (its jobs, publishing) is left out."""
+        out: list[dict[str, Any]] = []
+
+        def add(rank: int, title: str, detail: str, screen: str, button: str, **ctx: Any) -> None:
+            out.append(
+                {
+                    "rank": rank,
+                    "title": title,
+                    "detail": detail,
+                    "screen": screen,
+                    "button": button,
+                    "ctx": ctx,
+                }
+            )
+
+        mine = int(command.get("assigned_to_me") or 0)
+        if mine:
+            add(
+                1,
+                f"{_n(mine, 'decision')} only you can make",
+                "Sent to you by name.",
+                "Review queue",
+                "Decide",
+            )
+        if not self.can_run_jobs():
+            return out
+        for mod in command["modules"]:
+            step, key, screen, name = mod.get("step"), mod["key"], mod["screen"], mod["name"]
+            if mod["state"] == "off":
+                continue
+            if key == "quality" and command.get("open_incidents"):
+                n = int(command["open_incidents"])
+                add(0, f"{_n(n, 'data quality problem')} to look at", "Gaia noted a likely cause and what to do about it.", screen,
+                    "Look", module=key, step="fix")  # fmt: skip
+            if mod.get("failed_job"):
+                add(0, f"A {name} job failed", "Open Jobs to see why and run it again.", "Run", "See why")
+            counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
+            waiting = [(c["waiting"], c["high"], one) for c, one in counts if c["waiting"]]
+            if waiting:
+                total = sum(n for n, _, _ in waiting)
+                sure = sum(h for _, h, _ in waiting)
+                title = "Review " + _n(total, waiting[0][2] if len(waiting) == 1 else "draft")
+                add(
+                    2,
+                    title,
+                    f"{name} · Gaia is sure about {sure:,} of them, so those take one click."
+                    if sure
+                    else f"{name} · These need a closer look.",
+                    screen,
+                    "Review",
+                    module=key,
+                    step=REVIEW_STEP.get(key, "review"),
+                )
+            elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
+                add(3, step.title, f"{name} · {step.status}", screen, "Open", module=key, step=step.key)
+        return sorted(out, key=lambda x: x["rank"])
+
+    def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
+        """Drafting jobs whose inputs are ready and that have never run: (key, job, params). Drafts only;
+        nothing here approves, builds, deploys or publishes."""
+        cfg, s = self.g.cfg, self.g.store
+        if not (cfg.llm.models_approved and cfg.privacy.phi_store_acknowledged and cfg.scope.include):
+            return []
+        mods = set(self.installed())
+        known = bool(s.select("gaia_assets", {"in_scope": True}, limit=1))
+        due: list[tuple[str, str, dict[str, str] | None]] = []
+
+        def first(job: str, needed: bool) -> None:
+            if needed and self.last_run(job) is None:
+                due.append((job, job, None))
+
+        first("gaia-core-discover", not known)
+        if not known:
+            return due
+        if "quality" in mods and self.item_counts("column_meaning")["total"]:
+            first("gaia-dq-draft", not self.item_counts("dq_rule")["total"])
+        if "semantics" in mods:
+            first("gaia-kpi-discover", not self.item_counts("kpi_candidate")["total"])
+        if "mapping" in mods:
+            for p in self.mapping_projects():
+                if p.get("status") == "archived":
+                    continue
+                pid = str(p["project_id"])
+                where = {"project_id": pid, "is_current": True}
+                rows = [r for t in CODEGEN_INPUTS for r in s.select(ITEM_TYPES[t].table, where)]
+                ready = any(r.get("mapping_id") for r in rows) and not any(
+                    r["status"] in WAITING for r in rows
+                )
+                if ready and not s.select("gaia_map_artifacts", {"project_id": pid}, limit=1):
+                    due.append((f"gaia-map-codegen {pid}", "gaia-map-codegen", {"project": pid}))
+        if "pipelines" in mods:
+            art = self.item_counts("map_artifact")
+            first("gaia-pipe-draft", bool(art["approved"] + art["published"]) and not self.pipelines())
+        return due
+
+    def start_due_drafts(self) -> list[str]:
+        """Start each due drafting job once, for someone who may run jobs. Returns the jobs started. A job that
+        was started here before (or failed to start) is left to the person, so this can't loop."""
+        if not self.can_run_jobs():
+            return []
+        started: list[str] = []
+        for key, job, params in self.due_drafts():
+            seen = self.g.store.select(
+                "gaia_audit_log", {"entity_type": "job", "entity_id": key, "action": "auto_start"}, limit=1
+            )
+            if seen:
+                continue
+            try:
+                run_id = (
+                    self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
+                )
+            except Exception as e:
+                log.warning("couldn't start %s on its own: %s", job, type(e).__name__)
+                continue
+            if not run_id:  # the job isn't deployed
+                continue
+            items.audit(
+                self.g.store,
+                actor=self.actor.name,
+                actor_type=ActorType.USER,
+                entity_type="job",
+                entity_id=key,
+                action="auto_start",
+                after={"job": job, "run_id": run_id},
+                reason="Gaia started the next drafting step: its inputs were ready",
+            )
+            started.append(job)
+        return started
+
+    def next_waiting(self, item_type: str, item_id: str) -> tuple[str, str] | None:
+        """The next item of this type waiting for this person, to move on to after a decision."""
+        rows = [r for r in self.waiting([item_type], mine=not self.can_bulk()) if r["item_id"] != item_id]
+        if self.can_bulk():  # the sure ones wait together behind approve-all; open one that needs a look
+            thr = self.g.cfg.review.bulk_approve_min_confidence
+            rows = [r for r in rows if float(r.get("confidence") or 0) < thr] or rows
+        return (item_type, str(rows[0]["item_id"])) if rows else None
 
     def _me(self) -> set[str]:
         return {p.lower() for p in self.actor.principals}
@@ -2148,7 +2336,7 @@ class AppModel:
         if not schema:
             raise ValueError(
                 "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
-                "Settings → Mapping & KPIs → Write mapped tables to (catalog.schema, for example "
+                "Settings → Modules → Mapping and KPIs → Write mapped tables to (catalog.schema, for example "
                 "main.gaia_targets)."
             )
         return f"{schema}.{target}" if target else f"{schema}.<target name>"
@@ -2307,7 +2495,7 @@ class AppModel:
                 {},
                 (
                     "Gaia doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
-                    "Settings → Mapping & KPIs → Publish metric views to (catalog.schema, for example "
+                    "Settings → Modules → Mapping and KPIs → Publish metric views to (catalog.schema, for example "
                     "main.gaia_metrics)."
                 ),
             )
@@ -2603,7 +2791,7 @@ class AppModel:
                     "fix",
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
-                    f"{failing} rules failing, {open_inc} open incidents",
+                    f"{_n(failing, 'rule')} failing, {_n(open_inc, 'open problem')}",
                 ),
             ]
         if module == "mapping":
@@ -2769,7 +2957,7 @@ class AppModel:
                 "key": "scope",
                 "title": "Choose which tables Gaia looks at",
                 "done": bool(cfg.scope.include),
-                "detail": "Settings → Scope. Gaia shows the grants your Databricks admin runs.",
+                "detail": "Settings → Tables. Gaia shows the grants your Databricks admin runs.",
             },
             {
                 "key": "modules",
@@ -3080,7 +3268,7 @@ class AppModel:
         if module not in ("quality", "mapping", "semantics", "pipelines"):
             raise ValueError(
                 "only Quality, Mapping, Pipelines and KPIs are turned on or off here; Core updates are in "
-                "Settings → Updates"
+                "Settings → Advanced → Updates"
             )
         installed = items.installed_modules(self.g.store)
         if action == "install" and module == "pipelines" and "mapping" not in installed:
@@ -3145,7 +3333,7 @@ class AppModel:
         if not self._setup_admin():
             raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
         if self.setup_done():
-            raise ValueError("Gaia is already set up; updates are in Settings → Updates")
+            raise ValueError("Gaia is already set up; updates are in Settings → Advanced → Updates")
         run_id = self.g.runtime.trigger_job(CORE_SETUP_JOB)
         if not run_id:
             raise ValueError("The setup job isn't deployed. Whoever installed Gaia runs the installer again.")
