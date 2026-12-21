@@ -70,3 +70,20 @@ def row_filters(ctx: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     return {"filters": out}
+
+
+def row_filter_draft(ctx: dict[str, Any]) -> dict[str, Any]:
+    """A yes/no flag column whose name shares a word with the request, else a question."""
+    words = str(ctx.get("request") or "")
+    lower = words.lower()
+    for c in ctx.get("columns") or []:
+        parts = [p for p in c["name"].lower().split("_") if len(p) > 3]
+        yes = next((v["value"] for v in c.get("top_values") or [] if v["value"] in ("Y", "1", "TRUE")), None)
+        if yes and any(p in lower for p in parts):
+            return {
+                "filter_sql": f"COALESCE({c['name']}, 'N') <> '{yes}'",
+                "description": words,
+                "rationale": f"{c['name']} marks these rows.",
+                "confidence": 0.8,
+            }
+    return {"question": "Which column marks these rows?", "confidence": 0.2}

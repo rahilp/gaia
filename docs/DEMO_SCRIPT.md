@@ -170,7 +170,7 @@ Wait for each to show *Finished* on Home → Activity.
 | 6 | `kpi_find` | **Find KPIs** | Run | Finds the two KPIs and their versions. |
 | 7 | `kpi_certify` | Certify **Active Members** v1 only | KPI library → Choose official versions → **Certify** | A metric view is already published when you reach Act 9. Leave **Revenue** for live. As an admin you stand in for the owner, so it is flagged under Approval exceptions: fine, Act 11 shows it (scripted: under `demo-prep-admin@gaia.demo`). |
 | 8 | `order_build` | Create and build the `crunchy_order` project | Mapping (see 2.4) | A built table with its reconciliation and mapping document, ready to show. |
-| 9 | `customer_projects` | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fan-out join, the union with precedence and the reference table wait for live decisions. |
+| 9 | `customer_projects` | Create `customer_account`, `customer_master` and `crunchy_customer` and let them propose | Mapping (see 2.4) | The fixed fan-out join, the union with precedence and the reference table wait for live decisions. |
 | 10 | `pipe_draft` | **Draft pipelines** | Run, after step 8's code is approved | The *Sales & Finance* and *Landing* pipelines appear. |
 | 11 | `pipe_dev` | **In the second engineer's window** (scripted: the prep's stand-in engineer): approve the *Sales & Finance* code, then **Deploy to dev and run** | Pipelines → Review code and checks → **Approve code**; Test in dev → **Deploy to dev and run** | So you can promote to production live in Act 8: the engineer who approved the code can't promote it. **Test without writing data** (`gaia-pipe-validate`) runs first; wait until Test in dev shows the validation report and "In dev: this version". Leave the *Landing* pipeline unapproved. |
 | 12 | `audit` (opt-in, `--audit-jobs`) | Check the audit jobs ran | Audit → **Show**: Integrity | **Last check** should read *Passed* and **Seals** at least 1. `gaia-core-audit-verify` runs nightly at 05:30 UTC and `gaia-core-audit-archive` at 06:30 UTC; if they haven't run since the reset, press **Check audit log now**, then **Archive now** on the same page. Rows younger than 6 hours aren't sealed yet, which is why you reset the day before. |
@@ -205,7 +205,7 @@ mappings**.
 |---|---|---|---|
 | `crunchy_order` | `demo/targets/order.yaml` | `pos.txn_hdr`, `erp.loc` | Fully built: approve mappings and join, **Generate code**, approve the generated code. |
 | `crunchy_customer` | `demo/targets/customer.yaml` | `crm.mbr_mstr`, `crm.mbr_addr`, `erp.cust` | Proposed. The **member-status** reference table waits for the owner. |
-| `customer_account` | Appendix C | `erp2.cust_hdr`, `erp2.cust_addr` | Proposed. The fan-out join waits. |
+| `customer_account` | Appendix C | `erp2.cust_hdr`, `erp2.cust_addr` | Proposed. The fixed fan-out join waits. |
 | `customer_master` | Appendix C | `erp.cust`, `erp2.cust_hdr` | Proposed. Three precedence rules wait for the owner. |
 
 ### 2.5 Fifteen minutes before
@@ -556,11 +556,10 @@ producing a signed-off mapping document.
 
 *Joins and the fan-out catch*
 1. **Mapping**. **Project**: `customer_account`. Step 3 **Review mappings and joins**.
-2. Open the join `cust_hdr → cust_addr` with **Details**. Show **Row impact**: 800 `cust_hdr` rows, 1,268
-   after a left join, and the red banner "This join multiplies rows: 800 become 1,268. Pick a fix before
-   approving." Show "Joined on CUST_NO + COMPANY_CODE (a composite key)."
-3. Press **Only join cust_addr rows where ADDR_TYPE = 'PRI' · 100.0% of rows still match**. The join is
-   measured again: 800 stay 800. Approve it.
+2. Open the join `cust_hdr → cust_addr` with **Details**. Show the banner "Gaia fixed this join. It turned
+   800 rows into 1,268; now they stay 800." and the reason. Show "Joined on CUST_NO + COMPANY_CODE (a
+   composite key)" and the filter `cust_addr.ADDR_TYPE = 'PRI'`. Point out the other fixes it measured.
+3. Approve it.
 
 *Two ERPs with precedence*
 4. **Project**: `customer_master`. Show the two **Source system** cards (`erp`, `erp2`) and the
@@ -594,8 +593,8 @@ producing a signed-off mapping document.
     (its statement), so someone else has to give the second." The refusal is logged.
 15. Switch to the **second engineer's** window → **Business rules** → open *Active member* → **Approve the
     SQL**. The rule is approved.
-16. Back in your window: **Mapping → Review mappings and joins → Add a row filter**:
-    `RULE('active-member')` → **Measure and propose**. (A rule can't be used until both halves are in.)
+16. Back in your window: **Mapping → Review mappings and joins → Add a row filter → Write the SQL
+    myself**: `RULE('active-member')` → **Measure and propose**. (A rule can't be used until both halves are in.)
 17. On the rule card show **Change this rule**: a change is a new version, needs both approvals again, and
     everything that uses the rule goes back to review.
 
@@ -626,7 +625,7 @@ producing a signed-off mapping document.
 - An Excel file with one row per target column plus sheets for joins, filters, precedence, aggregation,
   reference tables, business rules and the last validation.
 
-**Wow.** The red fan-out banner, the reconciliation table matching to the cent with the duplicates
+**Wow.** The repeated-rows join GAIA fixed on its own, the reconciliation table matching to the cent with the duplicates
 explained, and GAIA refusing to let one person approve both halves of a rule.
 
 **Questions**
@@ -641,9 +640,9 @@ explained, and GAIA refusing to let one person approve both halves of a rule.
 **If it fails**
 - Proposals not there yet: "Propose mappings" is still running. Show `crunchy_order` (built yesterday)
   and come back.
-- The fix button isn't shown: you're not an engineer or admin, or the join was already approved.
+- The join is still blocked: press **Fix it for me** (engineers and admins).
 - Presenting alone: stop at step 14 (the refusal is the point) and skip step 16.
-- The real model proposes a different driving table, so there's no fan-out banner: open the
+- The real model proposes a different driving table, so there's no fixed-join banner: open the
   `customer_account` **Aggregation** card instead. It says the same thing: "1,268 cust_addr rows roll
   up to 800 customer_account rows".
 
@@ -978,7 +977,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 | 3 | Tables → `crm.mbr_mstr`; Column meanings → Find and describe | — |
 | 4 | Column meanings → Review meanings; Tables → `pos.txn_dtl` | **Approve all *N* confident column meanings** → `DT1` **Details** → **Approve** → `HM_LOC_NO` **Edit and approve** → **Reject** → Review queue, *Business owners* → `STATUS` → **Owner / reassign** → "agreed outside Gaia" (**How**: email, **Evidence**) → **Edit and approve** → **History** → Description card → **Accept** |
 | 5 | Glossary; Settings → Business owners; Catalog Explorer | **Import a CSV** (show) → **Save domains** → `txn_dtl` table comment, `DT1`, `erp.loc.LOC_NM` kept |
-| 6 | Mapping: `customer_account` → `customer_master` → `crunchy_customer` → `crunchy_order`; Business rules | **Only join cust_addr rows where ADDR_TYPE = 'PRI'** → approve precedence → **Prepare the mapping document** → **Download Excel** → **Find repeated logic** / **Propose the rule** → **Approve the statement** → **Approve the SQL** (refused) → second engineer: **Approve the SQL** → **Add a row filter** |
+| 6 | Mapping: `customer_account` → `customer_master` → `crunchy_customer` → `crunchy_order`; Business rules | the join GAIA fixed → **Approve** → approve precedence → **Prepare the mapping document** → **Download Excel** → **Find repeated logic** / **Propose the rule** → **Approve the statement** → **Approve the SQL** (refused) → second engineer: **Approve the SQL** → **Add a row filter** |
 | 7 | Data quality → Review rules → Run checks → Fix what fails | **Approve** / **Reject** → **Run approved rules** → **Acknowledge** → **Assign** → **Download as DQX checks** |
 | 8 | Pipelines → *Sales & Finance* | tabs → **Approve and deploy to prod** (code approved by the second engineer) → Run and watch |
 | 9 | KPI library → Choose official versions → Publish | v1 + v2 → **Certify** → **Publish now** |

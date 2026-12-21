@@ -8,9 +8,10 @@ from typing import Any
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
-from gaia.domain.contracts import RowFiltersResponse
+from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
+from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items
@@ -18,8 +19,8 @@ from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
-from gaia.services.masking import Sensitivity, mask_value
-from gaia.services.profiling import _q
+from gaia.services.masking import Sensitivity, mask_top_values, mask_value
+from gaia.services.profiling import _q, profile_from_rows
 
 PURPOSE = "row_filters"
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -221,9 +222,17 @@ def propose_filters(
 
 
 def add_filter(
-    g: Gaia, project: Project, asset_id: str, filter_sql: str, description: str, actor: str
+    g: Gaia,
+    project: Project,
+    asset_id: str,
+    filter_sql: str,
+    description: str,
+    actor: str,
+    *,
+    ai: tuple[str, str, float] | None = None,
 ) -> dict[str, Any]:
-    """A filter typed by a person: measured, then proposed for review."""
+    """A filter typed by a person, or written by the model from their words (``ai``: who, rationale, confidence):
+    measured, then proposed for review."""
     known = {a.lower(): a for a in project.sources}
     aid = known.get(asset_id.lower())
     if aid is None:
@@ -249,15 +258,15 @@ def add_filter(
         "rows_total": total,
         "rows_removed": removed,
         "status": Status.PROPOSED.value,
-        "confidence": 1.0,
+        "confidence": ai[2] if ai else 1.0,
         "evidence_json": items.dumps(
             [
                 f"leaves out {removed:,} of {total:,} {AssetRef.parse(aid).table} rows"
                 + (f" ({removed / total:.1%})" if total else "")
             ]
         ),
-        "rationale": "Added by a person.",
-        "proposed_by": f"user:{actor}",
+        "rationale": ai[1] if ai else "Added by a person.",
+        "proposed_by": ai[0] if ai else f"user:{actor}",
         "proposed_at": items.now(),
         "assigned_role": Role.ENGINEER.value,
         "assigned_to": None,
@@ -272,3 +281,88 @@ def add_filter(
         g.store, "map_filter", None, row, actor=actor, actor_type=ActorType.USER, action="add:filter"
     )
     return row
+
+
+DRAFT = "row_filter_draft"
+MAX_TRIES = 3
+MAX_CONFIDENCE = 0.85  # the person checks what the model wrote: never in "approve all confident"
+
+
+def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict[str, Any]:
+    sens = Sensitivity(g)
+    privacy = g.cfg.privacy
+    meanings = source_meanings(g, asset_id)
+    prof = profile_from_rows(
+        AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
+    )
+    cols = []
+    for c, typ in (SchemaCache(g).columns(asset_id) or {}).items():
+        m = meanings.get(c.lower()) or {}
+        p = prof.column(c) if prof else None
+        cols.append(
+            {
+                "name": c,
+                "data_type": str(typ),
+                "business_name": m.get("business_name"),
+                "description": m.get("description"),
+                "top_values": mask_top_values(
+                    [v.model_dump() for v in p.top_values[:10]],
+                    sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,
+                    privacy=privacy,
+                )
+                if p and privacy.send_samples
+                else [],
+            }
+        )
+    return {
+        "request": words[:500],
+        "target": {"name": project.entity, "description": project.model.description},
+        "asset_id": asset_id,
+        "columns": cols,
+        "business_rules": [
+            {"rule_id": r["rule_id"], "name": r["name"], "statement": r["statement"]}
+            for r in g.store.select("gaia_business_rules", {"is_current": True})
+            if r["status"] in APPROVED
+        ][:30],
+    }
+
+
+@ai_lineage.scoped
+def filter_from_words(
+    g: Gaia, gateway: Gateway, project: Project, asset_id: str, words: str, actor: str
+) -> dict[str, Any]:
+    """A person says which rows to leave out; the model writes the condition and the engine measures it. A
+    condition that fails, or leaves out no rows or every row, goes back to the model (D-161)."""
+    known = {a.lower(): a for a in project.sources}
+    aid = known.get(asset_id.lower())
+    if aid is None:
+        raise ValueError(f"{asset_id} is not a source of this project.")
+    ctx = _draft_context(g, project, aid, words)
+    tried: list[dict[str, str]] = []
+    for _ in range(MAX_TRIES):
+        resp = gateway.complete_json(
+            DRAFT, render(DRAFT, {**ctx, "already_tried": tried}), RowFilterDraftResponse
+        )
+        sql = (resp.filter_sql or "").strip()
+        if not sql:
+            raise ValueError(
+                f"Gaia couldn't turn that into a filter. {resp.question or 'Say which rows to leave out.'}"
+            )
+        try:
+            _, total, removed = measure(g, project, aid, sql)
+        except Exception as e:
+            tried.append({"filter_sql": sql, "result": scrub_error(str(e).splitlines()[0], 200)})
+            continue
+        if removed == 0 or removed == total:
+            tried.append({"filter_sql": sql, "result": f"leaves out {removed:,} of {total:,} rows"})
+            continue
+        ai_lineage.adopt(getattr(gateway, "last_call", None))
+        conf = min(resp.confidence, MAX_CONFIDENCE)
+        by = f"ai:{g.llm_backend.name}:{versioned(DRAFT)}"
+        return add_filter(
+            g, project, aid, sql, resp.description or words, actor, ai=(by, resp.rationale or words, conf)
+        )
+    last = tried[-1]
+    raise ValueError(
+        f"Gaia tried {len(tried)} conditions and none worked. The last one, {last['filter_sql']}: {last['result']}."
+    )

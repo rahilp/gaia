@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
@@ -26,6 +27,19 @@ def colref(alias: str, column: str) -> str:
 
 
 @dataclass
+class AppliedFix:
+    """A fix Gaia put in place itself (D-160): who chose it, why, and what it changed."""
+
+    by: str
+    rationale: str
+    confidence: float
+    call: Any = None  # the AI call that chose it (lineage)
+    summary: str = ""
+    rows_before: int = 0
+    lost_matches: int = 0
+
+
+@dataclass
 class JoinEdge:
     left_asset: str
     left_column: str
@@ -42,6 +56,12 @@ class JoinEdge:
     left_join_rows: int = 0
     inner_join_rows: int = 0
     fixes: list[dict[str, Any]] = field(default_factory=list)
+    join_type: str = "left"
+    applied: str | None = None  # "filter" or "dedupe"
+    order_by: str | None = None  # dedupe: keep the row with the newest value of this column
+    fix: AppliedFix | None = None
+    unfixed: str = ""  # why Gaia couldn't fix it
+    tried: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def keys(self) -> list[tuple[str, str]]:
@@ -201,17 +221,23 @@ def _add_composite_keys(g: Gaia, e: JoinEdge, schemas: SchemaCache) -> None:
             _apply(e, c)
 
 
+MAX_FILTER_OPTIONS = 4
+CHANGED_NAME = re.compile(r"(UPD|MOD|CHG|CHANGE|LAST|EFF|AS_?OF)", re.I)
+
+
 def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None:
-    """For a join that multiplies rows: a filter on a small code column of the right table that makes
-    each key match once, or else keep one right row per key."""
+    """For a join that multiplies rows, the measured ways to make each key match once: a filter on a small
+    code column of the right table (the ones that keep the most matches first), the newest right row per key,
+    or any one right row per key."""
     rt = _tables(g, e)[1]
+    table = AssetRef.parse(e.right_asset).table
     keys = e.keys
     types = SchemaCache(g).columns(e.right_asset) or {}
     names = [c for c, t in types.items() if str(t).lower().startswith(("string", "varchar", "char"))]
     ra = (aliases or {}).get(e.right_asset, "r")
     key_cols = {rc.lower() for _, rc in keys}
     sens = Sensitivity(g)
-    best: dict[str, Any] | None = None
+    filters: list[dict[str, Any]] = []
     for col in names:
         if col.lower() in key_cols:
             continue
@@ -226,32 +252,48 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
         for t in top:
             lit = "'" + str(t["v"]).replace("'", "''") + "'"
             c = _counts(g, e, keys, f"r.{_q(col)} = {lit}")
-            if c["lj"] != c["n"]:
+            if c["lj"] != c["n"] or not c["m"]:
                 continue
-            if best is None or c["m"] > best["matched_rows"]:
-                best = {
+            filters.append(
+                {
                     "kind": "filter",
-                    "sql": f"{ra}.{_q(col) if not _PLAIN.match(col) else col} = {lit}",
-                    "local_sql": f"r.{_q(col)} = {lit}",
+                    "sql": f"{colref(ra, col)} = {lit}",
+                    "value": str(t["v"]),
                     "matched_rows": c["m"],
                     "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0,
-                    "summary": f"Only join {AssetRef.parse(e.right_asset).table} rows where {col} = {lit}",
+                    "summary": f"Only join {table} rows where {col} = {lit}",
                 }
-    e.fixes = [best] if best else []
-    c = _counts(g, e, keys, e.join_filter, dedupe=True)
-    e.fixes.append(
-        {
-            "kind": "dedupe",
-            "matched_rows": c["m"],
-            "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0,
-            "summary": f"Keep one {AssetRef.parse(e.right_asset).table} row per key",
-        }
-    )
-    for f in e.fixes:
-        f.pop("local_sql", None)
+            )
+    filters.sort(key=lambda f: -f["matched_rows"])
+    e.fixes = filters[:MAX_FILTER_OPTIONS]
+    c = _counts(g, e, keys, None, dedupe=True)
+    one = {"matched_rows": c["m"], "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0}
+    dates = [
+        col
+        for col, t in types.items()
+        if str(t).lower().startswith(("date", "timestamp")) and not sens.verdict(e.right_asset, col).sensitive
+    ]
+    for col in sorted(dates, key=lambda n: not CHANGED_NAME.search(n))[:2]:
+        e.fixes.append(
+            {
+                "kind": "latest",
+                "order_by": col,
+                **one,
+                "summary": f"Keep the {table} row with the newest {col} per key",
+            }
+        )
+    e.fixes.append({"kind": "dedupe", **one, "summary": f"Keep one {table} row per key"})
     e.fixes.append(
         {"kind": "aggregate", "summary": "Change the target's grain, or aggregate the right table first"}
     )
+    seen: dict[str, int] = {}
+    for f in e.fixes:  # "filter", "filter2", ...: a person or the model picks one by id
+        n = seen[f["kind"]] = seen.get(f["kind"], 0) + 1
+        f["id"] = f["kind"] if n == 1 else f"{f['kind']}{n}"
+
+
+def find_option(options: list[dict[str, Any]], fix: str) -> dict[str, Any] | None:
+    return next((o for o in options if o.get("id", o["kind"]) == fix), None)
 
 
 def measure_edge(
@@ -331,8 +373,10 @@ def plan(g: Gaia, project: Project, driving: str) -> tuple[list[JoinEdge], list[
 
 
 def write_joins(
-    g: Gaia, project: Project, edges: list[JoinEdge], owner: str, stats: Any
+    g: Gaia, project: Project, edges: list[JoinEdge], owner: str, stats: Any, *, replace: bool = False
 ) -> list[dict[str, Any]]:
+    """Propose the planned joins. A live proposal with the same condition is kept, unless Gaia now has a fix
+    for a join that was waiting blocked, or ``replace``."""
     aliases = project.aliases()
     rv = g.cfg.review
     rows = []
@@ -345,6 +389,8 @@ def write_joins(
             or (
                 cur["condition_sql"] == cond
                 and cur["status"] not in (Status.REJECTED.value, Status.SUPERSEDED.value)
+                and not (e.fix and cur.get("fan_out"))
+                and not replace
             )
         ):
             stats.joins_kept += 1
@@ -357,6 +403,8 @@ def write_joins(
             conf -= 0.15
         if e.fan_out:
             conf = min(conf, 0.5)
+        if e.fix:
+            conf = min(conf, e.fix.confidence)
         routing = route_proposal(
             conf,
             [],
@@ -366,6 +414,7 @@ def write_joins(
             close_alternative_gap=rv.close_alternative_gap,
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
+        by = e.fix.by if e.fix else "rule:join-plan"
         lt, rt = AssetRef.parse(e.left_asset).table, AssetRef.parse(e.right_asset).table
         ev = [
             *e.evidence[:3],
@@ -382,6 +431,13 @@ def write_joins(
             ev.append(
                 f"multiplies rows: {e.left_rows:,} {lt} rows become {e.left_join_rows:,} after the join"
             )
+        elif e.fix:
+            ev.append(
+                f"without the fix, {e.left_rows:,} {lt} rows become {e.fix.rows_before:,}; "
+                f"with it they stay {e.left_join_rows:,}"
+            )
+            if e.fix.lost_matches:
+                ev.append(f"{e.fix.lost_matches:,} {lt} rows no longer find a match")
         elif e.matched_rows < e.left_rows:
             ev.append(f"an inner join would drop {e.left_rows - e.matched_rows:,} {lt} rows with no match")
         if len(ev) < 2:
@@ -392,15 +448,17 @@ def write_joins(
             "target_entity": project.entity,
             "left_asset": e.left_asset,
             "right_asset": e.right_asset,
-            "join_type": "left",
+            "join_type": e.join_type,
             "condition_sql": cond,
             "expected_match_rate": e.match_rate,
             "status": routing.status.value,
             "confidence": conf,
             "evidence_json": items.dumps(ev),
             "rationale": (
-                f"Blocked: each {lt} row matches several {rt} rows. Pick a fix before approving."
+                f"Blocked: each {lt} row matches several {rt} rows. {e.unfixed or 'Pick a fix before approving.'}"
                 if e.fan_out
+                else e.fix.rationale
+                if e.fix
                 else f"Keep every {lt} row; bring in {rt} ({e.cardinality.replace('_', ' ')})."
             ),
             "branch_id": project.item_prefix if project.branch else None,
@@ -408,8 +466,19 @@ def write_joins(
             "join_filter_sql": e.join_filter,
             "row_impact_json": items.dumps(e.row_impact()),
             "fan_out": e.fan_out,
-            "fix_json": items.dumps({"options": e.fixes, "applied": None}),
-            "proposed_by": "rule:join-plan",
+            "fix_json": items.dumps(
+                {
+                    "options": e.fixes,
+                    "applied": e.applied,
+                    "order_by": e.order_by,
+                    "summary": e.fix.summary if e.fix else None,
+                    "by": e.fix.by if e.fix else None,
+                    "rows_before": e.fix.rows_before if e.fix else None,
+                    "unfixed": e.unfixed or None,
+                    "tried": e.tried,
+                }
+            ),
+            "proposed_by": by,
             "proposed_at": items.now(),
             "assigned_role": routing.assigned_role.value,
             "assigned_to": owner if routing.assigned_role == Role.OWNER else None,
@@ -420,18 +489,25 @@ def write_joins(
             "published_hash": None,
             "publish_error": None,
         }
-        items.add_version(
-            g.store,
-            "map_join",
-            cur,
-            row,
-            actor="rule:join-plan",
-            actor_type=ActorType.SERVICE,
-            action="propose:join",
-        )
-        stats.joins_proposed += 1
+        _write(g, cur, row, by, e.fix.call if e.fix else None)
+        if stats is not None:
+            stats.joins_proposed += 1
         rows.append(row)
     return rows
+
+
+@ai_lineage.scoped
+def _write(g: Gaia, cur: dict[str, Any] | None, row: dict[str, Any], by: str, call: Any) -> None:
+    ai_lineage.adopt(call)
+    items.add_version(
+        g.store,
+        "map_join",
+        cur,
+        row,
+        actor=by,
+        actor_type=ActorType.AI if by.startswith("ai:") else ActorType.SERVICE,
+        action="propose:join",
+    )
 
 
 def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:
@@ -478,15 +554,21 @@ def revise_join(
     if keys:
         (e.left_column, e.right_column), *rest = keys
         e.extra_keys = list(rest)
-    applied = None
+    was = json.loads(cur.get("fix_json") or "{}")
+    # a join type change keeps the one-row-per-key fix; a new filter or new keys replace it
+    keep = (
+        not fix and not keys and (join_filter_sql is None or join_filter_sql.strip() == (e.join_filter or ""))
+    )
+    applied = was.get("applied") if keep else None
+    order_by = was.get("order_by") if keep else None
     if fix:
-        opts = {o["kind"]: o for o in json.loads(cur.get("fix_json") or "{}").get("options", [])}
-        if fix == "filter" and "filter" in opts:
-            e.join_filter = opts["filter"]["sql"]
-        elif fix == "dedupe":
-            applied = "dedupe"
-        else:
+        opt = find_option(was.get("options", []), fix)
+        if opt is None or opt["kind"] == "aggregate":
             raise ValueError(f"No '{fix}' fix is offered for this join.")
+        if opt["kind"] == "filter":
+            e.join_filter, applied = opt["sql"], "filter"
+        else:
+            e.join_filter, applied, order_by = None, "dedupe", opt.get("order_by")
     elif join_filter_sql is not None:
         e.join_filter = join_filter_sql.strip() or None
     jt = join_type or str(cur["join_type"])
@@ -496,7 +578,7 @@ def revise_join(
         measure_edge(g, e, aliases, composite=False, dedupe=applied == "dedupe")
     except Exception as ex:
         raise ValueError(f"That join doesn't run: {str(ex).splitlines()[0][:200]}") from ex
-    fixes = e.fixes or json.loads(cur.get("fix_json") or "{}").get("options", [])
+    fixes = e.fixes or was.get("options", [])
     lt, rt = AssetRef.parse(e.left_asset).table, AssetRef.parse(e.right_asset).table
     impact = e.row_impact()
     ev = [
@@ -506,7 +588,7 @@ def revise_join(
     if e.join_filter:
         ev.append(f"only {rt} rows where {e.join_filter}")
     if applied == "dedupe":
-        ev.append(f"one {rt} row per key")
+        ev.append(f"the newest {rt} row per key (by {order_by})" if order_by else f"one {rt} row per key")
     if e.fan_out:
         ev.append(f"still multiplies rows: {e.left_rows:,} become {e.left_join_rows:,}")
     new = {
@@ -518,7 +600,7 @@ def revise_join(
         "row_impact_json": items.dumps(impact),
         "fan_out": e.fan_out,
         "fix_json": items.dumps(
-            {"options": fixes, "applied": applied or ("filter" if fix == "filter" else None)}
+            {"options": fixes, "applied": applied, "order_by": order_by if applied == "dedupe" else None}
         ),
         "expected_match_rate": e.match_rate,
         "evidence_json": items.dumps(ev),
@@ -546,5 +628,5 @@ def approval_problem(row: dict[str, Any]) -> str | None:
     imp = json.loads(row.get("row_impact_json") or "{}")
     return (
         f"This join multiplies rows ({imp.get('left_rows', 0):,} become {imp.get('left_join_rows', 0):,}). "
-        "Apply one of the suggested fixes, add a join filter, or change the target's grain first."
+        "Press Fix it for me, or open Details to pick a fix or change the join."
     )

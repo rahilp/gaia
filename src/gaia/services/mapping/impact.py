@@ -87,6 +87,13 @@ def detect(g: Gaia, project: Project) -> dict[str, Any] | None:
                 w.lower() for w in re.findall(r"\.`?([A-Za-z_][A-Za-z0-9_]*)`?", str(j["condition_sql"]))
             }
             cols = {(str(j[s]).lower(), n) for n in names for s in ("left_asset", "right_asset")}
+        fix_cols = {
+            w.lower()
+            for w in re.findall(r"\.`?([A-Za-z_][A-Za-z0-9_]*)`?", str(j.get("join_filter_sql") or ""))
+        }
+        if by := (items.loads(j.get("fix_json"), {}) or {}).get("order_by"):
+            fix_cols.add(str(by).lower())
+        cols |= {(str(j["right_asset"]).lower(), n) for n in fix_cols}
         if cols & hit:
             joins.append(str(j["join_id"]))
     return {"detected_at": items.now().isoformat(), "assets": assets, "mappings": mappings, "joins": joins}
