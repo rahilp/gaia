@@ -110,6 +110,21 @@ def test_a_failed_check_becomes_a_changed_mapping_to_approve(g, monkeypatch):
     assert art["validation_status"] == "passed" and art["status"] == "proposed"
 
 
+def test_a_rejected_change_keeps_the_approved_mapping_and_isnt_repeated(g):
+    padded = "CONCAT(MBR_STS_CD, '     ')"
+    trim = f"TRIM({padded})"
+    m, _, row, _, _ = _run(g, padded, [trim, trim, (None, "May codes be longer than 4?")])
+    m.reject("mapping", row["mapping_id"], "keep the spaces")
+    kept = items.get_current(g.store, "mapping", row["mapping_id"])
+    assert kept["status"] == "approved" and "TRIM" not in kept["transform_expr"]
+    stats = job_codegen(m.g, projects=["member"])
+    assert stats.failed_validation == ["member"] and not stats.repaired
+    art = g.store.select("gaia_map_artifacts", {"is_current": True})[0]
+    assert "May codes be longer" in art["evidence_json"]
+    tried = json.loads(art["validation_report_json"])["repair"]["tried"]["member_status"]
+    assert "keep the spaces" in tried[1]["error"] and "already rejected" in tried[2]["error"]
+
+
 def test_a_made_up_default_is_refused_and_the_owner_is_asked(g):
     _, stats, row, arts, calls = _run(
         g,

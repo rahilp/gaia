@@ -166,10 +166,22 @@ def _broken(g: Gaia, units: list[_Unit], found: dict[str, list[str]]) -> dict[st
             col = str(m["target_column"]).lower()
             if col in found and m["status"] in APPROVED and m.get("transform_expr"):
                 expr = str(m["transform_expr"])
-                out[str(m["mapping_id"])] = _Broken(
-                    u, m, found[col], [{"transform_expr": expr, "error": "; ".join(found[col])}]
-                )
+                tried = [{"transform_expr": expr, "error": "; ".join(found[col])}]
+                tried += _rejected(g, str(m["mapping_id"]))
+                out[str(m["mapping_id"])] = _Broken(u, m, found[col], tried)
     return out
+
+
+def _rejected(g: Gaia, mapping_id: str) -> list[dict[str, str]]:
+    """Changes a person already turned down, so they aren't proposed again."""
+    return [
+        {
+            "transform_expr": str(h["transform_expr"]),
+            "error": f"a reviewer rejected it: {h.get('review_note') or 'no reason given'}",
+        }
+        for h in items.history(g.store, "mapping", mapping_id)
+        if h["status"] == Status.REJECTED.value and f":{PURPOSE}." in str(h.get("proposed_by") or "")
+    ]
 
 
 def _context(project: Project, todo: dict[str, _Broken]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -244,6 +256,8 @@ def _try(g: Gaia, b: _Broken, d: MappingDecisionV2) -> tuple[dict[str, Any] | No
     val = validate_sample(g, u.project, u.driving, u.joins, u.sources, target, expr)
     if not val.get("compiled"):
         return None, str(val.get("error") or "it doesn't run")
+    if str(val.get("expr") or expr) in {t["transform_expr"] for t in b.tried if "rejected it" in t["error"]}:
+        return None, "a reviewer already rejected this expression"
     return {
         "transform_expr": val.get("expr") or expr,
         "transform_type": d.transform_type,
