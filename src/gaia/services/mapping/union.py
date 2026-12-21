@@ -423,7 +423,12 @@ def _order_sql(systems: list[str]) -> str:
     )
 
 
-def build_union_plan(g: Gaia, project: Project, branches: list[Project]) -> Any:
+def build_union_plan(
+    g: Gaia,
+    project: Project,
+    branches: list[Project],
+    overrides: dict[str, dict[str, Any]] | None = None,
+) -> Any:
     """Every branch's SELECT stacked, then one row per key: each column from the system its precedence
     rule picks (first filled value in system order, or the most recent)."""
     from gaia.services.mapping.codegen import Plan, branch_plan
@@ -431,7 +436,7 @@ def build_union_plan(g: Gaia, project: Project, branches: list[Project]) -> Any:
     plans = []
     problems: list[str] = []
     for b in branches:
-        p = branch_plan(g, b)
+        p = branch_plan(g, b, overrides)
         if isinstance(p, list):
             problems += [f"{b.branch}: {x}" for x in p]
         else:

@@ -168,3 +168,25 @@ def mapping_fix(ctx: dict[str, Any]) -> dict[str, Any]:
             }
         )
     return {"target_entity": ctx.get("target_entity", ""), "mappings": out}
+
+
+def code_fix(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Trim a value that is too long, else ask the owner."""
+    out: list[dict[str, Any]] = []
+    for f in ctx.get("failed") or []:
+        first = str(f["tried"][0]["transform_expr"])
+        trim = "longer than" in f["tried"][0]["error"] and len(f["tried"]) == 1
+        out.append(
+            {
+                "target_column": f["target_column"],
+                "source_refs": f["source_refs"] if trim else [],
+                "transform_type": "standardize" if trim else "unmapped",
+                "transform_expr": f"TRIM({first})" if trim else None,
+                "rationale": "Extra spaces made some values too long, so this removes them."
+                if trim
+                else "No expression over these columns passes the check.",
+                "confidence": 0.7 if trim else 0.3,
+                "question_for_owner": None if trim else f"How should {f['name']} be filled?",
+            }
+        )
+    return {"target_entity": ctx.get("target_entity", ""), "mappings": out}

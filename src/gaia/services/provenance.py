@@ -69,6 +69,21 @@ def _call_row(store: StateStore, call_id: str) -> Row | None:
     return rows[0] if rows else None
 
 
+def call_by_id(store: StateStore, call_id: Any) -> AICall | None:
+    """A logged AI call, to link a version written later (when a person accepts what it proposed)."""
+    c = _call_row(store, str(call_id)) if call_id else None
+    if c is None:
+        return None
+    names = ("run_id", "backend", "model", "endpoint", "prompt_template", "prompt_version", "prompt_hash")
+    return AICall(
+        call_id=str(call_id),
+        **{n: c.get(n) for n in names},
+        response_hash=c.get("response_hash"),
+        called_at=c.get("called_at"),
+        manifest=items.loads(c.get("manifest_json"), {}) or {},
+    )
+
+
 def call_of(store: StateStore, item_type: str, item_id: str, version: Any | None = None) -> AICall | None:
     """The AI call behind this item (directly or through what it was derived from)."""
     for r in chain(store, item_type, item_id, version):

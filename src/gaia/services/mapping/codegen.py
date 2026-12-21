@@ -20,6 +20,7 @@ from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetModel, sql_type
 from gaia.domain.scrub import scrub_error
+from gaia.llm.gateway import Gateway
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
@@ -46,6 +47,8 @@ class CodegenStats:
     unchanged: list[str] = field(default_factory=list)
     waiting: dict[str, list[str]] = field(default_factory=dict)
     failed_validation: list[str] = field(default_factory=list)
+    repaired: list[str] = field(default_factory=list)  # mappings Gaia changed to pass the checks (D-164)
+    llm_calls: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -83,15 +86,28 @@ def _current(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
     return g.store.select(table, {"project_id": project.project_id, "is_current": True})
 
 
-def build_plan(g: Gaia, project: Project) -> Plan | list[str]:
-    """The SELECT for a target, or the list of reasons it can't be generated yet."""
+def build_plan(
+    g: Gaia, project: Project, overrides: dict[str, dict[str, Any]] | None = None
+) -> Plan | list[str]:
+    """The SELECT for a target, or the list of reasons it can't be generated yet. ``overrides`` (mapping id ->
+    changed fields) tries other expressions without storing them."""
     if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
         return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
     from gaia.services.mapping.union import build_union_plan, union_branches
 
     branches = union_branches(g, project)
-    plan = build_union_plan(g, project, branches) if branches else branch_plan(g, project)
+    plan = (
+        build_union_plan(g, project, branches, overrides) if branches else branch_plan(g, project, overrides)
+    )
     return plan if isinstance(plan, list) else finish(g, plan)
+
+
+def is_code_fix(mapping: dict[str, Any]) -> bool:
+    """A mapping Gaia changed because the generated code failed a check, waiting for approval (D-164)."""
+    return ":code_fix." in str(mapping.get("proposed_by") or "") and mapping["status"] in (
+        Status.PROPOSED.value,
+        Status.NEEDS_OWNER.value,
+    )
 
 
 def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
@@ -100,12 +116,17 @@ def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
     return [r for r in _current(g, table, project) if r.get("branch_id") == branch]
 
 
-def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
+def branch_plan(
+    g: Gaia, project: Project, overrides: dict[str, dict[str, Any]] | None = None
+) -> Plan | list[str]:
     """One branch's SELECT. A union branch (``project.branch``) adds ``_source_system`` and ``_gaia_ts``
     and leaves collapsing duplicate keys to the union."""
     model: TargetModel = project.model
     union = project.branch is not None
-    maps = {str(m["target_column"]).lower(): m for m in _branch_rows(g, "gaia_mappings", project)}
+    maps = {
+        str(m["target_column"]).lower(): {**m, **(overrides or {}).get(str(m["mapping_id"]), {})}
+        for m in _branch_rows(g, "gaia_mappings", project)
+    }
     agg = approved_aggregation(g, project)
     agg_exprs = (
         {
@@ -121,7 +142,11 @@ def branch_plan(g: Gaia, project: Project) -> Plan | list[str]:
         ok = c.name.lower() in agg_exprs or (
             m is not None and m["status"] in APPROVED and m["transform_type"] != "unmapped"
         )
-        if c.required and not ok:
+        if (
+            not ok and m is not None and is_code_fix(m)
+        ):  # an optional column must not turn into NULL meanwhile
+            waiting.append(f"Gaia changed {c.name} to fix a check that failed: approve the new mapping first")
+        elif c.required and not ok:
             waiting.append(
                 f"required column {c.name} has no approved mapping ({m['status'] if m else 'none'})"
             )
@@ -579,7 +604,9 @@ def inputs_hash(plan: Plan, mode: str) -> str:
     return hashlib.sha256(json.dumps([plan.select_sql, mode, plan.target_object]).encode()).hexdigest()
 
 
-def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str, Any] | None:
+def generate_project(
+    g: Gaia, project: Project, stats: CodegenStats, gateway: Gateway | None = None
+) -> dict[str, Any] | None:
     stats.projects += 1
     plan = build_plan(g, project)
     if isinstance(plan, list):
@@ -603,6 +630,22 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
     report["create_columns"] = plan.create_columns
     report["driving_source"] = plan.driving
     passed = report["status"] == "passed"
+    repair: dict[str, Any] = {}
+    if not passed and gateway is not None:
+        from gaia.services.mapping.codefix import repair_code
+
+        try:
+            repair = repair_code(g, gateway, project, plan, report, stats)
+        except Exception as e:  # a repair that breaks leaves the failed code for a person, as before
+            log.exception("code repair failed for %s", project.name)
+            stats.errors.append(f"{project.name}: {scrub_error(e)}")
+        if repair.get("changed"):
+            stats.waiting[project.name] = [
+                f"Gaia changed {', '.join(repair['changed'])} to fix a check that failed: "
+                "approve the new mappings, then the code is generated again"
+            ]
+            return None
+        report["repair"] = repair
     if not passed:
         stats.failed_validation.append(project.name)
     failing = [k for k, v in report["checks"].items() if not v.get("ok")]
@@ -611,6 +654,8 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
         f"{report['checks'].get('row_count', {}).get('target_rows', 0):,} rows from "
         f"{report['checks'].get('row_count', {}).get('driving_rows', 0):,} in {AssetRef.parse(plan.driving).table}",
     ]
+    if repair.get("question"):
+        ev.append(str(repair["question"]))
     ev += plan.warnings[:3]
     owner = reviewer_for(g, plan.driving)
     row = {
@@ -652,12 +697,13 @@ def generate_project(g: Gaia, project: Project, stats: CodegenStats) -> dict[str
     return row
 
 
-def codegen(g: Gaia, projects: list[str] | None = None) -> CodegenStats:
+def codegen(g: Gaia, projects: list[str] | None = None, run_id: str | None = None) -> CodegenStats:
     stats = CodegenStats()
+    gateway = g.gateway(run_id=run_id, module="mapping")
     todo = [load_project(g, p) for p in projects] if projects else list_projects(g)
     for p in todo:
         try:
-            generate_project(g, p, stats)
+            generate_project(g, p, stats, gateway)
         except Exception as e:
             log.exception("codegen failed for %s", p.name)
             stats.errors.append(f"{p.name}: {e}")
