@@ -3741,7 +3741,9 @@ def mapping_workbench() -> None:
                     srcs = json.loads(m.project(pid).get("sources_json") or "[]")
                     a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
                     dsc = st.text_input(
-                        "Which rows should be left out?", placeholder="Leave out test customers", key="rf_desc"
+                        "Which rows should be left out?",
+                        placeholder="Leave out test customers",
+                        key="rf_desc",
                     )
                     if not st.toggle("Write the SQL myself", key="rf_own"):
                         st.caption(
