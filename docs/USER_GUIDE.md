@@ -394,7 +394,8 @@ groups that see real values. Then give a security group the **security** role in
 | Table owner | Makes a group the owner. |
 | Policy tag | Adds the tag that your own tag-based access policies look for, if you use those instead of masks. |
 
-Engineers, owners, admins and the security role can **propose a change** on the Review step. To undo a mask, filter
+Engineers, owners, admins and the security role can **propose a change** under **More options** on
+the Review step. To undo a mask, filter
 or grant, open it and press **Propose removing it**; that is approved too. If the table changed between approval
 and applying, nothing runs and the change comes back to the approver.
 

@@ -3902,7 +3902,8 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
     if not m.can_propose_access():
         return
     cfg = gov["cfg"]
-    with st.expander("Propose a change yourself", icon=":material/add:"):
+    with st.expander("More options"):
+        st.markdown("**Propose a change yourself**")
         c = st.columns(2)
         kinds = [k for k in CONTROL_KIND if k != "policy_tag" or cfg.policy_tag_key]
         kind = c[0].selectbox("What", kinds, format_func=lambda k: CONTROL_KIND[k], key="gv_kind")
@@ -4069,7 +4070,6 @@ def governance_screen() -> None:
             "after approval."
         )
         _review_list(m, ["gov_control"], "wiz_gov")
-        _propose_control(m, gov)
         if gov["rejected"]:
             with st.expander(f"Turned down ({len(gov['rejected'])})"):
                 for r in gov["rejected"]:
@@ -4080,6 +4080,7 @@ def governance_screen() -> None:
                     )
                     if c[1].button("Open", key=f"gvrej_{r['control_id']}"):
                         _open_item("gov_control", str(r["control_id"]))
+        _propose_control(m, gov)
 
     def watch() -> None:
         _why(
