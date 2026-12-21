@@ -19,6 +19,7 @@ from gaia.llm.templates import REGISTRY, render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
+from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
@@ -176,6 +177,7 @@ def model_context(
                 "left": e.left_asset,
                 "right": e.right_asset,
                 "condition": e.condition(aliases),
+                "only_right_rows_where": e.join_filter,
                 "join_type": "left",
                 "cardinality": e.cardinality,
                 "expected_match_rate": e.match_rate,
@@ -507,6 +509,7 @@ def propose_branch(
     owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)
+    edges = fix_edges(g, gateway, project, edges, stats)
     stats.unjoined += unjoined
     write_joins(g, project, edges, owner, stats)
     joins = current_joins(g, project)

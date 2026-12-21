@@ -232,10 +232,13 @@ Under **More options** on each step of Data quality:
 
 **Joins.** Each join shows its row impact: how many rows the driving table has, how many a left join keeps,
 how many an inner join keeps, and how many find no match. When the key alone repeats across companies, Gaia
-joins on a composite key (for example `CUST_NO` + `COMPANY_CODE`). A join that multiplies rows (one customer
-matching two addresses) can't be approved. Gaia suggests fixes: join only some right-side rows (for example
-`ADDR_TYPE = 'PRI'`), keep one right-side row per key, or change the target's grain. Pick one, or set the join
-type and a join filter under **Join type and filter**. Gaia measures the join again and it goes back for review.
+joins on a composite key (for example `CUST_NO` + `COMPANY_CODE`). When a join multiplies rows (one customer
+matching two addresses), Gaia fixes it before you see it: it measures the possible fixes (join only some
+right-side rows, for example `ADDR_TYPE = 'PRI'`, or keep the newest right-side row per key), the AI picks the
+one that fits the target, and Gaia measures the result. The card says what was fixed and why; check the choice
+and approve. **Details** has the other fixes, and the join type and filter, if you want something else. A fix
+you reject isn't proposed again. If nothing works, the join stays blocked and says what Gaia tried. Joins that
+were already waiting when you updated have a **Fix it for me** button.
 
 **Grain.** Gaia measures what one row of the main source table means ("one row per order number and line
 number") and compares it with the target ("one row per order"). If the target is coarser, code generation
@@ -243,8 +246,9 @@ stops and Gaia proposes an **aggregation**: group by the target's key, keep colu
 key, sum amounts and quantities, count rows for counts. Approve it in **Review**, or change it first.
 
 **Row filters.** Gaia looks for rows that don't belong (test records, soft-deleted rows) and proposes a filter
-with how many rows it leaves out. Add your own with **Add a row filter**: write the condition for the rows to
-keep, or use a business rule with `RULE('active-member')`. Gaia measures it and sends it for review. Only
+with how many rows it leaves out. Add your own with **Add a row filter**: say which rows to leave out in
+plain words, and Gaia writes the condition, measures it and sends it for review. **Write the SQL myself** takes
+a condition for the rows to keep, or a business rule such as `RULE('active-member')`. Only
 approved filters go into the code.
 
 **Two or more systems.** When several source systems each hold the whole entity (two ERPs both hold
