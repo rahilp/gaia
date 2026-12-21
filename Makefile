@@ -8,8 +8,8 @@ DELTA_VERSION ?= 3.2.1
 MAVEN ?= https://repo1.maven.org/maven2/io/delta
 jars:  ## Delta Lake jars for local Spark (contract tests run the Databricks state store on real Delta)
 	mkdir -p .jars
-	curl -fsSL -o .jars/delta-spark_2.12-$(DELTA_VERSION).jar $(MAVEN)/delta-spark_2.12/$(DELTA_VERSION)/delta-spark_2.12-$(DELTA_VERSION).jar
-	curl -fsSL -o .jars/delta-storage-$(DELTA_VERSION).jar $(MAVEN)/delta-storage/$(DELTA_VERSION)/delta-storage-$(DELTA_VERSION).jar
+	curl -fsSL --retry 6 --retry-max-time 300 -o .jars/delta-spark_2.12-$(DELTA_VERSION).jar $(MAVEN)/delta-spark_2.12/$(DELTA_VERSION)/delta-spark_2.12-$(DELTA_VERSION).jar
+	curl -fsSL --retry 6 --retry-max-time 300 -o .jars/delta-storage-$(DELTA_VERSION).jar $(MAVEN)/delta-storage/$(DELTA_VERSION)/delta-storage-$(DELTA_VERSION).jar
 
 wheel:
 	rm -rf dist && uv build --wheel -o dist .
