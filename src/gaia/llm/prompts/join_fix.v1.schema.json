@@ -1,0 +1,55 @@
+{
+  "description": "Output of ``join_fix.v1``: how to stop one join multiplying rows.",
+  "properties": {
+    "choice": {
+      "enum": [
+        "option",
+        "filter",
+        "none"
+      ],
+      "title": "Choice",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "filter_sql": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Filter Sql"
+    },
+    "option_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Option Id"
+    },
+    "rationale": {
+      "title": "Rationale",
+      "type": "string"
+    }
+  },
+  "required": [
+    "choice",
+    "rationale",
+    "confidence"
+  ],
+  "title": "JoinFixResponse",
+  "type": "object"
+}

@@ -302,7 +302,9 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 BUSY = {
     "draft_target": "Gaia is drafting the target from your sources…",
     "regenerate_description": "Gaia is drafting a description of the table…",
+    "fix_join": "Gaia is trying fixes and measuring each one…",
     "revise_join": "Measuring the join again…",
+    "draft_row_filter": "Gaia is writing the filter and measuring it…",
     "add_row_filter": "Measuring the filter…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
@@ -1541,23 +1543,48 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
     if j["filter"]:
         st.caption(f"Only right-side rows where `{j['filter']}`.")
     if j["applied"] == "dedupe":
-        st.caption("Keeps one right-side row per key.")
+        st.caption(
+            f"Keeps the right-side row with the newest `{j['order_by']}` per key."
+            if j["order_by"]
+            else "Keeps one right-side row per key."
+        )
+    if j["summary"] and not j["fan_out"]:
+        st.info(
+            f"Gaia fixed this join. It turned {int(imp.get('left_rows', 0)):,} rows into "
+            f"{int(j['rows_before'] or 0):,}; now they stay {int(imp.get('left_join_rows', 0)):,}. "
+            "Check the choice, then approve.",
+            icon=":material/auto_fix_high:",
+        )
     if j["fan_out"]:
         st.error(
             f"This join multiplies rows: {int(imp.get('left_rows', 0)):,} become "
-            f"{int(imp.get('left_join_rows', 0)):,}. Pick a fix before approving."
+            f"{int(imp.get('left_join_rows', 0)):,}."
+            + (f" Gaia couldn't fix it: {_err(j['unfixed'])}" if j["unfixed"] else "")
         )
+        for t in j["tried"]:
+            st.caption(f"Tried: {_err(t['fix'])} ({_err(t['result'])})")
     if row["status"] not in ("proposed", "needs_owner") or not m.can_run_jobs():
         return
-    for f in j["fixes"] if j["fan_out"] else []:
+    if (
+        j["fan_out"]
+        and st.button(
+            "Fix it for me", type="primary", key=f"fixai_{join_id}", icon=":material/auto_fix_high:"
+        )
+        and _guard(m.fix_join, join_id)
+    ):
+        st.rerun()
+    others = [f for f in j["fixes"] if f["summary"] != j["summary"]]
+    for f in others if j["fan_out"] or j["summary"] else []:
         if f["kind"] == "aggregate":
             st.caption(f"Or: {f['summary']}.")
             continue
         rate = (
             f" · {float(f['match_rate']):.1%} of rows still match" if f.get("match_rate") is not None else ""
         )
-        if st.button(f"{f['summary']}{rate}", key=f"fix_{f['kind']}_{join_id}", icon=":material/build:"):
-            _guard(m.revise_join, join_id, fix=f["kind"])
+        if st.button(
+            f"{f['summary']}{rate}", key=f"fix_{f.get('id', f['kind'])}_{join_id}", icon=":material/build:"
+        ):
+            _guard(m.revise_join, join_id, fix=f.get("id", f["kind"]))
     with st.popover("Join type and filter"):
         jt = st.radio(
             "Join type",
@@ -2690,12 +2717,20 @@ def _card(r: dict[str, Any]) -> str:
             sub = ["From " + ", ".join(_raw(x) for x in srcs)]
     elif t == "map_join":
         title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
-        body = f"<code>{e(str(r.get('condition_sql') or ''))}</code>"
+        on = str(r.get("condition_sql") or "")
+        if r.get("join_filter_sql"):
+            on += f" AND {r['join_filter_sql']}"
+        body = f"<code>{e(on)}</code>"
+        fix = json.loads(r.get("fix_json") or "{}")
         sub = [f"{e(str(r.get('join_type') or '').capitalize())} join"]
         if r.get("expected_match_rate") is not None:
             meta.append(f"{float(r['expected_match_rate']):.1%} of rows match")
         if r.get("fan_out"):
-            meta.append("Multiplies rows: needs a fix")
+            meta.append("Multiplies rows")
+        elif fix.get("summary"):
+            meta.append(f"Gaia fixed repeated rows: {e(str(fix['summary']))}")
+            if r.get("rationale"):
+                meta.append(e(str(r["rationale"])))
     elif t == "map_branch":
         title = f"Grain of {e(_short(r.get('driving_asset')))}"
         body = e(str(r.get("grain") or ""))
@@ -2917,7 +2952,15 @@ def _review_list(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
             if t in INLINE_APPROVE:
-                if act.button("Approve", key=f"{key}_ok_{iid}", type="primary") and _guard(m.approve, t, iid):
+                if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
+                    if m.can_run_jobs() and (
+                        act.button("Fix it for me", key=f"{key}_fix_{iid}", type="primary")
+                        and _guard(m.fix_join, iid)
+                    ):
+                        _done("Fixed. Check the join, then approve it.")
+                elif act.button("Approve", key=f"{key}_ok_{iid}", type="primary") and _guard(
+                    m.approve, t, iid
+                ):
                     _done("Approved.")
                 with act.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
@@ -3521,14 +3564,25 @@ def mapping_workbench() -> None:
             with st.popover("Add a row filter", icon=":material/filter_alt:"):
                 srcs = json.loads(m.project(pid).get("sources_json") or "[]")
                 a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
-                f = st.text_input(
-                    "Rows to keep (Spark SQL condition)",
-                    placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
-                    key="rf_sql",
+                dsc = st.text_input(
+                    "Which rows should be left out?", placeholder="Leave out test customers", key="rf_desc"
                 )
-                dsc = st.text_input("In plain words", placeholder="Leave out test customers", key="rf_desc")
-                if st.button("Measure and propose", type="primary", key="rf_go", disabled=not f):
-                    _guard(m.add_row_filter, pid, a, f, dsc)
+                if not st.toggle("Write the SQL myself", key="rf_own"):
+                    st.caption("Gaia writes the condition, measures it, and adds it to this list to approve.")
+                    if st.button("Write the filter", type="primary", key="rf_ai") and _guard(
+                        m.draft_row_filter, pid, a, dsc
+                    ):
+                        _done("Filter added. Check it in the list, then approve it.")
+                else:
+                    f = st.text_input(
+                        "Rows to keep (Spark SQL condition)",
+                        placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
+                        key="rf_sql",
+                    )
+                    if st.button(
+                        "Measure and propose", type="primary", key="rf_go", disabled=not f
+                    ) and _guard(m.add_row_filter, pid, a, f, dsc):
+                        _done("Filter added. Check it in the list, then approve it.")
         if projects:
             with st.expander("See the whole target table"):
                 names = {p["name"]: p["project_id"] for p in projects}

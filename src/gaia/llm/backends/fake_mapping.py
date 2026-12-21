@@ -130,3 +130,18 @@ def crosswalks(ctx: dict[str, Any]) -> dict[str, Any]:
         "default_value": "unknown",
         "values": out,
     }
+
+
+def join_fix(ctx: dict[str, Any]) -> dict[str, Any]:
+    """The measured option that keeps the most matches and wasn't rejected."""
+    no = {r["fix"] for r in ctx.get("rejected_before") or []}
+    ok = [o for o in ctx.get("options") or [] if o["what_it_does"] not in no]
+    if not ok:
+        return {"choice": "none", "rationale": "Nothing tells the matching rows apart.", "confidence": 0.3}
+    best = max(ok, key=lambda o: o["left_rows_matched"])
+    return {
+        "choice": "option",
+        "option_id": best["id"],
+        "rationale": f"{best['what_it_does']}: it keeps the most matches, so one row stays one row.",
+        "confidence": 0.8,
+    }
