@@ -2952,7 +2952,7 @@ def _review_list(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
             if t in INLINE_APPROVE:
-                if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-159)
+                if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
                     if m.can_run_jobs() and (
                         act.button("Fix it for me", key=f"{key}_fix_{iid}", type="primary")
                         and _guard(m.fix_join, iid)

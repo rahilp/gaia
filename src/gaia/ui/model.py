@@ -2054,7 +2054,7 @@ class AppModel:
         return rows[0]
 
     def fix_join(self, join_id: str) -> Row:
-        """Gaia tries to fix a join that multiplies rows; the fixed join goes back for review (D-159)."""
+        """Gaia tries to fix a join that multiplies rows; the fixed join goes back for review (D-160)."""
         from gaia.services.mapping.joinfix import fix_join
         from gaia.services.mapping.project import load_project
 
@@ -2110,7 +2110,7 @@ class AppModel:
         )
 
     def draft_row_filter(self, project_id: str, asset_id: str, words: str) -> Row:
-        """A row filter from plain words: the model writes it, it's measured, then proposed (D-160)."""
+        """A row filter from plain words: the model writes it, it's measured, then proposed (D-161)."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
         from gaia.services.mapping.filters import filter_from_words
         from gaia.services.mapping.project import load_project

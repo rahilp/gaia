@@ -28,7 +28,7 @@ def colref(alias: str, column: str) -> str:
 
 @dataclass
 class AppliedFix:
-    """A fix Gaia put in place itself (D-159): who chose it, why, and what it changed."""
+    """A fix Gaia put in place itself (D-160): who chose it, why, and what it changed."""
 
     by: str
     rationale: str

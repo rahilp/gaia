@@ -332,7 +332,7 @@ def filter_from_words(
     g: Gaia, gateway: Gateway, project: Project, asset_id: str, words: str, actor: str
 ) -> dict[str, Any]:
     """A person says which rows to leave out; the model writes the condition and the engine measures it. A
-    condition that fails, or leaves out no rows or every row, goes back to the model (D-160)."""
+    condition that fails, or leaves out no rows or every row, goes back to the model (D-161)."""
     known = {a.lower(): a for a in project.sources}
     aid = known.get(asset_id.lower())
     if aid is None:
