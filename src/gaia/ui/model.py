@@ -67,7 +67,7 @@ MODULE_SCREENS = {
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
-# Home's to-do list (D-170): what each module puts in front of a person, and the step that opens it.
+# Home's to-do list (D-175): what each module puts in front of a person, and the step that opens it.
 REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     "core": (
         ("column_meaning", "column meaning"),
@@ -920,7 +920,7 @@ class AppModel:
             "next": nxt,
         }
 
-    # -- What needs a person, and what Gaia starts itself (D-170) ----------------------------------
+    # -- What needs a person, and what Gaia starts itself (D-175) ----------------------------------
     def needs_you(self, command: dict[str, Any]) -> list[dict[str, Any]]:
         """Home's to-do list for this person, most urgent first: one line per thing, each with one screen to
         open. Work Gaia does on its own (its jobs, publishing) is left out."""

@@ -269,7 +269,7 @@ def test_guided_steps_follow_the_work(demo) -> None:
 
 
 def test_navigation_groups_follow_the_engagement_order() -> None:
-    """D-170: every screen once, in three groups, Build in engagement order (D-096), Review item off the menu."""
+    """D-175: every screen once, in three groups, Build in engagement order (D-096), Review item off the menu."""
     from gaia.ui.screens import NAV, OFF_MENU, SCREEN_FNS
 
     assert list(NAV) == ["", "Build", "Manage"]

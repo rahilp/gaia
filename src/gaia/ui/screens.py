@@ -535,7 +535,7 @@ def home() -> None:
 
 
 def _start_due(m: AppModel) -> list[str]:
-    """Gaia starts its next drafting job itself (D-170): at most one check per minute in a session."""
+    """Gaia starts its next drafting job itself (D-175): at most one check per minute in a session."""
     now = time.monotonic()
     if now - float(st.session_state.get("_due_at", -1e9)) < 60:
         return []
@@ -1739,7 +1739,7 @@ GLOSSARY_KIND = {"column": "Column meaning", "kpi": "KPI", "glossary": "Business
 
 
 def _definitions_switch(m: AppModel, current: str) -> None:
-    """Business rules and Glossary are one menu entry, Definitions, with a switch between the two (D-170)."""
+    """Business rules and Glossary are one menu entry, Definitions, with a switch between the two (D-175)."""
     if not {"Business rules", "Glossary"} <= set(PAGES) or m.read_only():
         return
     names = ["Business rules", "Glossary"]
@@ -2780,7 +2780,7 @@ def _short(asset: Any) -> str:
 
 
 def _conf_word(conf: Any, sure: float = 0.9) -> tuple[str, str]:
-    """(words, color class) for a confidence: "sure" is what approve-all takes (D-170)."""
+    """(words, color class) for a confidence: "sure" is what approve-all takes (D-175)."""
     c = float(conf or 0)
     return ("Sure", "hi") if c >= sure else ("Fairly sure", "mid") if c >= 0.6 else ("Not sure", "lo")
 
@@ -2988,7 +2988,7 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
 
 
 def _recheck_due(item_type: str) -> None:
-    """A mapping decision can make the next draft possible: look for it on the next page draw (D-170)."""
+    """A mapping decision can make the next draft possible: look for it on the next page draw (D-175)."""
     if item_type in {*CODEGEN_INPUTS, "map_artifact"}:
         st.session_state.pop("_due_at", None)
 
@@ -3043,7 +3043,7 @@ def _sure_banner(
     in_focus: set[str] | None,
 ) -> list[dict[str, Any]]:
     """The drafts Gaia is sure about, approved together in one click; returns the cards to show below, which
-    start with the ones that need a person's eye (D-170)."""
+    start with the ones that need a person's eye (D-175)."""
     types = list(dict.fromkeys(str(r["item_type"]) for r in sure))
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
@@ -3286,7 +3286,7 @@ def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
 
 
 def _more() -> Any:
-    """The one place on a step for everything that isn't its main action (D-170)."""
+    """The one place on a step for everything that isn't its main action (D-175)."""
     return st.expander("More options", icon=":material/more_horiz:")
 
 
@@ -5113,7 +5113,7 @@ SETTINGS_TABS = ["Tables", "People", "AI & privacy", "Modules", "Schedules & ale
 
 
 def _settings_layout(section: str | None, m: AppModel, s: dict[str, Any]) -> dict[str, Any]:
-    """Six tabs (D-170). Returns the place each group of settings is drawn, by its own name."""
+    """Six tabs (D-175). Returns the place each group of settings is drawn, by its own name."""
     top = dict(zip(SETTINGS_TABS, st.tabs(SETTINGS_TABS, default=section), strict=True))
     where: dict[str, Any] = {"Scope": top["Tables"]}
     people = ["Roles", "Business owners"]
@@ -6629,7 +6629,7 @@ def render(name: str) -> None:
     SCREEN_FNS[name]()
 
 
-# D-170: what everyone uses first, then one entry per module in the order the work happens, then upkeep.
+# D-175: what everyone uses first, then one entry per module in the order the work happens, then upkeep.
 NAV = {
     "": [
         ("Home", ":material/space_dashboard:"),
