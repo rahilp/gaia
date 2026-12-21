@@ -25,6 +25,7 @@ from gaia.domain import audit_context
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
+from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
@@ -162,6 +163,7 @@ INLINE_APPROVE = {
     "column_meaning",
     "table_meaning",
     "table_description",
+    "table_key",
     "dq_rule",
     "mapping",
     "map_join",
@@ -966,6 +968,16 @@ class AppModel:
                 "files": dict(_loads(row.get("files_json"), {}) or {}),
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
+            }
+        elif item_type == "table_key":
+            detail["key"] = {
+                "kind": row.get("kind"),
+                "columns": _loads(row.get("columns_json"), []) or [],
+                "ref_asset": row.get("ref_asset"),
+                "ref_columns": _loads(row.get("ref_columns_json"), []) or [],
+                "checks": _loads(row.get("checks_json"), {}) or {},
+                "problem": key_problem(row),
+                "publish_error": row.get("publish_error"),
             }
         elif item_type == "table_description":
             from gaia.services.publish import table_comment_plan

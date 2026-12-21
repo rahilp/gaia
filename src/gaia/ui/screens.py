@@ -22,6 +22,8 @@ from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
+from gaia.domain.keys import approval_problem as key_problem
+from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
@@ -631,6 +633,7 @@ KIND_LABEL = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
     "table_description": "Table description",
+    "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -878,6 +881,7 @@ ITEM_LABELS = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
     "table_description": "Table description",
+    "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -904,6 +908,7 @@ FIELD_LABELS = {
     "expression": "Expression",
     "rule_type": "Kind of rule",
     "column_name": "Column",
+    "columns_json": "Key columns (JSON list)",
     "params_json": "Rule settings (JSON)",
     "severity": "Severity",
     "join_type": "Join",
@@ -994,6 +999,9 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
+    if item_type == "table_key":
+        what = "Primary key of" if row.get("kind") == "primary" else "Relationship from"
+        return f"{what} {asset or row.get('asset_id') or ''}"
     if item_type in ("table_meaning", "table_description"):
         return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
@@ -1069,6 +1077,7 @@ RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
+    "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -1312,6 +1321,19 @@ def review_item() -> None:
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
+    if d.get("key"):
+        k = d["key"]
+        if k["problem"]:
+            st.warning(k["problem"])
+        elif k["kind"] == "primary":
+            st.info(KEY_EFFECT)
+        else:
+            st.markdown(
+                f"`{', '.join(k['columns'])}` points to `{', '.join(k['ref_columns'])}` in `{k['ref_asset']}`. "
+                + orphan_note(k["checks"])
+            )
+        if k["publish_error"]:
+            st.warning(f"Not in Unity Catalog yet: {k['publish_error']}")
     if d.get("described"):
         ds = d["described"]
         bits = [
@@ -2558,6 +2580,7 @@ PLURAL = {
     "column_meaning": "column meanings",
     "table_meaning": "table names",
     "table_description": "table descriptions",
+    "table_key": "keys and relationships",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2579,6 +2602,7 @@ SINGULAR = {
     "column_meaning": "column meaning",
     "table_meaning": "table name",
     "table_description": "table description",
+    "table_key": "key or relationship",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2624,6 +2648,19 @@ RULE_KIND = {
 }
 
 
+KEY_EFFECT = (
+    "Unity Catalog will show this as the table's key. From then on, a load that leaves the key blank fails. "
+    "Repeated values aren't blocked."
+)
+
+
+def orphan_note(checks: dict[str, Any]) -> str:
+    n, total = int(checks.get("orphan_rows") or 0), int(checks.get("rows") or 0)
+    if not n:
+        return f"Every one of the {total:,} rows with a value finds its match."
+    return f"{n:,} of {total:,} rows point to something that isn't in the other table."
+
+
 def _raw(text: Any) -> str:
     return f"<span class='gaia-raw'>{html.escape(str(text))}</span>"
 
@@ -2654,6 +2691,20 @@ def _card(r: dict[str, Any]) -> str:
         body = e(str(r.get("description") or ""))
         if r.get("grain"):
             meta.append(e(str(r["grain"]).capitalize()))
+    elif t == "table_key":
+        cols = ", ".join(columns_of(r))
+        name = e(str(tlabel or table))
+        checks = checks_of(r)
+        if r.get("kind") == "primary":
+            title = f"{e(cols)} identifies each row of {name}"
+            sub = ["Primary key", _raw(table)]
+            body = e(key_problem(r) or KEY_EFFECT)
+            meta.append(f"{int(checks.get('rows') or 0):,} rows checked")
+        else:
+            ref = _short(r.get("ref_asset"))
+            title = f"{name} points to {e(ref)}"
+            sub = ["Relationship", _raw(f"{table}.{cols}"), _raw(ref)]
+            body = e(orphan_note(checks))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
@@ -3126,7 +3177,8 @@ def column_meanings() -> None:
     def find() -> None:
         _why(
             "Gaia reads each table's columns, profiles the data, and looks at how past queries use each column. "
-            "Then it proposes a business meaning for every column and a short description of each table. "
+            "Then it proposes a business meaning for every column, a short description of each table, and the keys that "
+            "identify rows and link tables. "
             "Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
@@ -3139,7 +3191,7 @@ def column_meanings() -> None:
         )
         _review_list(
             m,
-            ["table_meaning", "table_description", "column_meaning"],
+            ["table_meaning", "table_description", "table_key", "column_meaning"],
             "wiz_core",
             only=set(goal.get("assets") or []) or None,
         )
@@ -3147,7 +3199,8 @@ def column_meanings() -> None:
     def publish() -> None:
         _why(
             "Approved meanings become column comments in Unity Catalog, and approved table descriptions become the "
-            "table comment, so everyone sees them in Catalog Explorer. "
+            "table comment, so everyone sees them in Catalog Explorer. Approved keys and relationships are declared "
+            "on the tables. "
             "Gaia publishes on its own within minutes of an approval; use this to publish right away."
         )
         c = m.item_counts("column_meaning")
@@ -5008,6 +5061,23 @@ def settings() -> None:
             return out
 
         _settings_form(m, "descriptions", "Table descriptions", saved, descriptions)
+
+        def keys() -> dict[str, Any]:
+            return {
+                "propose": st.toggle(
+                    "Work out primary keys and relationships",
+                    cfg.keys.propose,
+                    help="From column meanings, past joins and row counts. People approve or reject each one.",
+                ),
+                "write_to_catalog": st.toggle(
+                    "Declare approved ones in Unity Catalog",
+                    cfg.keys.write_to_catalog,
+                    help="Key columns become NOT NULL, so a load that leaves the key blank fails. Gaia's jobs "
+                    "need to own the table or have MANAGE on it.",
+                ),
+            }
+
+        _settings_form(m, "keys", "Keys and relationships", saved, keys)
     with tab["AI models"]:
 
         def llm() -> dict[str, Any]:

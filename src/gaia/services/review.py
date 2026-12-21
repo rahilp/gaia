@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context
+from gaia.domain import audit_context, keys
 from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor, Approval, OnBehalf
@@ -19,7 +19,7 @@ from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table"}
+NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table", "table_key"}
 
 
 @dataclass
@@ -218,6 +218,8 @@ class ReviewService:
 
             if problem := approval_problem(merged):
                 raise ValueError(problem)
+        if item_type == "table_key" and (problem := keys.approval_problem(merged)):
+            raise ValueError(problem)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
@@ -380,6 +382,8 @@ class ReviewService:
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
         if not edits:
             raise ValueError("Nothing changed.")
+        if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
+            raise ValueError(problem)
         result = self._next_version(
             row,
             item_type,

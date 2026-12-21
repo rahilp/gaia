@@ -82,7 +82,10 @@ class LocalContextCollector:
         return out
 
     def primary_key(self, asset: AssetRef) -> list[str]:
-        return list(self.platform.primary_keys.get(asset.asset_id.lower(), []))
+        return next((c for _, c, ref, _ in self.platform.constraints(asset.asset_id) if ref is None), [])
+
+    def foreign_keys(self, asset: AssetRef) -> list[tuple[str, list[str], str, list[str]]]:
+        return [(n, c, ref, rc) for n, c, ref, rc in self.platform.constraints(asset.asset_id) if ref]
 
     def neighbors(self, asset: AssetRef) -> list[AssetRef]:
         lin = self.lineage(asset)
@@ -147,6 +150,29 @@ class LocalPublisher:
 
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
         return self.platform.get_tags(f"{asset.asset_id}.{column}")
+
+    # keys (D-160)
+    def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
+        return next(
+            ((n, c) for n, c, ref, _ in self.platform.constraints(asset.asset_id) if ref is None), (None, [])
+        )
+
+    def nullable_columns(self, asset: AssetRef, columns: list[str]) -> list[str]:
+        return [c for c in columns if not self.platform.is_not_null(f"{asset.asset_id}.{c}")]
+
+    def set_not_null(self, asset: AssetRef, column: str, on: bool) -> None:
+        self.platform.set_not_null(f"{asset.asset_id}.{column}", on)
+
+    def add_primary_key(self, asset: AssetRef, name: str, columns: list[str]) -> None:
+        self.platform.add_constraint(asset.asset_id, name, columns)
+
+    def add_foreign_key(
+        self, asset: AssetRef, name: str, columns: list[str], ref: AssetRef, ref_columns: list[str]
+    ) -> None:
+        self.platform.add_constraint(asset.asset_id, name, columns, ref.asset_id, ref_columns)
+
+    def drop_constraint(self, asset: AssetRef, name: str) -> None:
+        self.platform.drop_constraint(asset.asset_id, name)
 
     def last_changed_by(self, asset: AssetRef, column: str | None = None) -> str | None:
         key = f"{asset.asset_id}.{column}" if column else asset.asset_id

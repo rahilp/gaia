@@ -169,6 +169,18 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to keys and relationships (D-160)
+
+1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds
+   `gaia_table_keys` and `gaia_assets.keys_signature`). Until it has run, nothing is proposed.
+2. **Permission.** Adding a key needs ownership of the table or `MANAGE` on it; `MODIFY` isn't enough. The grant
+   script lists `GRANT MANAGE` lines commented out, because MANAGE also allows granting and dropping. Uncomment
+   them for the schemas where Gaia should declare keys. Without it an approved key stays `approved` with a
+   `publish_error` and is retried. To keep keys in Gaia only, turn off `keys.write_to_catalog`.
+3. **Loads.** A published primary key makes its columns NOT NULL. A load that writes a blank key then fails;
+   retire the key in Gaia to undo it.
+4. **Someone else's keys** are never replaced. A key removed or changed outside Gaia is reported by the drift job.
+
 ## Upgrading to slice 5 (auditor tooling, app logs, masking windows, daily archive)
 
 1. **Order.** Deploy the new code, run `gaia-core-setup` before the app takes traffic (core migration 0013 adds

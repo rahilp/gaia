@@ -40,6 +40,8 @@ class InferStats:
     llm_calls: int = 0
     descriptions_drafted: int = 0
     description_calls: int = 0  # kept apart from llm_calls, which counts column meaning calls
+    keys_proposed: int = 0
+    relationships_proposed: int = 0
     budget_exhausted: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -448,4 +450,15 @@ def infer_meanings(
         stats.descriptions_drafted, stats.description_calls = d.drafted, d.llm_calls
         stats.budget_exhausted = d.budget_exhausted
         stats.errors += d.errors
+    from gaia.services.table_keys import (
+        propose_keys,  # no model call, so a spent budget doesn't matter (D-160)
+    )
+
+    try:
+        k = propose_keys(g, asset_ids=asset_ids, force=force)
+        stats.keys_proposed, stats.relationships_proposed = k.primary, k.foreign
+        stats.errors += k.errors
+    except Exception as e:  # keys must not fail the meanings run
+        log.exception("working out keys failed")
+        stats.errors.append(f"keys: {e}")
     return stats

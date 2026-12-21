@@ -57,7 +57,9 @@ def test_home_and_queue(demo) -> None:
 
 def test_review_item_actions_attributed_to_user(demo) -> None:
     m = AppModel(demo, ENGINEER)
-    row = next(r for r in m.queue(module="core") if r["status"] == "proposed")
+    row = next(
+        r for r in m.queue(module="core") if r["status"] == "proposed" and r["item_type"] == "column_meaning"
+    )
     d = m.item("column_meaning", row["item_id"])
     assert len(d["evidence"]) >= 2 and d["bulk_allowed"]
     with pytest.raises(ValueError):
