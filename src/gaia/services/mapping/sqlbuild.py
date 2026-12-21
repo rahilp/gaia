@@ -99,8 +99,10 @@ def from_clause(
         jt = "LEFT JOIN" if j["join_type"] == "left" else "INNER JOIN"
         if applied_fix(j) == "dedupe":
             part = ", ".join(_q(str(rc)) for _, rc in json.loads(j.get("keys_json") or "[]")) or "1"
+            by = _fix(j).get("order_by")
+            newest = f"{_q(str(by))} DESC NULLS LAST, " if by else ""
             t = (
-                f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {part}) AS _gaia_rn "
+                f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {newest}{part}) AS _gaia_rn "
                 f"FROM {t}) WHERE _gaia_rn = 1)"
             )
         on = str(j["condition_sql"])
@@ -110,8 +112,12 @@ def from_clause(
     return "\n".join(lines)
 
 
-def applied_fix(j: dict[str, Any]) -> str | None:
+def _fix(j: dict[str, Any]) -> dict[str, Any]:
     try:
-        return json.loads(j.get("fix_json") or "{}").get("applied")
+        return json.loads(j.get("fix_json") or "{}") or {}
     except (TypeError, ValueError):
-        return None
+        return {}
+
+
+def applied_fix(j: dict[str, Any]) -> str | None:
+    return _fix(j).get("applied")

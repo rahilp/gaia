@@ -533,7 +533,9 @@ WRITE_ACTIONS = frozenset(
         "set_project_archived",
         "generate_code",
         "revise_join",
+        "fix_join",
         "add_row_filter",
+        "draft_row_filter",
         "save_ref_values",
         "import_target_yaml",
         "create_mapping_project",
@@ -984,6 +986,12 @@ class AppModel:
                 "fan_out": bool(row.get("fan_out")),
                 "fixes": fix.get("options", []),
                 "applied": fix.get("applied"),
+                "order_by": fix.get("order_by"),
+                "summary": fix.get("summary"),
+                "by": fix.get("by"),
+                "rows_before": fix.get("rows_before"),
+                "unfixed": fix.get("unfixed"),
+                "tried": fix.get("tried") or [],
                 "keys": _loads(row.get("keys_json"), []) or [],
                 "filter": row.get("join_filter_sql"),
             }
@@ -2100,6 +2108,18 @@ class AppModel:
             raise KeyError(f"no mapping project {project_id}")
         return rows[0]
 
+    def fix_join(self, join_id: str) -> Row:
+        """Gaia tries to fix a join that multiplies rows; the fixed join goes back for review (D-160)."""
+        from gaia.services.mapping.joinfix import fix_join
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny("fix_join", "engineer or admin", "Only engineers and admins can change a join.")
+        row = items.get_current(self.g.store, "map_join", join_id)
+        if row is None:
+            raise KeyError(f"no join {join_id}")
+        return fix_join(self.g, load_project(self.g, str(row["project_id"])), join_id)
+
     def revise_join(
         self,
         join_id: str,
@@ -2143,6 +2163,28 @@ class AppModel:
         return add_filter(
             self.g, load_project(self.g, project_id), asset_id, filter_sql, description, self.actor.name
         )
+
+    def draft_row_filter(self, project_id: str, asset_id: str, words: str) -> Row:
+        """A row filter from plain words: the model writes it, it's measured, then proposed (D-161)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.mapping.filters import filter_from_words
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "draft_row_filter", "engineer or admin", "Only engineers and admins can add a row filter."
+            )
+        if not words.strip():
+            raise ValueError("Say which rows to leave out.")
+        gateway = self.g.gateway(run_id=None, module="mapping")
+        try:
+            return filter_from_words(
+                self.g, gateway, load_project(self.g, project_id), asset_id, words.strip(), self.actor.name
+            )
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Write the SQL yourself.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or write the SQL yourself.") from e
 
     def save_ref_values(
         self, ref_table_id: str, rows: list[dict[str, Any]], default_value: str | None
