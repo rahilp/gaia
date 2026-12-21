@@ -362,9 +362,9 @@ def _propose(
         "confidence": round(min(d.confidence, MAX_CONFIDENCE), 3),
         "evidence_json": items.dumps(
             [
-                f"the generated code failed a check: {b.column} {b.problems[0]}",
-                f"was: {cur['transform_expr']}",
-                "with this change these checks pass: " + ", ".join(CHECK_WORDS.get(c, c) for c in fixed),
+                f"The generated code failed a check: {b.problems[0]}",
+                f"Was: {cur['transform_expr']}",
+                "With this change these checks pass: " + ", ".join(CHECK_WORDS.get(c, c) for c in fixed),
             ]
         ),
         "rationale": d.rationale,

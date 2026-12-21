@@ -2715,6 +2715,10 @@ def _card(r: dict[str, Any]) -> str:
         srcs = json.loads(r.get("source_refs_json") or "[]")
         if srcs:
             sub = ["From " + ", ".join(_raw(x) for x in srcs)]
+        if ":code_fix." in str(r.get("proposed_by") or ""):  # why an approved mapping is back (D-164)
+            meta += [e(str(x)) for x in json.loads(r.get("evidence_json") or "[]")[:2]]
+            if r.get("rationale"):
+                meta.append(e(str(r["rationale"])))
     elif t == "map_join":
         title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
         on = str(r.get("condition_sql") or "")
