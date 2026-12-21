@@ -83,7 +83,17 @@ def _actor(g: Any) -> Actor:
     return Actor(name=who, groups=[x.strip() for x in groups_txt.split(",") if x.strip()])
 
 
-_RUN: dict[str, Any] = {}  # this script run's model (Streamlit re-executes the script on each rerun)
+def _run() -> dict[str, Any]:
+    """This script run's model and what's derived from it. In the session, never in a module global: one
+    process serves every user, and a global hands one user's sign-in to another (D-162)."""
+    run: dict[str, Any] = st.session_state.setdefault("_gaia_run", {})
+    return run
+
+
+def _pages() -> dict[str, Any]:
+    """The pages this user can open, by screen name. Per session too: the set depends on their roles."""
+    pages: dict[str, Any] = st.session_state.setdefault("_gaia_pages", {})
+    return pages
 
 
 def _accent(title: str) -> str:
@@ -105,12 +115,12 @@ def _header(eyebrow: str, title: str, sub: str = "") -> None:
 
 def _masking_banner() -> None:
     """On every page while masking is off (D-150): until when, why and who turned it off."""
-    if "mask" not in _RUN:
+    if "mask" not in _run():
         try:
-            _RUN["mask"] = _model().masking_state()
+            _run()["mask"] = _model().masking_state()
         except Exception:  # no model yet (sign-in, setup): no banner
-            _RUN["mask"] = None
-    ms = _RUN["mask"]
+            _run()["mask"] = None
+    ms = _run()["mask"]
     if not ms or ms.get("on", True):
         return
     st.warning(
@@ -125,10 +135,10 @@ def _session_id() -> str:
 
 
 def _model() -> AppModel:
-    if "model" not in _RUN:
+    if "model" not in _run():
         g = _gaia()
-        _RUN["model"] = AppModel(g, _actor(g), session_id=_session_id())
-    return _RUN["model"]
+        _run()["model"] = AppModel(g, _actor(g), session_id=_session_id())
+    return _run()["model"]
 
 
 def _signin_denied(g: Any, sid: str, message: str, state: Any = None) -> bool:
@@ -358,6 +368,7 @@ def _download(
 ) -> None:
     """A download whose bytes are built and logged only when clicked (D-124): ``make`` runs in Streamlit's
     deferred-download call, so the export row's sha256 is of exactly the bytes served."""
+    hint = kw.pop("help", None)  # always taken out of kw, or a disabled download passes help twice
     target.download_button(
         label,
         data=make,
@@ -366,7 +377,7 @@ def _download(
         key=key,
         on_click="ignore",
         disabled=bool(disabled_reason),
-        help=disabled_reason or kw.pop("help", None),
+        help=disabled_reason or hint,
         **kw,
     )
 
@@ -388,7 +399,7 @@ def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
 
 def _open_item(item_type: str, item_id: str) -> None:
     st.session_state["item"] = (item_type, item_id)
-    st.switch_page(PAGES["Review item"])
+    st.switch_page(_pages()["Review item"])
 
 
 def _open_picker(
@@ -486,8 +497,8 @@ def _get_started(m: Any) -> None:
             elif x["key"] == "sensitive" and c[1].button("I agree", key="gs_sensitive", type="primary"):
                 if _guard(m.acknowledge_sensitive_copies) is not None:
                     _reload()
-            elif x["key"] in ("scope", "modules") and "Settings" in PAGES:
-                c[1].page_link(PAGES["Settings"], label="Open Settings", icon=":material/settings:")
+            elif x["key"] in ("scope", "modules") and "Settings" in _pages():
+                c[1].page_link(_pages()["Settings"], label="Open Settings", icon=":material/settings:")
 
 
 def home() -> None:
@@ -577,10 +588,10 @@ def home() -> None:
                 f'<div class="gaia-why">{html.escape(nxt["name"])} · {html.escape(nxt["line"])}</div>',
                 unsafe_allow_html=True,
             )
-            if nxt["screen"] in PAGES and st.button(
+            if nxt["screen"] in _pages() and st.button(
                 f"Go to {nxt['screen']}", type="primary", icon=":material/arrow_forward:"
             ):
-                st.switch_page(PAGES[nxt["screen"]])
+                st.switch_page(_pages()[nxt["screen"]])
         else:
             st.markdown('<div class="cc-next">You\'re all caught up</div>', unsafe_allow_html=True)
             st.caption("Gaia keeps checking on its schedule and will put anything new in front of you.")
@@ -1041,7 +1052,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 st.button("Save change", type="primary", disabled=not edits)
                 and _guard(m.change_item, item_type, item_id, edits, note or None) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         with retire:
             st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
@@ -1050,7 +1061,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 st.button("Retire", disabled=not reason.strip())
                 and _guard(m.retire_item, item_type, item_id, reason) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
     elif status in ("rejected", "retired"):
         st.caption("Reopen it to put it back in the review queue for a fresh decision.")
@@ -1059,7 +1070,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             st.button("Reopen", type="primary")
             and _guard(m.reopen_item, item_type, item_id, note or None) is not None
         ):
-            _RUN.clear()
+            _run().clear()
             st.rerun()
     elif status == "drifted":
         st.caption("Someone changed this outside Gaia. Its newer version is waiting in the review queue.")
@@ -1375,11 +1386,11 @@ def review_item() -> None:
         if row["status"] == "needs_owner":
             if st.button("Reassign", type="primary") and pick:
                 _guard(m.reassign, item_type, item_id, pick)
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         elif st.button("Send to the owner", type="primary") and pick:
             _guard(m.send_to_owner, item_type, item_id, pick, note or None)
-            _RUN.clear()
+            _run().clear()
             st.rerun()
         q = st.text_input("Question for the owner", key="question")
         if st.button("Add question") and q:
@@ -1672,7 +1683,7 @@ def glossary() -> None:
         else:
             pick = st.selectbox("Term", own_terms)
             if st.button("Remove term") and _guard(m.delete_term, pick) is not None:
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
 
 
@@ -2321,7 +2332,7 @@ def _archived_projects(m: AppModel) -> None:
                 c[1].button("Restore", key=f"np_restore_{p['project_id']}")
                 and _guard(m.set_project_archived, p["project_id"], False) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
 
 
@@ -3523,7 +3534,7 @@ def mapping_workbench() -> None:
                         st.button("Archive", key="np_archive", type="primary")
                         and _guard(m.set_project_archived, pid, True) is not None
                     ):
-                        _RUN.clear()
+                        _run().clear()
                         st.rerun()
             _archived_projects(m)
             return
@@ -3693,7 +3704,7 @@ def kpi_library() -> None:
                         and _guard(m.reopen_item, "kpi_candidate", str(cand["candidate_id"]), "reopened")
                         is not None
                     ):
-                        _RUN.clear()
+                        _run().clear()
                         st.rerun()
 
     def library() -> None:
@@ -3716,7 +3727,7 @@ def kpi_library() -> None:
                         and _guard(m.reopen_item, "kpi", str(k["kpi_id"]), "reopened from the KPI library")
                         is not None
                     ):
-                        _RUN.clear()
+                        _run().clear()
                         st.rerun()
 
     def publish() -> None:
@@ -3806,7 +3817,7 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
     if saved and _guard(m.fix_kpi, kid, sql, picked, definition, note) is not None:
         if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB)
-        _RUN.clear()
+        _run().clear()
         st.rerun()
 
 
@@ -3834,7 +3845,7 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
         ):
             if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
                 m.start_job(PUBLISH_JOB)
-            _RUN.clear()
+            _run().clear()
             st.rerun()
         return
     if fix.get("question"):
@@ -3849,7 +3860,7 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
         with st.spinner("Gaia is testing fixes on your data…"):
             done = _guard(m.find_kpi_fix, kid)
         if done is not None:
-            _RUN.clear()
+            _run().clear()
             st.rerun()
 
 
@@ -3875,7 +3886,7 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
                 st.button("Remove KPI", key=f"wdb_{kid}", disabled=not reason.strip())
                 and _guard(m.withdraw_kpi, kid, reason) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
 
 
@@ -3915,7 +3926,7 @@ def _library_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
                     st.button("Retire KPI", key=f"kretb_{k['kpi_id']}", disabled=not why.strip())
                     and _guard(m.retire_item, "kpi", str(k["kpi_id"]), why) is not None
                 ):
-                    _RUN.clear()
+                    _run().clear()
                     st.rerun()
 
 
@@ -4022,7 +4033,7 @@ def _new_kpi(m: AppModel) -> None:
             if row is not None:
                 for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
                     st.session_state.pop(k, None)
-                _RUN.clear()
+                _run().clear()
                 _done("Added. It waits for the business owner.")
 
 
@@ -4083,7 +4094,7 @@ def _reload() -> None:
     _gaia.clear()
     for k in _SCOPE_KEYS:  # re-read the scope from the saved settings
         st.session_state.pop(k, None)
-    _RUN.clear()
+    _run().clear()
     st.rerun()
 
 
@@ -5564,7 +5575,7 @@ def settings() -> None:
             why = st.text_input("Why", key="role_why", help="Required. It goes in the audit log.")
             if st.form_submit_button("Grant", type="primary") and who:
                 _guard(m.add_role, who, role, scope_p, why)
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         app_roles = [r for r in s["roles"] if r.get("created_by") != "config"]
         if app_roles:
@@ -5578,7 +5589,7 @@ def settings() -> None:
             )
             if st.button("Remove role"):
                 _guard(m.remove_role, pick["principal"], pick["role"], pick["scope_pattern"], why_rm)
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         st.caption("Roles from the install file come back on each setup; roles granted here stay.")
     with tab["Modules"]:
@@ -6067,7 +6078,7 @@ def _masking_card(m: AppModel) -> None:
                 )
                 and _guard(m.turn_masking_off, reason, float(hours)) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         else:
             st.warning(
@@ -6079,7 +6090,7 @@ def _masking_card(m: AppModel) -> None:
                 button_row("mk-on").button("Turn masking back on", type="primary")
                 and _guard(m.turn_masking_on, note) is not None
             ):
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
         with st.expander("Recent masking windows"):
             _table(
@@ -6356,7 +6367,7 @@ def _accept_finding(m: AppModel, found: list[dict[str, Any]]) -> None:
                 st.error(_err(e))
             else:
                 st.toast("Finding accepted.", icon=":material/check_circle:")
-                _RUN.clear()
+                _run().clear()
                 st.rerun()
 
 
@@ -6443,12 +6454,11 @@ SCREEN_FNS = {
     "Settings": settings,
     "Help": help_screen,
 }
-PAGES: dict[str, Any] = {}
 
 
 def render(name: str) -> None:
     """One screen on its own (tests use this through AppTest)."""
-    _RUN.clear()
+    _run().clear()
     SCREEN_FNS[name]()
 
 
@@ -6500,7 +6510,7 @@ def main() -> None:
 
     st.set_page_config(**page_config())
     st.markdown(CSS + brand_css() + busy_css() + command_css(), unsafe_allow_html=True)
-    _RUN.clear()
+    _run().clear()
     try:
         m = _model()
     except PermissionError as e:  # no signed-in user
@@ -6528,13 +6538,15 @@ def _page(m: AppModel) -> None:
     # forwards to it and keeps /audit routable.
     home = "" if m.read_only() else "Home"
     nav: dict[str, list[Any]] = {}
+    known = _pages()
+    known.clear()
     for group, pages in NAV.items():
         for name, icon in pages:
             # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
             hidden = name == "Audit" and name not in visible
             if name not in visible and not hidden:
                 continue
-            PAGES[name] = st.Page(
+            known[name] = st.Page(
                 SCREEN_FNS[name],
                 title=TITLES.get(name, name),
                 icon=icon,
@@ -6542,12 +6554,12 @@ def _page(m: AppModel) -> None:
                 default=name == home,
                 visibility="hidden" if hidden else "visible",
             )
-            nav.setdefault(group, []).append(PAGES[name])
-    if not home and "Audit" in PAGES:
+            nav.setdefault(group, []).append(known[name])
+    if not home and "Audit" in known:
         nav.setdefault("Admin", []).insert(
             0,
             st.Page(
-                lambda: st.switch_page(PAGES["Audit"]),
+                lambda: st.switch_page(known["Audit"]),
                 title="Start",
                 url_path="start",
                 default=True,
