@@ -588,6 +588,7 @@ READ_ACTIONS = frozenset(
         "is_admin",
         "item",
         "item_counts",
+        "code_fixes",
         "job_principal",
         "kpi_columns",
         "kpi_dims",
