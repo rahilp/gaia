@@ -7,6 +7,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:   # build and test the compiled wheel when its build changes; only a tag publishes a release
+    paths: ["tools/build_compiled.py", ".github/workflows/release.yml", "src/gaia/__init__.py"]
   workflow_dispatch:
 permissions:
   contents: write
