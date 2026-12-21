@@ -166,11 +166,24 @@ CSS = f"""
   .gaia-step b {{ color: {INK}; font-weight: 600; }}
   .gaia-step span {{ color: {MUTED}; font-size: 0.9rem; }}
   /* Guided flow: numbered steps across the top of a module page (D-062) */
-  .gaia-wizard {{ display: flex; gap: 0; margin: 0.6rem 0 1.5rem 0; }}
-  .gaia-ws {{ flex: 1; position: relative; padding-right: 12px; }}
-  .gaia-ws:not(:last-child)::after {{ content: ""; position: absolute; top: 17px; left: 44px; right: 8px;
+  [class*="st-key-wizbar_"] {{ margin: 0.6rem 0 1.5rem 0; }}
+  [class*="st-key-wizbar_"] [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap; }}
+  [class*="st-key-wizbar_"] [data-testid="stColumn"] {{ min-width: 0; flex: 1 1 0; }}
+  /* the step's button covers its circle and text; its label is for screen readers (D-159) */
+  [class*="st-key-wizgo_"] {{ position: relative; }}
+  [class*="st-key-wizgo_"] [data-testid="stElementContainer"]:has(.stButton) {{ position: absolute; inset: 0;
+      width: auto !important; z-index: 2; }}
+  [class*="st-key-wizgo_"] .stButton, [class*="st-key-wizgo_"] .stButton > div {{ width: 100%; height: 100%; }}
+  [class*="st-key-wizgo_"] .stButton button {{ width: 100%; height: 100%; min-height: 0; padding: 0;
+      overflow: hidden; opacity: 0; cursor: pointer; }}
+  [class*="st-key-wizgo_"]:has(button:hover) .gaia-wn {{ border-color: {PRIMARY}; }}
+  [class*="st-key-wizgo_"]:has(button:hover) .gaia-wt {{ color: {PRIMARY}; }}
+  [class*="st-key-wizgo_"]:has(button:focus-visible) .gaia-wn {{ outline: 3px solid {PRIMARY};
+      outline-offset: 2px; }}
+  .gaia-ws {{ position: relative; padding-right: 12px; }}
+  [data-testid="stColumn"]:not(:last-child) .gaia-ws::after {{ content: ""; position: absolute; top: 17px; left: 44px; right: 8px;
       height: 2px; background: {BORDER}; }}
-  .gaia-ws.done:not(:last-child)::after {{ background: #9BDDB5; }}
+  [data-testid="stColumn"]:not(:last-child) .gaia-ws.done::after {{ background: #9BDDB5; }}
   .gaia-wn {{ width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center;
       justify-content: center; font-weight: 700; font-size: 0.95rem; background: {SURFACE};
       color: {MUTED}; border: 2px solid {BORDER}; position: relative; z-index: 1; }}
@@ -217,7 +230,7 @@ CSS = f"""
   .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
   .gaia-meta .gaia-chip {{ margin: 0 6px; }}
   /* Streamlit pulls markdown up by 1rem for paragraph margins; our HTML blocks have none */
-  [data-testid="stMarkdownContainer"]:has(.gaia-card, .gaia-facts, .gaia-cardtitle, .gaia-section, .cc, .gaia-wizard,
+  [data-testid="stMarkdownContainer"]:has(.gaia-card, .gaia-facts, .gaia-cardtitle, .gaia-section, .cc, .gaia-ws,
     .gaia-steptitle, .gaia-hr, .cc-feed, .gaia-meta) {{ margin-bottom: 0; }}
   .st-key-g-togglealign {{ padding-bottom: 10px; }}
   [class*="_bulkrow"] [data-testid="stMarkdownContainer"] p, [class*="st-key-wiznav_"] p {{ margin: 0; }}
@@ -236,9 +249,9 @@ CSS = f"""
     [class*="st-key-rc_"] {{ padding: 12px 14px !important; }}
     [class*="st-key-rcact_"] {{ justify-content: flex-start !important; }}
     .gaia-wt, .gaia-wd {{ display: none; }}
-    .gaia-wizard {{ margin-bottom: 1rem; }}
+    [class*="st-key-wizbar_"] {{ margin-bottom: 1rem; }}
     .gaia-wn {{ width: 28px; height: 28px; font-size: .8rem; }}
-    .gaia-ws:not(:last-child)::after {{ top: 13px; left: 34px; }}
+    [data-testid="stColumn"]:not(:last-child) .gaia-ws::after {{ top: 13px; left: 34px; }}
     .stTabs [data-baseweb="tab-list"] {{ overflow-x: auto; scrollbar-width: none; }}
   }}
 </style>

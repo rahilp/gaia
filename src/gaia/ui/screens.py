@@ -3041,19 +3041,32 @@ def _goal_tables_job(m: AppModel, ctx: dict[str, Any], job: str, label: str) -> 
 
 
 def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
-    """Numbered steps across the top; the open step's instructions and actions below; Back and Next."""
+    """Numbered, clickable steps across the top; the open step's instructions and actions below; Back and Next."""
     key = f"wizard_{module}"
     first_open = next((i for i, s in enumerate(steps) if not s.done), len(steps) - 1)
     idx = min(int(st.session_state.get(key, first_open)), len(steps) - 1)
-    parts = []
-    for i, s in enumerate(steps):
-        cls = "current" if i == idx else "done" if s.done else "todo"
-        mark = "&#10003;" if s.done and i != idx else str(i + 1)
-        parts.append(
-            f'<div class="gaia-ws {cls}"><div class="gaia-wn">{mark}</div>'
-            f'<div class="gaia-wt">{html.escape(s.title)}</div><div class="gaia-wd">{html.escape(s.status)}</div></div>'
-        )
-    st.markdown(f'<div class="gaia-wizard">{"".join(parts)}</div>', unsafe_allow_html=True)
+
+    def go(to: int) -> None:
+        st.session_state[key] = to
+
+    # each step but the open one carries a real button, stretched over it by theme.css; Next never blocks,
+    # so every step can be opened (D-159)
+    with st.container(key=f"wizbar_{module}"):
+        for i, (col, s) in enumerate(zip(st.columns(len(steps), gap=None), steps, strict=True)):
+            cls = "current" if i == idx else "done" if s.done else "todo"
+            mark = "&#10003;" if s.done and i != idx else str(i + 1)
+            aria = ' aria-current="step"' if i == idx else ""
+            with col.container(key=f"wizgo_{module}_{s.key}"):
+                st.markdown(
+                    f'<div class="gaia-ws {cls}"{aria}><div class="gaia-wn">{mark}</div>'
+                    f'<div class="gaia-wt">{html.escape(s.title)}</div>'
+                    f'<div class="gaia-wd">{html.escape(s.status)}</div></div>',
+                    unsafe_allow_html=True,
+                )
+                if i != idx:
+                    st.button(
+                        f"Go to step {i + 1}: {s.title}", key=f"{key}_go_{s.key}", on_click=go, args=(i,)
+                    )
     step = steps[idx]
     with st.container(border=True, key=f"wizstep_{module}"):
         st.markdown(
