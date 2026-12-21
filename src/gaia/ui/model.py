@@ -3321,7 +3321,7 @@ class AppModel:
         if action == "install":
             need = TARGET_SETTING.get(module)
             if need and not _dig(self.g.cfg, need[0]):
-                raise ValueError(f"Set {need[1]} first (Settings).")
+                raise ValueError(f"Fill in Settings → {need[1]} first.")
             job, params = f"gaia-{module}-setup", None
         elif action == "uninstall":
             expected = f"purge {module}" if purge else module

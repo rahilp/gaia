@@ -93,7 +93,7 @@ def test_module_install_needs_its_target_schema(g, admin) -> None:
     admin.save_settings("semantics", {"metric_view_schema": ""}, note="clear")
     if g.cfg.semantics.metric_view_schema:  # the file's value wins when the override is blank
         pytest.skip("demo config always sets a metric view schema")
-    with pytest.raises(ValueError, match="Set KPIs"):
+    with pytest.raises(ValueError, match="Settings → Modules → Mapping and KPIs → Publish metric views to"):
         admin.module_action("semantics", "install")
 
 
