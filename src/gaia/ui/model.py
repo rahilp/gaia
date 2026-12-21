@@ -895,10 +895,10 @@ class AppModel:
             rows = [r for r in rows if str(r.get("assigned_to") or "").lower() in me]
         return rows
 
-    def bulk_approve(self, item_type: str, item_ids: list[str]) -> Any:
+    def bulk_approve(self, item_type: str, item_ids: list[str], progress: Any = None) -> Any:
         if item_type in NO_BULK:
             raise ValueError(f"{item_type} items are approved one at a time")
-        return self.review.bulk_approve(item_type, item_ids, self.actor)
+        return self.review.bulk_approve(item_type, item_ids, self.actor, progress=progress)
 
     # -- Review item -------------------------------------------------------------------------------
     def item(self, item_type: str, item_id: str) -> dict[str, Any]:
@@ -2522,7 +2522,11 @@ class AppModel:
         }
 
     def approve_confident(
-        self, item_type: str, asset_like: str | None = None, assets: set[str] | None = None
+        self,
+        item_type: str,
+        asset_like: str | None = None,
+        assets: set[str] | None = None,
+        progress: Any = None,
     ) -> Any:
         """Approve every waiting item of a type at or above the bulk-approve confidence (engineers).
         With ``assets`` (the focus lens), only the items shown are touched (D-095)."""
@@ -2532,7 +2536,7 @@ class AppModel:
             for r in self.waiting([item_type], asset_like, assets=assets)
             if float(r.get("confidence") or 0) >= thr
         ]
-        return self.bulk_approve(item_type, ids)
+        return self.bulk_approve(item_type, ids, progress=progress)
 
     def steps(self, module: str) -> list[Step]:
         s = self.g.store

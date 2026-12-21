@@ -2799,6 +2799,41 @@ def _done(msg: str) -> None:
     st.rerun()
 
 
+def _bulk_progress_text(approved: int, skipped: int, total: int, kind: str) -> str:
+    """'Approved 12 of 66 column meanings · 54 still to go', so a long approve-all never looks frozen."""
+    left = total - approved - skipped
+    parts = [f"Approved {approved} of {total} {kind}"]
+    if skipped:
+        parts.append(f"{skipped} skipped")
+    parts.append(f"{left} still to go" if left else "finishing up…")
+    return " · ".join(parts)
+
+
+def _bulk_with_progress(m: AppModel, item_type: str, asset_like: str | None, assets: set[str] | None) -> Any:
+    """Approve-all with a live bar and count of approved vs still to go (one store write per item)."""
+    kind = PLURAL[item_type]
+    bar = st.progress(0.0, text=f"Approving the confident {kind}…")
+
+    def tick(res: Any, total: int) -> None:
+        done = len(res.approved) + len(res.skipped)
+        bar.progress(
+            done / total if total else 1.0,
+            text=_bulk_progress_text(len(res.approved), len(res.skipped), total, kind),
+        )
+
+    try:
+        out = m.approve_confident(item_type, asset_like, assets, progress=tick)
+    except (PermissionDenied, PermissionError) as e:
+        bar.empty()
+        st.error(f"Not allowed: {_err(e)}")
+        return None
+    except (ValueError, KeyError) as e:
+        bar.empty()
+        st.error(_err(e))
+        return None
+    return out
+
+
 def _review_list(
     m: AppModel,
     item_types: list[str],
@@ -2860,9 +2895,12 @@ def _review_list(
                     type="primary",
                     icon=":material/done_all:",
                 ):
-                    res = _guard(m.approve_confident, t, asset_like, in_focus)
+                    res = _bulk_with_progress(m, t, asset_like, in_focus)
                     if res:
-                        _done(f"Approved {len(res.approved)} {PLURAL[t]}.")
+                        _done(
+                            f"Approved {len(res.approved)} {PLURAL[t]}."
+                            + (f" {len(res.skipped)} skipped." if res.skipped else "")
+                        )
             brow.markdown(
                 f'<span class="gaia-meta">Confident means {thr:.0%} or more. Approvals are logged and can be changed later.</span>',
                 unsafe_allow_html=True,
