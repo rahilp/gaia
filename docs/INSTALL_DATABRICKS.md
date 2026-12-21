@@ -8,6 +8,9 @@ Databricks admin can run the grants. Allow about an hour, plus however long your
 setting secret values, job schedules, grants and the audit checks. The one exception is deploying new code
 (`git pull && make upgrade`, section 7).
 
+**New to this?** [INSTALL_QUICKSTART.md](INSTALL_QUICKSTART.md) is the same install in plain English, step by
+step, with screenshots.
+
 > **Status:** GAIA has been deployed and run end to end on a Databricks test workspace (December 2026), by
 > hand and with the demo reset script. The one-command installer (`tools/install.py`, D-154) is new: it is
 > tested against a simulated Databricks CLI, not yet against a real workspace. For the first customer,
