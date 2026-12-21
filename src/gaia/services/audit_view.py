@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -567,6 +568,18 @@ SERIALIZERS: dict[str, Callable[[list[dict[str, Any]]], bytes]] = {
 }
 
 
+_FINDING_ID = re.compile(r"[0-9a-f]{16}")  # audit_chain.finding_id
+
+
+def _finding_text(key: str, value: Any) -> str:
+    """A recorded finding's field as shown: scrubbed, except Gaia's own finding id. That's a hash, and one with
+    ten digits in a row reads as a phone number; masked, the finding could never be accepted."""
+    text = str(value or "")
+    if key == "finding_id" and _FINDING_ID.fullmatch(text):
+        return text
+    return scrub_error(text)
+
+
 def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> dict[str, Any]:
     """Verify and seal status, open and accepted findings, unconfirmed changes, archive and masking state."""
     from gaia.services import audit_chain, masking_window
@@ -597,13 +610,13 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
         }
         keep = ("finding_id", "kind", "table", "subject", "detail", "acked_by", "acked_at")
         out["open_findings"] = [
-            {k: scrub_error(str(x.get(k) or "")) for k in keep} for x in findings if not x.get("acknowledged")
+            {k: _finding_text(k, x.get(k)) for k in keep} for x in findings if not x.get("acknowledged")
         ]
         out["accepted"] = [
-            {k: scrub_error(str(x.get(k) or "")) for k in keep} for x in findings if x.get("acknowledged")
+            {k: _finding_text(k, x.get(k)) for k in keep} for x in findings if x.get("acknowledged")
         ]
         out["notices"] = [
-            {k: scrub_error(str(x.get(k) or "")) for k in ("finding_id", "kind", "detail")}
+            {k: _finding_text(k, x.get(k)) for k in ("finding_id", "kind", "detail")}
             for x in a.get("notices") or []
         ]
     else:

@@ -82,13 +82,11 @@ def test_audit_url_reachable_but_hidden_for_others(app_env) -> None:
     """Others don't see Audit in the menu, but its URL still runs the page, which refuses and logs."""
     from streamlit.testing.v1 import AppTest
 
-    from gaia.ui import screens
-
     at = AppTest.from_function(_main, default_timeout=180)
     at.session_state["act_as"] = "data-engineers@crunchyfit.example"
     at.run()
     assert not at.exception, at.exception
-    assert screens.PAGES["Audit"].visibility == "hidden"
+    assert at.session_state["_gaia_pages"]["Audit"].visibility == "hidden"
 
 
 def test_auditor_screen_shows_no_values(app_env) -> None:
