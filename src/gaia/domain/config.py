@@ -110,7 +110,7 @@ class DescriptionsConfig(BaseModel):
 
 
 class KeysConfig(BaseModel):
-    """Primary keys and relationships (D-160): Gaia proposes, people approve, Unity Catalog gets the constraint."""
+    """Primary keys and relationships (D-166): Gaia proposes, people approve, Unity Catalog gets the constraint."""
 
     propose: bool = True  # work out keys and relationships after the column meanings
     write_to_catalog: bool = True  # declare approved ones as (not enforced) constraints

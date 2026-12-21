@@ -110,7 +110,7 @@ class LocalPlatform:
             ).fetchall()
         return [(str(a), str(b), str(c)) for a, b, c in rows]
 
-    # keys (D-160) -------------------------------------------------------------------------------
+    # keys (D-166) -------------------------------------------------------------------------------
     def constraints(self, key: str) -> list[tuple[str, list[str], str | None, list[str]]]:
         """(name, columns, referenced table or None for the primary key, its columns)."""
         with self._lock:

@@ -451,7 +451,7 @@ def infer_meanings(
         stats.budget_exhausted = d.budget_exhausted
         stats.errors += d.errors
     from gaia.services.table_keys import (
-        propose_keys,  # no model call, so a spent budget doesn't matter (D-160)
+        propose_keys,  # no model call, so a spent budget doesn't matter (D-166)
     )
 
     try:

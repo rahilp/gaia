@@ -1,5 +1,5 @@
 -- GENERATED from databricks/core/0014_table_keys.sql by tools/gen_sqlite_migrations.py
--- Primary keys and relationships (D-160): proposed from meanings, joins and row counts, reviewed, then declared
+-- Primary keys and relationships (D-166): proposed from meanings, joins and row counts, reviewed, then declared
 -- as informational Unity Catalog constraints. `checks_json` holds counts only, never a value.
 CREATE TABLE IF NOT EXISTS gaia_table_keys (
   key_id TEXT, asset_id TEXT, kind TEXT, columns_json TEXT, ref_asset TEXT, ref_columns_json TEXT,

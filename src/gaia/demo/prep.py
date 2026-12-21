@@ -1337,9 +1337,9 @@ def check_state(g: Gaia, opts: PrepOptions) -> list[CheckLine]:
     fan = [
         j
         for j in p.cur("gaia_map_joins", {"project_id": proj("customer_account")})
-        if waits(j) and j.get("fan_out")
+        if waits(j) and (j.get("fan_out") or '"summary": "' in str(j.get("fix_json") or ""))
     ]
-    line("6", "customer_account fan-out join waiting", ">= 1", len(fan), fan)
+    line("6", "customer_account repeated-rows join waiting", ">= 1", len(fan), fan)
     prec = [r for r in p.cur("gaia_map_precedence", {"project_id": proj("customer_master")}) if waits(r)]
     line("6", "customer_master precedence rules waiting", ">= 1", len(prec), prec)
     ref = next((r for r in p.cur("gaia_ref_tables") if r.get("name") == "member-status"), None)

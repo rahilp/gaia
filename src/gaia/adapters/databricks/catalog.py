@@ -349,7 +349,7 @@ class DatabricksPublisher:
             return {}
         return {r["tag_name"]: r["tag_value"] or "" for r in rows}
 
-    # keys (D-160) ---------------------------------------------------------------------------------
+    # keys (D-166) ---------------------------------------------------------------------------------
     def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
         cat = quote_name(asset.catalog)
         rows = self.runner.query(

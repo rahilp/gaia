@@ -161,7 +161,7 @@ class Publisher(Protocol):
 
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
 
-    # Primary and foreign keys (D-160): informational constraints, never RELY
+    # Primary and foreign keys (D-166): informational constraints, never RELY
     def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
         """(constraint name, columns), or (None, []). Raises when the catalog can't be read."""
         ...

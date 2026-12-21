@@ -1,4 +1,4 @@
-"""Primary keys and relationships (D-160): naming rules and when one can be approved."""
+"""Primary keys and relationships (D-166): naming rules and when one can be approved."""
 
 from __future__ import annotations
 

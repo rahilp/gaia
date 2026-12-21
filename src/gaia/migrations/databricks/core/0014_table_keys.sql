@@ -1,4 +1,4 @@
--- Primary keys and relationships (D-160): proposed from meanings, joins and row counts, reviewed, then declared
+-- Primary keys and relationships (D-166): proposed from meanings, joins and row counts, reviewed, then declared
 -- as informational Unity Catalog constraints. `checks_json` holds counts only, never a value.
 CREATE TABLE IF NOT EXISTS ${catalog}.${schema}.gaia_table_keys (
   key_id STRING, asset_id STRING, kind STRING, columns_json STRING, ref_asset STRING, ref_columns_json STRING,

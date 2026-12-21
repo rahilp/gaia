@@ -174,6 +174,26 @@ class RowFiltersResponse(BaseModel):
     filters: list[ProposedRowFilter] = Field(default_factory=list)
 
 
+class RowFilterDraftResponse(BaseModel):
+    """Output of ``row_filter_draft.v1``: a person's plain words as one row filter."""
+
+    filter_sql: str | None = None  # rows to keep; None when no column can answer it
+    description: str = ""
+    rationale: str = ""
+    question: str | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class JoinFixResponse(BaseModel):
+    """Output of ``join_fix.v1``: how to stop one join multiplying rows."""
+
+    choice: Literal["option", "filter", "none"]
+    option_id: str | None = None  # choice "option": an id from the measured options
+    filter_sql: str | None = None  # choice "filter": right-table rows to join
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
 class MappingDecisionV2(BaseModel):
     target_column: str
     source_refs: list[str] = Field(default_factory=list)

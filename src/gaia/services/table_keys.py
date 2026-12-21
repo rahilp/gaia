@@ -1,4 +1,4 @@
-"""Primary keys and relationships (D-160): Gaia works them out, people approve, Unity Catalog gets the constraint.
+"""Primary keys and relationships (D-166): Gaia works them out, people approve, Unity Catalog gets the constraint.
 
 No model call: candidates come from column meanings, the table description, query-history joins, approved mapping
 joins and matching key names, and every candidate is counted against the table. Only counts are kept.

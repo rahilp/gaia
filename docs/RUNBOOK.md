@@ -169,7 +169,7 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
-## Upgrading to keys and relationships (D-160)
+## Upgrading to keys and relationships (D-166)
 
 1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds
    `gaia_table_keys` and `gaia_assets.keys_signature`). Until it has run, nothing is proposed.

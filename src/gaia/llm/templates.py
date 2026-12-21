@@ -23,9 +23,11 @@ from gaia.domain.contracts import (
     DQRulesResponse,
     GrainResponse,
     IncidentExplanation,
+    JoinFixResponse,
     KPIDifferencesResponse,
     KPIFormulaResponse,
     MappingsResponseV2,
+    RowFilterDraftResponse,
     RowFiltersResponse,
 )
 from gaia.domain.intent import IntentResponse
@@ -46,6 +48,8 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "business_rules": (1, BusinessRulesResponse),
     "grain": (1, GrainResponse),
     "row_filters": (1, RowFiltersResponse),
+    "row_filter_draft": (1, RowFilterDraftResponse),
+    "join_fix": (1, JoinFixResponse),
     "crosswalks": (1, CrosswalkResponse),
     "intent": (1, IntentResponse),
     "target_draft": (1, TargetDraftResponse),

@@ -151,7 +151,7 @@ class LocalPublisher:
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
         return self.platform.get_tags(f"{asset.asset_id}.{column}")
 
-    # keys (D-160)
+    # keys (D-166)
     def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
         return next(
             ((n, c) for n, c, ref, _ in self.platform.constraints(asset.asset_id) if ref is None), (None, [])
