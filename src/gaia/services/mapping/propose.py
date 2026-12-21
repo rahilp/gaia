@@ -44,7 +44,7 @@ class MapStats:
     unmapped: int = 0
     blockers: list[str] = field(default_factory=list)
     invalid_expressions: int = 0
-    repaired: int = 0  # expressions that failed and Gaia fixed (D-162)
+    repaired: int = 0  # expressions that failed and Gaia fixed (D-163)
     llm_calls: int = 0
     ai_failed: int = 0
     pending_ai: int = 0

@@ -1,4 +1,4 @@
-"""Gaia repairs a mapping whose SQL doesn't run before asking the owner (D-162)."""
+"""Gaia repairs a mapping whose SQL doesn't run before asking the owner (D-163)."""
 
 from __future__ import annotations
 

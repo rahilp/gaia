@@ -1,4 +1,4 @@
-"""Gaia repairs a KPI that failed to publish before asking anyone to correct the formula (D-163).
+"""Gaia repairs a KPI that failed to publish before asking anyone to correct the formula (D-164).
 
 The certified calculation, its error and the table's columns go to the model, up to three times. Each answer
 must run on the table, build as a metric view on the staging name, and give the same number as the certified

@@ -476,7 +476,7 @@ class ReviewService:
         return restored or result
 
     def _restore_after_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
-        """Rejecting a drift proposal, or a mapping Gaia changed to fix a failed check (D-164), means "keep the
+        """Rejecting a drift proposal, or a mapping Gaia changed to fix a failed check (D-165), means "keep the
         approved value": re-approve the version before it."""
         if int(row["version"]) < 2:
             return None

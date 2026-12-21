@@ -1,4 +1,4 @@
-"""Gaia repairs generated code that fails its checks by changing the mapping behind it (D-164)."""
+"""Gaia repairs generated code that fails its checks by changing the mapping behind it (D-165)."""
 
 from __future__ import annotations
 

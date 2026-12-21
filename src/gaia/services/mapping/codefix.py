@@ -1,4 +1,4 @@
-"""Gaia repairs generated code that fails its checks before a person sees it (D-164).
+"""Gaia repairs generated code that fails its checks before a person sees it (D-165).
 
 The code comes from approved mappings, so the repair changes those: the columns behind a failed check go to the
 model with what was measured, each answer is put in the code (nothing is stored), and every check runs again. A

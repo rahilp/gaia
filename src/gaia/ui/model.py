@@ -1330,7 +1330,7 @@ class AppModel:
         return out
 
     def _regenerate(self, mapping: Row) -> None:
-        """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-164)."""
+        """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
         from gaia.services.mapping.codegen import is_code_fix
 
         pid = str(mapping["project_id"])
@@ -2433,7 +2433,7 @@ class AppModel:
         }
 
     def find_kpi_fix(self, kpi_id: str) -> Row:
-        """Gaia looks for a calculation that publishes and gives the same number; the owner approves it (D-163)."""
+        """Gaia looks for a calculation that publishes and gives the same number; the owner approves it (D-164)."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
         from gaia.services.semantics.kpifix import repairable, try_fix
 

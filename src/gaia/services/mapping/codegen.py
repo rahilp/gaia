@@ -47,7 +47,7 @@ class CodegenStats:
     unchanged: list[str] = field(default_factory=list)
     waiting: dict[str, list[str]] = field(default_factory=dict)
     failed_validation: list[str] = field(default_factory=list)
-    repaired: list[str] = field(default_factory=list)  # mappings Gaia changed to pass the checks (D-164)
+    repaired: list[str] = field(default_factory=list)  # mappings Gaia changed to pass the checks (D-165)
     llm_calls: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -103,7 +103,7 @@ def build_plan(
 
 
 def is_code_fix(mapping: dict[str, Any]) -> bool:
-    """A mapping Gaia changed because the generated code failed a check, waiting for approval (D-164)."""
+    """A mapping Gaia changed because the generated code failed a check, waiting for approval (D-165)."""
     return ":code_fix." in str(mapping.get("proposed_by") or "") and mapping["status"] in (
         Status.PROPOSED.value,
         Status.NEEDS_OWNER.value,
