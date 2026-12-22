@@ -1,0 +1,57 @@
+{
+  "description": "Output of ``kpi_fix.v1``: a certified KPI rewritten so it can be published, or a question.",
+  "properties": {
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "dimensions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Dimensions",
+      "type": "array"
+    },
+    "expression_sql": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expression Sql"
+    },
+    "fixable": {
+      "title": "Fixable",
+      "type": "boolean"
+    },
+    "question_for_owner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Question For Owner"
+    },
+    "rationale": {
+      "title": "Rationale",
+      "type": "string"
+    }
+  },
+  "required": [
+    "fixable",
+    "rationale",
+    "confidence"
+  ],
+  "title": "KPIFixResponse",
+  "type": "object"
+}

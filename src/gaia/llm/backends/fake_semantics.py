@@ -138,3 +138,19 @@ def kpi_formula(ctx: dict[str, Any]) -> dict[str, Any]:
                 "tables": sorted(t.tables),
             }
     return {"supported": False, "note": "depends on report context or on columns not listed"}
+
+
+def kpi_fix(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Retry the certified calculation without its breakdown columns, else ask the owner."""
+    first, again = ctx["tried"][0], len(ctx["tried"]) > 1
+    ok = bool(first["dimensions"]) and not again
+    return {
+        "fixable": ok,
+        "expression_sql": first["expression_sql"] if ok else None,
+        "dimensions": [],
+        "rationale": "The breakdown columns couldn't be built, so this leaves them out."
+        if ok
+        else "No calculation over these columns keeps the meaning.",
+        "confidence": 0.6 if ok else 0.3,
+        "question_for_owner": None if ok else f"How should {ctx['name']} be calculated now?",
+    }

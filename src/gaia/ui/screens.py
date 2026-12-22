@@ -2802,6 +2802,10 @@ def _card(r: dict[str, Any]) -> str:
         srcs = json.loads(r.get("source_refs_json") or "[]")
         if srcs:
             sub = ["From " + ", ".join(_raw(x) for x in srcs)]
+        if ":code_fix." in str(r.get("proposed_by") or ""):  # why an approved mapping is back (D-165)
+            meta += [e(str(x)) for x in json.loads(r.get("evidence_json") or "[]")[:2]]
+            if r.get("rationale"):
+                meta.append(e(str(r["rationale"])))
     elif t == "map_join":
         title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
         on = str(r.get("condition_sql") or "")
@@ -3707,8 +3711,18 @@ def mapping_workbench() -> None:
     def code() -> None:
         _why(
             "Once mappings and joins are approved, Gaia writes the transform code and checks it: row counts, "
-            "required columns, types and unique keys."
+            "required columns, types and unique keys. If a check fails, Gaia tries to fix the mapping behind it and "
+            "sends you the changed mapping to approve."
         )
+        fixes = [r for p in projects for r in m.code_fixes(p["project_id"])]
+        if fixes:
+            st.info(
+                "Gaia changed "
+                + ", ".join(f"**{r['target_entity']}.{r['target_column']}**" for r in fixes)
+                + " so the code passes its checks. Approve the change below; the code is then written again.",
+                icon=":material/auto_fix_high:",
+            )
+            _review_list(m, ["mapping"], "wiz_codefix")
         _job_step(m, "gaia-map-codegen", "Generate code")
         if (
             pid
@@ -3728,7 +3742,12 @@ def mapping_workbench() -> None:
                 with st.expander(
                     f"{art['target_entity']} → {art['target_object']} · {ITEM_STATUS.get(str(art['status']), art['status'])}"
                 ):
-                    _reconciliation(json.loads(art.get("validation_report_json") or "{}"))
+                    rep = json.loads(art.get("validation_report_json") or "{}")
+                    if ask := (rep.get("repair") or {}).get("question"):
+                        st.info(
+                            f"Gaia couldn't fix the failed check on its own. {ask}", icon=":material/help:"
+                        )
+                    _reconciliation(rep)
                     st.code(art.get("code") or "", language="python")
         if pid:
             _mapping_document(m, pid, names_by_id.get(pid, "mapping"))
@@ -4354,6 +4373,49 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         st.rerun()
 
 
+def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
+    """What Gaia found for a KPI that failed to publish: a fix to approve, or what it needs to know."""
+    kid, fix = str(k["kpi_id"]), k.get("fix") or {}
+    if fix.get("expression_sql"):
+        st.markdown("**Gaia's fix**")
+        st.markdown(html.escape(str(fix.get("rationale") or "")))
+        st.code(str(fix["expression_sql"]), language="sql")
+        cols = m.kpi_columns(str(k["source_asset"]))
+        dims = ", ".join(cols.get(d, d) for d in fix.get("dimensions") or [])
+        st.caption(f"Broken down by {dims}." if dims else "No breakdown columns.")
+        if fix.get("same_number"):
+            st.caption("Tested: it publishes and gives the same number as the certified calculation.")
+        else:
+            st.warning(
+                "It publishes, but the certified calculation no longer runs, so Gaia couldn't compare the "
+                "numbers. Check that it means the same.",
+                icon=":material/warning:",
+            )
+        if (
+            st.button("Approve and publish again", type="primary", key=f"kfix_{kid}")
+            and _guard(m.accept_kpi_fix, kid) is not None
+        ):
+            if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+                m.start_job(PUBLISH_JOB)
+            _run().clear()
+            st.rerun()
+        return
+    if fix.get("question"):
+        tried = max(len(fix.get("tried") or []) - 1, 0)
+        st.info(
+            (f"Gaia tried {tried} fix{'es' if tried != 1 else ''}. " if tried else "") + str(fix["question"]),
+            icon=":material/help:",
+        )
+    if k.get("repairable") and st.button(
+        "Try again" if fix else "Fix it for me", type="secondary" if fix else "primary", key=f"kfind_{kid}"
+    ):
+        with st.spinner("Gaia is testing fixes on your data…"):
+            done = _guard(m.find_kpi_fix, kid)
+        if done is not None:
+            _run().clear()
+            st.rerun()
+
+
 def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
     """A KPI that didn't publish: why, and what to do about it (fix and publish again, or remove it)."""
     kid = str(k["kpi_id"])
@@ -4365,7 +4427,8 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         st.error(k["reason"], icon=":material/error:")
         with st.expander("Technical details"):
             st.code(_err(str(k["publish_error"]))[:4000], language=None)
-        fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
+        _kpi_repair(m, k)
+        fix, remove = st.tabs(["Change it yourself", "Remove from the library"])
         with fix:
             _kpi_form(m, k, "fix", "Save and publish again")
         with remove:

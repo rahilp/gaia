@@ -524,11 +524,12 @@ class ReviewService:
                 from gaia.services import governance
 
                 return governance.after_reject(self.store, result, actor.name) or result
-            restored = self._restore_after_drift_reject(item_type, row, actor)
+            restored = self._restore_after_reject(item_type, row, actor)
         return restored or result
 
-    def _restore_after_drift_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
-        """Rejecting a drift proposal means "restore the approved value": re-approve the drifted version."""
+    def _restore_after_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
+        """Rejecting a drift proposal, or a mapping Gaia changed to fix a failed check (D-165), means "keep the
+        approved value": re-approve the version before it."""
         if int(row["version"]) < 2:
             return None
         prev = [
@@ -536,14 +537,20 @@ class ReviewService:
             for h in items.history(self.store, item_type, row[ITEM_TYPES[item_type].id_col])
             if int(h["version"]) == int(row["version"]) - 1
         ]
-        if not prev or prev[0]["status"] != Status.DRIFTED.value:
+        if not prev:
+            return None
+        drift = prev[0]["status"] == Status.DRIFTED.value
+        code_fix = item_type == "mapping" and ":code_fix." in str(row.get("proposed_by") or "")
+        if not drift and not (code_fix and prev[0]["status"] == Status.APPROVED.value):
             return None
         restore = dict(prev[0])
         restore.update(
             status=Status.APPROVED.value,
             reviewer=actor.name,
             reviewed_at=items.now(),
-            review_note="restored the approved value after drift",
+            review_note="restored the approved value after drift"
+            if drift
+            else "kept the approved mapping: Gaia's change was rejected",
             published_at=None,
             published_hash=None,
             publish_error=None,
@@ -558,7 +565,7 @@ class ReviewService:
             restore,
             actor=actor.name,
             actor_type=ActorType.USER,
-            action="restore_after_drift",
+            action="restore_after_drift" if drift else "restore_after_reject",
         )
         if self.on_approved:
             self.on_approved(item_type, new)
