@@ -1,0 +1,93 @@
+{
+ "purpose": "target_draft",
+ "source": "tests/e2e/test_target_draft.py::test_draft_has_a_business_key_and_traceable_columns",
+ "max_tokens": 3000,
+ "expect": {
+  "must": [
+   "\\\"business_key\\\": true"
+  ],
+  "grounded": [
+   "from_columns"
+  ],
+  "note": "A customer table with a business key, every column traced to a real source column."
+ },
+ "context": {
+  "goal": "Build a clean customer table",
+  "sources": [
+   {
+    "columns": [
+     {
+      "column": "MBR_ID",
+      "type": "string"
+     },
+     {
+      "column": "FST_NM",
+      "type": "string"
+     },
+     {
+      "column": "LST_NM",
+      "type": "string"
+     },
+     {
+      "column": "C_EML",
+      "type": "string"
+     },
+     {
+      "column": "MBR_STS_CD",
+      "type": "string"
+     },
+     {
+      "column": "JN_DT",
+      "type": "date"
+     },
+     {
+      "column": "HM_LOC_NO",
+      "type": "int"
+     },
+     {
+      "column": "CUST_NO",
+      "type": "string"
+     },
+     {
+      "column": "LOAD_TS",
+      "type": "timestamp"
+     }
+    ],
+    "table": "gaia_demo.crm.mbr_mstr"
+   },
+   {
+    "columns": [
+     {
+      "column": "CUST_NO",
+      "type": "string"
+     },
+     {
+      "column": "CUST_NM",
+      "type": "string"
+     },
+     {
+      "column": "REGION",
+      "type": "string"
+     },
+     {
+      "column": "OPEN_DT",
+      "type": "date"
+     },
+     {
+      "column": "STATUS",
+      "type": "string"
+     },
+     {
+      "column": "CD2",
+      "type": "string"
+     },
+     {
+      "column": "LOAD_TS",
+      "type": "timestamp"
+     }
+    ],
+    "table": "gaia_demo.erp.cust"
+   }
+  ]
+ }
+}

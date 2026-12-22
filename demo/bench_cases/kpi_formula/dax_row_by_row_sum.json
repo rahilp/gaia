@@ -1,0 +1,37 @@
+{
+ "purpose": "kpi_formula",
+ "source": "written for the bench",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"supported\\\": true",
+   "AMT",
+   "RFND_AMT"
+  ],
+  "must_not": [
+   "txn_hdr\\["
+  ],
+  "note": "SUM(AMT - RFND_AMT): a row-by-row sum over one table translates directly."
+ },
+ "context": {
+  "name": "Net Revenue",
+  "formula": "SUMX(txn_hdr, txn_hdr[AMT] - txn_hdr[RFND_AMT])",
+  "language": "dax",
+  "tables": [
+   "txn_hdr"
+  ],
+  "columns": [
+   "TXN_ID",
+   "MBR_ID",
+   "LOC_NO",
+   "C_O_D",
+   "SHP_DT",
+   "INV_DT",
+   "AMT",
+   "TAX_AMT",
+   "RFND_AMT",
+   "PMT_TYP",
+   "LOAD_TS"
+  ]
+ }
+}

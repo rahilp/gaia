@@ -45,7 +45,7 @@ def test_valid_call_is_logged_without_prompt_text(store) -> None:
     assert resp.columns[0].business_name == "Email" and resp.columns[0].semantic_type == "email"
     calls = store.select("gaia_llm_calls")
     assert (
-        len(calls) == 1 and calls[0]["status"] == "ok" and calls[0]["prompt_template"] == "column_meanings.v1"
+        len(calls) == 1 and calls[0]["status"] == "ok" and calls[0]["prompt_template"] == "column_meanings.v2"
     )
     assert "aaa@aaa.aaa" not in json.dumps(calls)  # only a hash of the prompt is kept
 

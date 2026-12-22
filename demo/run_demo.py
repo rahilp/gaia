@@ -65,6 +65,16 @@ def main() -> int:
         g.store.ensure_schema()
         print("state store: Delta tables in spark_catalog.gaia_state")
 
+    ok = core(g)
+    q_ok = quality(g, data)
+    m_ok = mapping(g)
+    s_ok = semantics(g)
+    calls = g.store.select("gaia_llm_calls")
+    print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
+    return 0 if ok and q_ok and m_ok and s_ok else 1
+
+
+def core(g) -> bool:
     print("== Core: setup, discover, profile, infer")
     job_setup(g, "core")
     print("discover:", job_discover(g))
@@ -103,12 +113,7 @@ def main() -> int:
         and score.ambiguous_to_owner == score.ambiguous_total
     )
     print("\nCORE ACCEPTANCE (8.7):", "PASS" if ok else "FAIL")
-    q_ok = quality(g, data)
-    m_ok = mapping(g)
-    s_ok = semantics(g)
-    calls = g.store.select("gaia_llm_calls")
-    print(f"\nLLM calls: {len(calls)}, tokens: {sum(c['input_tokens'] + c['output_tokens'] for c in calls)}")
-    return 0 if ok and q_ok and m_ok and s_ok else 1
+    return ok
 
 
 def scores_ok(g) -> bool:

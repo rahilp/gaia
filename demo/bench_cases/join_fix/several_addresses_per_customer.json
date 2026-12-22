@@ -1,0 +1,117 @@
+{
+ "purpose": "join_fix",
+ "source": "tests/e2e/test_mapping_joinfix.py::test_the_proposal_run_leaves_a_fixed_join_to_approve",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"choice\\\": \\\"option\\\"",
+   "\\\"option_id\\\": \\\"filter\\\""
+  ],
+  "note": "The primary-address option keeps every customer and one row each; the billing one loses 41% of them."
+ },
+ "context": {
+  "already_tried": [],
+  "join": {
+   "condition": "cust_hdr.CUST_NO = cust_addr.CUST_NO AND cust_hdr.COMPANY_CODE = cust_addr.COMPANY_CODE",
+   "left_asset": "gaia_demo.erp2.cust_hdr",
+   "left_rows": 800,
+   "left_rows_matched": 800,
+   "right_alias": "cust_addr",
+   "right_asset": "gaia_demo.erp2.cust_addr",
+   "rows_after_join": 1268
+  },
+  "options": [
+   {
+    "id": "filter",
+    "left_rows_matched": 800,
+    "match_rate": 1.0,
+    "what_it_does": "Only join cust_addr rows where ADDR_TYPE = 'PRI'"
+   },
+   {
+    "id": "filter2",
+    "left_rows_matched": 468,
+    "match_rate": 0.585,
+    "what_it_does": "Only join cust_addr rows where ADDR_TYPE = 'BIL'"
+   }
+  ],
+  "rejected_before": [],
+  "right_table": {
+   "asset": "gaia_demo.erp2.cust_addr",
+   "columns": [
+    {
+     "business_name": "Company Code",
+     "can_filter": true,
+     "data_type": "string",
+     "description": "Coded value for company code.",
+     "name": "COMPANY_CODE"
+    },
+    {
+     "business_name": "Customer Number",
+     "can_filter": false,
+     "data_type": "string",
+     "description": "Reference to the Customer Number that this customer record belongs to.",
+     "name": "CUST_NO"
+    },
+    {
+     "business_name": "Address Type",
+     "can_filter": true,
+     "data_type": "string",
+     "description": "Coded value for address type.",
+     "name": "ADDR_TYPE"
+    },
+    {
+     "business_name": "Address Line",
+     "can_filter": false,
+     "data_type": "string",
+     "description": "Address Line of the customer's address.",
+     "name": "ADDR_LINE1"
+    },
+    {
+     "business_name": "City",
+     "can_filter": false,
+     "data_type": "string",
+     "description": "City of the customer's address.",
+     "name": "CITY"
+    },
+    {
+     "business_name": "State",
+     "can_filter": true,
+     "data_type": "string",
+     "description": "Category: state.",
+     "name": "STATE"
+    }
+   ]
+  },
+  "target": {
+   "columns": [
+    {
+     "description": null,
+     "name": "company_code"
+    },
+    {
+     "description": null,
+     "name": "customer_no"
+    },
+    {
+     "description": null,
+     "name": "customer_name"
+    },
+    {
+     "description": null,
+     "name": "city"
+    },
+    {
+     "description": null,
+     "name": "email"
+    },
+    {
+     "description": null,
+     "name": "region"
+    }
+   ],
+   "description": "One row per ERP2 customer account.",
+   "grain": "one row per company and customer number",
+   "name": "customer_account"
+  }
+ }
+}

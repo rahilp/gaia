@@ -1,0 +1,384 @@
+{
+ "purpose": "mappings",
+ "source": "tests/e2e/test_mapping_codefix.py::test_a_failed_check_becomes_a_changed_mapping_to_approve",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "gaia_demo\\.crm\\.mbr_mstr\\.MBR_ID",
+   "gaia_demo\\.crm\\.mbr_mstr\\.MBR_STS_CD"
+  ],
+  "grounded": [
+   "source_refs"
+  ],
+  "note": "member_id comes from MBR_ID and member_status from MBR_STS_CD, each from its top candidate."
+ },
+ "context": {
+  "columns": [
+   {
+    "business_key": true,
+    "candidates": [
+     {
+      "alias_ref": "mbr_mstr.MBR_ID",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Member ID",
+      "data_type": "string",
+      "description": "Unique identifier of the member record.",
+      "distinct_count": 1990,
+      "evidence": [
+       "source meaning: Member ID (identifier)",
+       "name match 1.00, description similarity 0.60",
+       "type string for target string (fit 1.0)"
+      ],
+      "null_pct": 0.005,
+      "ref": "gaia_demo.crm.mbr_mstr.MBR_ID",
+      "score": 0.8677,
+      "semantic_type": "identifier",
+      "top_values": [
+       {
+        "count": 20,
+        "value": "A999999"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.CUST_NO",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "ERP Customer Number",
+      "data_type": "string",
+      "description": "Reference to the ERP Customer Number that this member record belongs to.",
+      "distinct_count": 943,
+      "evidence": [
+       "source meaning: ERP Customer Number (foreign_key)",
+       "name match 0.00, description similarity 0.36",
+       "type string for target string (fit 1.0)"
+      ],
+      "null_pct": 0.2595,
+      "ref": "gaia_demo.crm.mbr_mstr.CUST_NO",
+      "score": 0.4524,
+      "semantic_type": "foreign_key",
+      "top_values": [
+       {
+        "count": 85,
+        "value": "A99999"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.MBR_STS_CD",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Member Status",
+      "data_type": "string",
+      "description": "Coded value for member status.",
+      "distinct_count": 4,
+      "evidence": [
+       "source meaning: Member Status (code)",
+       "name match 0.50, description similarity 0.47",
+       "type string for target string (fit 1.0)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.MBR_STS_CD",
+      "score": 0.4332,
+      "semantic_type": "code",
+      "top_values": [
+       {
+        "count": 1300,
+        "value": "A"
+       },
+       {
+        "count": 406,
+        "value": "I"
+       },
+       {
+        "count": 192,
+        "value": "F"
+       },
+       {
+        "count": 102,
+        "value": "P"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.HM_LOC_NO",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Home Location",
+      "data_type": "int",
+      "description": "Reference to the Home Location that this member record belongs to.",
+      "distinct_count": 25,
+      "evidence": [
+       "source meaning: Home Location (foreign_key)",
+       "name match 0.00, description similarity 0.19",
+       "type int for target string (fit 0.6)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.HM_LOC_NO",
+      "score": 0.3521,
+      "semantic_type": "foreign_key",
+      "top_values": [
+       {
+        "count": 91,
+        "value": "108"
+       },
+       {
+        "count": 90,
+        "value": "125"
+       },
+       {
+        "count": 89,
+        "value": "103"
+       },
+       {
+        "count": 86,
+        "value": "102"
+       },
+       {
+        "count": 86,
+        "value": "109"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.C_EML",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Email",
+      "data_type": "string",
+      "description": "Email address of the member.",
+      "distinct_count": 2000,
+      "evidence": [
+       "source meaning: Email (email)",
+       "name match 0.00, description similarity 0.23",
+       "type string for target string (fit 1.0)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.C_EML",
+      "score": 0.1877,
+      "semantic_type": "email",
+      "top_values": [
+       {
+        "count": 1,
+        "value": "aaaaa.aaaaaaaa9999@aaaaaaa.aaa"
+       },
+       {
+        "count": 1,
+        "value": "aaaaa.aaaaaaaa999@aaaaaaa.aaa"
+       },
+       {
+        "count": 5,
+        "value": "aaaaa.aaaaa9999@aaaaaaa.aaa"
+       },
+       {
+        "count": 9,
+        "value": "aaaaa.aaaaa999@aaaaaaa.aaa"
+       },
+       {
+        "count": 2,
+        "value": "aaaaa.aaaaa99@aaaaaaa.aaa"
+       }
+      ]
+     }
+    ],
+    "data_type": "string",
+    "description": null,
+    "name": "member_id",
+    "required": true
+   },
+   {
+    "business_key": false,
+    "candidates": [
+     {
+      "alias_ref": "mbr_mstr.MBR_STS_CD",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Member Status",
+      "data_type": "string",
+      "description": "Coded value for member status.",
+      "distinct_count": 4,
+      "evidence": [
+       "source meaning: Member Status (code)",
+       "name match 1.00, description similarity 0.83",
+       "type string for target string(4) (fit 1.0)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.MBR_STS_CD",
+      "score": 0.9423,
+      "semantic_type": "code",
+      "top_values": [
+       {
+        "count": 1300,
+        "value": "A"
+       },
+       {
+        "count": 406,
+        "value": "I"
+       },
+       {
+        "count": 192,
+        "value": "F"
+       },
+       {
+        "count": 102,
+        "value": "P"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.MBR_ID",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Member ID",
+      "data_type": "string",
+      "description": "Unique identifier of the member record.",
+      "distinct_count": 1990,
+      "evidence": [
+       "source meaning: Member ID (identifier)",
+       "name match 0.50, description similarity 0.45",
+       "type string for target string(4) (fit 1.0)"
+      ],
+      "null_pct": 0.005,
+      "ref": "gaia_demo.crm.mbr_mstr.MBR_ID",
+      "score": 0.4284,
+      "semantic_type": "identifier",
+      "top_values": [
+       {
+        "count": 20,
+        "value": "A999999"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.CUST_NO",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "ERP Customer Number",
+      "data_type": "string",
+      "description": "Reference to the ERP Customer Number that this member record belongs to.",
+      "distinct_count": 943,
+      "evidence": [
+       "source meaning: ERP Customer Number (foreign_key)",
+       "name match 0.00, description similarity 0.25",
+       "type string for target string(4) (fit 1.0)"
+      ],
+      "null_pct": 0.2595,
+      "ref": "gaia_demo.crm.mbr_mstr.CUST_NO",
+      "score": 0.1951,
+      "semantic_type": "foreign_key",
+      "top_values": [
+       {
+        "count": 85,
+        "value": "A99999"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.C_EML",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Email",
+      "data_type": "string",
+      "description": "Email address of the member.",
+      "distinct_count": 2000,
+      "evidence": [
+       "source meaning: Email (email)",
+       "name match 0.00, description similarity 0.12",
+       "type string for target string(4) (fit 1.0)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.C_EML",
+      "score": 0.1505,
+      "semantic_type": "email",
+      "top_values": [
+       {
+        "count": 1,
+        "value": "aaaaa.aaaaaaaa9999@aaaaaaa.aaa"
+       },
+       {
+        "count": 1,
+        "value": "aaaaa.aaaaaaaa999@aaaaaaa.aaa"
+       },
+       {
+        "count": 5,
+        "value": "aaaaa.aaaaa9999@aaaaaaa.aaa"
+       },
+       {
+        "count": 9,
+        "value": "aaaaa.aaaaa999@aaaaaaa.aaa"
+       },
+       {
+        "count": 2,
+        "value": "aaaaa.aaaaa99@aaaaaaa.aaa"
+       }
+      ]
+     },
+     {
+      "alias_ref": "mbr_mstr.LST_NM",
+      "asset": "gaia_demo.crm.mbr_mstr",
+      "business_name": "Last Name",
+      "data_type": "string",
+      "description": "Last Name.",
+      "distinct_count": 20,
+      "evidence": [
+       "source meaning: Last Name (name)",
+       "name match 0.00, description similarity 0.04",
+       "type string for target string(4) (fit 1.0)"
+      ],
+      "null_pct": 0.0,
+      "ref": "gaia_demo.crm.mbr_mstr.LST_NM",
+      "score": 0.1242,
+      "semantic_type": "name",
+      "top_values": [
+       {
+        "count": 817,
+        "value": "Aaaaa"
+       },
+       {
+        "count": 595,
+        "value": "Aaaaaa"
+       },
+       {
+        "count": 207,
+        "value": "Aaaaaaa"
+       },
+       {
+        "count": 104,
+        "value": "Aaa"
+       },
+       {
+        "count": 98,
+        "value": "Aaaa"
+       }
+      ]
+     }
+    ],
+    "data_type": "string(4)",
+    "description": null,
+    "name": "member_status",
+    "required": false
+   }
+  ],
+  "description": "One row per member.",
+  "driving_source": "gaia_demo.crm.mbr_mstr",
+  "join_plan": [],
+  "min_candidate_score": 0.35,
+  "reference_tables": [],
+  "sources": [
+   {
+    "alias": "mbr_mstr",
+    "asset": "gaia_demo.crm.mbr_mstr"
+   }
+  ],
+  "target_entity": "member",
+  "transform_types": [
+   "direct",
+   "cast",
+   "rename",
+   "concat",
+   "split",
+   "lookup",
+   "derive",
+   "constant",
+   "default",
+   "conditional",
+   "standardize",
+   "convert",
+   "parse",
+   "code_map",
+   "unmapped"
+  ]
+ }
+}

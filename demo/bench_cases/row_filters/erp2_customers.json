@@ -1,0 +1,66 @@
+{
+ "purpose": "row_filters",
+ "source": "tests/e2e/test_mapping_joinfix.py::test_the_proposal_run_leaves_a_fixed_join_to_approve",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "IS_TEST"
+  ],
+  "grounded": [
+   "asset_id"
+  ],
+  "note": "Leave out the 25 test records. IS_DELETED is N on every row, so a delete filter changes nothing today."
+ },
+ "context": {
+  "observations": [
+   {
+    "asset_id": "gaia_demo.erp2.cust_hdr",
+    "business_name": "Customer Name",
+    "column": "CUST_NAME",
+    "example": "AAAA AAAAAAAA",
+    "kind": "test_values",
+    "rows_matching": 25,
+    "rows_total": 800
+   },
+   {
+    "asset_id": "gaia_demo.erp2.cust_hdr",
+    "business_name": "Is Test",
+    "column": "IS_TEST",
+    "kind": "flag",
+    "rows_total": 800,
+    "values": [
+     {
+      "rows": 775,
+      "value": "N"
+     },
+     {
+      "rows": 25,
+      "value": "Y"
+     }
+    ]
+   },
+   {
+    "asset_id": "gaia_demo.erp2.cust_hdr",
+    "business_name": "Is Deleted",
+    "column": "IS_DELETED",
+    "kind": "flag",
+    "rows_total": 800,
+    "values": [
+     {
+      "rows": 800,
+      "value": "N"
+     }
+    ]
+   }
+  ],
+  "sources": [
+   "gaia_demo.erp2.cust_hdr",
+   "gaia_demo.erp2.cust_addr"
+  ],
+  "target": {
+   "description": "One row per ERP2 customer account.",
+   "grain": "one row per company and customer number",
+   "name": "customer_account"
+  }
+ }
+}

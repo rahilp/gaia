@@ -1,0 +1,42 @@
+{
+ "purpose": "crosswalks",
+ "source": "tests/e2e/test_mapping_from_app.py::test_create_from_the_app_starts_propose_for_that_project",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"source_code\\\": \\\"A\\\", \\\"target_value\\\": \\\"active\\\"",
+   "\\\"source_code\\\": \\\"I\\\", \\\"target_value\\\": \\\"inactive\\\"",
+   "\\\"source_code\\\": \\\"F\\\", \\\"target_value\\\": \\\"frozen\\\"",
+   "\\\"source_code\\\": \\\"P\\\", \\\"target_value\\\": \\\"pending\\\""
+  ],
+  "note": "Four codes to the four values the target column lists."
+ },
+ "context": {
+  "existing": [],
+  "observed": [
+   {
+    "code": "A",
+    "rows": 1300
+   },
+   {
+    "code": "I",
+    "rows": 406
+   },
+   {
+    "code": "F",
+    "rows": 192
+   },
+   {
+    "code": "P",
+    "rows": 102
+   }
+  ],
+  "reference_table": "member-status",
+  "source": "gaia_demo.crm.mbr_mstr.MBR_STS_CD",
+  "target_column": {
+   "description": "active, inactive, frozen, pending",
+   "name": "member_status",
+   "type": "string"
+  }
+ }
+}

@@ -1,0 +1,85 @@
+{
+ "purpose": "business_rules",
+ "source": "tests/e2e/test_business_rules.py::test_drafts_rules_from_query_history_and_notes",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "gaia_demo\\.erp\\.cust\\.STATUS",
+   "filter"
+  ],
+  "must_not": [
+   "join date"
+  ],
+  "grounded": [
+   "column"
+  ],
+  "note": "One filter rule from the WHERE clause: customers whose status is not I. It must not repeat the four member rules that already exist."
+ },
+ "context": {
+  "columns": [
+   {
+    "business_name": "Customer Number",
+    "data_type": "string",
+    "description": "Unique identifier of the customer record.",
+    "ref": "gaia_demo.erp.cust.CUST_NO"
+   },
+   {
+    "business_name": "Customer Name",
+    "data_type": "string",
+    "description": "Customer Name.",
+    "ref": "gaia_demo.erp.cust.CUST_NM"
+   },
+   {
+    "business_name": "Region",
+    "data_type": "string",
+    "description": "Category: region.",
+    "ref": "gaia_demo.erp.cust.REGION"
+   },
+   {
+    "business_name": "Account Open Date",
+    "data_type": "date",
+    "description": "Calendar date: account open date.",
+    "ref": "gaia_demo.erp.cust.OPEN_DT"
+   },
+   {
+    "business_name": "Customer Status",
+    "data_type": "string",
+    "description": "Coded value for customer status.",
+    "ref": "gaia_demo.erp.cust.STATUS"
+   },
+   {
+    "business_name": "Customer Code",
+    "data_type": "string",
+    "description": "Coded value for customer code.",
+    "ref": "gaia_demo.erp.cust.CD2"
+   },
+   {
+    "business_name": "Load Timestamp",
+    "data_type": "timestamp",
+    "description": "Date and time: load timestamp.",
+    "ref": "gaia_demo.erp.cust.LOAD_TS"
+   }
+  ],
+  "existing_rules": [
+   {
+    "name": "Frozen member",
+    "statement": "Status F means frozen."
+   },
+   {
+    "name": "Active members have a join date",
+    "statement": "An active member always has a join date."
+   },
+   {
+    "name": "Active member",
+    "statement": "Members with status A or F count as active."
+   },
+   {
+    "name": "Active member (status A only)",
+    "statement": "A member counts as active when Member Status is A."
+   }
+  ],
+  "origin": "existing_code",
+  "snippets": [],
+  "text": "SELECT * FROM erp.cust WHERE STATUS <> 'I'"
+ }
+}
