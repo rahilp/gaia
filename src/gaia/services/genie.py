@@ -560,9 +560,12 @@ def share(
         raise ValueError("Apply the latest Gaia update first: Settings, Updates.")
     before = asked(g)
     after = sorted({*before, *names})
-    _save(g, main, {"share_asked_json": items.dumps(after), "share_error": None})
-    items.audit(
+    was = {"share_asked_json": main.get("share_asked_json"), "share_error": main.get("share_error")}
+    # The record of who asked goes in before the names do (D-116): the publish job shares with whatever is
+    # kept here, so a name must never be kept without it.
+    items.logged_change(
         g.store,
+        lambda: _save(g, main, {"share_asked_json": items.dumps(after), "share_error": None}),
         actor=actor,
         actor_type=actor_type,
         entity_type="genie_space",
@@ -570,6 +573,7 @@ def share(
         action="genie_share",
         before={"share_with": before},
         after={"share_with": after},
+        undo=lambda: _save(g, main, was),
     )
     return names
 

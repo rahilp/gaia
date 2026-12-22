@@ -325,6 +325,22 @@ def test_the_app_only_asks_and_the_publish_job_does_the_share(g) -> None:
     assert not genie.summary(g)["share_pending"] and job_genie(g) is None
 
 
+def test_a_share_nobody_is_on_record_for_is_not_kept(g, monkeypatch) -> None:
+    """The publish job shares with whatever names are kept, so a name is never kept without its audit row."""
+    from gaia.services import items
+
+    _approved_basics(g)
+    genie.sync(g)
+
+    def no_audit(*_a: object, **_k: object) -> None:
+        raise RuntimeError("audit log unreachable")
+
+    monkeypatch.setattr(items, "audit", no_audit)
+    with pytest.raises(RuntimeError):
+        genie.share(g, ["analysts"], actor=ENGINEER.name)
+    assert genie.asked(g) == [] and job_genie(g) is None and not g.genie_ops.shared
+
+
 def test_a_name_databricks_does_not_have_is_tried_once_and_said(g) -> None:
     from gaia.ui.model import AppModel
 
