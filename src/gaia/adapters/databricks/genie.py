@@ -92,3 +92,15 @@ class DatabricksGenieOps:
                 }
             )
         return out
+
+    def trash(self, space_id: str, *, written_by: str) -> str:
+        try:
+            space = self._do("GET", f"/{space_id}")
+            if written_by not in str(space.get("description") or ""):
+                return "not_ours"
+            self._do("DELETE", f"/{space_id}")
+        except Exception as e:
+            if GONE.search(str(e)):
+                return "gone"
+            raise
+        return "trashed"

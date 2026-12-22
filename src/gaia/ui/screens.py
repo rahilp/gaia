@@ -383,6 +383,8 @@ BUSY = {
     "reset_settings": "Restoring the defaults…",
     "create_mapping_project": "Creating the project and starting proposals…",
     "start_job": "Starting the job…",
+    "reset_demo": "Checking the demo and starting the reset…",
+    "continue_demo_reset": "Starting…",
     "propose_business_rule": "Saving the rule…",
     "draft_business_rules": "Reading it and drafting rules…",
 }
@@ -919,6 +921,7 @@ JOB_TITLES = {
     "gaia-pipe-precheck": "Pipeline source check",
     "gaia-dq-monitor": "Watch for sudden changes",
     "gaia-demo-prep": "Prepare the demo",
+    "gaia-demo-reset": "Reset the demo",
 }
 
 
@@ -5074,7 +5077,8 @@ def _page(m: AppModel) -> None:
 
     try:
         if not m.setup_done():
-            _alone(lambda: entry.finish_setup(m))
+            waiting = m.demo_reset_unfinished()
+            _alone(lambda: entry.finish_setup(m) if waiting is None else entry.resetting(m, waiting))
             return
         if not m.roles():
             _alone(lambda: entry.no_role(m))

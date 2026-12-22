@@ -8,6 +8,9 @@ the `gaia` wheel. Built in Phase C / milestone M1 after checking the current bun
 a `dev` target, and its jobs refuse to run without an explicit confirmation. See
 `docs/INSTALL_DATABRICKS.md` Section 8 and decision D-054.
 
+`demo_reset/` isn't one either. It holds the single job behind **Settings → Demo → Reset the demo** (D-195), also
+`dev` only and unscheduled.
+
 ## How the review app starts jobs
 
 The app (Core bundle) starts GAIA's jobs as its own service principal (D-046, D-058, D-063):

@@ -71,3 +71,11 @@ class LocalGenieOps:
             "needs_review": 0,
             "results": results,
         }
+
+    def trash(self, space_id: str, *, written_by: str) -> str:
+        if space_id not in self.spaces or space_id in self.trashed:
+            return "gone"
+        if written_by not in str(self.spaces[space_id]["description"]):
+            return "not_ours"
+        self.trashed.add(space_id)
+        return "trashed"

@@ -214,7 +214,7 @@ def _module_off(g: Gaia, module: str, job: str) -> bool:
 
 
 # Jobs that touch no customer data and call no model: they run before setup is finished in the app.
-_SETUP_FREE = ("-setup", "-teardown", "-schedules", "-audit-verify", "-audit-archive")
+_SETUP_FREE = ("-setup", "-teardown", "-schedules", "-audit-verify", "-audit-archive", "-demo-reset")
 
 
 def setup_pending(g: Gaia, job: str) -> list[str]:

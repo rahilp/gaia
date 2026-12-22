@@ -551,6 +551,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | **Grants** | The grant script for the current scope, to copy or download, with the access Gaia no longer needs if you ask for it. Gaia runs nothing itself. |
 | **Updates** | Which version is installed and which is deployed. After whoever installed Gaia deploys new code (`make upgrade`), **Apply update** runs Core's setup, then the modules'. You can also run a module's setup again to repair it. When an update changes audit tables kept in a separate audit schema, it says an audit admin must run `gaia-core-setup` from Databricks Jobs. |
 | **History** | Who changed what and when, and going back to an earlier version. |
+| **Demo** | Only there when Gaia is set to the demo's tables. Clears everything in Gaia and everything Gaia made in Databricks, and loads fresh demo data, after an admin types `reset demo`. It can't be undone, and it refuses on anything but the demo. |
 
 Gaia's own catalog and schema are set at deploy time, because the app needs them to start. **Put back the defaults** in a
 section goes back to the install values. Every change is in the audit log.

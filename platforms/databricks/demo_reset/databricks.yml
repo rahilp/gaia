@@ -1,0 +1,83 @@
+# "Reset the demo" in the app (Settings, Demo): DEV ONLY (decision D-195). Not part of a GAIA install.
+#
+# One job, which deletes GAIA's work and the demo tables and loads fresh ones. It has no schedule, and it refuses
+# unless the catalog carries the demo marker, GAIA's schema is marked dev, everything GAIA works on is the demo's,
+# and an admin asked for it in the app. Deploying it runs nothing:
+#
+#   make demo-reset-button WAREHOUSE_ID=... APP_PRINCIPAL=...
+bundle:
+  name: gaia-demo-reset
+
+sync:
+  paths: [".", "../config"]                  # the reset goes back to GAIA's gaia.yaml
+
+variables:
+  app_principal:  { description: "Application id of the gaia-review app's service principal, which starts the job" }
+  warehouse_id:   { description: "SQL warehouse used to replay the demo's planted queries" }
+  catalog:        { description: "Catalog for GAIA state", default: "workspace" }
+  gaia_schema:    { description: "Schema for GAIA state", default: "gaia" }
+  demo_catalog:   { description: "The demo catalog", default: "gaia_demo" }
+  chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-gpt-oss-120b" }
+  embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
+
+artifacts:
+  gaia_wheel:
+    type: whl
+    path: ../../..
+    build: sh tools/bundle_wheel.sh   # $GAIA_WHEEL (compiled release wheel) or a source build
+
+resources:
+  jobs:
+    gaia_demo_reset:
+      name: gaia-demo-reset
+      description: "DEV ONLY. Starts the GAIA demo over. Started from the app: Settings, Demo."
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      parameters:
+        - { name: confirm, default: "" }       # empty = the job refuses
+        - { name: requested_by, default: "" }  # lineage (D-112); the job looks the request up in the audit log
+        - { name: correlation_id, default: "" }
+      tasks:
+        - task_key: reset
+          max_retries: 0
+          python_wheel_task:
+            package_name: gaia
+            entry_point: demo_reset
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config/gaia.yaml"
+              - "--catalog"
+              - "${var.catalog}"
+              - "--schema"
+              - "${var.gaia_schema}"
+              - "--chat-endpoint"
+              - "${var.chat_endpoint}"
+              - "--embed-endpoint"
+              - "${var.embed_endpoint}"
+              - "--demo-catalog"
+              - "${var.demo_catalog}"
+              - "--warehouse-id"
+              - "${var.warehouse_id}"
+              - "--confirm"
+              - "{{job.parameters.confirm}}"
+              - "--requested-by"
+              - "{{job.parameters.requested_by}}"
+              - "--correlation-id"
+              - "{{job.parameters.correlation_id}}"
+              - "--platform-run-id"
+              - "{{job.run_id}}"
+          environment_key: default
+      environments:
+        - environment_key: default
+          spec:
+            client: "2"
+            dependencies:
+              - ../../../dist/*.whl
+              - databricks-sdk>=0.40
+
+targets:
+  dev:                                       # deliberately the only target: no customer deploys
+    default: true
+    mode: development
