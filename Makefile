@@ -49,7 +49,7 @@ fetch-release:  ## make fetch-release [VERSION=v0.2.0]: the compiled wheel from 
 	@ls -1 releases/gaia-*.whl
 
 bundle-validate:  ## needs the databricks CLI and a configured profile
-	for b in core quality mapping semantics; do (cd platforms/databricks/$$b && databricks bundle validate) || exit 1; done
+	for b in core quality mapping semantics pipelines governance; do (cd platforms/databricks/$$b && databricks bundle validate) || exit 1; done
 
 test:
 	$(PY) -m pytest

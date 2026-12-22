@@ -23,7 +23,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLES = ROOT / "platforms" / "databricks"
-MODULES = ["quality", "mapping", "semantics", "pipelines"]  # install order; Pipelines needs Mapping
+# Install order; Pipelines needs Mapping. Governance isn't part of the demo.
+MODULES = ["quality", "mapping", "semantics", "pipelines"]
 CONFIRM = "reset-demo"
 PREP_CONFIRM = "prep-demo"
 APP = "gaia-review"

@@ -238,6 +238,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             "COALESCE(change_class, '')",
             (),
         ),
+        ItemType(
+            "gov_control",
+            Module.GOVERNANCE,
+            "gaia_gov_controls",
+            "control_id",
+            "asset_id",
+            "title",
+            "COALESCE(summary, '')",
+            (),  # the approver decides on exact statements; a different change is a new proposal (D-171)
+        ),
     ]
 }
 

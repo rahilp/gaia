@@ -83,6 +83,8 @@ FLAG_PATHS = {
     "metric_view_schema": "semantics.metric_view_schema",
     "pipelines_dev_schema": "pipelines.dev_schema",
     "pipelines_prod_schema": "pipelines.prod_schema",
+    "policy_schema": "governance.policy_schema",
+    "security_group": "governance.security_group",
     "notify_email": "notify_email",
 }
 
@@ -121,6 +123,8 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--metric-view-schema")
     g.add_argument("--pipelines-dev-schema")
     g.add_argument("--pipelines-prod-schema")
+    g.add_argument("--policy-schema", metavar="CAT.SCH", help="Governance keeps mask functions here")
+    g.add_argument("--security-group", help="group that approves access changes (Governance)")
     g.add_argument("--notify-email")
     g.add_argument("--models-approved", action="store_true", help="the customer approved the model endpoints")
     g.add_argument("--phi-acknowledged", action="store_true", help="GAIA's schema holds PHI copies (D-126)")
@@ -280,6 +284,8 @@ def _answers_table(a: InstallAnswers) -> str:
             if "pipelines" in a.modules
             else "-",
         ),
+        ("Mask functions", a.governance.policy_schema or "-"),
+        ("Access approvers", a.governance.security_group or "-"),
     ]
     w = max(len(k) for k, _ in rows)
     return "\n".join(f"  {k:<{w}}  {v}" for k, v in rows)

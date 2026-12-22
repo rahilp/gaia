@@ -151,6 +151,7 @@ def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, 
 NOTE_REQUIRED = {
     "audit": "Say why you're changing audit settings. It goes in the audit log.",
     "schedules": "Say why you're changing Gaia's job schedules. It goes in the audit log.",
+    "governance": "Say why you're changing who may see data. It goes in the audit log.",
 }
 # Single fields whose change needs a reason: (section, field) -> (the value that needs one, message).
 FIELD_NOTE_REQUIRED: dict[tuple[str, str], tuple[Any, str]] = {

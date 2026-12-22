@@ -33,8 +33,8 @@ step, with screenshots.
 
 ## 1. What gets installed
 
-GAIA ships as five Databricks Asset Bundles that share one config file
-(`platforms/databricks/config/gaia.yaml`). The installer deploys all five; an admin turns each module on in
+GAIA ships as six Databricks Asset Bundles that share one config file
+(`platforms/databricks/config/gaia.yaml`). The installer deploys all six; an admin turns each module on in
 **Settings → Modules** when the customer wants it (its jobs stay paused until then).
 
 | Bundle | Folder | What it adds |
@@ -44,6 +44,7 @@ GAIA ships as five Databricks Asset Bundles that share one config file
 | Mapping | `platforms/databricks/mapping` | Source-to-target mappings and generated code (`gaia-map-*`). |
 | Semantics | `platforms/databricks/semantics` | KPI discovery and metric views (`gaia-kpi-*`). |
 | Pipelines | `platforms/databricks/pipelines` | Lakeflow pipelines built from approved mappings (`gaia-pipe-*`). Needs Mapping. |
+| Governance | `platforms/databricks/governance` | Masks, row filters, group access and table owners (`gaia-gov-*`). The only module whose grants include `MANAGE` on the in-scope tables. |
 
 Who runs what:
 
@@ -296,6 +297,12 @@ first if it needs one). If the admin's grants for that schema aren't in place ye
 lines to run. (Scripted installs only: `make upgrade ARGS="--add-module semantics"` does the same and also adds
 the module to the saved answers. Operators don't need it.)
 
+**Governance needs more than the others.** Once it's on, Settings → Grants adds section 9: `MANAGE` on the in-scope
+catalogs and schemas for the job principal, and a schema for the mask functions. Whoever holds `MANAGE` can give
+anyone access to those tables, so grant it only if the customer wants GAIA to change access, and run the jobs as a
+service principal. Nobody can approve a change until a group has the `security` role (Settings → People & roles, or
+`governance.security_group` in the answers file).
+
 ## 9. Manual install (fallback)
 
 Use this when the installer can't run (for example, no Python on the install machine). These are the same
@@ -348,6 +355,10 @@ opens a pull request itself (D-093).
 
 The installer never removes anything. To remove a module, use **Settings → Modules** (keep or delete its
 tables). Its jobs are paused and its screens go away; its job definitions stay deployed and paused.
+
+Removing Governance leaves masks, filters and access in place. Keep the schema that holds its functions
+(`governance.policy_schema`): tables that use a dropped function can't be read. To take the controls off, approve
+their removal in the app before removing the module, then run section 9's grants as `REVOKE`.
 
 **Full removal only** (taking the bundles out of the workspace) is a command-line step, in the module's folder
 with the same `--var`s as the install:

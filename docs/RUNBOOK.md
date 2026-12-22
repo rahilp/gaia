@@ -52,6 +52,17 @@ that fails (no `semantics.metric_view_schema`, the view returns a different valu
 outside edit on the same view is waiting for review) leaves the KPI approved with `publish_error` set.
 Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI's owner.
 
+## Governance jobs
+
+| Job | When | If it fails |
+|---|---|---|
+| `gaia-gov-scan` | Daily, or **Check who can see data** | Changes nothing. Tables it can't read are in the run's `errors`, never counted as unprotected; usually `MANAGE` or `SELECT` is missing (Settings → Grants, section 9). |
+| `gaia-gov-apply` | Started by a request or an approval; runs queue | A change that fails stays approved with `publish_error` set, and is tried again on the next run (**Apply now**). A table that changed since approval sends the change back to review. |
+
+Every statement is in the audit log as `platform:governance_<kind>`, with the state before, the approver and the
+version approved. If a table reports a missing mask function, someone dropped it: recreate it from
+`statements_json` in `gaia_gov_controls`, or run `ALTER TABLE ... ALTER COLUMN ... DROP MASK` as the table's owner.
+
 ## Module install and uninstall
 
 The installer deploys every module bundle; an admin turns a module on or off in Settings → Modules, which runs
@@ -365,6 +376,7 @@ that access is a `platform_check_unavailable` finding.
 - `gaia_audit_log`: every state change, with actor and before/after.
 - `gaia_run_events`: every run status change (start, finish, failure, cancel); `gaia_audit_seals`: the seal chain.
 - `gaia_drift_events`: changes made outside GAIA.
+- `gaia_gov_controls`: every access change with its SQL, state before, approver and versions.
 - `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`: rule results (plus `stat:*` monitor rows), scores per asset per run, incidents.
 - `gaia_v_review_queue`: everything waiting for a person.
 - Missing KPI variants from query history: check that statement text isn't `<REDACTED>` (D-041).

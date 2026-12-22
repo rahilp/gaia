@@ -14,7 +14,8 @@ the execution path.
 | **Data Mapping** | Proposes source-to-target mappings and joins, writes and validates the transform code | Built |
 | **Pipelines** | Turns approved mappings into Lakeflow Spark Declarative Pipelines with quality checks on every load; dev deploy, promotion through your Git and CI/CD, run harvest, drift and cost alerts ([spec](docs/GAIA_Pipelines_Module_Spec.md)) | Built (local simulator); not yet deployed to the test workspace |
 | **Semantic Definitions** | Finds KPI variants across queries, AI/BI dashboards, Power BI and Tableau; gets one approved; publishes a metric view | Built |
-| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, five asset bundles, the `gaia-review` app | Deployed end to end on a test workspace; one-command customer install with `make install` ([install guide](docs/INSTALL_DATABRICKS.md), [plain-English install](docs/INSTALL_QUICKSTART.md), [user guide](docs/USER_GUIDE.md)) |
+| **Governance** | Finds sensitive columns anyone can read, groups that are too broad and tables with the wrong owner; proposes masks, row filters, group access, owners and policy tags; a security approver decides on the exact SQL; catches changes made outside GAIA. Off until an admin turns it on | Built (local stand-in); not yet run on a workspace |
+| **Databricks platform** | Delta state, Unity Catalog and system-table adapters, model serving, six asset bundles, the `gaia-review` app | Deployed end to end on a test workspace; one-command customer install with `make install` ([install guide](docs/INSTALL_DATABRICKS.md), [plain-English install](docs/INSTALL_QUICKSTART.md), [user guide](docs/USER_GUIDE.md)) |
 
 To show GAIA to a customer, follow the [demo script](docs/DEMO_SCRIPT.md): every feature in order, with
 setup, timings and recovery steps.

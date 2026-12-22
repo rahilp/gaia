@@ -4,4 +4,10 @@ Runs only the Databricks CLI (never the SDK), never grants itself data or Unity 
 """
 
 APP_NAME = "gaia-review"
-MODULES = ["quality", "mapping", "semantics", "pipelines"]  # install order; Pipelines needs Mapping
+MODULES = [
+    "quality",
+    "mapping",
+    "semantics",
+    "pipelines",
+    "governance",
+]  # install order; Pipelines needs Mapping

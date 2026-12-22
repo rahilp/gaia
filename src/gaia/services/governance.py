@@ -1,0 +1,993 @@
+"""Governance (D-170..D-174): propose, approve and apply who may see data.
+
+The scan finds sensitive columns without a mask, broad groups that read sensitive tables, and tables without
+the right owner, and proposes a control for each. People can propose their own. Nothing reaches the platform
+until someone with the security role, who isn't the proposer, approves the exact statements. The apply job then
+reads the table again: if it isn't as the approver saw it, the control goes back for review instead.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import logging
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from gaia.adapters.base import GovernanceOps, Row
+from gaia.domain import audit_context
+from gaia.domain import governance as gov
+from gaia.domain.assets import AssetRef, ColumnSchema
+from gaia.domain.config import check_group
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.governance import Control, TableState
+from gaia.domain.review import Actor
+from gaia.domain.scrub import scrub_error
+from gaia.domain.sensitivity import name_category
+from gaia.services import access, items
+from gaia.services.container import Gaia
+from gaia.services.masking import Sensitivity
+from gaia.services.platform_writes import platform_write
+
+log = logging.getLogger(__name__)
+
+ITEM = "gov_control"
+TABLE = "gaia_gov_controls"
+SCANNER = "gaia:governance"
+APPLIER = "gaia:governance"
+DRIFT = "drift:governance"
+APPLY_JOB = "gaia-gov-apply"
+SCAN_JOB = "gaia-gov-scan"
+PROPOSERS = frozenset({Role.SECURITY, Role.ADMIN, Role.ENGINEER, Role.OWNER})
+_PENDING = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+
+
+class CantPropose(ValueError):
+    """The control can't be put on this table; the message says why and what to do."""
+
+
+def ops(g: Gaia) -> GovernanceOps:
+    if g.governance_ops is None:
+        raise RuntimeError("This Gaia was built without governance access to the platform.")
+    return g.governance_ops
+
+
+def clear_groups(g: Gaia) -> list[str]:
+    own = list(g.cfg.governance.clear_groups)
+    return own or ([g.cfg.privacy.data_viewer_group] if g.cfg.privacy.data_viewer_group else [])
+
+
+def deferred(g: Gaia) -> bool:
+    """On Databricks the app can't read customer tables (spec 14.3): it records what a person asked for, and
+    the apply job checks the table and adds the statements before anyone can approve."""
+    return g.cfg.adapter == "databricks" and audit_context.current().channel == "app"
+
+
+def exempt_principals(g: Gaia) -> list[str]:
+    """Who runs GAIA's jobs and pipelines: they see real values, or profiles, rules and loads would read
+    masked ones. Empty when ``exempt_gaia_jobs`` is off."""
+    if not g.cfg.governance.exempt_gaia_jobs or deferred(g):  # the job fills it in
+        return []
+    me = _job_principal(g)
+    if not me:
+        raise CantPropose(
+            "Gaia couldn't tell who runs its jobs, so this would hide the data from Gaia too. Deploy the "
+            'Governance jobs, or turn off "Gaia\'s jobs see real values" in Settings.'
+        )
+    out: list[str] = []
+    p = g.cfg.pipelines
+    for who in (me, p.run_as_dev, p.run_as_prod):
+        w = str(who or "").strip()
+        if w and "`" not in w and w not in out:
+            out.append(w)
+    return out
+
+
+def _job_principal(g: Gaia) -> str:
+    """The identity GAIA's own jobs run as; never the app's or a signed-in person's."""
+    if known := g.extras.get("gov_job_principal"):
+        return str(known)
+    who = ""
+    try:
+        if audit_context.current().channel == "job":
+            who = str(g.runtime.current_principal())
+        else:
+            run_as = getattr(g.runtime, "job_run_as", None)
+            who = str((run_as(SCAN_JOB) if callable(run_as) else None) or "")
+    except Exception as e:
+        log.warning("couldn't read who runs %s: %s", SCAN_JOB, scrub_error(e))
+    if who:
+        g.extras["gov_job_principal"] = who
+    return who
+
+
+# -- building a control -----------------------------------------------------------------------------------
+def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] | None = None) -> Control:
+    """``groups`` None: the groups in settings, followed when they change."""
+    params: dict[str, Any] = {
+        "strategy": strategy,
+        "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
+        "groups_from": "settings" if groups is None else "chosen",
+        "exempt": exempt_principals(g),
+        "function": gov.function_name(g.cfg.governance.policy_schema, "mask", asset_id, column),
+    }
+    return Control(kind="mask", asset_id=asset_id, column_name=column, params=params)
+
+
+def row_filter(
+    g: Gaia, asset_id: str, column: str, rules: list[dict[str, Any]], full_access_groups: list[str]
+) -> Control:
+    clean = [
+        {
+            "group": check_group(r["group"]),
+            "values": [str(v).strip() for v in r.get("values") or [] if str(v).strip()],
+        }
+        for r in rules
+    ]
+    if any(not r["values"] for r in clean):
+        raise CantPropose("Say which values each group may see.")
+    params = {
+        "column": column,
+        "rules": clean,
+        "full_access_groups": [check_group(x) for x in full_access_groups],
+        "exempt": exempt_principals(g),
+        "function": gov.function_name(g.cfg.governance.policy_schema, "row_filter", asset_id),
+    }
+    return Control(kind="row_filter", asset_id=asset_id, params=params)
+
+
+def grant(asset_id: str, group: str, privilege: str = "SELECT", *, remove: bool = False) -> Control:
+    params = {"principal": check_group(group), "privilege": privilege.upper()}
+    return Control(kind="grant", operation="remove" if remove else "apply", asset_id=asset_id, params=params)
+
+
+def owner(asset_id: str, group: str) -> Control:
+    return Control(kind="owner", asset_id=asset_id, params={"owner": check_group(group)})
+
+
+def policy_tag(g: Gaia, asset_id: str, column: str, value: str) -> Control:
+    params = {"tag": g.cfg.governance.policy_tag_key, "value": g.cfg.governance.policy_tag_value or value}
+    return Control(kind="policy_tag", asset_id=asset_id, column_name=column, params=params)
+
+
+# -- checks ------------------------------------------------------------------------------------------------
+def problem(g: Gaia, c: Control, st: TableState) -> str | None:
+    """Why ``c`` can't go on this table now, in words for the person; None when it can."""
+    if st.table_type.upper() not in gov.TABLE_TYPES:
+        kind = st.table_type.lower().replace("_", " ") or "object"
+        return f"This is a {kind}. Gaia only changes access on ordinary tables."
+    if c.kind in ("mask", "policy_tag") and not st.column(c.column_name):
+        return f"The table has no column {c.column_name}."
+    if c.kind == "mask":
+        return _mask_problem(g, c, st)
+    if c.kind == "row_filter":
+        return _filter_problem(g, c, st)
+    if c.kind == "grant":
+        who, priv = str(c.params["principal"]), str(c.params["privilege"])
+        if c.operation == "apply":
+            if priv not in gov.PRIVILEGES:
+                return "Choose read (SELECT) or change (MODIFY) access."
+            return f"{who} already has this access." if st.holds(who, priv, "TABLE") else None
+        if st.holds(who, priv, "TABLE"):
+            return None
+        if st.holds(who, priv):
+            return f"{who} gets this access from the schema or catalog, so it has to be removed there."
+        return f"{who} doesn't have this access."
+    if c.kind == "owner":
+        if str(st.owner or "").lower() == str(c.params["owner"]).lower():
+            return f"{c.params['owner']} already owns it."
+        return None
+    if not c.params.get("tag"):
+        return "Set the tag your access policies look for first (Settings → Governance)."
+    live = st.tags.get(str(c.column_name).lower(), {}).get(str(c.params["tag"]))
+    if c.operation == "remove":
+        return None if live is not None else "The column doesn't have this tag."
+    return "The column already has this tag." if live == str(c.params.get("value") or "") else None
+
+
+def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
+    home = g.cfg.governance.policy_schema
+    live = st.masks.get(str(c.column_name).lower())
+    if c.operation == "remove":
+        if live is None or live.function != c.function:
+            return "Gaia has no mask on this column."
+        return None
+    if not home:
+        return "Choose where mask functions are kept first (Settings → Governance)."
+    if not c.params.get("clear_groups"):
+        return "Choose which groups see real values first (Settings → Governance)."
+    if c.params.get("strategy") not in gov.strategies_for(st.column_type(c.column_name)):
+        return f"This mask doesn't work on a {st.column_type(c.column_name)} column."
+    if live is not None and live.function != c.function:
+        return f"The column already has a mask Gaia didn't make ({live.function}). Gaia leaves it alone."
+    if any(p.kind == "COLUMN_MASK" for p in st.policies or []):
+        return (
+            "A tag-based mask policy already covers this table. A second mask can make Databricks block the "
+            "table, so tag the column for that policy instead."
+        )
+    if st.row_filter and str(c.column_name).lower() in {x.lower() for x in st.row_filter.columns}:
+        return "The table's row filter uses this column, and Databricks doesn't allow a mask on it."
+    return None
+
+
+def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
+    live, col = st.row_filter, str(c.params.get("column") or "")
+    if c.operation == "remove":
+        if live is None or live.function != c.function:
+            return "Gaia has no row filter on this table."
+        return None
+    if not g.cfg.governance.policy_schema:
+        return "Choose where filter functions are kept first (Settings → Governance)."
+    if not st.column(col):
+        return f"The table has no column {col}."
+    if not gov.filterable(st.column_type(col)):
+        return (
+            f"Rows can't be limited by a {st.column_type(col)} column. Choose a code, like a region or site."
+        )
+    if not c.params.get("rules") and not c.params.get("full_access_groups"):
+        return "Add at least one group, or nobody will see any rows."
+    if live is not None and live.function != c.function:
+        return f"The table already has a row filter Gaia didn't make ({live.function}). Gaia leaves it alone."
+    if live is not None and [x.lower() for x in live.columns] != [col.lower()]:
+        return "The table's filter uses another column. Remove that filter first."
+    if any(p.kind == "ROW_FILTER" for p in st.policies or []):
+        return (
+            "A tag-based row filter policy already covers this table. A second filter can make Databricks "
+            "block the table."
+        )
+    if col.lower() in st.masks:
+        return "The column is masked, and Databricks doesn't allow a filter to use a masked column."
+    v = Sensitivity(g, describe=False).verdict(c.asset_id, col, tags=st.tags.get(col.lower(), {}))
+    if v.sensitive:
+        return f"{col} holds personal data, and its values would be written into the filter. Choose a code."
+    return None
+
+
+def read_state(g: Gaia, asset_id: str, *, grants: bool = False) -> TableState:
+    asset = AssetRef.parse(asset_id)
+    states, errors = ops(g).states([asset])
+    st = states.get(asset_id.lower())
+    if st is None:
+        raise RuntimeError(f"Couldn't read {asset_id}: {errors.get(asset_id.lower(), 'unknown')}")
+    if grants:
+        st.grants = ops(g).grants(asset)
+    return st
+
+
+# -- what it changes for people ----------------------------------------------------------------------------
+def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
+    """{readers, readers_total, days, warnings}: who queried the table lately and what may stop working."""
+    warn: list[str] = []
+    applying = c.operation == "apply"
+    if c.kind in ("mask", "row_filter") and applying:
+        warn.append("Time travel, clones and Delta Sharing stop working on the table.")
+        warn.append("Copies of the data in other tables aren't covered.")
+        if st.policies is None:
+            warn.append(
+                "Gaia couldn't check for tag-based policies. One on the same column blocks the table."
+            )
+        if c.params.get("exempt"):
+            warn.append(f"Gaia's jobs still see everything (they run as {', '.join(c.params['exempt'])}).")
+        else:
+            warn.append("Gaia's own jobs see the masked data too, so profiles and rules will change.")
+    if c.kind == "mask" and applying:
+        if str(c.column_name).lower() in _join_columns(g, c.asset_id):
+            warn.append(
+                "This column joins tables. People who see it masked can only join it to columns masked the same way."
+                if c.params["strategy"] == "hash"
+                else "This column joins tables. People who see it masked can't join on it."
+            )
+        if c.params["strategy"] == "hash":
+            warn.append("A short or predictable value can be guessed from its code.")
+        if c.params["strategy"] == "year":
+            warn.append("A birth year still identifies people over 89.")
+    if c.kind == "owner":
+        warn.append(f"{st.owner or 'The current owner'} loses the rights that come with owning it.")
+        if st.owner and _same(st.owner, _job_principal(g)):
+            warn.append("Gaia's jobs own the table now and may need MODIFY to keep loading it.")
+    if c.kind == "grant" and not applying:
+        warn.append("Reports and jobs that read the table through this group will fail.")
+    out: dict[str, Any] = {"warnings": warn}
+    changes_reading = c.kind in ("mask", "row_filter") or (c.kind == "grant" and not applying)
+    if changes_reading:
+        days = g.cfg.context.query_history_days
+        out["days"] = days
+        try:
+            known = {_job_principal(g).lower()}
+            history = g.collector.query_history(AssetRef.parse(c.asset_id), days)
+            who = sorted(
+                {str(q.executed_by) for q in history if q.executed_by and q.executed_by.lower() not in known}
+            )
+            out |= {"readers": who[:10], "readers_total": len(who)}
+        except Exception as e:
+            log.info("no query history for %s: %s", c.asset_id, scrub_error(e))
+            out["readers"] = None
+    return out
+
+
+def _join_columns(g: Gaia, asset_id: str) -> set[str]:
+    out: set[str] = set()
+    try:
+        out |= {c.lower() for c in g.collector.primary_key(AssetRef.parse(asset_id))}
+    except Exception as e:
+        log.debug("no primary key for %s: %s", asset_id, e)
+    for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True}):
+        if r.get("semantic_type") in ("identifier", "foreign_key"):
+            out.add(str(r["column_name"]).lower())
+    return out
+
+
+# -- proposals ---------------------------------------------------------------------------------------------
+def control_of(row: Row) -> Control:
+    return Control(
+        kind=row["kind"],
+        operation=row["operation"],
+        asset_id=row["asset_id"],
+        column_name=row.get("column_name"),
+        params=items.loads(row.get("params_json"), {}),
+    )
+
+
+def _write(
+    g: Gaia,
+    c: Control,
+    st: TableState | None,
+    *,
+    actor: str,
+    actor_type: ActorType,
+    proposed_by: str,
+    rationale: str,
+    evidence: list[str],
+    confidence: float,
+    action: str,
+    previous: Row | None,
+) -> Row:
+    new: Row = {
+        "control_id": c.control_id(),
+        "kind": c.kind,
+        "operation": c.operation,
+        "asset_id": c.asset_id,
+        "column_name": c.column_name,
+        "title": gov.title(c),
+        "summary": gov.summary(c),
+        "params_json": items.dumps(c.params),
+        # st None: a request the job still has to check
+        "statements_json": items.dumps(ops(g).statements(c, st) if st else []),
+        "before_json": items.dumps(gov.before(c, st) if st else {}),
+        "impact_json": items.dumps(impact(g, c, st) if st else {}),
+        "applied_json": None,
+        "status": Status.PROPOSED.value,
+        "confidence": confidence,
+        "evidence_json": items.dumps(evidence),
+        "rationale": rationale,
+        "proposed_by": proposed_by,
+        "proposed_at": items.now(),
+        "assigned_role": Role.SECURITY.value,
+        "assigned_to": None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    return items.add_version(g.store, ITEM, previous, new, actor=actor, actor_type=actor_type, action=action)
+
+
+def propose(g: Gaia, c: Control, actor: Actor, *, reason: str) -> Row:
+    """A person's proposal. It replaces a pending one for the same thing."""
+    from gaia.services.review import ReviewService
+
+    if not reason.strip():
+        raise CantPropose("Say why. The approver reads it.")
+    roles = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains).roles_for(actor, c.asset_id)
+    if not roles & PROPOSERS:
+        raise access.deny(
+            g.store,
+            actor,
+            action="propose_control",
+            required="security, engineer, owner or admin",
+            message=f"{actor.name} can't propose access changes on {c.asset_id}",
+            entity_type=ITEM,
+            entity_id=c.control_id(),
+        )
+    row = next(
+        (r for r in g.store.select("gaia_assets", {"in_scope": True}) if _same(r["asset_id"], c.asset_id)),
+        None,
+    )
+    if row is None:
+        raise CantPropose(f"{c.asset_id} isn't one of the tables Gaia looks after.")
+    c = c.model_copy(update={"asset_id": row["asset_id"]})
+    current = items.get_current(g.store, ITEM, c.control_id())
+    if current and current["status"] == Status.APPROVED.value:
+        raise CantPropose("A change here is approved and about to be applied. Try again when it's done.")
+    st = None
+    if not deferred(g):
+        st = read_state(g, c.asset_id, grants=c.kind == "grant")
+        if why := problem(g, c, st):
+            raise CantPropose(why)
+    return _write(
+        g,
+        c,
+        st,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        proposed_by=f"user:{actor.name}",
+        rationale=reason.strip(),
+        evidence=[f"Asked for by {actor.name}"],
+        confidence=1.0,
+        action="propose",
+        previous=current,
+    )
+
+
+def unchecked(row: Row) -> bool:
+    """A person's request that the job hasn't checked against the table yet."""
+    return row["status"] in _PENDING and not items.loads(row.get("statements_json"), [])
+
+
+def check_requests(g: Gaia, stats: ApplyStats) -> None:
+    """Requests made in the app: read the table, then add the statements, or say why it can't be done."""
+    for row in g.store.select(TABLE, {"is_current": True, "status": list(_PENDING)}):
+        if not unchecked(row):
+            continue
+        try:
+            c = control_of(row)
+            if c.kind in ("mask", "row_filter") and c.operation == "apply":
+                c = c.model_copy(update={"params": {**c.params, "exempt": exempt_principals(g)}})
+            st = read_state(g, c.asset_id, grants=c.kind == "grant")
+            if why := problem(g, c, st):
+                _turn_down(g, row, why, f"Gaia couldn't propose this. {why}")
+                stats.turned_down += 1
+                continue
+            _write(
+                g,
+                c,
+                st,
+                actor=APPLIER,
+                actor_type=ActorType.SERVICE,
+                proposed_by=str(row["proposed_by"]),
+                rationale=str(row.get("rationale") or ""),
+                evidence=items.loads(row.get("evidence_json"), []),
+                confidence=float(row.get("confidence") or 0),
+                action="check",
+                previous=row,
+            )
+            stats.checked += 1
+        except Exception as e:
+            msg = scrub_error(e, 1000)
+            stats.failed += 1
+            stats.errors.append(f"{row['asset_id']}: {row['title']}: {msg}")
+            items.set_fields(
+                g.store, ITEM, row, {"publish_error": msg}, actor=APPLIER, action="publish_error"
+            )
+
+
+def _turn_down(g: Gaia, row: Row, why: str, note: str) -> None:
+    """GAIA itself can't do it: rejected with the reason; what was in place before is current again."""
+    new = {
+        **row,
+        "status": Status.REJECTED.value,
+        "review_note": note,
+        "publish_error": why,
+        "reviewer": None,  # nobody turned it down: the scan may propose it again once the table allows it
+        "reviewed_at": None,
+    }
+    out = items.add_version(
+        g.store, ITEM, row, new, actor=APPLIER, actor_type=ActorType.SERVICE, action="turned_down"
+    )
+    if not str(row.get("proposed_by") or "").startswith("drift:"):
+        after_reject(g.store, out, APPLIER)
+
+
+def _same(a: Any, b: Any) -> bool:
+    return str(a).lower() == str(b).lower()
+
+
+def propose_again(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row:
+    """A rejected control or one that couldn't be kept, checked against the table as it is now."""
+    row = _current(g, control_id)
+    if row["status"] not in (Status.REJECTED.value, Status.DRIFTED.value):
+        raise CantPropose("Only rejected or changed controls can be proposed again.")
+    return propose(g, control_of(row), actor, reason=reason)
+
+
+def propose_removal(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row:
+    """Undo a control that is in place. The security role approves this too."""
+    row = _current(g, control_id)
+    c = control_of(row)
+    if row["status"] != Status.PUBLISHED.value or c.operation != "apply":
+        raise CantPropose("Only controls that are in place can be removed.")
+    if c.kind == "owner":
+        raise CantPropose("A table always has an owner. Propose another group instead.")
+    return propose(g, c.model_copy(update={"operation": "remove"}), actor, reason=reason)
+
+
+def _current(g: Gaia, control_id: str) -> Row:
+    row = items.get_current(g.store, ITEM, control_id)
+    if row is None:
+        raise KeyError(f"no control {control_id}")
+    return row
+
+
+def approval_problem(row: Row) -> str | None:
+    if not items.loads(row.get("statements_json"), []):
+        return (
+            row.get("publish_error")
+            or "Gaia is still checking this against the table. Try again in a few minutes."
+        )
+    return None
+
+
+def proposer(row: Row) -> str:
+    return str(row.get("proposed_by") or "").removeprefix("user:")
+
+
+def after_reject(store: Any, row: Row, actor: str) -> Row | None:
+    """A rejected change leaves what was in place before it: that version is current again. A rejected
+    re-apply (after an outside change) isn't: Gaia stops watching the control."""
+    from gaia.services.publish import resolve_drift_events
+
+    if str(row.get("proposed_by") or "").startswith("drift:"):
+        resolve_drift_events(store, str(row["control_id"]), actor, resolution="kept")
+        return None
+    live = None
+    for h in reversed(items.history(store, ITEM, str(row["control_id"]))):
+        if h["status"] == Status.PUBLISHED.value:
+            live = h
+            break
+        if h["status"] in (Status.DRIFTED.value, Status.SUPERSEDED.value):
+            break
+    if live is None:
+        return None
+    current = items.get_current(store, ITEM, str(row["control_id"]))
+    note = f"still in place; a change to it was rejected: {row.get('review_note') or ''}".strip(": ")
+    return items.add_version(
+        store,
+        ITEM,
+        current,
+        {**live, "review_note": note},
+        actor=actor,
+        actor_type=ActorType.SERVICE if actor == APPLIER else ActorType.USER,
+        action="keep_after_reject",
+    )
+
+
+# -- the scan ----------------------------------------------------------------------------------------------
+@dataclass
+class ScanStats:
+    tables: int = 0
+    sensitive_columns: int = 0
+    protected_columns: int = 0
+    proposed: int = 0
+    drifted: list[str] = field(default_factory=list)
+    skipped: dict[str, int] = field(default_factory=dict)  # why -> columns or tables left as they are
+    inherited_access: list[dict[str, str]] = field(default_factory=list)  # broad access GAIA can't change
+    errors: list[str] = field(default_factory=list)
+
+
+MAX_INHERITED = 200
+
+
+def scan(g: Gaia, *, run_id: str | None = None) -> ScanStats:
+    stats = ScanStats()
+    asked = ApplyStats()
+    check_requests(g, asked)
+    stats.errors += asked.errors
+    assets = [
+        AssetRef.parse(r["asset_id"])
+        for r in g.store.select("gaia_assets", {"in_scope": True}, order_by="asset_id")
+    ]
+    states, errors = ops(g).states(assets)
+    stats.errors += [f"{a}: {e}" for a, e in sorted(errors.items())]
+    stats.drifted = check_drift(g, states, stats)
+    current = {str(r["control_id"]): r for r in g.store.select(TABLE, {"is_current": True})}
+    rejected: dict[str, set[str]] = defaultdict(set)
+    for r in g.store.select(TABLE, {"status": Status.REJECTED.value}):
+        if r.get("reviewer"):
+            rejected[str(r["control_id"])].add(control_of(r).fingerprint())
+    sens = Sensitivity(g, describe=False)
+    for a in assets:
+        st = states.get(a.asset_id.lower())
+        if st is None:
+            continue
+        stats.tables += 1
+        try:
+            _scan_table(g, st, sens, current, rejected, stats)
+        except Exception as e:
+            log.warning("governance scan failed for %s: %s", a.asset_id, scrub_error(e))
+            stats.errors.append(f"{a.asset_id}: {scrub_error(e)}")
+    return stats
+
+
+def _skip(stats: ScanStats, why: str) -> None:
+    stats.skipped[why] = stats.skipped.get(why, 0) + 1
+
+
+def _scan_table(
+    g: Gaia,
+    st: TableState,
+    sens: Sensitivity,
+    current: dict[str, Row],
+    rejected: dict[str, set[str]],
+    stats: ScanStats,
+) -> None:
+    cfg = g.cfg.governance
+
+    def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
+        row = current.get(c.control_id())
+        if row is not None:
+            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value):
+                return
+            if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
+                return
+            if (
+                row["status"] == Status.PUBLISHED.value
+                and row["operation"] == "remove"
+                and c.operation == "apply"
+            ):
+                return  # people took it off on purpose
+        if c.fingerprint() in rejected.get(c.control_id(), ()):
+            return
+        if blocked := problem(g, c, st):
+            _skip(stats, blocked)
+            return
+        _write(
+            g,
+            c,
+            st,
+            actor=SCANNER,
+            actor_type=ActorType.SERVICE,
+            proposed_by=SCANNER,
+            rationale=why,
+            evidence=evidence,
+            confidence=confidence,
+            action="propose",
+            previous=row,
+        )
+        stats.proposed += 1
+
+    open_columns = 0
+    n_sensitive = 0
+    for name, dtype in st.columns.items():
+        tags = st.tags.get(name.lower(), {})
+        v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
+        if not v.sensitive:
+            continue
+        n_sensitive += 1
+        live = st.masks.get(name.lower())
+        covered = live is not None or (bool(cfg.policy_tag_key) and cfg.policy_tag_key in tags)
+        if covered:
+            stats.protected_columns += 1
+            if live is not None:
+                _follow_settings(g, st, name, current, draft)
+            continue
+        open_columns += 1
+        category = gov.category_of(v.reasons, name_category(name))
+        kind = str(category or "personal data").replace("_", " ")
+        sure = any(r.startswith(("tag:", "meaning:")) and "proposed" not in r for r in v.reasons)
+        evidence = [f"Looks like {kind}", *(_reason(r) for r in v.reasons)]
+        why = f"{name} looks like {kind} and everyone who can read the table sees it."
+        if cfg.protect_with == "policy_tags":
+            draft(
+                policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
+            )
+        else:
+            c = mask(g, st.asset_id, name, gov.default_strategy(category, dtype))
+            draft(c, why, evidence, 0.9 if sure else 0.7)
+    stats.sensitive_columns += n_sensitive
+    if open_columns and cfg.broad_groups:
+        _broad_access(g, st, open_columns, draft, stats)
+    want = next(
+        (r.group for r in cfg.owner_groups if fnmatch.fnmatch(st.asset_id.lower(), r.tables.lower())), None
+    )
+    if want and not _same(st.owner or "", want):
+        draft(
+            owner(st.asset_id, want),
+            f"Your settings say {want} should own this table. {st.owner or 'Nobody'} owns it now.",
+            [f"Owner now: {st.owner or 'unknown'}"],
+            0.9,
+        )
+
+
+def _reason(r: str) -> str:
+    kind, _, what = r.partition(":")
+    return {
+        "tag": f"Tagged {what} in the catalog",
+        "meaning": f"Its meaning says so ({what})",
+        "name": f"Its name matches {what.replace('_', ' ')}",
+    }.get(kind, "Its profile was marked sensitive")
+
+
+def _follow_settings(g: Gaia, st: TableState, column: str, current: dict[str, Row], draft: Any) -> None:
+    """GAIA's own mask whose groups come from settings: propose the update when settings changed."""
+    probe = Control(kind="mask", asset_id=st.asset_id, column_name=column)
+    row = current.get(probe.control_id())
+    if row is None or row["status"] != Status.PUBLISHED.value or row["operation"] != "apply":
+        return
+    old = control_of(row)
+    if old.params.get("groups_from") != "settings" or not clear_groups(g):
+        return
+    exempt = exempt_principals(g)
+    if old.params.get("clear_groups") == clear_groups(g) and old.params.get("exempt") == exempt:
+        return
+    params = {**old.params, "clear_groups": clear_groups(g), "exempt": exempt}
+    draft(
+        old.model_copy(update={"params": params}),
+        "Your settings changed who sees real values.",
+        [f"Now: {gov.summary(old)}"],
+        0.9,
+    )
+
+
+def _broad_access(g: Gaia, st: TableState, open_columns: int, draft: Any, stats: ScanStats) -> None:
+    try:
+        st.grants = ops(g).grants(AssetRef.parse(st.asset_id))
+    except Exception as e:
+        stats.errors.append(f"{st.asset_id}: couldn't read who has access: {scrub_error(e)}")
+        return
+    broad = {b.lower() for b in g.cfg.governance.broad_groups}
+    for gr in st.grants:
+        if gr.principal.lower() not in broad or gr.privilege not in ("SELECT", "MODIFY", "ALL PRIVILEGES"):
+            continue
+        if gr.level != "TABLE":
+            if len(stats.inherited_access) < MAX_INHERITED:
+                stats.inherited_access.append(
+                    {"asset": st.asset_id, "group": gr.principal, "privilege": gr.privilege, "from": gr.level}
+                )
+            continue
+        cols = "column" if open_columns == 1 else "columns"
+        draft(
+            grant(st.asset_id, gr.principal, gr.privilege, remove=True),
+            f"{gr.principal} can read this table, and {open_columns} sensitive {cols} in it have no mask.",
+            ["If you approve the masks instead, this group sees masked values and can keep its access."],
+            0.7,
+        )
+
+
+# -- drift -------------------------------------------------------------------------------------------------
+def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> list[str]:
+    """Controls in place that someone changed outside GAIA: record it and propose putting them back."""
+    out: list[str] = []
+    rows = g.store.select(
+        TABLE, {"is_current": True, "status": [Status.PUBLISHED.value, Status.DRIFTED.value]}
+    )
+    for row in rows:
+        c = control_of(row)
+        if c.operation == "remove" and c.kind != "grant":
+            continue
+        st = states.get(c.asset_id.lower())
+        if st is None:
+            continue  # out of scope, or unreadable (in errors): never reported as changed
+        try:
+            if c.kind == "grant":
+                st.grants = ops(g).grants(AssetRef.parse(c.asset_id))
+        except Exception as e:
+            stats.errors.append(f"{c.asset_id}: couldn't read who has access: {scrub_error(e)}")
+            continue
+        applied = items.loads(row.get("applied_json"), {}) or {}
+        if gov.satisfied(c, st, applied.get("body")):
+            if row["status"] == Status.DRIFTED.value:  # someone put it back
+                _keep(g, row)
+            continue
+        live = gov.before(c, st)
+        if row["status"] == Status.PUBLISHED.value:
+            g.store.insert(
+                "gaia_drift_events",
+                [
+                    items.existing(
+                        g.store,
+                        "gaia_drift_events",
+                        {
+                            "drift_id": items.new_id(),
+                            "entity_type": ITEM,
+                            "entity_id": row["control_id"],
+                            "platform_value": items.dumps(live),
+                            "gaia_value": row["params_json"],
+                            "changed_by": None,
+                            "changed_by_source": "unknown",
+                            "detected_at": items.now(),
+                            "status": "open",
+                            "drift_kind": c.kind,
+                        },
+                    )
+                ],
+            )
+            items.set_status(g.store, ITEM, row, Status.DRIFTED, actor=SCANNER, actor_type=ActorType.SERVICE)
+            out.append(f"{c.asset_id}: {gov.title(c)}")
+        if blocked := problem(g, c, st):
+            _skip(stats, blocked)
+            items.set_fields(
+                g.store, ITEM, row, {"publish_error": blocked}, actor=SCANNER, action="publish_error"
+            )
+            continue
+        _write(
+            g,
+            c,
+            st,
+            actor=SCANNER,
+            actor_type=ActorType.SERVICE,
+            proposed_by=DRIFT,
+            rationale="Someone changed this outside Gaia. Approve to put it back, reject to accept the change.",
+            evidence=[f"Approved: {gov.summary(c)}", f"The table now: {items.dumps(live)}"],
+            confidence=1.0,
+            action="drift_proposal",
+            previous=row,
+        )
+    return out
+
+
+def _keep(g: Gaia, row: Row) -> None:
+    from gaia.services.publish import resolve_drift
+
+    resolve_drift(g, str(row["control_id"]), SCANNER, resolution="restored")
+    items.add_version(
+        g.store,
+        ITEM,
+        row,
+        {**row, "status": Status.PUBLISHED.value, "publish_error": None},
+        actor=SCANNER,
+        actor_type=ActorType.SERVICE,
+        action="restored_outside",
+    )
+
+
+# -- applying ----------------------------------------------------------------------------------------------
+@dataclass
+class ApplyStats:
+    checked: int = 0  # requests from the app that now have their statements
+    turned_down: int = 0
+    applied: int = 0
+    back_to_review: int = 0
+    failed: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def apply_approved(g: Gaia, control_ids: Iterable[str] | None = None) -> ApplyStats:
+    """Check what people asked for in the app, then run every approved control not applied yet. Failures stay
+    approved and are tried again on the next run."""
+    stats = ApplyStats()
+    check_requests(g, stats)
+    only = {str(x) for x in control_ids} if control_ids is not None else None
+    rows = g.store.select(
+        TABLE, {"is_current": True, "status": Status.APPROVED.value}, order_by="reviewed_at"
+    )
+    for row in rows:
+        if only is not None and str(row["control_id"]) not in only:
+            continue
+        try:
+            _apply(g, row, stats)
+        except Exception as e:
+            msg = scrub_error(e, 1000)
+            stats.failed += 1
+            stats.errors.append(f"{row['asset_id']}: {row['title']}: {msg}")
+            items.set_fields(
+                g.store, ITEM, row, {"publish_error": msg}, actor=APPLIER, action="publish_error"
+            )
+    return stats
+
+
+def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
+    if not row.get("reviewer") or _same(row["reviewer"], proposer(row)):
+        raise PermissionError("It wasn't approved by a second person, so Gaia won't run it.")
+    c = control_of(row)
+    st = read_state(g, c.asset_id, grants=c.kind == "grant")
+    approved = items.loads(row["statements_json"], [])
+    seen, live = items.loads(row["before_json"], {}), items.loads(items.dumps(gov.before(c, st)), {})
+    retry = bool(row.get("publish_error"))
+    # A run that stopped half way may have done it already: nothing is left but recording it.
+    if retry and _done_already(g, c, st):
+        _published(g, row, c, st, stats)
+        return
+    # The statements are built again from the reviewed settings, never taken from the stored text alone.
+    now = ops(g).statements(c, st)
+    blocked = problem(g, c, st)
+    if seen != live or now != approved or blocked:
+        _back_to_review(g, row, c, st, blocked, stats)
+        return
+    with platform_write(
+        g.store,
+        actor=APPLIER,
+        entity_type=ITEM,
+        entity_id=str(row["control_id"]),
+        op=f"governance_{c.kind}",
+        target={"object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}", "kind": c.kind},
+        before=live,
+        intended={"operation": c.operation, "statements": approved},
+        approval_ref=f"{ITEM}:{row['control_id']}:v{row['version']} by {row['reviewer']}",
+    ) as w:
+        ops(g).apply(c, approved)
+        after = read_state(g, c.asset_id, grants=c.kind == "grant")
+        if not gov.satisfied(c, after):
+            raise RuntimeError("Databricks accepted the change, but the table doesn't show it yet.")
+        w.note(result=gov.before(c, after))
+    _published(g, row, c, after, stats)
+
+
+def _done_already(g: Gaia, c: Control, st: TableState) -> bool:
+    if not gov.satisfied(c, st):
+        return False
+    if c.kind in ("mask", "row_filter"):
+        if c.operation == "remove":
+            return True
+        done = [r for r in _writes(g, c) if r.get("outcome") == "failed"]
+        return bool(done) and _expected_body(g, c, st) == _squash(gov.live_body(c, st))
+    return True
+
+
+def _writes(g: Gaia, c: Control) -> list[Row]:
+    return g.store.select(
+        "gaia_audit_log",
+        {"entity_type": ITEM, "entity_id": c.control_id(), "action": f"platform:governance_{c.kind}"},
+    )
+
+
+def _squash(sql: str | None) -> str:
+    return " ".join(str(sql or "").split())
+
+
+def _expected_body(g: Gaia, c: Control, st: TableState) -> str:
+    create = next((s for s in ops(g).statements(c, st) if s.startswith("CREATE")), "")
+    return _squash(create.partition(" RETURN ")[2])
+
+
+def _published(g: Gaia, row: Row, c: Control, st: TableState, stats: ApplyStats) -> None:
+    from gaia.services.publish import resolve_drift, text_hash
+
+    resolve_drift(g, str(row["control_id"]), APPLIER, resolution="restored")
+    for h in items.history(g.store, ITEM, str(row["control_id"])):
+        if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):
+            items.set_status(g.store, ITEM, h, Status.SUPERSEDED, actor=APPLIER, actor_type=ActorType.SERVICE)
+    items.set_status(
+        g.store,
+        ITEM,
+        row,
+        Status.PUBLISHED,
+        actor=APPLIER,
+        actor_type=ActorType.SERVICE,
+        extra={
+            "published_at": items.now(),
+            "published_hash": text_hash(str(row["statements_json"])),
+            "publish_error": None,
+            "applied_json": items.dumps({"body": gov.live_body(c, st)}),
+        },
+    )
+    stats.applied += 1
+
+
+def _back_to_review(
+    g: Gaia, row: Row, c: Control, st: TableState, blocked: str | None, stats: ApplyStats
+) -> None:
+    """The table isn't as the approver saw it: nothing runs, and the approver decides on it again."""
+    stats.back_to_review += 1
+    if blocked:
+        _turn_down(g, row, blocked, f"Not applied: the table changed after approval. {blocked}")
+        return
+    _write(
+        g,
+        c,
+        st,
+        actor=APPLIER,
+        actor_type=ActorType.SERVICE,
+        proposed_by=str(row["proposed_by"]),
+        rationale=str(row.get("rationale") or ""),
+        evidence=[
+            f"The table changed after {row['reviewer']} approved this, so it needs a new decision.",
+            *items.loads(row.get("evidence_json"), []),
+        ],
+        confidence=float(row.get("confidence") or 0),
+        action="back_to_review",
+        previous=row,
+    )
+
+
+# -- for the app -------------------------------------------------------------------------------------------
+def in_place(row: Row) -> bool:
+    return row["status"] == Status.PUBLISHED.value and row["operation"] == "apply"
+
+
+def controls(g: Gaia) -> list[Row]:
+    if not g.store.table_exists(TABLE):
+        return []
+    return g.store.select(TABLE, {"is_current": True}, order_by="asset_id")
