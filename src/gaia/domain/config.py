@@ -147,6 +147,8 @@ class QualityConfig(BaseModel):
     # Runs of history needed before the monitor flags a metric (robust z-scores need a baseline).
     monitor_min_history: int = 3
     sample_rows: int = Field(default=5, le=5)
+    # After a check, work out a tested suggestion for each failing rule (D-189). No model call.
+    suggest_fixes: bool = True
 
 
 class MappingConfig(BaseModel):
@@ -637,6 +639,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "default_freshness_hours",
         "monitor_min_history",
         "score_weights",
+        "suggest_fixes",
     },
     "pipelines": {
         "prod_deploy",

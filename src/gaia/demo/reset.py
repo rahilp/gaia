@@ -418,6 +418,22 @@ def drop_tables(g: Gaia, res: ResetResult, catalog: str, ours: set[str]) -> None
         todo = {n: todo[n] for n in failed}
 
 
+def drop_functions(g: Gaia, res: ResetResult, catalog: str) -> None:
+    """The mask and row filter functions GAIA made for tables that are gone now. One whose table stayed is kept:
+    a table whose function is missing can't be read."""
+    gone = set(res.dropped) | {f"{catalog}.{t}" for t in DEMO_TABLES}
+    runner: Any = g.extras["runner"]
+    for r in _all(g, "gaia_gov_controls"):
+        name = str((items.loads(r.get("params_json"), {}) or {}).get("function") or "").lower()
+        parts = name.split(".")
+        if len(parts) != 3 or parts[0] != catalog or not parts[2].startswith(("gaia_mask_", "gaia_filter_")):
+            continue
+        if str(r["asset_id"]).lower() in gone:
+            runner.execute(f"DROP FUNCTION IF EXISTS {quote_name(*parts)}")
+        elif (kept := f"function {name}") not in res.left_alone:
+            res.left_alone.append(kept)
+
+
 def _mark(g: Gaia, value: str) -> None:
     st = g.cfg.state
     runner: Any = g.extras["runner"]
@@ -479,6 +495,7 @@ def clear_workspace(g: Gaia, res: ResetResult, catalog: str) -> None:
     remove_genie(g, res)
     remove_pipelines(g, res, catalog)
     drop_tables(g, res, catalog, ours)
+    drop_functions(g, res, catalog)
 
 
 def finish(g: Gaia, res: ResetResult, modules: list[str], who: str) -> ResetResult:

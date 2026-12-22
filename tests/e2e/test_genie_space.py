@@ -321,7 +321,13 @@ def _publish_screen() -> None:
     steps.meanings_publish(screens._model())
 
 
-def _app(g: Any, monkeypatch: Any, who: Actor = ENGINEER) -> Any:
+def _home_screen() -> None:
+    from gaia.ui import screens
+
+    screens.home()
+
+
+def _app(g: Any, monkeypatch: Any, who: Actor = ENGINEER, screen: Any = _publish_screen) -> Any:
     from streamlit.testing.v1 import AppTest
 
     from gaia.ui import screens
@@ -331,7 +337,7 @@ def _app(g: Any, monkeypatch: Any, who: Actor = ENGINEER) -> Any:
 
     get.clear = lambda: None  # type: ignore[attr-defined]
     monkeypatch.setattr(screens, "_gaia", get)
-    at = AppTest.from_function(_publish_screen, default_timeout=180)
+    at = AppTest.from_function(screen, default_timeout=180)
     at.session_state["act_as"] = who.name
     at.run()
     assert not at.exception, at.exception
@@ -343,7 +349,11 @@ def _words(at: Any) -> str:
 
 
 def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> None:
-    assert "Ask in Genie" not in _words(_app(g, monkeypatch))  # nothing before there is a space
+    from gaia.ui.model import AppModel
+
+    first = _app(g, monkeypatch)  # before there is a space it says what it waits for, with nothing to press
+    assert "Ask in Genie" in _words(first) and "There isn't one yet" in _words(first)
+    assert not first.get("link_button") and AppModel(g, ENGINEER).genie_space() == {"pending": True}
     _approved_basics(g)
     _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
     g.genie_ops.wrong = {"What is Revenue by store?"}
@@ -357,6 +367,21 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     assert "What is Revenue by store?" in words
     (link,) = [b for b in at.get("link_button") if b.proto.label == "Open in Genie"]
     assert link.proto.url == genie.state(g)["url"]
+
+
+def test_home_links_to_the_space_once_there_is_one(g, monkeypatch) -> None:
+    def asks(at: Any) -> list[str]:
+        return [b.proto.url for b in at.get("link_button") if b.proto.label == "Ask in Genie"]
+
+    assert asks(_app(g, monkeypatch, screen=_home_screen)) == []  # nothing to open yet
+    _approved_basics(g)
+    genie.sync(g)
+    for who in (ENGINEER, STEWARD):
+        assert asks(_app(g, monkeypatch, who, screen=_home_screen)) == [genie.state(g)["url"]]
+    g.genie_ops.trashed.add(genie.state(g)["space_id"])
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    genie.sync(g)
+    assert asks(_app(g, monkeypatch, screen=_home_screen)) == []  # deleted in Databricks: no dead link
 
 
 def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:

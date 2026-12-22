@@ -401,6 +401,29 @@ def test_a_job_it_cannot_tell_apart_stops_the_reset(demo: Demo) -> None:
     assert demo.ws.drops() == []
 
 
+def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
+    ran: list[str] = []
+    rows = [
+        ("gaia_demo.crm.mbr_mstr", "gaia_demo.policies.gaia_mask_mbr_1"),
+        ("gaia_demo.curated.already_there", "gaia_demo.policies.gaia_mask_there_2"),
+        ("gaia_demo.crm.mbr_mstr", "gaia_demo.policies.someones_mask"),
+        ("gaia_demo.crm.mbr_mstr", "main.policies.gaia_mask_mbr_3"),
+    ]
+    g = SimpleNamespace(
+        store=SimpleNamespace(
+            table_exists=lambda t: True,
+            select=lambda t, w=None, **kw: [
+                {"asset_id": a, "params_json": items.dumps({"function": f})} for a, f in rows
+            ],
+        ),
+        extras={"runner": SimpleNamespace(execute=ran.append)},
+    )
+    res = reset.ResetResult()
+    reset.drop_functions(g, res, "gaia_demo")  # type: ignore[arg-type]
+    assert ran == ["DROP FUNCTION IF EXISTS `gaia_demo`.`policies`.`gaia_mask_mbr_1`"]
+    assert res.left_alone == ["function gaia_demo.policies.gaia_mask_there_2"]
+
+
 # ---- stopping halfway ------------------------------------------------------------------------------
 
 

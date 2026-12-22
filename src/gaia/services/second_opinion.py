@@ -124,16 +124,25 @@ def verdict_for(store: StateStore, row: Row) -> Row | None:
 
 
 def unchecked(g: Gaia, asset_ids: list[str] | None = None) -> dict[str, list[Row]]:
-    """Table -> its drafts Gaia is sure about that no second model has looked at."""
+    """Table -> its drafts Gaia is sure about that no second model has looked at, or that an older version
+    of the check doubted."""
     if not (g.cfg.review.second_opinion and ready(g.store)):
         return {}
     where: dict[str, Any] = {"is_current": True, "status": Status.PROPOSED.value}
     if asset_ids:
         where["asset_id"] = asset_ids
     seen = latest(g.store, asset_ids)
+    now = versioned(PURPOSE)
     out: dict[str, list[Row]] = {}
     for r in g.store.select("gaia_column_meanings", where, order_by="asset_id, column_name"):
-        if _sure(g, r) and (str(r["meaning_id"]), draft_hash(r)) not in seen:
+        if not _sure(g, r):
+            continue
+        got = seen.get((str(r["meaning_id"]), draft_hash(r)))
+        # A better checker reads again only what an older one doubted: an agreement stands.
+        doubted_by_older = bool(
+            got and got.get("verdict") != "agree" and str(got.get("prompt_template") or now) != now
+        )
+        if got is None or doubted_by_older:
             out.setdefault(str(r["asset_id"]), []).append(r)
     return out
 

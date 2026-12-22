@@ -1,0 +1,267 @@
+{
+ "context": {
+  "columns": [
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [
+     "gaia_demo.raw.crm_member_extract.member_id"
+    ],
+    "name": "MBR_ID",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1990,
+      "value": "A999999"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {
+      "COUNT": 23
+     },
+     "aliases": {
+      "member_id": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1990,
+     "length": {
+      "avg": 7.0,
+      "max": 7,
+      "min": 7
+     },
+     "null_pct": 0.005,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 1.0
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 20,
+      "value": "A999999"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [
+     "gaia_demo.raw.crm_member_extract.first_name"
+    ],
+    "name": "FST_NM",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 842,
+      "value": "Aaaa"
+     },
+     {
+      "count": 822,
+      "value": "Aaaaa"
+     },
+     {
+      "count": 247,
+      "value": "Aaa"
+     },
+     {
+      "count": 89,
+      "value": "Aaaaaa"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "first_name": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 24,
+     "length": {
+      "avg": 4.377,
+      "max": 6,
+      "min": 3
+     },
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.012
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 612,
+      "value": "Aaaaa"
+     },
+     {
+      "count": 776,
+      "value": "Aaaa"
+     },
+     {
+      "count": 89,
+      "value": "Aaaaaa"
+     },
+     {
+      "count": 247,
+      "value": "Aaa"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [
+     "gaia_demo.raw.crm_member_extract.member_status_code"
+    ],
+    "name": "MBR_STS_CD",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 2000,
+      "value": "A"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "member_status": 10
+     },
+     "expression_aliases": {},
+     "filters": {
+      "mbr_sts_cd = 'A'": 29,
+      "mbr_sts_cd IN ('A', 'F')": 8
+     },
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 4,
+     "length": {
+      "avg": 1.0,
+      "max": 1,
+      "min": 1
+     },
+     "max": "P",
+     "min": "A",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.002
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1300,
+      "value": "A"
+     },
+     {
+      "count": 406,
+      "value": "I"
+     },
+     {
+      "count": 192,
+      "value": "F"
+     },
+     {
+      "count": 102,
+      "value": "P"
+     }
+    ],
+    "values_masked": false
+   }
+  ],
+  "downstream_tables": [],
+  "drafts": [
+   {
+    "business_name": "First Name",
+    "column_name": "FST_NM",
+    "description": "Member's given (first) name.",
+    "pii": "likely",
+    "semantic_type": "name",
+    "unit": null
+   },
+   {
+    "business_name": "Member ID",
+    "column_name": "MBR_ID",
+    "description": "Unique identifier for each member in the CRM system.",
+    "pii": "possible",
+    "semantic_type": "identifier",
+    "unit": null
+   },
+   {
+    "business_name": "Member Status Code",
+    "column_name": "MBR_STS_CD",
+    "description": "Single-letter code indicating the current status of the member (e.g., Active, Inactive, Former, Pending).",
+    "pii": "none",
+    "semantic_type": "code",
+    "unit": null
+   }
+  ],
+  "joins_seen": [
+   {
+    "column": "CUST_NO",
+    "count": 10,
+    "other_asset": "gaia_demo.erp.cust",
+    "other_column": "CUST_NO"
+   },
+   {
+    "column": "MBR_ID",
+    "count": 10,
+    "other_asset": "gaia_demo.crm.mbr_addr",
+    "other_column": "MBR_ID"
+   },
+   {
+    "column": "MBR_ID",
+    "count": 8,
+    "other_asset": "gaia_demo.pos.txn_hdr",
+    "other_column": "MBR_ID"
+   }
+  ],
+  "query_count": 57,
+  "row_count": 2000,
+  "table": "gaia_demo.crm.mbr_mstr",
+  "table_comment": null,
+  "upstream_tables": [
+   "gaia_demo.raw.crm_member_extract"
+  ]
+ },
+ "expect": {
+  "grounded": [
+   "column_name"
+  ],
+  "must": [
+   "\\\"column_name\\\": \\\"FST_NM\\\", \\\"verdict\\\": \\\"agree\\\"",
+   "\\\"column_name\\\": \\\"MBR_ID\\\", \\\"verdict\\\": \\\"agree\\\"",
+   "\\\"column_name\\\": \\\"MBR_STS_CD\\\", \\\"verdict\\\": \\\"(disagree|unsure)\\\""
+  ],
+  "note": "The first live pass said unsure about the name and the id because no tag gave a PII level. A first name is personal whether or not a tag says so, and the draft says likely: agree. A member id drafted as possibly personal: agree. The status code's description lists what the letters stand for with nothing in the evidence saying so: disagree (unsure is acceptable)."
+ },
+ "max_tokens": 2000,
+ "purpose": "second_opinion",
+ "source": "context built by Gaia from the demo company (gaia_demo.crm.mbr_mstr); drafts as the test workspace's model wrote them on 2026-12-22"
+}
