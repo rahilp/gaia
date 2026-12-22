@@ -1,0 +1,59 @@
+# Expected column meanings for Fern & Field Home. Same rules as demo/golden/meanings.yaml.
+gaia_retail.web.customers:
+  id:          { names: [Customer ID, Web Customer ID], types: [identifier] }
+  email:       { names: [Email, Email Address, Customer Email, Customer Email Address], types: [email] }
+  full_name:   { names: [Customer Name, Full Name, Customer Full Name], types: [name] }
+  created_at:  { names: [Created Time, Created At, Account Created Time, Account Created At, Customer Created At, Account Creation Time, Created Timestamp, Account Created Timestamp], types: [timestamp] }
+  loyalty_no:  { names: [Loyalty Number, Loyalty Member Number], types: [identifier, foreign_key] }
+  mkt_ok:      { names: [Marketing Opt In, Marketing Consent, Marketing Opt In Flag], types: [flag] }
+  seg:         { names: [Customer Segment, Customer Value Segment], types: [code, category], ambiguous: true }
+  _synced_at:  { names: [Synced At, Sync Time, Sync Timestamp, Last Synced At, Synced Timestamp, Load Timestamp], types: [timestamp] }
+gaia_retail.web.orders:
+  order_id:       { names: [Order ID, Web Order ID], types: [identifier] }
+  cust_ref:       { names: [Customer ID, Customer Reference, Web Customer ID], types: [foreign_key] }
+  placed_at:      { names: [Order Placed Time, Order Placed At, Order Time, Order Placed Timestamp, Placed At], types: [timestamp] }
+  shipped_at:     { names: [Shipped Time, Shipped At, Order Shipped Time, Ship Time, Shipped Timestamp, Order Shipped At], types: [timestamp] }
+  state:          { names: [Order Status, Order State], types: [category, code] }
+  subtotal_cents: { names: [Subtotal, Order Subtotal, Subtotal Amount, Subtotal in Cents, Subtotal Cents, Order Subtotal in Cents, Order Subtotal Cents], types: [amount] }
+  discount_cents: { names: [Discount, Order Discount, Discount Amount, Discount in Cents, Discount Cents, Order Discount in Cents, Order Discount Cents], types: [amount] }
+  ship_cents:     { names: [Shipping Charge Cents, Shipping Charge, Shipping Charge in Cents, Shipping Amount], types: [amount] }
+  tax_cents:      { names: [Tax, Tax Amount, Tax in Cents, Tax Cents, Order Tax, Order Tax in Cents, Order Tax Cents], types: [amount] }
+  is_test:        { names: [Test Order Flag, Is Test, Is Test Order, Test Order, Test Order Indicator, Test Flag], types: [flag] }
+  _synced_at:     { names: [Synced At, Sync Time, Sync Timestamp, Last Synced At, Synced Timestamp, Load Timestamp], types: [timestamp] }
+gaia_retail.web.order_items:
+  order_id:    { names: [Order ID, Web Order ID], types: [foreign_key, identifier] }
+  pos:         { names: [Line Number, Order Line Number, Line Position], types: [identifier, quantity] }
+  sku:         { names: [SKU, Product SKU, Item SKU, Item Number], types: [foreign_key, code, identifier] }
+  qty:         { names: [Quantity, Quantity Ordered, Order Quantity], types: [quantity] }
+  unit_cents:  { names: [Unit Price, Unit Price in Cents, Unit Price Cents], types: [amount] }
+  d1:          { names: [Promised Delivery Date], types: [date] }
+  d2:          { names: [Actual Delivery Date, Delivery Date], types: [date] }
+  _synced_at:  { names: [Synced At, Sync Time, Sync Timestamp, Last Synced At, Synced Timestamp, Load Timestamp], types: [timestamp] }
+gaia_retail.stores.sls_tkt:
+  TKT_NO:    { names: [Ticket Number, Sales Ticket Number], types: [identifier] }
+  STR_NO:    { names: [Store Number, Store ID], types: [foreign_key] }
+  REG_NO:    { names: [Register Number], types: [identifier, foreign_key, code] }
+  BUS_DT:    { names: [Business Date], types: [date] }
+  SLS_AMT:   { names: [Sales Amount], types: [amount] }
+  DSC_AMT:   { names: [Discount Amount], types: [amount] }
+  RTN_AMT:   { names: [Return Amount, Returned Amount], types: [amount] }
+  TNDR_CD:   { names: [Tender Type, Tender Code, Tender Type Code], types: [code, category] }
+  LYLTY_NO:  { names: [Loyalty Number, Loyalty Member Number], types: [foreign_key, identifier] }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_retail.stores.str_dim:
+  STR_NO:    { names: [Store Number, Store ID], types: [identifier] }
+  STR_NM:    { names: [Store Name], types: [name] }
+  DIST_CD:   { names: [District, District Code, Store District], types: [code, category] }
+  SQ_FT:     { names: [Square Feet, Store Square Feet, Square Footage, Store Square Footage], types: [quantity] }
+  OPN_DT:    { names: [Open Date, Store Open Date, Opening Date, Store Opening Date], types: [date] }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_retail.merch.itm_mstr:
+  ITM_NO:    { names: [Item Number, Item ID], types: [identifier] }
+  ITM_DSC:   { names: [Item Description, Item Name], types: [name, free_text] }
+  DPT_NO:    { names: [Department Number, Department ID], types: [code, foreign_key, identifier] }
+  DPT_NM:    { names: [Department Name, Department], types: [name, category] }
+  UNT_CST:   { names: [Unit Cost], types: [amount] }
+  RTL_PRC:   { names: [Retail Price, List Price], types: [amount] }
+  UPC:       { names: [UPC, UPC Code, Universal Product Code, Item UPC], types: [identifier, code] }
+  ITM_STS:   { names: [Item Status, Item Status Code], types: [code, category] }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }

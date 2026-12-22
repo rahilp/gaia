@@ -1,0 +1,51 @@
+# Golden mapping to `member` and `claim`. `transform` and `expr` may list several right answers.
+targets:
+  member:
+    sources: [gaia_insurer.enr.mbr_elig, gaia_insurer.enr.pln_ref]
+    joins:
+      - { left: gaia_insurer.enr.mbr_elig.PLN_CD, right: gaia_insurer.enr.pln_ref.PLN_CD, type: left, expected_match_rate: 1.0 }
+    columns:
+      subscriber_id:    { sources: [gaia_insurer.enr.mbr_elig.SBSCR_ID], transform: direct }
+      dependent_number: { sources: [gaia_insurer.enr.mbr_elig.DEP_SEQ],  transform: direct }
+      first_name:       { sources: [gaia_insurer.enr.mbr_elig.MBR_FST],  transform: direct }
+      last_name:        { sources: [gaia_insurer.enr.mbr_elig.MBR_LST],  transform: direct }
+      # Text as yyyyMMdd, with 26 rows typed MM/dd/yyyy. The mapping prompt doesn't show that second format, so
+      # an answer that leaves those rows empty counts too. A plain TO_DATE doesn't: on Databricks it stops the load.
+      birth_date:       { sources: [gaia_insurer.enr.mbr_elig.BRTH_DT],  transform: [cast, parse, standardize, derive], may_leave_empty: true,
+                          expr: ["COALESCE(TRY_TO_DATE(BRTH_DT, 'yyyyMMdd'), TRY_TO_DATE(BRTH_DT, 'MM/dd/yyyy'))",
+                                 "CAST(COALESCE(TRY_TO_TIMESTAMP(BRTH_DT, 'yyyyMMdd'), TRY_TO_TIMESTAMP(BRTH_DT, 'MM/dd/yyyy')) AS DATE)",
+                                 "TRY_TO_DATE(BRTH_DT, 'yyyyMMdd')", "CAST(TRY_TO_TIMESTAMP(BRTH_DT, 'yyyyMMdd') AS DATE)",
+                                 "TO_DATE(TRY_TO_TIMESTAMP(BRTH_DT, 'yyyyMMdd'))"] }
+      coverage_start:   { sources: [gaia_insurer.enr.mbr_elig.EFF_DT],   transform: direct }
+      # 9999-12-31 means the coverage is still open
+      coverage_end:     { sources: [gaia_insurer.enr.mbr_elig.TERM_DT],  transform: [conditional, derive, standardize],
+                          expr: ["NULLIF(TERM_DT, DATE '9999-12-31')", "NULLIF(TERM_DT, DATE('9999-12-31'))",
+                                 "NULLIF(TERM_DT, TO_DATE('9999-12-31'))", "NULLIF(TERM_DT, CAST('9999-12-31' AS DATE))",
+                                 "CASE WHEN TERM_DT = DATE '9999-12-31' THEN NULL ELSE TERM_DT END",
+                                 "CASE WHEN TERM_DT = '9999-12-31' THEN NULL ELSE TERM_DT END"] }
+      coverage_status:  { sources: [gaia_insurer.enr.mbr_elig.ELIG_STS], transform: code_map,
+                          expr: "CODE_MAP('coverage-status', ELIG_STS)",
+                          ref_table: { default: unknown, values: { A: active, T: terminated, C: cobra } } }
+      plan_name:        { sources: [gaia_insurer.enr.pln_ref.PLN_DESC],  transform: lookup }
+      metal_level:      { sources: [gaia_insurer.enr.pln_ref.MTL_LVL],   transform: [lookup, code_map] }
+  claim:
+    sources: [gaia_insurer.clm.clm_hdr, gaia_insurer.prv.prov_dir, gaia_insurer.enr.mbr_elig]
+    joins:
+      - { left: gaia_insurer.clm.clm_hdr.REND_NPI, right: gaia_insurer.prv.prov_dir.NPI, type: left, expected_match_rate: 0.99 }
+      # the member key is a pair; 24 members have a second, newer row, so keep the newest
+      - { left: gaia_insurer.clm.clm_hdr.SBSCR_ID, right: gaia_insurer.enr.mbr_elig.SBSCR_ID, also_on: [[DEP_SEQ, DEP_SEQ]],
+          type: left, expected_match_rate: 1.0, fan_out: true, fix: { kind: latest, order_by: UPD_TS } }
+    columns:
+      claim_number:     { sources: [gaia_insurer.clm.clm_hdr.CLM_NBR],   transform: direct }
+      subscriber_id:    { sources: [gaia_insurer.clm.clm_hdr.SBSCR_ID],  transform: direct }
+      dependent_number: { sources: [gaia_insurer.clm.clm_hdr.DEP_SEQ],   transform: direct }
+      member_state:     { sources: [gaia_insurer.enr.mbr_elig.ST_CD],    transform: lookup }
+      provider_name:    { sources: [gaia_insurer.prv.prov_dir.PRV_NM],   transform: lookup }
+      service_date:     { sources: [gaia_insurer.clm.clm_hdr.SVC_FR_DT], transform: direct }
+      paid_date:        { sources: [gaia_insurer.clm.clm_hdr.PD_DT],     transform: direct }
+      billed_amount:    { sources: [gaia_insurer.clm.clm_hdr.BIL_AMT],   transform: direct }
+      allowed_amount:   { sources: [gaia_insurer.clm.clm_hdr.ALW_AMT],   transform: direct }
+      paid_amount:      { sources: [gaia_insurer.clm.clm_hdr.PD_AMT],    transform: default, expr: "COALESCE(PD_AMT, 0)" }
+      claim_status:     { sources: [gaia_insurer.clm.clm_hdr.CLM_STS],   transform: code_map,
+                          expr: "CODE_MAP('claim-status', CLM_STS)",
+                          ref_table: { default: unknown, values: { P: paid, D: denied, N: pended, V: reversed } } }

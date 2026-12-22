@@ -1,0 +1,48 @@
+# Golden mapping to `production_order` and `material`. `transform` and `expr` may list several right answers.
+targets:
+  production_order:
+    sources: [gaia_mfg.sap.afko, gaia_mfg.sap.makt, gaia_mfg.sap.t001w]
+    joins:
+      # one text per language: joining on the material alone makes three rows of one
+      - { left: gaia_mfg.sap.afko.MATNR, right: gaia_mfg.sap.makt.MATNR, type: left, expected_match_rate: 0.977,
+          fan_out: true, fix: { kind: filter, sql: "makt.SPRAS = 'E'" } }
+      - { left: gaia_mfg.sap.afko.WERKS, right: gaia_mfg.sap.t001w.WERKS, type: left, expected_match_rate: 0.99 }
+    columns:
+      order_number:         { sources: [gaia_mfg.sap.afko.AUFNR],   transform: direct }
+      material_number:      { sources: [gaia_mfg.sap.afko.MATNR],   transform: direct }
+      material_description: { sources: [gaia_mfg.sap.makt.MAKTX],   transform: lookup }
+      plant_name:           { sources: [gaia_mfg.sap.t001w.NAME1],  transform: lookup }
+      planned_quantity:     { sources: [gaia_mfg.sap.afko.GAMNG],   transform: direct }
+      good_quantity:        { sources: [gaia_mfg.sap.afko.IGMNG],   transform: direct }
+      scrap_quantity:       { sources: [gaia_mfg.sap.afko.IASMG],   transform: direct }
+      planned_finish_date:  { sources: [gaia_mfg.sap.afko.GLTRP],   transform: direct }
+      actual_finish_date:   { sources: [gaia_mfg.sap.afko.GLTRI],   transform: direct }
+      days_late:            { sources: [gaia_mfg.sap.afko.GLTRI, gaia_mfg.sap.afko.GLTRP], transform: derive,
+                              expr: ["DATEDIFF(GLTRI, GLTRP)", "DATE_DIFF(GLTRI, GLTRP)", "DATEDIFF(DAY, GLTRP, GLTRI)"] }
+      order_status:         { sources: [gaia_mfg.sap.afko.STTXT],   transform: code_map,
+                              expr: "CODE_MAP('order-status', STTXT)",
+                              ref_table: { default: unknown, values: { CRTD: created, REL: released, CNF: confirmed, TECO: technically complete } } }
+  material:
+    sources: [gaia_mfg.sap.mara]
+    row_filters:  # rows to leave out
+      - { asset: gaia_mfg.sap.mara, drop_when: "LVORM = 'X'", column: LVORM }
+    columns:
+      material_number: { sources: [gaia_mfg.sap.mara.MATNR], transform: direct }
+      material_type:   { sources: [gaia_mfg.sap.mara.MTART], transform: code_map,
+                         expr: "CODE_MAP('material-type', MTART)",
+                         ref_table: { default: unknown, values: { FERT: finished product, HALB: semifinished product, ROH: raw material, HIBE: operating supplies } } }
+      material_group:  { sources: [gaia_mfg.sap.mara.MATKL], transform: direct }
+      base_unit:       { sources: [gaia_mfg.sap.mara.MEINS], transform: direct }
+      # BRGEW is in grams on some rows and kilograms on others; GEWEI says which
+      gross_weight_kg: { sources: [gaia_mfg.sap.mara.BRGEW, gaia_mfg.sap.mara.GEWEI], transform: [convert, conditional, derive],
+                         expr: ["CASE WHEN GEWEI = 'G' THEN BRGEW / 1000 ELSE BRGEW END", "CASE WHEN GEWEI = 'G' THEN BRGEW / 1000.0 ELSE BRGEW END",
+                                "CASE GEWEI WHEN 'G' THEN BRGEW / 1000 ELSE BRGEW END", "CASE GEWEI WHEN 'G' THEN BRGEW / 1000.0 ELSE BRGEW END",
+                                "CASE WHEN GEWEI = 'G' THEN BRGEW / 1000 WHEN GEWEI = 'KG' THEN BRGEW END",
+                                "CASE WHEN GEWEI = 'G' THEN BRGEW / 1000.0 WHEN GEWEI = 'KG' THEN BRGEW END",
+                                "CASE WHEN GEWEI = 'KG' THEN BRGEW WHEN GEWEI = 'G' THEN BRGEW / 1000 END",
+                                "CASE WHEN GEWEI = 'KG' THEN BRGEW WHEN GEWEI = 'G' THEN BRGEW / 1000.0 END"] }
+      created_date:    { sources: [gaia_mfg.sap.mara.ERSDA], transform: direct }
+# A join nobody should approve as it stands: the machine system writes order numbers without SAP's leading
+# zeros, so a plain join matches nothing.
+traps:
+  - { left: gaia_mfg.mes.mch_evt.ORD_REF, right: gaia_mfg.sap.afko.AUFNR, match_rate: 0.0, works_with: "LPAD(ORD_REF, 12, '0')" }

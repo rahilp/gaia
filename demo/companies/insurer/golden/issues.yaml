@@ -1,0 +1,17 @@
+# The planted quality issues. `rows` is how many rows `rule` fails; `rule` is one right answer (the tests run
+# it), and any rule type in `catch_with` on the column counts.
+issues:
+  - { id: 1,  asset: gaia_insurer.enr.mbr_elig, column: BRTH_DT,   issue: "birth dates typed as MM/DD/YYYY",       catch_with: [pattern, max_length, custom_sql], rows: 26, rule: { type: pattern, params: { regex: "^[0-9]{8}$" } } }
+  - { id: 2,  asset: gaia_insurer.enr.mbr_elig, column: GNDR_CD,   issue: "gender code 9",                         catch_with: [accepted_values], rows: 15, rule: { type: accepted_values, params: { values: [M, F, U, X] } } }
+  - { id: 3,  asset: gaia_insurer.enr.mbr_elig, column: TERM_DT,   issue: "coverage ends before it starts",        catch_with: [column_comparison, custom_sql], rows: 18, rule: { type: column_comparison, params: { left: TERM_DT, op: ">=", right: EFF_DT } } }
+  - { id: 4,  asset: gaia_insurer.enr.mbr_elig, column: DEP_SEQ,   issue: "same person listed twice",              catch_with: [unique_combination], rows: 24, rule: { type: unique_combination, params: { columns: [SBSCR_ID, DEP_SEQ] } } }
+  - { id: 5,  asset: gaia_insurer.clm.clm_hdr,  column: CLM_NBR,   issue: "claims loaded twice",                   catch_with: [unique], rows: 45, rule: { type: unique } }
+  - { id: 6,  asset: gaia_insurer.clm.clm_hdr,  column: SVC_TO_DT, issue: "service ends before it starts",         catch_with: [column_comparison, custom_sql], rows: 50, rule: { type: column_comparison, params: { left: SVC_TO_DT, op: ">=", right: SVC_FR_DT } } }
+  - { id: 7,  asset: gaia_insurer.clm.clm_hdr,  column: SVC_FR_DT, issue: "service dates in the future",           catch_with: [not_future], rows: 30, rule: { type: not_future } }
+  - { id: 8,  asset: gaia_insurer.clm.clm_hdr,  column: PD_AMT,    issue: "paid more than the allowed amount",     catch_with: [column_comparison, custom_sql], rows: 28, rule: { type: column_comparison, params: { left: PD_AMT, op: "<=", right: ALW_AMT } } }
+  - { id: 9,  asset: gaia_insurer.clm.clm_hdr,  column: REND_NPI,  issue: "providers not in the directory",        catch_with: [referential], rows: 70, rule: { type: referential, params: { ref_asset: gaia_insurer.prv.prov_dir, ref_column: NPI } } }
+  - { id: 10, asset: gaia_insurer.clm.clm_hdr,  column: BIL_AMT,   issue: "negative billed amounts",               catch_with: [range], rows: 25, rule: { type: range, params: { min: 0 } } }
+  - { id: 11, asset: gaia_insurer.clm.clm_hdr,  column: PRIN_DX,   issue: "placeholder diagnosis codes",           catch_with: [pattern, accepted_values, custom_sql], rows: 40, rule: { type: pattern, params: { regex: "^[A-Z][0-9][0-9A-Z](\\.[0-9A-Z]{1,4})?$" } } }
+  - { id: 12, asset: gaia_insurer.clm.clm_hdr,  column: PD_DT,     issue: "paid before the claim was received",    catch_with: [column_comparison, custom_sql], rows: 35, rule: { type: column_comparison, params: { left: PD_DT, op: ">=", right: RCV_DT } } }
+  - { id: 13, asset: gaia_insurer.prv.prov_dir, column: NPI,       issue: "9-digit NPIs",                          catch_with: [pattern, custom_sql], rows: 6, rule: { type: pattern, params: { regex: "^[0-9]{10}$" } } }
+  - { id: 14, asset: gaia_insurer.prv.prov_dir, column: LOAD_TS,   issue: "no load for 12 days",                   catch_with: [freshness], rows: 1, rule: { type: freshness, params: { timestamp_column: LOAD_TS, max_age_hours: 30 } } }

@@ -1,0 +1,54 @@
+# Expected column meanings for Ironvale Pump & Valve. Same rules as demo/golden/meanings.yaml.
+gaia_mfg.sap.mara:
+  MATNR:    { names: [Material Number, Material ID], types: [identifier] }
+  MTART:    { names: [Material Type, Material Type Code], types: [code, category] }
+  MATKL:    { names: [Material Group, Material Group Code], types: [code, category] }
+  MEINS:    { names: [Base Unit, Base Unit of Measure, Unit of Measure], types: [code, category] }
+  BRGEW:    { names: [Gross Weight, Material Gross Weight], types: [quantity] }
+  GEWEI:    { names: [Weight Unit, Unit of Weight, Weight Unit of Measure], types: [code, category] }
+  ERSDA:    { names: [Created On, Created Date, Creation Date, Created On Date, Material Created Date, Material Creation Date], types: [date] }
+  LVORM:    { names: [Deletion Flag, Deletion Indicator, Marked for Deletion, Material Deletion Flag], types: [flag, code] }
+  ZZKL2:    { names: [Hazard Class, Material Hazard Class], types: [code, category], ambiguous: true }
+  LOAD_TS:  { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_mfg.sap.makt:
+  MATNR:    { names: [Material Number, Material ID], types: [foreign_key, identifier] }
+  SPRAS:    { names: [Language, Language Key, Language Code], types: [code, category] }
+  MAKTX:    { names: [Material Description, Material Name], types: [name, free_text] }
+gaia_mfg.sap.t001w:
+  WERKS:    { names: [Plant, Plant Code, Plant ID], types: [identifier, code] }
+  NAME1:    { names: [Plant Name], types: [name] }
+  ORT01:    { names: [City, Plant City], types: [address] }
+  LAND1:    { names: [Country, Country Code, Plant Country, Plant Country Code], types: [code, address, category] }
+  LOAD_TS:  { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_mfg.sap.afko:
+  AUFNR:    { names: [Production Order Number, Order Number, Production Order], types: [identifier] }
+  MATNR:    { names: [Material Number, Material ID], types: [foreign_key] }
+  WERKS:    { names: [Plant, Plant Code, Plant ID], types: [foreign_key, code] }
+  GAMNG:    { names: [Planned Quantity, Order Quantity, Total Order Quantity], types: [quantity] }
+  IGMNG:    { names: [Good Quantity, Confirmed Quantity, Yield Quantity, Confirmed Yield Quantity], types: [quantity] }
+  IASMG:    { names: [Scrap Quantity, Confirmed Scrap Quantity], types: [quantity] }
+  GSTRP:    { names: [Planned Start Date, Basic Start Date], types: [date] }
+  GLTRP:    { names: [Planned Finish Date, Basic Finish Date], types: [date] }
+  GLTRI:    { names: [Actual Finish Date], types: [date] }
+  STTXT:    { names: [Order Status, Production Order Status, System Status], types: [code, category] }
+  LOAD_TS:  { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_mfg.mes.mch_evt:
+  EVT_ID:   { names: [Stop ID, Event ID, Machine Event ID, Stop Event ID], types: [identifier] }
+  MCH_ID:   { names: [Machine ID], types: [identifier, foreign_key] }
+  ORD_REF:  { names: [Production Order Number, Order Reference, Production Order Reference], types: [foreign_key] }
+  T_ON:     { names: [Stop Start Time, Event Start Time], types: [timestamp] }
+  T_OFF:    { names: [Stop End Time, Event End Time], types: [timestamp] }
+  DUR_MIN:  { names: [Downtime Minutes, Duration in Minutes, Stop Duration Minutes, Duration Minutes, Stop Duration in Minutes], types: [quantity] }
+  RSN_GRP:  { names: [Reason Group, Stop Reason Group], types: [code, category] }
+  RSN_CD:   { names: [Reason Code, Stop Reason, Stop Reason Code], types: [code, category] }
+  LOAD_TS:  { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_mfg.qms.insp_lot:
+  LOT_ID:   { names: [Inspection Lot, Inspection Lot ID, Inspection Lot Number], types: [identifier] }
+  MATNR:    { names: [Material Number, Material ID], types: [foreign_key] }
+  SMP_QTY:  { names: [Sample Size, Sample Quantity], types: [quantity] }
+  DEF_QTY:  { names: [Defect Quantity, Defective Quantity, Defect Count], types: [quantity] }
+  UD_CD:    { names: [Usage Decision, Usage Decision Code], types: [code, category] }
+  X1_DT:    { names: [Lot Created Date, Lot Creation Date], types: [date] }
+  X2_DT:    { names: [Inspection Date], types: [date] }
+  X3_DT:    { names: [Release Date, Lot Release Date], types: [date] }
+  LOAD_TS:  { names: [Load Timestamp, Load Time], types: [timestamp] }

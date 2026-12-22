@@ -33,6 +33,7 @@ make venv          # .venv with gaia[local,dev,databricks,app]
 make jars          # optional: Delta jars, so the Databricks state store is also tested on real Delta tables
 make check         # ruff, mypy, pytest (unit, contract, e2e)
 make demo-local    # generate "Crunchy Fit" demo data, run all four parts end to end, score against golden files
+make practice COMPANY=insurer   # or retailer, manufacturer: other messy companies (demo/companies/README.md)
 make demo-delta    # the same with GAIA's state in Delta through the Databricks state store (slow)
 ```
 

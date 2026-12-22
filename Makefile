@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen bench demo-data demo-local demo-delta demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade wheel-compiled fetch-release demo-prep-dev demo-prep-local
+.PHONY: venv test test-fast lint typecheck gen bench demo-data demo-local demo-delta practice demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade wheel-compiled fetch-release demo-prep-dev demo-prep-local
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -71,6 +71,9 @@ demo-data:
 
 demo-local:
 	$(PY) demo/run_demo.py
+
+practice:  ## make practice COMPANY=insurer|retailer|manufacturer: run GAIA on a practice company and score it
+	$(PY) demo/practice.py $(COMPANY)
 
 demo-delta:  ## the same demo with GAIA's state in Delta tables through the Databricks state store (slow)
 	$(PY) demo/run_demo.py --store delta
