@@ -96,6 +96,40 @@ def plain(s: dict[str, Any] | None) -> str:
     return text + (" · paused" if s.get("paused") else "")
 
 
+def words(s: dict[str, Any]) -> str:
+    """A schedule as the Jobs screen says it: "Every day, 02:30 UTC"."""
+    if s.get("paused"):
+        return "Paused"
+    if s.get("every_minutes"):
+        return f"Every {s['every_minutes']} minutes"
+    d = describe(s.get("cron"))
+    if d["kind"] == "custom":
+        return "On its own schedule" if s.get("cron") else "By hand"
+    days = {"MON": "Monday", "TUE": "Tuesday", "WED": "Wednesday", "THU": "Thursday", "FRI": "Friday"}
+    days |= {"SAT": "Saturday", "SUN": "Sunday"}
+    every = "Every day" if d["kind"] == "daily" else f"Every {days.get(d['day'], d['day'])}"
+    return f"{every}, {d['hh']:02d}:{d['mm']:02d} {s.get('timezone') or 'UTC'}"
+
+
+def times(g: Gaia) -> dict[str, str]:
+    """Scheduled job -> when it runs, from what's deployed and saved. A job that can't be read says only that
+    it has a schedule."""
+    get = getattr(g.runtime, "job_schedule", None)
+    out: dict[str, str] = {}
+    installed = _installed(g)
+    for job, (module, _kind) in SCHEDULED.items():
+        if module not in installed:
+            continue
+        deployed: dict[str, Any] | None = None
+        if callable(get):
+            try:
+                deployed = get(job)
+            except Exception as e:  # the app may not be allowed to read the job
+                log.info("couldn't read the schedule of %s: %s", job, scrub_error(e, 200))
+        out[job] = words(wanted(g, job, deployed, installed)) if deployed else "On its own schedule"
+    return out
+
+
 def _installed(g: Gaia) -> set[str]:
     try:
         return {"core", *items.installed_modules(g.store)}

@@ -714,6 +714,9 @@ READ_ACTIONS = frozenset(
         "mapping_sources",
         "mapping_workbench",
         "mapping_waiting_elsewhere",
+        "table_scores",
+        "table_results",
+        "job_times",
         "masking_state",
         "masking_windows",
         "options",
@@ -2081,6 +2084,35 @@ class AppModel:
         for r in self.g.store.select("gaia_dq_scores", order_by="scored_at"):
             series[r["asset_id"]].append((str(r["scored_at"]), r.get("overall")))
         return dict(series)
+
+    def table_scores(self) -> dict[str, float]:
+        """The latest quality score (0 to 1) of each table that has one."""
+        s = self.g.store
+        if "quality" not in self.installed() or not s.table_exists("gaia_dq_scores"):
+            return {}
+        out: dict[str, float] = {}
+        for r in s.select("gaia_dq_scores", order_by="scored_at DESC"):
+            if r.get("overall") is not None:
+                out.setdefault(str(r["asset_id"]), float(r["overall"]))
+        return out
+
+    def table_results(self, asset_id: str) -> dict[str, Row]:
+        """Rule id -> its latest result on one table."""
+        s = self.g.store
+        if not s.table_exists("gaia_dq_results"):
+            return {}
+        out: dict[str, Row] = {}
+        for r in s.select(
+            "gaia_dq_results", {"asset_id": asset_id}, order_by="evaluated_at DESC", limit=2000
+        ):
+            out.setdefault(str(r["rule_id"]), r)
+        return out
+
+    def job_times(self) -> dict[str, str]:
+        """When each scheduled job runs, in words; a job that isn't here runs only by hand."""
+        from gaia.services import schedules
+
+        return schedules.times(self.g)
 
     def quality(self) -> dict[str, Any]:
         s = self.g.store

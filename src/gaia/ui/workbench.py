@@ -10,7 +10,7 @@ from typing import Any
 
 import streamlit as st
 
-from gaia.domain.keys import approval_problem, checks_of, columns_of
+from gaia.domain.keys import columns_of
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -26,30 +26,56 @@ def _loads(v: Any) -> list[Any]:
 
 
 def describe(r: dict[str, Any]) -> dict[str, Any]:
-    """What one waiting draft says, in the words of the list: name, technical name, table, text."""
+    """One waiting draft as the list shows it. ``name``, ``mono`` and ``body`` are HTML; ``text`` is what a
+    person may reword right here (None: nothing)."""
     t = str(r["item_type"])
     table = ui._short(r.get("asset_id"))
-    label = str(r.get("table_label") or table)
-    d: dict[str, Any] = {"mono": table, "table": "", "text": str(r.get("description") or ""), "edits": True}
-    if t == "column_meaning":
+    title, sub, body, facts = ui._card_parts(r)
+    d: dict[str, Any] = {"name": title, "mono": " · ".join(sub), "body": body, "facts": facts, "text": None}
+    if t in ("column_meaning", "table_meaning", "table_description"):
         col = str(r.get("column_name") or "")
-        d |= {"name": str(r.get("business_name") or col), "mono": col, "table": table}
-    elif t == "table_meaning":
-        d["name"] = str(r.get("business_name") or table)
-    elif t == "table_description":
-        d["name"] = f"Description of {label}"
-    else:  # table_key
-        cols, d["edits"] = ", ".join(columns_of(r)), False
+        d |= {"mono": " · ".join(e(x) for x in (col, table) if x), "text": str(r.get("description") or "")}
+        d["facts"] = [e(str(r["grain"]).capitalize())] if r.get("grain") else []
+    elif t == "table_key":
+        cols = e(", ".join(columns_of(r)))
+        d["mono"] = " · ".join(x for x in (cols, e(table)) if x)
         if r.get("kind") == "primary":
-            d |= {"name": f"{cols} identifies each row", "text": approval_problem(r) or ui.KEY_EFFECT}
-        else:
-            d |= {
-                "name": f"{label} points to {ui._short(r.get('ref_asset'))}",
-                "mono": cols,
-                "table": table,
-                "text": ui.orphan_note(checks_of(r)),
-            }
+            d["name"] = f"{cols} identifies each row"
+    elif t == "dq_rule":
+        kind = str(r.get("rule_type") or "")
+        col = str(r.get("column_name") or "")
+        about = str(r.get("column_label") or col or r.get("table_label") or table)
+        d["name"] = e(f"{ui.RULE_KIND.get(kind, kind.replace('_', ' ').capitalize())}: {about}")
+        d["mono"] = " · ".join(e(x) for x in (col, table) if x)
+        d["body"] = title
+        d["facts"] = facts[1:]  # the first says what the chip says
+    elif t == "mapping" and not body:
+        d["body"] = HOW.get(str(r.get("transform_type")), "")
+    elif not body and facts:
+        d["body"], d["facts"] = facts[0], facts[1:]
     return d
+
+
+def _tag(r: dict[str, Any]) -> str:
+    """The one flag a row carries."""
+    if r["item_type"] == "dq_rule":
+        word, cls = {"error": ("Error", "lo"), "warn": ("Warning", "mid")}.get(
+            str(r.get("severity")), ("Note", "")
+        )
+        return f'<span class="gaia-chip {cls}">{word}</span>'
+    if r["item_type"] == "map_join" and r.get("fan_out"):
+        return '<span class="gaia-chip lo">Repeats rows</span>'
+    if r["item_type"] == "column_meaning":
+        return _personal(r)
+    return ""
+
+
+def _heads(types: set[str]) -> tuple[str, str, str]:
+    if types == {"dq_rule"}:
+        return "Rule", "What must be true", "If it fails"
+    if types <= set(MEANING_TYPES):
+        return "Meaning", "Draft description", "Personal data" if "column_meaning" in types else ""
+    return "Item", "What Gaia drafted", ""
 
 
 def _personal(r: dict[str, Any]) -> str:
@@ -66,7 +92,13 @@ def _note(text: str, icon: str = "shield") -> str:
 
 
 def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> None:
-    rows, in_focus = ui._waiting_rows(m, MEANING_TYPES, key, only=only)
+    review(m, MEANING_TYPES, key, only=only)
+
+
+def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
+    """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
+    (``ui._waiting_rows``)."""
+    rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
     if not rows:
         ui._undo_strip(m, key)
         ui._nothing_waiting(in_focus)
@@ -75,6 +107,10 @@ def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> N
     if not _from_side(key):
         ui._undo_strip(m, key)
     _list_and_side(m, rows, key, closer)
+
+
+def _plain(d: dict[str, Any]) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", " ", f"{d['name']} {d['mono']} {d['text'] or d['body']}")).lower()
 
 
 def _from_side(key: str) -> bool:
@@ -104,24 +140,24 @@ def _list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bo
                 icon=":material/search:",
                 width=172,
             )
-            tables = sorted({str(r.get("asset_id") or "") for r in rows})
+            tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
             if ss.get(f"{key}_table") not in ("", *tables):
                 ss.pop(f"{key}_table", None)
-            table = tools.selectbox(
-                "Table",
-                ["", *tables],
-                key=f"{key}_table",
-                format_func=lambda a: ui._short(a) if a else "All tables",
-                label_visibility="collapsed",
-                width=190,
+            table = (
+                ""
+                if len(tables) < 2
+                else tools.selectbox(
+                    "Table",
+                    ["", *tables],
+                    key=f"{key}_table",
+                    format_func=lambda a: ui._short(a) if a else "All tables",
+                    label_visibility="collapsed",
+                    width=190,
+                )
             )
         shown = [(r, describe(r)) for r in rows if not table or r.get("asset_id") == table]
         if words := (text or "").lower().split():
-            shown = [
-                (r, d)
-                for r, d in shown
-                if all(w in f"{d['name']} {d['mono']} {d['table']} {d['text']}".lower() for w in words)
-            ]
+            shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]
         n = len(shown)
         what = f"need{'s' if n == 1 else ''} a closer look" if closer else "waiting"
         title.markdown(
@@ -159,24 +195,28 @@ def _current(here: list[tuple[dict[str, Any], dict[str, Any]]], key: str) -> int
     return min(int(ss.get(f"{key}_at", 0)), len(here) - 1)
 
 
+def _name(d: dict[str, Any]) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", d["name"]))
+
+
 def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, key: str) -> None:
     def pick(rid: str, i: int) -> None:
         st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = rid, i
 
     with st.container(key=f"thead_{key}"):
+        a, b, c = _heads({str(r["item_type"]) for r, _ in here})
         st.markdown(
-            '<div class="row3"><div>Meaning</div><div>Draft description</div><div>Personal data</div></div>',
-            unsafe_allow_html=True,
+            f'<div class="row3"><div>{a}</div><div>{b}</div><div>{c}</div></div>', unsafe_allow_html=True
         )
     for i, (r, d) in enumerate(here):
         rid = str(r["item_id"]) + r["item_type"]
         with st.container(key=f"pick_{'on_' if i == cur else ''}{key}_{i}"):
             st.markdown(
-                f'<div class="row3"><div><b>{e(d["name"])}</b><span class="mono">{e(d["mono"])}</span></div>'
-                f'<div class="txt">{e(d["text"])}</div><div>{_personal(r)}</div></div>',
+                f'<div class="row3"><div><b>{d["name"]}</b><span class="mono">{d["mono"]}</span></div>'
+                f'<div class="txt">{e(d["text"]) if d["text"] else d["body"]}</div><div>{_tag(r)}</div></div>',
                 unsafe_allow_html=True,
             )
-            st.button(f"Open {d['name']}", key=f"{key}_pick_{i}", on_click=pick, args=(rid, i))
+            st.button(f"Open {_name(d)}", key=f"{key}_pick_{i}", on_click=pick, args=(rid, i))
 
 
 def _foot(n: int, page: int, pages: int, here: int, key: str) -> None:
@@ -202,32 +242,41 @@ def _foot(n: int, page: int, pages: int, here: int, key: str) -> None:
 
 
 def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: int) -> None:
+    from gaia.ui.model import INLINE_APPROVE
+
     t, iid = str(r["item_type"]), str(r["item_id"])
     thr = m.g.cfg.review.bulk_approve_min_confidence
-    where = " · ".join(e(x) for x in (d["mono"], d["table"]) if x)
     st.markdown(
-        f'<div class="side-title"><b>{e(d["name"])}</b>{ui._conf_chip(r.get("confidence"), thr)}</div>'
-        f'<span class="mono">{where}</span>',
+        f'<div class="side-title"><b>{d["name"]}</b>{ui._conf_chip(r.get("confidence"), thr)}</div>'
+        f'<span class="mono">{d["mono"]}</span>',
         unsafe_allow_html=True,
     )
-    wid = f"{key}_text_{t}_{iid}_{r['version']}"
     may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
+    here = may and t in INLINE_APPROVE
     text = d["text"]
-    if d["edits"] and may:
-        text = st.text_area("Description", d["text"], key=wid, height=112, max_chars=1000)
-    else:
+    if text is not None and here:
+        text = st.text_area(
+            "Description", text, key=f"{key}_text_{t}_{iid}_{r['version']}", height=112, max_chars=1000
+        )
+    elif text or d["body"]:
+        label = "Description" if text else "What must be true" if t == "dq_rule" else "What Gaia drafted"
         st.markdown(
-            f'<div class="gaia-label">{"Description" if d["edits"] else "What it means"}</div>'
-            f'<div class="txt">{e(d["text"])}</div>',
+            f'<div class="gaia-label">{label}</div><div class="side-text">{e(text) if text else d["body"]}</div>',
             unsafe_allow_html=True,
         )
-    why = [str(x) for x in (r.get("rationale"), *_loads(r.get("evidence_json"))) if x][:5]
+    if d["facts"]:
+        st.markdown(
+            '<div class="gaia-meta">' + "<br>".join(x for x in d["facts"] if x) + "</div>",
+            unsafe_allow_html=True,
+        )
+    why = [
+        str(x)
+        for x in (r.get("rationale"), *_loads(r.get("evidence_json")))
+        if x and e(str(x)) not in d["facts"]
+    ]
     if why:
         st.markdown(
-            '<div class="gaia-label">Why Gaia thinks so</div><ul class="gaia-list">'
-            + "".join(f"<li>{e(x[:1].upper() + x[1:])}</li>" for x in why)
-            + "</ul>",
-            unsafe_allow_html=True,
+            _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
         )
     if r.get("question_for_owner"):
         st.markdown(
@@ -238,47 +287,97 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""
         )
         st.markdown(_note(said + hide), unsafe_allow_html=True)
-    if may:
+    if here:
         _buttons(m, r, d, text, key, at)
-    elif not m.read_only():
+    elif not may and not m.read_only():
         who = r.get("assigned_to") or (
             "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
         )
         st.markdown(
             f'<div class="gaia-meta">Waiting for {e(str(who))} to decide.</div>', unsafe_allow_html=True
         )
-    if st.button("Open the full page", key=f"{key}_open", type="tertiary"):
-        ui._open_item(t, iid)
-
-
-def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str, key: str, at: int) -> None:
-    t, iid = str(r["item_type"]), str(r["item_id"])
-
-    def decided(remember: Callable[[], None]) -> None:
-        remember()
-        st.session_state[f"{key}_undo"]["side"] = True
-        st.session_state[f"{key}_at"] = at
-        st.session_state.pop(f"{key}_sel", None)
-        ui._recheck_due(t)
-        ui._run().clear()
-        st.rerun()
-
-    changed = d["edits"] and text.strip() != d["text"].strip()
-    with st.container(key=f"decide2_{key}", horizontal=True):
+    with st.container(key=f"sidefoot_{key}", horizontal=True, horizontal_alignment="distribute"):
+        inline = here or not may
         if st.button(
+            "All evidence and history" if inline else "Open to decide",
+            key=f"{key}_open",
+            type="tertiary" if inline else "primary",
+        ):
+            ui._open_item(t, iid)
+        if not m.read_only() and t in (
+            "column_meaning",
+            "table_meaning",
+            "table_description",
+            "dq_rule",
+            "mapping",
+        ):
+            with st.popover("Ask someone else", type="tertiary"):
+                _ask(m, r, d, key, at)
+
+
+def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -> None:
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    people = m.reviewers()
+    if own := str(m.owner_of(str(r.get("asset") or "")).reviewer or ""):
+        people = list(dict.fromkeys([own, *people]))
+    who = st.selectbox(
+        "Who decides",
+        people,
+        index=None if not people else 0,
+        key=f"{key}_ask_{t}_{iid}",
+        accept_new_options=True,
+        placeholder="A Databricks user or group",
+        help="They need access to this app.",
+    )
+    q = st.text_input("What do you want to know? (optional)", key=f"{key}_askq_{t}_{iid}")
+    if st.button("Send", key=f"{key}_asksend", type="primary", disabled=not who):
+        fn = m.reassign if r.get("status") == "needs_owner" else m.send_to_owner
+        if ui._guard(fn, t, iid, str(who)) is None:
+            return
+        if q.strip():
+            ui._guard(m.ask, t, iid, q.strip())
+        _decided(r, key, at, lambda: ui._remember(key, f"Sent to {who}: {_name(d)}.", []))
+
+
+def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None]) -> None:
+    """Say it in the panel, then open the draft that takes this one's place."""
+    remember()
+    ss = st.session_state
+    ss[f"{key}_undo"]["side"] = True
+    ss[f"{key}_at"] = at
+    ss.pop(f"{key}_sel", None)
+    ui._recheck_due(str(r["item_type"]))
+    ui._run().clear()
+    st.rerun()
+
+
+def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    changed = text is not None and text.strip() != str(d["text"]).strip()
+    with st.container(key=f"decide2_{key}", horizontal=True):
+        if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
+            if (
+                m.can_run_jobs()
+                and st.button("Fix it for me", key=f"{key}_fix", type="primary", width="stretch")
+                and ui._guard(m.fix_join, iid)
+            ):
+                ui._done("Fixed. Check the join, then approve it.")
+        elif st.button(
             "Save and approve" if changed else "Approve",
             key=f"{key}_ok",
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=d["edits"] and not text.strip(),
-        ) and ui._guard(m.approve, t, iid, edits={"description": text.strip()} if changed else None):
+            disabled=text is not None and not text.strip(),
+        ) and ui._guard(m.approve, t, iid, edits={"description": str(text).strip()} if changed else None):
             said = "Approved with your changes" if changed else "Approved"
-            decided(lambda: ui._remember(key, f"{said}: {d['name']}.", [(t, iid, int(r["version"]))]))
+            _decided(
+                r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
+            )
         with st.popover("Reject", width=116):
             reason = st.text_input("Why is it wrong?", key=f"{key}_why_{t}_{iid}")
             if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, t, iid, reason):
-                decided(lambda: ui._remember_rejected(key, r))
+                _decided(r, key, at, lambda: ui._remember_rejected(key, r))
 
 
 # Mapping: the join drawn, then the target table line by line ------------------------------------------------
@@ -686,9 +785,9 @@ def _target_row(
 QUEUE = 5
 
 
-def access_review(m: AppModel, key: str) -> None:
+def access_review(m: AppModel, key: str, **narrow: Any) -> None:
     """Access changes, one at a time: who sees what before and after, then the decision (D-176)."""
-    rows, in_focus = ui._waiting_rows(m, ["gov_control"], key)
+    rows, in_focus = ui._waiting_rows(m, ["gov_control"], key, **narrow)
     said = st.session_state.get(f"{key}_said")
     if not rows:
         if said:

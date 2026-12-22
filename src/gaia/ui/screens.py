@@ -1004,51 +1004,90 @@ def _runs_table(rows: list[dict[str, Any]]) -> None:
     )
 
 
+# To review's kinds, in the order of the work: what each tab holds
+QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
+    "columns": ("Column meanings", ["column_meaning"]),
+    "tables": ("Table names and keys", ["table_meaning", "table_description", "table_key"]),
+    "business_rules": ("Business rules", ["business_rule"]),
+    "quality": ("Quality rules", ["dq_rule"]),
+    "mapping": (
+        "Mappings and joins",
+        [
+            "mapping",
+            "map_join",
+            "map_branch",
+            "map_filter",
+            "map_aggregation",
+            "map_precedence",
+            "ref_table",
+            "map_artifact",
+        ],
+    ),
+    "pipelines": (
+        "Pipelines",
+        ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact"],
+    ),
+    "kpis": ("KPIs", ["kpi", "kpi_candidate"]),
+    "access": ("Access changes", ["gov_control"]),
+}
+
+
 def review_queue() -> None:
+    from gaia.ui.workbench import access_review, review
+
     m = _model()
-    _header("To review", "What Gaia drafted that needs a yes or no from a person.")
+    head = _header("To review", "What Gaia drafted that needs a yes or no from a person.")
     goal = _from_goal("Review queue")
-    f = st.columns([2, 2, 1], vertical_alignment="bottom")
-    asset = f[1].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
-    with f[2].popover("Filters", icon=":material/filter_list:", width="stretch"):
-        who = st.selectbox(
-            "Waiting for",
-            ["", "engineer", "owner", *(["security"] if "governance" in m.installed() else [])],
-            format_func=lambda v: WAITING_FOR.get(v, v),
-            key="queue_role",
-        )
-        conf = st.selectbox(
-            "How sure Gaia is, at least",
-            [0, 50, 70, 80, 90],
-            format_func=lambda v: f"{v}%" if v else "Any",
-            key="queue_conf",
-        )
-        mine = st.toggle("Only mine", key="queue_mine")
-    like = (asset if "*" in asset else f"*{asset}*") if asset else None
+    who = head.selectbox(
+        "Waiting for",
+        ["", "engineer", "owner", *(["security"] if "governance" in m.installed() else [])],
+        format_func=lambda v: WAITING_FOR.get(v, v),
+        key="queue_role",
+        width=170,
+    )
+    conf = head.selectbox(
+        "At least this sure",
+        [0, 50, 70, 80, 90],
+        format_func=lambda v: f"{v}%" if v else "Any",
+        key="queue_conf",
+        width=140,
+    )
+    mine = head.toggle("Only mine", key="queue_mine")
     role, min_conf = who or None, (conf / 100 if conf else None)
-    rows = m.queue(asset_like=like, mine=mine, role=role, min_confidence=min_conf)
-    if not rows:
-        f[0].selectbox("What to review", ["Nothing waiting"], disabled=True, key="queue_type_none")
-        st.success("Nothing is waiting for review.", icon=":material/task_alt:")
+    counts = Counter(r["item_type"] for r in m.queue(mine=mine, role=role, min_confidence=min_conf))
+    size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
+    order = [k for k in QUEUE_GROUPS if size[k]]
+    if not order:
+        _nothing_waiting(None)
         return
-    counts = Counter(r["item_type"] for r in rows)
-    order = [t for t in ITEM_TYPES if counts.get(t)]
-    labels = {t: f"{PLURAL[t][0].upper()}{PLURAL[t][1:]} ({counts[t]})" for t in order}
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
-    if want in order:
-        st.session_state["queue_type"] = want
-    if st.session_state.get("queue_type") not in order:
-        st.session_state["queue_type"] = order[0]
-    pick = f[0].selectbox("What to review", order, format_func=lambda t: labels[t], key="queue_type")
-    _review_list(
+    ss = st.session_state
+    if want:
+        ss["queue_type"] = next((k for k, (_, types) in QUEUE_GROUPS.items() if want in types), None)
+    if ss.get("queue_type") not in order:
+        ss["queue_type"] = order[0]
+    with st.container(key="typerow"):
+        pick = st.segmented_control(
+            "What to review",
+            order,
+            format_func=lambda k: f"{QUEUE_GROUPS[k][0]} :gray[{size[k]:,}]",
+            key="queue_type",
+            label_visibility="collapsed",
+            required=True,
+        )
+    pick = pick or order[0]
+    only = set(goal.get("assets") or []) or None
+    if pick == "access":
+        access_review(m, "queue_access", mine=mine, role=role, min_confidence=min_conf)
+        return
+    review(
         m,
-        [pick],
+        QUEUE_GROUPS[pick][1],
         f"queue_{pick}",
-        asset_like=like,
         mine=mine,
         role=role,
         min_confidence=min_conf,
-        only=set(goal.get("assets") or []) or None,
+        only=only,
     )
 
 
@@ -1899,74 +1938,19 @@ def _definitions_switch(m: AppModel, current: str) -> None:
     if not {"Business rules", "Glossary"} <= set(_pages()) or m.read_only():
         return
     names = ["Business rules", "Glossary"]
-    pick = st.segmented_control(
-        "Definitions", names, default=current, key=f"def_switch_{current}", label_visibility="collapsed"
-    )
+    with st.container(key="tabrow"):
+        pick = st.segmented_control(
+            "Definitions", names, default=current, key=f"def_switch_{current}", label_visibility="collapsed"
+        )
     if pick and pick != current:
         st.session_state.pop(f"def_switch_{current}", None)
         st.switch_page(_pages()[pick])
 
 
 def glossary() -> None:
-    m = _model()
-    _header(
-        "Glossary",
-        "Every business term in one place: approved column meanings, KPIs and imported terms.",
-    )
-    _definitions_switch(m, "Glossary")
-    rows = m.glossary()
-    c = st.columns([3, 2], vertical_alignment="bottom")
-    if found := st.session_state.pop("glossary_find", None):  # from the search in the top bar
-        st.session_state["gl_q"] = found
-    q = c[0].text_input("Search", placeholder="Term, definition or table", key="gl_q")
-    kinds = c[1].multiselect(
-        "Show", list(GLOSSARY_KIND), list(GLOSSARY_KIND), format_func=lambda k: GLOSSARY_KIND.get(k, k)
-    )
-    ql = q.strip().lower()
-    shown = [
-        {**r, "kind": GLOSSARY_KIND.get(str(r["kind"]), r["kind"])}
-        for r in rows
-        if r["kind"] in kinds
-        and (not ql or ql in " ".join(str(r.get(k) or "") for k in ("term", "definition", "used_in")).lower())
-    ]
-    st.caption(f"{len(shown)} of {len(rows)} terms")
-    _table(
-        _df(shown, ["term", "definition", "kind", "used_in", "owner"]),
-        hide_index=True,
-        width="stretch",
-        empty="No terms yet. Approve column meanings, certify KPIs, or import a glossary below.",
-    )
-    if not m.can_edit_glossary():
-        return
-    add, imp, remove = st.tabs(["Add or change a term", "Import a CSV", "Remove a term"])
-    with add, st.form("term", border=False):
-        a = st.columns(2)
-        term = a[0].text_input("Term")
-        owner = a[1].text_input("Owner (optional)")
-        definition = st.text_area("Definition", height=80)
-        syn = st.text_input("Synonyms (optional)", placeholder="Separate with ;")
-        if st.form_submit_button("Save term", type="primary"):
-            _guard(m.save_term, term, definition, syn, owner)
-    with imp:
-        st.caption(
-            "Columns: term, definition, and optionally synonyms (separated by ;) and owner. A term already there is replaced."
-        )
-        up = st.file_uploader("Glossary CSV", type=["csv"])
-        if up is not None and st.button("Import", type="primary"):
-            n = _guard(m.import_glossary, up.getvalue().decode("utf-8-sig"))
-            if n is not None:
-                st.success(f"Imported {n} terms.")
-    with remove:
-        own_terms = [str(r["term"]) for r in rows if r["kind"] == "glossary"]
-        if not own_terms:
-            st.caption(
-                "Only imported or added terms can be removed here. Column meanings and KPIs are retired from their own pages."
-            )
-        else:
-            pick = st.selectbox("Term", own_terms)
-            if st.button("Remove term") and _guard(m.delete_term, pick) is not None:
-                _run().clear()
-                st.rerun()
+    from gaia.ui.browse import glossary as page
+
+    page()
 
 
 RULE_TYPE = {
@@ -2008,124 +1992,76 @@ def _rule_halves(r: dict[str, Any]) -> str:
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
-    with st.expander(
-        f"**{r['name']}** · {status} · used in {r['uses']} place{'s' if r['uses'] != 1 else ''}"
-    ):
-        st.markdown(f"> {r['statement']}")
-        if r.get("expression_sql"):
-            st.code(str(r["expression_sql"]), language="sql")
-        inputs = json.loads(r.get("inputs_json") or "[]")
-        if inputs:
-            _table(
-                _df(inputs, ["name", "term", "column"]).rename(
-                    columns={"name": "Input", "term": "Business term", "column": "Column"}
-                ),
-                hide_index=True,
-            )
-        st.caption(
-            f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {RULE_ORIGIN.get(str(r.get('origin')), r.get('origin'))}"
-            + (f" · owner {r['owner']}" if r.get("owner") else "")
-            + f" · version {r['version']}"
+    st.markdown(f"**{r['name']}** · {status} · used in {r['uses']} place{'s' if r['uses'] != 1 else ''}")
+    st.markdown(f"> {r['statement']}")
+    if r.get("expression_sql"):
+        st.code(str(r["expression_sql"]), language="sql")
+    inputs = json.loads(r.get("inputs_json") or "[]")
+    if inputs:
+        _table(
+            _df(inputs, ["name", "term", "column"]).rename(
+                columns={"name": "Input", "term": "Business term", "column": "Column"}
+            ),
+            hide_index=True,
         )
-        st.markdown(_rule_halves(r))
-        uses = m.rule_uses(rid)
-        if uses:
-            st.markdown("**Used by**")
-            _table(
-                _df(
-                    [{**u, "status": ITEM_STATUS.get(str(u["status"]), u["status"])} for u in uses],
-                    ["what", "name", "status", "rule_version"],
-                ).rename(
-                    columns={
-                        "what": "What",
-                        "name": "Name",
-                        "status": "Status",
-                        "rule_version": "Rule version",
-                    }
-                ),
-                hide_index=True,
+    st.caption(
+        f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {RULE_ORIGIN.get(str(r.get('origin')), r.get('origin'))}"
+        + (f" · owner {r['owner']}" if r.get("owner") else "")
+        + f" · version {r['version']}"
+    )
+    st.markdown(_rule_halves(r))
+    uses = m.rule_uses(rid)
+    if uses:
+        st.markdown("**Used by**")
+        _table(
+            _df(
+                [{**u, "status": ITEM_STATUS.get(str(u["status"]), u["status"])} for u in uses],
+                ["what", "name", "status", "rule_version"],
+            ).rename(
+                columns={
+                    "what": "What",
+                    "name": "Name",
+                    "status": "Status",
+                    "rule_version": "Rule version",
+                }
+            ),
+            hide_index=True,
+        )
+    if r["status"] in ("proposed", "needs_owner"):
+        ap = m.rule_approvals(r)
+        if ap["can_approve"]:
+            label = "Approve the statement" if ap["pending"] == "statement" else "Approve the SQL"
+            if (
+                st.button(label, key=f"br_ok_{rid}", type="primary")
+                and _guard(m.approve, "business_rule", rid) is not None
+            ):
+                st.rerun()
+        elif ap["pending"]:
+            st.caption(
+                "Waiting for the business owner or a steward."
+                if ap["pending"] == "statement"
+                else "Waiting for an engineer."
             )
-        if r["status"] in ("proposed", "needs_owner"):
-            ap = m.rule_approvals(r)
-            if ap["can_approve"]:
-                label = "Approve the statement" if ap["pending"] == "statement" else "Approve the SQL"
-                if (
-                    st.button(label, key=f"br_ok_{rid}", type="primary")
-                    and _guard(m.approve, "business_rule", rid) is not None
-                ):
-                    st.rerun()
-            elif ap["pending"]:
-                st.caption(
-                    "Waiting for the business owner or a steward."
-                    if ap["pending"] == "statement"
-                    else "Waiting for an engineer."
-                )
-            if st.button("Open for review", key=f"br_open_{rid}"):
-                _open_item("business_rule", rid)
-        elif r["status"] in ("approved", "published") and m.can_edit_rules():
-            with st.popover("Change this rule"):
-                st.caption(
-                    "A change is a new version. It needs both approvals again; then everything that uses the "
-                    "rule goes back to review, and code changes only after each is approved."
-                )
-                with st.form(f"br_change_{rid}", border=False):
-                    stmt = st.text_area("Statement", value=str(r["statement"]), height=80)
-                    sql = st.text_area("SQL", value=str(r.get("expression_sql") or ""), height=80)
-                    note = st.text_input("Why")
-                    if st.form_submit_button("Save as a new version", type="primary"):
-                        edits = {"statement": stmt, "expression_sql": sql}
-                        if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
-                            st.rerun()
+        if st.button("Open for review", key=f"br_open_{rid}"):
+            _open_item("business_rule", rid)
+    elif r["status"] in ("approved", "published") and m.can_edit_rules():
+        with st.popover("Change this rule"):
+            st.caption(
+                "A change is a new version. It needs both approvals again; then everything that uses the "
+                "rule goes back to review, and code changes only after each is approved."
+            )
+            with st.form(f"br_change_{rid}", border=False):
+                stmt = st.text_area("Statement", value=str(r["statement"]), height=80)
+                sql = st.text_area("SQL", value=str(r.get("expression_sql") or ""), height=80)
+                note = st.text_input("Why")
+                if st.form_submit_button("Save as a new version", type="primary"):
+                    edits = {"statement": stmt, "expression_sql": sql}
+                    if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
+                        st.rerun()
 
 
-def business_rules_screen() -> None:
-    m = _model()
-    _header(
-        "Business rules",
-        "One definition of each business rule, used everywhere: mappings, row filters, KPIs and quality checks.",
-    )
-    _definitions_switch(m, "Business rules")
-    goal = _from_goal("Business rules")
-    if goal["_fresh"] and goal.get("text"):
-        st.session_state["br_text"] = str(goal["text"])[:2000]
-        st.info("Your goal is pasted below under Draft rules. Pick where it came from, then draft.")
-    rules = m.business_rules()
-    c = st.columns([3, 2], vertical_alignment="bottom")
-    q = c[0].text_input("Search", placeholder="Rule, statement or column", key="br_q")
-    show = (
-        c[1].segmented_control("Show", ["All", "Waiting", "Approved"], default="All", key="br_show") or "All"
-    )
-    ql = q.strip().lower()
-    shown = [
-        r
-        for r in rules
-        if (
-            not ql
-            or ql
-            in " ".join(
-                str(r.get(k) or "") for k in ("name", "statement", "expression_sql", "inputs_json")
-            ).lower()
-        )
-        and (
-            show == "All"
-            or (show == "Waiting" and r["status"] in ("proposed", "needs_owner"))
-            or (show == "Approved" and r["status"] in ("approved", "published"))
-        )
-    ]
-    if not rules:
-        st.info(
-            "No business rules yet. Add one below, or let Gaia draft them from code, notes or query history.",
-            icon=":material/gavel:",
-        )
-    else:
-        st.caption(f"{len(shown)} of {len(rules)} rules")
-    for r in shown:
-        _rule_card(m, r)
-    if not m.can_edit_rules():
-        return
-    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
-    draft, hist, add = st.tabs(["Draft from code or notes", "Find in query history", "Write one yourself"])
-    with add, st.form("br_add", border=False):
+def _write_business_rule(m: AppModel) -> None:
+    with st.form("br_add", border=False):
         a = st.columns([2, 2, 1])
         name = a[0].text_input("Name", placeholder="Active member")
         rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k])
@@ -2156,34 +2092,12 @@ def business_rules_screen() -> None:
             rows = inputs.fillna("").to_dict("records")
             if _guard(m.propose_business_rule, name, stmt, rtype, sql, rows, owner) is not None:
                 st.rerun()
-    with draft:
-        st.caption(
-            "Paste legacy SQL, a stored procedure, an ETL job or workshop notes. Gaia drafts the rules it states; "
-            "people approve every one."
-        )
-        kind = st.radio(
-            "What is it?",
-            ["existing_code", "workshop_notes"],
-            format_func=lambda k: {"existing_code": "Code", "workshop_notes": "Notes or a transcript"}[k],
-            horizontal=True,
-        )
-        text = st.text_area("Paste it here", height=160, key="br_text")
-        if st.button("Draft rules", type="primary", key="br_draft"):
-            ref = (
-                goal.get("origin_ref") if text.strip() == str(goal.get("text") or "")[:2000].strip() else None
-            )
-            res = _guard(m.draft_business_rules, kind, text, ref)
-            if res is not None:
-                _draft_result(res)
-    with hist:
-        st.caption(
-            "Gaia looks for conditions analysts write again and again in their queries (the same CASE or "
-            "filter) and drafts a rule for each."
-        )
-        if st.button("Find repeated logic", type="primary", key="br_hist"):
-            res = _guard(m.draft_business_rules, "query_history")
-            if res is not None:
-                _draft_result(res)
+
+
+def business_rules_screen() -> None:
+    from gaia.ui.browse import rules
+
+    rules()
 
 
 def _draft_result(res: Any) -> None:
@@ -2240,7 +2154,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
     status = str(row["status"]) if row else ""
     waiting = status in ("proposed", "needs_owner")
     ai = waiting and str(row.get("proposed_by") or "").startswith("ai:")
-    with st.container(border=True, key=f"desc_{aid}"):
+    with st.container(key=f"g-inset-descbox_{aid}"):
         st.markdown('<div class="gaia-cardtitle">Description</div>', unsafe_allow_html=True)
         if row is None or not row.get("description") or status in ("rejected", "retired"):
             st.caption(
@@ -2266,7 +2180,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
                 meta.append(f"<span>Keys: {html.escape(', '.join(keys))}</span>")
             if row.get("source_system"):
                 meta.append(f"<span>Source: {html.escape(str(row['source_system']))}</span>")
-            with st.container(key=f"g-inset-desc_{aid}"):
+            with st.container():
                 if ai:
                     st.markdown(":material/auto_awesome: **AI suggested description**")
                 st.markdown(
@@ -2322,86 +2236,9 @@ def _description_panel(m: AppModel, aid: str) -> None:
 
 
 def asset_view() -> None:
-    m = _model()
-    _header("Tables", "What Gaia knows about each table.")
-    assets = m.assets()
-    if not assets:
-        st.info("No tables yet. Start **Find and describe tables** on the Meanings page.")
-        return
-    goal = _from_goal("Asset")
-    from gaia.ui.intent import lens, lens_banner
+    from gaia.ui.browse import tables
 
-    focus = lens(m)
-    if goal["_fresh"]:
-        st.session_state.pop("asset_open", None)
-    want = goal.get("asset") if goal["_fresh"] and goal.get("asset") in assets else None
-    found = st.session_state.get("asset_open")  # picked in the search: listed even outside the focused goal
-    if focus is not None:
-        shown = [a for a in assets if a in focus[1] or a in (want, found)]
-        lens_banner(m, len(shown), len(assets), "tables", "asset")
-        if not shown:
-            st.info("None of the goal's tables are here yet. Show everything to pick another table.")
-            return
-        assets = shown
-    else:
-        lens_banner(m, 0, 0, "", "asset")
-    if want:
-        st.session_state["asset_pick"] = goal["asset"]
-    aid = st.selectbox("Table", assets, key="asset_pick", width=480)
-    own = m.owner_of(aid)
-    a = m.asset(aid)
-    info = a["asset"]
-    rows = info.get("row_count_est")
-    facts = [
-        ("Business owner", own.owner or "Not set", own.domain or ""),
-        ("Catalog owner", str(info.get("owner") or "Unknown"), ""),
-        ("Rows", f"About {int(rows):,}" if rows not in (None, "") else "Not counted yet", ""),
-        (
-            "Profiled",
-            _when(info.get("last_profiled_at")) if info.get("last_profiled_at") else "Not yet",
-            "UTC" if info.get("last_profiled_at") else "",
-        ),
-    ]
-    st.markdown(
-        '<div class="gaia-facts">'
-        + "".join(
-            f'<div><span>{html.escape(k)}</span><b title="{html.escape(v)}">{html.escape(v)}</b>'
-            + (f"<small>{html.escape(sm)}</small>" if sm else "")
-            + "</div>"
-            for k, v, sm in facts
-        )
-        + "</div>",
-        unsafe_allow_html=True,
-    )
-    _description_panel(m, aid)
-    names = ["Columns", *(["Quality"] if "rules" in a else []), "Where it comes from"]
-    tab = dict(zip(names, st.tabs(names), strict=True))
-    with tab["Columns"]:
-        _asset_columns(m, aid, a)
-    if "rules" in a:
-        with tab["Quality"]:
-            _asset_quality(m, aid, a)
-    with tab["Where it comes from"]:
-        _asset_lineage(a)
-
-
-def _asset_columns(m: AppModel, aid: str, a: dict[str, Any]) -> None:
-    _table(
-        _df(
-            a["columns"],
-            ["column_name", "business_name", "description", "semantic_type", "status", "confidence"],
-        ),
-        hide_index=True,
-    )
-    _open_picker(
-        m, "column_meaning", a["columns"], "meaning_id", lambda r: str(r["column_name"]), f"col_{aid}"
-    )
-    if m.can_run_jobs():
-        row = st.container(horizontal=True, gap="medium", vertical_alignment="center")
-        go = row.button("Re-run meanings for this table", key=f"rerun_{aid}", icon=":material/refresh:")
-        again = row.checkbox("Redo approved meanings too", key=f"redo_{aid}")
-        if go and _guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again) is not None:
-            st.caption("Started. It takes a few minutes.")
+    tables()
 
 
 def _asset_lineage(a: dict[str, Any]) -> None:
@@ -2420,79 +2257,10 @@ def _asset_lineage(a: dict[str, Any]) -> None:
                 st.caption("None found.")
 
 
-def _asset_quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
-    st.subheader("Rules")
-    _table(
-        _df(
-            a["rules"],
-            ["rule_type", "column_name", "severity", "status", "dryrun_fail_rate", "description"],
-        ),
-        hide_index=True,
-    )
-    _open_picker(
-        m,
-        "dq_rule",
-        a["rules"],
-        "rule_id",
-        lambda r: f"{str(r['rule_type']).replace('_', ' ')} {r.get('column_name') or ''}".strip(),
-        f"rule_{aid}",
-    )
-    st.subheader("Latest scores")
-    _table(
-        _df(
-            a["scores"],
-            [
-                "scored_at",
-                "overall",
-                "completeness",
-                "validity",
-                "uniqueness",
-                "consistency",
-                "timeliness",
-            ],
-        ),
-        hide_index=True,
-    )
-    st.subheader("Incidents")
-    _table(
-        _df(a["incidents"], ["opened_at", "status", "summary", "likely_cause", "suggested_action"]),
-        hide_index=True,
-    )
-
-
 def run_screen() -> None:
-    m = _model()
-    _header("Jobs", "Gaia runs these on its own schedule. Start one here if you can't wait.")
-    goal = _from_goal("Run")
-    if goal.get("job"):
-        st.info(
-            f"Next for your goal: **{JOB_TITLES.get(str(goal['job']), str(goal['job']))}**. Press Run now on it below."
-        )
-    _running(m)
-    if not m.can_run_jobs():
-        st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
-    else:
-        names = {"core": "Core", **{k: v for k, v in MODULE_LABEL.items() if k != "core"}}
-        jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
-        for mod in dict.fromkeys(j.module for j in jobs):
-            st.markdown(
-                f'<div class="gaia-section">{html.escape(names.get(mod, mod))}</div>', unsafe_allow_html=True
-            )
-            group = [j for j in jobs if j.module == mod]
-            for at in range(0, len(group), 3):
-                cols = st.columns(3)
-                for i, j in enumerate(group[at : at + 3]):
-                    with cols[i], st.container(border=True, key=f"rc_job_{j.job}", height="stretch"):
-                        st.markdown(
-                            f'<div class="gaia-card-title">{html.escape(j.label)}</div>',
-                            unsafe_allow_html=True,
-                        )
-                        st.caption(j.what)
-                        if st.button("Run now", key=f"run_{j.job}", icon=":material/play_arrow:"):
-                            _start(m, j.job, j.label)
-    with st.container(border=True):
-        st.markdown("**Recent runs**")
-        _runs_table(m.recent_runs())
+    from gaia.ui.browse import jobs
+
+    jobs()
 
 
 def _running(m: AppModel) -> None:
@@ -2988,8 +2756,8 @@ def _raw(text: Any) -> str:
     return f"<span class='gaia-raw'>{html.escape(str(text))}</span>"
 
 
-def _card(r: dict[str, Any], sure: float = 0.9) -> str:
-    """Review card: business title, technical names, proposal, facts (D-068)."""
+def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
+    """What a waiting item says, as HTML: business title, technical names, proposal, facts (D-068)."""
     e = html.escape
     t = r["item_type"]
     meta: list[str] = []
@@ -3179,11 +2947,16 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
         meta.append(f"For {e(str(who))}")
     if r.get("question_for_owner"):
         meta.append("Question: " + e(str(r["question_for_owner"])))
+    return title, [x for x in sub if x], body, meta
+
+
+def _card(r: dict[str, Any], sure: float = 0.9) -> str:
+    title, sub, body, meta = _card_parts(r)
     dot = " &nbsp;·&nbsp; "
     return (
         "<div class='gaia-card'>"
         f"<div class='gaia-card-title'>{title}</div>"
-        + (f"<div class='gaia-card-sub'>{dot.join(x for x in sub if x)}</div>" if sub else "")
+        + (f"<div class='gaia-card-sub'>{dot.join(sub)}</div>" if sub else "")
         + (f"<div class='gaia-card-main'>{body}</div>" if body else "")
         + f"<div class='gaia-card-meta'>{_conf_chip(r.get('confidence'), sure)}"
         + "".join(f"<span>{x}</span>" for x in meta)
@@ -3573,6 +3346,9 @@ def _wizard(
                         f"Go to step {i + 1}: {s.title}", key=f"{key}_go_{s.key}", on_click=go, args=(i,)
                     )
     step = steps[idx]
+    _crumb(step.title)
+    if idx > 0:
+        (right or st).button("Back", key=f"{key}_back", on_click=go, args=(idx - 1,), type="tertiary")
     if right is not None and idx < len(steps) - 1:
         right.button(f"Next: {steps[idx + 1].title}", key=f"{key}_fwd", on_click=go, args=(idx + 1,))
     if step.key in open_:
@@ -3693,7 +3469,7 @@ def column_meanings() -> None:
 # Data quality ---------------------------------------------------------------------------------------------
 def quality() -> None:
     m = _model()
-    _header("Data quality", "Agree on how good data looks, then check it every day.")
+    head = _header("Data quality", "Agree on how good data looks, then check it every day.")
     goal = _from_goal("Quality", "quality")
 
     def draft() -> None:
@@ -3705,8 +3481,9 @@ def quality() -> None:
             _write_rule(m)
 
     def review() -> None:
-        _why("Approve the rules that describe how your data should be. Only approved rules run.")
-        _review_list(m, ["dq_rule"], "wiz_dq")
+        from gaia.ui.workbench import review as review_rules
+
+        review_rules(m, ["dq_rule"], "wiz_dq", only=set(goal.get("assets") or []) or None)
         with _more():
             _rule_files(m)
 
@@ -3725,7 +3502,13 @@ def quality() -> None:
         )
         _quality_results(m)
 
-    _wizard("quality", m.steps("quality"), {"draft": draft, "review": review, "run": run, "fix": fix})
+    _wizard(
+        "quality",
+        m.steps("quality"),
+        {"draft": draft, "review": review, "run": run, "fix": fix},
+        right=head,
+        open_=frozenset({"review"}),
+    )
 
 
 def _quality_results(m: AppModel) -> None:
@@ -4107,7 +3890,7 @@ def mapping_workbench() -> None:
 # KPIs -------------------------------------------------------------------------------------------------------
 def kpi_library() -> None:
     m = _model()
-    _header("KPIs", "One agreed definition for every KPI.")
+    head = _header("KPIs", "One agreed definition for every KPI.")
     _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
 
@@ -4227,6 +4010,7 @@ def kpi_library() -> None:
         "semantics",
         m.steps("semantics"),
         {"find": find, "choose": choose, "library": library, "publish": publish},
+        right=head,
     )
 
 
@@ -6746,7 +6530,7 @@ def _pipe_report(art: dict[str, Any] | None) -> None:
 
 def pipelines_screen() -> None:
     m = _model()
-    _header(
+    head = _header(
         "Pipelines",
         "Turn approved mappings into production pipelines, with your quality rules checked on every load.",
     )
@@ -6759,8 +6543,13 @@ def pipelines_screen() -> None:
             st.session_state["pipe_pick"] = goal["pipeline"]
         if st.session_state.get("pipe_pick") not in names:
             st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
-        pid = st.selectbox(
-            "Pipeline", list(names), format_func=lambda i: names[i], key="pipe_pick", width=420
+        pid = head.selectbox(
+            "Pipeline",
+            list(names),
+            format_func=lambda i: f"Pipeline: {names[i].split('  (')[0]}",
+            key="pipe_pick",
+            width=280,
+            label_visibility="collapsed",
         )
     d = m.pipeline(pid) if pid else None
     art = d["artifact"] if d else None
@@ -7009,6 +6798,7 @@ def pipelines_screen() -> None:
         "pipelines",
         m.steps("pipelines"),
         {"build": build, "review": review, "dev": dev, "release": release, "watch": watch},
+        right=head,
     )
 
 

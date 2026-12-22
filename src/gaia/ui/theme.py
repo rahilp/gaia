@@ -492,8 +492,20 @@ def review_css() -> str:
   [class*="st-key-tfoot_"] {{ padding: 10px 16px 10px 20px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-small_"] .stButton button, [class*="st-key-small_"] [data-testid="stPopoverButton"] {{ min-height: 36px; font-size: 13px; }}
   .side-title {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }}
-  .side-title b {{ font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
+  .side-title .gaia-chip {{ flex: none; }}
+  .side-title b {{ min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
   .side-title.big b {{ font-size: 20px; }}
+  .side-text {{ font-size: 13px; line-height: 1.55; color: {BODY}; margin-top: 4px; overflow-wrap: anywhere; }}
+  [class*="st-key-sidefoot_"] {{ flex-wrap: nowrap; }}
+  [class*="st-key-sidefoot_"] button {{ padding: 0; min-height: 36px; font-size: 13px; white-space: nowrap; }}
+  [class*="st-key-sidefoot_"] button p {{ font-size: 13px; }}
+  [class*="st-key-sidefoot_"] [data-testid="stPopoverButton"] {{ border: 0; background: none; color: {PRIMARY}; }}
+  [class*="st-key-sidefoot_"] button[data-testid="stBaseButton-primary"] {{ min-height: 44px; padding: 0 18px; font-size: 14px; }}
+  /* To review's kinds: one row of text buttons in a panel */
+  .st-key-typerow {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; padding: 6px; }}
+  .st-key-typerow [data-testid="stButtonGroup"] {{ gap: 4px; }}
+  .st-key-typerow [data-testid="stButtonGroup"] button {{ border: 0 !important; min-height: 38px !important; color: {INK}; }}
+  .st-key-typerow button[data-testid$="Active"] p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
   @media (min-width: 1100px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
@@ -530,6 +542,38 @@ def review_css() -> str:
   .st-key-panel_rows_gv_detail [class*="st-key-tfoot_"] {{ padding: 14px 24px; background: {TABLE_HEAD}; }}
   .st-key-panel_rows_gv_detail [class*="st-key-tfoot_"] button {{ min-height: 44px; }}
   [class*="st-key-more_"] {{ padding: 8px 12px; border-top: 1px solid {BORDER}; }}
+  [class*="st-key-pad_small_"] {{ padding: 12px; }}
+  .st-key-scroll_tables {{ max-height: 640px; overflow-y: auto; }}
+  .score {{ font-size: 13px; color: {MUTED}; font-variant-numeric: tabular-nums; flex: none; }}
+  .score.bad {{ color: {BAD}; font-weight: 600; }}
+  /* a page's own tabs, and a small switch inside a panel's first line */
+  .st-key-tabrow {{ border-bottom: 1px solid {BORDER}; }}
+  .st-key-tabrow [data-testid="stButtonGroup"] {{ gap: 6px; }}
+  .st-key-tabrow [data-testid="stButtonGroup"] button {{ border: 0 !important; border-bottom: 2px solid transparent !important;
+    border-radius: 0 !important; background: none; color: {MUTED}; min-height: 42px !important; }}
+  .st-key-tabrow [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ border-bottom-color: {PRIMARY} !important; color: {INK};
+    font-weight: 600; background: none; }}
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] {{ gap: 2px; background: #EDEDF3; border-radius: 8px; padding: 3px; }}
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button {{ border: 0 !important; min-height: 32px !important; background: none;
+    border-radius: 6px !important; color: {BODY}; }}
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: #fff; color: {INK}; font-weight: 600;
+    box-shadow: 0 1px 2px rgba(23,20,42,.14); }}
+  .rowrule {{ display: grid; grid-template-columns: 1fr 200px; gap: 20px; align-items: start; font-size: 13px; color: {MUTED}; }}
+  .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
+  .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
+  .rowjob {{ display: grid; grid-template-columns: 1fr 170px; gap: 16px; align-items: center; font-size: 13px; color: {MUTED}; }}
+  .rowjob b {{ display: block; font-size: 14px; font-weight: 600; color: {INK}; }}
+  [class*="st-key-prow_on_"] {{ background: {SELECTED}; }}
+  /* a plain table inside a panel; wide ones scroll there */
+  .gt {{ overflow-x: auto; }}
+  .gt table {{ width: 100%; border-collapse: collapse; margin: 0 !important; border: 0; }}
+  .gt th {{ background: {TABLE_HEAD}; color: {MUTED}; font-size: 12px !important; font-weight: 500 !important; text-align: left; white-space: nowrap; }}
+  .gt th, .gt td {{ border: 0 !important; border-top: 1px solid {BORDER} !important; padding: 11px 16px !important; font-size: 13px;
+    color: {BODY}; vertical-align: middle; }}
+  .gt td b {{ font-weight: 600; color: {INK}; }}
+  .gt .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
+  [class*="st-key-panel_rows_"] .stTabs [role="tablist"] {{ padding: 4px 8px 0; margin-bottom: 0; }}
+  [class*="st-key-panel_rows_"] .stTabs [role="tabpanel"] {{ padding: 0; }}
   /* what each side sees */
   .sees {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
   .sees > div {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 15px 16px; font-size: 13px; color: {MUTED}; line-height: 1.6; }}
