@@ -64,8 +64,11 @@ its formula. Gaia rewrites it when approved work changes, so edits made in the s
 an **Ask in Genie** button once the space exists, and the publish step of Meanings and of KPIs has an "Ask in
 Genie" box: before there is a space it says what it is waiting for, after that it has the link. About once a day Gaia also asks Genie each certified KPI and
 shows the score there, like "Genie got 7 of 8 certified KPI questions right", with the query Genie wrote for
-any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. An
-admin chooses which groups can ask the space in Settings → Schedules. If someone deletes the space in
+any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. A space
+holds 25 tables. While everything approved fits, there is one space for all your schemas, so a question can
+cross them. When it no longer fits, the box says how many tables were left out, and Gaia also keeps one space per
+schema and lists them there. An admin chooses which groups can ask the spaces, and whether to keep a space per
+schema, in Settings → Schedules. If someone deletes the space in
 Databricks, Gaia doesn't make another until an engineer or admin presses **Make it again**.
 
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your

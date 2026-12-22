@@ -8,6 +8,10 @@ many it got right, with the SQL Genie wrote for each. No result value is kept.
 
 ``sync`` runs in the 15-minute publish job. It writes the space only when its content changed, starts one
 benchmark run per change, and reads that run's result on a later pass, so it never waits on Genie.
+
+There is one space for everything while it fits (questions cross schemas: sales by member). When more tables
+have approved work than one space holds, each schema also gets its own space, so nothing approved is out of
+reach, and the app says how many tables each space left out (D-192). Only the main space is scored.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from typing import Any
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType
+from gaia.domain.evidence import known_columns
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -30,7 +35,8 @@ from gaia.services.platform_writes import platform_write
 log = logging.getLogger(__name__)
 
 TABLE = "gaia_genie_spaces"
-KEY = "main"  # one space for now; the key leaves room for one per business area
+KEY = "main"  # the space for everything: the best-described tables across every schema
+AREA = "schema:"  # + catalog.schema: a space for one schema, kept when one space can't hold everything
 APPROVED = ("approved", "published")
 RETRY_AFTER = timedelta(hours=6)  # after a write Genie refused
 CHECK_PATIENCE = timedelta(hours=2)  # a benchmark run that never finishes is given up on
@@ -50,6 +56,7 @@ class Built:
     benchmarks: int
     left_out: int = 0  # tables with approved work that didn't fit under genie.max_tables
     share_with: list[str] = field(default_factory=list)
+    key: str = KEY
 
     @property
     def content_hash(self) -> str:
@@ -59,7 +66,8 @@ class Built:
 
 @dataclass
 class Stats:
-    wrote: str | None = None  # created | updated
+    wrote: str | None = None  # created | updated: the main space, or else the first schema space written
+    spaces: int = 0  # spaces written in this pass
     check_started: bool = False
     check_done: bool = False
     correct: int | None = None
@@ -104,9 +112,20 @@ def _measure(name: str) -> str:
     return measure_name(name) or "value"
 
 
-def build(g: Gaia) -> Built | None:
-    """The space as approved work stands now. None when nothing approved gives Genie a table to read."""
-    cfg, s = g.cfg.genie, g.store
+@dataclass
+class _Approved:
+    """Approved work, read once for every space built in a pass."""
+
+    descriptions: dict[str, Row]
+    names: dict[str, Row]
+    meanings: dict[str, list[Row]]
+    kpis: list[Row]
+    keys: list[Row]
+    described: set[str]  # tables in scope that approved work says something about
+
+
+def _approved(g: Gaia) -> _Approved:
+    s = g.store
     in_scope = {str(a["asset_id"]) for a in s.select("gaia_assets", {"in_scope": True})}
     descriptions = {str(r["asset_id"]): r for r in _current(g, "gaia_table_descriptions")}
     names = {str(r["asset_id"]): r for r in _current(g, "gaia_table_meanings")}
@@ -114,16 +133,59 @@ def build(g: Gaia) -> Built | None:
     for r in _current(g, "gaia_column_meanings"):
         meanings.setdefault(str(r["asset_id"]), []).append(r)
     kpis = [k for k in _current(g, "gaia_kpis") if k.get("expression_sql") and k.get("source_asset")]
-    kpi_tables = {str(k["source_asset"]) for k in kpis}
     keys = [k for k in _current(g, "gaia_table_keys", kind="foreign") if k.get("ref_asset")]
-    linked = {str(k["asset_id"]) for k in keys} | {str(k["ref_asset"]) for k in keys}
+    described = (set(descriptions) | set(meanings) | {str(k["source_asset"]) for k in kpis}) & in_scope
+    return _Approved(descriptions, names, meanings, kpis, keys, described)
 
-    described = (set(descriptions) | set(meanings) | kpi_tables) & in_scope
-    if not described:
-        return None
+
+def _schema_of(asset_id: str) -> str:
+    a = AssetRef.parse(asset_id)
+    return f"{a.catalog}.{a.schema_}"
+
+
+def areas_ready(g: Gaia) -> bool:
+    """The update that lets Gaia keep a space per schema has run (core migration 0017)."""
+    types_of = getattr(g.store, "column_types", None)
+    return not callable(types_of) or "left_out" in (types_of(TABLE) or {})
+
+
+def plan(g: Gaia) -> list[Built]:
+    """The spaces approved work calls for now: the one for everything, then one per schema when that one
+    can't hold every table (or always, or never: ``genie.per_schema``). A schema's space is kept up to date
+    once it exists, so a link people saved doesn't go stale when a few tables are retired."""
+    cfg, ok = g.cfg.genie, _approved(g)
+    if not ok.described:
+        return []
+    out = [_build(g, ok, ok.described, KEY, cfg.title)]
+    if cfg.per_schema == "never" or not areas_ready(g):
+        return out
+    by_schema: dict[str, set[str]] = {}
+    for a in ok.described:
+        by_schema.setdefault(_schema_of(a), set()).add(a)
+    kept = {str(r["space_key"]) for r in states(g)}
+    split = len(by_schema) > 1 and (cfg.per_schema == "always" or len(ok.described) > cfg.max_tables)
+    for schema in sorted(by_schema):
+        if split or AREA + schema in kept:
+            out.append(_build(g, ok, by_schema[schema], AREA + schema, f"{cfg.title}: {schema}"))
+    return out
+
+
+def build(g: Gaia) -> Built | None:
+    """The space for everything, as approved work stands now. None when nothing approved gives Genie a table
+    to read."""
+    ok = _approved(g)
+    return _build(g, ok, ok.described, KEY, g.cfg.genie.title) if ok.described else None
+
+
+def _build(g: Gaia, ok: _Approved, pool: set[str], key: str, title: str) -> Built:
+    cfg = g.cfg.genie
+    descriptions, names, meanings, keys = ok.descriptions, ok.names, ok.meanings, ok.keys
+    kpis = [k for k in ok.kpis if str(k["source_asset"]) in pool]
+    kpi_tables = {str(k["source_asset"]) for k in kpis}
+    linked = {str(k["asset_id"]) for k in keys} | {str(k["ref_asset"]) for k in keys}
     # Certified KPIs' tables first, then tables with declared relationships, then the best described.
     order = sorted(
-        described, key=lambda a: (a not in kpi_tables, a not in linked, -len(meanings.get(a, [])), a.lower())
+        pool, key=lambda a: (a not in kpi_tables, a not in linked, -len(meanings.get(a, [])), a.lower())
     )
     chosen = sorted(order[: cfg.max_tables])  # Genie refuses tables and columns that aren't in byte order
     inside = set(chosen)
@@ -199,7 +261,7 @@ def build(g: Gaia) -> Built | None:
         + ". Gaia rewrites it when approved work changes, so edits made here are replaced."
     )
     return Built(
-        cfg.title,
+        title,
         description,
         space,
         chosen,
@@ -207,6 +269,7 @@ def build(g: Gaia) -> Built | None:
         len(benchmarks),
         len(order) - len(chosen),
         sorted(cfg.share_with),
+        key,
     )
 
 
@@ -285,19 +348,29 @@ def _metric_views(g: Gaia, kpis: list[Row]) -> list[str]:
     return sorted({str(r["object_ref"]).split("#")[0] for r in rows if str(r["kpi_id"]) in live})
 
 
-def state(g: Gaia) -> Row | None:
+def state(g: Gaia, key: str = KEY) -> Row | None:
     if not g.store.table_exists(TABLE):
         return None
-    rows = g.store.select(TABLE, {"space_key": KEY})
+    rows = g.store.select(TABLE, {"space_key": key})
     return rows[0] if rows else None
 
 
-def _save(g: Gaia, row: Row | None, values: Row) -> Row:
+def states(g: Gaia) -> list[Row]:
+    """Every space Gaia keeps: the one for everything first, then the schemas' by name."""
+    if not g.store.table_exists(TABLE):
+        return []
+    rows = g.store.select(TABLE)
+    return sorted(rows, key=lambda r: (str(r["space_key"]) != KEY, str(r["space_key"]).lower()))
+
+
+def _save(g: Gaia, row: Row | None, values: Row, key: str = KEY) -> Row:
+    values = known_columns(g.store, TABLE, values)
     if row is None:
-        new = {"space_key": KEY, "created_at": items.now(), **values}
+        new = {"space_key": key, "created_at": items.now(), **values}
         g.store.insert(TABLE, [new])
         return new
-    g.store.update(TABLE, values, {"space_key": KEY})
+    key = str(row["space_key"])
+    g.store.update(TABLE, values, {"space_key": key})
     return {**row, **values}
 
 
@@ -309,21 +382,31 @@ def _recent(row: Row | None, col: str, within: timedelta) -> bool:
 
 
 def sync(g: Gaia, *, actor: str = "gaia-job") -> Stats:
-    """One pass: write the space if approved work changed, read a finished check, start a check if one is
-    due. Never raises: what went wrong is kept on the space's row and said in the app."""
+    """One pass over every space: write it if approved work changed, and for the main one read a finished
+    check or start one that is due. Never raises: what went wrong is kept on the space's row and said in
+    the app."""
     stats = Stats()
     if not (g.cfg.genie.enabled and ready(g)):
         return stats
     ops = g.genie_ops
     assert ops is not None
-    row, tried = state(g), None
-    if row and row.get("error") == REMOVED:
-        return stats
     try:
-        built = build(g)
-        if built is None:
-            return stats
-        tried = built.content_hash
+        spaces = plan(g)
+    except Exception as e:
+        log.warning("the Genie space wasn't brought up to date: %s", scrub_error(e, 300))
+        stats.errors.append(scrub_error(e, 300))
+        return stats
+    rows = {str(r["space_key"]): r for r in states(g)}
+    for built in spaces:
+        _sync_one(g, ops, rows.get(built.key), built, actor, stats)
+    return stats
+
+
+def _sync_one(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: Stats) -> None:
+    if row and row.get("error") == REMOVED:
+        return
+    tried = built.content_hash
+    try:
         changed = row is None or row.get("content_hash") != tried or not row.get("space_id")
         refused = bool(
             row
@@ -333,7 +416,8 @@ def sync(g: Gaia, *, actor: str = "gaia-job") -> Stats:
         )
         if changed and not refused:
             row = _write(g, ops, row, built, actor, stats)
-        if row and row.get("space_id") and not row.get("error"):
+        # Only the space for everything is scored: each question is an answer Genie is asked for.
+        if built.key == KEY and row and row.get("space_id") and not row.get("error"):
             try:
                 _check(g, ops, row, built, stats)
             except Exception as e:  # the space is right; only its score is missing
@@ -341,13 +425,17 @@ def sync(g: Gaia, *, actor: str = "gaia-job") -> Stats:
                 stats.errors.append(scrub_error(e, 300))
                 _save(g, row, {"check_status": "failed", "checked_at": items.now()})
     except Exception as e:
-        log.warning("the Genie space wasn't brought up to date: %s", scrub_error(e, 300))
+        log.warning("the Genie space %s wasn't brought up to date: %s", built.key, scrub_error(e, 300))
         stats.errors.append(scrub_error(e, 300))
         try:
-            _save(g, state(g), {"error": scrub_error(e, 500), "tried_hash": tried, "updated_at": items.now()})
+            _save(
+                g,
+                state(g, built.key),
+                {"error": scrub_error(e, 500), "tried_hash": tried, "updated_at": items.now()},
+                built.key,
+            )
         except Exception:
             log.exception("couldn't record why the Genie space wasn't updated")
-    return stats
 
 
 def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: Stats) -> Row:
@@ -359,7 +447,7 @@ def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: 
         actor=actor,
         actor_type=ActorType.SERVICE,
         entity_type="genie_space",
-        entity_id=KEY,
+        entity_id=built.key,
         op="genie_update" if space_id else "genie_create",
         target=target,
         before={"content_hash": (row or {}).get("content_hash")},
@@ -377,7 +465,9 @@ def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: 
         w.note(space_id=space_id, did=did)
     if did == "gone":  # deleted in Databricks: that was someone's decision, so no new one is made
         return _save(g, row, {"space_id": None, "url": None, "error": REMOVED, "updated_at": items.now()})
-    stats.wrote = did
+    stats.spaces += 1
+    if built.key == KEY or stats.wrote is None:
+        stats.wrote = did
     return _save(
         g,
         row,
@@ -387,34 +477,39 @@ def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: 
             "url": ops.url(space_id),
             "content_hash": built.content_hash,
             **facts,
+            "left_out": built.left_out,
             "shared_json": items.dumps(built.share_with),
             "updated_at": items.now(),
             "tried_hash": None,
             "error": None,
         },
+        built.key,
     )
 
 
 def again(g: Gaia, *, actor: str, actor_type: ActorType | str = ActorType.USER) -> bool:
-    """A person asks for the space again after it was deleted or a write was refused: the next pass starts
-    fresh. True when there was something to clear."""
-    row = state(g)
-    if not row or not row.get("error"):
-        return False
-    if row.get("space_id"):  # a refused update: keep the space, try the write again
-        g.store.update(TABLE, {"error": None, "tried_hash": None}, {"space_key": KEY})
-    else:
-        g.store.delete(TABLE, {"space_key": KEY})
-    items.audit(
-        g.store,
-        actor=actor,
-        actor_type=actor_type,
-        entity_type="genie_space",
-        entity_id=KEY,
-        action="genie_again",
-        before={"error": row.get("error")},
-    )
-    return True
+    """A person asks for the spaces again after one was deleted or a write was refused: the next pass starts
+    fresh for each. True when there was something to clear."""
+    cleared = False
+    for row in states(g):
+        if not row.get("error"):
+            continue
+        key = str(row["space_key"])
+        if row.get("space_id"):  # a refused update: keep the space, try the write again
+            g.store.update(TABLE, {"error": None, "tried_hash": None}, {"space_key": key})
+        else:
+            g.store.delete(TABLE, {"space_key": key})
+        items.audit(
+            g.store,
+            actor=actor,
+            actor_type=actor_type,
+            entity_type="genie_space",
+            entity_id=key,
+            action="genie_again",
+            before={"error": row.get("error")},
+        )
+        cleared = True
+    return cleared
 
 
 def _check(g: Gaia, ops: Any, row: Row, built: Built, stats: Stats) -> Row:
@@ -478,7 +573,8 @@ def _check(g: Gaia, ops: Any, row: Row, built: Built, stats: Stats) -> Row:
 
 def summary(g: Gaia) -> dict[str, Any] | None:
     """What the app says about the space: where it is, what is in it and how Genie did on the benchmarks."""
-    row = state(g)
+    rows = states(g)
+    row = next((r for r in rows if str(r["space_key"]) == KEY), None)
     if not row or not (row.get("space_id") or row.get("error")):
         return None
     results = items.loads(row.get("check_results_json"), []) or []
@@ -489,6 +585,8 @@ def summary(g: Gaia) -> dict[str, Any] | None:
         "tables": int(row.get("tables") or 0),
         "kpis": int(row.get("kpis") or 0),
         "benchmarks": int(row.get("benchmarks") or 0),
+        "left_out": int(row.get("left_out") or 0),  # approved tables this space had no room for
+        "areas": [_area(r) for r in rows if str(r["space_key"]) != KEY],
         "updated_at": row.get("updated_at"),
         "removed": row.get("error") == REMOVED,
         "error": None if row.get("error") == REMOVED else row.get("error"),
@@ -504,4 +602,16 @@ def summary(g: Gaia) -> dict[str, Any] | None:
         }
         if row.get("check_run_id")
         else None,
+    }
+
+
+def _area(row: Row) -> dict[str, Any]:
+    """One schema's space, as the app lists it under the main one."""
+    return {
+        "schema": str(row["space_key"]).removeprefix(AREA),
+        "url": row.get("url"),
+        "tables": int(row.get("tables") or 0),
+        "left_out": int(row.get("left_out") or 0),
+        "removed": row.get("error") == REMOVED,
+        "error": None if row.get("error") == REMOVED else row.get("error"),
     }

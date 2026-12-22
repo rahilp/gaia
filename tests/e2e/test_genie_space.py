@@ -302,6 +302,95 @@ def test_kpi_tables_come_first_when_there_are_more_tables_than_fit(g) -> None:
     assert built and TXN in built.tables and len(built.tables) == 2 and built.left_out == 2
 
 
+def _four_tables_two_fit(g: Any) -> None:
+    for asset in (MBR, CUST, LOC):
+        _approve(g, "gaia_table_descriptions", asset_id=asset)
+    _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
+    g.cfg.genie.max_tables = 2
+
+
+def test_more_tables_than_one_space_holds_gives_each_schema_its_own(g) -> None:
+    _four_tables_two_fit(g)
+    stats = genie.sync(g)
+    assert stats.wrote == "created" and stats.spaces == 4
+    by_title = {v["title"]: v for v in g.genie_ops.spaces.values()}
+    assert set(by_title) == {
+        "Gaia: approved data",
+        "Gaia: approved data: gaia_demo.crm",
+        "Gaia: approved data: gaia_demo.erp",
+        "Gaia: approved data: gaia_demo.pos",
+    }
+
+    def tables(title: str) -> set[str]:
+        return {t["identifier"] for t in by_title[title]["space"]["data_sources"]["tables"]}
+
+    assert TXN in tables("Gaia: approved data") and len(tables("Gaia: approved data")) == 2
+    assert tables("Gaia: approved data: gaia_demo.erp") == {CUST, LOC}  # nothing approved is out of reach
+    assert tables("Gaia: approved data: gaia_demo.crm") == {MBR}
+    # A KPI goes with its table, and a rule or relationship only where both ends are in the space.
+    pos = by_title["Gaia: approved data: gaia_demo.pos"]["space"]
+    assert "Revenue" in json.dumps(pos["instructions"]) and "benchmarks" in pos
+    assert "instructions" not in by_title["Gaia: approved data: gaia_demo.crm"]["space"]
+
+    got = genie.summary(g)
+    assert got["left_out"] == 2 and [a["schema"] for a in got["areas"]] == [
+        "gaia_demo.crm",
+        "gaia_demo.erp",
+        "gaia_demo.pos",
+    ]
+    assert all(a["url"] and a["left_out"] == 0 for a in got["areas"])
+    # Only the space for everything is scored: each question is an answer Genie is asked for.
+    assert set(g.genie_ops.runs.values()) == {genie.state(g)["space_id"]}
+    assert not genie.sync(g).spaces  # nothing changed, so nothing is written again
+    rows = g.store.select("gaia_audit_log", {"action": "platform:genie_create", "outcome": "done"})
+    assert {r["entity_id"] for r in rows} == {
+        "main",
+        *(f"schema:gaia_demo.{x}" for x in ("crm", "erp", "pos")),
+    }
+
+
+def test_one_space_while_everything_fits_or_when_settings_say_one_only(g) -> None:
+    _four_tables_two_fit(g)
+    g.cfg.genie.per_schema = "never"
+    assert genie.sync(g).spaces == 1 and genie.summary(g)["left_out"] == 2 and not genie.summary(g)["areas"]
+    g.cfg.genie.per_schema, g.cfg.genie.max_tables = "auto", 25
+    assert genie.sync(g).spaces == 1 and len(g.genie_ops.spaces) == 1  # it fits: the one space, rewritten
+    assert genie.summary(g)["left_out"] == 0
+    g.cfg.genie.per_schema = "always"
+    assert genie.sync(g).spaces == 3 and len(genie.summary(g)["areas"]) == 3
+
+
+def test_a_schema_space_stays_up_to_date_once_it_exists(g) -> None:
+    _four_tables_two_fit(g)
+    genie.sync(g)
+    g.cfg.genie.max_tables = 25  # everything fits again: the schemas' spaces are people's saved links by now
+    _approve(g, "gaia_column_meanings", asset_id=MBR)
+    genie.sync(g)
+    crm = next(v for v in g.genie_ops.spaces.values() if v["title"].endswith("gaia_demo.crm"))
+    assert "column_configs" in crm["space"]["data_sources"]["tables"][0] and len(g.genie_ops.spaces) == 4
+
+
+def test_a_deleted_schema_space_is_left_alone_and_the_rest_carry_on(g) -> None:
+    from gaia.ui.model import AppModel
+
+    _four_tables_two_fit(g)
+    genie.sync(g)
+    erp = genie.state(g, "schema:gaia_demo.erp")
+    g.genie_ops.trashed.add(erp["space_id"])
+    _approve(g, "gaia_column_meanings", asset_id=CUST)
+    assert genie.sync(g).spaces == 1  # the main space takes the change; the deleted one isn't remade
+    area = next(a for a in genie.summary(g)["areas"] if a["schema"] == "gaia_demo.erp")
+    assert area["removed"] and not area["url"] and genie.summary(g)["url"]
+    assert AppModel(g, ENGINEER).genie_again() is True
+    assert genie.sync(g).spaces == 1 and genie.state(g, "schema:gaia_demo.erp")["url"]
+
+
+def test_before_the_update_that_adds_schema_spaces_there_is_only_the_one(g, monkeypatch) -> None:
+    _four_tables_two_fit(g)
+    monkeypatch.setattr(genie, "areas_ready", lambda g: False)
+    assert genie.sync(g).spaces == 1 and len(g.genie_ops.spaces) == 1
+
+
 def test_a_table_out_of_scope_or_a_retired_kpi_leaves_the_space(g) -> None:
     _approved_basics(g)
     kid = _certify(g, "Revenue", REVENUE_SQL, TXN)
@@ -382,6 +471,23 @@ def test_home_links_to_the_space_once_there_is_one(g, monkeypatch) -> None:
     _approve(g, "gaia_table_descriptions", asset_id=LOC)
     genie.sync(g)
     assert asks(_app(g, monkeypatch, screen=_home_screen)) == []  # deleted in Databricks: no dead link
+
+
+def test_the_box_says_what_was_left_out_and_lists_each_schema_space(g, monkeypatch) -> None:
+    _four_tables_two_fit(g)
+    g.cfg.genie.per_schema = "never"
+    genie.sync(g)
+    words = _words(_app(g, monkeypatch))
+    assert "2 more approved tables didn't fit in this space." in words and "One space per schema" not in words
+    assert "It keeps the tables certified KPIs use, then the best described." in words
+    g.cfg.genie.per_schema = "auto"
+    genie.sync(g)
+    words = _words(_app(g, monkeypatch))
+    assert "Each schema's own space has them." in words and "One space per schema:" in words
+    for schema in ("crm", "erp", "pos"):
+        url = genie.state(g, f"schema:gaia_demo.{schema}")["url"]
+        assert f'<a href="{url}"' in words and f">gaia_demo.{schema}</a>" in words
+    assert "2 tables" in words and "1 table<" in words.replace("1 table\n", "1 table<")
 
 
 def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:

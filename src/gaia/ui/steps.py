@@ -210,6 +210,7 @@ def genie_card(m: AppModel) -> None:
             + ". People ask it questions in plain words."
         )
         st.link_button("Open in Genie", str(sp["url"]), width="stretch")
+        _genie_areas(sp)
         ck = sp["check"]
         bits = [f"Updated {ui._near(sp['updated_at'])}"]
         if ck and ck["status"] == "running":
@@ -241,6 +242,36 @@ def genie_card(m: AppModel) -> None:
                     "A certified KPI's meaning or the column meanings it uses may need clearer words. "
                     "Gaia asks again after the next change."
                 )
+
+
+def _genie_areas(sp: dict[str, Any]) -> None:
+    """What didn't fit in the space for everything, and each schema's own space when Gaia keeps them (D-192)."""
+    areas, out = sp.get("areas") or [], int(sp.get("left_out") or 0)
+    if out:
+        text(
+            f"{out:,} more approved table{'' if out == 1 else 's'} didn't fit in this space. "
+            + (
+                "Each schema's own space has them."
+                if areas
+                else "It keeps the tables certified KPIs use, then the best described."
+            )
+        )
+    if not areas:
+        return
+    rows = []
+    for a in areas:
+        name, n = e(str(a["schema"])), int(a["tables"])
+        if a["removed"]:
+            rows.append(f"{name}: deleted in Databricks")
+        elif not a["url"]:
+            rows.append(f"{name}: Gaia couldn't make it")
+        else:
+            url = html.escape(str(a["url"]), quote=True)
+            more = f", {a['left_out']:,} left out" if a["left_out"] else ""
+            rows.append(
+                f'<a href="{url}" target="_blank" rel="noopener">{name}</a> · {n:,} table{"" if n == 1 else "s"}{more}'
+            )
+    meta("One space per schema:<br>" + "<br>".join(rows))
 
 
 def last_run(m: AppModel, job: str, where: Any) -> None:

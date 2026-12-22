@@ -208,6 +208,15 @@ rewrites it when approved work changes. It makes no model call of Gaia's own.
 - **What it did.** `SELECT * FROM gaia_audit_log WHERE action LIKE 'platform:genie%' OR action = 'genie_check'
   ORDER BY event_at`, and the row in `gaia_genie_spaces`.
 
+## Upgrading to a Genie space per schema (D-192)
+
+Deploy the new code and run `gaia-core-setup` (core migration 0017 adds `gaia_genie_spaces.left_out`). Until it
+has run, Gaia keeps the one space as before. After it, nothing changes while every approved table fits in the one
+space (25 tables). Past that, the next 15-minute pass also writes one space per schema; no model call, and only
+the space for everything is scored. To keep the one space only: Settings → Schedules, "With more than one
+schema", "One space only". Spaces Gaia keeps: `SELECT space_key, title, url, tables, left_out, error FROM
+gaia_genie_spaces`. Gaia never deletes a space: delete one in Databricks and it stays deleted.
+
 ## Upgrading to second opinions (D-187)
 
 Deploy the new code and run `gaia-core-setup` (core migration 0015 adds `gaia_second_opinions`). Until it has run,
