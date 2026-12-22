@@ -72,6 +72,19 @@ class LocalGenieOps:
             "results": results,
         }
 
+    def find_written(self, written_by: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "space_id": sid,
+                "title": s["title"],
+                "tables": [
+                    str(x["identifier"]) for kind in s["space"].get("data_sources", {}).values() for x in kind
+                ],
+            }
+            for sid, s in self.spaces.items()
+            if sid not in self.trashed and str(s["description"]).startswith(written_by)
+        ]
+
     def trash(self, space_id: str, *, written_by: str) -> str:
         if space_id not in self.spaces or space_id in self.trashed:
             return "gone"

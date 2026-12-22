@@ -306,6 +306,11 @@ class GenieOps(Protocol):
         done) is one ``{"question", "verdict", "sql"}`` per question: Genie's SQL, never a result value."""
         ...
 
+    def find_written(self, written_by: str) -> list[dict[str, Any]]:
+        """Demo reset (D-195): the spaces whose description starts with ``written_by``, whether or not GAIA's own
+        records know them: ``{"space_id", "title", "tables"}``, with every table and metric view they read."""
+        ...
+
     def trash(self, space_id: str, *, written_by: str) -> str:
         """Demo reset (D-195): move the space to the trash, only if its description still holds ``written_by``.
         "trashed", "gone" or "not_ours"."""

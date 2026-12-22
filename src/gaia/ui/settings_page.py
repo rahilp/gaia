@@ -1818,7 +1818,7 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 
 RESET_CLEARS = (
     "Everything in Gaia: descriptions, rules, mappings, KPIs, reviews, comments, roles and settings changed in the app",
-    "What Gaia made in Databricks: its tables and views in gaia_demo, its pipelines and its Genie space",
+    "What Gaia made in Databricks: its tables and views in gaia_demo, its pipelines and all its Genie spaces",
     "The audit log. The new one starts with who reset the demo, when, and how long the old one was",
 )
 RESET_KEEPS = (

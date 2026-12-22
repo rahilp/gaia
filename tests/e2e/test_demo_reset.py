@@ -217,7 +217,7 @@ def _use(d: Demo) -> None:
     d.ws.objects["gaia_demo.scratch.someones_notes"] = "MANAGED"
     d.ws.objects["main.sales.orders"] = "MANAGED"
     d.ws.needs["gaia_demo.crm.mbr_mstr"] = "gaia_demo.crm.mbr_addr"
-    for n, words in ((1, SPACE_WORDS), (2, "Someone else's space")):
+    for n, words in ((1, SPACE_WORDS), (3, SPACE_WORDS), (2, "Someone else's space")):
         sid = d.genie.create(title=f"Space {n}", description=words, space={})
         d.g.store.insert(
             "gaia_genie_spaces",
@@ -229,6 +229,9 @@ def _use(d: Demo) -> None:
                 )
             ],
         )
+    for title, table in (("Unrecorded", "gaia_demo.crm.mbr_mstr"), ("Another install", "main.sales.orders")):
+        reads = {"data_sources": {"tables": [{"identifier": table}]}}
+        d.genie.create(title=title, description=SPACE_WORDS, space=reads)
     AppModel(d.g, Actor(name=ADMIN)).save_settings("review", {"high_confidence": 0.93}, note="mine")
 
 
@@ -246,8 +249,12 @@ def test_a_reset_leaves_fresh_demo_data_and_a_new_gaia(demo: Demo) -> None:
         "main.sales.orders",
     }
     assert "gaia_demo.curated.member" in res.dropped and "gaia_demo.crm.mbr_mstr" in res.dropped
-    assert {"gaia_demo.scratch.someones_notes", "Genie space Space 2"} <= set(res.left_alone)
-    assert res.genie_spaces == ["Space 1"] and len(demo.genie.trashed) == 1
+    assert {
+        "gaia_demo.scratch.someones_notes",
+        "Genie space Space 2",
+        "Genie space Another install",
+    } <= set(res.left_alone)
+    assert sorted(res.genie_spaces) == ["Space 1", "Space 3", "Unrecorded"] and len(demo.genie.trashed) == 3
     assert not any("main" in s for s in demo.ws.drops())
     assert demo.running == {}  # the other job was stopped first
 
@@ -525,6 +532,31 @@ def test_genie_trashes_only_a_space_gaia_wrote() -> None:
     assert not any(c.startswith("DELETE") for c in calls)
     with pytest.raises(RuntimeError):
         ops(RuntimeError("no permission")).trash("abc", written_by=words)
+
+
+def test_genie_finds_every_space_gaia_wrote_on_every_page() -> None:
+    from gaia.adapters.databricks.genie import DatabricksGenieOps
+
+    ours = {"space_id": "a", "title": "A", "description": SPACE_WORDS}
+    other = {"space_id": "b", "title": "B", "description": "Ask about sales"}
+    sources = {
+        "tables": [{"identifier": "gaia_demo.crm.mbr_mstr"}],
+        "metric_views": [{"identifier": "gaia_demo.metrics.revenue"}],
+    }
+
+    def do(method: str, path: str, body: Any = None, query: Any = None) -> Any:
+        if path == "/api/2.0/genie/spaces":
+            return (
+                {"spaces": [ours]} if query.get("page_token") else {"spaces": [other], "next_page_token": "2"}
+            )
+        assert path == "/api/2.0/genie/spaces/a"
+        return {**ours, "serialized_space": items.dumps({"data_sources": sources})}
+
+    got = DatabricksGenieOps(SimpleNamespace(api_client=SimpleNamespace(do=do)), "wh").find_written(
+        reset.GENIE_WORDS
+    )
+    want = ["gaia_demo.crm.mbr_mstr", "gaia_demo.metrics.revenue"]
+    assert got == [{"space_id": "a", "title": "A", "tables": want}]
 
 
 @pytest.mark.parametrize(

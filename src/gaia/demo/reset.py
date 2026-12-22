@@ -360,19 +360,28 @@ def stop_jobs(g: Gaia, *, tries: int = 24, pause_s: float = 5.0) -> None:
     )
 
 
-def remove_genie(g: Gaia, res: ResetResult) -> None:
-    for r in _all(g, "gaia_genie_spaces"):
-        sid = str(r.get("space_id") or "")
-        if not sid:
-            continue
-        if g.genie_ops is None:
-            raise RuntimeError("Gaia can't reach Genie, so its space can't be removed")
-        did = g.genie_ops.trash(sid, written_by=GENIE_WORDS)
-        name = str(r.get("title") or sid)
+def remove_genie(g: Gaia, res: ResetResult, catalog: str) -> None:
+    """Every space GAIA made for the demo: the ones in its records, then any the records missed (a space that was
+    made in a write that failed right after). Those must carry GAIA's words and read nothing but the demo."""
+    rows = [r for r in _all(g, "gaia_genie_spaces") if r.get("space_id")]
+    ops: Any = g.genie_ops
+    if ops is None:
+        raise RuntimeError("Gaia can't reach Genie, so its spaces can't be removed")
+
+    def trash(sid: str, name: str) -> None:
+        did = ops.trash(sid, written_by=GENIE_WORDS)
         if did == "trashed":
             res.genie_spaces.append(name)
         elif did == "not_ours":
             res.left_alone.append(f"Genie space {name}")
+
+    for r in rows:
+        trash(str(r["space_id"]), str(r.get("title") or r["space_id"]))
+    for s in ops.find_written(GENIE_WORDS):
+        if s["tables"] and all(catalog_of(t) == catalog for t in s["tables"]):
+            trash(s["space_id"], s["title"] or s["space_id"])
+        else:
+            res.left_alone.append(f"Genie space {s['title'] or s['space_id']}")
 
 
 def remove_pipelines(g: Gaia, res: ResetResult, catalog: str) -> None:
@@ -494,7 +503,7 @@ def clear_workspace(g: Gaia, res: ResetResult, catalog: str) -> None:
     """Everything outside GAIA's own tables. GAIA's records are still there, so a run that stops here can simply
     be started again."""
     ours = {n for n in made_by_gaia(g) if catalog_of(n) == catalog}
-    remove_genie(g, res)
+    remove_genie(g, res, catalog)
     remove_pipelines(g, res, catalog)
     drop_tables(g, res, catalog, ours)
     drop_functions(g, res, catalog)
