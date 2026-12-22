@@ -10,6 +10,7 @@ from typing import Any
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.keys import GROUPING_NAME, KEY_NAME
 from gaia.domain.review import route_proposal
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -151,10 +152,6 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
                     e = add(a, col, b, twin)
                     e.evidence.append(f"both tables have a {col} key column")
     return list(found.values())
-
-
-KEY_NAME = re.compile(r"(^|_)(ID|NO|NUM|NBR|KEY|CODE|CD)$", re.I)
-GROUPING_NAME = re.compile(r"(COMPANY|CO|ORG|TENANT|REGION|COUNTRY|SITE|BRANCH)_?(CODE|CD|ID|NO)$", re.I)
 
 
 def _tables(g: Gaia, e: JoinEdge) -> tuple[str, str]:

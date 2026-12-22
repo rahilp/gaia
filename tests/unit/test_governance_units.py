@@ -129,9 +129,10 @@ def test_inherited_access_is_not_table_access() -> None:
 
 def test_grants_only_with_the_module(cfg) -> None:
     cfg.governance.policy_schema = "main.policies"
-    assert "GRANT MANAGE" not in grant_script(cfg, "sp")
+    # Core only suggests MANAGE for keys, commented out (D-166).
+    assert "\nGRANT MANAGE" not in grant_script(cfg, "sp")
     on = grant_script(cfg.model_copy(update={"modules": ["governance"]}), "sp")
-    assert "GRANT MANAGE ON SCHEMA `gaia_demo`.`crm` TO `sp`;" in on
+    assert "\nGRANT MANAGE ON SCHEMA `gaia_demo`.`crm` TO `sp`;" in on
     assert "GRANT USE SCHEMA, CREATE FUNCTION, EXECUTE ON SCHEMA `main`.`policies` TO `sp`;" in on
 
 

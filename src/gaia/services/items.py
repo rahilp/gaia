@@ -68,6 +68,17 @@ ITEM_TYPES: dict[str, ItemType] = {
             ("description",),
         ),
         ItemType(
+            "table_key",
+            Module.CORE,
+            "gaia_table_keys",
+            "key_id",
+            "asset_id",
+            "CASE WHEN kind = 'primary' THEN 'Primary key of ' || asset_id "
+            "ELSE asset_id || ' -> ' || ref_asset END",
+            "COALESCE(columns_json, '')",
+            ("columns_json",),
+        ),
+        ItemType(
             "dq_rule",
             Module.QUALITY,
             "gaia_dq_rules",

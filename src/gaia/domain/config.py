@@ -109,6 +109,13 @@ class DescriptionsConfig(BaseModel):
     overwrite_existing: bool = False  # replace a table comment someone else wrote
 
 
+class KeysConfig(BaseModel):
+    """Primary keys and relationships (D-166): Gaia proposes, people approve, Unity Catalog gets the constraint."""
+
+    propose: bool = True  # work out keys and relationships after the column meanings
+    write_to_catalog: bool = True  # declare approved ones as (not enforced) constraints
+
+
 class QualityConfig(BaseModel):
     max_dryrun_fail_rate: float = 0.20
     anomaly_window_runs: int = 14
@@ -491,6 +498,7 @@ class GaiaConfig(BaseModel):
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     publish: PublishConfig = Field(default_factory=PublishConfig)
     descriptions: DescriptionsConfig = Field(default_factory=DescriptionsConfig)
+    keys: KeysConfig = Field(default_factory=KeysConfig)
     quality: QualityConfig = Field(default_factory=QualityConfig)
     mapping: MappingConfig = Field(default_factory=MappingConfig)
     semantics: SemanticsConfig = Field(default_factory=SemanticsConfig)
@@ -561,6 +569,7 @@ EDITABLE: dict[str, set[str] | None] = {
     },
     "profile": None,
     "descriptions": None,
+    "keys": None,
     "quality": {
         "max_dryrun_fail_rate",
         "anomaly_window_runs",

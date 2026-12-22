@@ -89,6 +89,15 @@ def grant_script(
         "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
         "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
     ]
+    if cfg.keys.write_to_catalog:
+        lines += [
+            "--    Declaring approved primary keys and relationships needs more than MODIFY: Gaia's jobs must own",
+            "--    the table or have MANAGE on it. MANAGE also lets them grant access and drop the table, so it is",
+            "--    left commented out. Uncomment it, or run Gaia's jobs as the tables' owner; without either, an",
+            "--    approved key stays in Gaia with the reason. Turn this off in Settings, Keys and relationships.",
+            *[f"-- GRANT MANAGE ON CATALOG {quote_name(cat)} TO {sp};" for cat in catalogs],
+            *[f"-- GRANT MANAGE ON SCHEMA {quote_name(cat, sch)} TO {sp};" for cat, sch in schemas],
+        ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
         lines += [
@@ -263,7 +272,7 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
 
 def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
     """Section 9 (D-170): only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
-    the in-scope tables, which no other module needs."""
+    the in-scope tables; Core only suggests it, commented out, for declaring keys (D-166)."""
     if "governance" not in cfg.modules:
         return []
     sp = _principal(principal)

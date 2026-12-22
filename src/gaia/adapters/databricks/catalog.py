@@ -139,6 +139,7 @@ class DatabricksContextCollector:
             comment=detail.get("Comment") or None,
             owner=detail.get("Owner") or None,
             tags=table_tags,
+            table_type=(detail.get("Type") or "").upper() or None,
         )
 
     def _since(self) -> str:
@@ -261,6 +262,33 @@ class DatabricksContextCollector:
             return []
         return [str(r["column_name"]) for r in rows]
 
+    def foreign_keys(self, asset: AssetRef) -> list[tuple[str, list[str], str, list[str]]]:
+        """Raises when the catalog can't be read: an unreadable key isn't a missing one."""
+        cat = quote_name(asset.catalog)
+        rows = self.runner.query(
+            "SELECT r.constraint_name AS name, k.column_name AS col, p.table_catalog AS rc, "
+            "p.table_schema AS rs, p.table_name AS rt, p.column_name AS rcol "
+            f"FROM {cat}.information_schema.referential_constraints r "
+            f"JOIN {cat}.information_schema.key_column_usage k "
+            "ON k.constraint_catalog = r.constraint_catalog AND k.constraint_schema = r.constraint_schema "
+            "AND k.constraint_name = r.constraint_name "
+            "JOIN system.information_schema.key_column_usage p "
+            "ON p.constraint_catalog = r.unique_constraint_catalog "
+            "AND p.constraint_schema = r.unique_constraint_schema "
+            "AND p.constraint_name = r.unique_constraint_name "
+            "AND p.ordinal_position = k.position_in_unique_constraint "
+            f"WHERE lower(k.table_schema) = {string_literal(asset.schema_.lower())} "
+            f"AND lower(k.table_name) = {string_literal(asset.table.lower())} "
+            "ORDER BY r.constraint_name, k.ordinal_position"
+        )
+        out: dict[str, tuple[str, list[str], str, list[str]]] = {}
+        for r in rows:
+            name = str(r["name"])
+            fk = out.setdefault(name, (name, [], f"{r['rc']}.{r['rs']}.{r['rt']}", []))
+            fk[1].append(str(r["col"]))
+            fk[3].append(str(r["rcol"]))
+        return list(out.values())
+
 
 class DatabricksPublisher:
     """Writes approved text into Unity Catalog and reads it back for drift (spec 8.8, 11.6)."""
@@ -320,6 +348,56 @@ class DatabricksPublisher:
             log.debug("column tags unavailable for %s: %s", asset, e)
             return {}
         return {r["tag_name"]: r["tag_value"] or "" for r in rows}
+
+    # keys (D-166) ---------------------------------------------------------------------------------
+    def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
+        cat = quote_name(asset.catalog)
+        rows = self.runner.query(
+            f"SELECT c.constraint_name AS name, k.column_name AS col "
+            f"FROM {cat}.information_schema.table_constraints c "
+            f"JOIN {cat}.information_schema.key_column_usage k "
+            "ON k.constraint_catalog = c.constraint_catalog AND k.constraint_schema = c.constraint_schema "
+            "AND k.constraint_name = c.constraint_name "
+            f"WHERE c.constraint_type = 'PRIMARY KEY' "
+            f"AND lower(c.table_schema) = {string_literal(asset.schema_.lower())} "
+            f"AND lower(c.table_name) = {string_literal(asset.table.lower())} ORDER BY k.ordinal_position"
+        )
+        return (str(rows[0]["name"]) if rows else None), [str(r["col"]) for r in rows]
+
+    def nullable_columns(self, asset: AssetRef, columns: list[str]) -> list[str]:
+        rows = self.runner.query(
+            f"SELECT column_name, is_nullable FROM {quote_name(asset.catalog)}.information_schema.columns "
+            f"WHERE lower(table_schema) = {string_literal(asset.schema_.lower())} "
+            f"AND lower(table_name) = {string_literal(asset.table.lower())}"
+        )
+        fixed = {str(r["column_name"]).lower() for r in rows if str(r["is_nullable"]).upper() == "NO"}
+        return [c for c in columns if c.lower() not in fixed]
+
+    def set_not_null(self, asset: AssetRef, column: str, on: bool) -> None:
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} ALTER COLUMN {quote_name(column)} {'SET' if on else 'DROP'} NOT NULL"
+        )
+
+    def add_primary_key(self, asset: AssetRef, name: str, columns: list[str]) -> None:
+        cols = ", ".join(quote_name(c) for c in columns)
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} ADD CONSTRAINT {quote_name(name)} PRIMARY KEY ({cols})"
+        )
+
+    def add_foreign_key(
+        self, asset: AssetRef, name: str, columns: list[str], ref: AssetRef, ref_columns: list[str]
+    ) -> None:
+        cols = ", ".join(quote_name(c) for c in columns)
+        ref_cols = ", ".join(quote_name(c) for c in ref_columns)
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} ADD CONSTRAINT {quote_name(name)} FOREIGN KEY ({cols}) "
+            f"REFERENCES {self._name(ref)} ({ref_cols})"
+        )
+
+    def drop_constraint(self, asset: AssetRef, name: str) -> None:
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} DROP CONSTRAINT IF EXISTS {quote_name(name)} RESTRICT"
+        )
 
     # metric views ---------------------------------------------------------------------------------
     def create_metric_view(self, view: AssetRef, yaml_text: str) -> None:

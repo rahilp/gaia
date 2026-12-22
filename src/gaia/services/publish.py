@@ -366,9 +366,16 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     return publish(g, row, stats)
 
 
+def publish_table_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    from gaia.services.table_keys import publish_key
+
+    return publish_key(g, row, stats)
+
+
 PUBLISHERS = {
     "column_meaning": publish_column_meaning,
     "table_description": publish_table_description,
+    "table_key": publish_table_key,
     "map_artifact": publish_map_artifact,
     "kpi": publish_kpi,
 }
@@ -429,6 +436,9 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
             "gaia_table_descriptions", {"is_current": True, "status": Status.RETIRED.value}
         ):
             _withdraw_table_comment(g, r, stats)
+    from gaia.services.table_keys import withdraw_keys
+
+    withdraw_keys(g, stats)
     if g.store.table_exists("gaia_kpis"):
         from gaia.services.semantics.metricview import withdraw_kpis
 
