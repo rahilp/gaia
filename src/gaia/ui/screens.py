@@ -591,11 +591,22 @@ def home() -> None:
             _your_tables(owns)
         else:
             _where_things_stand(m, c)
+        if url := _genie_url(m):
+            st.link_button("Ask in Genie", url, icon=":material/forum:", width="stretch")
     if owns:
         _off_menu_note(m)
         intent_panel(m)
     with st.expander("Numbers and activity", icon=":material/monitoring:"):
         _home_numbers(c)
+
+
+def _genie_url(m: AppModel) -> str:
+    """Where people ask the approved data questions, once Gaia has written the Genie space (D-188)."""
+    with contextlib.suppress(Exception):  # never breaks Home
+        sp = m.genie_space()
+        if sp and not sp["pending"] and not sp["removed"] and sp["url"]:
+            return str(sp["url"])
+    return ""
 
 
 def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
@@ -618,6 +629,8 @@ def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
             )
         if "Run" in _pages() and row.button("See what ran", key="home_ran"):
             st.switch_page(_pages()["Run"])
+        if url := _genie_url(m):
+            row.link_button("Ask in Genie", url, icon=":material/forum:")
     if st.session_state.get("home_new"):
         intent_panel(m)
     cells = [("Meanings approved", f"{c['columns_approved']:,}", f"of {c['columns']:,} columns")]

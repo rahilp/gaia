@@ -180,6 +180,15 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to fix suggestions (D-189)
+
+Deploy the new code and run `gaia-quality-setup` (quality migration 0003 adds `gaia_dq_fixes`). Until it has
+run, checks work as before and suggest nothing. After it, each `gaia-dq-run` works out a suggestion for the
+failing accepted-values, max-length and numeric range rules: one or two small queries per failing rule, no
+model call. Nothing is applied without a person. To turn it off: Settings → Modules → Data quality → "Suggest a
+fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
+`SELECT rule_id, kind, status, decided_by, decided_at, summary FROM gaia_dq_fixes ORDER BY created_at DESC`.
+
 ## Upgrading to the Genie space (D-188)
 
 Deploy the new code and run `gaia-core-setup` (core migration 0016 adds `gaia_genie_spaces`). Until it has run,
@@ -207,6 +216,10 @@ next 15-minute pass starts `gaia-core-infer-meanings` once to check the drafts a
 table that has a draft at or above "sure". To skip that, turn off "Have a second model check what Gaia is sure
 about" in Settings → Schedules before running setup. `review.auto_approve` stays off until an admin turns it on.
 What Gaia approved by itself: `SELECT * FROM gaia_audit_log WHERE action = 'auto_approve' ORDER BY event_at`.
+
+**A newer check (D-190).** Deploying a new version of the check needs no setup job. The next 15-minute pass starts
+`gaia-core-infer-meanings` once and asks again only about the drafts the older version doubted: one call per table
+that has one. Drafts it agreed with are not read again.
 
 ## Upgrading to keys and relationships (D-166)
 

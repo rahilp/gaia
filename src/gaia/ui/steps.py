@@ -171,8 +171,8 @@ def side_job(
 
 def genie_card(m: AppModel) -> None:
     """The Genie space Gaia keeps from approved work: where it is, what is in it, and how many certified KPI
-    questions Genie answered the way the certified formula does (D-188). Nothing is drawn before there is
-    one."""
+    questions Genie answered the way the certified formula does (D-188). Before there is one it says what it
+    is waiting for, so nobody has to look for it."""
     try:
         sp = m.genie_space()
     except Exception:  # before the update that adds it has run
@@ -181,6 +181,13 @@ def genie_card(m: AppModel) -> None:
         return
     with st.container(key="panel_genie"):
         title("Ask in Genie")
+        if sp["pending"]:
+            text(
+                "Gaia writes a Genie space from approved work, so people can ask the data questions in "
+                "plain words. There isn't one yet: the link shows up here, and on Home, within 15 minutes "
+                "of the first approved meaning or certified KPI."
+            )
+            return
         if sp["removed"] or not sp["url"]:
             text(
                 "The Genie space was deleted in Databricks, so Gaia stopped keeping one."
@@ -696,6 +703,10 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 "gaia_dq_rules", {"rule_id": [str(r["rule_id"]) for r in rows], "is_current": True}
             )
         }
+        try:
+            fixes = m.dq_fixes([str(r["rule_id"]) for r in rows[:100]])
+        except Exception:  # before the update that adds suggestions has run
+            fixes = {}
         st.markdown(
             '<div class="failhead"><span>Rule</span><span>Table</span><span>Rows failing</span></div>',
             unsafe_allow_html=True,
@@ -722,6 +733,42 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 box = st.container(key=f"small_fail_{r['rule_id']}", width="content")
                 if box.button("See rows" if counted else "See rule", key=f"see_{r['rule_id']}"):
                     _rows_dialog(m, str(r["rule_id"]), what)
+            for f in fixes.get(str(r["rule_id"]), []):
+                _suggested(m, f)
+
+
+def _suggested(m: AppModel, f: dict[str, Any]) -> None:
+    """One tested suggestion under a failing rule: a corrected rule to apply, or the SQL that corrects the
+    data for whoever loads the table (D-189)."""
+    fid = str(f["fix_id"])
+    with st.container(key=f"notestrip_fix_{fid}", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            '<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;'
+            f"<b>Gaia suggests:</b> {e(str(f['summary']))}",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if m.read_only():
+            return
+        if f["kind"] == "correct_rule":
+            if st.button("Apply", key=f"fix_apply_{fid}", type="primary"):
+                did = ui._guard(m.apply_dq_fix, fid)
+                if did is not None:
+                    ui._run().clear()
+                    ui._done(
+                        "Applied. Gaia is checking the table again."
+                        if did.get("run_id")
+                        else "Applied. The next check uses it."
+                    )
+        elif f.get("sql_text"):
+            with st.popover("See the fix"):
+                st.code(str(f["sql_text"]), language="sql", wrap_lines=True)
+                meta(
+                    "Gaia doesn't change your data. Give this to whoever loads the table, or run it "
+                    "yourself. The next check clears this once the data is right."
+                )
+        if st.button("Not this", key=f"fix_no_{fid}", type="tertiary") and ui._guard(m.dismiss_dq_fix, fid):
+            st.rerun()
 
 
 @st.dialog("What fails", width="large")

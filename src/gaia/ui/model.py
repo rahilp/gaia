@@ -668,6 +668,8 @@ WRITE_ACTIONS = frozenset(
         "propose_control_removal",
         "propose_control_again",
         "genie_again",
+        "apply_dq_fix",
+        "dismiss_dq_fix",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -676,6 +678,7 @@ READ_ACTIONS = frozenset(
         "decides",
         "approved_by_gaia",
         "genie_space",
+        "dq_fixes",
         "audit_item_names",
         "my_tables",
         "due_drafts",
@@ -1829,12 +1832,14 @@ class AppModel:
 
     def genie_space(self) -> dict[str, Any] | None:
         """The Genie space Gaia keeps from approved work, and how Genie did on the certified KPIs (D-188).
-        None when there is none, or when Gaia isn't keeping one."""
+        None when Gaia isn't keeping one. ``pending``: it is, and there is none yet because nothing it could
+        be written from is approved."""
         from gaia.services import genie
 
         if not (self.g.cfg.genie.enabled and self.g.store.table_exists(genie.TABLE)):
             return None
-        return genie.summary(self.g)
+        got = genie.summary(self.g)
+        return {"pending": True} if got is None else {"pending": False, **got}
 
     def genie_again(self) -> bool:
         """Ask for the space again after it was deleted in Databricks or a write was refused. The next
@@ -2292,6 +2297,60 @@ class AppModel:
             before={"assignee": prior[0].get("assignee")} if prior else None,
             after={"assignee": assignee.strip()},
         )
+
+    def dq_fixes(self, rule_ids: list[str]) -> dict[str, list[Row]]:
+        """Gaia's tested suggestions for failing rules, by rule (D-189)."""
+        from gaia.services.quality import fix
+
+        return fix.open_for(self.g, rule_ids)
+
+    def apply_dq_fix(self, fix_id: str) -> dict[str, Any]:
+        """Apply a suggested correction to a rule: a new approved version, by whoever may approve the rule.
+        The table is checked again straight away when this person may start jobs."""
+        from gaia.services.quality import fix
+
+        f = fix.get(self.g, fix_id)
+        if f["kind"] != fix.CORRECT or not f.get("edits_json"):
+            raise ValueError(
+                "This suggestion is for the data, not the rule. Gaia doesn't change source data."
+            )
+        rule = self.review.get("dq_rule", str(f["rule_id"]))
+        if int(rule["version"]) != int(f["rule_version"]) or f["status"] != fix.SUGGESTED:
+            raise ValueError("The rule changed since Gaia suggested this. Run the checks again.")
+        row = self.review.change(
+            "dq_rule",
+            str(f["rule_id"]),
+            self.actor,
+            edits=items.loads(f["edits_json"], {}),
+            note=f"Gaia's suggestion: {f['summary']}"[:1000],
+        )
+        fix.decided(self.g, fix_id, fix.APPLIED, self.actor.name)
+        run_id = None
+        if self.can_run_jobs():
+            try:
+                run_id = self.start_job("gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"})
+            except Exception as e:  # applied either way; the next scheduled check uses it
+                log.warning("couldn't start the check after a fix: %s", scrub_error(e, 200))
+        return {"rule": row, "run_id": run_id}
+
+    def dismiss_dq_fix(self, fix_id: str) -> bool:
+        """Not this: the same suggestion isn't made for the rule again."""
+        from gaia.services.quality import fix
+
+        self._quality_guard("dismiss_dq_fix")
+        f = fix.get(self.g, fix_id)
+        items.logged_change(
+            self.g.store,
+            lambda: fix.decided(self.g, fix_id, fix.DISMISSED, self.actor.name),
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="dq_rule",
+            entity_id=str(f["rule_id"]),
+            action="dismiss_fix",
+            before={"kind": f["kind"], "status": f["status"]},
+            after={"status": fix.DISMISSED},
+        )
+        return True
 
     def _quality_guard(self, action: str = "quality") -> None:
         if not self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:

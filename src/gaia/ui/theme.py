@@ -130,10 +130,13 @@ CSS = f"""
   .gaia-title {{ font-size: 26px; font-weight: 600; color: {INK}; line-height: 1.25; letter-spacing: -0.01em; }}
   .gaia-sub {{ color: {MUTED}; font-size: 14px; margin-top: 5px; line-height: 1.5; }}
   /* buttons: 40px, 8px corners; small (36px) in tables and rows */
-  .stButton button, .stDownloadButton button, .stFormSubmitButton button, [data-testid="stPopoverButton"] {{
+  .stButton button, .stDownloadButton button, .stFormSubmitButton button, [data-testid="stPopoverButton"],
+  .stLinkButton a {{
     min-height: 40px; padding: 0 16px; border-radius: 8px; font-size: 14px; font-weight: 500; white-space: nowrap;
     border-color: {CONTROL}; }}
-  .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p {{ white-space: nowrap; font-size: 14px; }}
+  .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p,
+  .stLinkButton a p {{ white-space: nowrap; font-size: 14px; }}
+  .stLinkButton a {{ background: #FFFFFF; }}
   .stButton button[data-testid="stBaseButton-tertiary"] {{ min-height: 32px; padding: 0 8px; color: {PRIMARY};
     font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-tertiary"]:hover {{ color: #8F1444; }}
