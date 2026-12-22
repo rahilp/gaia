@@ -149,5 +149,11 @@ targets:
   customer_sp:                        # jobs run as a service principal (D-113): --var job_principal=<application id>
     mode: production
     run_as: { service_principal_name: "${var.job_principal}" }
+    resources:                        # autopilot starts and retries these as the job principal (D-181, D-182)
+      jobs:
+        gaia_map_propose:
+          permissions: [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
+        gaia_map_codegen:
+          permissions: [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

@@ -675,6 +675,7 @@ READ_ACTIONS = frozenset(
         "audit_item_names",
         "my_tables",
         "due_drafts",
+        "job_notes",
         "needs_you",
         "waiting_counts",
         "search_index",
@@ -1028,6 +1029,7 @@ class AppModel:
         runs = h["recent_runs"]
         installed = set(self.installed())
         modules: list[dict[str, Any]] = []
+        notes: dict[str, Any] | None = None
         for key, name, screen in (
             ("core", "Meanings", "Column meanings"),
             ("quality", "Data quality", "Quality"),
@@ -1047,7 +1049,11 @@ class AppModel:
             for r in runs:
                 if str(r.get("module") or "") == key:
                     latest_runs.setdefault(str(r["job"]), str(r["status"]))
-            broken = "failed" in latest_runs.values()
+            failed_jobs = [j for j, status in latest_runs.items() if status == "failed"]
+            if failed_jobs:  # a job Gaia is running again isn't put in front of anyone yet (D-182)
+                notes = self.job_notes() if notes is None else notes
+                failed_jobs = [j for j in failed_jobs if getattr(notes.get(j), "state", "") != "retrying"]
+            broken = bool(failed_jobs)
             failed = broken or (key == "quality" and h.get("open_incidents", 0) > 0)
             state = (
                 "alert" if failed else "ok" if todo is None else "idle" if todo is steps[0] else "attention"
@@ -1063,7 +1069,7 @@ class AppModel:
             )
             modules.append(
                 {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
-                 "steps": [s.done for s in steps], "failed_job": broken}
+                 "steps": [s.done for s in steps], "failed_job": broken, "failed_jobs": failed_jobs}
             )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
@@ -1125,8 +1131,12 @@ class AppModel:
                 n = int(command["open_incidents"])
                 add(0, f"{_n(n, 'data quality problem')} to look at", "Gaia noted a likely cause and what to do about it.", screen,
                     "Look", module=key, step="fix")  # fmt: skip
-            if mod.get("failed_job"):
-                add(0, f"A {name} job failed", "Open Jobs to see why and run it again.", "Run", "See why")
+            for job in (mod.get("failed_jobs") or [])[:1]:
+                # Gaia has already run it again, or knows running it again won't help (D-182)
+                note = self.job_notes().get(job)
+                label = next((j.label for j in RUNNABLE_JOBS if j.job == job), f"A {name} job")
+                says = note.says if note is not None else "Open Jobs to see why and run it again."
+                add(0, f"{label} failed", says, "Run", "See why", job=job)
             if key == "semantics":
                 failed = self.kpi_publishing()["failed"]
                 if failed:
@@ -1166,76 +1176,31 @@ class AppModel:
         return sorted(out, key=lambda x: x["rank"])
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
-        """Drafting jobs whose inputs are ready and that have never run: (key, job, params). Drafts only;
-        nothing here approves, builds, deploys or publishes."""
-        cfg, s = self.g.cfg, self.g.store
-        if not (cfg.llm.models_approved and cfg.privacy.phi_store_acknowledged and cfg.scope.include):
-            return []
-        mods = set(self.installed())
-        known = bool(s.select("gaia_assets", {"in_scope": True}, limit=1))
-        due: list[tuple[str, str, dict[str, str] | None]] = []
+        """Drafting and checking jobs whose inputs are ready: (key, job, params). Nothing here approves,
+        builds, deploys or publishes (D-181)."""
+        from gaia.services import autopilot
 
-        def first(job: str, needed: bool) -> None:
-            if needed and self.last_run(job) is None:
-                due.append((job, job, None))
-
-        first("gaia-core-discover", not known)
-        if not known:
-            return due
-        if "quality" in mods and self.item_counts("column_meaning")["total"]:
-            first("gaia-dq-draft", not self.item_counts("dq_rule")["total"])
-        if "semantics" in mods:
-            first("gaia-kpi-discover", not self.item_counts("kpi_candidate")["total"])
-        if "mapping" in mods:
-            for p in self.mapping_projects():
-                if p.get("status") == "archived":
-                    continue
-                pid = str(p["project_id"])
-                where = {"project_id": pid, "is_current": True}
-                rows = [r for t in CODEGEN_INPUTS for r in s.select(ITEM_TYPES[t].table, where)]
-                ready = any(r.get("mapping_id") for r in rows) and not any(
-                    r["status"] in WAITING for r in rows
-                )
-                if ready and not s.select("gaia_map_artifacts", {"project_id": pid}, limit=1):
-                    due.append((f"gaia-map-codegen {pid}", "gaia-map-codegen", {"project": pid}))
-        if "pipelines" in mods:
-            art = self.item_counts("map_artifact")
-            first("gaia-pipe-draft", bool(art["approved"] + art["published"]) and not self.pipelines())
-        return due
+        return [(d.key, d.job, d.params) for d in autopilot.due(self.g)]
 
     def start_due_drafts(self) -> list[str]:
-        """Start each due drafting job once, for someone who may run jobs. Returns the jobs started. A job that
-        was started here before (or failed to start) is left to the person, so this can't loop."""
+        """Start each due job once, and run failed jobs again, for someone who may run jobs. Returns the jobs
+        started. The same pass runs every 15 minutes as the job principal (D-181, D-182)."""
+        from gaia.services import autopilot
+
         if not self.can_run_jobs():
             return []
-        started: list[str] = []
-        for key, job, params in self.due_drafts():
-            seen = self.g.store.select(
-                "gaia_audit_log", {"entity_type": "job", "entity_id": key, "action": "auto_start"}, limit=1
-            )
-            if seen:
-                continue
-            try:
-                run_id = (
-                    self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
-                )
-            except Exception as e:
-                log.warning("couldn't start %s on its own: %s", job, type(e).__name__)
-                continue
-            if not run_id:  # the job isn't deployed
-                continue
-            items.audit(
-                self.g.store,
-                actor=self.actor.name,
-                actor_type=ActorType.USER,
-                entity_type="job",
-                entity_id=key,
-                action="auto_start",
-                after={"job": job, "run_id": run_id},
-                reason="Gaia started the next drafting step: its inputs were ready",
-            )
-            started.append(job)
-        return started
+        did = autopilot.advance(self.g, actor=self.actor.name, actor_type=ActorType.USER)
+        return [*did["started"], *did["retried"]]
+
+    def job_notes(self) -> dict[str, Any]:
+        """Recorded job -> what Gaia did about its latest failed run (D-182)."""
+        from gaia.services import autopilot
+
+        try:
+            return dict(autopilot.notes(self.g))
+        except Exception as e:  # Home is drawn without them
+            log.warning("couldn't read what Gaia did about failed jobs: %s", type(e).__name__)
+            return {}
 
     def next_waiting(self, item_type: str, item_id: str) -> tuple[str, str] | None:
         """The next item of this type waiting for this person, to move on to after a decision."""

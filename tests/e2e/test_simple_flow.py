@@ -178,3 +178,138 @@ def _cached(g: Any) -> Any:
 
     get.clear = lambda: None  # type: ignore[attr-defined]
     return get
+
+
+# -- Autopilot (D-181, D-182) ----------------------------------------------------------------------------------
+def _run_row(core: Any, job: str, status: str, **more: Any) -> dict[str, Any]:
+    """Record a run as a job would have, a moment ago."""
+    from datetime import timedelta
+
+    from gaia.services import items
+
+    row = {
+        "run_id": items.new_id(), "module": "core", "job": job, "status": status,
+        "started_at": items.now() - timedelta(seconds=1), "ended_at": items.now(), **more,
+    }  # fmt: skip
+    cols = {k for r in core.store.select("gaia_runs", limit=1) for k in r}
+    core.store.insert("gaia_runs", [{k: v for k, v in row.items() if k in cols}])
+    return row
+
+
+def _asked(m: AppModel) -> list[dict[str, Any]]:
+    return [t for t in m.needs_you(m.command()) if "failed" in t["title"]]
+
+
+def test_gaia_looks_for_tables_again_when_the_choice_changes(core) -> None:
+    from gaia.services import settings as settings_svc
+
+    m = AppModel(core, ENGINEER)
+    core.runtime.triggered.clear()
+    assert not [d for d in m.due_drafts() if d[1] == "gaia-core-discover"]
+    scope = core.cfg.scope.model_dump()
+    settings_svc.save(core.store, core.cfg, "scope", scope, core.admin_principal(), "one more schema")
+    assert m.start_due_drafts() == ["gaia-core-discover"]
+    assert m.start_due_drafts() == []  # once for this choice
+    assert core.runtime.triggered == [("gaia-core-discover", None)]
+
+
+def test_newly_described_tables_get_rules_without_a_button(core) -> None:
+    job_setup(core, "quality")
+    m = AppModel(core, ENGINEER)
+    assert m.start_due_drafts() == ["gaia-dq-draft"]  # the first draft covers every table
+    tables = sorted({r["asset_id"] for r in core.store.select("gaia_column_meanings", {"is_current": True})})
+    core.store.insert(
+        "gaia_dq_rules",
+        [{"rule_id": "r1", "asset_id": tables[0], "version": 1, "is_current": True, "status": "proposed"}],
+    )
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == ["gaia-dq-draft"]
+    assert core.runtime.triggered == [("gaia-dq-draft", {"asset": ",".join(tables[1:])})]
+    assert m.start_due_drafts() == []  # each table is asked for once, rules or not
+
+
+def test_a_failed_job_is_run_again_before_anyone_is_asked(core) -> None:
+    m = AppModel(core, ENGINEER)
+    failed = _run_row(
+        core, "gaia-core-infer-meanings", "failed",
+        error="Traceback ...\nDatabricksError: 429 REQUEST_LIMIT_EXCEEDED", parameters_json='{"asset": "a.b.c"}',
+    )  # fmt: skip
+    assert "busy" in _asked(m)[0]["detail"]  # nobody has looked yet: said in plain words
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == ["gaia-core-infer-meanings"]
+    assert core.runtime.triggered == [("gaia-core-infer-meanings", {"asset": "a.b.c"})]
+    assert _asked(m) == []  # Gaia is on it
+    assert m.start_due_drafts() == []  # one retry per failed run
+    row = core.store.select("gaia_audit_log", {"action": "auto_retry"})
+    assert [(r["entity_id"], r["actor"]) for r in row] == [("gaia-core-infer-meanings", ENGINEER.name)]
+    assert failed["run_id"] in row[0]["after_json"]
+
+
+def test_a_failure_that_a_second_run_cant_fix_isnt_retried(core) -> None:
+    m = AppModel(core, ENGINEER)
+    _run_row(core, "gaia-core-drift", "failed", error="PERMISSION_DENIED: User does not have USE SCHEMA on x")
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == [] and core.runtime.triggered == []
+    (ask,) = _asked(m)
+    assert ask["title"] == "Check for outside changes failed"
+    assert "isn't allowed" in ask["detail"] and "Settings → Grants" in ask["detail"]
+    assert m.start_due_drafts() == []
+    assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1  # recorded once
+
+
+def test_gaia_stops_after_two_tries_and_says_why(core) -> None:
+    m = AppModel(core, ENGINEER)
+    core.runtime.triggered.clear()
+    for _ in range(2):
+        _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+        assert m.start_due_drafts() == ["gaia-core-drift"]
+    _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+    assert m.start_due_drafts() == []
+    assert len(core.runtime.triggered) == 2
+    (ask,) = _asked(m)
+    assert ask["detail"].startswith("Gaia ran it again twice and it still failed.")
+    assert "unexpected shape" in ask["detail"]  # the model's sentence, from the scrubbed error
+    gave_up = core.store.select("gaia_audit_log", {"action": "auto_gave_up"})
+    assert '"source": "model"' in gave_up[0]["after_json"]
+    assert core.store.select("gaia_llm_calls", {"purpose": "job_failure"})
+
+
+def test_jobs_that_build_or_remove_are_never_run_again(core) -> None:
+    from datetime import timedelta
+
+    from gaia.services import items
+
+    m = AppModel(core, ENGINEER)
+    for job in ("gaia-pipe-deploy", "gaia-quality-teardown", "gaia-gov-apply", "gaia-core-setup"):
+        _run_row(core, job, "failed", error="503 TEMPORARILY_UNAVAILABLE")
+    old = _run_row(core, "gaia-core-drift", "failed", error="503 TEMPORARILY_UNAVAILABLE")
+    core.store.update("gaia_runs", {"started_at": items.now() - timedelta(days=3)}, {"run_id": old["run_id"]})
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == [] and core.runtime.triggered == []  # an old failure is left alone too
+
+
+def test_autopilot_can_be_turned_off(core) -> None:
+    job_setup(core, "quality")
+    _run_row(core, "gaia-core-drift", "failed", error="503 TEMPORARILY_UNAVAILABLE")
+    core.cfg.autopilot.enabled = False
+    assert AppModel(core, ENGINEER).start_due_drafts() == []
+    core.cfg.autopilot.enabled, core.cfg.autopilot.retry_failed_jobs = True, False
+    core.runtime.triggered.clear()
+    assert AppModel(core, ENGINEER).start_due_drafts() == ["gaia-dq-draft"]
+
+
+def test_the_publish_job_keeps_things_moving_with_nobody_in_the_app(core) -> None:
+    from gaia.jobs.core import AUTOPILOT_JOB, job_autopilot
+
+    assert job_autopilot(core) is None  # nothing to do: no run is recorded
+    assert not core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})
+    job_setup(core, "quality")
+    _run_row(core, "gaia-core-drift", "failed", error="Read timed out")
+    core.runtime.triggered.clear()
+    did = job_autopilot(core)
+    assert did == {"started": ["gaia-dq-draft"], "retried": ["gaia-core-drift"], "gave_up": []}
+    assert [j for j, _ in core.runtime.triggered] == ["gaia-dq-draft", "gaia-core-drift"]
+    rows = core.store.select("gaia_audit_log", {"action": ["auto_start", "auto_retry"]})
+    assert {r["actor_type"] for r in rows} == {"service"}
+    assert [r["status"] for r in core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})] == ["succeeded"]
+    assert job_autopilot(core) is None

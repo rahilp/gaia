@@ -59,6 +59,9 @@ x-gaia-sp: &sp { service_principal_name: "${var.job_principal}" }   # target cus
 # The job principal applies the schedules saved in the app (D-155): CAN_MANAGE on the scheduled jobs only.
 x-gaia-manage: &manage [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
 
+# The job principal starts drafting jobs itself and runs failed ones again (D-181, D-182).
+x-gaia-run: &run [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
+
 x-gaia-job-params: &jobparams      # lineage parameters every job defines (D-112)
   - { name: requested_by, default: "" }
   - { name: correlation_id, default: "" }
@@ -131,7 +134,8 @@ resources:
       environments: *env
 
     gaia_core_publish:
-      name: gaia-core-publish                 # the app triggers it on approval; also a 15-minute sweep
+      name: gaia-core-publish                 # the app triggers it on approval; also a 15-minute sweep, which
+                                              # then starts any step that is ready and retries failed jobs (D-181)
       parameters: *jobparams
       max_concurrent_runs: 1
       trigger: { periodic: { interval: 15, unit: MINUTES } }
@@ -249,7 +253,7 @@ targets:
         gaia_core_setup: { run_as: *sp }
         gaia_core_schedules: { run_as: *sp }
         gaia_core_discover: { run_as: *sp, permissions: *manage }
-        gaia_core_infer: { run_as: *sp }
+        gaia_core_infer: { run_as: *sp, permissions: *run }   # autopilot runs it again after a failure (D-182)
         gaia_core_publish: { run_as: *sp, permissions: *manage }
         gaia_core_drift: { run_as: *sp, permissions: *manage }
         gaia_core_audit_verify: { run_as: *sp, permissions: *manage }

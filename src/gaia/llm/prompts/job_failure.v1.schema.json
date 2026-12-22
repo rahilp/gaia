@@ -1,0 +1,26 @@
+{
+  "description": "Output of ``job_failure.v1``: why a Gaia job failed, for someone who doesn't read tracebacks.",
+  "properties": {
+    "cause": {
+      "maxLength": 300,
+      "title": "Cause",
+      "type": "string"
+    },
+    "next_step": {
+      "maxLength": 300,
+      "title": "Next Step",
+      "type": "string"
+    },
+    "try_again": {
+      "default": false,
+      "title": "Try Again",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "cause",
+    "next_step"
+  ],
+  "title": "JobFailureExplanation",
+  "type": "object"
+}
