@@ -38,6 +38,7 @@ CORRECT, CLEAN = "correct_rule", "clean_data"
 SUGGESTED, APPLIED, DISMISSED = "suggested", "applied", "dismissed"
 MAX_DISTINCT = 200  # more values than this and the column isn't a list of codes
 MAX_SHOWN = 6
+MAX_NEW = 10
 COMMON_SHARE = 0.005  # a new value on this share of rows is not a typo
 SYSTEMATIC_SHARE = 0.01  # out-of-range or too-long rows on this share mean the rule is behind, not the data
 NUMERIC = ("tinyint", "smallint", "int", "integer", "bigint", "long", "float", "double", "decimal", "numeric")
@@ -119,14 +120,14 @@ def _accepted_values(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, 
     common = max(3, math.ceil(COMMON_SHARE * res.rows_checked))
     if used:
         common = min(common, max(3, min(used)))
-    new = [v for v, n in failing.items() if v not in variants and n >= common]
+    new = [v for v, n in failing.items() if v not in variants and v.strip() and n >= common]
     out: list[Fix] = []
-    if new:
+    if 0 < len(new) <= MAX_NEW:  # more than that and the column isn't the short list the rule thinks it is
         params = {**res.spec.params, "values": [*res.spec.params["values"], *new]}
         after = _tested(g, asset, schema, table, res, params)
         if after is not None:
             rows_new = sum(failing[v] for v in new)
-            left = "the rule then passes" if after == 0 else f"{_n(after, 'row')} would still fail"
+            left = "the rule passes" if after == 0 else f"{_n(after, 'row')} would still fail"
             out.append(
                 Fix(
                     CORRECT,

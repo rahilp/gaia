@@ -72,7 +72,7 @@ def test_a_new_code_many_rows_use_gets_a_corrected_rule_that_was_run_on_the_data
     assert f["kind"] == "correct_rule" and f["before_failed"] == 102 and f["after_failed"] == 0
     assert f["summary"] == (
         "Also accept 'P'. 102 rows use it, too many to be typing mistakes, so it looks like a new code. "
-        "With this the rule then passes."
+        "With this the rule passes."
     )
     assert json.loads(json.loads(f["edits_json"])["params_json"])["values"] == ["A", "I", "F", "P"]
     assert json.loads(f["detail_json"]) == [{"value": "P", "rows": 102}]
