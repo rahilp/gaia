@@ -1,0 +1,15 @@
+# The planted quality issues. `rows` is how many rows `rule` fails; `rule` is one right answer (the tests run
+# it), and any rule type in `catch_with` on the column counts.
+issues:
+  - { id: 1,  asset: gaia_mfg.sap.mara,     column: BRGEW,   issue: "negative weights",                       catch_with: [range], rows: 6, rule: { type: range, params: { min: 0 } } }
+  - { id: 2,  asset: gaia_mfg.sap.mara,     column: MEINS,   issue: "unit XX",                                catch_with: [accepted_values], rows: 8, rule: { type: accepted_values, params: { values: [EA, KG, M] } } }
+  - { id: 3,  asset: gaia_mfg.sap.afko,     column: AUFNR,   issue: "orders extracted twice",                 catch_with: [unique], rows: 28, rule: { type: unique } }
+  - { id: 4,  asset: gaia_mfg.sap.afko,     column: GLTRP,   issue: "planned finish before planned start",    catch_with: [column_comparison, custom_sql], rows: 35, rule: { type: column_comparison, params: { left: GLTRP, op: ">=", right: GSTRP } } }
+  - { id: 5,  asset: gaia_mfg.sap.afko,     column: WERKS,   issue: "plant 9999 doesn't exist",               catch_with: [referential], rows: 40, rule: { type: referential, params: { ref_asset: gaia_mfg.sap.t001w, ref_column: WERKS } } }
+  - { id: 6,  asset: gaia_mfg.sap.afko,     column: IASMG,   issue: "negative scrap",                         catch_with: [range], rows: 20, rule: { type: range, params: { min: 0 } } }
+  - { id: 7,  asset: gaia_mfg.mes.mch_evt,  column: T_OFF,   issue: "stop ends before it starts",             catch_with: [column_comparison, custom_sql], rows: 24, rule: { type: column_comparison, params: { left: T_OFF, op: ">=", right: T_ON } } }
+  - { id: 8,  asset: gaia_mfg.mes.mch_evt,  column: MCH_ID,  issue: "stops with no machine",                  catch_with: [not_null], rows: 18, rule: { type: not_null } }
+  - { id: 9,  asset: gaia_mfg.mes.mch_evt,  column: LOAD_TS, issue: "no load for 4 days",                     catch_with: [freshness], rows: 1, rule: { type: freshness, params: { timestamp_column: LOAD_TS, max_age_hours: 30 } } }
+  - { id: 10, asset: gaia_mfg.qms.insp_lot, column: DEF_QTY, issue: "more defects than samples",              catch_with: [column_comparison, custom_sql], rows: 22, rule: { type: column_comparison, params: { left: DEF_QTY, op: "<=", right: SMP_QTY } } }
+  - { id: 11, asset: gaia_mfg.qms.insp_lot, column: X2_DT,   issue: "inspection dates in the future",         catch_with: [not_future], rows: 26, rule: { type: not_future } }
+  - { id: 12, asset: gaia_mfg.qms.insp_lot, column: MATNR,   issue: "material numbers without leading zeros", catch_with: [pattern, referential, custom_sql], rows: 32, rule: { type: pattern, params: { regex: "^[0-9]{18}$" } } }

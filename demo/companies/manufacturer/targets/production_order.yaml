@@ -1,0 +1,14 @@
+target: production_order
+description: "One row per production order, with the material's English description and the plant."
+columns:
+  - { name: order_number,         type: string, required: true, business_key: true, description: "Production order number" }
+  - { name: material_number,      type: string, required: true, description: "Material number" }
+  - { name: material_description, type: string, description: "Material description in English" }
+  - { name: plant_name,           type: string, description: "Name of the plant" }
+  - { name: planned_quantity,     type: int,    required: true, description: "Planned quantity" }
+  - { name: good_quantity,        type: int,    description: "Good quantity confirmed so far" }
+  - { name: scrap_quantity,       type: int,    description: "Scrap quantity confirmed so far" }
+  - { name: planned_finish_date,  type: date,   required: true, description: "Planned finish date" }
+  - { name: actual_finish_date,   type: date,   description: "Actual finish date; empty while the order is open" }
+  - { name: days_late,            type: int,    description: "Days from the planned finish date to the actual finish date; negative when it finished early" }
+  - { name: order_status,         type: string, description: "created, released, confirmed, technically complete" }

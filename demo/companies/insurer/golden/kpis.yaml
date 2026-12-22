@@ -1,0 +1,18 @@
+kpis:
+  claims_cost:
+    asset: gaia_insurer.clm.clm_hdr
+    variants:
+      - { id: paid_by_paid_date,    expression: "SUM(PD_AMT)",            filter: "CLM_STS = 'P'", time_column: PD_DT,     queries: 28 }
+      - { id: paid_by_service_date, expression: "SUM(PD_AMT)",            filter: "CLM_STS = 'P'", time_column: SVC_FR_DT, queries: 18 }
+      - { id: with_member_share,    expression: "SUM(PD_AMT + MBR_LIAB)", filter: "CLM_STS = 'P'", time_column: PD_DT,     queries: 11 }
+      - { id: every_status,         expression: "SUM(PD_AMT)",                                     time_column: PD_DT,     queries: 7 }
+    differences: "Variants differ on whether cost is dated by paid date or service date, whether the member's share is added, and whether only paid claims count (without the filter, reversed claims are included)."
+    must_mention: [[service], ["member resp", "member liab", "member's share"], [status, every row, reversed]]
+  enrolled_members:
+    asset: gaia_insurer.enr.mbr_elig
+    variants:
+      - { id: active_people,           expression: "COUNT(DISTINCT CONCAT(SBSCR_ID, DEP_SEQ))", filter: "ELIG_STS = 'A'",         queries: 16 }
+      - { id: active_or_cobra_people,  expression: "COUNT(DISTINCT CONCAT(SBSCR_ID, DEP_SEQ))", filter: "ELIG_STS IN ('A', 'C')", queries: 9 }
+      - { id: active_subscribers_only, expression: "COUNT(DISTINCT SBSCR_ID)",                  filter: "ELIG_STS = 'A'",         queries: 6 }
+    differences: "One variant also counts COBRA (C) members; another counts subscribers, leaving out their dependents."
+    must_mention: [["'c'", cobra], [dependent, subscriber]]

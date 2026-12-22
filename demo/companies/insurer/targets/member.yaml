@@ -1,0 +1,14 @@
+target: member
+description: "One row per covered person, with their plan."
+grain: one row per subscriber and dependent number
+columns:
+  - { name: subscriber_id,    type: string, required: true, business_key: true, description: "Subscriber ID" }
+  - { name: dependent_number, type: string, required: true, business_key: true, description: "Dependent number; 01 is the subscriber" }
+  - { name: first_name,       type: string, required: true, description: "Member first name" }
+  - { name: last_name,        type: string, required: true, description: "Member last name" }
+  - { name: birth_date,       type: date,   description: "Member birth date" }
+  - { name: coverage_start,   type: date,   required: true, description: "Date the coverage starts" }
+  - { name: coverage_end,     type: date,   description: "Date the coverage ends; empty while the coverage is open" }
+  - { name: coverage_status,  type: string, description: "active, terminated, cobra" }
+  - { name: plan_name,        type: string, description: "Name of the health plan" }
+  - { name: metal_level,      type: string, description: "Metal level of the plan" }

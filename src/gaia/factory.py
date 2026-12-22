@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -156,7 +157,9 @@ def build_local(
         platform_path = (
             ":memory:" if str(state_path) == ":memory:" else Path(state_path).with_suffix(".uc.db")
         )
-    engine = LocalSparkEngine(data_dir)
+    manifest = Path(data_dir) / "manifest.json"  # which company's data this is
+    catalog = json.loads(manifest.read_text()).get("catalog") if manifest.exists() else None
+    engine = LocalSparkEngine(data_dir, catalog or "gaia_demo")
     platform = LocalPlatform(data_dir, platform_path)
     store = SQLiteStateStore(state_path)
     file_cfg, cfg = cfg, settings.effective(cfg, store)

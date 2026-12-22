@@ -1,0 +1,11 @@
+target: store_sale
+description: "One row per store sales ticket, with its store."
+columns:
+  - { name: ticket_number,  type: string, required: true, business_key: true, description: "Sales ticket number" }
+  - { name: sale_date,      type: date,   required: true, description: "Business date of the sale" }
+  - { name: store_name,     type: string, description: "Name of the store" }
+  - { name: district_code,  type: string, description: "District of the store" }
+  - { name: gross_amount,   type: double, required: true, description: "Sales amount before discounts and returns" }
+  - { name: net_amount,     type: double, required: true, description: "Sales amount minus the discount amount and the return amount" }
+  - { name: loyalty_number, type: string, description: "Loyalty number of the shopper; empty when they gave none" }
+  - { name: tender_type,    type: string, description: "cash, card, gift card, mobile" }

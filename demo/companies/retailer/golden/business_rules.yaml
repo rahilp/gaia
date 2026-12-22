@@ -1,0 +1,3 @@
+# What drafting should find in the query history.
+from_query_history:
+  - { column: gaia_retail.web.orders.is_test, sql_contains: "= false", min_queries: 3 }

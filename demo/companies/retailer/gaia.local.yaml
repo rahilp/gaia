@@ -1,0 +1,31 @@
+# Fern & Field Home: local practice configuration (SQLite state, local Spark, fake model). See demo/companies/README.md.
+platform: databricks
+adapter: local
+state: { catalog: local, schema: gaia }
+scope:
+  include: ["gaia_retail.web.*", "gaia_retail.stores.*", "gaia_retail.merch.*"]
+  exclude: ["*.tmp_*", "*._*"]
+context: { query_history_days: 90, lineage_hops: 1 }
+profile: { max_rows: 5000000, top_k_values: 20 }
+llm:
+  backend: fake
+  max_columns_per_call: 60
+  max_tokens_per_run: 2000000
+  max_tokens_per_month: 20000000
+mapping: { target_schema: gaia_retail.curated, write_mode: table }
+semantics: { metric_view_schema: gaia_retail.metrics }
+pipelines: { dev_schema: gaia_retail.curated, prod_schema: gaia_retail.curated_prod, monthly_cost_alert: 300 }
+privacy: { send_samples: true, max_sample_values: 20, mask_pii: true, honor_platform_pii_tags: [pii, sensitive, phi] }
+review: { high_confidence: 0.85, owner_threshold: 0.5, close_alternative_gap: 0.15, bulk_approve_min_confidence: 0.9 }
+publish: { mode: auto_on_approve, comment_template: "{business_name}: {description}", write_tags: false }
+ownership:
+  domains:
+    - { name: Web shop, tables: ["gaia_retail.web.*"], owner: "Theo Marsh, VP Ecommerce", owner_email: "theo.marsh@fernandfield.example", stewards: ["ecommerce-stewards@fernandfield.example"] }
+    - { name: Stores, tables: ["gaia_retail.stores.*"], owner: "Ines Duarte, VP Stores", owner_email: "ines.duarte@fernandfield.example", stewards: ["store-stewards@fernandfield.example"] }
+    - { name: Merchandising, tables: ["gaia_retail.merch.*"], owner: "Kofi Mensah, Merchandising Director", owner_email: "kofi.mensah@fernandfield.example", stewards: ["merch-stewards@fernandfield.example"] }
+roles:
+  - { principal: "gaia-admin@insightglobal.example", role: admin, scope: "*" }
+  - { principal: "data-engineers@fernandfield.example", role: engineer, scope: "*" }
+  - { principal: "ecommerce-stewards@fernandfield.example", role: owner, scope: "gaia_retail.web.*" }
+  - { principal: "store-stewards@fernandfield.example", role: owner, scope: "gaia_retail.stores.*" }
+  - { principal: "merch-stewards@fernandfield.example", role: owner, scope: "gaia_retail.merch.*" }

@@ -1,0 +1,17 @@
+kpis:
+  downtime_minutes:
+    asset: gaia_mfg.mes.mch_evt
+    variants:
+      - { id: every_stop,         expression: "SUM(DUR_MIN)",                          time_column: T_ON, queries: 24 }
+      - { id: unplanned_only,     expression: "SUM(DUR_MIN)", filter: "RSN_GRP = 'U'", time_column: T_ON, queries: 15 }
+      - { id: over_five_minutes,  expression: "SUM(DUR_MIN)", filter: "DUR_MIN > 5",   time_column: T_ON, queries: 7 }
+    differences: "One variant counts only unplanned stops (reason group U); another leaves out stops of five minutes or less."
+    must_mention: [["'u'", unplanned, reason group], ["> 5", five minutes, 5 minutes]]
+  production_yield:
+    asset: gaia_mfg.sap.afko
+    variants:
+      - { id: good_over_planned,  expression: "SUM(IGMNG) / SUM(GAMNG)",         filter: "STTXT IN ('CNF', 'TECO')", time_column: GLTRI, queries: 19 }
+      - { id: good_over_produced, expression: "SUM(IGMNG) / SUM(IGMNG + IASMG)", filter: "STTXT IN ('CNF', 'TECO')", time_column: GLTRI, queries: 11 }
+      - { id: unfinished_too,     expression: "SUM(IGMNG) / SUM(GAMNG)",                                             time_column: GSTRP, queries: 6 }
+    differences: "Variants divide good quantity by planned quantity or by good plus scrap; one also counts unfinished orders and dates them by planned start."
+    must_mention: [[scrap], [start], [status, unfinished, every row]]

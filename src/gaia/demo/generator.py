@@ -485,10 +485,13 @@ def build_erp2(ds: Dataset, as_of: date, seed: int, *, erp_cust: list[str], erp_
     ds.add("erp2.ord_line", {c: (t, [x[c] for x in lines]) for c, t in ltypes.items()})
 
 
-def build_queries(as_of: date, seed: int = 42, catalog: str = CATALOG) -> list[dict[str, str]]:
+def planted_queries(
+    templates: list[tuple[int, str]], analysts: list[str], as_of: date, seed: int, catalog: str
+) -> list[dict[str, str]]:
+    """Each template, run as often as it says, by random analysts over the last 60 days."""
     rng = random.Random(seed + 1)
     out = []
-    for count, tpl in QUERY_TEMPLATES:
+    for count, tpl in templates:
         for _ in range(count):
             d = (as_of - timedelta(days=rng.randint(30, 365))).isoformat()
             ts = datetime(as_of.year, as_of.month, as_of.day, tzinfo=UTC) - timedelta(
@@ -497,12 +500,16 @@ def build_queries(as_of: date, seed: int = 42, catalog: str = CATALOG) -> list[d
             out.append(
                 {
                     "statement_text": tpl.format(c=catalog, d=d),
-                    "executed_by": rng.choice(ANALYSTS),
+                    "executed_by": rng.choice(analysts),
                     "start_time": ts.isoformat(),
                 }
             )
     out.sort(key=lambda q: q["start_time"])
     return out
+
+
+def build_queries(as_of: date, seed: int = 42, catalog: str = CATALOG) -> list[dict[str, str]]:
+    return planted_queries(QUERY_TEMPLATES, ANALYSTS, as_of, seed, catalog)
 
 
 def build_lineage(catalog: str = CATALOG) -> dict[str, Any]:
@@ -602,9 +609,16 @@ def main() -> None:
     ap.add_argument("--out", default="demo/data")
     ap.add_argument("--as-of", default=date.today().isoformat())
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--company", default="", help="insurer, retailer or manufacturer instead of Crunchy Fit")
     args = ap.parse_args()
     as_of = date.fromisoformat(args.as_of)
     out = Path(args.out)
+    if args.company:
+        from gaia.demo.companies import company
+
+        c = company(args.company)
+        print(f"wrote {len(c.write(out, as_of, args.seed).tables)} {c.name} tables to {out} (as of {as_of})")
+        return
     ds = build(as_of, args.seed)
     write(ds, out, as_of, args.seed)
     print(f"wrote {len(ds.tables)} tables to {out} (as of {as_of})")

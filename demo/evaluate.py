@@ -44,17 +44,17 @@ class MeaningScore:
         }
 
 
-def load_golden_meanings() -> dict[str, dict[str, Any]]:
-    data: dict[str, dict[str, Any]] = yaml.safe_load((GOLDEN / "meanings.yaml").read_text())
+def load_golden_meanings(golden: Path = GOLDEN) -> dict[str, dict[str, Any]]:
+    data: dict[str, dict[str, Any]] = yaml.safe_load((golden / "meanings.yaml").read_text())
     return data
 
 
-def score_meanings(rows: list[dict[str, Any]]) -> MeaningScore:
+def score_meanings(rows: list[dict[str, Any]], *, golden: Path = GOLDEN) -> MeaningScore:
     """``rows`` are the *first AI proposal* (or current row) per column from gaia_column_meanings."""
-    golden = load_golden_meanings()
+    expected = load_golden_meanings(golden)
     by_key = {f"{r['asset_id']}.{r['column_name']}".lower(): r for r in rows}
     s = MeaningScore()
-    for asset, cols in golden.items():
+    for asset, cols in expected.items():
         for col, g in cols.items():
             s.total += 1
             key = f"{asset}.{col}".lower()
@@ -96,12 +96,12 @@ def _rule_columns(r: dict[str, Any]) -> set[str]:
     return {str(c).lower() for c in cols if c}
 
 
-def score_issues(rule_rows: list[dict[str, Any]]) -> IssueScore:
+def score_issues(rule_rows: list[dict[str, Any]], *, golden: Path = GOLDEN) -> IssueScore:
     """Quality 9.9 #1: a planted issue counts as caught when a current rule of a `catch_with` type covers
     its column and the rule's dry run found failing rows."""
-    golden = yaml.safe_load((GOLDEN / "issues.yaml").read_text())
+    expected = yaml.safe_load((golden / "issues.yaml").read_text())
     score = IssueScore()
-    for issue in golden["issues"]:
+    for issue in expected["issues"]:
         score.total += 1
         hit = [
             r
@@ -145,18 +145,26 @@ class MappingScore:
         }
 
 
-def load_golden_mapping() -> dict[str, Any]:
-    return dict(yaml.safe_load((GOLDEN / "mapping.yaml").read_text())["targets"])
+def load_golden_mapping(golden: Path = GOLDEN) -> dict[str, Any]:
+    return dict(yaml.safe_load((golden / "mapping.yaml").read_text())["targets"])
 
 
-def score_mappings(rows: list[dict[str, Any]], required: dict[str, set[str]] | None = None) -> MappingScore:
+def _one_of(v: Any) -> list[Any]:
+    """A golden answer, or a list of answers that are all right."""
+    return v if isinstance(v, list) else [v]
+
+
+def score_mappings(
+    rows: list[dict[str, Any]], required: dict[str, set[str]] | None = None, *, golden: Path = GOLDEN
+) -> MappingScore:
     """10.7 #1: a proposal counts as accepted without edit when its sources and transform type match the
-    golden file and, where the golden file gives an expression, the expression matches too.
+    golden file and, where the golden file gives an expression, the expression matches too. ``transform`` and
+    ``expr`` may each list several right answers.
     ``required`` (target -> column names) adds the check that every required column is mapped or flagged."""
-    golden = load_golden_mapping()
+    expected = load_golden_mapping(golden)
     by_key = {(str(r["target_entity"]).lower(), str(r["target_column"]).lower()): r for r in rows}
     score = MappingScore()
-    for target, spec in golden.items():
+    for target, spec in expected.items():
         for col, want in spec["columns"].items():
             score.total += 1
             key = f"{target}.{col}"
@@ -165,12 +173,11 @@ def score_mappings(rows: list[dict[str, Any]], required: dict[str, set[str]] | N
                 score.mismatched.append(f"{key}: no proposal")
                 continue
             got_src = {s.lower() for s in json.loads(r.get("source_refs_json") or "[]")}
-            ok = (
-                got_src == {s.lower() for s in want["sources"]}
-                and r.get("transform_type") == want["transform"]
+            ok = got_src == {s.lower() for s in want["sources"]} and r.get("transform_type") in _one_of(
+                want["transform"]
             )
             if ok and want.get("expr"):
-                ok = _norm_expr(r.get("transform_expr")) == _norm_expr(want["expr"])
+                ok = _norm_expr(r.get("transform_expr")) in {_norm_expr(e) for e in _one_of(want["expr"])}
             if ok:
                 score.matched.append(key)
             else:
@@ -188,12 +195,14 @@ def score_mappings(rows: list[dict[str, Any]], required: dict[str, set[str]] | N
     return score
 
 
-def score_ref_tables(tables: list[dict[str, Any]], values: list[dict[str, Any]]) -> list[str]:
+def score_ref_tables(
+    tables: list[dict[str, Any]], values: list[dict[str, Any]], *, golden: Path = GOLDEN
+) -> list[str]:
     """Reference tables in the golden file: each exists with its default and translations. Returns
     mismatches (empty when all match)."""
     out: list[str] = []
     head = {str(t["ref_table_id"]): t for t in tables}
-    for target, spec in load_golden_mapping().items():
+    for target, spec in load_golden_mapping(golden).items():
         for col, want in spec["columns"].items():
             ref = want.get("ref_table")
             if not ref:
@@ -223,11 +232,12 @@ class JoinScore:
         return {"total": self.total, "found": len(self.found), "missed": self.missed}
 
 
-def score_joins(rows: list[dict[str, Any]], tolerance: float = 0.05) -> JoinScore:
-    """10.7 #2: each golden join is proposed on the same key columns, with a match rate within 5 points."""
-    golden = load_golden_mapping()
+def score_joins(rows: list[dict[str, Any]], tolerance: float = 0.05, *, golden: Path = GOLDEN) -> JoinScore:
+    """10.7 #2: each golden join is proposed on the same key columns, with a match rate within 5 points.
+    ``also_on`` lists the other column pairs of a composite key; they must be in the condition too."""
+    expected = load_golden_mapping(golden)
     score = JoinScore()
-    for target, spec in golden.items():
+    for target, spec in expected.items():
         for j in spec.get("joins") or []:
             score.total += 1
             la, lc = j["left"].rsplit(".", 1)
@@ -239,7 +249,8 @@ def score_joins(rows: list[dict[str, Any]], tolerance: float = 0.05) -> JoinScor
                     continue
                 assets = {str(r["left_asset"]).lower(), str(r["right_asset"]).lower()}
                 cond = _norm_expr(r.get("condition_sql"))
-                if assets == {la.lower(), ra.lower()} and _norm(lc) in cond and _norm(rc) in cond:
+                keys = [lc, rc, *(c for pair in j.get("also_on") or [] for c in pair)]
+                if assets == {la.lower(), ra.lower()} and all(_norm(c) in cond for c in keys):
                     hit = r
                     break
             if hit is None:
@@ -277,12 +288,12 @@ class KPIScore:
         }
 
 
-def score_kpis(candidate_rows: list[dict[str, Any]]) -> KPIScore:
+def score_kpis(candidate_rows: list[dict[str, Any]], *, golden: Path = GOLDEN) -> KPIScore:
     """11.8 #1: a planted variant is found when a candidate has a variant with the same expression, filter
     and time column. 11.8 #2: the candidate's diff summary names every planted difference (rubric words)."""
-    golden = yaml.safe_load((GOLDEN / "kpis.yaml").read_text())["kpis"]
+    expected = yaml.safe_load((golden / "kpis.yaml").read_text())["kpis"]
     score = KPIScore()
-    for kpi, spec in golden.items():
+    for kpi, spec in expected.items():
         holder = None
         for want in spec["variants"]:
             score.total_variants += 1
@@ -290,7 +301,7 @@ def score_kpis(candidate_rows: list[dict[str, Any]]) -> KPIScore:
             for c in candidate_rows:
                 for v in json.loads(c.get("variants_json") or "[]"):
                     same_expr = _norm_expr(v["expression"]) == _norm_expr(want["expression"])
-                    want_f = [want["filter"]] if want.get("filter") else []
+                    want_f = _one_of(want["filter"]) if want.get("filter") else []
                     same_filter = sorted(_norm_expr(f) for f in v["filters"]) == sorted(
                         _norm_expr(f) for f in want_f
                     )
