@@ -482,6 +482,16 @@ class JobSchedule(BaseModel):
         return v
 
 
+class AutopilotConfig(BaseModel):
+    """What Gaia does without being asked (D-181, D-182). Drafts and checks only: nothing here approves,
+    builds, deploys or publishes."""
+
+    enabled: bool = True  # start each drafting step as soon as its inputs are ready
+    retry_failed_jobs: bool = True  # run a failed drafting or checking job again before asking a person
+    max_retries_per_day: int = Field(default=2, ge=0, le=5)  # per job
+    explain_failures: bool = True  # ask the model to say an unrecognised failure in plain words
+
+
 class NotificationsConfig(BaseModel):
     """Job failure emails (D-155): set on every GAIA job when schedules are applied."""
 
@@ -522,6 +532,7 @@ class GaiaConfig(BaseModel):
     logs: LogsConfig = Field(default_factory=LogsConfig)
     schedules: dict[str, JobSchedule] = Field(default_factory=dict)  # job name -> saved schedule (D-155)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+    autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -646,6 +657,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "logs": {"level", "console_level"},
     "schedules": None,
     "notifications": {"failure_emails"},
+    "autopilot": None,
 }
 # Audit keys that change what the nightly check reports: each change is announced (D-155).
 SENSITIVE_AUDIT_KEYS = ("known_principals", "reconcile_since")

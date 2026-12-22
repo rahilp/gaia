@@ -299,5 +299,7 @@ targets:
           permissions: [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
         gaia_pipe_drift:
           permissions: [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
+        gaia_pipe_draft:              # autopilot starts it once the code is approved (D-181)
+          permissions: [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

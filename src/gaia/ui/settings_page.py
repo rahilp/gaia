@@ -1240,6 +1240,25 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     except Exception as x:
         st.error(ui._err(x))
         return
+    ap = d.cfg.autopilot
+    with st.container(key="panel_set_autopilot"):
+        title("On its own")
+        d.put(
+            "autopilot",
+            enabled=switch(
+                "Start the next step when it's ready",
+                ap.enabled,
+                "sch_auto",
+                "Gaia finds newly chosen tables, drafts rules, looks for KPIs and writes code without waiting "
+                "for a button. It only drafts and checks. People still approve.",
+            ),
+            retry_failed_jobs=switch(
+                "Run a failed job again before asking anyone",
+                ap.retry_failed_jobs,
+                "sch_retry",
+                "At most twice a day for each job, and never for a job that builds, releases or changes access.",
+            ),
+        )
     jobs = got["jobs"]
     now = {r["job"]: _schedule_now(r) for r in jobs}
     zones = [now[r["job"]]["timezone"] for r in jobs if r["kind"] == "cron"]
@@ -1266,6 +1285,8 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             changed[job] = v
 
     def apply(note: str) -> bool:
+        if not changed:  # only the switches above changed: no job's schedule needs applying
+            return True
         try:
             with st.spinner("Applying…"):
                 run = m.save_schedules(changed, note)
@@ -1743,6 +1764,7 @@ SECTION = {
     "notifications": "Job failure emails",
     "ownership": "Business owners",
     "schedules": "Schedules",
+    "autopilot": "On its own",
     "module": "Modules",
 }
 FIELDS = {
@@ -1768,6 +1790,10 @@ FIELDS = {
     ("databricks", "app_url"): "Link to Gaia in messages",
     ("quality", "notify_webhook"): "Problem webhook",
     ("notifications", "failure_emails"): "Email when a job fails",
+    ("autopilot", "enabled"): "Start the next step when it's ready",
+    ("autopilot", "retry_failed_jobs"): "Run a failed job again before asking anyone",
+    ("autopilot", "max_retries_per_day"): "Most automatic retries of a job in a day",
+    ("autopilot", "explain_failures"): "Let the model explain a failed job",
     ("ownership", "domains"): "Areas and their owners",
     ("governance", "policy_schema"): "Where mask functions live",
 }

@@ -345,6 +345,19 @@ def test_schedules_tab_saves_and_starts_the_apply_job(app_env, monkeypatch) -> N
     assert svc.saved(app_env.store)["schedules"]["gaia-core-discover"]["paused"] is True
 
 
+def test_schedules_tab_turns_autopilot_off(app_env, monkeypatch) -> None:
+    at = _settings_app(app_env, "schedules")
+    calls = _spy(monkeypatch, "trigger_job")
+    assert _live().cfg.autopilot.enabled
+    at.toggle(key="sch_auto").set_value(False).run()
+    at.button(key="save_schedules").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert svc.saved(app_env.store)["autopilot"] == {"enabled": False}
+    assert not _live().cfg.autopilot.enabled
+    assert calls == []  # no schedule changed, so nothing is applied
+
+
 def _spy(monkeypatch, method: str) -> list[tuple]:
     """Every call to a runtime method. Saving reloads the app, so a new runtime replaces the old one."""
     seen: list[tuple] = []

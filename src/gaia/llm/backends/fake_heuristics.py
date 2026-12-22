@@ -347,6 +347,17 @@ def dq_rule_draft(ctx: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def job_failure(ctx: dict[str, Any]) -> dict[str, Any]:
+    """The last line of the error, said plainly: enough to show where the model's words end up."""
+    lines = [x.strip() for x in str(ctx.get("error") or "").splitlines() if x.strip()]
+    last = lines[-1] if lines else "no error text was kept"
+    return {
+        "cause": f"The job stopped with: {last[:200]}",
+        "next_step": "An engineer opens Jobs, reads the full error and runs the job again once it's fixed.",
+        "try_again": False,
+    }
+
+
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, row_filter_draft, row_filters
@@ -378,6 +389,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "dq_rule_draft": dq_rule_draft,
         "intent": intent,
         "target_draft": target_draft,
+        "job_failure": job_failure,
     }
 
 

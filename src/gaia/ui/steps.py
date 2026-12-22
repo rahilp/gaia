@@ -166,7 +166,7 @@ def side_job(
         if run:
             bits.append(f"Last run {ui._near(run.get('started_at'))}")
         meta("<br>".join(e(x) for x in bits))
-        _went_wrong(run)
+        _went_wrong(run, m)
 
 
 def last_run(m: AppModel, job: str, where: Any) -> None:
@@ -182,12 +182,13 @@ def last_run(m: AppModel, job: str, where: Any) -> None:
         unsafe_allow_html=True,
         width="content",
     )
-    _went_wrong(run)
+    _went_wrong(run, m)
 
 
-def _went_wrong(run: dict[str, Any] | None) -> None:
+def _went_wrong(run: dict[str, Any] | None, m: AppModel | None = None) -> None:
     if run and run["status"] == "failed" and run.get("error"):
-        with st.expander("What went wrong"):
+        meta(e(ui.why_failed(run, m)))
+        with st.expander("The full error"):
             st.code(ui._err(str(run["error"]))[-1500:], language=None, wrap_lines=True)
 
 

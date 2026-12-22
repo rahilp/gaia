@@ -118,6 +118,14 @@ class IncidentExplanation(BaseModel):
     proposed_rule: RuleSpec | None = None
 
 
+class JobFailureExplanation(BaseModel):
+    """Output of ``job_failure.v1``: why a Gaia job failed, for someone who doesn't read tracebacks."""
+
+    cause: str = Field(max_length=300)
+    next_step: str = Field(max_length=300)
+    try_again: bool = False  # running the job again unchanged may work
+
+
 class KPIFormulaResponse(BaseModel):
     """Output of ``kpi_formula.v1``: a BI measure formula as one Spark SQL aggregate, or ``supported=false``."""
 
