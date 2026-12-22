@@ -98,7 +98,7 @@ be added later without touching it. A test enforces this.
 ## Data and model calls
 
 - GAIA runs inside the customer's workspace; model calls go only to the model serving endpoints set at install
-  (`llm.chat_endpoint`, `llm.embed_endpoint`; an admin can change them in Settings → AI & privacy, audited). Customers list those endpoints and where they
+  (`llm.chat_endpoint`, `llm.embed_endpoint`; an admin can change them in Settings → Models and budget, audited). Customers list those endpoints and where they
   are hosted for their security review.
 - Before any model call, values in PII-tagged or personal-looking columns (names, addresses, emails,
   phones, ZIP, city) and values that look like emails, phones, SSNs or card numbers are replaced by their

@@ -17,7 +17,7 @@ NEXT_STEPS = [
     "**Settings → Modules**: turn on Quality, Mapping, KPIs, Pipelines and Governance as you need them.",
     "**Settings**: check scope, models and budgets, then **Test connection** on the model endpoints.",
     "**Settings → Roles**: add your engineers and table owners (a reason is required).",
-    "**Settings → Alerts**: **Set value…** stores a webhook URL in the secret scope; Gaia keeps only the reference.",
+    "**Settings → Alerts**: paste a webhook URL and save. Gaia stores it in the secret scope and keeps only the reference.",
     "**Run → Find and describe tables**: the first discovery (it also runs nightly at 02:30 UTC).",
     "**To review**: engineers approve confident drafts; owners answer their own.",
 ]

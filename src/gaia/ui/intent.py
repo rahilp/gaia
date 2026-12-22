@@ -440,6 +440,14 @@ def _scope_line(plan: Plan) -> str:
     return f"Covers {n} table{'s' if n != 1 else ''}" + (" (too many to list)" if plan.summary_only else "")
 
 
+def _next_for(plan: Plan, roles: set[str]) -> PlanStep | None:
+    """The first step this person can do now, a review that waits for a yes included."""
+    mine = (
+        s for s in plan.steps if s.action and can_do(s, roles) and s.state in ("ready", "needs", "waiting")
+    )
+    return next(mine, None) or plan.next_step()
+
+
 def _step_row(m: AppModel, plan: Plan, s: PlanStep, n: int, roles: set[str], pages: dict[str, Any]) -> None:
     """One step: its number, what it is, who does it, and the one button that starts it."""
     nxt = s is _next_for(plan, roles)

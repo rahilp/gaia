@@ -87,7 +87,13 @@ def test_undo_puts_back_the_text_published_before(g, admin) -> None:
         g.store,
         "column_meaning",
         cur,
-        {**cur, "status": "proposed", "description": "A newer draft.", "published_hash": None, "reviewer": None},
+        {
+            **cur,
+            "status": "proposed",
+            "description": "A newer draft.",
+            "published_hash": None,
+            "reviewer": None,
+        },
         actor="ai",
         actor_type="ai",
         action="propose",
@@ -115,7 +121,9 @@ def test_undo_is_only_for_your_own_fresh_decision(g, admin) -> None:
     viewer = AppModel(g, Actor(name="viewer@crunchyfit.example"))
     assert viewer.undo_decisions([key])["undone"] == 0
     g.store.update(
-        "gaia_column_meanings", {"reviewed_at": items.now() - timedelta(hours=2)}, {"meaning_id": d["meaning_id"]}
+        "gaia_column_meanings",
+        {"reviewed_at": items.now() - timedelta(hours=2)},
+        {"meaning_id": d["meaning_id"]},
     )
     assert "a while ago" in admin.undo_decisions([key])["kept"][0]
     assert _live(g, d)

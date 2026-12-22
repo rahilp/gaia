@@ -232,7 +232,7 @@ Open the app URL from the summary. Then:
    answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
    Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
-4. **Settings → Alerts**: **Set value…** next to each webhook stores the URL in Databricks secrets
+4. **Settings → Alerts**: paste each webhook's address and save. Gaia stores it in Databricks secrets
    (scope `gaia`); GAIA keeps only the reference and never shows the value again.
 5. **Jobs → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.
 6. **To review**: engineers approve the confident drafts, owners answer their own. Approved column
@@ -249,13 +249,13 @@ Settings → Modules. The archive volume grant file stays an admin to-do until t
 |---|---|
 | Turn a module on or off | Settings → Modules (removing pauses its jobs; its job definitions stay deployed) |
 | Apply new code after `make upgrade` | Settings → Updates → Apply update (also shown on Home for admins) |
-| Set a webhook, Power BI, Tableau or Git token | Settings → the field's **Set value…** |
-| Change when jobs run, or pause one | Settings → Schedules → Schedules |
-| Email people when a job fails | Settings → Alerts → Job failure emails |
+| Set a webhook, Power BI, Tableau or Git token | A webhook: Settings → Alerts. The others: Settings → Modules, **Set value…** beside the field |
+| Change when jobs run, or pause one | Settings → Schedules |
+| Email people when a job fails | Settings → Alerts → Email when a job fails |
 | Grants (with REVOKEs for governed mode) | Settings → Grants (copy into the SQL editor; GAIA runs nothing) |
 | Keep Delta history longer than 6 years | Settings → Audit and logs (SQL to copy) |
-| Check the audit log or archive now, accept a finding | Audit → Integrity |
-| Check archive files, download all evidence | Audit → Integrity → Check files; Audit → Download everything (zip) |
+| Check the audit log or archive now, accept a finding | Audit → Is the log intact? |
+| Check archive files, download all evidence | Audit → Is the log intact? → Check files; Audit → Download everything |
 
 All later setting changes happen in the app, versioned, with no redeploy; `gaia.yaml` stays the install
 default. The [user guide](USER_GUIDE.md) (also on the app's **Help** page) covers day-to-day use.
@@ -392,8 +392,8 @@ customer's admin drops them, which a legal hold and the 6-year retention may for
 | "answers changed; rerun with --restart" | You edited the answers mid-install: `make install ANSWERS=... ARGS=--restart` (steps are safe to repeat). |
 | The app says PERMISSION_DENIED | The admin hasn't run `grants-1.sql` with the app's lines, or ran an older copy. |
 | "Couldn't start" on a Run button | The module was deployed without `app_principal`. Run `make upgrade` once. |
-| The summary lists a `secrets-scope.sh` to-do | Secret scope creation is restricted here. A workspace admin runs the file; then **Set value…** works in the app. |
-| Settings → Schedules → Schedules says a job couldn't change | The job principal lacks CAN MANAGE on that job (customer_sp). Run `make upgrade` once so the bundles grant it. |
+| The summary lists a `secrets-scope.sh` to-do | Secret scope creation is restricted here. A workspace admin runs the file; then saving a webhook or a token works in the app. |
+| Settings → Schedules says a job couldn't change | The job principal lacks CAN MANAGE on that job (customer_sp). Run `make upgrade` once so the bundles grant it. |
 | "Project saved, but GAIA couldn't start proposing" | The Mapping bundle isn't deployed, or was deployed without `app_principal`. |
 | The mapping form says GAIA doesn't know where to create tables | Set **Settings → Modules → Mapping → Write mapped tables to** (`catalog.schema`). |
 | No column meanings after discovery | Check the job's run on the app's Jobs page, then **Settings → Tables**. |
