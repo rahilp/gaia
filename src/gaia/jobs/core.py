@@ -305,7 +305,14 @@ def job_infer(g: Gaia, *, force: bool = False, assets: list[str] | None = None) 
 
 
 def job_publish(g: Gaia) -> Any:
-    return run_job(g, "core", "gaia-core-publish", lambda _rid: publish_pending(g))
+    def work(rid: str) -> Any:
+        from gaia.services.semantics.kpifix import fix_failed
+
+        stats = publish_pending(g)
+        fix_failed(g, stats, rid)
+        return stats
+
+    return run_job(g, "core", "gaia-core-publish", work)
 
 
 def job_drift(g: Gaia) -> Any:

@@ -502,6 +502,8 @@ WRITE_ACTIONS = frozenset(
         "create_mapping_project",
         "propose_project",
         "fix_kpi",
+        "find_kpi_fix",
+        "accept_kpi_fix",
         "withdraw_kpi",
         "define_kpi",
         "certify",
@@ -588,6 +590,7 @@ READ_ACTIONS = frozenset(
         "is_admin",
         "item",
         "item_counts",
+        "code_fixes",
         "job_principal",
         "kpi_columns",
         "kpi_dims",
@@ -1330,9 +1333,28 @@ class AppModel:
             )
             return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
         edits = self._unlocked(item_type, item_id, edits)
-        return self.review.approve(
+        before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
+        out = self.review.approve(
             item_type, item_id, self.actor, note=note, edits=edits or None, on_behalf=ob
         )
+        if before is not None:
+            self._regenerate(before)
+        return out
+
+    def _regenerate(self, mapping: Row) -> None:
+        """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
+        from gaia.services.mapping.codegen import is_code_fix
+
+        pid = str(mapping["project_id"])
+        if not is_code_fix(mapping) or not self.can_run_jobs():
+            return
+        rows = self.g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
+        if any(is_code_fix(r) for r in rows):
+            return
+        try:
+            self.generate_code(pid)
+        except Exception as e:  # the approval stands; "Generate code" does the same by hand
+            log.warning("couldn't start code generation for %s: %s", pid, e)
 
     def _unlocked(self, item_type: str, item_id: str, edits: Row | None) -> Row | None:
         """Refuse edits to fields the page showed masked or redacted: saving them would store the masks as
@@ -2050,6 +2072,13 @@ class AppModel:
     def generate_code(self, project_id: str | None = None) -> str | None:
         return self.start_job("gaia-map-codegen", {"project": project_id} if project_id else None)
 
+    def code_fixes(self, project_id: str) -> list[Row]:
+        """Mappings Gaia changed because the generated code failed a check, waiting for approval."""
+        from gaia.services.mapping.codegen import is_code_fix
+
+        rows = self.g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+        return [r for r in rows if is_code_fix(r)]
+
     def set_project_archived(self, project_id: str, archived: bool) -> int:
         from gaia.services.mapping.project import set_project_status
 
@@ -2348,6 +2377,8 @@ class AppModel:
 
     def kpi_publishing(self, kpis: list[Row] | None = None) -> dict[str, Any]:
         """Where each certified KPI stands on its way to the catalog."""
+        from gaia.services.semantics.kpifix import repairable, stored_fix
+
         if kpis is None:
             kpis = self.g.store.select("gaia_kpis", {"is_current": True})
         approved = [k for k in kpis if k["status"] == "approved"]
@@ -2368,7 +2399,13 @@ class AppModel:
         return {
             "waiting": [k for k in approved if not k.get("publish_error")],
             "failed": [
-                {**k, "reason": publish_reason(str(k["publish_error"])), "dims": self.kpi_dims(k)}
+                {
+                    **k,
+                    "reason": publish_reason(str(k["publish_error"])),
+                    "dims": self.kpi_dims(k),
+                    "fix": stored_fix(k),
+                    "repairable": repairable(k),
+                }
                 for k in approved
                 if k.get("publish_error")
             ],
@@ -2406,6 +2443,35 @@ class AppModel:
             c: f"{names[c.lower()]} ({c})" if names.get(c.lower()) else c
             for c in sorted(measure_columns(self.g, asset))
         }
+
+    def find_kpi_fix(self, kpi_id: str) -> Row:
+        """Gaia looks for a calculation that publishes and gives the same number; the owner approves it (D-164)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.semantics.kpifix import repairable, try_fix
+
+        row = items.get_current(self.g.store, "kpi", kpi_id)
+        if row is None:
+            raise KeyError(f"no KPI {kpi_id}")
+        if not (self.can_run_jobs() or self.review.roles_for(self.actor, str(row["source_asset"]))):
+            raise self._deny(
+                "find_kpi_fix",
+                "owner, engineer or admin",
+                "Only the KPI's owner, engineers and admins can ask Gaia to fix it.",
+            )
+        if not repairable(row):
+            raise ValueError("this KPI has no failed calculation to fix; refresh the page")
+        try:
+            return try_fix(self.g, self.g.gateway(run_id=None, module="semantics"), row)
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Change the calculation below.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or change the calculation below.") from e
+
+    def accept_kpi_fix(self, kpi_id: str, note: str = "") -> Row:
+        """The owner approves Gaia's fix; it's certified as a new version and published again."""
+        from gaia.services.semantics.kpifix import accept_fix
+
+        return accept_fix(self.g, self.review, kpi_id, self.actor, note)
 
     def fix_kpi(
         self, kpi_id: str, expression_sql: str, dimensions: list[str], definition: str, note: str = ""

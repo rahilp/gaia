@@ -21,6 +21,7 @@ from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
 from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
+from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
 from gaia.services.masking import Sensitivity, mask_top_values
@@ -43,6 +44,7 @@ class MapStats:
     unmapped: int = 0
     blockers: list[str] = field(default_factory=list)
     invalid_expressions: int = 0
+    repaired: int = 0  # expressions that failed and Gaia fixed (D-163)
     llm_calls: int = 0
     ai_failed: int = 0
     pending_ai: int = 0
@@ -331,6 +333,8 @@ def _evidence(d: MappingDecision, cands: list[Candidate], val: dict[str, Any]) -
         )
     elif d.transform_type != "unmapped":
         ev.append(f"expression does not run: {val.get('error')}")
+    if first := val.get("repaired_from"):
+        ev.append(f"repaired: the first expression, {first['transform_expr']}, failed ({first['error']})")
     if len(ev) < 2:
         ev.append(f"model: {d.rationale}")
     return ev[:5]
@@ -416,6 +420,33 @@ def write_mapping(
         g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
     )
     stats.mappings_proposed += 1
+
+
+@ai_lineage.scoped
+def write_attempt(
+    g: Gaia,
+    project: Project,
+    t: TargetColumn,
+    a: Attempt,
+    cands: list[Candidate],
+    owner: str,
+    stats: MapStats,
+) -> None:
+    """Write a column's mapping under the AI call that produced it. One Gaia couldn't repair asks the owner."""
+    ai_lineage.adopt(a.call)
+    d = a.decision
+    if a.broken and len(a.tried) > 1:
+        a.val["tried"] = a.tried
+    if a.broken and not d.question_for_owner:
+        d = d.model_copy(
+            update={
+                "question_for_owner": a.gave_up
+                or f"Gaia tried {len(a.tried)} ways to fill {t.name} and none ran "
+                f"(last error: {a.tried[-1]['error'] if a.tried else a.val.get('error')}). "
+                "How should it be filled?"
+            }
+        )
+    write_mapping(g, project, t, d, a.val, cands, owner, a.proposed_by, stats)
 
 
 def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: MapStats) -> None:
@@ -536,6 +567,17 @@ def propose_branch(
     decisions = {d.target_column.lower(): d for d in resp.mappings}
     proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v{REGISTRY[PURPOSE][0]}"
     known_refs = {s.ref.lower() for s in sources}
+    call = getattr(gateway, "last_call", None)
+
+    def run(name: str, d: MappingDecision) -> tuple[MappingDecision, dict[str, Any]]:
+        t = targets[name]
+        d = fill_direct_expr(d, sources)
+        if d.transform_type == "unmapped":
+            return d, {}
+        return d, validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+
+    targets = {t.name.lower(): t for t in project.model.columns}
+    attempts: dict[str, Attempt] = {}
     for t in project.model.columns:
         d = decisions.get(t.name.lower()) or MappingDecision(
             target_column=t.name,
@@ -554,12 +596,26 @@ def propose_branch(
         d = fill_direct_expr(d, sources)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
-        val = (
-            validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
-            if d.transform_type != "unmapped"
-            else {}
-        )
-        write_mapping(g, project, t, d, val, cands.get(t.name, []), owner, proposed_by, stats)
+        d, val = run(t.name.lower(), d)
+        attempts[t.name.lower()] = Attempt(d, val, proposed_by, call)
+
+    def fix_context(names: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+        some = {t.name: cands.get(t.name, []) for t in project.model.columns if t.name.lower() in names}
+        ctx = model_context(g, project, some, driving, edges)
+        ctx["columns"] = [c for c in ctx["columns"] if c["name"] in some]
+        return ctx, sent_manifest(g, project, some)
+
+    settled = {
+        k
+        for k, t in targets.items()
+        if (cur := items.get_current(g.store, "mapping", mapping_id(project.item_prefix, t.name)))
+        and cur["status"] in KEEP
+    }
+    open_ = {k: a for k, a in attempts.items() if k not in settled}
+    repair(gateway, g.llm_backend.name, open_, fix_context, known_refs, run, stats)
+    for k, a in attempts.items():
+        t = targets[k]
+        write_attempt(g, project, t, a, cands.get(t.name, []), owner, stats)
     if shape:
         shape_rows(g, gateway, project, driving, owner, stats)
     return driving

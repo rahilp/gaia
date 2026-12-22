@@ -121,6 +121,17 @@ class KPIFormulaResponse(BaseModel):
     note: str | None = None
 
 
+class KPIFixResponse(BaseModel):
+    """Output of ``kpi_fix.v1``: a certified KPI rewritten so it can be published, or a question."""
+
+    fixable: bool
+    expression_sql: str | None = None
+    dimensions: list[str] = Field(default_factory=list)
+    rationale: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    question_for_owner: str | None = None
+
+
 class DraftedRuleInput(BaseModel):
     name: str
     term: str | None = None

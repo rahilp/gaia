@@ -809,7 +809,8 @@ an approval.
 **If it fails**
 - No KPIs found: query history is hidden from GAIA or redacted. On Free Edition, check **Settings →
   Scope → Query history table** is `gaia_demo.raw.query_history`.
-- Listed under **Couldn't publish**: the step says why in one sentence. Use **Fix and publish again**. Show Active
+- Listed under **Couldn't publish**: the step says why in one sentence. Approve **Gaia's fix**, or press
+  **Fix it for me**. Show Active
   Members, published yesterday.
 
 ---

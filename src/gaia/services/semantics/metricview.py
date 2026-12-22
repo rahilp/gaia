@@ -186,6 +186,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
         published_at=None,
         published_hash=None,
         publish_error=None,
+        **items.existing(g.store, "gaia_kpis", {"publish_fix_json": None}),
     )
     current = items.get_current(g.store, "kpi", row["kpi_id"])
     return items.add_version(

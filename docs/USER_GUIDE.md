@@ -238,8 +238,11 @@ More tools in Data quality:
 1. **Describe the target**: name the project, pick the source tables, and list the target columns (name, type,
    required, business key).
 2. **Propose mappings**: Gaia proposes which source column feeds each target column and how to join the sources.
-3. **Review mappings and joins**: approve each one, or open **Details** to change a transform.
-4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys.
+3. **Review mappings and joins**: approve each one, or open **Details** to change a transform. When a
+   column's SQL doesn't run, Gaia repairs it first and says what it changed; you're asked only if it can't.
+4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys. If a
+   check fails, Gaia tries to fix the mapping behind it and shows you the changed mapping. Approve it and the
+   code is written again (if you can't start jobs, an engineer presses **Generate code**).
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
 
 **Joins.** Each join shows its row impact: how many rows the driving table has, how many a left join keeps,
@@ -388,8 +391,10 @@ The engineer who approved a pipeline's code can't also promote it: a second engi
    **couldn't publish**, with the reason. Engineers and admins can press **Publish now**.
 
 
-If a KPI can't publish, the Publish step says why in one sentence. Use **Fix and publish again** to change the
-calculation or the columns it's broken down by, or **Remove from the library** if it isn't needed.
+If a KPI can't publish, the Publish step says why in one sentence and shows **Gaia's fix**: a calculation Gaia
+tested, which publishes and gives the same number. The owner presses **Approve and publish again**. If there's no
+fix yet, press **Fix it for me**; if Gaia can't find one, it says what it needs to know. You can always use
+**Change it yourself**, or **Remove from the library** if the KPI isn't needed.
 
 To change a certified KPI, open the **Library** step and click **Edit** on its card. Saving makes a new version,
 publishes it again, and updates the metric view in the catalog. Don't edit metric views in Databricks: Gaia

@@ -39,9 +39,9 @@ E = html.escape
 
 def catalog(m: AppModel) -> Catalog:
     """Built once per script run; cheap enough at hundreds of tables."""
-    from gaia.ui.screens import _RUN
+    from gaia.ui.screens import _run
 
-    run: dict[str, Any] = _RUN
+    run = _run()
     if "catalog" not in run:
         run["catalog"] = build_catalog(m.g)
     cat: Catalog = run["catalog"]
@@ -381,7 +381,7 @@ def _actions(m: AppModel, goal: Goal) -> None:
 
 
 def _plan_card(m: AppModel, plan: Plan) -> None:
-    from gaia.ui.screens import PAGES
+    from gaia.ui.screens import _pages
 
     roles = _role_names(m)
     with st.container(border=True):
@@ -399,10 +399,10 @@ def _plan_card(m: AppModel, plan: Plan) -> None:
         if done:
             with st.expander(f"{len(done)} step{'s' if len(done) != 1 else ''} already done"):
                 for s in done:
-                    _step_row(m, plan, s, roles, PAGES)
+                    _step_row(m, plan, s, roles, _pages())
         show_all = st.session_state.get("intent_all_steps", False)
         for s in rest if show_all else rest[:MAX_STEPS]:
-            _step_row(m, plan, s, roles, PAGES)
+            _step_row(m, plan, s, roles, _pages())
         if len(rest) > MAX_STEPS and not show_all:
             st.button(
                 "Show all steps",
@@ -483,12 +483,12 @@ def focus_switcher(m: AppModel) -> None:
 def lens(m: AppModel) -> tuple[str, set[str]] | None:
     """(goal title, names in focus) or None. Names cover the goal's tables plus the mapping targets and
     pipelines built from them, since queue items name those (D-095). Display only; never limits actions."""
-    from gaia.ui.screens import _RUN
+    from gaia.ui.screens import _run
 
     gid = st.session_state.get("focus_goal_id")
     if not gid or st.session_state.get("lens_off"):
         return None
-    run: dict[str, Any] = _RUN
+    run = _run()
     if run.get("lens_for") == gid:
         out: tuple[str, set[str]] | None = run.get("lens")
         return out
