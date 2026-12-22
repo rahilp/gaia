@@ -44,9 +44,15 @@ class LLMConfig(BaseModel):
     backend: Literal["databricks", "fake"] = "databricks"
     chat_endpoint: str = ""
     embed_endpoint: str = ""
+    # The model that checks drafts (D-187). Blank = the model that writes; another model is a more
+    # independent check.
+    review_endpoint: str = ""
     max_columns_per_call: int = 60
     max_tokens_per_run: int = 2_000_000
     max_tokens_per_month: int = 20_000_000
+    # The share of the month's budget kept for drafting (D-187): once the rest is used, Gaia stops asking for
+    # second opinions and for explanations of failed jobs, so what is left goes to the drafts themselves.
+    reserve_for_drafts: float = Field(default=0.2, ge=0.0, le=0.9)
     concurrency: int = 4
     # Not in Appendix A: USD per 1k tokens, used for the estimated cost in gaia_llm_calls (DECISIONS D-005).
     cost_per_1k_input: float = 0.0
@@ -90,6 +96,12 @@ class ReviewConfig(BaseModel):
     owner_threshold: float = 0.5
     close_alternative_gap: float = 0.15
     bulk_approve_min_confidence: float = 0.9
+    # A second model checks each column meaning Gaia is sure about, one call per table (D-187).
+    second_opinion: bool = True
+    # Approve a column meaning without a person when Gaia is sure, the second model agrees and the column
+    # holds nothing personal (D-187). Off unless an admin turns it on; every approval is in the audit log and
+    # anyone who may approve can undo it.
+    auto_approve: bool = False
 
 
 class PublishConfig(BaseModel):
@@ -562,6 +574,8 @@ EDITABLE: dict[str, set[str] | None] = {
     "llm": {
         "chat_endpoint",
         "embed_endpoint",
+        "review_endpoint",
+        "reserve_for_drafts",
         "max_tokens_per_run",
         "max_tokens_per_month",
         "concurrency",

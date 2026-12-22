@@ -358,6 +358,27 @@ def job_failure(ctx: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_CODE_MEANING = re.compile(r"\b[A-Z0-9]{1,3}\s*(=|means|stands for)\s*[A-Za-z]")
+
+
+def second_opinion(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Agree with a draft unless it says what a code stands for and nothing in the context does."""
+    cols = {str(c.get("name") or "").lower(): c for c in ctx.get("columns") or []}
+    out = []
+    for d in ctx.get("drafts") or []:
+        name = str(d.get("column_name") or "")
+        col = cols.get(name.lower()) or {}
+        said = bool(_CODE_MEANING.search(str(d.get("description") or "")))
+        if said and not col.get("existing_comment") and not col.get("known_meanings"):
+            verdict, reason = "disagree", "It says what a code stands for, and nothing in the evidence does."
+        elif not col:
+            verdict, reason = "unsure", "There was no evidence for this column."
+        else:
+            verdict, reason = "agree", "The name, type and values fit the drafted meaning."
+        out.append({"column_name": name, "verdict": verdict, "reason": reason})
+    return {"columns": out}
+
+
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, row_filter_draft, row_filters
@@ -375,6 +396,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "kpi_fix": kpi_fix,
         "mappings": mappings,
         "column_meanings": column_meanings,
+        "second_opinion": second_opinion,
         "table_description": table_description,
         "dq_rules": dq_rules,
         "dq_incident_explain": dq_incident_explain,

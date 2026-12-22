@@ -443,7 +443,16 @@ def _ai(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             blank="None",
             where=b,
         )
-        d.put("llm", chat_endpoint=chat, embed_endpoint=embed)
+        second = ui._pick(
+            "Model that checks drafts",
+            "chat_endpoints",
+            c.review_endpoint,
+            "llm_review",
+            blank="The model that writes",
+            where=a,
+            help="A different model from the one that writes is a more independent check.",
+        )
+        d.put("llm", chat_endpoint=chat, embed_endpoint=embed, review_endpoint=second or "")
         if st.button("Test the connection", key="test_llm"):
             with st.spinner("Asking each model for one word…"):
                 res = m.test_endpoints(chat, embed)
@@ -1259,6 +1268,27 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 "At most twice a day for each job, and never for a job that builds, releases or changes access.",
             ),
         )
+        rv = d.cfg.review
+        check = switch(
+            "Have a second model check what Gaia is sure about",
+            rv.second_opinion,
+            "sch_second",
+            "One extra model call per table. A draft the second model doubts is left out of approve all and "
+            "says why. It stops when the AI budget is nearly used.",
+        )
+        d.put(
+            "review",
+            second_opinion=check,
+            auto_approve=switch(
+                "Approve column meanings both models agree on",
+                rv.auto_approve and check,
+                "sch_approve",
+                "Off unless you turn it on. Gaia approves a column meaning itself when it is sure, the second "
+                "model agrees and the column holds nothing personal. Every one is in the audit log, and "
+                "anyone who may approve can undo it.",
+                disabled=not check,
+            ),
+        )
     jobs = got["jobs"]
     now = {r["job"]: _schedule_now(r) for r in jobs}
     zones = [now[r["job"]]["timezone"] for r in jobs if r["kind"] == "cron"]
@@ -1794,6 +1824,10 @@ FIELDS = {
     ("autopilot", "retry_failed_jobs"): "Run a failed job again before asking anyone",
     ("autopilot", "max_retries_per_day"): "Most automatic retries of a job in a day",
     ("autopilot", "explain_failures"): "Let the model explain a failed job",
+    ("review", "second_opinion"): "Have a second model check what Gaia is sure about",
+    ("review", "auto_approve"): "Approve column meanings both models agree on",
+    ("llm", "review_endpoint"): "Model that checks drafts",
+    ("llm", "reserve_for_drafts"): "Share of the AI budget kept for drafting",
     ("ownership", "domains"): "Areas and their owners",
     ("governance", "policy_schema"): "Where mask functions live",
 }

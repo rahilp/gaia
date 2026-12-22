@@ -180,6 +180,15 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to second opinions (D-187)
+
+Deploy the new code and run `gaia-core-setup` (core migration 0015 adds `gaia_second_opinions`). Until it has run,
+no second opinion is asked for and nothing is approved without a person; nothing else changes. After it, the
+next 15-minute pass starts `gaia-core-infer-meanings` once to check the drafts already waiting: one model call per
+table that has a draft at or above "sure". To skip that, turn off "Have a second model check what Gaia is sure
+about" in Settings → Schedules before running setup. `review.auto_approve` stays off until an admin turns it on.
+What Gaia approved by itself: `SELECT * FROM gaia_audit_log WHERE action = 'auto_approve' ORDER BY event_at`.
+
 ## Upgrading to keys and relationships (D-166)
 
 1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds

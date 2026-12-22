@@ -36,13 +36,14 @@ from gaia.domain.contracts import (
 )
 from gaia.domain.intent import IntentResponse
 from gaia.domain.mapping import TargetDraftResponse
-from gaia.domain.meanings import ColumnMeaningsResponse, TableDescriptionResponse
+from gaia.domain.meanings import ColumnMeaningsResponse, SecondOpinionResponse, TableDescriptionResponse
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 # purpose -> (current version, output model)
 REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "column_meanings": (2, ColumnMeaningsResponse),
+    "second_opinion": (1, SecondOpinionResponse),
     "table_description": (1, TableDescriptionResponse),
     "dq_rules": (2, DQRulesResponse),
     "dq_rule_draft": (2, RuleFromWordsResponse),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from gaia.domain.enums import PII, SemanticType
@@ -37,6 +39,28 @@ class ColumnMeaningsResponse(BaseModel):
     table_summary: str
     table_business_name: str = ""
     columns: list[ColumnMeaningProposal]
+
+
+class ColumnOpinion(BaseModel):
+    column_name: str
+    verdict: Literal["agree", "disagree", "unsure"]
+    reason: str = ""
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _lower(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("reason")
+    @classmethod
+    def _short(cls, v: str) -> str:
+        return " ".join(str(v or "").split())[:300]
+
+
+class SecondOpinionResponse(BaseModel):
+    """Output of prompt ``second_opinion`` (D-187): another model's check of drafted column meanings."""
+
+    columns: list[ColumnOpinion]
 
 
 class TableDescriptionResponse(BaseModel):
