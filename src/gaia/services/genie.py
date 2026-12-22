@@ -488,6 +488,20 @@ def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: 
         kw = {"title": built.title, "description": built.description, "space": built.space}
         if not space_id:
             space_id, did = ops.create(parent_path=g.cfg.genie.parent_path, **kw), "created"
+            # Kept at once: if the share below is refused, the next try updates this space and doesn't
+            # make a second one.
+            w.note(space_id=space_id)
+            row = _save(
+                g,
+                row,
+                {
+                    "space_id": space_id,
+                    "title": built.title,
+                    "url": ops.url(space_id),
+                    "updated_at": items.now(),
+                },
+                built.key,
+            )
         elif ops.update(space_id, **kw):
             did = "updated"
         else:

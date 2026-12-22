@@ -325,6 +325,20 @@ def test_the_app_only_asks_and_the_publish_job_does_the_share(g) -> None:
     assert not genie.summary(g)["share_pending"] and job_genie(g) is None
 
 
+def test_a_space_whose_first_share_is_refused_is_kept_and_not_made_twice(g) -> None:
+    _approved_basics(g)
+    g.cfg.genie.share_with, g.genie_ops.unknown = ["ghosts"], {"ghosts"}
+    genie.sync(g)
+    row = genie.state(g)
+    assert row["space_id"] and "ghosts" in row["error"] and len(g.genie_ops.spaces) == 1
+    g.genie_ops.unknown = set()
+    assert genie.again(g, actor=ENGINEER.name)
+    genie.sync(g)
+    after = genie.state(g)
+    assert after["space_id"] == row["space_id"] and not after["error"] and len(g.genie_ops.spaces) == 1
+    assert g.genie_ops.shared[row["space_id"]] == {"ghosts"}
+
+
 def test_a_share_nobody_is_on_record_for_is_not_kept(g, monkeypatch) -> None:
     """The publish job shares with whatever names are kept, so a name is never kept without its audit row."""
     from gaia.services import items
