@@ -22,8 +22,8 @@ MUTED = "#5C5C66"
 STEP_DONE = "#4A4463"
 TRACK = "#E3E2EA"
 SELECTED = "#FDF1F5"
-FOCUS = "#F29ABB"
-OK, OK_BG = "#1B7F4B", "#E7F5ED"
+FOCUS = "#C4205E"
+OK, OK_BG = "#187244", "#E7F5ED"
 WAIT, WAIT_BG, WAIT_TEXT = "#8A5A00", "#FDF3DC", "#6B4600"
 BAD, BAD_BG = "#B42318", "#FDECEA"
 GRADIENT = f"linear-gradient(90deg, #D81F62 0%, {ORANGE} 100%)"  # only the main action and the current step
@@ -285,9 +285,12 @@ CSS = f"""
   .gaia-err {{ color: {BAD}; background: {BAD_BG}; border-radius: 8px; padding: 6px 10px; margin: 4px 0; font-size: 13px; }}
   /* one line with a button: what just happened, and Undo */
   [class*="st-key-okstrip_"] {{ background: {OK_BG}; border-radius: 12px; padding: 10px 20px; min-height: 52px; }}
-  [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; }}
+  [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; margin: 0; }}
   [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
   [class*="st-key-okstrip_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}
+  [class*="st-key-okstrip_"] .gmi {{ vertical-align: -4px; }}
+  .st-key-panel_side [class*="st-key-okstrip_"] {{ border-radius: 8px; padding: 6px 12px; min-height: 44px; flex-wrap: nowrap; }}
+  .st-key-panel_side [class*="st-key-okstrip_"] p {{ font-size: 13px; }}
   .gaia-note {{ display: flex; gap: 11px; background: {WAIT_BG}; color: {WAIT_TEXT}; border-radius: 8px; padding: 12px 14px;
       font-size: 13px; line-height: 1.5; }}
   .gaia-note b {{ font-weight: 600; }}
@@ -468,7 +471,7 @@ def review_css() -> str:
     return f"""
 <style>
   [class*="st-key-thead_"] {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 16px; }}
-  [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
+  [class*="st-key-thead_"] .row3 > div, [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
   /* a row that opens: its button lies over it, its label is for screen readers */
   [class*="st-key-pick_"] {{ position: relative; padding: 12px 16px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-pick_"]:hover {{ background: {TABLE_HEAD}; }}

@@ -3236,55 +3236,156 @@ def _bulk_with_progress(m: AppModel, item_type: str, asset_like: str | None, ass
     return out
 
 
-def _sure_banner(
+def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
+    """The decision just made on a list, said on the next draw with an Undo (D-177)."""
+    st.session_state[f"{key}_undo"] = {"text": text, "decided": decided}
+
+
+def _remember_rejected(key: str, r: dict[str, Any]) -> None:
+    _remember(key, "Rejected.", [(str(r["item_type"]), str(r["item_id"]), int(r["version"]))])
+    st.session_state[f"{key}_undo"]["rejected"] = True
+
+
+def _undo_strip(m: AppModel, key: str) -> None:
+    """What was just decided here, with Undo. It stays until the next decision, or until it's undone."""
+    from gaia.services.review import UNDOABLE
+
+    last = st.session_state.get(f"{key}_undo")
+    if not last:
+        return
+    decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE]
+    with st.container(
+        key=f"okstrip_{key}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+    ):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{html.escape(last["text"])}',
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if decided and st.button("Undo", key=f"{key}_undo_go", type="tertiary"):
+            res = _guard(m.undo_decisions, decided)
+            if res is not None:
+                st.session_state.pop(f"{key}_undo", None)
+                for t in {d[0] for d in decided}:
+                    _recheck_due(t)
+                n, kept = res["undone"], res["kept"]
+                _run().clear()
+                if kept:
+                    st.session_state[f"{key}_undo"] = {
+                        "text": (f"{n:,} undone. " if n else "")
+                        + (f"{len(kept):,} stayed as they are. " if len(kept) > 1 else "")
+                        + kept[0],
+                        "decided": [],
+                    }
+                _done("Undone. It's back in the list." if n == 1 else f"{n:,} undone.")
+
+
+def _waiting_rows(
     m: AppModel,
-    rows: list[dict[str, Any]],
-    sure: list[dict[str, Any]],
-    thr: float,
+    item_types: list[str],
     key: str,
-    asset_like: str | None,
-    in_focus: set[str] | None,
-) -> list[dict[str, Any]]:
-    """The drafts Gaia is sure about, approved together in one click; returns the cards to show below, which
-    start with the ones that need a person's eye (D-175)."""
+    *,
+    asset_like: str | None = None,
+    mine: bool = False,
+    role: str | None = None,
+    min_confidence: float | None = None,
+    only: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], set[str] | None]:
+    """What waits here, within the focus and the goal's tables, and those tables (None: everything)."""
+    from gaia.ui.intent import lens, lens_banner
+
+    rows = m.waiting(item_types, asset_like, mine, role=role, min_confidence=min_confidence)
+    focus = lens(m)
+    in_focus = focus[1] if focus else None
+    if in_focus is not None:
+        total = len(rows)
+        rows = [r for r in rows if str(r.get("asset") or "") in in_focus]
+        lens_banner(m, len(rows), total, "waiting items", key)
+    else:
+        lens_banner(m, 0, 0, "", key)
+    if only:
+        rows = [r for r in rows if str(r.get("asset") or "") in only]
+        in_focus = (in_focus & only) if in_focus is not None else set(only)
+    return rows, in_focus
+
+
+def _nothing_waiting(in_focus: set[str] | None) -> None:
+    st.success(
+        "Nothing in focus is waiting. Show everything to see the rest."
+        if in_focus is not None
+        else "Nothing is waiting for you here.",
+        icon=":material/task_alt:",
+    )
+
+
+def _sure_banner(
+    m: AppModel, rows: list[dict[str, Any]], key: str, asset_like: str | None, in_focus: set[str] | None
+) -> tuple[list[dict[str, Any]], bool]:
+    """The drafts Gaia is sure about, approved together in one click. Returns the rows to list below, and
+    whether those are only the ones that need a person's eye (D-175)."""
+    from gaia.ui.model import NO_BULK
+
+    thr = m.g.cfg.review.bulk_approve_min_confidence
+    if not m.can_bulk():
+        return rows, False
+    sure = [r for r in rows if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
+    if not sure:
+        return rows, False
     types = list(dict.fromkeys(str(r["item_type"]) for r in sure))
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
-    with st.container(border=True, key=f"{key}_bulkrow"):
-        c = st.columns([3, 1.4], vertical_alignment="center")
-        c[0].markdown(
-            f'<div class="need-title">Gaia is sure about {f"{n:,} {what}" if n > 1 else f"one {what}"}</div>'
-            f'<div class="gaia-meta">{thr:.0%} confident or more. '
-            + ("Approve them together, then look at the rest. " if left else "Approve them together. ")
-            + "You can change any of them later.</div>",
+    show = bool(st.session_state.get(f"{key}_showsure")) or not left
+
+    def look() -> None:
+        st.session_state[f"{key}_showsure"] = not show
+        st.session_state[f"{key}_page"] = 0
+
+    with st.container(
+        key=f"panel_{key}_sure",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            '<div class="gaia-lead"><span class="gaia-tile ok"><span class="gmi" aria-hidden="true">'
+            'check_circle</span></span><div><div class="need-title">'
+            f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
+            f'<div class="gaia-meta">{thr:.0%} confident or more. You can change any of them later.</div>'
+            "</div></div>",
             unsafe_allow_html=True,
+            width="content",
         )
-        act = c[1].container(horizontal=True, horizontal_alignment="right")
-        show = False
+        act = st.container(horizontal=True, width="content", vertical_alignment="center")
         if left:
-            show = c[0].toggle("Show them in the list", key=f"{key}_showsure")
+            act.button("Hide them" if show else "Look at them first", key=f"{key}_look", on_click=look)
         if act.button(
             (f"Approve all {n:,}" if n > 1 else "Approve it") + (" in focus" if in_focus is not None else ""),
             key=f"{key}_bulk",
             type="primary",
-            icon=":material/done_all:",
         ):
-            ok = skipped = 0
+            ok, skipped = [], 0
             for t in types:
                 _recheck_due(t)
                 res = _bulk_with_progress(m, t, asset_like, in_focus)
                 if res:
-                    ok += len(res.approved)
+                    ok += [(t, str(i)) for i in res.approved]
                     skipped += len(res.skipped)
             if ok or skipped:
-                _done(f"Approved {ok}." + (f" {skipped} skipped." if skipped else ""))
-    if left and not show:
-        ids = {(r["item_type"], r["item_id"]) for r in sure}
-        rows = [r for r in rows if (r["item_type"], r["item_id"]) not in ids]
-        st.markdown(
-            f'<div class="gaia-section">{len(rows):,} need a closer look</div>', unsafe_allow_html=True
-        )
-    return rows
+                version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
+                word = (
+                    (PLURAL[types[0]] if len(ok) != 1 else SINGULAR[types[0]])
+                    if len(types) == 1
+                    else "drafts"
+                )
+                text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped." if skipped else "")
+                _remember(key, text, [(t, i, version[t, i]) for t, i in ok if (t, i) in version])
+                st.session_state.pop(f"{key}_showsure", None)
+                _run().clear()
+                st.rerun()
+    if show:
+        return rows, False
+    ids = {(r["item_type"], r["item_id"]) for r in sure}
+    return [r for r in rows if (r["item_type"], r["item_id"]) not in ids], True
 
 
 def _review_list(
@@ -3301,34 +3402,30 @@ def _review_list(
 ) -> None:
     """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones.
     ``only``: the tables a goal handed this screen (spec 7.3)."""
-    from gaia.ui.intent import lens, lens_banner
-    from gaia.ui.model import INLINE_APPROVE, NO_BULK
+    from gaia.ui.model import INLINE_APPROVE
 
-    rows = m.waiting(item_types, asset_like, mine, role=role, min_confidence=min_confidence)
-    focus = lens(m)
-    in_focus = focus[1] if focus else None
-    if in_focus is not None:
-        total = len(rows)
-        rows = [r for r in rows if str(r.get("asset") or "") in in_focus]
-        lens_banner(m, len(rows), total, "waiting items", key)
-    else:
-        lens_banner(m, 0, 0, "", key)
-    if only:
-        rows = [r for r in rows if str(r.get("asset") or "") in only]
-        in_focus = (in_focus & only) if in_focus is not None else set(only)
+    rows, in_focus = _waiting_rows(
+        m,
+        item_types,
+        key,
+        asset_like=asset_like,
+        mine=mine,
+        role=role,
+        min_confidence=min_confidence,
+        only=only,
+    )
     if not rows:
-        st.success(
-            "Nothing in focus is waiting. Show everything to see the rest."
-            if in_focus is not None
-            else "Nothing is waiting for you here.",
-            icon=":material/task_alt:",
-        )
+        _undo_strip(m, key)
+        _nothing_waiting(in_focus)
         return
     thr = m.g.cfg.review.bulk_approve_min_confidence
-    if m.can_bulk():
-        sure = [r for r in rows if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
-        if sure:
-            rows = _sure_banner(m, rows, sure, thr, key, asset_like, in_focus)
+    rows, closer = _sure_banner(m, rows, key, asset_like, in_focus)
+    _undo_strip(m, key)
+    if closer:
+        st.markdown(
+            f'<div class="gaia-section">{len(rows):,} need{"s" if len(rows) == 1 else ""} a closer look</div>',
+            unsafe_allow_html=True,
+        )
     pages = max(1, -(-len(rows) // page_size))
     page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
     start = page * page_size
@@ -3351,11 +3448,13 @@ def _review_list(
                     m.approve, t, iid
                 ):
                     _recheck_due(t)
-                    _done("Approved.")
+                    _remember(key, "Approved.", [(t, str(iid), int(r["version"]))])
+                    st.rerun()
                 with act.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
                     if st.button("Reject", key=f"{key}_no_{iid}") and _guard(m.reject, t, iid, reason):
-                        _done("Rejected.")
+                        _remember_rejected(key, r)
+                        st.rerun()
                 if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
                     _open_item(t, iid)
             elif act.button("Review", key=f"{key}_open_{iid}", icon=":material/open_in_new:"):
@@ -3526,8 +3625,10 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: boo
 
 # Column meanings (Core) -------------------------------------------------------------------------------
 def column_meanings() -> None:
+    from gaia.ui.workbench import meanings_review
+
     m = _model()
-    _header("Meanings", "Give every column a plain business meaning, approved by people.")
+    head = _header("Meanings", "Give every column a plain business meaning, approved by people.")
     goal = _from_goal("Column meanings", "core")
 
     def scope() -> None:
@@ -3555,13 +3656,7 @@ def column_meanings() -> None:
         _goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe")
 
     def review() -> None:
-        _why("Approve what's right, open <b>Details</b> to fix what's close, reject what's wrong.")
-        _review_list(
-            m,
-            ["table_meaning", "table_description", "table_key", "column_meaning"],
-            "wiz_core",
-            only=set(goal.get("assets") or []) or None,
-        )
+        meanings_review(m, "wiz_core", only=set(goal.get("assets") or []) or None)
 
     def publish() -> None:
         _why(
@@ -3585,6 +3680,8 @@ def column_meanings() -> None:
         "core",
         m.steps("core"),
         {"scope": scope, "find": find, "review": review, "publish": publish, "sync": sync},
+        right=head,
+        open_=frozenset({"review"}),
     )
 
 
