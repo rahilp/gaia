@@ -128,6 +128,15 @@ class KPIFormulaResponse(BaseModel):
     note: str | None = None
 
 
+class KPIDraftResponse(BaseModel):
+    """Output of ``kpi_draft.v1``: a person's words as one KPI on one table, or a question."""
+
+    expression_sql: str | None = None  # None when the table can't answer it
+    definition: str = ""
+    dimensions: list[str] = Field(default_factory=list)
+    question: str | None = None
+
+
 class KPIFixResponse(BaseModel):
     """Output of ``kpi_fix.v1``: a certified KPI rewritten so it can be published, or a question."""
 

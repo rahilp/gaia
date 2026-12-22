@@ -295,7 +295,9 @@ def _near(v: Any) -> str:
         return ""
     at, now = pd.Timestamp(t), pd.Timestamp.now(tz="UTC")
     days = (now.normalize() - at.normalize()).days
-    day = {0: "today", 1: "yesterday"}.get(days) or f"{at:%b} {at.day}" + ("" if at.year == now.year else f" {at.year}")
+    day = {0: "today", 1: "yesterday"}.get(days) or f"{at:%b} {at.day}" + (
+        "" if at.year == now.year else f" {at.year}"
+    )
     return f"{day}, {at:%H:%M} UTC"
 
 

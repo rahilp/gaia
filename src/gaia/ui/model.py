@@ -604,6 +604,8 @@ WRITE_ACTIONS = frozenset(
         "accept_kpi_fix",
         "withdraw_kpi",
         "define_kpi",
+        "draft_kpi",
+        "ask_to_release",
         "certify",
         "save_settings",
         "reset_settings",
@@ -710,6 +712,7 @@ READ_ACTIONS = frozenset(
         "kpi_tables",
         "last_run",
         "last_stats",
+        "release_ask",
         "in_catalog",
         "outside_changes",
         "legal_hold",
@@ -1063,6 +1066,14 @@ class AppModel:
                     add(1, f"{_n(len(failed), 'KPI')} couldn't be published",
                         "Gaia tested a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
                         screen, "Look", module=key, step="publish")  # fmt: skip
+            if key == "pipelines" and self.can_run_jobs():
+                for p in self.pipelines():
+                    ask = self.release_ask(str(p["pipeline_id"]))
+                    if ask and str(ask["requested_by"]).lower() not in self._me():
+                        name_ = str(p.get("subject_area") or p["name"])
+                        add(1, f"Release {name_} to production",
+                            f"{ask['requested_by']} approved the code and asks a second engineer to deploy it.",
+                            screen, "Look", module=key, step="release", pipeline=p["pipeline_id"])  # fmt: skip
             if key == "governance" and step is not None and step.key == "who" and not self.is_admin():
                 continue  # only an admin sets this up
             counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
@@ -2086,6 +2097,18 @@ class AppModel:
         request(self.g, pid, kind, self.actor, params)
         return self.start_pipeline_job("gaia-pipe-act", pid)
 
+    def ask_to_release(self, pid: str, note: str = "") -> bool:
+        """Ask a second engineer to deploy it (D-179). Returns whether a message went out too."""
+        from gaia.services.pipelines.requests import ask_release
+
+        return ask_release(self.g, pid, self.actor, note)
+
+    def release_ask(self, pid: str) -> Row | None:
+        """The open request for a second engineer on the code that is approved now, or None."""
+        from gaia.services.pipelines.requests import open_ask
+
+        return open_ask(self.g, pid)
+
     def approve_refresh_history(self, pid: str, datasets: list[str], note: str = "") -> None:
         """The business owner's half of a full refresh that loses history."""
         from gaia.services.pipelines.release import approve_full_refresh
@@ -2881,6 +2904,34 @@ class AppModel:
     def kpi_tables(self) -> list[str]:
         """Tables this person may add a KPI to."""
         return [a for a in self.assets() if self.can_define_kpi(a)]
+
+    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
+        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.semantics.draft import kpi_from_words
+
+        if not self.can_define_kpi(asset):
+            raise self._deny(
+                "draft_kpi",
+                "engineer or owner",
+                f"you need the engineer or owner role on {asset} to add a KPI to it",
+            )
+        if not words.strip():
+            raise ValueError("Say how it is calculated.")
+        try:
+            return kpi_from_words(
+                self.g,
+                self.g.gateway(run_id=None, module="semantics"),
+                asset,
+                name.strip(),
+                words.strip()[:500],
+            )
+        except BudgetExceeded as e:
+            raise ValueError(
+                "The AI budget for this month is used up. Write the calculation yourself."
+            ) from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or write the calculation yourself.") from e
 
     def define_kpi(
         self, name: str, source_asset: str, expression_sql: str, definition: str, dimensions: list[str]

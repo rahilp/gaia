@@ -354,12 +354,13 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
     from gaia.llm.backends.fake_mapping import code_fix, crosswalks, join_fix, mapping_fix, mappings
     from gaia.llm.backends.fake_quality import dq_incident_explain, dq_rules
     from gaia.llm.backends.fake_rules import business_rules
-    from gaia.llm.backends.fake_semantics import kpi_differences, kpi_fix, kpi_formula
+    from gaia.llm.backends.fake_semantics import kpi_differences, kpi_draft, kpi_fix, kpi_formula
     from gaia.llm.backends.fake_target import target_draft
 
     return {
         "kpi_differences": kpi_differences,
         "kpi_formula": kpi_formula,
+        "kpi_draft": kpi_draft,
         "kpi_fix": kpi_fix,
         "mappings": mappings,
         "column_meanings": column_meanings,

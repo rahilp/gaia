@@ -140,6 +140,47 @@ def kpi_formula(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"supported": False, "note": "depends on report context or on columns not listed"}
 
 
+def kpi_draft(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Totals, averages and counts of the columns the sentence names, and one of them divided by another."""
+    import re
+
+    words = re.sub(r"[^a-z0-9]+", " ", str(ctx.get("request") or "").lower()).strip()
+    cols = ctx.get("columns") or []
+
+    def column(part: str) -> str | None:
+        best = ("", None)
+        for c in cols:
+            for label in (str(c.get("business_name") or ""), str(c["name"]).replace("_", " ")):
+                x = label.lower()
+                if x and (f" {x} " in f" {part} " or f" {x}s " in f" {part} ") and len(x) > len(best[0]):
+                    best = (x, c["name"])
+        return best[1]
+
+    def one(part: str) -> str | None:
+        c = column(part)
+        if c is None:
+            return None
+        if re.search(r"\b(number of|count|how many)\b", part):
+            return f"COUNT(DISTINCT {c})"
+        return f"AVG({c})" if re.search(r"\baverage\b", part) else f"SUM({c})"
+
+    a, over, b = words.partition(" divided by ")
+    top, bottom = one(a), one(b) if over else None
+    if top is None or (over and bottom is None):
+        return {"question": "Which columns of this table does the number come from?"}
+    said = str(ctx["request"]).strip().rstrip(".")
+    split = [
+        c["name"]
+        for c in cols
+        if (c.get("semantic_type") in ("category", "status", "code")) and not c.get("sensitive")
+    ]
+    return {
+        "expression_sql": f"{top} / NULLIF({bottom}, 0)" if over else top,
+        "definition": said[:1].upper() + said[1:] + ".",
+        "dimensions": split[:2],
+    }
+
+
 def kpi_fix(ctx: dict[str, Any]) -> dict[str, Any]:
     """Retry the certified calculation without its breakdown columns, else ask the owner."""
     first, again = ctx["tried"][0], len(ctx["tried"]) > 1
