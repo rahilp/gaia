@@ -73,6 +73,7 @@ def build_databricks(
         WarehouseRunner,
     )
     from gaia.adapters.databricks.bi import databricks_bi_sources
+    from gaia.adapters.databricks.genie import DatabricksGenieOps
     from gaia.adapters.databricks.governance import DatabricksGovernanceOps
     from gaia.adapters.databricks.pipelines import DatabricksPipelineOps
 
@@ -119,6 +120,9 @@ def build_databricks(
             cfg.databricks.warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
         ),
         governance_ops=DatabricksGovernanceOps(runner),
+        genie_ops=DatabricksGenieOps(
+            w, cfg.databricks.warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID", "")
+        ),
         llm_backend=backend or make_backend(cfg, w),
         extras={
             "runner": runner,
@@ -147,6 +151,7 @@ def build_local(
 ) -> Gaia:
     from gaia.adapters.local import LocalContextCollector, LocalPlatform, LocalPublisher, LocalRuntime
     from gaia.adapters.local.engine import LocalSparkEngine
+    from gaia.adapters.local.genie import LocalGenieOps
     from gaia.adapters.local.git import LocalGitOps
     from gaia.adapters.local.governance import LocalGovernanceOps
     from gaia.adapters.local.pipelines import LocalPipelineOps
@@ -179,6 +184,7 @@ def build_local(
         },
         pipeline_ops=LocalPipelineOps(engine),
         governance_ops=LocalGovernanceOps(platform, engine),
+        genie_ops=LocalGenieOps(),
     )
 
 

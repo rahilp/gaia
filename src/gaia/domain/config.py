@@ -504,6 +504,27 @@ class AutopilotConfig(BaseModel):
     explain_failures: bool = True  # ask the model to say an unrecognised failure in plain words
 
 
+class GenieConfig(BaseModel):
+    """A Genie space kept in step with approved work (D-188). Gaia writes it from what people approved, with
+    no model call of its own, and asks Genie the certified KPIs as benchmark questions to score it."""
+
+    enabled: bool = True  # nothing is created until some work is approved
+    title: str = "Gaia: approved data"
+    parent_path: str = ""  # workspace folder for the space; blank = the home folder of whoever runs the job
+    max_tables: int = Field(default=25, ge=1, le=30)  # Genie answers best over a few well-described tables
+    # Groups that may ask the space questions. Empty = only whoever runs Gaia's jobs, and workspace admins.
+    # It gives no access to data: Genie answers each person from the tables they can already read.
+    share_with: list[str] = Field(default_factory=list)
+    check: bool = True  # ask Genie the benchmark questions after the space changed
+    max_benchmarks: int = Field(default=10, ge=0, le=100)  # each one is a question Genie answers
+    check_hours: int = Field(default=24, ge=1)  # at least this long between two checks
+
+    @field_validator("share_with")
+    @classmethod
+    def _groups(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(check_group(x) for x in v if str(x).strip()))
+
+
 class NotificationsConfig(BaseModel):
     """Job failure emails (D-155): set on every GAIA job when schedules are applied."""
 
@@ -545,6 +566,7 @@ class GaiaConfig(BaseModel):
     schedules: dict[str, JobSchedule] = Field(default_factory=dict)  # job name -> saved schedule (D-155)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
+    genie: GenieConfig = Field(default_factory=GenieConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -672,6 +694,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "schedules": None,
     "notifications": {"failure_emails"},
     "autopilot": None,
+    "genie": None,
 }
 # Audit keys that change what the nightly check reports: each change is announced (D-155).
 SENSITIVE_AUDIT_KEYS = ("known_principals", "reconcile_since")

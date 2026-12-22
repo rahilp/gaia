@@ -345,6 +345,21 @@ def job_autopilot(g: Gaia) -> dict[str, Any] | None:
         return None
 
 
+def job_genie(g: Gaia) -> dict[str, Any] | None:
+    """Keep the Genie space in step with approved work and read its benchmark score (D-188). Part of the
+    15-minute publish job. It makes no model call of Gaia's own, and says something only when it did
+    something. Never fails the caller."""
+    from gaia.services import genie
+
+    try:
+        with audit_context.bind(requested_by=None, correlation_id=None):
+            stats = genie.sync(g, actor=_principal(g))
+        return dataclasses.asdict(stats) if stats.any() else None
+    except Exception as e:
+        log.warning("Genie pass skipped: %s", scrub_error(e, 300))
+        return None
+
+
 def job_drift(g: Gaia) -> Any:
     return run_job(g, "core", "gaia-core-drift", lambda _rid: detect_drift(g))
 
@@ -656,6 +671,8 @@ def publish_main(argv: list[str] | None = None) -> None:  # also the autopilot p
     print(job_publish(g))
     if (did := job_autopilot(g)) is not None:
         print(did)
+    if (wrote := job_genie(g)) is not None:
+        print(wrote)
 
 
 @entry

@@ -1289,6 +1289,37 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 disabled=not check,
             ),
         )
+        gn = d.cfg.genie
+        keep = switch(
+            "Keep a Genie space written from approved work",
+            gn.enabled,
+            "sch_genie",
+            "Approved descriptions, meanings, relationships, rules and certified KPIs become a Genie space "
+            "people can ask in plain words. Gaia rewrites it when approved work changes. No model call of "
+            "Gaia's own.",
+        )
+        score = switch(
+            "Score it with the certified KPIs",
+            gn.check,
+            "sch_genie_check",
+            "At most once a day, Gaia asks Genie each certified KPI and counts how many it answers the way "
+            "the certified formula does.",
+            disabled=not keep,
+        )
+        d.put("genie", enabled=keep, **({"check": score} if keep else {}))
+        d.put(
+            "genie",
+            share_with=ui._groups(
+                st.text_input(
+                    "Groups that can ask it",
+                    ", ".join(gn.share_with),
+                    key="sch_genie_share",
+                    disabled=not keep,
+                    help="Separate with commas. Empty: only whoever runs Gaia's jobs, and workspace admins. "
+                    "It gives no access to data: Genie answers each person from the tables they can read.",
+                )
+            ),
+        )
     jobs = got["jobs"]
     now = {r["job"]: _schedule_now(r) for r in jobs}
     zones = [now[r["job"]]["timezone"] for r in jobs if r["kind"] == "cron"]
@@ -1795,6 +1826,7 @@ SECTION = {
     "ownership": "Business owners",
     "schedules": "Schedules",
     "autopilot": "On its own",
+    "genie": "On its own",
     "module": "Modules",
 }
 FIELDS = {
@@ -1820,6 +1852,14 @@ FIELDS = {
     ("databricks", "app_url"): "Link to Gaia in messages",
     ("quality", "notify_webhook"): "Problem webhook",
     ("notifications", "failure_emails"): "Email when a job fails",
+    ("genie", "enabled"): "Keep a Genie space written from approved work",
+    ("genie", "check"): "Score the Genie space with the certified KPIs",
+    ("genie", "share_with"): "Groups that can ask the Genie space",
+    ("genie", "title"): "Genie space name",
+    ("genie", "parent_path"): "Workspace folder for the Genie space",
+    ("genie", "max_tables"): "Most tables in the Genie space",
+    ("genie", "max_benchmarks"): "Most questions when scoring the Genie space",
+    ("genie", "check_hours"): "Hours between two scorings of the Genie space",
     ("autopilot", "enabled"): "Start the next step when it's ready",
     ("autopilot", "retry_failed_jobs"): "Run a failed job again before asking anyone",
     ("autopilot", "max_retries_per_day"): "Most automatic retries of a job in a day",

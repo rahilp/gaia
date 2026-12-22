@@ -58,6 +58,15 @@ how many it approved this week with one **Undo** for all of them, anyone who may
 time, and Gaia never approves an undone one again. Each approval is in the audit log as *Approved without a
 person*.
 
+**Approved work becomes a Genie space.** Once something is approved, Gaia writes a Genie space from it: the
+tables with approved descriptions or meanings, how they join, your business rules, and every certified KPI with
+its formula. Gaia rewrites it when approved work changes, so edits made in the space itself are replaced. The
+publish step of Meanings and of KPIs has the link. About once a day Gaia also asks Genie each certified KPI and
+shows the score there, like "Genie got 7 of 8 certified KPI questions right", with the query Genie wrote for
+any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. An
+admin chooses which groups can ask the space in Settings → Schedules. If someone deletes the space in
+Databricks, Gaia doesn't make another until an engineer or admin presses **Make it again**.
+
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
 own time zone.
 
