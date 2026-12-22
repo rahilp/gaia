@@ -288,6 +288,17 @@ def _when(v: Any, *, suffix: bool = True) -> str:
     return f"{t[:10]} {t[11:16]}" + (" UTC" if suffix else "")
 
 
+def _near(v: Any) -> str:
+    """A time as people say it: "today, 15:26 UTC", "Dec 20, 15:26 UTC". The audit log keeps the full date."""
+    t = _utc(v)
+    if not t:
+        return ""
+    at, now = pd.Timestamp(t), pd.Timestamp.now(tz="UTC")
+    days = (now.normalize() - at.normalize()).days
+    day = {0: "today", 1: "yesterday"}.get(days) or f"{at:%b} {at.day}" + ("" if at.year == now.year else f" {at.year}")
+    return f"{day}, {at:%H:%M} UTC"
+
+
 def _day(v: Any) -> str:
     """A time as ``2026-12-18 (UTC)``."""
     t = _utc(v)
@@ -3527,6 +3538,7 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: boo
 
 # Column meanings (Core) -------------------------------------------------------------------------------
 def column_meanings() -> None:
+    from gaia.ui import steps
     from gaia.ui.workbench import meanings_review
 
     m = _model()
@@ -3534,10 +3546,14 @@ def column_meanings() -> None:
     goal = _from_goal("Column meanings", "core")
 
     def scope() -> None:
-        _why("Gaia only looks at the tables you choose. Save, and Gaia finds and describes them.")
         if m.is_admin():
             _scope_tab(m, m.settings())
             return
+        with st.container(key="panel_scope"):
+            _scope_read_only()
+
+    def _scope_read_only() -> None:
+        st.markdown('<div class="panel-title">Tables Gaia looks at</div>', unsafe_allow_html=True)
         st.markdown("**Included:** " + ", ".join(f"`{p}`" for p in m.g.cfg.scope.include))
         st.caption("An admin changes this here or in Settings.")
         names = m.assets()
@@ -3549,57 +3565,36 @@ def column_meanings() -> None:
             )
 
     def find() -> None:
-        _why(
-            "Gaia reads the tables and how they're used, then drafts a meaning for every column and the keys that "
-            "identify rows and link tables. "
-            "Nothing changes in your catalog yet."
-        )
-        _job_step(m, "gaia-core-discover", "Find and describe tables")
-        _goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe")
+        steps.meanings_find(m, goal)
 
     def review() -> None:
         meanings_review(m, "wiz_core", only=set(goal.get("assets") or []) or None)
 
     def publish() -> None:
-        _why(
-            "Approved meanings become comments in Unity Catalog, where everyone sees them, and approved keys are "
-            "declared on the tables. Gaia publishes on its own within minutes of an approval."
-        )
-        c = m.item_counts("column_meaning")
-        a, b = st.columns(2)
-        a.metric("Ready to publish", c["approved"])
-        b.metric("Published", c["published"])
-        _job_step(m, "gaia-core-publish", "Publish now")
+        steps.meanings_publish(m)
 
     def sync() -> None:
-        _why(
-            "If someone edits a comment outside Gaia, the table's owner decides: keep the new text or restore the "
-            "approved one. Gaia checks every day."
-        )
-        _job_step(m, "gaia-core-drift", "Check for outside changes now")
+        steps.meanings_sync(m)
 
     _wizard(
         "core",
         m.steps("core"),
         {"scope": scope, "find": find, "review": review, "publish": publish, "sync": sync},
         right=head,
-        open_=frozenset({"review"}),
+        open_=frozenset({"scope", "find", "review", "publish", "sync"}),
     )
 
 
 # Data quality ---------------------------------------------------------------------------------------------
 def quality() -> None:
+    from gaia.ui import steps
+
     m = _model()
     head = _header("Data quality", "Agree on how good data looks, then check it every day.")
     goal = _from_goal("Quality", "quality")
 
     def draft() -> None:
-        _why("Gaia drafts checks for each table and test-runs every one on today's data.")
-        _job_step(m, "gaia-dq-draft", "Draft quality rules")
-        _goal_tables_job(m, goal, "gaia-dq-draft", "Draft rules")
-        with _more():
-            _one_table(m, "gaia-dq-draft", "Draft rules for one table", "dq_draft1", force=False)
-            _write_rule(m)
+        steps.quality_draft(m, goal)
 
     def review() -> None:
         from gaia.ui.workbench import review as review_rules
@@ -3609,72 +3604,18 @@ def quality() -> None:
             _rule_files(m)
 
     def run() -> None:
-        _why("Approved rules run every day without AI. Run them now to see today's results.")
-        c = m.item_counts("dq_rule")
-        st.metric("Approved rules", c["approved"] + c["published"])
-        _job_step(m, "gaia-dq-run", "Run approved rules")
-        _goal_tables_job(m, goal, "gaia-dq-run", "Check")
-        with _more():
-            _one_table(m, "gaia-dq-run", "Check one table now", "dq_run1", force=False)
+        steps.quality_run(m, goal)
 
     def fix() -> None:
-        _why(
-            "What failed in the latest run, and incidents Gaia opened for sudden changes. Acknowledge, then resolve."
-        )
-        _quality_results(m)
+        steps.quality_fix(m)
 
     _wizard(
         "quality",
         m.steps("quality"),
         {"draft": draft, "review": review, "run": run, "fix": fix},
         right=head,
-        open_=frozenset({"review"}),
+        open_=frozenset({"draft", "review", "run", "fix"}),
     )
-
-
-def _quality_results(m: AppModel) -> None:
-    q = m.quality()
-    if q["trend"]:
-        st.markdown("**Quality score trend**")
-        _trend(q["trend"])
-    st.markdown("**Latest rule results**")
-    rules = [r for r in q["results"] if not str(r.get("rule_id") or "").startswith("stat:")]
-    df = _df(rules, ["asset_id", "rule_id", "passed", "rows_checked", "rows_failed", "fail_rate"])
-    if not df.empty:
-        df["passed"] = df["passed"].map(
-            lambda v: "✅ Passed" if v in (1, True) else "❌ Failed" if v in (0, False) else ""
-        )
-        df["asset_id"] = df["asset_id"].map(_short)
-        df["rule_id"] = df["rule_id"].map(lambda r: str(r).split(":", 1)[-1].replace("_", " "))
-    _table(
-        df,
-        empty="No approved rules have run yet.",
-        column_config={"fail_rate": st.column_config.NumberColumn("Fail rate", format="percent")},
-    )
-    st.markdown("**Incidents**")
-    if not q["incidents"]:
-        st.caption("No incidents.")
-    for inc in q["incidents"]:
-        label = INCIDENT_STATUS.get(str(inc["status"]), str(inc["status"]).capitalize())
-        what = inc.get("summary") or str(inc["kind"]).replace("_", " ")
-        with st.expander(f"{label} · {_short(inc['asset_id'])}: {what}"):
-            st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
-            st.write(f"Suggested action: {inc.get('suggested_action') or '-'}")
-            st.caption(
-                f"Handled by {inc.get('assignee') or 'nobody yet'} · opened {_when(inc.get('opened_at'))}"
-            )
-            nxt = INCIDENT_NEXT.get(str(inc["status"]), [])
-            row = button_row(f"inc_{inc['incident_id']}")
-            for status in nxt:
-                if _incident_action(m, row, inc, status, f"{inc['incident_id']}_{status}"):
-                    st.rerun()
-            with row.popover("Assign"):
-                who = st.text_input("Databricks user or group", key=f"inc_who_{inc['incident_id']}")
-                if (
-                    st.button("Assign", key=f"inc_as_{inc['incident_id']}", disabled=not who.strip())
-                    and _guard(m.assign_incident, inc["incident_id"], who) is not None
-                ):
-                    st.rerun()
 
 
 def _incident_action(m: AppModel, row: Any, inc: dict[str, Any], status: str, key: str) -> bool:
@@ -5036,8 +4977,32 @@ def _sc_tables(cat: str, sch: str, key: str) -> None:
     sel |= {f"{cat}.{sch}.{t}" for t in st.session_state.get(key) or []}
 
 
-def _scope_picker(m: Any, cfg: Any) -> tuple[list[str], list[str]]:
-    """Settings, Scope: tick catalogs, schemas or tables; typed patterns live under Advanced."""
+def _sc_one(cat: str, sch: str, t: str, key: str) -> None:
+    sel: set[str] = st.session_state["scope_sel"]
+    one = f"{cat}.{sch}.{t}"
+    if st.session_state.get(key):
+        sel.add(one)
+    else:
+        sel.discard(one)
+
+
+def _sc_pattern() -> None:
+    """Add the typed pattern to the ones already included."""
+    ss = st.session_state
+    new = str(ss.get("scope_pat") or "").strip()
+    if new:
+        have = _lines(ss.get("scope_adv") or "")
+        full = ".".join([*new.split("."), "*", "*"][:3]) if new.count(".") < 2 else new
+        ss["scope_adv"] = "\n".join(dict.fromkeys([*have, full]))
+        ss["scope_pat"] = ""
+
+
+TICK_TABLES = 40  # a schema with more tables gets a searchable list instead of one tick box each
+
+
+def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
+    """Which tables Gaia reads: schemas and tables to tick, and typed patterns in ``side``."""
+    from gaia.ui.browse import panel_head
     from gaia.ui.model import scope_picks, tables_in
 
     ss = st.session_state
@@ -5058,143 +5023,198 @@ def _scope_picker(m: Any, cfg: Any) -> tuple[list[str], list[str]]:
         # Streamlit drops a text box's value when its page is left; the picks stay, so put the text back too
         ss["scope_adv"], ss["scope_exc"] = ss.get("scope_text") or ("", "\n".join(cfg.scope.exclude))
     sel: set[str] = ss["scope_sel"]
+    adv, exc = _lines(ss["scope_adv"]), _lines(ss["scope_exc"])
+    inc = list(dict.fromkeys([*sorted(sel), *adv]))
+    total = sum(len(ts) for schemas in tree.values() for ts in schemas.values())
+    known = {str(r["asset_id"]).lower(): r for r in m.g.store.select("gaia_assets")}
+    names = {k.lower(): v for k, v in m.table_names().items()}
 
-    st.caption(
-        "Which tables Gaia looks at. Tick a whole catalog or schema to include every table in it, "
-        "including tables added later, or pick single tables."
-    )
-    top = st.columns([3, 2, 1], vertical_alignment="bottom")
-    q = (
-        top[0]
-        .text_input("Search", key="scope_q", placeholder="Find a catalog, schema or table")
-        .strip()
-        .lower()
-    )
-    count = top[1].empty()
-    if top[2].button("Refresh list", key="scope_refresh"):
-        ss.pop("scope_tree", None)
-        st.rerun()
-    if not tree:
-        st.info(
-            "Gaia can't list any tables yet. Give Gaia's app USE CATALOG, USE SCHEMA and SELECT on a catalog, "
-            "then press Refresh list. Or type patterns under Advanced."
-        )
-    for cat, schemas in tree.items():
-        shown = {
-            sch: ts for sch, ts in schemas.items() if not q or q in cat or q in sch or any(q in t for t in ts)
-        }
-        if not shown:
-            continue
-        whole = f"{cat}.*" in sel
-        picked = tables_in({cat: schemas}, sorted(sel), [])
-        label = f"{cat} · {len(schemas)} schemas" + (f" · {picked} tables picked" if picked else "")
-        with st.expander(label, expanded=bool(q) or len(tree) == 1 or bool(picked)):
-            key = f"sc_cat_{cat}"
-            ss[key] = whole
-            st.checkbox(
-                "Whole catalog, including schemas added later",
-                key=key,
-                on_change=_sc_toggle,
-                args=(f"{cat}.*", key),
+    with st.container(key="panel_rows_scope"):
+        tools = panel_head("scope", f"{tables_in(tree, inc, exc)} of {total} tables in scope")
+        q = str(
+            tools.text_input(
+                "Find a table",
+                key="scope_q",
+                placeholder="Find a table",
+                icon=":material/search:",
+                label_visibility="collapsed",
+                width=210,
             )
+            or ""
+        )
+        q = q.strip().lower()
+        if tools.button(
+            "", key="scope_refresh", icon=":material/refresh:", help="Read the list of tables again"
+        ):
+            ss.pop("scope_tree", None)
+            st.rerun()
+        if not tree:
+            with st.container(key="prow_scope_none"):
+                st.markdown(
+                    "Gaia can't list any tables yet. Give Gaia's app USE CATALOG, USE SCHEMA and SELECT on a "
+                    "catalog, then refresh this list. Or add tables by pattern."
+                )
+        found = False
+        for cat, schemas in tree.items():
+            shown = {
+                sch: ts
+                for sch, ts in schemas.items()
+                if not q
+                or q in cat
+                or q in sch
+                or any(q in f"{t} {names.get(f'{cat}.{sch}.{t}', '')}".lower() for t in ts)
+            }
+            if not shown:
+                continue
+            found = True
+            whole = f"{cat}.*" in sel
+            with st.container(key=f"prow_cat_{cat}"):
+                key = f"sc_cat_{cat}"
+                ss[key] = whole
+                st.checkbox(
+                    f"Everything in the catalog **{cat}**, and schemas added later",
+                    key=key,
+                    on_change=_sc_toggle,
+                    args=(f"{cat}.*", key),
+                )
             if whole:
                 continue
-            for sch, ts in shown.items():
-                row = st.columns([2, 3], vertical_alignment="center")
-                k = f"sc_sch_{cat}.{sch}"
-                ss[k] = f"{cat}.{sch}.*" in sel
-                row[0].checkbox(
-                    f"**{sch}** · all {len(ts)} tables",
-                    key=k,
-                    on_change=_sc_toggle,
-                    args=(f"{cat}.{sch}.*", k),
-                    help="Includes tables added to this schema later.",
-                )
-                if ss[k]:
-                    row[1].caption("Every table, including new ones.")
-                    continue
-                kt = f"sc_tbl_{cat}.{sch}"
-                ss[kt] = [t for t in ts if f"{cat}.{sch}.{t}" in sel]
-                row[1].multiselect(
-                    f"Tables in {sch}",
-                    ts,
-                    key=kt,
-                    on_change=_sc_tables,
-                    args=(cat, sch, kt),
-                    placeholder="Or pick single tables",
-                    label_visibility="collapsed",
-                )
-    with st.expander("Advanced: typed patterns", expanded=not tree or bool(ss["scope_adv"].strip())):
-        st.caption(
-            "One pattern per line, like `sales.*.*` or `crm.customers.*`. "
-            "Use these for wildcards the picker can't express, or for tables Gaia can't list yet."
+            for i, (sch, ts) in enumerate(shown.items()):
+                n = tables_in({cat: {sch: ts}}, inc, exc)
+                with st.container(key=f"pflat_{cat}_{sch}"):
+                    opened = bool(q) or (i == 0 and len(tree) == 1)
+                    with st.expander(f"**{sch}** :small[{n} of {len(ts)} tables]", expanded=opened):
+                        _scope_schema(cat, sch, ts, q, known, names)
+        if tree and not found:
+            with st.container(key="prow_scope_nomatch"):
+                st.markdown("No table matches.")
+
+    with side.container(key="panel_side2"):
+        st.markdown('<div class="panel-title">Add by pattern</div>', unsafe_allow_html=True)
+        st.text_input(
+            "Pattern",
+            key="scope_pat",
+            placeholder="sales_*.orders",
+            help="Use * for any name, like sales.*.* or crm.customers.*. Matching tables join as they appear.",
         )
-        c = st.columns(2)
-        adv = _lines(c[0].text_area("Also include", height=120, key="scope_adv"))
-        exc = _lines(c[1].text_area("Exclude", height=120, key="scope_exc"))
+        st.button("Add pattern", key="scope_pat_add", on_click=_sc_pattern, width="stretch")
+        with st.expander("Patterns in use", expanded=bool(adv or exc)):
+            st.text_area("Included, one per line", height=90, key="scope_adv")
+            st.text_area("Left out, one per line", height=90, key="scope_exc")
     ss["scope_text"] = (ss["scope_adv"], ss["scope_exc"])
-    inc = list(dict.fromkeys([*sorted(sel), *adv]))
     ss["scope_inc"] = "\n".join(inc)
-    total = sum(len(ts) for schemas in tree.values() for ts in schemas.values())
-    count.metric("Tables in scope", f"{tables_in(tree, inc, exc)} of {total}")
     return inc, exc
+
+
+def _scope_schema(
+    cat: str, sch: str, ts: list[str], q: str, known: dict[str, Any], names: dict[str, str]
+) -> None:
+    ss = st.session_state
+    sel: set[str] = ss["scope_sel"]
+
+    def row(
+        label: str, note: str, key: str, on: bool, fn: Any, args: tuple[Any, ...], locked: bool = False
+    ) -> None:
+        ss[key] = on
+        with st.container(
+            key=f"tick_{key}", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
+        ):
+            st.checkbox(label, key=key, on_change=fn, args=args, disabled=locked)
+            st.markdown(
+                f'<div class="gaia-meta">{html.escape(note)}</div>', unsafe_allow_html=True, width="content"
+            )
+
+    k = f"sc_sch_{cat}.{sch}"
+    every = f"{cat}.{sch}.*" in sel
+    row(f"Everything in {sch}", "New tables join on their own", k, every, _sc_toggle, (f"{cat}.{sch}.*", k))
+    if len(ts) > TICK_TABLES:
+        if every:
+            return
+        kt = f"sc_tbl_{cat}.{sch}"
+        ss[kt] = [t for t in ts if f"{cat}.{sch}.{t}" in sel]
+        st.multiselect(
+            f"Tables in {sch}",
+            ts,
+            key=kt,
+            on_change=_sc_tables,
+            args=(cat, sch, kt),
+            placeholder="Or pick single tables",
+            label_visibility="collapsed",
+        )
+        return
+    for t in ts:
+        aid = f"{cat}.{sch}.{t}"
+        name = names.get(aid, "")
+        if q and not (q in cat or q in sch or q in f"{t} {name}".lower()):
+            continue
+        n = (known.get(aid) or {}).get("row_count_est")
+        note = ", ".join(x for x in (name, f"about {int(n):,} rows" if n not in (None, "") else "") if x)
+        key = f"sc_one_{aid}"
+        row(f"`{t}`", note, key, every or aid in sel, _sc_one, (cat, sch, t, key), every)
 
 
 def _scope_tab(m: Any, s: dict[str, Any]) -> None:
     cfg = s["cfg"]
     waiting = s["waiting_grants"]
     if waiting:
-        st.warning(
-            f"Waiting for grants: {', '.join(waiting)}. Run the grants below, then a discovery run "
-            "(Jobs screen). This clears once Gaia's jobs can see a table there."
+        with st.container(key="okstrip_warn_grants", horizontal=True, vertical_alignment="center"):
+            st.markdown(
+                f"**Waiting for access to {', '.join(waiting)}.** Run the grants, then find tables again.",
+                width="stretch",
+            )
+            if st.button("Check now"):
+                still = _guard(m.check_scope_grants)
+                if still is not None and not still:
+                    st.toast("Grants are in place.")
+                _reload()
+    left, right = st.columns([2.1, 1], gap="medium")
+    save = right.container()
+    with left:
+        inc, exc = _scope_picker(m, cfg, right)
+    with save.container(key="panel_side"):
+        st.markdown(
+            '<div class="panel-title">When you save</div><div class="panel-text">Gaia reads these tables and drafts '
+            "a meaning for every column. It never changes your data.</div>",
+            unsafe_allow_html=True,
         )
-        if st.button("Check now"):
-            still = _guard(m.check_scope_grants)
-            if still is not None and not still:
-                st.toast("Grants are in place.")
-            _reload()
-    inc, exc = _scope_picker(m, cfg)
+        _save_scope(m, cfg, inc, exc)
+
+
+def _save_scope(m: Any, cfg: Any, inc: list[str], exc: list[str]) -> None:
     changed = sorted(set(inc)) != sorted(set(cfg.scope.include)) or exc != list(cfg.scope.exclude)
-    if not changed:
-        st.caption("Tick tables, schemas or catalogs above to see what comes into or drops out of scope.")
-        return
-    try:
-        p = m.scope_preview(inc, exc)
-    except Exception as e:
-        st.error(f"Those patterns aren't valid: {e}")
-        return
-    a, d = st.columns(2)
-    with a:
-        st.metric("Tables coming in", len(p["added"]))
-        if p["added"]:
-            with st.expander("Show"):
-                st.write("\n".join(f"- {x}" for x in p["added"][:200]))
+    p: dict[str, Any] | None = None
+    if changed:
+        try:
+            p = m.scope_preview(inc, exc)
+        except Exception as e:
+            st.error(f"Those patterns aren't valid: {e}")
+            return
+        for label, rows in (("Tables coming in", p["added"]), ("Tables dropping out", p["dropped"])):
+            st.metric(label, len(rows))
+            if rows:
+                with st.expander("Show"):
+                    st.write("\n".join(f"- {x}" for x in rows[:200]))
         if not p["readable"]:
             st.caption("Gaia can't list the new tables yet, so this count may be short.")
-    with d:
-        st.metric("Tables dropping out", len(p["dropped"]))
-        if p["dropped"]:
-            with st.expander("Show"):
-                st.write("\n".join(f"- {x}" for x in p["dropped"][:200]))
-    if p["needs_grants"]:
-        st.info(
-            f"Gaia has no access to {', '.join(p['needs_grants'])} yet. Run these grants as a catalog admin. "
-            'Gaia runs nothing itself; the scope shows "waiting for grants" until a discovery run can see it.'
-        )
-        script = m.grant_script(p["new_patterns"])
-        st.code(script, language="sql")
-        pats = list(p["new_patterns"])
-        _download(
-            st,
-            "Download grants",
-            lambda: m.download_grant_script(pats),
-            "gaia_scope_grants.sql",
-            "text/plain",
-            key="scope_grants_dl",
-        )
-    note = st.text_input("Note (optional)", key="note_scope", placeholder="Why this change")
+        if p["needs_grants"]:
+            st.info(
+                f"Gaia can't read {', '.join(p['needs_grants'])} yet. A catalog admin runs these grants; Gaia runs "
+                "nothing itself."
+            )
+            st.code(m.grant_script(p["new_patterns"]), language="sql")
+            pats = list(p["new_patterns"])
+            _download(
+                st,
+                "Download grants",
+                lambda: m.download_grant_script(pats),
+                "gaia_scope_grants.sql",
+                "text/plain",
+                key="scope_grants_dl",
+            )
+        note = st.text_input("Note (optional)", key="note_scope", placeholder="Why this change")
     if (
-        st.button("Save scope", type="primary", key="scope_save")
+        st.button("Save tables", type="primary", key="scope_save", disabled=p is None, width="stretch")
+        and p is not None
         and _guard(m.save_scope, inc, exc, note) is not None
     ):
         if p["added"] and not p["needs_grants"]:  # look at the new tables now, not tonight

@@ -30,6 +30,7 @@ from gaia.domain.contracts import (
     MappingsResponseV2,
     RowFilterDraftResponse,
     RowFiltersResponse,
+    RuleFromWordsResponse,
 )
 from gaia.domain.intent import IntentResponse
 from gaia.domain.mapping import TargetDraftResponse
@@ -42,6 +43,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "column_meanings": (1, ColumnMeaningsResponse),
     "table_description": (1, TableDescriptionResponse),
     "dq_rules": (1, DQRulesResponse),
+    "dq_rule_draft": (1, RuleFromWordsResponse),
     "mappings": (2, MappingsResponseV2),
     "kpi_differences": (1, KPIDifferencesResponse),
     "kpi_formula": (1, KPIFormulaResponse),

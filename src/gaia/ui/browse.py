@@ -364,7 +364,7 @@ def _recent(m: AppModel) -> None:
         n = len(rows) if ss.get("runs_all") else 8
         for i, r in enumerate(rows[:n]):
             word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
-            line = ", ".join(x for x in (ui._when(r.get("started_at")), took(r)) if x)
+            line = ", ".join(x for x in (ui._near(r.get("started_at")), took(r)) if x)
             with st.container(key=f"prow_run_{i}"):
                 st.markdown(
                     f'<div class="rowq"><div><b>{e(ui.JOB_TITLES.get(str(r["job"]), str(r["job"])))}</b>'

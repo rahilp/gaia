@@ -50,6 +50,13 @@ class DQRulesResponse(BaseModel):
     rules: list[DraftedRule]
 
 
+class RuleFromWordsResponse(BaseModel):
+    """Output of ``dq_rule_draft.v1``: a person's sentence as one quality rule."""
+
+    rule: DraftedRule | None = None  # None when the table can't answer it
+    question: str | None = None
+
+
 TransformTypeV1 = Literal[
     "direct", "cast", "rename", "concat", "split", "lookup", "derive", "constant", "default", "unmapped"
 ]

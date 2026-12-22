@@ -304,6 +304,49 @@ def _table_name(table: str) -> str:
     return _title(words)
 
 
+def dq_rule_draft(ctx: dict[str, Any]) -> dict[str, Any]:
+    """The columns the sentence names, and a rule type from its key words, else a question."""
+    words = str(ctx.get("request") or "")
+    lower = f" {re.sub(r'[^a-z0-9]+', ' ', words.lower())} "
+    named: list[tuple[int, str]] = []
+    for c in ctx.get("columns") or []:
+        labels = [c["name"].replace("_", " "), str((c.get("meaning") or {}).get("business_name") or "")]
+        at = [lower.find(f" {x.lower()} ") for x in labels if x]
+        if any(i >= 0 for i in at):
+            named.append((min(i for i in at if i >= 0), str(c["name"])))
+    cols = [name for _, name in sorted(named)]
+    rule: dict[str, Any] | None = None
+    digits = re.search(r"\b(\d+|five|four|ten) digits", lower)
+    if cols and digits:
+        n = {"five": "5", "four": "4", "ten": "10"}.get(digits[1], digits[1])
+        rule = {"type": "pattern", "column": cols[0], "params": {"regex": f"^[0-9]{{{n}}}$"}}
+    elif len(cols) > 1 and any(x in lower for x in (" before ", " after ")):
+        never = " never " in lower or " not " in lower
+        later = (" after " in lower) != never
+        rule = {
+            "type": "column_comparison",
+            "params": {"left": cols[0], "op": ">=" if later else "<=", "right": cols[1]},
+        }
+    elif cols and " future " in lower:
+        rule = {"type": "not_future", "column": cols[0]}
+    elif cols and any(x in lower for x in (" unique ", " twice ", " duplicate ")):
+        rule = {"type": "unique", "column": cols[0]}
+    elif cols and any(x in lower for x in (" blank ", " empty ", " missing ", " required ")):
+        rule = {"type": "not_null", "column": cols[0]}
+    if rule is None:
+        return {"rule": None, "question": "Which column is this about, and what must be true of it?"}
+    return {
+        "rule": {
+            **rule,
+            "id": "x",
+            "severity": "error",
+            "description": words.strip().rstrip(".") + ".",
+            "rationale": f"The sentence names {', '.join(cols[:2])}.",
+            "confidence": 0.8,
+        }
+    }
+
+
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, row_filter_draft, row_filters
@@ -331,6 +374,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "code_fix": code_fix,
         "row_filters": row_filters,
         "row_filter_draft": row_filter_draft,
+        "dq_rule_draft": dq_rule_draft,
         "intent": intent,
         "target_draft": target_draft,
     }

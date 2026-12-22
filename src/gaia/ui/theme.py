@@ -571,6 +571,34 @@ def review_css() -> str:
   .evrows span {{ color: {MUTED}; }}
   .evrows b {{ font-weight: 400; color: {INK}; overflow-wrap: anywhere; }}
   [class*="st-key-fold_"] [data-testid="stExpander"] details {{ background: #fff; border-radius: 12px; }}
+  /* a step's panels: what a job does, what it did, what came of it */
+  .panel-text {{ font-size: 14px; line-height: 1.55; color: {BODY}; max-width: 62ch; }}
+  .panel-foot {{ display: flex; flex-wrap: wrap; gap: 4px 28px; border-top: 1px solid {BORDER}; padding-top: 14px; margin-top: 4px;
+    font-size: 13px; color: {MUTED}; }}
+  .sumrows > div {{ display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid {BORDER}; font-size: 13px; }}
+  .sumrows {{ margin-top: 4px; }}
+  .sumrows span {{ color: {BODY}; }}
+  .sumrows b {{ font-weight: 600; color: {INK}; font-variant-numeric: tabular-nums; text-align: right; }}
+  .gaia-facts.big b {{ font-size: 24px; line-height: 1.35; }}
+  .gaia-facts.big b small {{ display: inline; font-size: 13px; font-weight: 400; margin-left: 3px; }}
+  .twobox {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 12px 0 4px; }}
+  .twobox > div {{ border: 1px solid {BORDER}; border-radius: 8px; padding: 12px 16px; font-size: 14px; color: {INK}; overflow-wrap: anywhere; }}
+  .twobox > div > span {{ display: block; font-size: 12px; color: {MUTED}; margin-bottom: 3px; }}
+  .twobox > div.warn {{ background: #FEF6E0; border-color: #F0D48A; }}
+  .bar {{ display: flex; align-items: center; gap: 12px; min-width: 180px; }}
+  .bar i {{ flex: 1; height: 6px; border-radius: 3px; background: #E9E9EF; overflow: hidden; }}
+  .bar u {{ display: block; height: 100%; background: #4A4660; border-radius: 3px; }}
+  .bar.bad u {{ background: #B3261E; }}
+  .bar b {{ font-weight: 600; min-width: 50px; text-align: right; font-variant-numeric: tabular-nums; }}
+  .failhead, .failrow {{ display: grid; grid-template-columns: 1.6fr 1fr 130px; gap: 16px; align-items: center; font-size: 13px; }}
+  .failhead {{ background: {TABLE_HEAD}; color: {MUTED}; font-size: 12px; font-weight: 500; padding: 9px 130px 9px 20px; border-top: 1px solid {BORDER}; }}
+  .failhead span:last-child, .failrow span:last-child {{ text-align: right; }}
+  .failrow {{ color: {INK}; }}
+  [class*="st-key-pflat_"] {{ border-top: 1px solid {BORDER}; }}
+  [class*="st-key-pflat_"] [data-testid="stExpander"] details {{ border: 0 !important; border-radius: 0; }}
+  [class*="st-key-pflat_"] [data-testid="stExpander"] summary {{ padding: 12px 20px; }}
+  [class*="st-key-pflat_"] [data-testid="stExpanderDetails"] {{ padding: 0 20px 10px 26px; }}
+  [class*="st-key-tick_"] {{ padding: 7px 0; }}
   .rowrule {{ display: grid; grid-template-columns: 1fr 200px; gap: 20px; align-items: start; font-size: 13px; color: {MUTED}; }}
   .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}

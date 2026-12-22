@@ -585,6 +585,7 @@ WRITE_ACTIONS = frozenset(
         "assign_incident",
         "import_rules",
         "write_rule",
+        "draft_rule",
         "run_for_table",
         "run_for_tables",
         "draft_target",
@@ -708,6 +709,9 @@ READ_ACTIONS = frozenset(
         "kpi_publishing",
         "kpi_tables",
         "last_run",
+        "last_stats",
+        "in_catalog",
+        "outside_changes",
         "legal_hold",
         "mapping_projects",
         "mapping_source_options",
@@ -1217,6 +1221,17 @@ class AppModel:
                 "fail_rate": row.get("dryrun_fail_rate"),
                 "samples": _loads(row.get("dryrun_samples_json"), []) or [],
             }
+            last = self.table_results(str(row["asset_id"])).get(item_id)
+            if last:
+                got = _loads(last.get("samples_json"), []) or []
+                detail["latest"] = {
+                    "rows_checked": last.get("rows_checked"),
+                    "rows_failed": last.get("rows_failed"),
+                    "passed": bool(last.get("passed")),
+                    "when": last.get("evaluated_at"),
+                    "error": got.get("error") if isinstance(got, dict) else None,
+                    "samples": got if isinstance(got, list) else [],
+                }
         elif item_type == "mapping":
             detail["sources"] = _loads(row.get("source_refs_json"), []) or []
             detail["validation"] = _loads(row.get("validation_json"), {}) or {}
@@ -1357,8 +1372,10 @@ class AppModel:
                 )
             )
         if item_type == "dq_rule":
-            dr = detail.get("dry_run") or {}
-            if dr.get("samples"):
+            for which in ("dry_run", "latest"):
+                dr = detail.get(which) or {}
+                if not dr.get("samples"):
+                    continue
                 cols = sorted({str(k) for r in dr["samples"] for k in r})
                 verdicts = {c.lower(): self._display_verdict(sens, asset, c) for c in cols}
                 dr["samples"] = mask_rows(dr["samples"], verdicts, privacy)
@@ -1375,7 +1392,7 @@ class AppModel:
                             for c in cols
                         ],
                         len(dr["samples"]),
-                        clear("dry_run", "samples"),
+                        clear(which, "samples"),
                     )
                 )
             params = _loads(row.get("params_json"), {}) or {}
@@ -2204,6 +2221,22 @@ class AppModel:
             rule["description"] = description.strip()
         return self.import_rules(yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False))
 
+    def draft_rule(self, asset: str, words: str) -> Row:
+        """A quality rule from a person's sentence: the model writes it, it is test-run, then proposed (D-178)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.quality.drafting import rule_from_words
+
+        self._quality_guard("draft_rule")
+        if not words.strip():
+            raise ValueError("Say what must be true.")
+        gateway = self.g.gateway(run_id=None, module="quality")
+        try:
+            return rule_from_words(self.g, gateway, asset, words.strip()[:500])
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Fill in the rule yourself.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or fill in the rule yourself.") from e
+
     def table_columns(self, asset: str) -> list[str]:
         rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
         return sorted({str(r["column_name"]) for r in rows}, key=str.lower)
@@ -2897,10 +2930,42 @@ class AppModel:
         rows = self.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
         return rows[0] if rows else None
 
+    def last_stats(self, job: str) -> dict[str, Any]:
+        """What the job's last finished run counted; empty when it never finished one."""
+        rows = self.g.store.select(
+            "gaia_runs", {"job": job, "status": "succeeded"}, order_by="started_at DESC", limit=1
+        )
+        got = _loads(rows[0].get("stats_json"), {}) if rows else {}
+        return got if isinstance(got, dict) else {}
+
+    def in_catalog(self, item_type: str = "column_meaning") -> dict[str, list[Row]]:
+        """Approved items on their way to the catalog, the ones in it (newest first), and the ones refused."""
+        t = ITEM_TYPES[item_type]
+        rows = self.g.store.select(t.table, {"is_current": True, "status": ["approved", "published"]})
+        done = [r for r in rows if r["status"] == "published"]
+        return {
+            "published": sorted(done, key=lambda r: str(r.get("published_at") or ""), reverse=True),
+            "waiting": [r for r in rows if r["status"] == "approved" and not r.get("publish_error")],
+            "failed": [r for r in rows if r["status"] == "approved" and r.get("publish_error")],
+        }
+
+    def outside_changes(self) -> list[Row]:
+        """Descriptions, keys and KPIs somebody changed outside Gaia that still wait for an answer."""
+        s = self.g.store
+        if not s.table_exists("gaia_drift_events"):
+            return []
+        out = []
+        for ev in s.select("gaia_drift_events", {"status": "open"}, order_by="detected_at DESC"):
+            t = ITEM_TYPES.get(str(ev["entity_type"]))
+            row = items.get_current(s, str(ev["entity_type"]), str(ev["entity_id"])) if t else None
+            if row is not None and row["status"] in WAITING:
+                out.append({**ev, "row": row})
+        return out
+
     def _checked_when(self, job: str) -> str:
         """ "Checked today", or the day of the last run (UTC)."""
         run = self.last_run(job) or {}
-        day = str(run.get("finished_at") or run.get("started_at") or "")[:10]
+        day = str(run.get("ended_at") or run.get("started_at") or "")[:10]
         if day == items.now().strftime("%Y-%m-%d"):
             return "Checked today"
         try:
@@ -3125,12 +3190,17 @@ class AppModel:
                     c["total"] > 0 and c["waiting"] == 0,
                     f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
                 ),
-                Step("run", "Run checks", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "run",
+                    "Run checks",
+                    checked,
+                    self._checked_when("gaia-dq-run") if checked else "Not run yet",
+                ),
                 Step(
                     "fix",
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
-                    f"{_n(failing, 'rule')} failing, {_n(open_inc, 'open problem')}",
+                    f"{failing} failing, {_n(open_inc, 'problem')}" if checked else "Nothing checked yet",
                 ),
             ]
         if module == "mapping":

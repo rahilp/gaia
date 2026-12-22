@@ -1,0 +1,685 @@
+"""The steps of each module that aren't a review list: the job behind a step, what its last run did, and what
+came of it (D-176). Every panel states what happens next and holds one main button."""
+
+from __future__ import annotations
+
+import html
+import json
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+import streamlit as st
+
+from gaia.ui import screens as ui
+from gaia.ui.browse import _draw_foot, _page_foot, _times, chip, html_table, mono, panel_head
+from gaia.ui.model import AppModel
+
+e = html.escape
+WATCH_SECONDS = 8  # how often a step looks whether its job is done
+LOW_SCORE = 0.9
+
+
+# Pieces -----------------------------------------------------------------------------------------------------
+def text(x: str) -> None:
+    """A panel's plain sentence (HTML)."""
+    st.markdown(f'<div class="panel-text">{x}</div>', unsafe_allow_html=True)
+
+
+def title(x: str) -> None:
+    st.markdown(f'<div class="panel-title">{e(x)}</div>', unsafe_allow_html=True)
+
+
+def meta(x: str) -> None:
+    st.markdown(f'<div class="gaia-meta">{x}</div>', unsafe_allow_html=True)
+
+
+def lines(rows: Iterable[tuple[str, Any]]) -> None:
+    """Names on the left, values on the right. A value that isn't known is left out."""
+    st.markdown(
+        '<div class="sumrows">'
+        + "".join(
+            f"<div><span>{e(k)}</span><b>{f'{v:,}' if isinstance(v, int) else v}</b></div>"
+            for k, v in rows
+            if v not in (None, "")
+        )
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def numbers(key: str, head: str, rows: Iterable[tuple[str, Any]], note: str = "") -> None:
+    """What a run did. Nothing is drawn when nothing is known."""
+    known = [(k, v) for k, v in rows if v not in (None, "")]
+    if not known:
+        return
+    with st.container(key=f"panel_did_{key}"):
+        title(head)
+        lines(known)
+        if note:
+            meta(note)
+
+
+def totals(rows: Sequence[tuple[str, int, str]]) -> None:
+    """Three big numbers in one strip: (label, number, what is counted, singular)."""
+    st.markdown(
+        '<div class="gaia-facts big">'
+        + "".join(
+            f"<div><span>{e(k)}</span><b>{n:,} <small>{e(one)}{'' if n == 1 else 's'}</small></b></div>"
+            for k, n, one in rows
+        )
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def nothing(key: str, says: str) -> None:
+    with st.container(key=f"prow_none_{key}"):
+        st.markdown(says)
+
+
+def schedule(m: AppModel, job: str) -> str:
+    when = _times(m).get(job, "")
+    if not when or when == "By hand":
+        return "Runs when you press the button"
+    if when == "Paused":
+        return "Its schedule is paused"
+    return f"Also runs {when[0].lower()}{when[1:]}"
+
+
+def _live(m: AppModel, job: str) -> None:
+    """Look again every few seconds while the job runs, then draw the page with what it did."""
+    run = m.last_run(job) or {}
+    was = (run.get("run_id"), run.get("status"))
+    ss, key = st.session_state, f"_started_{job}"
+    if was[1] != "running" and (key not in ss or ss[key] != was[0]):
+        ss.pop(key, None)
+        return
+
+    @st.fragment(run_every=WATCH_SECONDS)
+    def look() -> None:
+        now = m.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
+        if now and (now[0]["run_id"], now[0]["status"]) != was:
+            ui._run().clear()
+            st.rerun()
+        meta("Gaia is working on it. This page updates by itself.")
+
+    look()
+
+
+def start(
+    m: AppModel, job: str, label: str, where: Any = None, *, primary: bool = True, wide: bool = False
+) -> None:
+    """The button that starts a job. The page then watches the run."""
+    if (where or st).button(
+        label,
+        key=f"wiz_{job}",
+        type="primary" if primary else "secondary",
+        icon=":material/play_circle:" if primary else None,
+        width="stretch" if wide else "content",
+    ):
+        before = (m.last_run(job) or {}).get("run_id")
+        ui._start(m, job, label)
+        st.session_state[f"_started_{job}"] = before
+
+
+def job_panel(
+    m: AppModel,
+    job: str,
+    head: str,
+    says: str,
+    label: str,
+    then: str = "",
+    *,
+    allowed: bool = False,
+    extra: Any = None,
+) -> None:
+    """A step whose action is a job: what it does, its button, how the last run went, and when it runs alone."""
+    with st.container(key=f"panel_job_{job}"):
+        title(head)
+        text(says)
+        if allowed or m.can_run_jobs():
+            row = st.container(horizontal=True, vertical_alignment="center", key=f"jobrow_{job}")
+            start(m, job, label, row)
+            last_run(m, job, row)
+        else:
+            last_run(m, job, st)
+            st.info("An engineer or admin starts this. It also runs on its own schedule.")
+        _live(m, job)
+        if extra is not None:
+            extra()
+        foot = "".join(f"<span>{e(x)}</span>" for x in (then, schedule(m, job)) if x)
+        st.markdown(f'<div class="panel-foot">{foot}</div>', unsafe_allow_html=True)
+
+
+def side_job(
+    m: AppModel, job: str, head: str, says: str, label: str, *, primary: bool = False, allowed: bool = False
+) -> None:
+    """The same in a side panel, for a job that mostly runs by itself."""
+    with st.container(key="panel_side"):
+        title(head)
+        text(says)
+        if allowed or m.can_run_jobs():
+            start(m, job, label, primary=primary, wide=True)
+        _live(m, job)
+        run = m.last_run(job)
+        bits = [schedule(m, job)] if _times(m).get(job) else []
+        if run:
+            bits.append(f"Last run {ui._near(run.get('started_at'))}")
+        meta("<br>".join(e(x) for x in bits))
+        _went_wrong(run)
+
+
+def last_run(m: AppModel, job: str, where: Any) -> None:
+    run = m.last_run(job)
+    if not run:
+        where.markdown('<div class="gaia-meta">Not run yet</div>', unsafe_allow_html=True, width="content")
+        return
+    from gaia.ui.browse import RUN_CHIP
+
+    word, cls = RUN_CHIP.get(str(run["status"]).lower(), (str(run["status"]).capitalize(), ""))
+    where.markdown(
+        f'<div class="gaia-meta">Last run {chip(word, cls)} {e(ui._near(run.get("started_at")))}</div>',
+        unsafe_allow_html=True,
+        width="content",
+    )
+    _went_wrong(run)
+
+
+def _went_wrong(run: dict[str, Any] | None) -> None:
+    if run and run["status"] == "failed" and run.get("error"):
+        with st.expander("What went wrong"):
+            st.code(ui._err(str(run["error"]))[-1500:], language=None, wrap_lines=True)
+
+
+def job_and_numbers() -> tuple[Any, Any]:
+    left, right = st.columns([3, 2], gap="medium")
+    return left, right
+
+
+# Meanings ---------------------------------------------------------------------------------------------------
+def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
+    left, right = job_and_numbers()
+    with left:
+        job_panel(
+            m,
+            "gaia-core-discover",
+            "Find tables and describe them",
+            "Gaia reads the structure, a small masked sample and how people query each table. Then it drafts a "
+            "plain meaning for every table and column.",
+            "Find and describe tables",
+            "Drafts land in Review meanings. Nothing is published yet.",
+            extra=lambda: ui._goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe"),
+        )
+    did, c = m.last_stats("gaia-core-infer-meanings"), m.item_counts("column_meaning")
+    with right:
+        numbers(
+            "core",
+            "What Gaia has found",
+            [
+                ("Tables in scope", len(m.assets())),
+                ("Columns described", c["total"]),
+                ("Columns drafted by the last run", did.get("columns_proposed")),
+                ("Waiting, and Gaia is sure", c["high"]),
+                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Already approved", c["approved"] + c["published"]),
+            ]
+            if c["total"]
+            else [],
+        )
+
+
+def in_catalog(
+    m: AppModel, key: str, heads: Sequence[str], rows: list[Sequence[str]], empty: str, size: int = 8
+) -> None:
+    """What is in the catalog now, a page at a time."""
+    with st.container(key=f"panel_rows_{key}"):
+        panel_head(key, "In the catalog now")
+        if not rows:
+            nothing(key, empty)
+            return
+        a, b = _page_foot(key, len(rows), size)
+        st.markdown(html_table(heads, rows[a:b]), unsafe_allow_html=True)
+        if len(rows) > size:
+            _draw_foot(key, len(rows), size)
+
+
+def meanings_publish(m: AppModel) -> None:
+    got = m.in_catalog()
+    totals(
+        [
+            ("Ready to publish", len(got["waiting"]), "column"),
+            ("Published", len(got["published"]), "column"),
+            ("Could not publish", len(got["failed"]), "column"),
+        ]
+    )
+    left, right = st.columns([2, 1], gap="medium")
+    with left:
+        if got["failed"]:
+            with st.container(key="panel_rows_notpublished"):
+                panel_head("notpublished", "Could not publish")
+                st.markdown(
+                    html_table(
+                        ["Column", "Meaning", "Why"],
+                        [
+                            (
+                                mono(f"{ui._short(r['asset_id'])}.{r['column_name']}"),
+                                e(str(r["business_name"] or "")),
+                                e(ui._err(str(r["publish_error"]))[:300]),
+                            )
+                            for r in got["failed"][:50]
+                        ],
+                    ),
+                    unsafe_allow_html=True,
+                )
+        in_catalog(
+            m,
+            "incatalog",
+            ["Column", "Meaning", "Published"],
+            [
+                (
+                    mono(f"{ui._short(r['asset_id'])}.{r['column_name']}"),
+                    e(str(r["business_name"] or "")),
+                    e(ui._near(r.get("published_at"))),
+                )
+                for r in got["published"]
+            ],
+            "Nothing is in the catalog yet. Approve meanings and Gaia writes them there.",
+        )
+    with right:
+        auto = m.g.cfg.publish.mode == "auto_on_approve"
+        side_job(
+            m,
+            "gaia-core-publish",
+            "Publishing is automatic" if auto else "Publish what's approved",
+            "Approved meanings become comments in Unity Catalog, and approved keys are declared on the tables. "
+            + ("Use this when you don't want to wait." if auto else "Press the button when you're ready."),
+            "Publish now",
+            primary=not auto and bool(got["waiting"]),
+        )
+
+
+def meanings_sync(m: AppModel) -> None:
+    changes = m.outside_changes()
+    left, right = st.columns([2, 1], gap="medium")
+    with left:
+        if not changes:
+            with st.container(key="panel_nochange"):
+                title("Nothing has changed outside Gaia")
+                text("What people see in the catalog is what was approved here.")
+        elif len(changes) > 1:
+            meta(f"{len(changes)} things were changed outside Gaia.")
+        for ev in changes[:20]:
+            _outside_change(m, ev)
+        if len(changes) > 20:
+            meta(f"{len(changes) - 20} more. They show here as you answer these.")
+    with right:
+        side_job(
+            m,
+            "gaia-core-drift",
+            "Check for outside changes",
+            "Gaia compares the catalog with what was approved.",
+            "Check for outside changes now",
+        )
+
+
+def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
+    row, t, iid = ev["row"], str(ev["entity_type"]), str(ev["entity_id"])
+    kind = ui.KIND_LABEL.get(t, t.replace("_", " "))
+    name, where = ui._item_title(t, row, row.get("asset_id"))
+    with st.container(key=f"panel_drift_{ev['drift_id']}"):
+        title(f"Someone changed {'a ' + kind.lower() if kind != 'KPI' else 'a KPI'} outside Gaia")
+        st.markdown(f"<b>{e(name)}</b><br>{where}", unsafe_allow_html=True)
+        st.markdown(
+            '<div class="twobox"><div><span>Approved in Gaia</span>'
+            f"{e(str(ev.get('gaia_value') or 'Nothing'))}</div>"
+            f'<div class="warn"><span>In the catalog now</span>{e(str(ev.get("platform_value") or "Nothing"))}'
+            "</div></div>",
+            unsafe_allow_html=True,
+        )
+        by = ev.get("changed_by") or "unknown"
+        if m.review.may(m.actor, row, t, "approve") and not m.read_only():
+            bar = st.container(horizontal=True)
+            if bar.button("Restore Gaia's text", type="primary", key=f"dr_back_{ev['drift_id']}") and (
+                ui._guard(m.reject, t, iid, "Restored what Gaia had approved") is not None
+            ):
+                ui._run().clear()
+                ui._done("Restoring it in the catalog.")
+            if bar.button("Keep the new text", key=f"dr_keep_{ev['drift_id']}") and (
+                ui._guard(m.approve, t, iid, note="Kept the change made outside Gaia") is not None
+            ):
+                ui._run().clear()
+                ui._done("Kept. It's now the approved text.")
+            meta(f"Changed by {e(str(by))}. Either answer goes in the audit log.")
+        else:
+            meta(f"Changed by {e(str(by))}. Waiting for {e(str(row.get('assigned_to') or 'an engineer'))}.")
+
+
+# Data quality -----------------------------------------------------------------------------------------------
+def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
+    left, right = job_and_numbers()
+    with left:
+        job_panel(
+            m,
+            "gaia-dq-draft",
+            "Draft quality rules",
+            "Gaia profiles each table in scope and drafts rules a person can agree with, such as which columns "
+            "can never be blank. Every rule is tried on today's data first.",
+            "Draft quality rules",
+            "New rules land in Review rules.",
+            extra=lambda: ui._goal_tables_job(m, goal, "gaia-dq-draft", "Draft rules"),
+        )
+    did, c = m.last_stats("gaia-dq-draft"), m.item_counts("dq_rule")
+    with right:
+        numbers(
+            "dq",
+            "What Gaia has drafted",
+            [
+                ("Tables profiled by the last run", did.get("tables")),
+                ("Rules drafted", c["total"]),
+                ("Waiting, and Gaia is sure", c["high"]),
+                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Approved", c["approved"] + c["published"]),
+            ]
+            if c["total"]
+            else [],
+        )
+    if m.can_run_jobs() and m.assets():
+        _own_rule(m)
+        with ui._more():
+            ui._one_table(m, "gaia-dq-draft", "Draft rules for one table", "dq_draft1", force=False)
+            ui._write_rule(m)
+
+
+def _own_rule(m: AppModel) -> None:
+    ss = st.session_state
+    with st.container(key="panel_ownrule"):
+        title("Write your own rule")
+        a, b = st.columns([2, 3])
+        asset = a.selectbox("Table", m.assets(), format_func=ui._short, key="own_t")
+        words = b.text_input(
+            "What must be true", key="own_words", placeholder="An order never ships before it was placed"
+        )
+        row = st.container(horizontal=True, vertical_alignment="center")
+        go = row.button("Draft it", key="own_go", disabled=not words.strip())
+        row.markdown(
+            '<div class="gaia-meta">Gaia turns your sentence into a check for you to approve.</div>',
+            unsafe_allow_html=True,
+            width="content",
+        )
+        if go:
+            with st.spinner("Writing the rule and trying it on today's data…"):
+                got = ui._guard(m.draft_rule, asset, words)
+            if got is not None:
+                ss["own_made"] = str(got["rule_id"])
+        if made := ss.get("own_made"):
+            try:
+                r = m.item("dq_rule", made)["row"]
+            except KeyError:
+                ss.pop("own_made", None)
+                return
+            if r["status"] not in ("proposed", "needs_owner"):
+                return
+            bad, seen = int(r.get("dryrun_rows_failed") or 0), int(r.get("dryrun_rows_checked") or 0)
+            bar = st.container(key="okstrip_rule", horizontal=True, vertical_alignment="center")
+            bar.markdown(
+                f"**Drafted:** {e(str(r['description'] or ''))} "
+                + (f"Today {bad:,} of {seen:,} rows would fail." if seen else ""),
+                width="stretch",
+            )
+            if bar.button("Open to decide", key="own_open"):
+                ui._open_item("dq_rule", made)
+
+
+def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
+    q, names, scores = m.quality(), m.table_names(), m.table_scores()
+    rules = [r for r in q["results"] if not str(r["rule_id"]).startswith("stat:")]
+    c = m.item_counts("dq_rule")
+    live = c["approved"] + c["published"]
+    left, right = st.columns([2, 1], gap="medium")
+    with left, st.container(key="panel_rows_scores"):
+        head = panel_head("scores", "Quality by table")
+        by: dict[str, list[dict[str, Any]]] = {}
+        for r in rules:
+            by.setdefault(str(r["asset_id"]), []).append(r)
+        bad = {a: sum(1 for r in rs if not r["passed"]) for a, rs in by.items()}
+        if any(bad.values()) and head.button("Fix what fails", key="run_fix"):
+            st.session_state["wizard_quality"] = 3
+            st.rerun()
+        if not by:
+            nothing(
+                "scores", "No checks have run yet." if live else "Approve rules first, then run the checks."
+            )
+        else:
+            st.markdown(
+                html_table(
+                    ["Table", "Score", "Failing", "Last checked"],
+                    [
+                        (
+                            f"<b>{e(names.get(a) or a.split('.')[-1])}</b><br>{mono(ui._short(a))}",
+                            _bar(scores.get(a)),
+                            chip(f"{bad[a]} rule{'' if bad[a] == 1 else 's'}", "lo")
+                            if bad[a]
+                            else chip("None", "hi"),
+                            e(ui._near(by[a][0].get("evaluated_at"))),
+                        )
+                        for a in sorted(by, key=lambda a: (scores.get(a, 1.0), a))
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
+    with right:
+        with st.container():
+            side_job(
+                m,
+                "gaia-dq-run",
+                "Run checks",
+                f"Runs the {live} approved rule{'' if live == 1 else 's'} against today's data."
+                if live
+                else "Checks run once there are approved rules.",
+                "Run approved rules",
+                primary=True,
+            )
+        ui._goal_tables_job(m, goal, "gaia-dq-run", "Check")
+        if m.can_run_jobs() and m.assets():
+            with ui._more():
+                ui._one_table(m, "gaia-dq-run", "Check one table now", "dq_run1", force=False)
+
+
+def _bar(score: float | None) -> str:
+    if score is None:
+        return ""
+    bad = " bad" if score < LOW_SCORE else ""
+    shown = f"{score:.1%}".replace(".0%", "%")
+    return f'<div class="bar{bad}"><i><u style="width:{score:.1%}"></u></i><b>{shown}</b></div>'
+
+
+def quality_fix(m: AppModel) -> None:
+    q = m.quality()
+    names = m.table_names()
+    todo = [i for i in q["incidents"] if i["status"] in ("open", "acknowledged")]
+    for inc in todo[:10]:
+        _problem(m, inc, names)
+    if len(todo) > 10:
+        meta(f"{len(todo) - 10} more problems. They show here as you close these.")
+    failing = [r for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")]
+    _failing(m, failing, bool(q["results"]), bool(todo))
+    done = [i for i in q["incidents"] if i not in todo]
+    if done:
+        with st.expander(f"Closed problems ({len(done)})"):
+            for inc in done[:50]:
+                row = st.container(
+                    horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+                )
+                why = f". {inc['close_reason']}" if inc.get("close_reason") else ""
+                row.markdown(
+                    f"**{e(str(inc.get('summary') or inc['kind']))}**  \n{ui.INCIDENT_STATUS.get(str(inc['status']))}"
+                    f" {ui._near(inc.get('closed_at'))}{e(why)}",
+                    width="stretch",
+                )
+                if (
+                    not m.read_only()
+                    and row.button("Reopen", key=f"{inc['incident_id']}_open")
+                    and ui._guard(m.set_incident, inc["incident_id"], "open") is not None
+                ):
+                    st.rerun()
+    if q["trend"]:
+        with st.expander("Quality score over time"):
+            ui._trend(q["trend"])
+
+
+METRIC = {
+    "null_pct": ("Blank before", "Blank now"),
+    "distinct": ("Different values before", "Different values now"),
+}
+
+
+def _measured(inc: dict[str, Any]) -> list[tuple[str, Any]]:
+    kind = str(inc.get("kind") or "").split(":")[-1]
+    was, now = inc.get("baseline_value"), inc.get("detected_value")
+    a, b = METRIC.get(kind, ("Before", "Now"))
+
+    def say(v: Any) -> str:
+        if v is None:
+            return ""
+        return (
+            f"{float(v):.0%}"
+            if kind == "null_pct"
+            else f"{float(v):,.0f}"
+            if float(v) >= 10
+            else f"{float(v):g}"
+        )
+
+    return [(a, say(was)), (b, say(now)), ("Found", e(ui._near(inc.get("opened_at"))))]
+
+
+def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
+    iid, aid = str(inc["incident_id"]), str(inc["asset_id"])
+    left, right = st.columns([2.1, 1], gap="medium")
+    with left, st.container(key=f"panel_problem_{iid}"):
+        title(str(inc.get("summary") or str(inc["kind"]).replace("_", " ").capitalize()).rstrip("."))
+        looking = inc["status"] == "acknowledged"
+        st.markdown(
+            f'<div class="gaia-meta">{chip("Being looked at", "mid") if looking else chip("Open problem", "lo")} '
+            f"{e(names.get(aid) or ui._short(aid))}</div>"
+            f'<div class="twobox"><div><span>Likely cause</span>{e(str(inc.get("likely_cause") or "Not known"))}</div>'
+            f"<div><span>What to do</span>{e(str(inc.get('suggested_action') or 'Look at the latest load.'))}</div></div>",
+            unsafe_allow_html=True,
+        )
+        if m.read_only():
+            return
+        a, b = st.columns([1, 1.3])
+        people = list(dict.fromkeys(x for x in (str(inc.get("assignee") or ""), *m.reviewers()) if x))
+        who = a.selectbox(
+            "Assign to",
+            people,
+            index=0 if inc.get("assignee") else None,
+            key=f"inc_who_{iid}",
+            accept_new_options=True,
+            placeholder="A Databricks user or group",
+        )
+        if who and who != inc.get("assignee") and ui._guard(m.assign_incident, iid, str(who)) is not None:
+            st.toast(f"Assigned to {who}.")
+            inc["assignee"] = who
+        why = b.text_input("What fixed it", key=f"{iid}_resolved_why", placeholder="Needed to resolve")
+        bar = st.container(horizontal=True)
+        if (
+            bar.button("Resolve", key=f"{iid}_resolved", type="primary", disabled=not why.strip())
+            and ui._guard(m.set_incident, iid, "resolved", why) is not None
+        ):
+            ui._run().clear()
+            ui._done("Resolved.")
+        if (
+            not looking
+            and bar.button("I am looking into it", key=f"{iid}_acknowledged")
+            and ui._guard(m.set_incident, iid, "acknowledged") is not None
+        ):
+            st.rerun()
+        with bar.popover("Not a problem", type="tertiary"):
+            reason = st.text_input("Why?", key=f"{iid}_dismissed_why")
+            if (
+                st.button("Dismiss", key=f"{iid}_dismissed", disabled=not reason.strip())
+                and ui._guard(m.set_incident, iid, "dismissed", reason) is not None
+            ):
+                st.rerun()
+    with right, st.container(key=f"panel_measured_{iid}"):
+        title("How this is measured")
+        lines(_measured(inc))
+
+
+def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: bool) -> None:
+    with st.container(key="panel_rows_failing"):
+        n = len(rows)
+        if not rows:
+            panel_head("failing", "Every rule passes" if checked else "Nothing has been checked yet")
+            nothing(
+                "failing",
+                "The latest check found nothing to fix."
+                if checked and not problems
+                else "The approved rules all pass."
+                if checked
+                else "Approve rules and run the checks. What fails shows here.",
+            )
+            return
+        panel_head("failing", f"{n} rule{' is' if n == 1 else 's are'} failing")
+        said = {
+            str(r["rule_id"]): r
+            for r in m.g.store.select(
+                "gaia_dq_rules", {"rule_id": [str(r["rule_id"]) for r in rows], "is_current": True}
+            )
+        }
+        st.markdown(
+            '<div class="failhead"><span>Rule</span><span>Table</span><span>Rows failing</span></div>',
+            unsafe_allow_html=True,
+        )
+        for r in rows[:100]:
+            rule = said.get(str(r["rule_id"]), {})
+            what = str(rule.get("description") or str(r["rule_id"]).split(":", 1)[-1].replace("_", " "))
+            counted = rule.get("rule_type") not in ("freshness", "row_count_change")
+            how = (
+                f"{int(r['rows_failed'] or 0):,} of {int(r['rows_checked'] or 0):,}"
+                if counted
+                else "Too old"
+                if rule.get("rule_type") == "freshness"
+                else "Changed too much"
+            )
+            with st.container(
+                key=f"prow_job_fail_{r['rule_id']}", horizontal=True, vertical_alignment="center"
+            ):
+                st.markdown(
+                    f'<div class="failrow"><span>{e(what)}</span>{mono(ui._short(r["asset_id"]))}<span>{how}</span></div>',
+                    unsafe_allow_html=True,
+                    width="stretch",
+                )
+                box = st.container(key=f"small_fail_{r['rule_id']}", width="content")
+                if box.button("See rows" if counted else "See rule", key=f"see_{r['rule_id']}"):
+                    _rows_dialog(m, str(r["rule_id"]), what)
+
+
+@st.dialog("What fails", width="large")
+def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
+    d = m.item("dq_rule", rule_id)
+    got = d.get("latest") or {}
+    st.markdown(f"**{e(what)}**")
+    meta(
+        f"{ui._short(d['asset'])}, {int(got.get('rows_failed') or 0):,} of {int(got.get('rows_checked') or 0):,} "
+        f"failed, checked {ui._near(got.get('when'))}"
+    )
+    if d.get("values_withheld"):
+        st.info(d["values_withheld"], icon=":material/visibility_off:")
+    elif got.get("error"):
+        st.error(ui._err(str(got["error"])))
+    elif got.get("samples"):
+        ui._table(ui._df(got["samples"]), hide_index=True)
+        meta("A few of the rows that fail. Personal data is masked.")
+    else:
+        text("This rule looks at the whole table, so there are no single rows to show.")
+    if st.button("Open the rule", key="fail_open"):
+        ui._open_item("dq_rule", rule_id)
+
+
+def loads(v: Any, empty: Any) -> Any:
+    try:
+        got = json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        return empty
+    return got if isinstance(got, type(empty)) else empty
