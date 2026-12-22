@@ -921,6 +921,18 @@ JOB_TITLES = {
     "gaia-demo-prep": "Prepare the demo",
 }
 
+
+def why_failed(run: dict[str, Any], m: AppModel | None = None) -> str:
+    """A failed run in plain words: the cause, what Gaia did about it and what a person does next (D-182)."""
+    from gaia.services import autopilot
+
+    note = m.job_notes().get(str(run.get("job"))) if m is not None else None
+    if note is not None and str(note.run_id) == str(run.get("run_id")):
+        return str(note.says)
+    d = autopilot.diagnose(str(run.get("error") or ""))
+    return f"{d.cause} {d.next_step}"
+
+
 STATUS_WORD = {
     "succeeded": "Finished",
     "failed": "Failed",
@@ -3388,7 +3400,8 @@ def _last_run_line(m: AppModel, job: str) -> None:
         unsafe_allow_html=True,
     )
     if r["status"] == "failed" and r.get("error"):
-        with st.expander("What went wrong"):
+        st.markdown(why_failed(r, m))
+        with st.expander("The full error"):
             st.code(_err(str(r["error"]))[-1500:])
 
 

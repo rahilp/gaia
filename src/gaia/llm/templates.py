@@ -23,6 +23,7 @@ from gaia.domain.contracts import (
     DQRulesResponse,
     GrainResponse,
     IncidentExplanation,
+    JobFailureExplanation,
     JoinFixResponse,
     KPIDifferencesResponse,
     KPIDraftResponse,
@@ -61,6 +62,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "crosswalks": (1, CrosswalkResponse),
     "intent": (1, IntentResponse),
     "target_draft": (1, TargetDraftResponse),
+    "job_failure": (1, JobFailureExplanation),
 }
 
 

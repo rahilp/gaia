@@ -119,6 +119,8 @@ VERB = {
     "archive": "Archived",
     "start": "Started",
     "auto_start": "Started",
+    "auto_retry": "Ran again:",
+    "auto_gave_up": "Stopped retrying",
     "setup": "Set up",
     "upgrade": "Updated",
     "uninstall": "Turned off",

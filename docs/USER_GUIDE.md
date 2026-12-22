@@ -31,10 +31,17 @@ Business owners get a shorter menu: Meanings, Mapping, Pipelines and Jobs are fo
 those pages still work.
 
 **Gaia moves on by itself.** When everything a draft needs is ready, Gaia starts it: it looks at new tables as
-soon as you save them, drafts quality rules and KPIs when you turn those modules on, writes the mapping code once
-the last mapping is approved, and drafts the pipeline once the code is approved. These are drafts only. Nothing is
-approved, built, deployed or published without a person. Each start happens once, when an engineer or admin opens
-Home or a module, and is in the audit log.
+soon as you save them, drafts quality rules for tables it has just described, runs approved rules for the first
+time, looks for KPIs when you turn that module on, writes the mapping code once the last mapping is approved, and
+drafts the pipeline once the code is approved. These are drafts and checks only. Nothing is approved, built,
+deployed or published without a person. Gaia looks every 15 minutes, and whenever an engineer or admin opens
+Home. Each start is in the audit log.
+
+**Gaia tries again before it asks you.** When one of its drafting or checking jobs fails, Gaia runs it again, at
+most twice a day. If the cause is one a second run can't fix, such as a missing permission or a table that is
+gone, it doesn't retry. Only then does Home show the job, with what went wrong and what to do in plain words. The
+full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
+can turn either behaviour off in Settings → Schedules.
 
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
 own time zone.
