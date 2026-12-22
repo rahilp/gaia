@@ -526,6 +526,10 @@ def review_css() -> str:
   .join-card > div {{ display: flex; justify-content: space-between; gap: 10px; color: {INK}; }}
   .join-card > b {{ display: block; font-size: 22px; font-weight: 600; color: {INK}; margin: 6px 0 2px; }}
   .join-card code {{ font-family: {MONO}; font-size: 12px; background: none; padding: 0; color: {BODY}; overflow-wrap: anywhere; }}
+  [class*="st-key-pad_"] {{ padding: 22px 24px; }}
+  .st-key-panel_rows_gv_detail [class*="st-key-tfoot_"] {{ padding: 14px 24px; background: {TABLE_HEAD}; }}
+  .st-key-panel_rows_gv_detail [class*="st-key-tfoot_"] button {{ min-height: 44px; }}
+  [class*="st-key-more_"] {{ padding: 8px 12px; border-top: 1px solid {BORDER}; }}
   /* what each side sees */
   .sees {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
   .sees > div {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 15px 16px; font-size: 13px; color: {MUTED}; line-height: 1.6; }}

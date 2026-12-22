@@ -4485,7 +4485,7 @@ def _control_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
 
 def governance_screen() -> None:
     m = _model()
-    _header("Governance", "Who can see which data. Gaia proposes, your security people decide.")
+    head = _header("Governance", "Who can see which data. Gaia proposes, your security people decide.")
     _from_goal("Governance", "governance")
     gov = m.governance()
     cfg = gov["cfg"]
@@ -4547,11 +4547,9 @@ def governance_screen() -> None:
                 st.code("\n".join(scan["errors"]), language=None)
 
     def review() -> None:
-        _why(
-            "Open each change to see who reads the table and the exact statements Gaia runs. It's applied right "
-            "after approval."
-        )
-        _review_list(m, ["gov_control"], "wiz_gov")
+        from gaia.ui.workbench import access_review
+
+        access_review(m, "wiz_gov")
         if gov["rejected"]:
             with st.expander(f"Turned down ({len(gov['rejected'])})"):
                 for r in gov["rejected"]:
@@ -4599,6 +4597,8 @@ def governance_screen() -> None:
         "governance",
         m.steps("governance"),
         {"who": who, "find": find, "review": review, "watch": watch},
+        right=head,
+        open_=frozenset({"review"}),
     )
 
 

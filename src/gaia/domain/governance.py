@@ -319,3 +319,133 @@ def summary(control: Control) -> str:
 def _names(groups: Any) -> str:
     g = [str(x) for x in groups or []]
     return " and ".join([", ".join(g[:-1]), g[-1]] if len(g) > 1 else g)
+
+
+# -- what each side sees (D-176) ---------------------------------------------------------------------------
+# Made-up values, never the customer's: the review screen runs one through the mask to show what it does.
+_SAMPLES = {
+    "email": "ana@mail.example",
+    "phone": "555-010-0142",
+    "ssn": "000-00-1234",
+    "person_name": "Ana Example",
+    "address": "12 Sample Street",
+    "street_address": "12 Sample Street",
+    "city": "Sampletown",
+    "zip": "00501",
+    "postal_code": "00501",
+}
+
+
+def sample_value(category: str | None, data_type: str) -> str:
+    t = base_type(data_type)
+    if t == "date":
+        return "1988-04-12"
+    if t in _DATES:
+        return "1988-04-12 09:30:00"
+    if t == "boolean":
+        return "true"
+    if t not in _TEXT:
+        return "12345"
+    text = _SAMPLES.get(str(category or ""), "SAMPLE-1234")
+    n = text_length(data_type)
+    return text[:n] if n else text
+
+
+def masked_sample(strategy: str, value: str, data_type: str) -> str:
+    """``value`` as the mask function returns it: the same rules as the SQL in the Databricks adapter
+    (a test holds the two together)."""
+    if strategy == "null":
+        return ""
+    if strategy == "year":
+        return f"{value[:4]}-01-01" + (" 00:00:00" if base_type(data_type) != "date" else "")
+    if strategy == "last4":
+        out = f"****{value[-4:]}" if len(value) > 8 else "[hidden]"
+    elif strategy == "email_domain":
+        out = f"***@{value.rsplit('@', 1)[1]}" if "@" in value else "[hidden]"
+    elif strategy == "hash":
+        out = hashlib.sha256(value.encode()).hexdigest()
+    else:
+        out = "[hidden]"
+    n = text_length(data_type)
+    return out[:n] if n else out
+
+
+def _who(groups: Any) -> str:
+    g = [str(x) for x in groups or []]
+    if len(g) < 3:
+        return " and ".join(g)
+    return f"{g[0]}, {g[1]} and {len(g) - 2} more"
+
+
+def who_sees(control: Control, live: dict[str, Any], category: str | None = None) -> list[dict[str, str]]:
+    """Two sides of a change: who, what they get, and a line about it. ``live``: ``before()`` of the table."""
+    p, applying = control.params, control.operation == "apply"
+
+    def side(who: str, value: str, text: str) -> dict[str, str]:
+        return {"who": who, "value": value, "text": text}
+
+    if control.kind == "mask":
+        dtype = str(live.get("type") or "string")
+        real, how = sample_value(category, dtype), str(p.get("strategy") or "redact")
+        hidden = masked_sample(how, real, dtype)
+        note = {"redact": "The value is hidden", "null": "The value is left empty"}.get(
+            how, STRATEGIES.get(how, "")
+        )
+        note = note[:1].upper() + note[1:]
+        if not applying:
+            return [
+                side("Today, most people see", hidden or "(empty)", note),
+                side("After this, everyone sees", real, "The real value"),
+            ]
+        clear = _who(p.get("clear_groups"))
+        return [
+            side(
+                f"{clear} see{'s' if len(p.get('clear_groups') or []) == 1 else ''}",
+                real,
+                "The real value, as today",
+            )
+            if clear
+            else side("Nobody sees", real, "No group is set to see the real value"),
+            side("Everyone else sees", hidden or "(empty)", note),
+        ]
+    if control.kind == "row_filter":
+        if not applying:
+            return [
+                side("Today", "Some rows", "Each group sees its own rows"),
+                side("After this", "Every row", "For everyone who can read the table"),
+            ]
+        full, rules = _who(p.get("full_access_groups")), p.get("rules") or []
+        some = "; ".join(f"{r['group']}: {', '.join(str(v) for v in r['values'])}" for r in rules[:3])
+        more = f" and {len(rules) - 3} more groups" if len(rules) > 3 else ""
+        return [
+            side(
+                f"{full or 'No group'} sees" if len(p.get("full_access_groups") or []) < 2 else f"{full} see",
+                "Every row",
+                "As today" if full else "Nobody is set to see all rows",
+            ),
+            side(
+                "Everyone else sees",
+                f"Rows by {p.get('column')}" if rules else "No rows",
+                (some + more + ". Other groups see no rows.") if rules else "The table looks empty to them",
+            ),
+        ]
+    if control.kind == "grant":
+        what = "Can read the table" if p.get("privilege") == "SELECT" else "Can change the data"
+        off = "Can't, unless the schema or catalog allows it"
+        who = str(p.get("principal") or "")
+        return [
+            side(f"{who} today", "No access" if applying else "Has access", off if applying else what),
+            side(f"{who} after this", "Has access" if applying else "No access", what if applying else off),
+        ]
+    if control.kind == "owner":
+        return [
+            side("Owner today", str(live.get("owner") or "Not known"), "Can change and share the table"),
+            side("Owner after this", str(p.get("owner") or ""), "Can change and share the table"),
+        ]
+    tag = str(p.get("tag") or "")
+    new = f"{tag} = {p.get('value')}"
+    now = f"{tag} = {live['value']}" if live.get("value") else "No tag"
+    return [
+        side("Today", now, "What your access policies see now"),
+        side("After this", new if applying else "No tag", "Your own access policies decide what this hides"),
+    ]

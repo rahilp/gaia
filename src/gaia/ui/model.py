@@ -2865,6 +2865,17 @@ class AppModel:
         rows = self.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
         return rows[0] if rows else None
 
+    def _checked_when(self, job: str) -> str:
+        """ "Checked today", or the day of the last run (UTC)."""
+        run = self.last_run(job) or {}
+        day = str(run.get("finished_at") or run.get("started_at") or "")[:10]
+        if day == items.now().strftime("%Y-%m-%d"):
+            return "Checked today"
+        try:
+            return f"Checked {datetime.fromisoformat(day):%b} {int(day[8:])}"
+        except ValueError:
+            return "Checked"
+
     def item_counts(self, item_type: str) -> dict[str, int]:
         """Current items of one type by stage: waiting for a person, approved, published, rejected."""
         t = ITEM_TYPES[item_type]
@@ -3205,7 +3216,12 @@ class AppModel:
             )
             return [
                 Step("who", "Choose who decides", ready, "Ready" if ready else "Not set yet"),
-                Step("find", "Find what's exposed", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "find",
+                    "Find what's exposed",
+                    checked,
+                    self._checked_when("gaia-gov-scan") if checked else "Not run yet",
+                ),
                 Step(
                     "review",
                     "Review changes",
@@ -3265,9 +3281,16 @@ class AppModel:
         return governance.clear_groups(self.g)
 
     def _control_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.domain.governance import who_sees
+        from gaia.domain.sensitivity import name_category
         from gaia.services import governance
 
         return {
+            "sees": who_sees(
+                governance.control_of(row),
+                _loads(row.get("before_json"), {}) or {},
+                name_category(str(row.get("column_name") or "")),
+            ),
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": _loads(row.get("impact_json"), {}) or {},
             "unchecked": governance.unchecked(row),

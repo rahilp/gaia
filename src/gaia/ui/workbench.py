@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -679,3 +680,198 @@ def _target_row(
         ):
             ui._remember(key, f"{t['target_column']} approved.", [("mapping", mid, int(x["version"]))])
             _again("mapping")
+
+
+# Governance: the queue, and one change with what each side sees --------------------------------------------
+QUEUE = 5
+
+
+def access_review(m: AppModel, key: str) -> None:
+    """Access changes, one at a time: who sees what before and after, then the decision (D-176)."""
+    rows, in_focus = ui._waiting_rows(m, ["gov_control"], key)
+    said = st.session_state.get(f"{key}_said")
+    if not rows:
+        if said:
+            _said(said, key)
+        ui._nothing_waiting(in_focus)
+        return
+    ss = st.session_state
+    ids = [str(r["item_id"]) for r in rows]
+    at = (
+        ids.index(ss[f"{key}_sel"])
+        if ss.get(f"{key}_sel") in ids
+        else min(int(ss.get(f"{key}_at", 0)), len(ids) - 1)
+    )
+
+    def pick(i: int) -> None:
+        ss[f"{key}_sel"], ss[f"{key}_at"] = ids[i], i
+        ss.pop(f"{key}_said", None)
+
+    def more() -> None:
+        ss[f"{key}_shown"] = shown + 2 * QUEUE
+
+    shown = max(int(ss.get(f"{key}_shown", QUEUE)), at + 1)
+    left, right = st.columns([1, 2.85], gap="medium")
+    with left.container(key=f"panel_rows_{key}"):
+        n = len(rows)
+        with st.container(key=f"panelhead_{key}", vertical_alignment="center"):
+            st.markdown(
+                f'<div class="panel-title">{n:,} change{"" if n == 1 else "s"} to review</div>',
+                unsafe_allow_html=True,
+            )
+        for i, r in enumerate(rows[:shown]):
+            c = float(r.get("confidence") or 0)
+            cls = ui._conf_word(c)[1]
+            with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
+                st.markdown(
+                    f'<div class="rowq"><div><b>{e(str(r.get("title") or ""))}</b><span class="mono">'
+                    f'{e(ui._short(r.get("asset_id")))}</span></div><span class="gaia-chip {cls}">{c:.0%}</span></div>',
+                    unsafe_allow_html=True,
+                )
+                st.button(f"Open {r.get('title')}", key=f"{key}_pick_{i}", on_click=pick, args=(i,))
+        if n > shown:
+            with st.container(key=f"more_{key}"):
+                st.button(f"Show {n - shown} more", key=f"{key}_more", on_click=more, type="tertiary")
+    with right:
+        if said:
+            _said(said, key)
+        _access_change(m, ids[at], key, at)
+
+
+def _said(text: str, key: str) -> None:
+    with st.container(key=f"okstrip_{key}"):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{e(text)}', unsafe_allow_html=True
+        )
+
+
+def _bullets(title: str, lines: list[str]) -> str:
+    return (
+        f'<div><div class="gaia-label">{e(title)}</div><ul class="gaia-list">'
+        + "".join(f"<li>{e(x)}</li>" for x in lines)
+        + "</ul></div>"
+    )
+
+
+def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
+    d = m.item("gov_control", cid)
+    row, c = d["row"], d["control"]
+    col, conf = str(row.get("column_name") or ""), float(row.get("confidence") or 0)
+    ui._crumb(col or str(row.get("title") or ""))
+    with st.container(key="panel_rows_gv_detail"):
+        with st.container(key=f"pad_{key}"):
+            where = " · ".join(e(x) for x in (col, str(row.get("asset_id") or "")) if x)
+            st.markdown(
+                f'<div class="side-title big"><b>{e(str(row.get("title") or ""))}</b>'
+                f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{conf:.0%} confident</span></div>'
+                f'<span class="mono">{where}</span>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div class="sees">'
+                + "".join(f"<div>{e(x['who'])}<b>{e(x['value'])}</b>{e(x['text'])}</div>" for x in c["sees"])
+                + "</div>"
+                + (
+                    '<div class="gaia-meta">Example values, not your data.</div>'
+                    if row["kind"] == "mask"
+                    else ""
+                ),
+                unsafe_allow_html=True,
+            )
+            impact = c["impact"]
+            why = [
+                re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x))
+                for x in (*d["evidence"], row.get("rationale"))
+                if x
+            ]
+            two = [_bullets("Why Gaia suggests it", why)] if why else []
+            if impact.get("days") is not None:
+                two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))
+            if two:
+                st.markdown(f'<div class="two">{"".join(two)}</div>', unsafe_allow_html=True)
+            if impact.get("warnings"):
+                items = "".join(f"<li>{e(str(w))}</li>" for w in impact["warnings"])
+                st.markdown(
+                    _note(f"<b>Before you approve</b><ul>{items}</ul>", "warning"), unsafe_allow_html=True
+                )
+            if c["unchecked"]:
+                if row.get("publish_error"):
+                    st.error(
+                        f"Gaia couldn't check this against the table: {ui._err(str(row['publish_error']))}"
+                    )
+                else:
+                    st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+            elif row.get("publish_error"):
+                st.error(ui._err(str(row["publish_error"])))
+            if c["statements"]:
+                with st.expander("See the exact SQL Gaia runs"):
+                    st.code(";\n\n".join(c["statements"]) + ";", language="sql", wrap_lines=True)
+            if st.button("Open the full page", key=f"{key}_open", type="tertiary"):
+                ui._open_item("gov_control", cid)
+        if not m.read_only():
+            with st.container(key=f"tfoot_{key}"):
+                _decide_access(m, row, c, key, at)
+
+
+def _readers(impact: dict[str, Any]) -> list[str]:
+    readers = impact.get("readers")
+    if readers is None:
+        return ["Gaia couldn't read who uses this table."]
+    if not readers:
+        return ["Nobody."]
+    more = int(impact.get("readers_total") or 0) - len(readers)
+    return [str(x) for x in readers] + ([f"{more:,} more"] if more > 0 else [])
+
+
+def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str, at: int) -> None:
+    cid, title = str(row["control_id"]), str(row.get("title") or "")
+
+    def decided(text: str) -> None:
+        ss = st.session_state
+        ss[f"{key}_said"], ss[f"{key}_at"] = text, at
+        ss.pop(f"{key}_sel", None)
+        ui._run().clear()
+        st.rerun()
+
+    if not c["can_approve"]:
+        mine = c["proposer"] == m.actor.name
+        who = ", ".join(c["approvers"]) or "nobody yet. An admin adds them in Settings, under People"
+        st.markdown(
+            f'<div class="gaia-meta">{"You proposed this, so someone else approves it" if mine else "Only people with the security role decide this"}: '
+            f"{e(who)}.</div>",
+            unsafe_allow_html=True,
+        )
+        if mine:
+            with st.popover("Withdraw it"):
+                why = st.text_input("Why?", key=f"{key}_wd_{cid}")
+                if st.button("Withdraw", key=f"{key}_wdgo") and ui._guard(m.reject, "gov_control", cid, why):
+                    decided(f"Withdrawn: {title}.")
+        return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        note = st.text_input(
+            "Note",
+            key=f"{key}_note_{cid}",
+            placeholder="Add a note (optional)",
+            label_visibility="collapsed",
+            width="stretch",
+        )
+        with st.popover("Reject"):
+            why = st.text_input("Why is it wrong?", key=f"{key}_why_{cid}")
+            if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, "gov_control", cid, why):
+                decided(f"Rejected: {title}.")
+        if st.button("Approve and apply", key=f"{key}_ok", type="primary", disabled=c["unchecked"]):
+            with st.spinner("Applying…"):
+                out = ui._guard(m.approve, "gov_control", cid, note=note or None)
+            if out is not None:
+                now = (m.review.get("gov_control", cid) or {}).get("status")
+                decided(
+                    {
+                        "published": f"In place: {title}. To take it back, open it under Keep in place.",
+                        "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
+                    }.get(str(now), f"The table changed since, so this came back to you: {title}.")
+                )
+    st.markdown(
+        '<div class="gaia-meta">Gaia reads the table again first. If it changed since, this comes back to you '
+        "instead.</div>",
+        unsafe_allow_html=True,
+    )
