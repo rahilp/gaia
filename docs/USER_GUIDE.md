@@ -38,8 +38,9 @@ deployed or published without a person. Gaia looks every 15 minutes, and wheneve
 Home. Each start is in the audit log.
 
 **Gaia tries again before it asks you.** When one of its drafting or checking jobs fails, Gaia runs it again, at
-most twice a day. If the cause is one a second run can't fix, such as a missing permission or a table that is
-gone, it doesn't retry. Only then does Home show the job, with what went wrong and what to do in plain words. The
+most twice a day (once when it doesn't recognise the error). If the cause is one a second run can't fix, such
+as a missing permission, a table that is gone, a fault in the job or a run someone cancelled, it doesn't retry.
+Only then does Home show the job, with what went wrong and what to do in plain words. The
 full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
 can turn either behaviour off in Settings → Schedules.
 

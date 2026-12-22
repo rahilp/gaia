@@ -373,7 +373,7 @@ def _recent(m: AppModel) -> None:
                 )
                 if r.get("error"):
                     with st.popover("What went wrong", type="tertiary", key=f"small_err_{i}"):
-                        st.markdown(ui.why_failed(r))
+                        st.markdown(ui.md_plain(ui.why_failed(r)))
                         st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
         if len(rows) > n:
             _more(f"Show {len(rows) - n} more", "runs_more", lambda: ss.update(runs_all=True))
