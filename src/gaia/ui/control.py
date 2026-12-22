@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.ui import redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -123,8 +124,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             disabled=not note.strip() or not (added or gone or changed),
         ) and _save_who(m, added, gone, changed, note):
             st.toast("Saved.", icon=":material/check_circle:")
-            for k in ("gw_approvers", "gw_clear", "gw_note"):
-                st.session_state.pop(k, None)
+            redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
             if changed:
                 ui._reload()
             refresh()

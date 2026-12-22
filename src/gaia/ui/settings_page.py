@@ -14,6 +14,7 @@ import streamlit as st
 from gaia.domain.enums import Role
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
+from gaia.ui import redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
@@ -62,7 +63,7 @@ def _needs_note(changes: dict[str, dict[str, Any]]) -> bool:
 
 def _forget(*prefixes: str) -> None:
     """Draw the fields again from what is saved, on the next run (a widget's own value can't change now)."""
-    st.session_state["_set_forget"] = [*st.session_state.get("_set_forget", []), *prefixes]
+    redraw.forget(prefixes=prefixes)
 
 
 def _saved(words: str, *prefixes: str) -> None:
@@ -221,9 +222,6 @@ def page() -> None:
         ui._header("Settings", "How Gaia works for everyone.")
         st.info("Only Gaia admins see settings.")
         return
-    for prefix in ss.pop("_set_forget", []):
-        for k in [k for k in ss if str(k).startswith(prefix)]:
-            del ss[k]
     goal = ui._from_goal("Settings")
     if goal["_fresh"] and (want := FROM_GOAL.get(str(goal.get("section")))):
         ss["set_page"] = want

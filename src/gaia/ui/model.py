@@ -3680,7 +3680,7 @@ class AppModel:
 
         url = settings_svc.resolve_secret(self.g.runtime, webhook)
         if not str(url or "").startswith("https://"):
-            raise ValueError("Enter the webhook's address first. It starts with https://.")
+            raise ValueError("Enter the webhook's address first. It starts with https.")
         ok, sender = True, cast(Any, self.g.extras.get("sender"))
         try:
             notify.test_message(self.g, url, self.actor.name, sender=sender)

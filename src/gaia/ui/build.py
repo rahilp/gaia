@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.ui import redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -85,7 +86,7 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
     more = row.container(horizontal=True, width="content")
     if not new:
         if more.button("New project", key="np_new", icon=":material/add:"):
-            ui._clear_project_form()
+            ui._clear_project_form(blank=True)
             ss["np_open"] = True
             st.rerun()
         with more.popover("Archive"):
@@ -101,7 +102,7 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
                 refresh()
     elif projects and more.button("Cancel", key="np_cancel"):
         ss["np_open"] = False
-        ui._clear_project_form()
+        ui._clear_project_form(blank=True)
         st.rerun()
     if how == HOW[1]:
         _from_table(m)
@@ -326,7 +327,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
     res = ui._guard(m.create_mapping_project, name, yaml, sources, ai_call_id=ss.get("np_ai_call"))
     if not res:
         return
-    ui._clear_project_form()
+    ui._clear_project_form(blank=True)
     # the picker at the top already drew this run: the new project is picked on the next one
     ss["np_made"], ss["np_open"] = res["project_id"], False
     ss.pop("np_loaded", None)
@@ -1058,9 +1059,6 @@ def _by_hand(m: AppModel) -> None:
     if not tables or m.read_only():
         text("An engineer or the table's owner adds one Gaia didn't find.")
         return
-    if ss.pop("nkpi_reset", False):
-        for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def", "nkpi_open"):
-            ss.pop(k, None)
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
     asset = st.selectbox("Table", tables, format_func=ui._short, key="nkpi_asset")
     words = st.text_area(
@@ -1095,7 +1093,8 @@ def _by_hand(m: AppModel) -> None:
         st.button("Add KPI", type="primary", key="nkpi_go", width="stretch", disabled=not ready)
         and ui._guard(m.define_kpi, name, asset, sql, definition, dims) is not None
     ):
-        ss["nkpi_reset"] = True
+        redraw.forget(("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
+        ss.pop("nkpi_open", None)
         ui._run().clear()
         ui._done("Added. It waits for the table's owner.")
     if not ready:

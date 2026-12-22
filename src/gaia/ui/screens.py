@@ -29,7 +29,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui import brand, shell
+from gaia.ui import brand, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import (
@@ -2619,7 +2619,9 @@ NP_KEYS = (
 )
 
 
-def _clear_project_form() -> None:
+def _clear_project_form(*, blank: bool = False) -> None:
+    if blank:
+        redraw.forget(k for k in NP_KEYS if k != "np_rows")
     for k in NP_KEYS:
         st.session_state.pop(k, None)
     st.session_state["np_grid"] = st.session_state.get("np_grid", 0) + 1
@@ -4217,6 +4219,8 @@ def _secret_ref(label: str, current: str, key: str, *, where: Any = None) -> str
             st.session_state.pop(f"{key}_{k}", None)
     m = SECRET_RE.match(current or "")
     scope0, key0 = (m.group(1), m.group(2)) if m else ("", "")
+    if pending:  # set, not only forgotten: the browser would keep showing the old picks
+        st.session_state[f"{key}_scope"], st.session_state[f"{key}_key"] = scope0, key0
     _set_secret_popover(label, key, where)
     just_set = st.session_state.get(f"{key}_saved")
     if just_set and just_set == saved:  # the card was saved with it
@@ -4853,10 +4857,17 @@ SCREEN_FNS = {
 }
 
 
+def _drawn(name: str) -> Any:
+    def page() -> None:
+        redraw.drawn(SCREEN_FNS[name])
+
+    return page
+
+
 def render(name: str) -> None:
     """One screen on its own (tests use this through AppTest)."""
     _run().clear()
-    SCREEN_FNS[name]()
+    redraw.drawn(SCREEN_FNS[name])
 
 
 # D-175: what everyone uses first, then one entry per module in the order the work happens, then upkeep.
@@ -4997,7 +5008,7 @@ def _page(m: AppModel) -> None:
                 continue
             hidden = name not in menu or name in TOP_BAR
             known[name] = st.Page(
-                SCREEN_FNS[name],
+                _drawn(name),
                 title=TITLES.get(name, name),
                 icon=icon,
                 url_path=_URLS[name],

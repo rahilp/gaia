@@ -62,9 +62,19 @@ const showPanel = (row) => {
   if (!panel || main.clientWidth > 900 || row.className.includes("kv_")) return;  // kv_: versions to compare
   setTimeout(() => panel.scrollIntoView({ block: "start", behavior: "smooth" }), 700);
 };
+// Streamlit keeps a typed password to itself when focus goes to its "Show password" button, and forgets to send it
+// when focus then moves on: tell the field that it was left.
+const watchPasswords = () => {
+  document.addEventListener("focusout", (ev) => {
+    const field = ev.target.closest?.('[data-testid="stTextInputRootElement"]');
+    if (!field || ev.target.tagName !== "BUTTON" || field.contains(ev.relatedTarget)) return;
+    field.querySelector("input")?.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+};
 const watchMenu = () => {
   if (window.gaiaMenu) return;
   window.gaiaMenu = true;
+  watchPasswords();
   document.addEventListener("click", (ev) => {
     if (ev.target.closest?.('[data-testid="stMain"]')) closeMenu();
     const row = ev.target.closest?.('[class*="st-key-pick_"]');

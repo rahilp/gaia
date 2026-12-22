@@ -131,6 +131,25 @@ def test_the_code_reviewer_cannot_promote_it(rel) -> None:
     ]
 
 
+def test_the_reviewer_asks_another_engineer_and_nothing_deploys(rel) -> None:
+    """D-179: an ask shows and notifies. Only the second engineer's own approval deploys."""
+    from gaia.services.pipelines import requests
+
+    g, _, pid = rel
+    sent: list[str] = []
+    with pytest.raises(PermissionError):
+        requests.ask_release(g, pid, ANALYST)
+    assert requests.ask_release(g, pid, ADMIN, " sprint 12 ") is False  # no webhook: it only shows in Gaia
+    ask = requests.open_ask(g, pid)
+    assert ask and ask["note"] == "sprint 12" and ask["requested_by"] == ADMIN.name and not sent
+    assert not requests.pending(g, pid)  # the job that carries out requests never sees it
+    with pytest.raises(ValueError, match="already asked"):
+        requests.ask_release(g, pid, ADMIN)
+    assert "prod" not in release.deployed(g, pid)
+    with pytest.raises(release.ReleaseError, match="isn't deployed"):
+        release.run_now(g, pid, ADMIN)
+
+
 def test_git_mode_opens_a_pr_and_never_deploys_prod(rel) -> None:
     g, _, pid = rel
     g.cfg.pipelines.prod_deploy = "git"
@@ -212,3 +231,14 @@ def test_export_bundle_has_two_targets_with_different_catalogs(rel) -> None:
     job = next(iter(doc["resources"]["jobs"].values()))
     assert [x["task_key"] for x in job["tasks"]] == ["precheck", "refresh", "checks", "harvest"]
     assert doc["variables"]["gaia_checks_job"]["lookup"] == {"job": "gaia-pipe-checks"}
+
+
+def test_run_now_runs_the_code_already_in_production(rel) -> None:
+    """D-180: one load now, by an engineer, with no new deployment."""
+    g, _, pid = rel
+    before = len(_deployments(g, pid, "prod"))
+    with pytest.raises(PermissionError):
+        release.run_now(g, pid, ANALYST)
+    out = release.run_now(g, pid, ADMIN, timeout_s=60)
+    assert out.ok and out.action == "ran", out.messages
+    assert len(_deployments(g, pid, "prod")) == before

@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.services.audit_view import AUTH_LABELS
+from gaia.ui import redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
 from gaia.ui.steps import lines, meta, title
@@ -375,7 +376,9 @@ def _happened(m: AppModel) -> Row:
 
 
 def _clear() -> None:
-    for k in [k for k in st.session_state if str(k).startswith("audit_") and k != "audit_src"]:
+    keys = [str(k) for k in st.session_state if str(k).startswith("audit_") and k != "audit_src"]
+    redraw.forget(keys)
+    for k in keys:
         del st.session_state[k]
 
 
