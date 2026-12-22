@@ -591,7 +591,8 @@ def _require_auditor(g: Any, actor: Actor, *, action: str, entity_id: str, admin
     from gaia.services import access
     from gaia.services.review import ReviewService
 
-    held = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains).roles_for(actor, None)
+    # the audit log covers every table, so a role given for some tables only doesn't open it
+    held = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains).global_roles(actor)
     need = {Role.ADMIN} if admin_only else {Role.AUDITOR, Role.ADMIN}
     if not held & need:
         raise access.deny(

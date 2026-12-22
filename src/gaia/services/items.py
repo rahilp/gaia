@@ -116,7 +116,9 @@ ITEM_TYPES: dict[str, ItemType] = {
             "target_object",
             "target_entity",
             "COALESCE(validation_status, '')",
-            ("code", "write_mode", "target_object"),
+            # Nothing: the checks ran on exactly this SQL, mode and target. Another target or mode is a change
+            # to the mappings or the target model, which generates the code again (and its checks).
+            (),
         ),
         ItemType(
             "map_branch",

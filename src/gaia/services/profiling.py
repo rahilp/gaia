@@ -14,6 +14,7 @@ from typing import Any
 from gaia.adapters.base import Engine
 from gaia.domain.assets import AssetRef, ColumnProfile, TableProfile, TableSchema, ValueCount
 from gaia.domain.config import ProfileConfig
+from gaia.services.sqlsafe import text_literal as _lit
 
 STRING_TYPES = ("string", "varchar", "char")
 NUMERIC_TYPES = ("int", "bigint", "smallint", "tinyint", "double", "float", "decimal")
@@ -39,10 +40,6 @@ def pattern_shape(value: str | None, max_len: int = 30) -> str | None:
 
 def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
-
-
-def _lit(s: str) -> str:
-    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _shape_sql(expr: str) -> str:

@@ -3,8 +3,8 @@
 Analyst SQL quotes the values people filter on (``WHERE MBR_ID = 'M000123'``). Before a statement is stored,
 shown or sent to a model, literals compared with a sensitive column, literals that look identifying (emails,
 SSNs, phone numbers, IPs, URLs) and long numbers become placeholders. Code and date literals on other columns
-stay: they are the business logic a KPI or rule is drafted from. Statements with nothing to mask are kept as
-written.
+stay: they are the business logic a KPI or rule is drafted from. Comments are free text that can name anyone,
+so they are removed (optimizer hints stay). Statements with nothing to mask are kept as written.
 """
 
 from __future__ import annotations
@@ -23,16 +23,59 @@ DATE = "'<date>'"
 _DML = (exp.Insert, exp.Merge, exp.Update)
 _STOP = (exp.Select, exp.Subquery, exp.Values, *_DML)
 _DATE_SHAPE = re.compile(r"^\d{4}-\d{2}-\d{2}")
-_FALLBACK_STRING = re.compile(r"'(?:[^'\\]|\\.|'')*'")
+# Read left to right like a lexer, so a quote inside a comment or a dash inside a string is taken for what it
+# is: a comment (group 1), a '...' or "..." string (2), or a $$...$$ / $tag$...$tag$ string (3).
+_FALLBACK_TOKEN = re.compile(
+    r"(--[^\n]*|/\*.*?(?:\*/|\Z))"
+    r"|('(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\")"
+    r"|(\$(\w*)\$.*?(?:\$\4\$|\Z))",
+    re.DOTALL,
+)
 _FALLBACK_NUMBER = re.compile(r"(?<![\w.])\d{6,}(?![\w.])")
 _SHORT_CODE = 3
+# Strings the parser doesn't call a Literal: r'...', N'...', X'...' and the like hold values all the same.
+_STRINGS: tuple[type, ...] = tuple(
+    c
+    for c in (
+        getattr(exp, n, None)
+        for n in ("RawString", "National", "HexString", "BitString", "ByteString", "UnicodeString")
+    )
+    if isinstance(c, type)
+)
 
 
 def _regex_mask(sql: str) -> str:
     def s(m: re.Match[str]) -> str:
-        return m.group(0) if len(m.group(0)) - 2 <= _SHORT_CODE else MASKED
+        if m.group(1) is not None:  # a comment goes; a hint (/*+ ... */) is not one
+            return m.group(0) if m.group(0).startswith("/*+") else " "
+        if m.group(2) is not None:
+            return m.group(0) if len(m.group(0)) - 2 <= _SHORT_CODE else MASKED
+        return MASKED
 
-    return _FALLBACK_NUMBER.sub(MASKED, _FALLBACK_STRING.sub(s, sql))
+    return _FALLBACK_NUMBER.sub(MASKED, _FALLBACK_TOKEN.sub(s, sql))
+
+
+def _has_comment(sql: str, trees: list[Any]) -> bool:
+    """A comment that isn't a hint. A hint is kept when the statement is written again, a comment isn't."""
+    try:
+        n = sum(len(t.comments) for t in sqlglot.tokenize(sql, read="databricks"))
+    except Exception:
+        return True
+    return n > sum(1 for t in trees for _ in t.find_all(exp.Hint))
+
+
+def _literal(node: exp.Expression) -> exp.Expression:
+    """``U&'...'`` parses as the column ``U`` AND-ed with a string: the pair is the literal."""
+    p = node.parent
+    if (
+        isinstance(p, exp.BitwiseAnd)
+        and p.expression is node
+        and isinstance(p.this, exp.Column)
+        and not p.this.table
+        and p.this.name.lower() == "u"
+    ):
+        return p
+    return node
 
 
 def _context_columns(node: exp.Expression) -> list[str] | None:
@@ -93,7 +136,7 @@ def mask_sql_literals(sql: str, sensitive: Callable[[str], bool] | None = None) 
         return _regex_mask(sql)
     if not trees or any(t is None or isinstance(t, exp.Command) for t in trees):
         return _regex_mask(sql)
-    changed = False
+    changed = _has_comment(sql, trees)
     for tree in trees:
         assert tree is not None
         aliases = _aliases(tree)
@@ -108,17 +151,19 @@ def mask_sql_literals(sql: str, sensitive: Callable[[str], bool] | None = None) 
                 return False
             return any(sens(c, aliases, seen | {k}) for c in aliases.get(k, ()) if c.lower() != k)
 
-        for lit in list(tree.find_all(exp.Literal)):
-            text = str(lit.this)
-            is_date = lit.is_string and bool(_DATE_SHAPE.match(text))
+        for found in list(tree.find_all(exp.Literal, *_STRINGS)):
+            text = str(found.this)
+            is_string = found.is_string or isinstance(found, _STRINGS)
+            lit = _literal(found)
+            is_date = is_string and bool(_DATE_SHAPE.match(text))
             cols = _context_columns(lit)
             if cols is not None and any(sens(c) for c in cols):
                 new = DATE if is_date else MASKED
-            elif is_sensitive_value(text) or (not lit.is_string and sum(ch.isdigit() for ch in text) >= 9):
+            elif is_sensitive_value(text) or (not is_string and sum(ch.isdigit() for ch in text) >= 9):
                 new = MASKED
             elif cols is None and _in_dml(lit):
                 new = DATE if is_date else MASKED
-            elif cols is None and lit.is_string and not is_date and len(text) > _SHORT_CODE:
+            elif cols is None and is_string and not is_date and len(text) > _SHORT_CODE:
                 new = MASKED
             else:
                 continue
@@ -127,6 +172,6 @@ def mask_sql_literals(sql: str, sensitive: Callable[[str], bool] | None = None) 
     if not changed:
         return sql
     try:
-        return ";\n".join(t.sql(dialect="databricks") for t in trees if t is not None)
+        return ";\n".join(t.sql(dialect="databricks", comments=False) for t in trees if t is not None)
     except Exception:
         return _regex_mask(sql)

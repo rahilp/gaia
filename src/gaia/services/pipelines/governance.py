@@ -20,6 +20,7 @@ from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.platform_writes import platform_write
+from gaia.services.sqlsafe import text_literal as _lit
 
 log = logging.getLogger(__name__)
 
@@ -151,10 +152,6 @@ def quarantine_tables(
             )
         )
     return out
-
-
-def _lit(s: str) -> str:
-    return "'" + str(s).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def statements(t: QuarantineTable) -> list[str]:

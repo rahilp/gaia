@@ -325,6 +325,34 @@ def test_the_app_only_asks_and_the_publish_job_does_the_share(g) -> None:
     assert not genie.summary(g)["share_pending"] and job_genie(g) is None
 
 
+def test_an_engineer_for_some_tables_only_cannot_share_the_space_for_every_schema(g) -> None:
+    """The main space describes every schema: a role given for one schema doesn't share the others' names."""
+    from gaia.services.access import PermissionDenied
+    from gaia.ui.model import AppModel
+
+    _approved_basics(g)
+    genie.sync(g)
+    some = Actor(name="sales-engineers@crunchyfit.example")
+    g.store.insert(
+        "gaia_roles",
+        [
+            {
+                "principal": some.name,
+                "principal_type": "user",
+                "role": "engineer",
+                "scope_pattern": "gaia_demo.erp.*",
+                "created_by": "test",
+                "created_at": items.now(),
+            }
+        ],
+    )
+    m = AppModel(g, some)
+    assert m.can_run_jobs() and not m.can_share_genie()
+    with pytest.raises(PermissionDenied):
+        m.genie_share("users")
+    assert genie.asked(g) == []
+
+
 def test_a_space_whose_first_share_is_refused_is_kept_and_not_made_twice(g) -> None:
     _approved_basics(g)
     g.cfg.genie.share_with, g.genie_ops.unknown = ["ghosts"], {"ghosts"}

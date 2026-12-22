@@ -39,8 +39,10 @@ def quote_name(*parts: str) -> str:
 
 
 def string_literal(text: str) -> str:
-    """A Spark SQL string literal. Backslash is an escape character in Spark SQL by default."""
-    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    """A Spark SQL string literal. Backslash is an escape character in Spark SQL by default. ``${`` is written
+    ``$\\{``, which reads back as the same two characters: a Spark session replaces ``${name}`` in the text of
+    a statement, also inside a string, with a setting's or an environment variable's value (D-194)."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("${", "$\\{") + "'"
 
 
 def split_statements(script: str) -> Iterator[str]:
@@ -118,17 +120,48 @@ def _affected(rows: list[Row]) -> int:
     return -1
 
 
+# Spark replaces ${name}, ${env:NAME}, ${system:name} and ${sparkconf:name} in the text of a statement before
+# it reads the SQL (spark.sql.variable.substitute, on by default): a name it doesn't know becomes nothing, an
+# environment variable becomes its value. Text GAIA puts into SQL never needs that, and a description or a
+# formula that someone typed must not be able to read the compute's settings (D-194).
+SUBSTITUTE_SETTING = "spark.sql.variable.substitute"
+_PROBE = "SELECT '${gaia.probe}' AS v"
+
+
+class SubstitutionRefused(ValueError):
+    """A statement that holds ``${`` on compute that would replace it with a setting's value."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this SQL holds ${ and the compute would replace ${name} with a setting's value "
+            f"({SUBSTITUTE_SETTING}), so Gaia did not run it. Take ${{ out of the text it comes from"
+        )
+
+
+def _replaced(rows: list[Row]) -> bool:
+    """Whether the probe came back changed: the engine replaces ``${...}`` in SQL text."""
+    return not rows or str(next(iter(rows[0].values()), "")) != "${gaia.probe}"
+
+
 class SparkRunner:
     """Runs SQL on a Spark session (jobs on Databricks; local Spark with Delta in tests)."""
 
     def __init__(self, spark: Any) -> None:
         self.spark = spark
         self._lock = threading.RLock()
+        self._replaces: bool | None = None  # whether this session replaces ${...}; asked when first needed
         with contextlib.suppress(Exception):  # sessions in UTC (D-149); factory sets it too
             spark.conf.set("spark.sql.session.timeZone", "UTC")
+        with contextlib.suppress(Exception):  # serverless compute lets a session change only a few settings
+            spark.conf.set(SUBSTITUTE_SETTING, "false")
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
         with self._lock:
+            if "${" in sql:
+                if self._replaces is None:
+                    self._replaces = _replaced([r.asDict() for r in self.spark.sql(_PROBE).collect()])
+                if self._replaces:
+                    raise SubstitutionRefused()
             df = self.spark.sql(sql, args=dict(params)) if params else self.spark.sql(sql)
             return [
                 {k: normalize_value(v) for k, v in r.asDict(recursive=True).items()} for r in df.collect()
@@ -154,6 +187,7 @@ class WarehouseRunner:
         self._connect = connect
         self._conn: Any = None
         self._lock = threading.RLock()
+        self._replaces: bool | None = None  # whether this warehouse replaces ${...}; asked when first needed
 
     def _connection(self) -> Any:
         if self._conn is None:
@@ -177,7 +211,16 @@ class WarehouseRunner:
         return self._conn
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
-        with self._lock, self._connection().cursor() as cur:
+        with self._lock:
+            if "${" in sql:  # a serverless warehouse leaves ${...} alone; another kind is asked once
+                if self._replaces is None:
+                    self._replaces = _replaced(self._run(_PROBE, None))
+                if self._replaces:
+                    raise SubstitutionRefused()
+            return self._run(sql, params)
+
+    def _run(self, sql: str, params: Mapping[str, Any] | None) -> list[Row]:
+        with self._connection().cursor() as cur:
             cur.execute(sql, dict(params) if params else None)
             if cur.description is None:
                 return []

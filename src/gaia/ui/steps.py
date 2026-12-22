@@ -261,7 +261,7 @@ def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
             meta("Being added now: " + ", ".join(e(x) for x in waiting) + ". It takes a minute or two.")
         if sp.get("share_error"):
             meta(e(str(sp["share_error"])))
-        if m.can_run_jobs():
+        if m.can_share_genie():
             who = st.text_input(
                 "Add a group or a person",
                 key="genie_share_who",

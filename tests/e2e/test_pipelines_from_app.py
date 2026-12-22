@@ -34,6 +34,9 @@ columns:
   - {name: cust_no, type: string, required: true, business_key: true}
   - {name: cust_name, type: string}
 """
+# The fake model fills cust_no from LEGACY_CUST_NO, which 300 of the 800 customers have. The code's row count
+# check then fails, and code whose checks failed can't be approved (D-194). A person corrects the mapping.
+CUST_NO = {"transform_expr": "cust_hdr.CUST_NO", "source_refs_json": '["gaia_demo.erp2.cust_hdr.CUST_NO"]'}
 PID = pipeline_id("General")
 TABLE = "erp2_account_app"
 
@@ -76,7 +79,8 @@ def app(tmp_path_factory, demo_data):
     for t, k, i in (("gaia_map_joins", "map_join", "join_id"), ("gaia_mappings", "mapping", "mapping_id")):
         for r in g.store.select(t, {"is_current": True}):
             if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
-                rs.approve(k, r[i], ADMIN)
+                fix = CUST_NO if r.get("target_column") == "cust_no" else None
+                rs.approve(k, r[i], ADMIN, edits=fix)
     job_codegen(g)
     rs.approve("map_artifact", artifact_id(load_project(g, "app_account")), ADMIN)
     draft(g, ["app_account"])

@@ -962,6 +962,21 @@ def test_legal_hold_kept_even_without_the_installer_header(env: dict[str, Any]) 
     assert [r.principal for r in cfg.roles] == ["data-platform-admins", "internal-audit"]  # no template roles
 
 
+def test_functions_allowed_by_hand_are_kept_on_upgrade(env: dict[str, Any]) -> None:
+    raw = yaml.safe_load(TEMPLATE.read_text())
+    assert raw["sql"]["extra_functions"] == []  # the template allows none
+    raw["sql"]["extra_functions"] = ["main.fn.clean_name"]
+    env["cfg"].write_text(yaml.safe_dump(raw))
+    notes: list[str] = []
+    cfg, text, _ = render_config(env["cfg"], validate(answers()), base_text=TEMPLATE.read_text(), notes=notes)
+    assert cfg.sql.extra_functions == [
+        "main.fn.clean_name"
+    ]  # the answers file has no question for it (D-194)
+    assert "main.fn.clean_name" in text and any("sql.extra_functions" in n for n in notes)
+    fresh, _, _ = render_config(TEMPLATE, validate(answers()))
+    assert fresh.sql.extra_functions == []
+
+
 # -- GUI after install (D-155) ---------------------------------------------------------------------------
 
 

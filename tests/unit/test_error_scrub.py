@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from typing import Any
 
@@ -161,7 +162,14 @@ def test_mapping_write_error_scrubbed() -> None:
         "version": 1,
         "status": "approved",
         "validation_status": "passed",
-        "validation_report_json": json.dumps({"select_sql": "SELECT 1"}),
+        "validation_report_json": json.dumps(
+            {
+                "select_sql": "SELECT 1",
+                "inputs_hash": hashlib.sha256(
+                    json.dumps(["SELECT 1", "table", "c.s.member"]).encode()
+                ).hexdigest(),
+            }
+        ),
         "target_object": "c.s.member",
         "write_mode": "table",
     }

@@ -14,7 +14,7 @@ from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
-from gaia.services import business_rules, items
+from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import Project, source_meanings
@@ -103,7 +103,8 @@ def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[
         f"SELECT COUNT(*) AS n, SUM(CASE WHEN ({q}) THEN 1 ELSE 0 END) AS kept FROM {t} AS {alias}"
     )[0]
     total = int(row["n"] or 0)
-    qualified, _ = qualify_expr(filter_sql, {alias: cols})  # RULE('id') stays a reference
+    # RULE('id') stays a reference in the stored filter
+    qualified, _ = qualify_expr(filter_sql, {alias: cols}, refs=sqlsafe.RULE_REFS)
     return qualified, total, total - int(row["kept"] or 0)
 
 
