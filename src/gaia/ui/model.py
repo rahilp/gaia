@@ -713,6 +713,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "mapping_waiting_elsewhere",
         "masking_state",
         "masking_windows",
         "options",
@@ -2990,7 +2991,38 @@ class AppModel:
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
 
-    def steps(self, module: str) -> list[Step]:
+    def _mapping_counts(self, project: str) -> list[dict[str, int]]:
+        """``item_counts`` of mappings, joins and code for one mapping project."""
+        out = []
+        for t in ("mapping", "map_join", "map_artifact"):
+            rows = self.g.store.select(ITEM_TYPES[t].table, {"project_id": project, "is_current": True})
+            n = Counter(str(r["status"]) for r in rows)
+            out.append(
+                {
+                    "total": len(rows),
+                    "waiting": n["proposed"] + n["needs_owner"],
+                    "approved": n["approved"],
+                    "published": n["published"],
+                }
+            )
+        return out
+
+    def mapping_waiting_elsewhere(self, project: str) -> int:
+        """Mappings and joins waiting in the other open projects."""
+        ids = {
+            str(p["project_id"])
+            for p in self.mapping_projects()
+            if p["project_id"] != project and p.get("status") != "archived"
+        }
+        return sum(
+            str(r["project_id"]) in ids
+            for t in ("mapping", "map_join")
+            for r in self.g.store.select(
+                ITEM_TYPES[t].table, {"is_current": True, "status": ["proposed", "needs_owner"]}
+            )
+        )
+
+    def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
 
         def ran(job: str) -> bool:
@@ -3060,20 +3092,32 @@ class AppModel:
             ]
         if module == "mapping":
             projects = len(self.mapping_projects())
-            mp, jn, art = (self.item_counts(t) for t in ("mapping", "map_join", "map_artifact"))
+            mp, jn, art = (
+                self._mapping_counts(project)
+                if project
+                else [self.item_counts(t) for t in ("mapping", "map_join", "map_artifact")]
+            )
+            cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"]
             built = art["approved"] + art["published"]
             return [
-                Step("project", "Describe the target", projects > 0, f"{projects} projects"),
+                Step(
+                    "project",
+                    "Describe the target",
+                    projects > 0,
+                    _n(cols, "column") if project else _n(projects, "project"),
+                ),
                 Step(
                     "propose",
                     "Propose mappings",
                     mp["total"] > 0,
-                    f"{mp['total']} mappings, {jn['total']} joins" if mp["total"] else "Not run yet",
+                    f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
+                    if mp["total"]
+                    else "Not run yet",
                 ),
                 Step(
                     "review",
-                    "Review mappings and joins",
+                    "Review mappings",
                     mp["total"] > 0 and waiting == 0,
                     f"{waiting} waiting",
                 ),

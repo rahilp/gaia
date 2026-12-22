@@ -471,7 +471,7 @@ def review_css() -> str:
     return f"""
 <style>
   [class*="st-key-thead_"] {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 16px; }}
-  [class*="st-key-thead_"] .row3 > div, [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
+  [class*="st-key-thead_"] .row3 > div, [class*="st-key-thead_"] .row5 > div, [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
   /* a row that opens: its button lies over it, its label is for screen readers */
   [class*="st-key-pick_"] {{ position: relative; padding: 12px 16px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-pick_"]:hover {{ background: {TABLE_HEAD}; }}
@@ -497,6 +497,16 @@ def review_css() -> str:
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
   @media (min-width: 1100px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
+  /* the target table: four columns of text, then the row's buttons */
+  [class*="st-key-trow_"] {{ padding: 12px 16px; border-top: 1px solid {BORDER}; min-height: 61px; flex-wrap: nowrap; }}
+  .row5 {{ display: grid; grid-template-columns: 1.1fr 1.35fr 1.35fr 110px; gap: 16px; align-items: center; font-size: 13px;
+    color: {BODY}; }}
+  .row5 > div {{ min-width: 0; overflow-wrap: anywhere; }}
+  .row5 .ink {{ color: {INK}; font-size: 13px; }}
+  .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+  [class*="st-key-thead_"] .row5 {{ margin-right: 194px; font-size: 12px; }}
+  .keytag {{ color: {PRIMARY}; font-size: 12px; font-weight: 500; margin-left: 8px; }}
+  .join-tbl div.more {{ font-family: {FONT}, sans-serif; color: {MUTED}; }}
   /* the join, drawn */
   .join {{ display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 20px; }}
   .join-pic {{ background: {CANVAS}; border-radius: 12px; padding: 24px 16px; display: grid; align-items: center; gap: 12px;

@@ -12,6 +12,7 @@ import json
 import re
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
 
@@ -3211,7 +3212,7 @@ def _bulk_progress_text(approved: int, skipped: int, total: int, kind: str) -> s
     return " · ".join(parts)
 
 
-def _bulk_with_progress(m: AppModel, item_type: str, asset_like: str | None, assets: set[str] | None) -> Any:
+def _bulk_with_progress(m: AppModel, item_type: str, ids: list[str]) -> Any:
     """Approve-all with a live bar and count of approved vs still to go (one store write per item)."""
     kind = PLURAL[item_type]
     bar = st.progress(0.0, text=f"Approving the confident {kind}…")
@@ -3224,7 +3225,7 @@ def _bulk_with_progress(m: AppModel, item_type: str, asset_like: str | None, ass
         )
 
     try:
-        out = m.approve_confident(item_type, asset_like, assets, progress=tick)
+        out = m.bulk_approve(item_type, ids, progress=tick)
     except (PermissionDenied, PermissionError) as e:
         bar.empty()
         st.error(f"Not allowed: {_err(e)}")
@@ -3319,10 +3320,11 @@ def _nothing_waiting(in_focus: set[str] | None) -> None:
 
 
 def _sure_banner(
-    m: AppModel, rows: list[dict[str, Any]], key: str, asset_like: str | None, in_focus: set[str] | None
+    m: AppModel, rows: list[dict[str, Any]], key: str, in_focus: set[str] | None, *, look_first: bool = True
 ) -> tuple[list[dict[str, Any]], bool]:
     """The drafts Gaia is sure about, approved together in one click. Returns the rows to list below, and
-    whether those are only the ones that need a person's eye (D-175)."""
+    whether those are only the ones that need a person's eye (D-175). ``look_first``: off where they are all
+    on the page anyway."""
     from gaia.ui.model import NO_BULK
 
     thr = m.g.cfg.review.bulk_approve_min_confidence
@@ -3356,7 +3358,7 @@ def _sure_banner(
             width="content",
         )
         act = st.container(horizontal=True, width="content", vertical_alignment="center")
-        if left:
+        if left and look_first:
             act.button("Hide them" if show else "Look at them first", key=f"{key}_look", on_click=look)
         if act.button(
             (f"Approve all {n:,}" if n > 1 else "Approve it") + (" in focus" if in_focus is not None else ""),
@@ -3366,7 +3368,7 @@ def _sure_banner(
             ok, skipped = [], 0
             for t in types:
                 _recheck_due(t)
-                res = _bulk_with_progress(m, t, asset_like, in_focus)
+                res = _bulk_with_progress(m, t, [str(r["item_id"]) for r in sure if r["item_type"] == t])
                 if res:
                     ok += [(t, str(i)) for i in res.approved]
                     skipped += len(res.skipped)
@@ -3399,6 +3401,7 @@ def _review_list(
     min_confidence: float | None = None,
     page_size: int = 6,
     only: set[str] | None = None,
+    keep: Callable[[dict[str, Any]], bool] | None = None,
 ) -> None:
     """Waiting items as cards, each with Approve, Reject and Details; plus approve-all for confident ones.
     ``only``: the tables a goal handed this screen (spec 7.3)."""
@@ -3414,12 +3417,14 @@ def _review_list(
         min_confidence=min_confidence,
         only=only,
     )
+    if keep is not None:
+        rows = [r for r in rows if keep(r)]
     if not rows:
         _undo_strip(m, key)
         _nothing_waiting(in_focus)
         return
     thr = m.g.cfg.review.bulk_approve_min_confidence
-    rows, closer = _sure_banner(m, rows, key, asset_like, in_focus)
+    rows, closer = _sure_banner(m, rows, key, in_focus)
     _undo_strip(m, key)
     if closer:
         st.markdown(
@@ -3916,9 +3921,33 @@ def _rule_files(m: AppModel) -> None:
 
 
 # Mapping ----------------------------------------------------------------------------------------------------
+def _row_filter_form(m: AppModel, pid: str) -> None:
+    srcs = json.loads(m.project(pid).get("sources_json") or "[]")
+    a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
+    dsc = st.text_input(
+        "Which rows should be left out?", placeholder="Leave out test customers", key="rf_desc"
+    )
+    if not st.toggle("Write the SQL myself", key="rf_own"):
+        st.caption("Gaia writes the condition, measures it, and adds it here to approve.")
+        if st.button("Write the filter", type="primary", key="rf_ai") and _guard(
+            m.draft_row_filter, pid, a, dsc
+        ):
+            _done("Filter added. Check it, then approve it.")
+        return
+    f = st.text_input(
+        "Rows to keep (Spark SQL condition)",
+        placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
+        key="rf_sql",
+    )
+    if st.button("Measure and propose", type="primary", key="rf_go", disabled=not f) and _guard(
+        m.add_row_filter, pid, a, f, dsc
+    ):
+        _done("Filter added. Check it, then approve it.")
+
+
 def mapping_workbench() -> None:
     m = _model()
-    _header("Mapping", "Describe the table you need; Gaia works out how to fill it from your sources.")
+    head = _header("Mapping", "Describe the table you need. Gaia works out how to fill it from your sources.")
     every = m.mapping_projects()
     projects = [p for p in every if p.get("status") != "archived"]
     names_by_id = {p["project_id"]: p["name"] for p in projects}
@@ -3940,9 +3969,15 @@ def mapping_workbench() -> None:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
             ss["map_project"] = projects[0]["project_id"]
-        pid = st.selectbox(
-            "Project", list(names), format_func=lambda i: names[i], key="map_project", width=420
+        pid = head.selectbox(
+            "Project",
+            list(names),
+            format_func=lambda i: f"Project: {names[i]}",
+            key="map_project",
+            width=280,
+            label_visibility="collapsed",
         )
+        _crumb(names[pid])
     if ss.pop("np_not_deployed", False):
         st.warning(
             "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "
@@ -4010,69 +4045,13 @@ def mapping_workbench() -> None:
             st.info("Create a project first.")
 
     def review() -> None:
-        _why(
-            "Approve where each column comes from and how the tables join. Open <b>Details</b> to change one."
-        )
-        _review_list(
-            m,
-            [
-                "mapping",
-                "map_join",
-                "map_branch",
-                "map_filter",
-                "map_aggregation",
-                "map_precedence",
-                "ref_table",
-            ],
-            "wiz_map",
-        )
-        with _more():
-            if pid and m.can_run_jobs():
-                with st.popover("Add a row filter", icon=":material/filter_alt:"):
-                    srcs = json.loads(m.project(pid).get("sources_json") or "[]")
-                    a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
-                    dsc = st.text_input(
-                        "Which rows should be left out?",
-                        placeholder="Leave out test customers",
-                        key="rf_desc",
-                    )
-                    if not st.toggle("Write the SQL myself", key="rf_own"):
-                        st.caption(
-                            "Gaia writes the condition, measures it, and adds it to this list to approve."
-                        )
-                        if st.button("Write the filter", type="primary", key="rf_ai") and _guard(
-                            m.draft_row_filter, pid, a, dsc
-                        ):
-                            _done("Filter added. Check it in the list, then approve it.")
-                    else:
-                        f = st.text_input(
-                            "Rows to keep (Spark SQL condition)",
-                            placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
-                            key="rf_sql",
-                        )
-                        if st.button(
-                            "Measure and propose", type="primary", key="rf_go", disabled=not f
-                        ) and _guard(m.add_row_filter, pid, a, f, dsc):
-                            _done("Filter added. Check it in the list, then approve it.")
-            if projects:
-                with st.expander("See the whole target table"):
-                    names = {p["name"]: p["project_id"] for p in projects}
-                    w = m.mapping_workbench(
-                        names[st.selectbox("Project", list(names), key="wiz_map_proj", width=420)]
-                    )
-                    by_col = {(r["target_entity"], r["target_column"]): r for r in w["mappings"]}
-                    rows = []
-                    for t in w["targets"]:
-                        mp = by_col.get((t["target_entity"], t["target_column"]), {})
-                        rows.append(
-                            {
-                                **{k: t[k] for k in ("target_entity", "target_column", "required")},
-                                "transform": mp.get("transform_expr") or mp.get("transform_type"),
-                                "status": mp.get("status"),
-                                "confidence": mp.get("confidence"),
-                            }
-                        )
-                    _table(_df(rows), hide_index=True)
+        from gaia.ui.workbench import mapping_review
+
+        if not pid:
+            with st.container(key="panel_map_none"):
+                st.markdown("Create a project first.")
+            return
+        mapping_review(m, pid, "wiz_map", others=m.mapping_waiting_elsewhere(pid))
 
     def code() -> None:
         _why(
@@ -4118,8 +4097,10 @@ def mapping_workbench() -> None:
 
     _wizard(
         "mapping",
-        m.steps("mapping"),
+        m.steps("mapping", project=pid),
         {"project": project, "propose": propose, "review": review, "code": code, "build": build},
+        right=head,
+        open_=frozenset({"review"}),
     )
 
 
