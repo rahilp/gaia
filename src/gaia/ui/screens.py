@@ -922,6 +922,12 @@ JOB_TITLES = {
 }
 
 
+def md_plain(text: str) -> str:
+    """Text for ``st.markdown`` that shows as written: a model's sentence can't add a link, an image or
+    formatting."""
+    return re.sub(r"([\\`*_{}\[\]()#+!|<>~$])", r"\\\1", str(text))
+
+
 def why_failed(run: dict[str, Any], m: AppModel | None = None) -> str:
     """A failed run in plain words: the cause, what Gaia did about it and what a person does next (D-182)."""
     from gaia.services import autopilot
@@ -3400,7 +3406,7 @@ def _last_run_line(m: AppModel, job: str) -> None:
         unsafe_allow_html=True,
     )
     if r["status"] == "failed" and r.get("error"):
-        st.markdown(why_failed(r, m))
+        st.markdown(md_plain(why_failed(r, m)))
         with st.expander("The full error"):
             st.code(_err(str(r["error"]))[-1500:])
 

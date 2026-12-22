@@ -1,0 +1,111 @@
+{
+ "purpose": "table_description",
+ "source": "tests/e2e/test_kpi_fix.py::test_a_failed_kpi_gets_a_tested_fix_the_owner_approves",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "customer",
+   "CUST_NO"
+  ],
+  "grounded": [
+   "key_columns"
+  ],
+  "note": "One row per customer, keyed by CUST_NO, from the ERP. No claims the columns do not support."
+ },
+ "context": {
+  "columns": [
+   {
+    "business_name": "Customer Number",
+    "data_type": "string",
+    "meaning": "Unique identifier of the customer record.",
+    "meaning_status": "draft",
+    "name": "CUST_NO",
+    "null_pct": 0.0,
+    "semantic_type": "identifier",
+    "sensitive": true,
+    "unique_ratio": 1.0
+   },
+   {
+    "business_name": "Customer Name",
+    "data_type": "string",
+    "meaning": "Customer Name.",
+    "meaning_status": "draft",
+    "name": "CUST_NM",
+    "null_pct": 0.0,
+    "semantic_type": "name",
+    "sensitive": true,
+    "unique_ratio": 0.3067
+   },
+   {
+    "business_name": "Region",
+    "data_type": "string",
+    "meaning": "Category: region.",
+    "meaning_status": "draft",
+    "name": "REGION",
+    "null_pct": 0.0,
+    "semantic_type": "category",
+    "sensitive": false,
+    "unique_ratio": 0.0033
+   },
+   {
+    "business_name": "Account Open Date",
+    "data_type": "date",
+    "meaning": "Calendar date: account open date.",
+    "meaning_status": "draft",
+    "name": "OPEN_DT",
+    "null_pct": 0.0,
+    "semantic_type": "date",
+    "sensitive": false,
+    "unique_ratio": 0.8187
+   },
+   {
+    "business_name": "Customer Status",
+    "data_type": "string",
+    "meaning": "Coded value for customer status.",
+    "meaning_status": "draft",
+    "name": "STATUS",
+    "null_pct": 0.0,
+    "semantic_type": "code",
+    "sensitive": false,
+    "unique_ratio": 0.0027
+   },
+   {
+    "business_name": "Customer Code",
+    "data_type": "string",
+    "meaning": "Coded value for customer code.",
+    "meaning_status": "draft",
+    "name": "CD2",
+    "null_pct": 0.0,
+    "semantic_type": "code",
+    "sensitive": false,
+    "unique_ratio": 0.002
+   },
+   {
+    "business_name": "Load Timestamp",
+    "data_type": "timestamp",
+    "meaning": "Date and time: load timestamp.",
+    "meaning_status": "draft",
+    "name": "LOAD_TS",
+    "null_pct": 0.0,
+    "semantic_type": "timestamp",
+    "sensitive": false,
+    "unique_ratio": 0.0007
+   }
+  ],
+  "downstream_tables": [],
+  "existing_comment": null,
+  "keys": [
+   "CUST_NO"
+  ],
+  "quality_notes": [],
+  "row_count": 1500,
+  "schema": "erp",
+  "table": "gaia_demo.erp.cust",
+  "table_name": {
+   "business_name": "Customers",
+   "status": "draft",
+   "summary": "Customer records from gaia_demo.erp.cust."
+  },
+  "upstream_tables": []
+ }
+}

@@ -327,12 +327,19 @@ def job_autopilot(g: Gaia) -> dict[str, Any] | None:
     try:
         if not autopilot.has_work(g):
             return None
-        return run_job(
-            g,
-            "core",
-            AUTOPILOT_JOB,
-            lambda rid: autopilot.advance(g, actor=_principal(g), actor_type=ActorType.SERVICE, run_id=rid),
-        )
+        from gaia.domain import audit_context
+
+        # The sweep also runs inside a publish run the app starts on an approval. Nobody asked for what
+        # autopilot does next, so it and the jobs it starts don't carry that person's name.
+        with audit_context.bind(requested_by=None, correlation_id=None):
+            return run_job(
+                g,
+                "core",
+                AUTOPILOT_JOB,
+                lambda rid: autopilot.advance(
+                    g, actor=_principal(g), actor_type=ActorType.SERVICE, run_id=rid
+                ),
+            )
     except Exception as e:
         log.warning("autopilot pass skipped: %s", scrub_error(e, 300))
         return None

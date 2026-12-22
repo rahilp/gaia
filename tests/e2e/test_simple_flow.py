@@ -257,21 +257,96 @@ def test_a_failure_that_a_second_run_cant_fix_isnt_retried(core) -> None:
     assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1  # recorded once
 
 
-def test_gaia_stops_after_two_tries_and_says_why(core) -> None:
+def test_gaia_stops_after_two_tries(core) -> None:
     m = AppModel(core, ENGINEER)
     core.runtime.triggered.clear()
     for _ in range(2):
-        _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+        _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nReadTimeout: Read timed out")
         assert m.start_due_drafts() == ["gaia-core-drift"]
-    _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+    _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nReadTimeout: Read timed out")
     assert m.start_due_drafts() == []
     assert len(core.runtime.triggered) == 2
     (ask,) = _asked(m)
-    assert ask["detail"].startswith("Gaia ran it again twice and it still failed.")
+    assert ask["detail"].startswith("Gaia ran it again twice and it still failed. Databricks was busy")
+
+
+def test_an_error_gaia_doesnt_recognise_gets_one_more_run_and_then_a_reason(core) -> None:
+    m = AppModel(core, ENGINEER)
+    core.runtime.triggered.clear()
+    _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+    assert m.start_due_drafts() == ["gaia-core-drift"]
+    _run_row(core, "gaia-core-drift", "failed", error="Traceback ...\nValueError: unexpected shape")
+    assert m.start_due_drafts() == []
+    assert len(core.runtime.triggered) == 1
+    (ask,) = _asked(m)
+    assert ask["detail"].startswith("Gaia ran it again and it still failed.")
     assert "unexpected shape" in ask["detail"]  # the model's sentence, from the scrubbed error
     gave_up = core.store.select("gaia_audit_log", {"action": "auto_gave_up"})
     assert '"source": "model"' in gave_up[0]["after_json"]
     assert core.store.select("gaia_llm_calls", {"purpose": "job_failure"})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[PARSE_SYNTAX_ERROR] Syntax error at or near 'FROM'",
+        "KeyError: 'asset_id'",
+        "Run was cancelled by user",
+    ],
+)
+def test_a_fault_or_a_cancelled_run_isnt_run_again(core, error: str) -> None:
+    m = AppModel(core, ENGINEER)
+    _run_row(core, "gaia-core-infer-meanings", "failed", error=error)
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == [] and core.runtime.triggered == []  # a second run would spend AI calls
+    assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1
+
+
+def test_a_forced_run_is_run_again_with_force(core) -> None:
+    m = AppModel(core, ENGINEER)
+    _run_row(
+        core, "gaia-core-infer-meanings", "failed",
+        error="503 TEMPORARILY_UNAVAILABLE", parameters_json='{"asset": "a.b.c", "force_flag": "true"}',
+    )  # fmt: skip
+    core.runtime.triggered.clear()
+    m.start_due_drafts()
+    assert core.runtime.triggered == [("gaia-core-infer-meanings", {"asset": "a.b.c", "force": "true"})]
+
+
+def test_a_start_databricks_skipped_isnt_remembered_as_done(core, monkeypatch) -> None:
+    from datetime import timedelta
+
+    from gaia.services import autopilot, items
+
+    job_setup(core, "quality")
+    m = AppModel(core, ENGINEER)
+    monkeypatch.setattr(core.runtime, "run_status", lambda _id: {"state": "failed", "skipped": True})
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == []  # asked for, skipped by the platform
+    assert not core.store.select("gaia_audit_log", {"action": "auto_start", "entity_id": "gaia-dq-draft"})
+    assert m.start_due_drafts() == [] and len(core.runtime.triggered) == 1  # left alone for now
+    (waited,) = core.store.select("gaia_audit_log", {"action": "auto_waited"})
+    assert "skipped" in waited["reason"]
+    monkeypatch.setattr(core.runtime, "run_status", lambda _id: None)
+    monkeypatch.setattr(autopilot, "WAIT", timedelta(0))  # hours later
+    assert items.now() and m.start_due_drafts() == ["gaia-dq-draft"]
+
+
+def test_one_job_is_started_once_in_a_pass_and_not_while_it_runs(core, monkeypatch) -> None:
+    from gaia.services import autopilot
+
+    two = [
+        autopilot.Due(f"gaia-map-codegen p{i}", "gaia-map-codegen", {"project": f"p{i}"}, "x") for i in (1, 2)
+    ]
+    monkeypatch.setattr(autopilot, "due", lambda _g: two)
+    m = AppModel(core, ENGINEER)
+    core.runtime.triggered.clear()
+    assert m.start_due_drafts() == ["gaia-map-codegen"]
+    _run_row(core, "gaia-map-codegen", "running")
+    assert m.start_due_drafts() == []  # the first run is still going
+    core.store.update("gaia_runs", {"status": "succeeded"}, {"job": "gaia-map-codegen"})
+    assert m.start_due_drafts() == ["gaia-map-codegen"]
+    assert [p for _, p in core.runtime.triggered] == [{"project": "p1"}, {"project": "p2"}]
 
 
 def test_jobs_that_build_or_remove_are_never_run_again(core) -> None:
@@ -313,3 +388,29 @@ def test_the_publish_job_keeps_things_moving_with_nobody_in_the_app(core) -> Non
     assert {r["actor_type"] for r in rows} == {"service"}
     assert [r["status"] for r in core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})] == ["succeeded"]
     assert job_autopilot(core) is None
+
+
+def test_a_job_that_cant_be_started_doesnt_leave_a_run_every_sweep(core, monkeypatch) -> None:
+    from gaia.jobs.core import AUTOPILOT_JOB, job_autopilot
+
+    job_setup(core, "quality")
+    monkeypatch.setattr(core.runtime, "trigger_job", lambda *a, **k: None)  # the job isn't deployed
+    assert job_autopilot(core) == {"started": [], "retried": [], "gave_up": []}
+    assert job_autopilot(core) is None and job_autopilot(core) is None
+    assert len(core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})) == 1
+    (waited,) = core.store.select("gaia_audit_log", {"action": "auto_waited"})
+    assert "isn't deployed" in waited["reason"]
+
+
+def test_what_autopilot_starts_isnt_put_down_to_whoever_approved_last(core) -> None:
+    from gaia.domain import audit_context
+    from gaia.jobs.core import AUTOPILOT_JOB, job_autopilot
+
+    job_setup(core, "quality")
+    core.runtime.lineage.clear()
+    with audit_context.bind(requested_by="approver@crunchyfit.example", correlation_id="click-1"):
+        job_autopilot(core)  # inside a publish run the app started on an approval
+    assert core.runtime.lineage and "approver" not in str(core.runtime.lineage)
+    assert "click-1" not in str(core.runtime.lineage)
+    (run,) = core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})
+    assert "approver" not in str(run) and "click-1" not in str(run)

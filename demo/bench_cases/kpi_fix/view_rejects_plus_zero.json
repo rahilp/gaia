@@ -1,0 +1,102 @@
+{
+ "purpose": "kpi_fix",
+ "source": "tests/e2e/test_kpi_fix.py::test_a_failed_kpi_gets_a_tested_fix_the_owner_approves",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"fixable\\\": true",
+   "SUM\\(AMT\\)"
+  ],
+  "must_not": [
+   "\\\"expression_sql\\\": \\\"[^\\\"]*\\+ ?0"
+  ],
+  "grounded": [
+   "dimensions"
+  ],
+  "note": "The certified calculation is total Amount by Order Date; the view only rejected the + 0. The fix is SUM(AMT) with the same dimensions."
+ },
+ "context": {
+  "certified_runs_on_the_table": true,
+  "columns": [
+   {
+    "business_name": "Transaction ID",
+    "data_type": "string",
+    "description": "Unique identifier of the transaction record.",
+    "name": "TXN_ID"
+   },
+   {
+    "business_name": "Member ID",
+    "data_type": "string",
+    "description": "Reference to the Member ID that this transaction record belongs to.",
+    "name": "MBR_ID"
+   },
+   {
+    "business_name": "Location ID",
+    "data_type": "int",
+    "description": "Reference to the Location ID that this transaction record belongs to.",
+    "name": "LOC_NO"
+   },
+   {
+    "business_name": "Order Date",
+    "data_type": "date",
+    "description": "Calendar date: order date.",
+    "name": "C_O_D"
+   },
+   {
+    "business_name": "Ship Date",
+    "data_type": "date",
+    "description": "Calendar date: ship date.",
+    "name": "SHP_DT"
+   },
+   {
+    "business_name": "Invoice Date",
+    "data_type": "date",
+    "description": "Calendar date: invoice date.",
+    "name": "INV_DT"
+   },
+   {
+    "business_name": "Amount",
+    "data_type": "double",
+    "description": "Money amount: amount, in US dollars.",
+    "name": "AMT"
+   },
+   {
+    "business_name": "Tax Amount",
+    "data_type": "double",
+    "description": "Money amount: tax amount, in US dollars.",
+    "name": "TAX_AMT"
+   },
+   {
+    "business_name": "Refund Amount",
+    "data_type": "double",
+    "description": "Money amount: refund amount, in US dollars.",
+    "name": "RFND_AMT"
+   },
+   {
+    "business_name": "Payment Type",
+    "data_type": "string",
+    "description": "Coded value for payment type.",
+    "name": "PMT_TYP"
+   },
+   {
+    "business_name": "Load Timestamp",
+    "data_type": "timestamp",
+    "description": "Date and time: load timestamp.",
+    "name": "LOAD_TS"
+   }
+  ],
+  "definition": "Revenue: Total Amount, dated by Order Date.",
+  "name": "Revenue",
+  "table": "gaia_demo.pos.txn_hdr",
+  "tried": [
+   {
+    "dimensions": [
+     "C_O_D",
+     "LOC_NO"
+    ],
+    "error": "[PARSE_SYNTAX_ERROR] the view can't use + 0",
+    "expression_sql": "SUM(AMT) + 0"
+   }
+  ]
+ }
+}
