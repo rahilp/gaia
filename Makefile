@@ -5,11 +5,16 @@ venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
 
 DELTA_VERSION ?= 3.2.1
+# Maven Central rate-limits shared CI addresses (429); the second is Google's mirror of it
 MAVEN ?= https://repo1.maven.org/maven2/io/delta
+MAVEN_MIRROR ?= https://maven-central.storage-download.googleapis.com/maven2/io/delta
 jars:  ## Delta Lake jars for local Spark (contract tests run the Databricks state store on real Delta)
 	mkdir -p .jars
-	curl -fsSL -o .jars/delta-spark_2.12-$(DELTA_VERSION).jar $(MAVEN)/delta-spark_2.12/$(DELTA_VERSION)/delta-spark_2.12-$(DELTA_VERSION).jar
-	curl -fsSL -o .jars/delta-storage-$(DELTA_VERSION).jar $(MAVEN)/delta-storage/$(DELTA_VERSION)/delta-storage-$(DELTA_VERSION).jar
+	for a in delta-spark_2.12 delta-storage; do \
+	  f=$$a-$(DELTA_VERSION).jar; p=$$a/$(DELTA_VERSION)/$$f; \
+	  curl -fsSL --retry 2 -o .jars/$$f $(MAVEN)/$$p || \
+	  curl -fsSL --retry 5 -o .jars/$$f $(MAVEN_MIRROR)/$$p || exit 1; \
+	done
 
 wheel:
 	rm -rf dist && uv build --wheel -o dist .
@@ -44,7 +49,7 @@ fetch-release:  ## make fetch-release [VERSION=v0.2.0]: the compiled wheel from 
 	@ls -1 releases/gaia-*.whl
 
 bundle-validate:  ## needs the databricks CLI and a configured profile
-	for b in core quality mapping semantics; do (cd platforms/databricks/$$b && databricks bundle validate) || exit 1; done
+	for b in core quality mapping semantics pipelines governance; do (cd platforms/databricks/$$b && databricks bundle validate) || exit 1; done
 
 test:
 	$(PY) -m pytest

@@ -89,6 +89,15 @@ def grant_script(
         "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
         "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
     ]
+    if cfg.keys.write_to_catalog:
+        lines += [
+            "--    Declaring approved primary keys and relationships needs more than MODIFY: Gaia's jobs must own",
+            "--    the table or have MANAGE on it. MANAGE also lets them grant access and drop the table, so it is",
+            "--    left commented out. Uncomment it, or run Gaia's jobs as the tables' owner; without either, an",
+            "--    approved key stays in Gaia with the reason. Turn this off in Settings, Keys and relationships.",
+            *[f"-- GRANT MANAGE ON CATALOG {quote_name(cat)} TO {sp};" for cat in catalogs],
+            *[f"-- GRANT MANAGE ON SCHEMA {quote_name(cat, sch)} TO {sp};" for cat, sch in schemas],
+        ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
         lines += [
@@ -163,6 +172,7 @@ def grant_script(
     if cfg.publish.governed_mode:
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
     lines += ["", *quarantine_section(cfg, quarantine)]
+    lines += governance_section(cfg, principal)
     return "\n".join(lines) + "\n"
 
 
@@ -257,6 +267,43 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
             f"GRANT USE SCHEMA, CREATE TABLE, CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA "
             f"{quote_name(cat, sch)} TO {sp};",
         ]
+    return out
+
+
+def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
+    """Section 9 (D-170): only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
+    the in-scope tables; Core only suggests it, commented out, for declaring keys (D-166)."""
+    if "governance" not in cfg.modules:
+        return []
+    sp = _principal(principal)
+    out = [
+        "",
+        "-- 9. Governance module: masks, row filters, table access and owners.",
+        "--    MANAGE is strong: whoever holds it can give anyone access to these tables. Gaia's jobs use it only",
+        "--    for changes that someone with the security role approved. To take it back, turn the module off and",
+        "--    run the same lines as REVOKE ... FROM. Masks and filters already in place keep working.",
+    ]
+    if home := cfg.governance.policy_schema:
+        cat, sch = home.split(".")
+        out += [
+            "--    Mask and filter functions. Don't drop this schema: tables that use its functions become unreadable.",
+            f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
+            f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
+            f"GRANT USE SCHEMA, CREATE FUNCTION, EXECUTE ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+        ]
+    else:
+        out.append(
+            "--    Set governance.policy_schema (Settings → Modules → Governance), then download this script again."
+        )
+    tags = cfg.governance.protect_with == "policy_tags"
+    catalogs, schemas = scope_targets(cfg)
+    targets = [f"CATALOG {quote_name(c)}" for c in catalogs] + [f"SCHEMA {quote_name(*s)}" for s in schemas]
+    out += [f"GRANT MANAGE{', APPLY TAG' if tags else ''} ON {t} TO {sp};" for t in targets]
+    if tags:
+        out.append(
+            f"-- If {cfg.governance.policy_tag_key or 'your policy tag'} is a governed tag, also give {principal} "
+            "ASSIGN on it in Catalog Explorer."
+        )
     return out
 
 

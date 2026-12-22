@@ -34,10 +34,11 @@ state: { catalog: acme_gaia, schema: gaia }   # GAIA's own catalog (must exist);
 # query_history: { pii_access: true }  # will your admin add the job principal to databricks_pii_access? (D-041)
 
 # -- Also set in the app; give them here only to skip those steps ---------------------------------------------
-# scope: { include: ["sales.*"], exclude: [] }   # Settings → Scope (shows the grants to run)
+# scope: { include: ["sales.*"], exclude: [] }   # Settings → Tables (shows the grants to run)
 # models_approved: true                # Home → Get started (the customer approved the model endpoints)
 # privacy: { phi_store_acknowledged: true }      # Home → Get started (GAIA's schema holds sensitive copies)
 # modules: [quality, mapping]          # Settings → Modules
-# mapping: { target_schema: acme_curated.gaia_targets }       # Settings → Mapping & KPIs
+# mapping: { target_schema: acme_curated.gaia_targets }       # Settings → Modules → Mapping and KPIs
 # semantics: { metric_view_schema: acme_curated.gaia_metrics }
 # pipelines: { dev_schema: "", prod_schema: acme_prod.curated }
+# governance: { policy_schema: acme_curated.gaia_policies, security_group: data-security }   # who may see data

@@ -57,7 +57,9 @@ def test_home_and_queue(demo) -> None:
 
 def test_review_item_actions_attributed_to_user(demo) -> None:
     m = AppModel(demo, ENGINEER)
-    row = next(r for r in m.queue(module="core") if r["status"] == "proposed")
+    row = next(
+        r for r in m.queue(module="core") if r["status"] == "proposed" and r["item_type"] == "column_meaning"
+    )
     d = m.item("column_meaning", row["item_id"])
     assert len(d["evidence"]) >= 2 and d["bulk_allowed"]
     with pytest.raises(ValueError):
@@ -159,6 +161,7 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     job_setup(g, "mapping")
     job_setup(g, "semantics")
     job_setup(g, "pipelines")
+    job_setup(g, "governance")
     visible = AppModel(g, ENGINEER).screens()
     assert visible == [s for s in screens.SCREEN_FNS if s not in ("Settings", "Audit")]
     for name in [*visible, "Settings", "Audit"]:
@@ -277,6 +280,7 @@ def test_navigation_groups_follow_the_engagement_order() -> None:
     assert sorted(names) == sorted(SCREEN_FNS) and len(names) == len(set(names))
     assert [n for n, _ in NAV["Build"]] == [
         "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
+        "Governance",
     ]  # fmt: skip
     assert {"Review item", "Glossary"} == OFF_MENU
 

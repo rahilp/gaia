@@ -807,7 +807,8 @@ an approval.
 **If it fails**
 - No KPIs found: query history is hidden from GAIA or redacted. On Free Edition, check **Settings →
   Advanced → Reading data → Query history table** is `gaia_demo.raw.query_history`.
-- Listed under **Couldn't publish**: the step says why in one sentence. Use **Fix and publish again**. Show Active
+- Listed under **Couldn't publish**: the step says why in one sentence. Approve **Gaia's fix**, or press
+  **Fix it for me**. Show Active
   Members, published yesterday.
 
 ---
@@ -971,7 +972,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 |---|---|---|
 | 1 | Home | (point) the first **Review** button |
 | 2 | Home goal box | `/build … @crm.mbr_mstr … @erp.cust` → **Plan it** → **Start a mapping project** → **Draft the columns with AI** |
-| 3 | Tables → `crm.mbr_mstr`; Column meanings → Find and describe | — |
+| 3 | Tables → `crm.mbr_mstr`; Meanings → Find and describe | — |
 | 4 | Meanings → Review meanings; Tables → `pos.txn_dtl` | **Approve all *N*** → `DT1` **Details** → **Approve** → `HM_LOC_NO` **Edit and approve** → **Reject** → To review, *Business owners* → `STATUS` → **Ask someone else** → "agreed outside Gaia" (**How**: email, **Evidence**) → **Edit and approve** → **History** → Description card → **Accept** |
 | 5 | Glossary; Settings → People → Business owners; Catalog Explorer | **Import a CSV** (show) → **Save domains** → `txn_dtl` table comment, `DT1`, `erp.loc.LOC_NM` kept |
 | 6 | Mapping: `customer_account` → `customer_master` → `crunchy_customer` → `crunchy_order`; Business rules | the join Gaia fixed → **Approve** → approve precedence → **Prepare the mapping document** → **Download Excel** → **Find repeated logic** / **Propose the rule** → **Approve the statement** → **Approve the SQL** (refused) → second engineer: **Approve the SQL** → **Add a row filter** |

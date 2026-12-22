@@ -14,12 +14,12 @@ from gaia.install.state import utc_stamp
 from gaia.install.steps import APP_TODO, Outcome, manual_todos
 
 NEXT_STEPS = [
-    "**Settings → Modules**: turn on Quality, Mapping, KPIs and Pipelines as you need them.",
+    "**Settings → Modules**: turn on Quality, Mapping, KPIs, Pipelines and Governance as you need them.",
     "**Settings**: check scope, models and budgets, then **Test connection** on the model endpoints.",
     "**Settings → People → Roles**: add your engineers and table owners (a reason is required).",
     "**Settings → Schedules & alerts → Alerts**: **Set value…** stores a webhook URL in the secret scope; Gaia keeps only the reference.",
     "**Run → Find and describe tables**: the first discovery (it also runs nightly at 02:30 UTC).",
-    "**Review queue**: engineers approve confident drafts; owners answer their own.",
+    "**To review**: engineers approve confident drafts; owners answer their own.",
 ]
 
 

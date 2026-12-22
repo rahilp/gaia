@@ -18,7 +18,9 @@ def job_propose(g: Gaia, *, projects: list[str] | None = None) -> Any:
 
 def job_codegen(g: Gaia, *, projects: list[str] | None = None) -> Any:
     """Generates and validates code; creates nothing in the customer's schema."""
-    return run_job(g, "mapping", "gaia-map-codegen", lambda _rid: codegen(g, projects), notify=True)
+    return run_job(
+        g, "mapping", "gaia-map-codegen", lambda rid: codegen(g, projects, run_id=rid), notify=True
+    )
 
 
 @entry

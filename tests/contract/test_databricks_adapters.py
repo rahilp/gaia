@@ -370,3 +370,41 @@ def test_publisher_comments_on_delta(delta_runner) -> None:
     p.last_changed_by(t, "ZIP")  # Delta history is readable (user name is empty locally)
     c = DatabricksContextCollector(delta_runner).describe(t)
     assert c.column("ZIP").comment.startswith("ZIP Code") and c.comment == "Members"
+
+
+def test_keys_sql() -> None:
+    fk = {"name": "fk1", "rc": "main", "rs": "erp", "rt": "cust"}
+    r = FakeRunner(
+        [
+            (
+                r"referential_constraints",
+                [{**fk, "col": "CO", "rcol": "CO"}, {**fk, "col": "CUST_NO", "rcol": "NO"}],
+            ),
+            (r"PRIMARY KEY' ", [{"name": "pk1", "col": "MBR_ID"}]),
+            (
+                r"is_nullable",
+                [
+                    {"column_name": "MBR_ID", "is_nullable": "YES"},
+                    {"column_name": "CO", "is_nullable": "NO"},
+                ],
+            ),
+        ]
+    )
+    assert DatabricksContextCollector(r).foreign_keys(ASSET) == [
+        ("fk1", ["CO", "CUST_NO"], "main.erp.cust", ["CO", "NO"])
+    ]
+    p = DatabricksPublisher(r)
+    assert p.get_primary_key(ASSET) == ("pk1", ["MBR_ID"])
+    assert p.nullable_columns(ASSET, ["MBR_ID", "CO"]) == ["MBR_ID"]
+    r.log.clear()
+    p.set_not_null(ASSET, "MBR_ID", True)
+    p.add_primary_key(ASSET, "gaia_pk_mbr_mstr", ["MBR_ID"])
+    p.add_foreign_key(ASSET, "gaia_fk_x", ["CUST_NO"], AssetRef.parse("main.erp.cust"), ["NO"])
+    p.drop_constraint(ASSET, "gaia_fk_x")
+    t = "ALTER TABLE `main`.`crm`.`mbr_mstr`"
+    assert [s for s, _ in r.log] == [
+        f"{t} ALTER COLUMN `MBR_ID` SET NOT NULL",
+        f"{t} ADD CONSTRAINT `gaia_pk_mbr_mstr` PRIMARY KEY (`MBR_ID`)",
+        f"{t} ADD CONSTRAINT `gaia_fk_x` FOREIGN KEY (`CUST_NO`) REFERENCES `main`.`erp`.`cust` (`NO`)",
+        f"{t} DROP CONSTRAINT IF EXISTS `gaia_fk_x` RESTRICT",
+    ]

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import Row, StateStore
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
 from gaia.domain.scrub import scrub_error
@@ -35,20 +35,24 @@ def resolve_drift(g: Gaia, entity_id: str, actor: str, *, resolution: str = "rep
 
     ``resolution``: ``republished`` (GAIA's value written again), ``kept`` (the platform value was approved)
     or ``restored`` (the approved value is being put back)."""
-    open_ = g.store.select("gaia_drift_events", {"entity_id": entity_id, "status": "open"})
+    return resolve_drift_events(g.store, entity_id, actor, resolution=resolution)
+
+
+def resolve_drift_events(store: StateStore, entity_id: str, actor: str, *, resolution: str) -> int:
+    open_ = store.select("gaia_drift_events", {"entity_id": entity_id, "status": "open"})
     if not open_:
         return 0
     for ev in open_:
         at = items.now()
         values = items.existing(
-            g.store,
+            store,
             "gaia_drift_events",
             {"status": "resolved", "resolved_by": actor, "resolved_at": at, "resolution": resolution},
         )
         items.logged_change(
-            g.store,
+            store,
             partial(
-                g.store.update, "gaia_drift_events", values, {"drift_id": ev["drift_id"], "status": "open"}
+                store.update, "gaia_drift_events", values, {"drift_id": ev["drift_id"], "status": "open"}
             ),
             actor=actor,
             actor_type=ActorType.SERVICE if ":" in actor and "@" not in actor else ActorType.USER,
@@ -78,6 +82,7 @@ class PublishStats:
     blocked_by_drift: int = 0
     withdrawn: int = 0
     kept_existing: int = 0  # comments someone else wrote, left alone (D-140, D-142)
+    fixes_found: int = 0  # failed KPIs with a fix waiting for the owner (D-164)
     errors: list[str] = field(default_factory=list)
 
 
@@ -362,9 +367,16 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     return publish(g, row, stats)
 
 
+def publish_table_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    from gaia.services.table_keys import publish_key
+
+    return publish_key(g, row, stats)
+
+
 PUBLISHERS = {
     "column_meaning": publish_column_meaning,
     "table_description": publish_table_description,
+    "table_key": publish_table_key,
     "map_artifact": publish_map_artifact,
     "kpi": publish_kpi,
 }
@@ -425,6 +437,9 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
             "gaia_table_descriptions", {"is_current": True, "status": Status.RETIRED.value}
         ):
             _withdraw_table_comment(g, r, stats)
+    from gaia.services.table_keys import withdraw_keys
+
+    withdraw_keys(g, stats)
     if g.store.table_exists("gaia_kpis"):
         from gaia.services.semantics.metricview import withdraw_kpis
 

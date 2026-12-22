@@ -23,6 +23,8 @@ from gaia.domain import audit_context
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
+from gaia.domain.keys import approval_problem as key_problem
+from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
@@ -75,16 +77,17 @@ def _actor(g: Any) -> Actor:
             else set()
         )
     )
+    ss = st.session_state
+    for k in ("act_as", "act_groups"):  # opening another page drops the pickers' state: keep who you are
+        if k not in ss and f"_{k}" in ss:
+            ss[k] = ss[f"_{k}"]
     with st.sidebar:
         st.caption("Local demo: act as (unverified: every row is recorded as local_unverified)")
-        ss = st.session_state
-        if "act_as" not in ss and ss.get("_acting") in known:  # a page switch drops the widget's state
-            ss["act_as"] = ss["_acting"]
         who = st.selectbox("Principal", [*known, "(other)"], key="act_as")
-        ss["_acting"] = who
         if who == "(other)":
             who = st.text_input("Name", "eng@crunchyfit.example")
         groups_txt = st.text_input("Groups (comma separated)", "", key="act_groups")
+    ss["_act_as"], ss["_act_groups"] = ss["act_as"], groups_txt
     return Actor(name=who, groups=[x.strip() for x in groups_txt.split(",") if x.strip()])
 
 
@@ -415,7 +418,7 @@ def _open_picker(
         return
     row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
     pick = row.selectbox(
-        f"Open a {KIND_LABEL.get(item_type, item_type).lower()}",
+        f"Open {'an' if item_type == 'gov_control' else 'a'} {KIND_LABEL.get(item_type, item_type).lower()}",
         rows,
         format_func=lambda r: f"{label(r)} · {ITEM_STATUS.get(str(r['status']), r['status'])}",
         key=f"pick_{key}",
@@ -672,6 +675,7 @@ JOB_TITLES = {
     "gaia-mapping-setup": "Set up Mapping",
     "gaia-semantics-setup": "Set up KPIs",
     "gaia-pipelines-setup": "Set up Pipelines",
+    "gaia-governance-setup": "Set up Governance",
     "gaia-pipe-checks": "Pipeline checks",
     "gaia-pipe-precheck": "Pipeline source check",
     "gaia-dq-monitor": "Watch for sudden changes",
@@ -693,12 +697,14 @@ MODULE_LABEL = {
     "mapping": "Mapping",
     "pipelines": "Pipelines",
     "semantics": "KPIs",
+    "governance": "Governance",
 }
 
 KIND_LABEL = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
     "table_description": "Table description",
+    "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
     "map_join": "Join",
     "mapping": "Column mapping",
@@ -715,6 +721,7 @@ KIND_LABEL = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "gov_control": "Access change",
 }
 
 ITEM_STATUS = {
@@ -901,7 +908,7 @@ def review_queue() -> None:
     with f[2].popover("Filters", icon=":material/filter_list:", width="stretch"):
         who = st.selectbox(
             "Waiting for",
-            ["", "engineer", "owner"],
+            ["", "engineer", "owner", *(["security"] if "governance" in m.installed() else [])],
             format_func=lambda v: WAITING_FOR.get(v, v),
             key="queue_role",
         )
@@ -940,13 +947,19 @@ def review_queue() -> None:
     )
 
 
-WAITING_FOR = {"": "Anyone", "engineer": "Engineers", "owner": "Business owners"}
+WAITING_FOR = {
+    "": "Anyone",
+    "engineer": "Engineers",
+    "owner": "Business owners",
+    "security": "Access approvers",
+}
 
 
 ITEM_LABELS = {
     "column_meaning": "Column meaning",
     "table_meaning": "Table name",
     "table_description": "Table description",
+    "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
     "mapping": "Mapping",
     "map_join": "Join",
@@ -963,6 +976,7 @@ ITEM_LABELS = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "gov_control": "Access change",
 }
 
 # Plain labels for proposal fields; anything else is shown with its name tidied up.
@@ -973,6 +987,7 @@ FIELD_LABELS = {
     "expression": "Expression",
     "rule_type": "Kind of rule",
     "column_name": "Column",
+    "columns_json": "Key columns (JSON list)",
     "params_json": "Rule settings (JSON)",
     "severity": "Severity",
     "join_type": "Join",
@@ -1063,6 +1078,11 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
     if item_type == "column_meaning" and row.get("column_name"):
         return f"{kind} for column {row['column_name']} in {asset or row.get('asset_id') or ''}"
+    if item_type == "gov_control":
+        return f"{row.get('title')} in {row.get('asset_id')}"
+    if item_type == "table_key":
+        what = "Primary key of" if row.get("kind") == "primary" else "Relationship from"
+        return f"{what} {asset or row.get('asset_id') or ''}"
     if item_type in ("table_meaning", "table_description"):
         return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
@@ -1142,6 +1162,7 @@ RETIRE_EFFECT = {
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
+    "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -1308,6 +1329,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     thr = m.g.cfg.review.bulk_approve_min_confidence
     owner_call = row["status"] == "needs_owner" or row.get("assigned_role") == "owner"
     who = row.get("assigned_to") or ("Engineers" if not owner_call else own.reviewer)
+    if item_type == "gov_control":
+        who = WAITING_FOR["security"]
     facts = [
         (
             "Gaia is",
@@ -1323,6 +1346,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         if "@" in str(who)
         else ("Waiting for", str(who), ""),
     ]
+    if item_type == "gov_control" and row["status"] not in WAITING:
+        facts.pop()  # nobody has to decide on it any more
     if owner_call and own.owner:
         extra = f"{own.domain}" + (f" · {own.owner_email}" if own.owner_email else "")
         facts.append(("Business owner", own.owner, extra))
@@ -1346,6 +1371,9 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                 else "Ask a Gaia admin to add a business domain for it."
             )
         )
+    if item_type == "gov_control":
+        _control_page(m, item_id, row, d)
+        return
     st.markdown("**Proposal**")
     _show_fields({k: row.get(k) for k in d["editable"]})
     if row.get("question_for_owner"):
@@ -1394,6 +1422,19 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
+    if d.get("key"):
+        k = d["key"]
+        if k["problem"]:
+            st.warning(k["problem"])
+        elif k["kind"] == "primary":
+            st.info(KEY_EFFECT)
+        else:
+            st.markdown(
+                f"`{', '.join(k['columns'])}` points to `{', '.join(k['ref_columns'])}` in `{k['ref_asset']}`. "
+                + orphan_note(k["checks"])
+            )
+        if k["publish_error"]:
+            st.warning(f"Not in Unity Catalog yet: {k['publish_error']}")
     if d.get("described"):
         ds = d["described"]
         bits = [
@@ -2747,6 +2788,7 @@ PLURAL = {
     "column_meaning": "column meanings",
     "table_meaning": "table names",
     "table_description": "table descriptions",
+    "table_key": "keys and relationships",
     "dq_rule": "quality rules",
     "mapping": "mappings",
     "map_join": "joins",
@@ -2763,11 +2805,13 @@ PLURAL = {
     "pipeline_source": "pipeline sources",
     "pipeline_expectation": "pipeline checks",
     "pipeline_artifact": "pipeline code",
+    "gov_control": "access changes",
 }
 SINGULAR = {
     "column_meaning": "column meaning",
     "table_meaning": "table name",
     "table_description": "table description",
+    "table_key": "key or relationship",
     "dq_rule": "quality rule",
     "mapping": "mapping",
     "map_join": "join",
@@ -2782,6 +2826,7 @@ SINGULAR = {
     "pipeline_source": "pipeline source",
     "pipeline_expectation": "pipeline check",
     "pipeline_artifact": "pipeline code",
+    "gov_control": "access change",
 }
 
 
@@ -2819,6 +2864,19 @@ RULE_KIND = {
 }
 
 
+KEY_EFFECT = (
+    "Unity Catalog will show this as the table's key. From then on, a load that leaves the key blank fails. "
+    "Repeated values aren't blocked."
+)
+
+
+def orphan_note(checks: dict[str, Any]) -> str:
+    n, total = int(checks.get("orphan_rows") or 0), int(checks.get("rows") or 0)
+    if not n:
+        return f"Every one of the {total:,} rows with a value finds its match."
+    return f"{n:,} of {total:,} rows point to something that isn't in the other table."
+
+
 def _raw(text: Any) -> str:
     return f"<span class='gaia-raw'>{html.escape(str(text))}</span>"
 
@@ -2848,6 +2906,20 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
         body = e(str(r.get("description") or ""))
         if r.get("grain"):
             meta.append(e(str(r["grain"]).capitalize()))
+    elif t == "table_key":
+        cols = ", ".join(columns_of(r))
+        name = e(str(tlabel or table))
+        checks = checks_of(r)
+        if r.get("kind") == "primary":
+            title = f"{e(cols)} identifies each row of {name}"
+            sub = ["Primary key", _raw(table)]
+            body = e(key_problem(r) or KEY_EFFECT)
+            meta.append(f"{int(checks.get('rows') or 0):,} rows checked")
+        else:
+            ref = _short(r.get("ref_asset"))
+            title = f"{name} points to {e(ref)}"
+            sub = ["Relationship", _raw(f"{table}.{cols}"), _raw(ref)]
+            body = e(orphan_note(checks))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(
@@ -2884,6 +2956,10 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
             body = f"<code>{e(expr)}</code>"  # a plain copy needs no code: "From" says it
         if srcs:
             sub = ["From " + ", ".join(_raw(x) for x in srcs)]
+        if ":code_fix." in str(r.get("proposed_by") or ""):  # why an approved mapping is back (D-165)
+            meta += [e(str(x)) for x in json.loads(r.get("evidence_json") or "[]")[:2]]
+            if r.get("rationale"):
+                meta.append(e(str(r["rationale"])))
     elif t == "map_join":
         title = f"{e(_short(r.get('left_asset')))} → {e(_short(r.get('right_asset')))}"
         on = str(r.get("condition_sql") or "")
@@ -2969,6 +3045,16 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
         body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
         if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
             meta.append("Breaking change: the business owner approves first, then an engineer")
+    elif t == "gov_control":
+        title = e(str(r.get("title") or ""))
+        sub = [
+            e(CONTROL_KIND.get(str(r.get("kind")), "")),
+            f"{e(tlabel)} {_raw(table)}" if tlabel else e(table),
+        ]
+        body = e(str(r.get("summary") or ""))
+        if not json.loads(r.get("statements_json") or "[]"):
+            meta.append("Gaia is checking it against the table")
+        meta.append(e(str(r.get("rationale") or "")))
     elif t == "business_rule":
         title = e(str(r.get("name") or ""))
         sub = [e(RULE_TYPE.get(str(r.get("rule_type")), str(r.get("rule_type") or "")).split(" (")[0])]
@@ -3188,6 +3274,7 @@ GOAL_STEPS = {  # the Home plan's step names -> each wizard's step keys
     "mapping": {"propose": "propose", "review": "review", "code": "code"},
     "pipelines": {"draft": "build", "review": "review", "test": "dev", "release": "release"},
     "semantics": {"find": "find", "certify": "choose", "publish": "publish"},
+    "governance": {"find": "find", "review": "review"},
 }
 
 
@@ -3326,10 +3413,11 @@ def _last_run_line(m: AppModel, job: str) -> None:
             st.code(_err(str(r["error"]))[-1500:])
 
 
-def _job_step(m: AppModel, job: str, label: str, note: str = "") -> None:
-    """A step whose action is a job: the button, then what to expect."""
+def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: bool = False) -> None:
+    """A step whose action is a job: the button, then what to expect. ``allowed``: a role other than engineer
+    or admin may start this one."""
     _last_run_line(m, job)
-    if not m.can_run_jobs():
+    if not (allowed or m.can_run_jobs()):
         st.info("An engineer or admin starts this. It also runs on its own schedule.")
         return
     row = st.container(horizontal=True, gap="small", vertical_alignment="center")
@@ -3363,7 +3451,8 @@ def column_meanings() -> None:
 
     def find() -> None:
         _why(
-            "Gaia reads the tables and how they're used, then drafts a meaning for every column. "
+            "Gaia reads the tables and how they're used, then drafts a meaning for every column and the keys that "
+            "identify rows and link tables. "
             "Nothing changes in your catalog yet."
         )
         _job_step(m, "gaia-core-discover", "Find and describe tables")
@@ -3373,15 +3462,15 @@ def column_meanings() -> None:
         _why("Approve what's right, open <b>Details</b> to fix what's close, reject what's wrong.")
         _review_list(
             m,
-            ["table_meaning", "table_description", "column_meaning"],
+            ["table_meaning", "table_description", "table_key", "column_meaning"],
             "wiz_core",
             only=set(goal.get("assets") or []) or None,
         )
 
     def publish() -> None:
         _why(
-            "Approved meanings become comments in Unity Catalog, where everyone sees them. "
-            "Gaia publishes on its own within minutes of an approval."
+            "Approved meanings become comments in Unity Catalog, where everyone sees them, and approved keys are "
+            "declared on the tables. Gaia publishes on its own within minutes of an approval."
         )
         c = m.item_counts("column_meaning")
         a, b = st.columns(2)
@@ -3797,8 +3886,18 @@ def mapping_workbench() -> None:
     def code() -> None:
         _why(
             "Once mappings and joins are approved, Gaia writes the transform code and checks it: row counts, "
-            "required columns, types and unique keys."
+            "required columns, types and unique keys. If a check fails, Gaia tries to fix the mapping behind it and "
+            "sends you the changed mapping to approve."
         )
+        fixes = [r for p in projects for r in m.code_fixes(p["project_id"])]
+        if fixes:
+            st.info(
+                "Gaia changed "
+                + ", ".join(f"**{r['target_entity']}.{r['target_column']}**" for r in fixes)
+                + " so the code passes its checks. Approve the change below; the code is then written again.",
+                icon=":material/auto_fix_high:",
+            )
+            _review_list(m, ["mapping"], "wiz_codefix")
         _job_step(m, "gaia-map-codegen", "Generate code")
         if pid and m.can_run_jobs():
             with _more():
@@ -3816,7 +3915,12 @@ def mapping_workbench() -> None:
                 with st.expander(
                     f"{art['target_entity']} → {art['target_object']} · {ITEM_STATUS.get(str(art['status']), art['status'])}"
                 ):
-                    _reconciliation(json.loads(art.get("validation_report_json") or "{}"))
+                    rep = json.loads(art.get("validation_report_json") or "{}")
+                    if ask := (rep.get("repair") or {}).get("question"):
+                        st.info(
+                            f"Gaia couldn't fix the failed check on its own. {ask}", icon=":material/help:"
+                        )
+                    _reconciliation(rep)
                     st.code(art.get("code") or "", language="python")
         if pid:
             _mapping_document(m, pid, names_by_id.get(pid, "mapping"))
@@ -3954,6 +4058,468 @@ def kpi_library() -> None:
     )
 
 
+# Governance ---------------------------------------------------------------------------------------------
+CONTROL_KIND = {
+    "mask": "Column mask",
+    "row_filter": "Row filter",
+    "grant": "Group access",
+    "owner": "Table owner",
+    "policy_tag": "Policy tag",
+}
+STRATEGY_LABEL = {
+    "redact": "Hide it",
+    "last4": "Show the last 4 characters",
+    "email_domain": "Show only the part after the @",
+    "hash": "Replace it with a code (same value, same code)",
+    "year": "Keep only the year",
+    "null": "Leave it empty",
+}
+PRIVILEGE_LABEL = {"SELECT": "Read the table", "MODIFY": "Change the table's data"}
+
+
+def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) -> None:
+    """One access change (D-171): what changes for people, the exact statements, then the decision."""
+    c = d["control"]
+    st.markdown(f"**What changes:** {row.get('summary')}")
+    st.markdown(f"**Why:** {row.get('rationale') or '-'}")
+    if d["evidence"]:
+        st.markdown("**Evidence**")
+        for ev in d["evidence"]:
+            st.markdown(f"- {ev}")
+    impact = c["impact"]
+    if impact.get("days") is not None:
+        readers, days = impact.get("readers"), impact["days"]
+        if readers is None:
+            st.caption("Gaia couldn't read who uses this table.")
+        elif not readers:
+            st.caption(f"Nobody queried this table in the last {days} days.")
+        else:
+            more = int(impact.get("readers_total") or 0) - len(readers)
+            st.markdown(
+                f"**Who read it in the last {days} days:** {', '.join(readers)}"
+                + (f" and {more} more" if more > 0 else "")
+            )
+    if impact.get("warnings"):
+        st.warning("\n".join(f"- {w}" for w in impact["warnings"]))
+    if c["statements"]:
+        st.markdown("**What Gaia runs**")
+        st.code(";\n\n".join(c["statements"]) + ";", language="sql", wrap_lines=True)
+    waiting = row["status"] in WAITING
+    if c["unchecked"]:
+        if row.get("publish_error"):
+            st.error(f"Gaia couldn't check this against the table: {_err(str(row['publish_error']))}")
+        else:
+            st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+    elif row.get("publish_error"):
+        st.error(_err(str(row["publish_error"])))
+    if m.can_audit():
+        _pack_button(m, "gov_control", item_id)
+    if m.read_only():
+        _read_only_item(row, d)
+        return
+    st.divider()
+    if waiting:
+        _decide_control(m, item_id, row, c)
+    else:
+        _decided_control(m, item_id, row, c)
+    with st.expander("History"):
+        _table(
+            _df(
+                d["history"],
+                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
+            ),
+            hide_index=True,
+        )
+
+
+def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
+    mine = c["proposer"] == m.actor.name
+    if not c["can_approve"]:
+        who = ", ".join(c["approvers"]) or "nobody yet (an admin adds them in Settings → People → Roles)"
+        st.info(
+            f"You proposed this, so someone else has to approve it. Who can: {who}."
+            if mine
+            else f"Only people with the security role decide this: {who}."
+        )
+        if mine:
+            why = st.text_input("Why withdraw it", key="reason")
+            if st.button("Withdraw", disabled=not why.strip()) and _guard(
+                m.reject, "gov_control", item_id, why
+            ):
+                _run().clear()
+                st.rerun()
+        return
+    note = st.text_input("Note (optional)", key=f"gv_note_{item_id}")
+    a, _ = button_row(f"decide_{item_id}", right=True)
+    if (
+        a.button("Approve and apply", type="primary", disabled=c["unchecked"])
+        and _guard(m.approve, "gov_control", item_id, note=note or None) is not None
+    ):
+        _run().clear()
+        st.rerun()
+    with a.popover("Reject"):
+        reason = st.text_input("Reason (required)", key="reason")
+        if st.button("Reject it", disabled=not reason.strip()) and _guard(
+            m.reject, "gov_control", item_id, reason
+        ):
+            _run().clear()
+            st.rerun()
+    st.caption("Gaia reads the table again first. If it changed since, this comes back to you instead.")
+
+
+def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
+    status = str(row["status"])
+    label = {"approved": "Approved, being applied", "published": "In place"}.get(
+        status, ITEM_STATUS.get(status, status)
+    )
+    if status == "published" and row["operation"] == "remove":
+        label = "Done"
+    by = f" · approved by {row['reviewer']} on {_when(row.get('reviewed_at'))}" if row.get("reviewer") else ""
+    if status == "rejected" and row.get("reviewer"):
+        by = f" by {row['reviewer']} on {_when(row.get('reviewed_at'))}"
+    st.markdown(f"**{label}**{by}")
+    if row.get("review_note"):
+        st.caption(str(row["review_note"]))
+    if status == "approved":
+        _job_step(
+            m,
+            "gaia-gov-apply",
+            "Apply now",
+            "An approval starts this by itself. Use it if that didn't work.",
+            allowed=m.can_approve_access(),
+        )
+        return
+    removable = c["in_place"] and row["kind"] != "owner"
+    if not m.can_propose_access() or not (removable or status in ("rejected", "drifted")):
+        return
+    verb = "Propose removing it" if removable else "Propose it again"
+    st.caption("Someone with the security role approves this too.")
+    why = st.text_input("Why", key=f"gv_why_{item_id}")
+    fn = m.propose_control_removal if removable else m.propose_control_again
+    if st.button(verb, disabled=not why.strip()) and _guard(fn, item_id, why) is not None:
+        _run().clear()
+        st.rerun()
+
+
+def _groups(text: str) -> list[str]:
+    return [x.strip() for x in text.replace("\n", ",").split(",") if x.strip()]
+
+
+def _propose_control(m: Any, gov: dict[str, Any]) -> None:
+    """A person's own proposal: pick the table and what should change."""
+    from gaia.domain.governance import filterable, strategies_for
+
+    if not m.can_propose_access():
+        return
+    cfg = gov["cfg"]
+    with st.expander("More options"):
+        st.markdown("**Propose a change yourself**")
+        c = st.columns(2)
+        kinds = [k for k in CONTROL_KIND if k != "policy_tag" or cfg.policy_tag_key]
+        kind = c[0].selectbox("What", kinds, format_func=lambda k: CONTROL_KIND[k], key="gv_kind")
+        asset = c[1].selectbox("Table", m.assets(), format_func=_short, key="gv_asset")
+        if not asset:
+            st.caption("Gaia hasn't found any tables yet.")
+            return
+        types = m.column_types(asset)
+        values: dict[str, Any] = {}
+        c = st.columns(2)
+        if kind == "mask":
+            col = c[0].selectbox("Column", list(types), key="gv_col")
+            values = {
+                "column": col,
+                "strategy": c[1].selectbox(
+                    "What others see",
+                    strategies_for(types.get(col, "string")),
+                    format_func=lambda x: STRATEGY_LABEL[x],
+                    key="gv_strategy",
+                ),
+            }
+            who = st.text_input(
+                "Groups that see real values",
+                key="gv_clear",
+                placeholder=", ".join(gov["sees_values"]) or "e.g. hr-analysts",
+                help="Separate groups with commas. Empty uses the groups in Settings → Modules → Governance.",
+            )
+            if _groups(who):
+                values["groups"] = _groups(who)
+        elif kind == "row_filter":
+            codes = [n for n, t in types.items() if filterable(t)]
+            values["column"] = c[0].selectbox(
+                "Limit rows by",
+                codes,
+                key="gv_fcol",
+                help="A code, like a region or site. Not personal data.",
+            )
+            values["full_access"] = _groups(
+                c[1].text_input("Groups that see every row", key="gv_full", help="Separate with commas.")
+            )
+            st.caption("Which values each other group may see. Groups not listed see no rows.")
+            rules = st.data_editor(
+                pd.DataFrame([{"group": "", "values": ""}]),
+                num_rows="dynamic",
+                hide_index=True,
+                width="stretch",
+                key="gv_rules",
+                column_config={
+                    "group": st.column_config.TextColumn("Group"),
+                    "values": st.column_config.TextColumn("Values", help="Separate with commas."),
+                },
+            )
+            values["rules"] = [
+                {"group": str(x["group"]).strip(), "values": _groups(str(x["values"]))}
+                for x in rules.fillna("").to_dict("records")
+                if str(x["group"]).strip()
+            ]
+        elif kind == "grant":
+            act = c[0].selectbox("Do", ["Give access", "Take access away"], key="gv_act")
+            values = {
+                "remove": act != "Give access",
+                "privilege": c[1].selectbox(
+                    "Access", list(PRIVILEGE_LABEL), format_func=lambda x: PRIVILEGE_LABEL[x], key="gv_priv"
+                ),
+                "group": st.text_input("Group", key="gv_group", help="A group, never one person."),
+            }
+        elif kind == "owner":
+            values["group"] = c[0].text_input("New owner (a group)", key="gv_owner")
+        else:
+            values["column"] = c[0].selectbox("Column", list(types), key="gv_tcol")
+            if cfg.policy_tag_value:
+                c[1].text_input("Tag", f"{cfg.policy_tag_key} = {cfg.policy_tag_value}", disabled=True)
+            else:
+                values["value"] = c[1].text_input(f"Value of {cfg.policy_tag_key}", key="gv_tval")
+        why = st.text_input("Why", key="gv_reason", help="The approver reads this.")
+        if st.button("Send for approval", type="primary", key="gv_send", disabled=not why.strip()):
+            out = _guard(m.propose_control, kind, asset, values, why)
+            if out is not None:
+                _run().clear()
+                _open_item("gov_control", str(out["control_id"]))
+
+
+def _control_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "Table": _short(r["asset_id"]),
+                "What": r["title"],
+                "Who sees what": r["summary"],
+                "Approved by": r.get("reviewer") or "",
+                "Since (UTC)": _when(r.get("published_at"), suffix=False),
+            }
+            for r in rows
+        ]
+    )
+
+
+def governance_screen() -> None:
+    m = _model()
+    _header("Build", "Governance", "Who can see which data. Gaia proposes, your security people decide.")
+    _from_goal("Governance", "governance")
+    gov = m.governance()
+    cfg = gov["cfg"]
+    tags = cfg.protect_with == "policy_tags"
+
+    def who() -> None:
+        _why(
+            "Changes here decide who can see data, so only people with the <b>security</b> role approve them, one "
+            "at a time, and never their own. Gaia admins can't approve them unless they have that role too."
+        )
+        rows = [
+            ("Who approves", ", ".join(gov["approvers"]), "Settings → People → Roles, role security"),
+            ("Who sees real values", ", ".join(gov["sees_values"]), "Settings → Modules → Governance"),
+            (
+                "How columns are protected",
+                f"The tag {cfg.policy_tag_key}, for your own access policies"
+                if tags
+                else "A mask on each column",
+                "",
+            ),
+        ]
+        if not tags:
+            rows.append(("Mask functions are kept in", cfg.policy_schema, "Settings → Modules → Governance"))
+        for label, value, where in rows:
+            st.markdown(f"**{label}:** {value or f'not set yet ({where})'}")
+        if not gov["approvers"]:
+            st.warning("Nobody can approve access changes yet. An admin gives the security role to a group.")
+        st.caption(
+            "Gaia's jobs also need MANAGE on your tables. An admin downloads the script in Settings → Advanced → Grants."
+        )
+
+    def find() -> None:
+        _why(
+            "Gaia looks for sensitive columns that everyone with access can read, groups that are too broad, and "
+            "tables with the wrong owner. It proposes a change for each and changes nothing itself."
+        )
+        _job_step(m, "gaia-gov-scan", "Check who can see data", allowed=m.can_approve_access())
+        scan = gov["scan"]
+        if not scan:
+            return
+        a, b, c = st.columns(3)
+        a.metric("Tables checked", scan.get("tables", 0))
+        b.metric("Sensitive columns", scan.get("sensitive_columns", 0))
+        c.metric("Already protected", scan.get("protected_columns", 0))
+        inherited = scan.get("inherited_access") or []
+        if inherited:
+            with st.expander(f"Broad access Gaia can't change ({len(inherited)})"):
+                st.caption(
+                    "These groups get access from the schema or catalog, so taking it away on one table does "
+                    "nothing. Your Databricks admin changes it there."
+                )
+                _table(_df(inherited, ["asset", "group", "privilege", "from"]), hide_index=True)
+        if scan.get("skipped"):
+            with st.expander(f"Left as they are ({sum(scan['skipped'].values())})"):
+                for why, n in scan["skipped"].items():
+                    st.markdown(f"- {why} ({n})")
+        if scan.get("errors"):
+            with st.expander(f"Couldn't check ({len(scan['errors'])})"):
+                st.code("\n".join(scan["errors"]), language=None)
+
+    def review() -> None:
+        _why(
+            "Open each change to see who reads the table and the exact statements Gaia runs. It's applied right "
+            "after approval."
+        )
+        _review_list(m, ["gov_control"], "wiz_gov")
+        if gov["rejected"]:
+            with st.expander(f"Turned down ({len(gov['rejected'])})"):
+                for r in gov["rejected"]:
+                    c = st.columns([4, 1], vertical_alignment="center")
+                    c[0].markdown(
+                        f"**{html.escape(str(r['title']))}** · {html.escape(_short(r['asset_id']))} · "
+                        f"{html.escape(str(r.get('review_note') or ''))}"
+                    )
+                    if c[1].button("Open", key=f"gvrej_{r['control_id']}"):
+                        _open_item("gov_control", str(r["control_id"]))
+        _propose_control(m, gov)
+
+    def watch() -> None:
+        _why(
+            "Every day Gaia checks that these are still in place. If someone changes one in Databricks, it asks "
+            "the approver whether to put it back."
+        )
+        a, b, c = st.columns(3)
+        a.metric("In place", len(gov["in_place"]))
+        b.metric("Being applied", len(gov["applying"]))
+        c.metric("Changed outside Gaia", len(gov["drifted"]))
+        for r in [*gov["applying"], *gov["drifted"]]:
+            if r.get("publish_error"):
+                st.error(f"{r['title']} in {_short(r['asset_id'])}: {_err(str(r['publish_error']))}")
+        if gov["applying"]:
+            _job_step(m, "gaia-gov-apply", "Apply approved changes", allowed=m.can_approve_access())
+        if gov["in_place"]:
+            _table(_control_rows(gov["in_place"]), hide_index=True)
+            _open_picker(
+                m,
+                "gov_control",
+                gov["in_place"],
+                "control_id",
+                lambda r: f"{r['title']} in {_short(r['asset_id'])}",
+                "gv_open",
+            )
+        else:
+            st.caption("Nothing is in place yet.")
+        st.caption(
+            "Turning this module off leaves masks, filters and access as they are. Never delete the schema that "
+            "holds the mask functions: tables that use them can't be read without it."
+        )
+
+    _wizard(
+        "governance",
+        m.steps("governance"),
+        {"who": who, "find": find, "review": review, "watch": watch},
+    )
+
+
+def _governance_settings(m: Any, cfg: Any, saved: dict[str, Any]) -> None:
+    g = cfg.governance
+
+    def body() -> dict[str, Any]:
+        modes = ["masks", "policy_tags"]
+        mode = st.radio(
+            "Protect sensitive columns with",
+            modes,
+            modes.index(g.protect_with),
+            format_func={
+                "masks": "A mask on each column",
+                "policy_tags": "A tag that our own access policies look for",
+            }.get,
+            key="gs_mode",
+            horizontal=True,
+        )
+        out: dict[str, Any] = {
+            "protect_with": mode,
+            "policy_schema": _pick(
+                "Keep mask functions in",
+                "schemas",
+                g.policy_schema,
+                "gs_schema",
+                blank="Not set",
+                help="A schema only for these functions, not Gaia's own. Never delete it: tables that use the "
+                "functions can't be read without them.",
+            ),
+            "policy_tag_key": g.policy_tag_key,
+            "policy_tag_value": g.policy_tag_value,
+        }
+        if mode == "policy_tags":
+            c = st.columns(2)
+            out["policy_tag_key"] = c[0].text_input(
+                "Tag your policies look for", g.policy_tag_key, key="gs_tag"
+            )
+            out["policy_tag_value"] = c[1].text_input(
+                "Its value",
+                g.policy_tag_value,
+                key="gs_val",
+                help="Empty: the kind of data, like email or ssn.",
+            )
+        c = st.columns(2)
+        out["clear_groups"] = _groups(
+            c[0].text_input(
+                "Groups that see real values",
+                ", ".join(g.clear_groups),
+                key="gs_clear",
+                placeholder=cfg.privacy.data_viewer_group,
+                help="Separate with commas. Empty: the data viewer group.",
+            )
+        )
+        out["broad_groups"] = _groups(
+            c[1].text_input(
+                "Groups that are too broad for sensitive tables",
+                ", ".join(g.broad_groups),
+                key="gs_broad",
+                help="Gaia proposes taking their access away when a table has sensitive columns without a mask.",
+            )
+        )
+        st.markdown("<div class='gaia-tag'>Which group should own which tables</div>", unsafe_allow_html=True)
+        rules = st.data_editor(
+            pd.DataFrame([r.model_dump() for r in g.owner_groups] or [{"tables": "", "group": ""}]),
+            num_rows="dynamic",
+            hide_index=True,
+            width="stretch",
+            key="gs_owners",
+            column_config={
+                "tables": st.column_config.TextColumn("Tables", help="A pattern, like main.sales.*"),
+                "group": st.column_config.TextColumn("Group"),
+            },
+        )
+        out["owner_groups"] = [
+            {"tables": str(x["tables"]).strip(), "group": str(x["group"]).strip()}
+            for x in rules.fillna("").to_dict("records")
+            if str(x["tables"]).strip() or str(x["group"]).strip()
+        ]
+        out["exempt_gaia_jobs"] = st.toggle(
+            "Gaia's jobs see real values",
+            g.exempt_gaia_jobs,
+            key="gs_exempt",
+            help="Off: profiles, quality rules and loads read masked data, which can break them.",
+        )
+        return out
+
+    st.caption(
+        "Nothing here changes a table. Each change is a proposal that someone with the security role approves."
+    )
+    _settings_form(m, "governance", "Governance", saved, body)
+
+
 def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
     """Change a KPI's calculation, breakdown or definition. Saved as a new version, then published again."""
     kid = str(k["kpi_id"])
@@ -3980,6 +4546,49 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         st.rerun()
 
 
+def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
+    """What Gaia found for a KPI that failed to publish: a fix to approve, or what it needs to know."""
+    kid, fix = str(k["kpi_id"]), k.get("fix") or {}
+    if fix.get("expression_sql"):
+        st.markdown("**Gaia's fix**")
+        st.markdown(html.escape(str(fix.get("rationale") or "")))
+        st.code(str(fix["expression_sql"]), language="sql")
+        cols = m.kpi_columns(str(k["source_asset"]))
+        dims = ", ".join(cols.get(d, d) for d in fix.get("dimensions") or [])
+        st.caption(f"Broken down by {dims}." if dims else "No breakdown columns.")
+        if fix.get("same_number"):
+            st.caption("Tested: it publishes and gives the same number as the certified calculation.")
+        else:
+            st.warning(
+                "It publishes, but the certified calculation no longer runs, so Gaia couldn't compare the "
+                "numbers. Check that it means the same.",
+                icon=":material/warning:",
+            )
+        if (
+            st.button("Approve and publish again", type="primary", key=f"kfix_{kid}")
+            and _guard(m.accept_kpi_fix, kid) is not None
+        ):
+            if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+                m.start_job(PUBLISH_JOB)
+            _run().clear()
+            st.rerun()
+        return
+    if fix.get("question"):
+        tried = max(len(fix.get("tried") or []) - 1, 0)
+        st.info(
+            (f"Gaia tried {tried} fix{'es' if tried != 1 else ''}. " if tried else "") + str(fix["question"]),
+            icon=":material/help:",
+        )
+    if k.get("repairable") and st.button(
+        "Try again" if fix else "Fix it for me", type="secondary" if fix else "primary", key=f"kfind_{kid}"
+    ):
+        with st.spinner("Gaia is testing fixes on your data…"):
+            done = _guard(m.find_kpi_fix, kid)
+        if done is not None:
+            _run().clear()
+            st.rerun()
+
+
 def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
     """A KPI that didn't publish: why, and what to do about it (fix and publish again, or remove it)."""
     kid = str(k["kpi_id"])
@@ -3991,7 +4600,8 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         st.error(k["reason"], icon=":material/error:")
         with st.expander("Technical details"):
             st.code(_err(str(k["publish_error"]))[:4000], language=None)
-        fix, remove = st.tabs(["Fix and publish again", "Remove from the library"])
+        _kpi_repair(m, k)
+        fix, remove = st.tabs(["Change it yourself", "Remove from the library"])
         with fix:
             _kpi_form(m, k, "fix", "Save and publish again")
         with remove:
@@ -4521,7 +5131,13 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
 
 def _modules_tab(m: Any, s: dict[str, Any]) -> None:
     installed = {r["module"]: r for r in s["installed"]}
-    names = {"mapping": "Mapping", "quality": "Data quality", "pipelines": "Pipelines", "semantics": "KPIs"}
+    names = {
+        "mapping": "Mapping",
+        "quality": "Data quality",
+        "pipelines": "Pipelines",
+        "semantics": "KPIs",
+        "governance": "Governance",
+    }
     st.caption("Core is installed with Gaia. Turn the other modules on or off here.")
     try:
         pending = {r["module"] for r in m.updates(schedules=False)["modules"] if r["needs_update"]}
@@ -4533,6 +5149,11 @@ def _modules_tab(m: Any, s: dict[str, Any]) -> None:
         with st.container(border=True):
             c = st.columns([3, 2], vertical_alignment="center")
             c[0].markdown(f"**{label}**")
+            if mod == "governance":
+                c[0].caption(
+                    "Lets Gaia change who can see your tables, after someone with the security role approves. "
+                    "It needs MANAGE on them, so turn it on only if you want that."
+                )
             c[0].caption(
                 f"Installed · version {row.get('version')} · since {_when(row.get('installed_at'))}"
                 if on and row
@@ -4554,6 +5175,8 @@ def _modules_tab(m: Any, s: dict[str, Any]) -> None:
                 st.caption(
                     f"Its jobs are paused and its screens go away. {'Its tables are copied to an archive, then dropped.' if purge else 'Its tables are kept, so installing again picks up where you left off.'}"
                 )
+                if mod == "governance":
+                    st.caption("Masks, row filters and access already in place stay as they are.")
                 why = st.text_input("Why (goes in the audit log)", key=f"why_{mod}") if purge else ""
                 confirm = st.text_input(f'Type "{expected}" to confirm', key=f"conf_{mod}")
                 ready = confirm.strip().lower() == expected and (not purge or bool(why.strip()))
@@ -4586,6 +5209,7 @@ SECTION_LABEL = {
     "semantics": "KPIs and BI tools",
     "databricks": "Review notifications",
     "ownership": "Business owners",
+    "governance": "Governance",
 }
 
 
@@ -5143,6 +5767,7 @@ def _settings_layout(section: str | None, m: AppModel, s: dict[str, Any]) -> dic
             ("Quality", "Data quality"),
             ("Mapping & KPIs", "Mapping and KPIs"),
             ("Pipelines", "Pipelines"),
+            ("Governance", "Governance"),
         ):
             where[name] = st.expander(label)
         where["Deploy"] = st.expander("Set when Gaia was installed")
@@ -5282,6 +5907,23 @@ def settings() -> None:
             return out
 
         _settings_form(m, "descriptions", "Table descriptions", saved, descriptions)
+
+        def keys() -> dict[str, Any]:
+            return {
+                "propose": st.toggle(
+                    "Work out primary keys and relationships",
+                    cfg.keys.propose,
+                    help="From column meanings, past joins and row counts. People approve or reject each one.",
+                ),
+                "write_to_catalog": st.toggle(
+                    "Declare approved ones in Unity Catalog",
+                    cfg.keys.write_to_catalog,
+                    help="Key columns become NOT NULL, so a load that leaves the key blank fails. Gaia's jobs "
+                    "need to own the table or have MANAGE on it.",
+                ),
+            }
+
+        _settings_form(m, "keys", "Keys and relationships", saved, keys)
     with tab["AI models"]:
 
         def llm() -> dict[str, Any]:
@@ -5669,6 +6311,8 @@ def settings() -> None:
         _settings_form(m, "semantics", "KPIs and BI tools", saved, semantics_s)
     with tab["Pipelines"]:
         _pipelines_settings(m, cfg, saved)
+    with tab["Governance"]:
+        _governance_settings(m, cfg, saved)
     with tab["Schedules"]:
         _schedules_tab(m)
     with tab["Notifications"]:
@@ -6627,6 +7271,7 @@ SCREEN_FNS = {
     "Mapping workbench": mapping_workbench,
     "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
+    "Governance": governance_screen,
     "Audit": audit_screen,
     "Settings": settings,
     "Help": help_screen,
@@ -6655,6 +7300,7 @@ NAV = {
         ("Quality", ":material/verified:"),
         ("Pipelines", ":material/conveyor_belt:"),
         ("KPI library", ":material/monitoring:"),
+        ("Governance", ":material/shield_lock:"),
     ],
     "Manage": [
         ("Run", ":material/play_circle:"),

@@ -48,7 +48,8 @@ def test_describe_plan_advances_with_the_work(g) -> None:
     assert state(p, "meanings_draft") == "done" and state(p, "meanings_approve") == "waiting"
     rv = ReviewService(g.store)
     for item in rv.queue(module="core"):
-        if item["asset"] == TABLE:
+        # keys are reviewed separately: this table's is blocked by blank ids, and the plan doesn't wait for it
+        if item["asset"] == TABLE and item["item_type"] != "table_key":
             rv.approve(item["item_type"], item["item_id"], Actor(name=g.admin_principal()))
     p = plan(g, GoalType.DESCRIBE, f"table:{TABLE}")
     assert state(p, "meanings_approve") == "done"

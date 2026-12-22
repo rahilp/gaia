@@ -25,6 +25,7 @@ from gaia.domain import audit_context
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
+from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
@@ -54,6 +55,7 @@ SCREENS = [
     "Mapping workbench",
     "Pipelines",
     "KPI library",
+    "Governance",
     "Audit",
     "Settings",
     "Help",
@@ -64,6 +66,7 @@ MODULE_SCREENS = {
     "Mapping workbench": "mapping",
     "Pipelines": "pipelines",
     "KPI library": "semantics",
+    "Governance": "governance",
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
@@ -73,6 +76,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("column_meaning", "column meaning"),
         ("table_meaning", "table name"),
         ("table_description", "table description"),
+        ("table_key", "table key"),
     ),
     "quality": (("dq_rule", "quality rule"),),
     "mapping": (
@@ -100,10 +104,12 @@ PERSON_STEPS = {
     "mapping": ("project", "build"),
     "pipelines": ("dev", "release"),
     "semantics": ("choose",),
+    "governance": ("who",),
 }
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
 CORE_SETUP_JOB = "gaia-core-setup"
-MODULES = ("quality", "mapping", "semantics", "pipelines")
+GOV_APPLY_JOB = "gaia-gov-apply"
+MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")
 
 
 # What a module needs set before it's turned on: (setting path, where it is in Settings).
@@ -111,6 +117,7 @@ TARGET_SETTING = {
     "mapping": ("mapping.target_schema", "Modules → Mapping and KPIs → Write mapped tables to"),
     "semantics": ("semantics.metric_view_schema", "Modules → Mapping and KPIs → Publish metric views to"),
     "pipelines": ("pipelines.prod_schema", "Modules → Pipelines → Production tables go to"),
+    "governance": ("governance.policy_schema", "Modules → Governance → Keep mask functions in"),
 }
 
 
@@ -201,6 +208,7 @@ INLINE_APPROVE = {
     "column_meaning",
     "table_meaning",
     "table_description",
+    "table_key",
     "dq_rule",
     "mapping",
     "map_join",
@@ -379,6 +387,19 @@ RUNNABLE_JOBS = [
         "Find KPIs",
         "Finds KPI versions in query history, dashboards and reports.",
     ),
+    RunnableJob(
+        "gaia-gov-scan",
+        "governance",
+        "Check who can see data",
+        "Finds sensitive columns without a mask, groups that are too broad, and changes made outside Gaia. "
+        "Changes nothing.",
+    ),
+    RunnableJob(
+        GOV_APPLY_JOB,
+        "governance",
+        "Apply approved access changes",
+        "Runs the masks, filters, grants and owner changes that the security role approved.",
+    ),
 ]
 
 
@@ -415,11 +436,20 @@ class PublishTrigger:
         self.runs: list[str | None] = []
 
     def __call__(self, item_type: str, row: Row) -> None:
+        if item_type == "gov_control":
+            # Each approval starts its own run (they queue): a skipped one would wait for the next approval
+            self._start(GOV_APPLY_JOB, item_type, row)
+            return
+        if self.g.cfg.publish.mode != "auto_on_approve":
+            return
         remask_on_approval(self.g, item_type, row)
         with self._lock:
             if time.monotonic() - self._last < self.min_interval_s:
                 return
             self._last = time.monotonic()
+        self._start(PUBLISH_JOB, item_type, row)
+
+    def _start(self, job: str, item_type: str, row: Row) -> None:
         from gaia.domain import audit_context
         from gaia.services.items import ITEM_TYPES
         from gaia.services.platform_writes import platform_write
@@ -433,17 +463,32 @@ class PublishTrigger:
             entity_type=item_type,
             entity_id=str(row.get(t.id_col) if t else ""),
             op="trigger_job",
-            target={"object": f"job {PUBLISH_JOB}", "kind": "job"},
+            target={"object": f"job {job}", "kind": "job"},
         ) as w:
-            run = self.g.runtime.trigger_job(PUBLISH_JOB)
+            run = self.g.runtime.trigger_job(job)
             w.note(run_id=run)
         self.runs.append(run)
 
 
 def on_approved_hook(g: Gaia) -> Any:
     if g.cfg.adapter == "databricks":
-        return PublishTrigger(g) if g.cfg.publish.mode == "auto_on_approve" else None
-    return auto_publish_hook(g)
+        return PublishTrigger(g)
+    publish = auto_publish_hook(g)
+
+    def hook(item_type: str, row: Row) -> None:
+        if item_type == "gov_control":
+            _apply_controls_here(g)
+        else:
+            publish(item_type, row)
+
+    return hook
+
+
+def _apply_controls_here(g: Gaia) -> None:
+    """Locally there is no job to start, so the apply job's work runs in place."""
+    from gaia.jobs.governance import job_apply
+
+    job_apply(g)
 
 
 VALUES_WITHHELD = "Sample values are hidden: seeing them needs the data_viewer, engineer, owner or admin role for this table."
@@ -540,6 +585,8 @@ WRITE_ACTIONS = frozenset(
         "create_mapping_project",
         "propose_project",
         "fix_kpi",
+        "find_kpi_fix",
+        "accept_kpi_fix",
         "withdraw_kpi",
         "define_kpi",
         "certify",
@@ -571,6 +618,9 @@ WRITE_ACTIONS = frozenset(
         "save_schedules",
         "approve_models",
         "acknowledge_sensitive_copies",
+        "propose_control",
+        "propose_control_removal",
+        "propose_control_again",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -579,6 +629,11 @@ READ_ACTIONS = frozenset(
         "due_drafts",
         "needs_you",
         "next_waiting",
+        "access_approvers",
+        "can_approve_access",
+        "can_propose_access",
+        "column_types",
+        "governance",
         "approval_exceptions",
         "approved_names",
         "archive_manifests",
@@ -629,6 +684,7 @@ READ_ACTIONS = frozenset(
         "is_admin",
         "item",
         "item_counts",
+        "code_fixes",
         "job_principal",
         "kpi_columns",
         "kpi_dims",
@@ -874,6 +930,7 @@ class AppModel:
             ("mapping", "Mapping", "Mapping workbench"),
             ("pipelines", "Pipelines", "Pipelines"),
             ("semantics", "KPIs", "KPI library"),
+            ("governance", "Governance", "Governance"),
         ):
             if key not in installed:
                 modules.append(
@@ -947,6 +1004,12 @@ class AppModel:
                 "Review queue",
                 "Decide",
             )
+        states = {mod["key"]: mod["state"] for mod in command["modules"]}
+        if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
+            n = self.item_counts("gov_control")["waiting"]
+            if n:
+                add(2, "Review " + _n(n, "access change"), "Governance · Each one is decided on its own.", "Governance",
+                    "Review", module="governance", step="review")  # fmt: skip
         if not self.can_run_jobs():
             return out
         for mod in command["modules"]:
@@ -959,6 +1022,15 @@ class AppModel:
                     "Look", module=key, step="fix")  # fmt: skip
             if mod.get("failed_job"):
                 add(0, f"A {name} job failed", "Open Jobs to see why and run it again.", "Run", "See why")
+            if key == "semantics":
+                failed = self.kpi_publishing()["failed"]
+                if failed:
+                    fixed = sum(1 for k in failed if (k["fix"] or {}).get("expression_sql"))
+                    add(1, f"{_n(len(failed), 'KPI')} couldn't be published",
+                        "Gaia tested a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
+                        screen, "Look", module=key, step="publish")  # fmt: skip
+            if key == "governance" and step is not None and step.key == "who" and not self.is_admin():
+                continue  # only an admin sets this up
             counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
             waiting = [(c["waiting"], c["high"], one) for c, one in counts if c["waiting"]]
             if waiting:
@@ -1163,6 +1235,16 @@ class AppModel:
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
             }
+        elif item_type == "table_key":
+            detail["key"] = {
+                "kind": row.get("kind"),
+                "columns": _loads(row.get("columns_json"), []) or [],
+                "ref_asset": row.get("ref_asset"),
+                "ref_columns": _loads(row.get("ref_columns_json"), []) or [],
+                "checks": _loads(row.get("checks_json"), {}) or {},
+                "problem": key_problem(row),
+                "publish_error": row.get("publish_error"),
+            }
         elif item_type == "table_description":
             from gaia.services.publish import table_comment_plan
 
@@ -1174,10 +1256,12 @@ class AppModel:
             }
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
+        elif item_type == "gov_control":
+            detail["control"] = self._control_detail(row)
         elif item_type == "business_rule":
             detail["rule"] = self.rule_approvals(row)
             detail["uses"] = self.rule_uses(item_id)
-        if item_type != "business_rule":
+        if item_type not in ("business_rule", "gov_control"):
             detail["rules"] = self.rules_used_by(item_type, item_id)
         self._guard_values(item_type, item_id, detail)
         # raw value-bearing columns were parsed into the views above (and guarded there); history keeps
@@ -1506,9 +1590,28 @@ class AppModel:
             )
             return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
         edits = self._unlocked(item_type, item_id, edits)
-        return self.review.approve(
+        before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
+        out = self.review.approve(
             item_type, item_id, self.actor, note=note, edits=edits or None, on_behalf=ob
         )
+        if before is not None:
+            self._regenerate(before)
+        return out
+
+    def _regenerate(self, mapping: Row) -> None:
+        """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
+        from gaia.services.mapping.codegen import is_code_fix
+
+        pid = str(mapping["project_id"])
+        if not is_code_fix(mapping) or not self.can_run_jobs():
+            return
+        rows = self.g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
+        if any(is_code_fix(r) for r in rows):
+            return
+        try:
+            self.generate_code(pid)
+        except Exception as e:  # the approval stands; "Generate code" does the same by hand
+            log.warning("couldn't start code generation for %s: %s", pid, e)
 
     def _unlocked(self, item_type: str, item_id: str, edits: Row | None) -> Row | None:
         """Refuse edits to fields the page showed masked or redacted: saving them would store the masks as
@@ -1700,7 +1803,7 @@ class AppModel:
         """Start a Gaia job now. Engineers and admins only; recorded in the audit log.
 
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
-        if not self.can_run_jobs():
+        if not (self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())):
             raise self._deny(
                 "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
             )
@@ -1719,6 +1822,10 @@ class AppModel:
             after={"run_id": run_id, **({"params": params} if params else {})},
         )
         return run_id
+
+    @staticmethod
+    def _is_governance_job(job: str) -> bool:
+        return any(j.job == job and j.module == "governance" for j in RUNNABLE_JOBS)
 
     def running_runs(self) -> list[Row]:
         """Every run Gaia has recorded as running, newest first."""
@@ -2226,6 +2333,13 @@ class AppModel:
     def generate_code(self, project_id: str | None = None) -> str | None:
         return self.start_job("gaia-map-codegen", {"project": project_id} if project_id else None)
 
+    def code_fixes(self, project_id: str) -> list[Row]:
+        """Mappings Gaia changed because the generated code failed a check, waiting for approval."""
+        from gaia.services.mapping.codegen import is_code_fix
+
+        rows = self.g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+        return [r for r in rows if is_code_fix(r)]
+
     def set_project_archived(self, project_id: str, archived: bool) -> int:
         from gaia.services.mapping.project import set_project_status
 
@@ -2524,6 +2638,8 @@ class AppModel:
 
     def kpi_publishing(self, kpis: list[Row] | None = None) -> dict[str, Any]:
         """Where each certified KPI stands on its way to the catalog."""
+        from gaia.services.semantics.kpifix import repairable, stored_fix
+
         if kpis is None:
             kpis = self.g.store.select("gaia_kpis", {"is_current": True})
         approved = [k for k in kpis if k["status"] == "approved"]
@@ -2544,7 +2660,13 @@ class AppModel:
         return {
             "waiting": [k for k in approved if not k.get("publish_error")],
             "failed": [
-                {**k, "reason": publish_reason(str(k["publish_error"])), "dims": self.kpi_dims(k)}
+                {
+                    **k,
+                    "reason": publish_reason(str(k["publish_error"])),
+                    "dims": self.kpi_dims(k),
+                    "fix": stored_fix(k),
+                    "repairable": repairable(k),
+                }
                 for k in approved
                 if k.get("publish_error")
             ],
@@ -2582,6 +2704,35 @@ class AppModel:
             c: f"{names[c.lower()]} ({c})" if names.get(c.lower()) else c
             for c in sorted(measure_columns(self.g, asset))
         }
+
+    def find_kpi_fix(self, kpi_id: str) -> Row:
+        """Gaia looks for a calculation that publishes and gives the same number; the owner approves it (D-164)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.semantics.kpifix import repairable, try_fix
+
+        row = items.get_current(self.g.store, "kpi", kpi_id)
+        if row is None:
+            raise KeyError(f"no KPI {kpi_id}")
+        if not (self.can_run_jobs() or self.review.roles_for(self.actor, str(row["source_asset"]))):
+            raise self._deny(
+                "find_kpi_fix",
+                "owner, engineer or admin",
+                "Only the KPI's owner, engineers and admins can ask Gaia to fix it.",
+            )
+        if not repairable(row):
+            raise ValueError("this KPI has no failed calculation to fix; refresh the page")
+        try:
+            return try_fix(self.g, self.g.gateway(run_id=None, module="semantics"), row)
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Change the calculation below.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or change the calculation below.") from e
+
+    def accept_kpi_fix(self, kpi_id: str, note: str = "") -> Row:
+        """The owner approves Gaia's fix; it's certified as a new version and published again."""
+        from gaia.services.semantics.kpifix import accept_fix
+
+        return accept_fix(self.g, self.review, kpi_id, self.actor, note)
 
     def fix_kpi(
         self, kpi_id: str, expression_sql: str, dimensions: list[str], definition: str, note: str = ""
@@ -2925,7 +3076,145 @@ class AppModel:
                     self._publish_line(kpi),
                 ),
             ]
+        if module == "governance":
+            c, gov = self.item_counts("gov_control"), self.g.cfg.governance
+            ready = bool(gov.policy_schema or gov.protect_with == "policy_tags") and bool(
+                self.access_approvers()
+            )
+            checked = ran("gaia-gov-scan")
+            changed = sum(
+                1
+                for r in self._controls()
+                if r["status"] == "drifted"
+                or (r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:"))
+            )
+            return [
+                Step("who", "Choose who decides", ready, "Ready" if ready else "Not set yet"),
+                Step("find", "Find what's exposed", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "review",
+                    "Review changes",
+                    c["total"] > 0 and c["waiting"] == 0,
+                    f"{c['waiting']} waiting",
+                ),
+                Step(
+                    "watch",
+                    "Keep in place",
+                    c["published"] > 0 and c["approved"] == 0 and changed == 0,
+                    f"{c['published']} in place, {changed} changed outside Gaia",
+                ),
+            ]
         raise ValueError(f"unknown module {module}")
+
+    # -- Governance (D-170): who may see data ---------------------------------------------------------
+    def can_approve_access(self, asset: str | None = None) -> bool:
+        return Role.SECURITY in self.roles(asset)
+
+    def can_propose_access(self) -> bool:
+        from gaia.services.governance import PROPOSERS
+
+        return bool(self.roles() & PROPOSERS)
+
+    def access_approvers(self) -> list[str]:
+        return sorted({str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "security"})})
+
+    def _controls(self) -> list[Row]:
+        from gaia.services import governance
+
+        return governance.controls(self.g)
+
+    def governance(self) -> dict[str, Any]:
+        """Everything the Governance page shows: controls by stage and the last check's numbers."""
+        rows = self._controls()
+        last = self.g.store.select(
+            "gaia_runs",
+            {"job": "gaia-gov-scan", "status": "succeeded"},
+            order_by="started_at DESC",
+            limit=1,
+        )
+        return {
+            "cfg": self.g.cfg.governance,
+            "sees_values": self._clear_groups(),
+            "approvers": self.access_approvers(),
+            "scan": _loads(last[0].get("stats_json"), {}) if last else None,
+            "applying": [r for r in rows if r["status"] == "approved"],
+            "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
+            "removed": [r for r in rows if r["status"] == "published" and r["operation"] == "remove"],
+            "rejected": [r for r in rows if r["status"] == "rejected"],
+            "drifted": [r for r in rows if r["status"] == "drifted"],
+        }
+
+    def _clear_groups(self) -> list[str]:
+        from gaia.services import governance
+
+        return governance.clear_groups(self.g)
+
+    def _control_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.services import governance
+
+        return {
+            "statements": _loads(row.get("statements_json"), []) or [],
+            "impact": _loads(row.get("impact_json"), {}) or {},
+            "unchecked": governance.unchecked(row),
+            "proposer": governance.proposer(row),
+            "in_place": governance.in_place(row),
+            "can_approve": self.can_approve_access(str(row["asset_id"]))
+            and governance.proposer(row) != self.actor.name,
+            "approvers": self.access_approvers(),
+        }
+
+    def column_types(self, asset: str) -> dict[str, str]:
+        """Column -> data type, as Gaia last read them."""
+        rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+        return {
+            str(r["column_name"]): str(r.get("data_type") or "string")
+            for r in sorted(rows, key=lambda r: str(r["column_name"]).lower())
+        }
+
+    def _proposed(self, row: Row) -> Row:
+        """On Databricks the apply job reads the table and adds the statements to approve."""
+        from gaia.services import governance
+
+        if governance.unchecked(row) and self.review.on_approved:
+            self.review.on_approved("gov_control", row)
+        return items.get_current(self.g.store, "gov_control", str(row["control_id"])) or row
+
+    def propose_control(self, kind: str, asset: str, values: dict[str, Any], reason: str) -> Row:
+        """A person asks for a mask, row filter, group access, owner or policy tag. Nothing changes until the
+        security role approves it."""
+        from gaia.services import governance as gov
+
+        if kind == "mask":
+            c = gov.mask(self.g, asset, str(values["column"]), str(values["strategy"]), values.get("groups"))
+        elif kind == "row_filter":
+            c = gov.row_filter(
+                self.g,
+                asset,
+                str(values["column"]),
+                values.get("rules") or [],
+                values.get("full_access") or [],
+            )
+        elif kind == "grant":
+            c = gov.grant(
+                asset, str(values["group"]), str(values["privilege"]), remove=bool(values.get("remove"))
+            )
+        elif kind == "owner":
+            c = gov.owner(asset, str(values["group"]))
+        elif kind == "policy_tag":
+            c = gov.policy_tag(self.g, asset, str(values["column"]), str(values.get("value") or "sensitive"))
+        else:
+            raise ValueError(f"unknown access change {kind}")
+        return self._proposed(gov.propose(self.g, c, self.actor, reason=reason))
+
+    def propose_control_removal(self, control_id: str, reason: str) -> Row:
+        from gaia.services import governance as gov
+
+        return self._proposed(gov.propose_removal(self.g, control_id, self.actor, reason=reason))
+
+    def propose_control_again(self, control_id: str, reason: str) -> Row:
+        from gaia.services import governance as gov
+
+        return self._proposed(gov.propose_again(self.g, control_id, self.actor, reason=reason))
 
     # -- Settings (admins only, D-071) --------------------------------------------------------------
     def _admin(self, action: str = "settings") -> None:
@@ -3005,7 +3294,7 @@ class AppModel:
                 "key": "modules",
                 "title": "Turn on the modules you want",
                 "done": bool(modules),
-                "detail": "Settings → Modules: Data quality, Mapping, KPIs and Pipelines.",
+                "detail": "Settings → Modules: Data quality, Mapping, KPIs, Pipelines and Governance.",
             },
         ]
         return [] if all(x["done"] for x in steps) else steps
@@ -3255,7 +3544,7 @@ class AppModel:
                 return sorted(set(ids))
             cfg = self.g.cfg
             extra = [cfg.mapping.target_schema, cfg.semantics.metric_view_schema]
-            extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema]
+            extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema, cfg.governance.policy_schema]
             return sorted({i.rsplit(".", 1)[0] for i in ids} | {x for x in extra if x})
         return []
 
@@ -3307,10 +3596,10 @@ class AppModel:
         from gaia.services import retention
 
         self._admin("module_action")
-        if module not in ("quality", "mapping", "semantics", "pipelines"):
+        if module not in MODULES:
             raise ValueError(
-                "only Quality, Mapping, Pipelines and KPIs are turned on or off here; Core updates are in "
-                "Settings → Advanced → Updates"
+                "only Quality, Mapping, Pipelines, KPIs and Governance are turned on or off here; Core updates "
+                "are in Settings → Advanced → Updates"
             )
         installed = items.installed_modules(self.g.store)
         if action == "install" and module == "pipelines" and "mapping" not in installed:
@@ -3320,6 +3609,8 @@ class AppModel:
         params: dict[str, str] | None
         if action == "install":
             need = TARGET_SETTING.get(module)
+            if module == "governance" and self.g.cfg.governance.protect_with == "policy_tags":
+                need = ("governance.policy_tag_key", "Modules → Governance → Tag your policies look for")
             if need and not _dig(self.g.cfg, need[0]):
                 raise ValueError(f"Fill in Settings → {need[1]} first.")
             job, params = f"gaia-{module}-setup", None

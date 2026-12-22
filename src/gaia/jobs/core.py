@@ -200,7 +200,7 @@ def run_job(
 _ALWAYS_RUN = frozenset({"gaia-pipe-precheck", "gaia-pipe-checks", "gaia-pipe-act"})
 
 
-_MODULES = ("quality", "mapping", "semantics", "pipelines")  # core and demo jobs always run
+_MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")  # core and demo jobs always run
 
 
 def _module_off(g: Gaia, module: str, job: str) -> bool:
@@ -305,7 +305,14 @@ def job_infer(g: Gaia, *, force: bool = False, assets: list[str] | None = None) 
 
 
 def job_publish(g: Gaia) -> Any:
-    return run_job(g, "core", "gaia-core-publish", lambda _rid: publish_pending(g))
+    def work(rid: str) -> Any:
+        from gaia.services.semantics.kpifix import fix_failed
+
+        stats = publish_pending(g)
+        fix_failed(g, stats, rid)
+        return stats
+
+    return run_job(g, "core", "gaia-core-publish", work)
 
 
 def job_drift(g: Gaia) -> Any:

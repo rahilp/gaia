@@ -35,8 +35,8 @@ error-severity rule fails. Incidents: on the Data quality screen (acknowledge, r
 
 | Job | When | If it fails |
 |---|---|---|
-| `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample is kept with confidence 0.4 and a question for the owner. |
-| `gaia-map-codegen` | After mappings and joins are approved | Waits (listed under `waiting`) until every required column and the join path are approved. Unchanged inputs are skipped. A failed validation is saved as `needs_owner` with the report; nothing is written. |
+| `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample goes back to the model with its error, up to three times; if none runs it is kept with confidence 0.4 and a question for the owner. |
+| `gaia-map-codegen` | After mappings and joins are approved | Waits (listed under `waiting`) until every required column and the join path are approved. Unchanged inputs are skipped. A failed validation goes to the model first: if changed mappings pass more checks they wait for approval (`repaired`, D-165) and the next run writes the code. Otherwise it is saved as `needs_owner` with the report; nothing is written. |
 
 The target is written only when a person approves the artifact (never in bulk). Set Settings → Modules → Mapping and KPIs →
 Write mapped tables to first. Projects are created and reviewed on the Mapping screen.
@@ -51,6 +51,17 @@ KPIs publish when an owner certifies them (KPI library), through the same publis
 that fails (no `semantics.metric_view_schema`, the view returns a different value from the certified SQL, or an
 outside edit on the same view is waiting for review) leaves the KPI approved with `publish_error` set.
 Outside edits to a metric view are caught by `gaia-core-drift` and go to the KPI's owner.
+
+## Governance jobs
+
+| Job | When | If it fails |
+|---|---|---|
+| `gaia-gov-scan` | Daily, or **Check who can see data** | Changes nothing. Tables it can't read are in the run's `errors`, never counted as unprotected; usually `MANAGE` or `SELECT` is missing (Settings → Grants, section 9). |
+| `gaia-gov-apply` | Started by a request or an approval; runs queue | A change that fails stays approved with `publish_error` set, and is tried again on the next run (**Apply now**). A table that changed since approval sends the change back to review. |
+
+Every statement is in the audit log as `platform:governance_<kind>`, with the state before, the approver and the
+version approved. If a table reports a missing mask function, someone dropped it: recreate it from
+`statements_json` in `gaia_gov_controls`, or run `ALTER TABLE ... ALTER COLUMN ... DROP MASK` as the table's owner.
 
 ## Module install and uninstall
 
@@ -168,6 +179,18 @@ setup jobs from the app.
    action LIKE 'platform:%' ORDER BY event_at`.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
+
+## Upgrading to keys and relationships (D-166)
+
+1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds
+   `gaia_table_keys` and `gaia_assets.keys_signature`). Until it has run, nothing is proposed.
+2. **Permission.** Adding a key needs ownership of the table or `MANAGE` on it; `MODIFY` isn't enough. The grant
+   script lists `GRANT MANAGE` lines commented out, because MANAGE also allows granting and dropping. Uncomment
+   them for the schemas where Gaia should declare keys. Without it an approved key stays `approved` with a
+   `publish_error` and is retried. To keep keys in Gaia only, turn off `keys.write_to_catalog`.
+3. **Loads.** A published primary key makes its columns NOT NULL. A load that writes a blank key then fails;
+   retire the key in Gaia to undo it.
+4. **Someone else's keys** are never replaced. A key removed or changed outside Gaia is reported by the drift job.
 
 ## Upgrading to slice 5 (auditor tooling, app logs, masking windows, daily archive)
 
@@ -353,6 +376,7 @@ that access is a `platform_check_unavailable` finding.
 - `gaia_audit_log`: every state change, with actor and before/after.
 - `gaia_run_events`: every run status change (start, finish, failure, cancel); `gaia_audit_seals`: the seal chain.
 - `gaia_drift_events`: changes made outside GAIA.
+- `gaia_gov_controls`: every access change with its SQL, state before, approver and versions.
 - `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`: rule results (plus `stat:*` monitor rows), scores per asset per run, incidents.
 - `gaia_v_review_queue`: everything waiting for a person.
 - Missing KPI variants from query history: check that statement text isn't `<REDACTED>` (D-041).

@@ -12,6 +12,8 @@ from gaia.domain.config import load_config
 from gaia.domain.review import Actor
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
+from gaia.jobs.governance import job_scan
+from gaia.services import roles
 from gaia.ui.model import AppModel
 
 DEMO_CONFIG = Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"
@@ -49,13 +51,33 @@ def test_home_lists_what_needs_this_person(core) -> None:
     todo = eng.needs_you(eng.command())
     review = next(t for t in todo if t["title"].startswith("Review"))
     waiting = sum(
-        eng.item_counts(t)["waiting"] for t in ("column_meaning", "table_meaning", "table_description")
+        eng.item_counts(t)["waiting"]
+        for t in ("column_meaning", "table_meaning", "table_description", "table_key")
     )
     assert f"{waiting:,}" in review["title"] and review["screen"] == "Column meanings"
     assert review["ctx"] == {"module": "core", "step": "review"}
     owner = AppModel(core, OWNER)
     mine = owner.needs_you(owner.command())
     assert [t["screen"] for t in mine] == (["Review queue"] if owner.home()["assigned_to_me"] else [])
+
+
+def test_access_changes_are_put_in_front_of_security_only(core) -> None:
+    core.cfg.governance.policy_schema = "gaia_demo.policies"
+    core.cfg.governance.clear_groups = ["member-care"]
+    job_setup(core, "governance")
+    admin = Actor(name=core.admin_principal())
+    roles.grant(core.store, "data-security", "security", "*", actor=admin, reason="approves", source="app")
+    job_scan(core)
+
+    def asked(actor: Actor) -> list[str]:
+        m = AppModel(core, actor)
+        return [t["title"] for t in m.needs_you(m.command()) if t["screen"] == "Governance"]
+
+    n = AppModel(core, admin).item_counts("gov_control")["waiting"]
+    assert n and asked(Actor(name="sam@crunchyfit.example", groups=["data-security"])) == [
+        f"Review {n} access changes"
+    ]
+    assert asked(admin) == asked(ENGINEER) == []
 
 
 def test_a_failed_job_stops_showing_once_it_works_again(core) -> None:

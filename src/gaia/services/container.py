@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gaia.adapters.base import ContextCollector, Engine, PipelineOps, Publisher, Runtime, StateStore
+from gaia.adapters.base import (
+    ContextCollector,
+    Engine,
+    GovernanceOps,
+    PipelineOps,
+    Publisher,
+    Runtime,
+    StateStore,
+)
 from gaia.domain.config import GaiaConfig
 from gaia.llm.backends.base import ChatBackend
 from gaia.llm.gateway import Gateway
@@ -21,6 +29,7 @@ class Gaia:
     llm_backend: ChatBackend
     extras: dict[str, object] = field(default_factory=dict)
     pipeline_ops: PipelineOps | None = None  # Pipelines module (spec 12.11)
+    governance_ops: GovernanceOps | None = None  # Governance module (D-170)
 
     def gateway(self, *, run_id: str | None, module: str = "core") -> Gateway:
         return Gateway(

@@ -26,6 +26,7 @@ publish: { mode: auto_on_approve, comment_template: "{business_name}: {descripti
 quality: { notify_webhook: "" }
 mapping: { target_schema: "", write_mode: table }
 semantics: { metric_view_schema: "" }
+governance: { policy_schema: "" }   # Governance keeps its mask and filter functions here; not GAIA's own schema
 databricks: { warehouse_id: "", notify_webhook: "", app_url: "" }
 roles:
   - { principal: "gaia-admins", role: admin }

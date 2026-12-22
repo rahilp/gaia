@@ -252,7 +252,7 @@ def test_core_setup_creates_the_state_schema(store) -> None:
     assert calls == ["schema"]
 
 
-BUNDLES = ("core", "quality", "mapping", "semantics", "pipelines")
+BUNDLES = ("core", "quality", "mapping", "semantics", "pipelines", "governance")
 LINEAGE_FLAGS = ("--requested-by", "--correlation-id", "--platform-run-id")
 
 

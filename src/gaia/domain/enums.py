@@ -29,6 +29,7 @@ class Role(StrEnum):
     OWNER = "owner"
     VIEWER = "viewer"
     DATA_VIEWER = "data_viewer"  # may see sample values without engineer or owner rights (D-125)
+    SECURITY = "security"  # approves who may see data: masks, row filters, grants, owners (D-170)
     AUDITOR = "auditor"  # read-only, never values, overrides other roles (D-144)
 
 
@@ -69,3 +70,4 @@ class Module(StrEnum):
     MAPPING = "mapping"
     SEMANTICS = "semantics"
     PIPELINES = "pipelines"
+    GOVERNANCE = "governance"

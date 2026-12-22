@@ -160,6 +160,21 @@ class PipelinesA(_Strict):
         return _two_part(v, "pipelines schema")
 
 
+class GovernanceA(_Strict):
+    policy_schema: str = ""
+    security_group: str = ""
+
+    @field_validator("policy_schema")
+    @classmethod
+    def _s(cls, v: str) -> str:
+        return _two_part(v, "governance.policy_schema")
+
+    @field_validator("security_group")
+    @classmethod
+    def _g(cls, v: str) -> str:
+        return _group(v)
+
+
 class InstallAnswers(_Strict):
     version: Literal[1] = 1
     workspace: WorkspaceA = Field(default_factory=WorkspaceA)
@@ -179,6 +194,7 @@ class InstallAnswers(_Strict):
     mapping: MappingA = Field(default_factory=MappingA)
     semantics: SemanticsA = Field(default_factory=SemanticsA)
     pipelines: PipelinesA = Field(default_factory=PipelinesA)
+    governance: GovernanceA = Field(default_factory=GovernanceA)
     notify_email: str = ""
 
     @field_validator("warehouse_id")
@@ -268,6 +284,11 @@ class InstallAnswers(_Strict):
             "pipelines" in self.modules and not self.pipelines.prod_schema,
             "pipelines.prod_schema",
             "Pipelines production schema (catalog.schema)",
+        )
+        need(
+            "governance" in self.modules and not self.governance.policy_schema,
+            "governance.policy_schema",
+            "Schema for mask and row filter functions, not GAIA's own (catalog.schema)",
         )
         return out
 
@@ -413,6 +434,8 @@ def _answer_roles(a: InstallAnswers, first_admin: str = "") -> list[dict[str, st
     roles = [{"principal": admin, "role": "admin", "scope": "*"}] if admin else []
     if a.audit.auditor_group:
         roles.append({"principal": a.audit.auditor_group, "role": "auditor", "scope": "*"})
+    if a.governance.security_group:
+        roles.append({"principal": a.governance.security_group, "role": "security", "scope": "*"})
     return roles
 
 
@@ -497,6 +520,7 @@ def render_config(
     pipes = raw.setdefault("pipelines", {})
     pipes["dev_schema"] = a.pipelines.dev_schema
     pipes["prod_schema"] = a.pipelines.prod_schema
+    raw.setdefault("governance", {})["policy_schema"] = a.governance.policy_schema
     raw["modules"] = list(a.modules)
     try:
         cfg = GaiaConfig.model_validate(raw)

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from gaia.domain.assets import AssetRef, Lineage, Scope, TableSchema
+from gaia.domain.governance import Control, Grant, TableState
 from gaia.domain.pipelines import (
     DeployedRef,
     PipelineEvent,
@@ -140,6 +141,10 @@ class ContextCollector(Protocol):
         """Columns of the table's (informational) primary key, in key order; empty if it has none."""
         ...
 
+    def foreign_keys(self, asset: AssetRef) -> list[tuple[str, list[str], str, list[str]]]:
+        """The table's declared foreign keys: (constraint name, columns, referenced table, its columns)."""
+        ...
+
 
 @runtime_checkable
 class Publisher(Protocol):
@@ -156,6 +161,25 @@ class Publisher(Protocol):
     def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None: ...
 
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
+
+    # Primary and foreign keys (D-166): informational constraints, never RELY
+    def get_primary_key(self, asset: AssetRef) -> tuple[str | None, list[str]]:
+        """(constraint name, columns), or (None, []). Raises when the catalog can't be read."""
+        ...
+
+    def nullable_columns(self, asset: AssetRef, columns: list[str]) -> list[str]: ...
+
+    def set_not_null(self, asset: AssetRef, column: str, on: bool) -> None: ...
+
+    def add_primary_key(self, asset: AssetRef, name: str, columns: list[str]) -> None: ...
+
+    def add_foreign_key(
+        self, asset: AssetRef, name: str, columns: list[str], ref: AssetRef, ref_columns: list[str]
+    ) -> None: ...
+
+    def drop_constraint(self, asset: AssetRef, name: str) -> None:
+        """``DROP CONSTRAINT ... RESTRICT``: refused while a foreign key still points at a primary key."""
+        ...
 
     # Unity Catalog metric views (Semantics, spec 11.6)
     def create_metric_view(self, view: AssetRef, yaml_text: str) -> None:
@@ -215,6 +239,25 @@ class PipelineOps(Protocol):
     ) -> DeployedRef | None: ...  # one deployed by someone else's CI
 
     def set_paused(self, ref: DeployedRef, paused: bool) -> None: ...  # the scheduled job, not the pipeline
+
+
+@runtime_checkable
+class GovernanceOps(Protocol):
+    """Governance module (D-170): reads and changes who may see data. ``apply`` runs only after the security
+    role approved exactly the statements it is given."""
+
+    def states(self, assets: list[AssetRef]) -> tuple[dict[str, TableState], dict[str, str]]:
+        """Live state by lower-case asset id, and why the others couldn't be read. Never a partial state: a
+        part that can't be read makes the table an error (policies may be None = unknown). No grants."""
+        ...
+
+    def grants(self, asset: AssetRef) -> list[Grant]: ...
+
+    def statements(self, control: Control, state: TableState) -> list[str]:
+        """The exact SQL for ``control`` on a table in ``state``."""
+        ...
+
+    def apply(self, control: Control, statements: list[str]) -> None: ...
 
 
 class GitOps(Protocol):

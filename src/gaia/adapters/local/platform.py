@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS uc_tags (object_key TEXT, tag_key TEXT, tag_value TEX
 CREATE TABLE IF NOT EXISTS uc_audit (object_key TEXT, action TEXT, actor TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS uc_metric_views (object_key TEXT PRIMARY KEY, yaml_text TEXT, changed_by TEXT,
   changed_at TEXT);
+CREATE TABLE IF NOT EXISTS uc_governance (object_key TEXT PRIMARY KEY, state_json TEXT);
+CREATE TABLE IF NOT EXISTS uc_constraints (object_key TEXT, name TEXT, columns_json TEXT, ref_key TEXT,
+  ref_columns_json TEXT, PRIMARY KEY (object_key, name));
+CREATE TABLE IF NOT EXISTS uc_not_null (object_key TEXT PRIMARY KEY);
 """
 
 
@@ -107,6 +111,77 @@ class LocalPlatform:
             ).fetchall()
         return [(str(a), str(b), str(c)) for a, b, c in rows]
 
+    # keys (D-166) -------------------------------------------------------------------------------
+    def constraints(self, key: str) -> list[tuple[str, list[str], str | None, list[str]]]:
+        """(name, columns, referenced table or None for the primary key, its columns)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT name, columns_json, ref_key, ref_columns_json FROM uc_constraints WHERE object_key = ? "
+                "ORDER BY name",
+                [key.lower()],
+            ).fetchall()
+        out = [(str(n), json.loads(c), ref, json.loads(rc or "[]")) for n, c, ref, rc in rows]
+        if key.lower() in self.primary_keys:
+            out.append(("customer_pk", list(self.primary_keys[key.lower()]), None, []))
+        return out
+
+    def add_constraint(
+        self, key: str, name: str, columns: list[str], ref: str | None = None, ref_columns: Any = None
+    ) -> None:
+        """Refuses what Unity Catalog refuses: blank-able key columns, a second key, a parent without the key."""
+        mine = self.constraints(key)
+        if ref is None:
+            if any(r is None for _, _, r, _ in mine):
+                raise ValueError(f"{key} already has a primary key")
+            if loose := [c for c in columns if not self.is_not_null(f"{key}.{c}")]:
+                raise ValueError(f"primary key column {loose[0]} is nullable")
+        elif [c.lower() for c in ref_columns] not in [
+            [c.lower() for c in cols] for _, cols, r, _ in self.constraints(ref) if r is None
+        ]:
+            raise ValueError(f"{ref} has no primary key on {ref_columns}")
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO uc_constraints VALUES (?,?,?,?,?)",
+                [
+                    key.lower(),
+                    name,
+                    json.dumps(columns),
+                    ref.lower() if ref else None,
+                    json.dumps(ref_columns or []),
+                ],
+            )
+
+    def drop_constraint(self, key: str, name: str) -> None:
+        with self._lock:
+            if (
+                any(n == name and r is None for n, _, r, _ in self.constraints(key))
+                and self._db.execute(
+                    "SELECT 1 FROM uc_constraints WHERE ref_key = ?", [key.lower()]
+                ).fetchone()
+            ):
+                raise ValueError(f"a foreign key still references {key}")
+            self._db.execute(
+                "DELETE FROM uc_constraints WHERE object_key = ? AND name = ?", [key.lower(), name]
+            )
+
+    def is_not_null(self, column_key: str) -> bool:
+        with self._lock:
+            return (
+                self._db.execute(
+                    "SELECT 1 FROM uc_not_null WHERE object_key = ?", [column_key.lower()]
+                ).fetchone()
+                is not None
+            )
+
+    def set_not_null(self, column_key: str, on: bool) -> None:
+        sql = (
+            "INSERT OR IGNORE INTO uc_not_null VALUES (?)"
+            if on
+            else "DELETE FROM uc_not_null WHERE object_key = ?"
+        )
+        with self._lock:
+            self._db.execute(sql, [column_key.lower()])
+
     # metric views -------------------------------------------------------------------------------
     def set_metric_view(self, key: str, yaml_text: str, *, actor: str) -> None:
         now = datetime.now(UTC).isoformat()
@@ -134,6 +209,41 @@ class LocalPlatform:
     def list_metric_views(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute("SELECT object_key FROM uc_metric_views ORDER BY 1")]
+
+    # masks, row filters, grants, owner changes (Governance, D-170) --------------------------------
+    def governance(self, asset_id: str) -> dict[str, Any]:
+        """{masks, row_filter, grants, owner} of a table; grants start from the demo metadata."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT state_json FROM uc_governance WHERE object_key = ?", [asset_id.lower()]
+            ).fetchone()
+        if row:
+            return dict(json.loads(row[0]))
+        seeded = [
+            g
+            for pattern, gs in self.meta.get("grants", {}).items()
+            if fnmatch.fnmatch(asset_id.lower(), pattern.lower())
+            for g in gs
+        ]
+        return {"grants": seeded}
+
+    def set_governance(self, asset_id: str, state: dict[str, Any], *, actor: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO uc_governance VALUES (?,?) ON CONFLICT(object_key) DO UPDATE SET "
+                "state_json=excluded.state_json",
+                [asset_id.lower(), json.dumps(state)],
+            )
+            self._db.execute(
+                "INSERT INTO uc_audit VALUES (?,?,?,?)", [asset_id.lower(), "governance", actor, now]
+            )
+
+    def unset_tag(self, key: str, tag: str, *, actor: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute("DELETE FROM uc_tags WHERE object_key = ? AND tag_key = ?", [key.lower(), tag])
+            self._db.execute("INSERT INTO uc_audit VALUES (?,?,?,?)", [key.lower(), "tag", actor, now])
 
     # owners -------------------------------------------------------------------------------------
     def owner_of(self, asset_id: str) -> str | None:

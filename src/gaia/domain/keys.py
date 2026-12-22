@@ -1,0 +1,50 @@
+"""Primary keys and relationships (D-166): naming rules and when one can be approved."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+# Key-like column names, and the ones that group rows rather than identify them.
+KEY_NAME = re.compile(r"(^|_)(ID|NO|NUM|NBR|KEY|CODE|CD)$", re.I)
+GROUPING_NAME = re.compile(r"(COMPANY|CO|ORG|TENANT|REGION|COUNTRY|SITE|BRANCH)_?(CODE|CD|ID|NO)$", re.I)
+
+
+def _loads(v: Any, default: Any) -> Any:
+    return json.loads(v) if isinstance(v, str) and v else (v or default)
+
+
+def columns_of(row: dict[str, Any]) -> list[str]:
+    return [str(c) for c in _loads(row.get("columns_json"), [])]
+
+
+def checks_of(row: dict[str, Any]) -> dict[str, Any]:
+    return dict(_loads(row.get("checks_json"), {}))
+
+
+def approval_problem(row: dict[str, Any]) -> str | None:
+    """Why this key can't be approved, or None. Counts taken for other columns say nothing about these."""
+    try:
+        raw = _loads(row.get("columns_json"), [])
+    except ValueError:
+        raw = None
+    if not isinstance(raw, list) or not raw or not all(isinstance(c, str) and c.strip() for c in raw):
+        return 'List the key columns, like ["MBR_ID"].'
+    cols = columns_of(row)
+    if len({c.lower() for c in cols}) != len(cols):
+        return "A column is listed twice."
+    if row.get("kind") == "foreign":
+        n = len(_loads(row.get("ref_columns_json"), []))
+        return None if n == len(cols) else f"The other table's key has {n} columns; list the same number."
+    c = checks_of(row)
+    if [x.lower() for x in c.get("columns") or []] != [x.lower() for x in cols]:
+        return None
+    blank, repeated = int(c.get("blank_rows") or 0), int(c.get("repeated_rows") or 0)
+    if not blank and not repeated:
+        return None if c.get("rows") else "The table is empty, so there's nothing to check the key against."
+    found = [
+        *([f"{blank:,} rows have no value"] if blank else []),
+        *([f"{repeated:,} rows repeat a value that's already used"] if repeated else []),
+    ]
+    return f"{', '.join(cols)} can't be the primary key yet: {' and '.join(found)}. Fix the data first."
