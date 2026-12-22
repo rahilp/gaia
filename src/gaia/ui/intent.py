@@ -116,14 +116,10 @@ def _examples(cat: Catalog) -> list[str]:
 def intent_panel(m: AppModel) -> None:
     cat = catalog(m)
     with st.container(border=True, key="intent_card"):
-        st.markdown(
-            '<div class="intent-eyebrow">What do you want to get done?</div>',
-            unsafe_allow_html=True,
-        )
         if not any(o.kind == "table" and o.in_scope for o in cat.objects):
             _no_tables(m)
             return
-        placeholder = "Try “Document @crm”"
+        placeholder = "What do you want to get done?"
         if mention_input.enabled():
             text = mention_input.mention_input(
                 cat,
@@ -145,20 +141,22 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        st.caption(
-            "Type @ before a table, schema, KPI or project name. Start with / to pick the kind of goal."
-        )
         ex = _examples(cat)
         if ex and not st.session_state.get("intent_goal"):
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
                 ex_row.button(
-                    e,
+                    re.sub(
+                        r"@([\w.]+)",
+                        lambda x: "**" + _md_escape(x[0]) + "**",
+                        e.removeprefix("/").capitalize(),
+                    )
+                    if e.startswith("/")
+                    else re.sub(r"@([\w.]+)", lambda x: "**" + _md_escape(x[0]) + "**", e),
                     key=f"intent_ex_{i}",
                     on_click=_set_text,
                     args=(e,),
-                    type="tertiary",
-                    icon=":material/north_east:",
+                    help="Type @ to name a table, schema, KPI or project, and / to pick the kind of goal.",
                 )
         if go and text.strip():
             with st.spinner("Reading your request…"):
@@ -241,7 +239,7 @@ def _type_label(value: str) -> str:
 def _goal_card(m: AppModel, cat: Catalog, goal: Goal) -> None:
     note = st.session_state.pop("_intent_note", None)
     gone = st.session_state.pop("_intent_gone", [])
-    with st.container(border=True):
+    with st.container(border=True, key="goalcard_goal"):
         top = st.columns([3, 2], vertical_alignment="center")
         top[0].markdown(
             f'<div class="intent-eyebrow">Gaia understood</div>'
@@ -384,7 +382,7 @@ def _plan_card(m: AppModel, plan: Plan) -> None:
     from gaia.ui.screens import _pages
 
     roles = _role_names(m)
-    with st.container(border=True):
+    with st.container(border=True, key="goalcard_plan"):
         nxt = plan.next_step()
         st.markdown(
             f'<div class="intent-eyebrow">The plan · {plan.done} of {plan.counted} steps done</div>'

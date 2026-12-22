@@ -30,7 +30,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.services import settings as settings_svc
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui import brand
+from gaia.ui import brand, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import (
@@ -81,11 +81,13 @@ def _actor(g: Any) -> Actor:
     for k in ("act_as", "act_groups"):  # opening another page drops the pickers' state: keep who you are
         if k not in ss and f"_{k}" in ss:
             ss[k] = ss[f"_{k}"]
-    with st.sidebar:
+    card = shell.account(str(ss.get("act_name") or ss.get("act_as") or known[0]))
+    _run()["account"] = card
+    with card:
         st.caption("Local demo: act as (unverified: every row is recorded as local_unverified)")
         who = st.selectbox("Principal", [*known, "(other)"], key="act_as")
         if who == "(other)":
-            who = st.text_input("Name", "eng@crunchyfit.example")
+            who = st.text_input("Name", "eng@crunchyfit.example", key="act_other")
         groups_txt = st.text_input("Groups (comma separated)", "", key="act_groups")
     ss["_act_as"], ss["_act_groups"] = ss["act_as"], groups_txt
     return Actor(name=who, groups=[x.strip() for x in groups_txt.split(",") if x.strip()])
@@ -104,21 +106,35 @@ def _pages() -> dict[str, Any]:
     return pages
 
 
-def _accent(title: str) -> str:
-    """The last word in the brand gradient, as on the Insight Global site."""
-    head, _, last = title.rpartition(" ")
-    return f'{head} <span class="accent">{last}</span>' if head else f'<span class="accent">{title}</span>'
-
-
-def _header(eyebrow: str, title: str, sub: str = "") -> None:
-    st.markdown(
-        f'<div class="gaia-header"><div class="gaia-eyebrow">{eyebrow}</div>'
-        f'<div class="gaia-title">{_accent(title)}</div>'
-        + (f'<div class="gaia-sub">{sub}</div>' if sub else "")
-        + "</div>",
+def _header(title: str, sub: str = "", *, leaf: str = "") -> Any:
+    """The page's title. Returns the place at its right end for the page's own action (D-176).
+    ``leaf``: what is open on the page, the last part of the path in the top bar."""
+    if leaf:
+        _crumb(leaf)
+    head = st.container(
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="bottom",
+        gap="medium",
+        key="pagehead",
+    )
+    head.container(width="content", key="pagehead_text").markdown(
+        f'<div class="gaia-title">{html.escape(title)}</div>'
+        + (f'<div class="gaia-sub">{sub}</div>' if sub else ""),
         unsafe_allow_html=True,
     )
+    right = head.container(
+        horizontal=True, gap="small", vertical_alignment="bottom", width="content", key="pagehead_right"
+    )
     _masking_banner()
+    return right
+
+
+def _crumb(leaf: str) -> None:
+    """Add what is open to the path in the top bar, when there is one."""
+    draw = _run().get("crumbs")
+    if draw is not None:
+        draw(leaf)
 
 
 def _masking_banner() -> None:
@@ -519,7 +535,6 @@ def home() -> None:
     from gaia.ui.intent import intent_panel
 
     m = _model()
-    _masking_banner()  # Home has no _header: the banner is drawn here (D-150)
     with contextlib.suppress(Exception):  # never breaks Home
         if m.is_admin() and m.updates(schedules=False)["pending"]:
             st.info(
@@ -532,18 +547,15 @@ def home() -> None:
     with contextlib.suppress(Exception):  # never breaks Home
         started = _start_due(m)
     c = m.command()
-    _needs_you(m, c, started)
+    todo = [t for t in m.needs_you(c) if not _pages() or t["screen"] in _pages()]
+    _home_head(todo, c, started)
     intent_panel(m)
-    mods = "".join(
-        f'<a class="cc-mod {x["state"]}" href="./{x["screen"].lower().replace(" ", "-")}" target="_self">'
-        f'<span class="cc-led"></span><span class="cc-mname">{html.escape(x["name"])}</span>'
-        f'<span class="cc-mstate">{LIGHT[x["state"]] if x["state"] == "alert" else ""}</span>'
-        f'<span class="cc-mline">{html.escape(x["line"])}</span></a>'
-        for x in c["modules"]
-        if x["state"] != "off" and x["screen"] in _menu(m)
-    )
-    if mods:
-        st.html(f'<div class="cc-eyebrow">Where things stand</div><div class="cc-mods">{mods}</div>')
+    _home_totals(c)
+    left, right = st.columns([7, 4.8], gap="medium")
+    with left:
+        _needs_you(todo, c)
+    with right:
+        _where_things_stand(m, c)
     with st.expander("Numbers and activity", icon=":material/monitoring:"):
         _home_numbers(c)
 
@@ -560,13 +572,21 @@ def _start_due(m: AppModel) -> list[str]:
     return started
 
 
-HOME_LIMIT = 3
+HOME_LIMIT = 5
+NEED_ICON = {
+    "bad": "warning",
+    "queue": "inbox",
+    "core": "description",
+    "quality": "check_circle",
+    "mapping": "account_tree",
+    "pipelines": "route",
+    "semantics": "bar_chart",
+    "governance": "shield",
+}
 
 
-def _needs_you(m: AppModel, c: dict[str, Any], started: list[str]) -> None:
-    """The first thing on Home: what needs this person, one line and one button each."""
-    todo = m.needs_you(c)
-    todo = [t for t in todo if not _pages() or t["screen"] in _pages()]
+def _home_head(todo: list[dict[str, Any]], c: dict[str, Any], started: list[str]) -> None:
+    """The first line on Home: how much needs this person, and what Gaia is doing meanwhile."""
     head = (
         "You're all caught up"
         if not todo
@@ -578,18 +598,73 @@ def _needs_you(m: AppModel, c: dict[str, Any], started: list[str]) -> None:
     busy += [JOB_TITLES.get(j, "") for j in started]
     names = list(dict.fromkeys(x for x in busy if x))
     sub = (
-        f"Gaia is working on: {', '.join(names[:3]).lower()}."
+        f'<span class="cc-spin"></span> Gaia is working on: {html.escape(", ".join(names[:3]).lower())}.'
         if names
         else "Gaia does the drafting and checking. You decide what's right."
         if todo
         else "Gaia keeps checking on its schedule and puts anything new here."
     )
-    with st.container(border=True, key="needs_you"):
-        spin = '<span class="cc-spin"></span> ' if names else ""
-        st.markdown(
-            f'<div class="cc-head">{html.escape(head)}</div><div class="cc-subhead">{spin}{html.escape(sub)}</div>',
-            unsafe_allow_html=True,
+    _header(head, sub)
+
+
+def _home_totals(c: dict[str, Any]) -> None:
+    """Four totals in one strip."""
+    problems = int(c.get("open_incidents") or 0)
+    cells = [
+        (
+            "Decisions waiting",
+            f"{c['pending']:,}",
+            f"{c['one_click']:,} take one click" if c["one_click"] else "none take one click",
+            "",
+        ),
+        (
+            "Meanings approved",
+            f"{c['columns_approved']:,}",
+            f"of {c['columns']:,} columns",
+            f'<div class="home-bar"><i style="width:{100 * c["coverage"]:.1f}%"></i></div>',
+        ),
+        (
+            "Tables in scope",
+            f"{c['assets_in_scope']:,}",
+            f"in {html.escape(c['catalogs'][0])}"
+            if len(c["catalogs"]) == 1
+            else f"in {len(c['catalogs'])} catalogs",
+            "",
+        ),
+    ]
+    if "open_incidents" in c:
+        cells.insert(
+            2, ("Data quality", f"{problems:,}", f"problem{'' if problems == 1 else 's'} to look at", "")
         )
+    st.html(
+        f'<div class="home-totals" style="grid-template-columns:repeat({len(cells)},minmax(0,1fr))">'
+        + "".join(
+            f"<div><span>{k}</span><div><b>{v}</b><span>{sub}</span></div>{more}</div>"
+            for k, v, sub, more in cells
+        )
+        + "</div>"
+    )
+
+
+def _needs_you(todo: list[dict[str, Any]], c: dict[str, Any]) -> None:
+    """What needs this person, one line and one button each."""
+    with st.container(key="panel_rows_needs"):
+        head = st.container(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            key="panelhead_needs",
+        )
+        head.markdown('<div class="panel-title">Needs you</div>', unsafe_allow_html=True)
+        if (
+            c["pending"]
+            and "Review queue" in _pages()
+            and head.button(f"See all {c['pending']:,}", key="needs_all", type="tertiary")
+        ):
+            st.switch_page(_pages()["Review queue"])
+        if not todo:
+            with st.container(key="prow_none"):
+                st.markdown('<div class="gaia-meta">Nothing waits for you.</div>', unsafe_allow_html=True)
         for i, t in enumerate(todo[:HOME_LIMIT]):
             _need_row(t, i)
         if len(todo) > HOME_LIMIT:
@@ -599,17 +674,18 @@ def _needs_you(m: AppModel, c: dict[str, Any], started: list[str]) -> None:
 
 
 def _need_row(t: dict[str, Any], i: int) -> None:
-    with st.container(key=f"need_{i}"):
-        c = st.columns([5, 1], vertical_alignment="center")
-        c[0].markdown(
-            f'<div class="need-title">{html.escape(t["title"])}</div>'
-            f'<div class="gaia-meta">{html.escape(t["detail"])}</div>',
+    with st.container(
+        horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key=f"prow_need_{i}"
+    ):
+        st.markdown(
+            f'<div class="gaia-lead"><div class="gaia-tile {"bad" if t["icon"] == "bad" else ""}">'
+            f'<span class="gmi" aria-hidden="true">{NEED_ICON[t["icon"]]}</span></div>'
+            f'<div><div class="need-title">{html.escape(t["title"])}</div>'
+            f'<div class="gaia-meta">{html.escape(t["detail"])}</div></div></div>',
             unsafe_allow_html=True,
         )
         if (
-            c[1].button(
-                t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width="stretch"
-            )
+            st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=92)
             and t["screen"] in _pages()
         ):
             ctx = t["ctx"]
@@ -618,6 +694,34 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 if ctx["step"] in keys:
                     st.session_state[f"wizard_{ctx['module']}"] = keys.index(ctx["step"])
             st.switch_page(_pages()[t["screen"]])
+
+
+def _where_things_stand(m: AppModel, c: dict[str, Any]) -> None:
+    """Each module's steps as one segmented bar: done, the open one, still to come."""
+    waiting = m.waiting_counts()
+    menu = _menu(m)
+    rows = []
+    for x in c["modules"]:
+        if x["state"] == "off" or x["screen"] not in menu:
+            continue
+        n = waiting.get(x["screen"], 0)
+        bad = x["state"] == "alert"
+        line = x["line"] if bad or not n else f"{n:,} waiting"
+        at = next((i for i, done in enumerate(x["steps"]) if not done), None)
+        bar = "".join(
+            f'<i class="{("bad" if bad else "current") if i == at or (bad and at is None and i == len(x["steps"]) - 1) else "done" if done else ""}"></i>'
+            for i, done in enumerate(x["steps"])
+        )
+        done = sum(x["steps"])
+        rows.append(
+            f'<a href="./{_URLS[x["screen"]]}" target="_self"><div class="stand-top"><b>{html.escape(x["name"])}</b>'
+            f'<span class="{"bad" if bad else ""}">{html.escape(line)}</span></div>'
+            f'<div class="stand-bar" role="img" aria-label="{done} of {len(x["steps"])} steps done">{bar}</div></a>'
+        )
+    if rows:
+        st.html(
+            '<div class="stand"><div class="panel-title">Where things stand</div>' + "".join(rows) + "</div>"
+        )
 
 
 def _home_numbers(c: dict[str, Any]) -> None:
@@ -901,7 +1005,7 @@ def _runs_table(rows: list[dict[str, Any]]) -> None:
 
 def review_queue() -> None:
     m = _model()
-    _header("", "To review", "What Gaia drafted that needs a yes or no from a person.")
+    _header("To review", "What Gaia drafted that needs a yes or no from a person.")
     goal = _from_goal("Review queue")
     f = st.columns([2, 2, 1], vertical_alignment="bottom")
     asset = f[1].text_input("Find a table", "", placeholder="e.g. crm or pos.txn_hdr")
@@ -1271,7 +1375,6 @@ def review_item() -> None:
     if not ro and "Review queue" in _pages():
         st.page_link(_pages()["Review queue"], label="Back to the list", icon=":material/arrow_back:")
     _header(
-        "To review",
         "Review item",
         "An item's proposal, evidence and history. Read only."
         if ro
@@ -1806,14 +1909,15 @@ def _definitions_switch(m: AppModel, current: str) -> None:
 def glossary() -> None:
     m = _model()
     _header(
-        "Definitions",
         "Glossary",
         "Every business term in one place: approved column meanings, KPIs and imported terms.",
     )
     _definitions_switch(m, "Glossary")
     rows = m.glossary()
     c = st.columns([3, 2], vertical_alignment="bottom")
-    q = c[0].text_input("Search", placeholder="Term, definition or table")
+    if found := st.session_state.pop("glossary_find", None):  # from the search in the top bar
+        st.session_state["gl_q"] = found
+    q = c[0].text_input("Search", placeholder="Term, definition or table", key="gl_q")
     kinds = c[1].multiselect(
         "Show", list(GLOSSARY_KIND), list(GLOSSARY_KIND), format_func=lambda k: GLOSSARY_KIND.get(k, k)
     )
@@ -1976,7 +2080,6 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
 def business_rules_screen() -> None:
     m = _model()
     _header(
-        "Definitions",
         "Business rules",
         "One definition of each business rule, used everywhere: mappings, row filters, KPIs and quality checks.",
     )
@@ -2219,7 +2322,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
 
 def asset_view() -> None:
     m = _model()
-    _header("", "Tables", "What Gaia knows about each table.")
+    _header("Tables", "What Gaia knows about each table.")
     assets = m.assets()
     if not assets:
         st.info("No tables yet. Start **Find and describe tables** on the Meanings page.")
@@ -2228,9 +2331,12 @@ def asset_view() -> None:
     from gaia.ui.intent import lens, lens_banner
 
     focus = lens(m)
+    if goal["_fresh"]:
+        st.session_state.pop("asset_open", None)
     want = goal.get("asset") if goal["_fresh"] and goal.get("asset") in assets else None
+    found = st.session_state.get("asset_open")  # picked in the search: listed even outside the focused goal
     if focus is not None:
-        shown = [a for a in assets if a in focus[1] or a == want]
+        shown = [a for a in assets if a in focus[1] or a in (want, found)]
         lens_banner(m, len(shown), len(assets), "tables", "asset")
         if not shown:
             st.info("None of the goal's tables are here yet. Show everything to pick another table.")
@@ -2355,7 +2461,7 @@ def _asset_quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
 
 def run_screen() -> None:
     m = _model()
-    _header("Manage", "Jobs", "Gaia runs these on its own schedule. Start one here if you can't wait.")
+    _header("Jobs", "Gaia runs these on its own schedule. Start one here if you can't wait.")
     goal = _from_goal("Run")
     if goal.get("job"):
         st.info(
@@ -3325,8 +3431,16 @@ def _goal_tables_job(m: AppModel, ctx: dict[str, Any], job: str, label: str) -> 
         st.caption("Started. It takes a few minutes; Refresh shows the result.")
 
 
-def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
-    """Numbered, clickable steps across the top; the open step's instructions and actions below; Back and Next."""
+def _wizard(
+    module: str,
+    steps: list[Any],
+    panels: dict[str, Any],
+    *,
+    right: Any = None,
+    open_: frozenset[str] = frozenset(),
+) -> None:
+    """The steps in one slim bar, each a button, and the open one below it. ``right``: where "Next" goes, the
+    end of the page's title. ``open_``: steps that draw their own panels; the others get one (D-176)."""
     with contextlib.suppress(Exception):  # never breaks a module page
         _start_due(_model())
     key = f"wizard_{module}"
@@ -3345,9 +3459,9 @@ def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
             aria = ' aria-current="step"' if i == idx else ""
             with col.container(key=f"wizgo_{module}_{s.key}"):
                 st.markdown(
-                    f'<div class="gaia-ws {cls}"{aria}><div class="gaia-wn">{mark}</div>'
-                    f'<div class="gaia-wt">{html.escape(s.title)}</div>'
-                    f'<div class="gaia-wd">{html.escape(s.status)}</div></div>',
+                    f'<div class="gaia-ws {cls}"{aria}><div class="gaia-wn">{mark}</div><div>'
+                    f'<div class="gaia-wt" title="{html.escape(s.title)}">{html.escape(s.title)}</div>'
+                    f'<div class="gaia-wd" title="{html.escape(s.status)}">{html.escape(s.status)}</div></div></div>',
                     unsafe_allow_html=True,
                 )
                 if i != idx:
@@ -3355,32 +3469,14 @@ def _wizard(module: str, steps: list[Any], panels: dict[str, Any]) -> None:
                         f"Go to step {i + 1}: {s.title}", key=f"{key}_go_{s.key}", on_click=go, args=(i,)
                     )
     step = steps[idx]
-    with st.container(border=True, key=f"wizstep_{module}"):
-        st.markdown(
-            f'<div class="gaia-stepno">Step {idx + 1} of {len(steps)}</div>'
-            f'<div class="gaia-steptitle">{html.escape(step.title)}</div>',
-            unsafe_allow_html=True,
-        )
+    if right is not None and idx < len(steps) - 1:
+        right.button(f"Next: {steps[idx + 1].title}", key=f"{key}_fwd", on_click=go, args=(idx + 1,))
+    if step.key in open_:
         panels[step.key]()
-        st.markdown('<div class="gaia-hr"></div>', unsafe_allow_html=True)
-        nav = st.container(
-            horizontal=True,
-            horizontal_alignment="distribute" if idx > 0 else "right",
-            vertical_alignment="center",
-            key=f"wiznav_{module}",
-        )
-        if idx > 0 and nav.button(
-            "← Back", key=f"{key}_back", type="tertiary", help=f"Back to {steps[idx - 1].title}"
-        ):
-            st.session_state[key] = idx - 1
-            st.rerun()
-        if idx < len(steps) - 1 and nav.button(
-            f"Next: {steps[idx + 1].title} →",
-            key=f"{key}_fwd",
-            type="primary" if step.done else "secondary",
-        ):
-            st.session_state[key] = idx + 1
-            st.rerun()
+        return
+    with st.container(border=True, key=f"wizstep_{module}"):
+        st.markdown(f'<div class="gaia-steptitle">{html.escape(step.title)}</div>', unsafe_allow_html=True)
+        panels[step.key]()
 
 
 def _more() -> Any:
@@ -3431,7 +3527,7 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: boo
 # Column meanings (Core) -------------------------------------------------------------------------------
 def column_meanings() -> None:
     m = _model()
-    _header("Build", "Meanings", "Give every column a plain business meaning, approved by people.")
+    _header("Meanings", "Give every column a plain business meaning, approved by people.")
     goal = _from_goal("Column meanings", "core")
 
     def scope() -> None:
@@ -3495,7 +3591,7 @@ def column_meanings() -> None:
 # Data quality ---------------------------------------------------------------------------------------------
 def quality() -> None:
     m = _model()
-    _header("Build", "Data quality", "Agree on how good data looks, then check it every day.")
+    _header("Data quality", "Agree on how good data looks, then check it every day.")
     goal = _from_goal("Quality", "quality")
 
     def draft() -> None:
@@ -3725,9 +3821,7 @@ def _rule_files(m: AppModel) -> None:
 # Mapping ----------------------------------------------------------------------------------------------------
 def mapping_workbench() -> None:
     m = _model()
-    _header(
-        "Build", "Mapping", "Describe the table you need; Gaia works out how to fill it from your sources."
-    )
+    _header("Mapping", "Describe the table you need; Gaia works out how to fill it from your sources.")
     every = m.mapping_projects()
     projects = [p for p in every if p.get("status") != "archived"]
     names_by_id = {p["project_id"]: p["name"] for p in projects}
@@ -3935,7 +4029,7 @@ def mapping_workbench() -> None:
 # KPIs -------------------------------------------------------------------------------------------------------
 def kpi_library() -> None:
     m = _model()
-    _header("Build", "KPIs", "One agreed definition for every KPI.")
+    _header("KPIs", "One agreed definition for every KPI.")
     _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
 
@@ -4313,7 +4407,7 @@ def _control_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
 
 def governance_screen() -> None:
     m = _model()
-    _header("Build", "Governance", "Who can see which data. Gaia proposes, your security people decide.")
+    _header("Governance", "Who can see which data. Gaia proposes, your security people decide.")
     _from_goal("Governance", "governance")
     gov = m.governance()
     cfg = gov["cfg"]
@@ -4936,7 +5030,7 @@ SECRET_HELP = (
 )
 
 
-_SCOPE_KEYS = ("scope_sel", "scope_adv", "scope_exc", "scope_tree", "scope_inc")
+_SCOPE_KEYS = ("scope_sel", "scope_adv", "scope_exc", "scope_text", "scope_tree", "scope_inc")
 
 
 def _in_tree(tree: dict[str, dict[str, list[str]]], pick: str) -> bool:
@@ -4983,6 +5077,9 @@ def _scope_picker(m: Any, cfg: Any) -> tuple[list[str], list[str]]:
         ss["scope_sel"] = {p for p in picks if _in_tree(tree, p)}
         ss["scope_adv"] = "\n".join([*other, *(p for p in dict.fromkeys(picks) if not _in_tree(tree, p))])
         ss["scope_exc"] = "\n".join(cfg.scope.exclude)
+    elif "scope_adv" not in ss or "scope_exc" not in ss:
+        # Streamlit drops a text box's value when its page is left; the picks stay, so put the text back too
+        ss["scope_adv"], ss["scope_exc"] = ss.get("scope_text") or ("", "\n".join(cfg.scope.exclude))
     sel: set[str] = ss["scope_sel"]
 
     st.caption(
@@ -5058,6 +5155,7 @@ def _scope_picker(m: Any, cfg: Any) -> tuple[list[str], list[str]]:
         c = st.columns(2)
         adv = _lines(c[0].text_area("Also include", height=120, key="scope_adv"))
         exc = _lines(c[1].text_area("Exclude", height=120, key="scope_exc"))
+    ss["scope_text"] = (ss["scope_adv"], ss["scope_exc"])
     inc = list(dict.fromkeys([*sorted(sel), *adv]))
     ss["scope_inc"] = "\n".join(inc)
     total = sum(len(ts) for schemas in tree.values() for ts in schemas.values())
@@ -5782,7 +5880,6 @@ def _settings_layout(section: str | None, m: AppModel, s: dict[str, Any]) -> dic
 def settings() -> None:
     m = _model()
     _header(
-        "Manage",
         "Settings",
         "Gaia works with the defaults. Change only what you need; jobs use it from their next run.",
     )
@@ -6447,7 +6544,7 @@ HOW_IT_WORKS = (
 
 
 def help_screen() -> None:
-    _header("Manage", "Help", "How Gaia works in three lines, and the guide for the rest.")
+    _header("Help", "How Gaia works in three lines, and the guide for the rest.")
     for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
         with col, st.container(border=True, height="stretch"):
             st.markdown(
@@ -6572,7 +6669,6 @@ def _pipe_report(art: dict[str, Any] | None) -> None:
 def pipelines_screen() -> None:
     m = _model()
     _header(
-        "Build",
         "Pipelines",
         "Turn approved mappings into production pipelines, with your quality rules checked on every load.",
     )
@@ -7224,7 +7320,6 @@ def _check_archive(m: AppModel) -> None:
 def audit_screen() -> None:
     m = _model()
     _header(
-        "Admin",
         "Audit",
         "Who did what, when, and through which channel. Times are UTC. The audit log never shows data values.",
     )
@@ -7287,9 +7382,9 @@ def render(name: str) -> None:
 # D-175: what everyone uses first, then one entry per module in the order the work happens, then upkeep.
 NAV = {
     "": [
-        ("Home", ":material/space_dashboard:"),
+        ("Home", ":material/home:"),
         ("Review queue", ":material/inbox:"),
-        ("Asset", ":material/table_chart:"),
+        ("Asset", ":material/table:"),
         ("Business rules", ":material/menu_book:"),  # shown as Definitions, with the Glossary beside it
         ("Glossary", ":material/menu_book:"),
         ("Review item", ":material/fact_check:"),
@@ -7297,14 +7392,14 @@ NAV = {
     "Build": [
         ("Column meanings", ":material/description:"),
         ("Mapping workbench", ":material/account_tree:"),
-        ("Quality", ":material/verified:"),
-        ("Pipelines", ":material/conveyor_belt:"),
-        ("KPI library", ":material/monitoring:"),
-        ("Governance", ":material/shield_lock:"),
+        ("Quality", ":material/check_circle:"),
+        ("Pipelines", ":material/route:"),
+        ("KPI library", ":material/bar_chart:"),
+        ("Governance", ":material/shield:"),
     ],
     "Manage": [
         ("Run", ":material/play_circle:"),
-        ("Audit", ":material/policy:"),
+        ("Audit", ":material/article:"),
         ("Settings", ":material/tune:"),
         ("Help", ":material/help:"),
     ],
@@ -7332,20 +7427,36 @@ def _menu(m: AppModel) -> set[str]:
 
 
 def _sidebar(m: AppModel) -> None:
+    """The account card, and how much waits beside each menu entry (D-176)."""
     roles = sorted(r.value for r in m.roles()) or ["viewer"]
-    with st.sidebar:
+    card = _run().get("account") or shell.account(m.actor.name)
+    with card:
         st.markdown(
-            f'<div class="gaia-tag">Signed in</div><div class="gaia-user">{m.actor.name}<br>'
+            f'<div class="gaia-user"><b>{html.escape(m.actor.name)}</b><br>'
             + "".join(f'<span class="gaia-pill">{r}</span>' for r in roles)
             + "</div>",
             unsafe_allow_html=True,
         )
         if m.read_only():
             st.caption("Auditor: read only. Nothing can be changed from this account.")
-            return
-        from gaia.ui.intent import focus_switcher
+        else:
+            from gaia.ui.intent import focus_switcher
 
-        focus_switcher(m)
+            focus_switcher(m)
+    counts: dict[str, int] = {}
+    if not m.read_only():
+        with contextlib.suppress(Exception):  # a count never breaks a page
+            counts = m.waiting_counts()
+    st.markdown(
+        shell.sidebar_css(", ".join(ROLE_WORD.get(r, r.capitalize()) for r in roles), counts, _URLS),
+        unsafe_allow_html=True,
+    )
+
+
+ROLE_WORD = {"data_viewer": "Data viewer"}
+_URLS = {name: name.lower().replace(" ", "-") for pages in NAV.values() for name, _ in pages}
+# In the top bar on every page instead of in the menu
+TOP_BAR = {"Help"}
 
 
 def page_config() -> dict[str, Any]:
@@ -7354,10 +7465,10 @@ def page_config() -> dict[str, Any]:
 
 
 def main() -> None:
-    from gaia.ui.theme import CSS, brand_css, busy_css, command_css
+    from gaia.ui.theme import CSS, brand_css, busy_css, command_css, review_css
 
     st.set_page_config(**page_config())
-    st.markdown(CSS + brand_css() + busy_css() + command_css(), unsafe_allow_html=True)
+    st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
     try:
         m = _model()
@@ -7394,12 +7505,12 @@ def _page(m: AppModel) -> None:
             # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
             if name not in visible and name != "Audit":
                 continue
-            hidden = name not in menu
+            hidden = name not in menu or name in TOP_BAR
             known[name] = st.Page(
                 SCREEN_FNS[name],
                 title=TITLES.get(name, name),
                 icon=icon,
-                url_path=name.lower().replace(" ", "-"),
+                url_path=_URLS[name],
                 default=name == home,
                 visibility="hidden" if hidden else "visible",
             )
@@ -7415,4 +7526,24 @@ def _page(m: AppModel) -> None:
                 visibility="hidden",
             ),
         )
-    st.navigation(nav, expanded=True).run()  # show every page; the default hides past 10
+    page = st.navigation(nav, expanded=True)  # show every page; the default hides past 10
+    shell.top_bar(m, _path(m, page.title), known, _run())
+    page.run()
+
+
+def _path(m: AppModel, title: str) -> list[str]:
+    """The path in the top bar: the menu group and the page, or the catalog on Home."""
+    title = {"Review item": "To review", "Glossary": "Definitions"}.get(title, title)
+    if title == "Home":
+        catalogs = {a.split(".")[0] for a in m.assets()}
+        return [*(catalogs if len(catalogs) == 1 else []), title]
+    group = next(
+        (
+            g
+            for g, pages in NAV.items()
+            for name, _ in pages
+            if TITLES.get(name, name) == title and name not in TOP_BAR
+        ),
+        "",
+    )
+    return [*([group] if group else []), title]

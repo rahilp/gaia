@@ -15,17 +15,18 @@ MAX_INDEX = 5000
 
 CSS = """
 .gm { position: relative; font-family: var(--st-font, inherit); }
-.gm-row { display: flex; gap: 10px; align-items: flex-start; }
-.gm textarea { flex: 1; min-width: 0; resize: none; min-height: 46px; max-height: 160px; box-sizing: border-box;
-  padding: 11px 14px; border-radius: 10px; font: inherit; font-size: 1rem; line-height: 1.45;
-  color: var(--st-text-color, #111); background: var(--st-secondary-background-color, #F7F7FA);
-  border: 1px solid var(--st-border-color, #E6E6EC); outline: none; }
-.gm textarea:focus { border-color: var(--st-primary-color, #E3306F);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-primary-color, #E3306F) 18%, transparent); }
-.gm button.gm-go { flex: 0 0 auto; height: 46px; min-width: 112px; border: 0; border-radius: 10px; padding: 0 20px;
+.gm-row { display: flex; gap: 12px; align-items: flex-start; }
+.gm textarea { flex: 1; min-width: 0; resize: none; min-height: 48px; max-height: 160px; box-sizing: border-box;
+  padding: 11px 16px; border-radius: 9px; font: inherit; font-size: 15px; line-height: 1.6;
+  color: var(--st-text-color, #17142A); background: #fff;
+  border: 1px solid #D5D5DE; outline: none; }
+.gm textarea::placeholder { color: #5C5C66; opacity: 1; }
+.gm textarea:focus { box-shadow: 0 0 0 3px #F29ABB; }
+.gm button.gm-go { flex: 0 0 auto; height: 48px; min-width: 90px; border: 0; border-radius: 9px; padding: 0 20px;
   font: inherit; font-weight: 600; color: #fff; cursor: pointer;
-  background: linear-gradient(90deg, #E3306F, #EE5A2F); }
-.gm button.gm-go:focus-visible { outline: 3px solid color-mix(in srgb, #E3306F 40%, transparent); }
+  background: #17142A; }
+.gm button.gm-go:hover { background: #2B2647; }
+.gm button.gm-go:focus-visible { outline: 3px solid #F29ABB; outline-offset: 2px; }
 .gm-list { position: absolute; left: 0; top: calc(100% + 6px); z-index: 1000; width: min(560px, 100%);
   max-height: 320px; overflow-y: auto; background: var(--st-background-color, #fff);
   border: 1px solid var(--st-border-color, #E6E6EC); border-radius: 12px; padding: 6px;
@@ -36,7 +37,7 @@ CSS = """
 .gm-opt { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px;
   cursor: pointer; font-size: .93rem; color: var(--st-text-color, #111); }
 .gm-opt small { opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gm-opt[aria-selected="true"] { background: color-mix(in srgb, var(--st-primary-color, #E3306F) 12%, transparent); }
+.gm-opt[aria-selected="true"] { background: color-mix(in srgb, var(--st-primary-color, #C4205E) 9%, transparent); }
 .gm-empty { padding: 10px; font-size: .9rem; opacity: .7; }
 @media (max-width: 640px) {
   .gm-row { flex-direction: column; gap: 8px; align-items: stretch; }

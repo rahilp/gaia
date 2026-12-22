@@ -5,43 +5,56 @@ from __future__ import annotations
 
 from typing import Any
 
-INK = "#111111"  # near-black text and top bar
-NAVY = "#17142A"  # deep navy-purple, the sidebar
-PRIMARY = "#E3306F"  # pink: links, focus, progress
-ORANGE = "#EE5A2F"  # the gradient's other end
+# The redesign's tokens (D-176): design.md holds the same values for sister products
+INK = "#17142A"  # text, and the dark button
+NAVY = "#17142A"  # the sidebar
+BODY = "#3D3956"  # secondary body text
+PRIMARY = "#C4205E"  # links, focus, selected icons: readable on white
+ORANGE = "#D63F14"  # the gradient's other end
 CYAN = "#4FC3E8"
 YELLOW = "#F7D046"
-SURFACE = "#F7F7FA"
+CANVAS = "#F7F7FA"  # the page behind the white panels
+SURFACE = "#F1F0F6"  # quiet blocks inside a panel
+TABLE_HEAD = "#FAFAFC"
 BORDER = "#E6E6EC"
+CONTROL = "#D5D5DE"  # borders of buttons and inputs
 MUTED = "#5C5C66"
-GRADIENT = f"linear-gradient(90deg, {PRIMARY} 0%, {ORANGE} 100%)"
-# elevation: e1 resting card, e2 floating panel, e3 brand glow (hover, popovers)
-E1 = "0 1px 2px rgba(16,24,40,.04), 0 4px 12px rgba(16,24,40,.05)"
-E2 = "0 1px 2px rgba(16,24,40,.04), 0 12px 32px -8px rgba(23,20,42,.12), 0 0 0 1px rgba(227,48,111,.05)"
-E3 = "0 2px 6px rgba(16,24,40,.06), 0 16px 40px -12px rgba(227,48,111,.22)"
+STEP_DONE = "#4A4463"
+TRACK = "#E3E2EA"
+SELECTED = "#FDF1F5"
+FOCUS = "#F29ABB"
+OK, OK_BG = "#1B7F4B", "#E7F5ED"
+WAIT, WAIT_BG, WAIT_TEXT = "#8A5A00", "#FDF3DC", "#6B4600"
+BAD, BAD_BG = "#B42318", "#FDECEA"
+GRADIENT = f"linear-gradient(90deg, #D81F62 0%, {ORANGE} 100%)"  # only the main action and the current step
+MONO = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+E2 = "0 1px 2px rgba(23,20,42,.04), 0 8px 24px -8px rgba(23,20,42,.10)"  # floating panels
 FONT = "Poppins"
-FONT_URL = "https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap"
+FONT_URL = "https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap"
+CODE_FONT = "JetBrains Mono"
+CODE_FONT_URL = "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
 
 THEME: dict[str, Any] = {
     "base": "light",
     "primaryColor": PRIMARY,
     "backgroundColor": "#FFFFFF",
-    "secondaryBackgroundColor": SURFACE,
+    "secondaryBackgroundColor": CANVAS,
     "textColor": INK,
     "linkColor": PRIMARY,
     "borderColor": BORDER,
     "showWidgetBorder": True,
-    "baseRadius": "0.75rem",
+    "baseRadius": "8px",
     "font": f"{FONT}:{FONT_URL}",
     "headingFont": f"{FONT}:{FONT_URL}",
-    "baseFontSize": 15,
-    "metricValueFontSize": "2.1rem",
+    "codeFont": f"{CODE_FONT}:{CODE_FONT_URL}",
+    "baseFontSize": 14,
+    "metricValueFontSize": "1.86rem",
 }
 SIDEBAR: dict[str, Any] = {
     "backgroundColor": NAVY,
     "secondaryBackgroundColor": "#242038",
-    "textColor": "#E9E7F2",
-    "borderColor": "#2F2A48",
+    "textColor": "#CFCBE0",
+    "borderColor": "#3A3556",
 }
 CHART_COLORS = [PRIMARY, CYAN, YELLOW, ORANGE, "#7A5CFA", "#2BB673"]
 
@@ -72,185 +85,241 @@ def config_toml() -> str:
 
 CSS = f"""
 <style>
-  /* page frame */
-  [data-testid="stMainBlockContainer"], .block-container {{ max-width: 1120px; padding: 3.5rem 2.5rem 3rem;
+  /* page frame: white panels on a quiet canvas */
+  .stApp, [data-testid="stMain"] {{ background: {CANVAS}; }}
+  [data-testid="stMain"] {{ overflow-x: hidden; }}
+  [data-testid="stHeader"] {{ background: transparent; pointer-events: none; }}
+  [data-testid="stHeader"] button, [data-testid="stHeader"] a {{ pointer-events: auto; }}
+  [data-testid="stMainBlockContainer"], .block-container {{ max-width: 1384px; padding: 0 32px 48px;
     margin: 0 auto; }}
-  h1, h2, h3 {{ letter-spacing: -0.01em; font-weight: 700 !important; }}
-  .block-container h2 {{ font-size: 1.25rem !important; font-weight: 600 !important; padding-top: 0; margin-top: 2rem; }}
-  .block-container h3 {{ font-size: 1.05rem !important; font-weight: 600 !important; padding-top: 0; margin-top: 1.2rem; }}
-  /* buttons: one pill shape, 40px; small (32px) inside cards and chip rows */
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {{ gap: 20px; }}
+  h1, h2, h3 {{ letter-spacing: -0.01em; font-weight: 600 !important; }}
+  .block-container h2 {{ font-size: 16px !important; padding-top: 0; margin-top: 1.4rem; }}
+  .block-container h3 {{ font-size: 15px !important; padding-top: 0; margin-top: 1rem; }}
+  .gmi {{ font-family: "Material Symbols Rounded"; font-weight: 400; font-style: normal; font-size: 20px;
+    line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap;
+    direction: ltr; -webkit-font-feature-settings: "liga"; font-feature-settings: "liga"; user-select: none; }}
+  .mono {{ font-family: {MONO}; font-size: 12px; color: {MUTED}; }}
+  /* the elements that only carry styles take no room */
+  [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style):not(:has([data-testid="stMarkdownContainer"] > :not(style))) {{ display: none; }}
+  /* top bar: where you are, search, help */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {{ position: sticky; top: 0; z-index: 900; }}
+  .st-key-topbar {{ min-height: 61px; flex-wrap: nowrap; }}
+  .st-key-topbar::before {{ content: ""; position: absolute; inset: 0 -100vw; background: #fff;
+    border-bottom: 1px solid {BORDER}; z-index: -1; }}
+  .stApp:has([data-testid="stExpandSidebarButton"]) .st-key-topbar {{ padding-left: 72px; }}
+  .gaia-crumbs {{ display: flex; align-items: center; gap: 9px; font-size: 13px; color: {MUTED}; white-space: nowrap; }}
+  .gaia-crumbs b {{ color: {INK}; font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }}
+  .gaia-crumbs i {{ font-style: normal; color: #A3A1AE; }}
+  .st-key-topbar [data-testid="stMarkdownContainer"] {{ margin: 0; }}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-topbar_find) {{ margin-left: auto; flex-shrink: 1; min-width: 150px; }}
+  .st-key-topbar_help a {{ width: 38px; height: 38px; justify-content: center; border: 1px solid {BORDER};
+    border-radius: 8px; padding: 0 !important; gap: 0; background: #fff; }}
+  .st-key-topbar_help a:hover {{ background: {CANVAS}; }}
+  .st-key-topbar_help a > span:last-child, .st-key-topbar_help a [data-testid="stMarkdownContainer"] {{ position: absolute;
+    width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
+  /* page title, with an optional action on the right */
+  [class*="st-key-pagehead"] {{ margin-top: 8px; }}
+  .gaia-title {{ font-size: 26px; font-weight: 600; color: {INK}; line-height: 1.25; letter-spacing: -0.01em; }}
+  .gaia-sub {{ color: {MUTED}; font-size: 14px; margin-top: 5px; line-height: 1.5; }}
+  /* buttons: 40px, 8px corners; small (36px) in tables and rows */
   .stButton button, .stDownloadButton button, .stFormSubmitButton button, [data-testid="stPopoverButton"] {{
-    min-height: 40px; padding: 0 18px; border-radius: 999px; font-size: 0.9rem; white-space: nowrap; }}
-  .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p {{ white-space: nowrap; }}
+    min-height: 40px; padding: 0 16px; border-radius: 8px; font-size: 14px; font-weight: 500; white-space: nowrap;
+    border-color: {CONTROL}; }}
+  .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p {{ white-space: nowrap; font-size: 14px; }}
   .stButton button[data-testid="stBaseButton-tertiary"] {{ min-height: 32px; padding: 0 8px; color: {PRIMARY};
-    font-weight: 500; }}
-  .stButton button[kind="primary"], .stFormSubmitButton button[kind="primaryFormSubmit"],
+    font-weight: 600; }}
+  .stButton button[data-testid="stBaseButton-tertiary"]:hover {{ color: #8F1444; }}
   .stButton button[data-testid="stBaseButton-primary"],
   .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] {{
-    background: {GRADIENT} !important; border: none !important; color: #fff !important; font-weight: 600;
-    box-shadow: 0 1px 2px rgba(227,48,111,.22); transition: box-shadow .15s, transform .15s;
-  }}
+    background: {GRADIENT} !important; border: none !important; color: #fff !important; font-weight: 600; }}
+  .stButton button[data-testid="stBaseButton-primary"] p,
+  .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] p {{ font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
-  .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]:hover:not(:disabled) {{
-    box-shadow: 0 4px 12px rgba(227,48,111,.24); transform: translateY(-1px); }}
-  .stButton button[data-testid="stBaseButton-primary"]:disabled {{ background: #F2F2F5 !important;
-    color: #9A98A8 !important; box-shadow: none; }}
+  .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]:hover:not(:disabled) {{ filter: brightness(.94); }}
+  .stButton button[data-testid="stBaseButton-primary"]:disabled {{ background: {SURFACE} !important;
+    color: #76738A !important; }}
   .stButton button[data-testid="stBaseButton-secondary"], .stDownloadButton button,
-  [data-testid="stPopoverButton"] {{ font-weight: 500; background: #FFFFFF; }}
-  [class*="st-key-rc_"] .stButton button, [class*="st-key-rc_"] [data-testid="stPopoverButton"],
-  .st-key-g-sm-goals .stButton button {{ min-height: 32px; padding: 0 14px; font-size: 0.84rem; }}
-  [class*="st-key-rc_"] .stButton button[data-testid="stBaseButton-tertiary"] {{ padding: 0 6px; }}
-  /* inputs */
-  [data-testid="stTextInputRootElement"]:focus-within {{ box-shadow: 0 0 0 3px rgba(227,48,111,.16); }}
-  /* elevation: only panels that float get a shadow */
-  [class*="st-key-wizstep_"], [class*="st-key-setcard_"], .st-key-intent_card {{
-    border: 1px solid rgba(23,20,42,.07) !important; border-radius: 18px !important; box-shadow: {E2};
-    background: #FFFFFF; padding: 24px 28px !important; }}
-  [class*="st-key-rc_"] {{ border-radius: 14px !important; box-shadow: {E1}; background: #FFFFFF;
-    padding: 14px 18px !important; transition: box-shadow .18s, transform .18s; }}
-  [class*="st-key-rc_"]:hover {{ box-shadow: {E3}; transform: translateY(-1px); }}
-  [data-testid="stPopoverBody"] {{ border-radius: 14px; box-shadow: {E3}; border: 1px solid rgba(23,20,42,.06); }}
-  [class*="st-key-g-inset"] {{ background: {SURFACE}; border-radius: 12px; padding: 18px 20px !important; }}
-  [class*="st-key-wizstep_"] [data-testid="stVerticalBlock"] {{ box-shadow: none; }}
+  [data-testid="stPopoverButton"] {{ background: #FFFFFF; }}
+  .stButton button:focus-visible, .stDownloadButton button:focus-visible, .stFormSubmitButton button:focus-visible,
+  [data-testid="stPopoverButton"]:focus-visible, a:focus-visible {{ outline: 3px solid {FOCUS} !important;
+    outline-offset: 2px; box-shadow: none !important; }}
+  [class*="st-key-rcact_"] .stButton button, [class*="st-key-rcact_"] [data-testid="stPopoverButton"],
+  .st-key-g-sm-goals .stButton button {{ min-height: 36px; padding: 0 14px; font-size: 13px; }}
+  [class*="st-key-rcact_"] .stButton button[data-testid="stBaseButton-tertiary"] {{ padding: 0 6px; }}
+  /* inputs: white, on any surface */
+  [data-testid="stMain"] [data-testid="stTextInputRootElement"], [data-testid="stMain"] [data-testid="stTextInputField"],
+  [data-testid="stMain"] [data-testid="stTextAreaRootElement"], [data-testid="stMain"] textarea,
+  [data-testid="stMain"] [data-testid="stNumberInputContainer"], [data-testid="stMain"] [data-testid="stNumberInputContainer"] input,
+  [data-testid="stMain"] .stSelectbox div:has(> input), [data-testid="stMain"] .stSelectbox input {{ background: #fff; }}
+  [data-testid="stTextInputRootElement"], [data-testid="stTextAreaRootElement"], [data-testid="stNumberInputContainer"],
+  [data-testid="stMain"] .stSelectbox div:has(> input) {{ border-color: {CONTROL}; }}
+  [data-testid="stTextInputRootElement"]:focus-within, [data-testid="stTextAreaRootElement"]:focus-within,
+  .stSelectbox div:has(> input:focus) {{ box-shadow: 0 0 0 3px {FOCUS}; }}
+  [data-testid="stWidgetLabel"] p {{ font-size: 13px; font-weight: 500; }}
+  /* panels: white, one thin line, 12px corners */
+  [class*="st-key-panel_"], [class*="st-key-wizstep_"], [class*="st-key-setcard_"], .st-key-intent_card,
+  [class*="st-key-goalcard_"], [class*="st-key-rc_"], [class*="_bulkrow"] {{
+    background: #FFFFFF; border: 1px solid {BORDER} !important; border-radius: 12px !important; padding: 20px !important; }}
+  .st-key-intent_card {{ box-shadow: {E2}; padding: 16px 20px !important; gap: 12px; }}
+  [class*="st-key-rc_"] {{ padding: 14px 20px !important; }}
+  /* a panel of rows: a heading, then rows with a line between them */
+  [class*="st-key-panel_rows_"] {{ padding: 0 !important; gap: 0; overflow: hidden; }}
+  [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
+  [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
+  .panel-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}
+  .panel-sub {{ font-size: 13px; color: {MUTED}; margin-top: 2px; line-height: 1.5; }}
+  [data-testid="stPopoverBody"] {{ border-radius: 12px; box-shadow: {E2}; border: 1px solid {BORDER}; }}
+  [class*="st-key-g-inset"] {{ background: {CANVAS}; border-radius: 12px; padding: 18px 20px !important; }}
   .gaia-hr {{ height: 1px; background: {BORDER}; margin: 8px 0 0; }}
-  [data-testid="stButtonGroup"] button {{ min-height: 40px !important; }}
-  .gaia-cardtitle {{ font-size: 1.05rem; font-weight: 600; color: {INK}; margin-bottom: 4px; }}
-  .gaia-section {{ font-weight: 600; font-size: 1.02rem; color: {INK}; margin: 1.6rem 0 0.2rem; }}
-  [class*="st-key-"][class*="_bulkrow"] {{ margin: 4px 0 8px; flex-wrap: wrap; }}
-  /* alerts and tabs */
+  .gaia-cardtitle {{ font-size: 16px; font-weight: 600; color: {INK}; margin-bottom: 4px; }}
+  .gaia-section {{ font-weight: 600; font-size: 16px; color: {INK}; margin: 8px 0 0; }}
+  /* alerts, tabs, folds */
   [data-testid="stAlertContainer"] {{ border-radius: 12px; }}
-  .stTabs [data-baseweb="tab-list"] {{ gap: 4px; border-bottom: 1px solid {BORDER}; margin-bottom: 8px; }}
-  .stTabs [data-baseweb="tab"] {{ padding: 8px 12px; height: auto; }}
-  .stTabs [aria-selected="true"] {{ font-weight: 600; }}
-  .stTabs [data-baseweb="tab-highlight"] {{ background: {GRADIENT}; height: 2px; }}
-  [data-testid="stExpander"] details {{ border-radius: 12px; }}
-  /* stat cards with the brand dots; flat, they sit inside panels */
-  [data-testid="stMetric"] {{
-    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 14px; padding: 14px 18px;
-  }}
-  [data-testid="stMetricValue"] {{ font-size: 1.75rem !important; }}
-  [data-testid="stMetricValue"] {{ font-weight: 700; color: {INK}; }}
-  [data-testid="stMetricLabel"] p {{ color: {MUTED}; font-weight: 500; }}
-  [data-testid="stMetricLabel"] p::before {{
-    content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
-    background: {CYAN}; margin-right: 8px; vertical-align: middle;
-  }}
-  [data-testid="stColumn"]:nth-child(2) [data-testid="stMetricLabel"] p::before {{ background: {YELLOW}; }}
-  [data-testid="stColumn"]:nth-child(3) [data-testid="stMetricLabel"] p::before {{ background: {PRIMARY}; }}
-  [data-testid="stColumn"]:nth-child(4) [data-testid="stMetricLabel"] p::before {{ background: {ORANGE}; }}
-  [data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 16px; }}
+  .stTabs [data-baseweb="tab-list"], .stTabs [role="tablist"] {{ gap: 4px; border-bottom: 1px solid {BORDER}; margin-bottom: 8px; }}
+  .stTabs [data-baseweb="tab"], .stTabs [role="tab"] {{ padding: 8px 12px; height: auto; }}
+  .stTabs [aria-selected="true"] {{ font-weight: 600; color: {PRIMARY} !important; }}
+  .stTabs [data-baseweb="tab-highlight"] {{ background: {PRIMARY}; height: 2px; }}
+  [data-testid="stExpander"] details {{ border-radius: 12px; background: #fff; border-color: {BORDER}; }}
+  [data-testid="stExpander"] summary p {{ font-weight: 500; }}
+  [data-testid="stMetric"] {{ background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 12px; padding: 14px 20px; }}
+  [data-testid="stMetricValue"] {{ font-size: 26px !important; font-weight: 600; color: {INK}; }}
+  [data-testid="stMetricLabel"] p {{ color: {MUTED}; font-size: 13px; }}
+  /* sidebar */
   [data-testid="stSidebar"] {{ background: linear-gradient(180deg, #141414 0%, {NAVY} 55%, #231A3A 100%); }}
-  .stTabs [aria-selected="true"] {{ color: {PRIMARY} !important; }}
-  .gaia-header {{ margin-bottom: 1.4rem; }}
-  .gaia-eyebrow {{ color: {MUTED}; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.18em;
-    text-transform: uppercase; margin-bottom: 0.3rem; }}
-  .gaia-title {{ font-size: 2.05rem; font-weight: 700; color: {INK}; line-height: 1.15; }}
-  .gaia-title .accent {{ background: {GRADIENT}; -webkit-background-clip: text; background-clip: text;
-    color: transparent; }}
-  .gaia-sub {{ color: {MUTED}; font-size: 1rem; margin-top: 0.45rem; }}
-  .gaia-tag {{ color: #A7A3BF; font-size: 0.76rem; margin-bottom: 0.4rem; letter-spacing: 0.08em;
-    text-transform: uppercase; }}
-  .gaia-user {{ color: #E9E7F2; font-size: 0.82rem; line-height: 1.5; }}
-  .gaia-pill {{ display: inline-block; background: rgba(227, 48, 111, 0.18); color: #FFC2D6;
-    border: 1px solid rgba(227, 48, 111, 0.45); border-radius: 999px; padding: 0 9px; font-size: 0.72rem;
-    margin: 3px 4px 0 0; }}
-  .gaia-step {{ display: flex; gap: 12px; align-items: flex-start; padding: 11px 0;
-    border-bottom: 1px solid {BORDER}; }}
+  @media (min-width: 769px) {{ .stApp:not(:has([data-testid="stExpandSidebarButton"])) [data-testid="stSidebar"] {{ width: 237px !important;
+    min-width: 237px !important; max-width: 237px !important; }} }}
+  [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; padding: 0 2px; }}
+  [data-testid="stSidebarHeader"] {{ padding: 0 4px 0 12px; height: 60px; }}
+  [data-testid="stSidebarNav"] {{ padding-top: 14px; }}
+  [data-testid="stSidebarNavSeparator"] {{ display: none; }}
+  [data-testid="stSidebarNavLinkContainer"] {{ margin: 0; }}
+  [data-testid="stSidebarNavLink"] {{ height: 38px; margin: 0 0 2px; padding: 0 12px; gap: 11px; border-radius: 8px;
+    color: #CFCBE0; }}
+  [data-testid="stSidebarNavLink"] p {{ font-size: 14px; color: inherit; }}
+  [data-testid="stSidebarNavLink"] [data-testid="stIconMaterial"] {{ font-size: 19px; color: #CFCBE0; }}
+  [data-testid="stSidebarNavLink"]::after {{ margin-left: auto; font-size: 12px; color: #B9B4D0;
+    font-variant-numeric: tabular-nums; }}
+  [data-testid="stSidebarNavLink"][aria-current="page"] {{ background: rgba(255,255,255,.13); }}
+  [data-testid="stSidebarNavLink"][aria-current="page"] p {{ color: #fff; font-weight: 600; }}
+  [data-testid="stSidebarNavLink"][aria-current="page"]::after {{ color: #fff; font-weight: 600; }}
+  [data-testid="stSidebarNavLink"][aria-current="page"] [data-testid="stIconMaterial"] {{ color: #FF7DA6; }}
+  [data-testid="stNavSectionHeader"] {{ padding: 16px 12px 8px; }}
+  [data-testid="stNavSectionHeader"] p {{ color: #A7A3BF; font-size: 12px; font-weight: 500; }}
+  [data-testid="stNavSectionHeader"] [data-testid="stIconMaterial"] {{ color: #A7A3BF; opacity: 0; }}
+  [data-testid="stNavSectionHeader"]:hover [data-testid="stIconMaterial"] {{ opacity: 1; }}
+  [data-testid="stSidebarUserContent"] {{ margin-top: auto; padding: 16px 0 18px; }}
+  .st-key-who [data-testid="stPopoverButton"] {{ width: 100%; min-height: 52px; background: transparent;
+    border: 1px solid rgba(255,255,255,.16); padding: 0 10px 0 12px; color: #fff; justify-content: flex-start; gap: 10px; }}
+  .st-key-who [data-testid="stPopoverButton"]:hover {{ background: rgba(255,255,255,.07); }}
+  .st-key-who [data-testid="stPopoverButton"]::before {{ flex: none; width: 28px; height: 28px; border-radius: 50%;
+    background: rgba(255,255,255,.16); display: grid; place-items: center; font-size: 12px; font-weight: 600; }}
+  .st-key-who [data-testid="stPopoverButton"] > div {{ flex: 1; min-width: 0; justify-content: flex-start; }}
+  .st-key-who [data-testid="stPopoverButton"] > div > div:first-child {{ flex: 1; min-width: 0; justify-content: flex-start; }}
+  .st-key-who [data-testid="stPopoverButton"] > div > div:first-child > span {{ min-width: 0; justify-content: flex-start; }}
+  .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {{ min-width: 0; flex: 1; text-align: left; }}
+  .st-key-who [data-testid="stPopoverButton"] p {{ color: #fff; font-size: 13px; line-height: 1.4; overflow: hidden;
+    text-overflow: ellipsis; text-align: left; }}
+  .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]::after {{ display: block; color: #A7A3BF;
+    font-size: 12px; line-height: 1.4; }}
+  .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
+  .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
+    font-size: 12px; margin: 4px 4px 0 0; }}
+  .gaia-step {{ display: flex; gap: 12px; align-items: flex-start; padding: 11px 0; border-bottom: 1px solid {BORDER}; }}
   .gaia-step:last-child {{ border-bottom: none; }}
   .gaia-dot {{ flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex; align-items: center;
-    justify-content: center; font-size: 0.8rem; font-weight: 700; }}
-  .gaia-dot.done {{ background: #E3F7EC; color: #15803D; }}
-  .gaia-dot.todo {{ background: #FDE7EF; color: {PRIMARY}; }}
+    justify-content: center; font-size: 0.8rem; font-weight: 600; }}
+  .gaia-dot.done {{ background: {OK_BG}; color: {OK}; }}
+  .gaia-dot.todo {{ background: {SELECTED}; color: {PRIMARY}; }}
   .gaia-step b {{ color: {INK}; font-weight: 600; }}
-  .gaia-step span {{ color: {MUTED}; font-size: 0.9rem; }}
-  /* Guided flow: numbered steps across the top of a module page (D-062) */
-  [class*="st-key-wizbar_"] {{ margin: 0.6rem 0 1.5rem 0; }}
+  .gaia-step span {{ color: {MUTED}; font-size: 13px; }}
+  /* step bar: one slim row, every step a button (D-062, D-159) */
+  [class*="st-key-wizbar_"] {{ background: #EDEDF3; border-radius: 12px; padding: 4px; }}
   [class*="st-key-wizbar_"] [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap; }}
   [class*="st-key-wizbar_"] [data-testid="stColumn"] {{ min-width: 0; flex: 1 1 0; }}
-  /* the step's button covers its circle and text; its label is for screen readers (D-159) */
   [class*="st-key-wizgo_"] {{ position: relative; }}
   [class*="st-key-wizgo_"] [data-testid="stElementContainer"]:has(.stButton) {{ position: absolute; inset: 0;
       width: auto !important; z-index: 2; }}
   [class*="st-key-wizgo_"] .stButton, [class*="st-key-wizgo_"] .stButton > div {{ width: 100%; height: 100%; }}
   [class*="st-key-wizgo_"] .stButton button {{ width: 100%; height: 100%; min-height: 0; padding: 0;
       overflow: hidden; opacity: 0; cursor: pointer; }}
-  [class*="st-key-wizgo_"]:has(button:hover) .gaia-wn {{ border-color: {PRIMARY}; }}
-  [class*="st-key-wizgo_"]:has(button:hover) .gaia-wt {{ color: {PRIMARY}; }}
-  [class*="st-key-wizgo_"]:has(button:focus-visible) .gaia-wn {{ outline: 3px solid {PRIMARY};
-      outline-offset: 2px; }}
-  .gaia-ws {{ position: relative; padding-right: 12px; }}
-  [data-testid="stColumn"]:not(:last-child) .gaia-ws::after {{ content: ""; position: absolute; top: 17px; left: 44px; right: 8px;
-      height: 2px; background: {BORDER}; }}
-  [data-testid="stColumn"]:not(:last-child) .gaia-ws.done::after {{ background: #9BDDB5; }}
-  .gaia-wn {{ width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center;
-      justify-content: center; font-weight: 700; font-size: 0.95rem; background: {SURFACE};
-      color: {MUTED}; border: 2px solid {BORDER}; position: relative; z-index: 1; }}
-  .gaia-ws.done .gaia-wn {{ background: #E3F7EC; color: #15803D; border-color: #9BDDB5; }}
-  .gaia-ws.current .gaia-wn {{ background: {GRADIENT}; color: #fff; border: none;
-      box-shadow: 0 6px 16px rgba(227, 48, 111, 0.35); }}
-  .gaia-wt {{ margin-top: 8px; font-weight: 600; color: {INK}; font-size: 0.9rem; line-height: 1.25;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-  .gaia-ws.todo .gaia-wt {{ color: {MUTED}; }}
-  .gaia-wd {{ color: {MUTED}; font-size: 0.82rem; margin-top: 2px; }}
-  .gaia-stepno {{ color: {PRIMARY}; font-weight: 600; font-size: 0.8rem; letter-spacing: 0.14em;
-      text-transform: uppercase; }}
-  .gaia-steptitle {{ font-size: 1.375rem; font-weight: 650; color: {INK}; margin: 2px 0 6px 0; }}
-  .gaia-why {{ color: {MUTED}; font-size: 0.94rem; line-height: 1.55; max-width: 68ch; margin-bottom: 0.9rem; }}
-  /* review cards (D-068) */
-  .gaia-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px;
-      margin: 4px 0 8px; font-family: inherit; }}
-  .gaia-facts > div {{ border: 1px solid {BORDER}; border-radius: 12px; padding: 12px 16px; background: {SURFACE}; }}
-  .gaia-facts span {{ display: block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em;
-      text-transform: uppercase; color: {MUTED}; margin-bottom: 6px; }}
-  .gaia-facts b {{ display: block; font-size: 1rem; font-weight: 600; line-height: 1.35; white-space: nowrap;
+  [class*="st-key-wizgo_"]:has(button:hover) .gaia-ws {{ background: rgba(255,255,255,.55); }}
+  [class*="st-key-wizgo_"]:has(button:focus-visible) .gaia-ws {{ outline: 3px solid {FOCUS}; outline-offset: -1px; }}
+  .gaia-ws {{ display: flex; gap: 10px; align-items: flex-start; border-radius: 9px; padding: 11px 14px; min-height: 61px; }}
+  .gaia-ws.current {{ background: #fff; box-shadow: 0 1px 3px rgba(23,20,42,.14); }}
+  .gaia-ws > div:last-child {{ min-width: 0; }}
+  .gaia-wn {{ flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+      font-weight: 600; font-size: 12px; color: {MUTED}; }}
+  .gaia-ws.done .gaia-wn {{ background: {OK_BG}; color: {OK}; }}
+  .gaia-ws.current .gaia-wn {{ background: {GRADIENT}; color: #fff; }}
+  .gaia-wt {{ font-weight: 500; color: {INK}; font-size: 13px; line-height: 1.45; white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; }}
+  .gaia-ws.current .gaia-wt {{ font-weight: 600; }}
+  .gaia-wd {{ color: {MUTED}; font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .gaia-stepno {{ color: {MUTED}; font-weight: 500; font-size: 13px; }}
+  .gaia-steptitle {{ font-size: 16px; font-weight: 600; color: {INK}; }}
+  .gaia-why {{ color: {MUTED}; font-size: 14px; line-height: 1.55; max-width: 76ch; }}
+  .gaia-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); background: #fff;
+      border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; font-family: inherit; }}
+  .gaia-facts > div {{ padding: 14px 20px; box-shadow: 1px 0 0 {BORDER}, 0 1px 0 {BORDER}; min-width: 0; }}
+  .gaia-facts span {{ display: block; font-size: 13px; color: {MUTED}; margin-bottom: 4px; }}
+  .gaia-facts b {{ display: block; font-size: 15px; font-weight: 600; line-height: 1.4; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }}
-  .gaia-facts small {{ display: block; margin-top: 3px; color: {MUTED}; font-size: 0.8rem; overflow-wrap: anywhere; }}
-  .gaia-ro {{ display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 12px; font-size: 0.78rem;
-      font-weight: 600; letter-spacing: 0.04em; color: {MUTED}; background: {SURFACE}; border: 1px solid {BORDER}; }}
-  .gaia-card {{ padding: 2px 2px 4px; }}
-  .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 1rem; line-height: 1.4; }}
-  .gaia-card-sub {{ color: {MUTED}; font-size: 0.86rem; line-height: 1.45; margin-top: 3px; }}
-  .gaia-card-main {{ color: {INK}; font-size: 0.92rem; line-height: 1.5; margin-top: 8px; }}
-  .gaia-card-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 9px;
-      color: {MUTED}; font-size: 0.8rem; line-height: 1.4; }}
-  .gaia-meta .gaia-chip {{ margin-right: 6px; }}
-  .gaia-raw {{ font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.8rem; color: #6B6880;
-      background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 5px; padding: 0 5px; }}
-  .gaia-card-main code {{ font-size: 0.82rem; }}
-  .gaia-meta {{ color: {MUTED}; font-size: 0.84rem; }}
-  .gaia-chip {{ display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 10px;
-      font-size: 0.75rem; line-height: 1.4; font-weight: 600; background: {SURFACE}; color: {MUTED};
-      border: 1px solid {BORDER}; }}
-  .gaia-chip.hi {{ background: #E3F7EC; color: #15803D; border-color: #BFE9CF; }}
-  .gaia-chip.mid {{ background: #FFF6DB; color: #8A6100; border-color: #F5E2A6; }}
-  .gaia-err {{ color: #B0124A; background: #FDE7EF; border-radius: 8px; padding: 6px 10px; margin: 4px 0;
-      font-size: 0.9rem; }}
-  .gaia-chip.lo {{ background: #FDE7EF; color: #B0124A; border-color: #F7C2D5; }}
+  .gaia-facts small {{ display: block; margin-top: 2px; color: {MUTED}; font-size: 12px; overflow-wrap: anywhere; }}
+  .gaia-ro {{ display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 10px; font-size: 12px;
+      font-weight: 500; color: {MUTED}; background: {SURFACE}; }}
+  .gaia-card-title {{ font-weight: 600; color: {INK}; font-size: 14px; line-height: 1.45; }}
+  .gaia-card-sub {{ color: {MUTED}; font-size: 13px; line-height: 1.5; margin-top: 2px; }}
+  .gaia-card-main {{ color: {BODY}; font-size: 13px; line-height: 1.55; margin-top: 6px; }}
+  .gaia-card-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
+      color: {MUTED}; font-size: 12px; line-height: 1.4; }}
+  .gaia-raw {{ font-family: {MONO}; font-size: 12px; color: {MUTED}; }}
+  .gaia-card-main code {{ font-size: 12px; }}
+  .gaia-meta {{ color: {MUTED}; font-size: 13px; line-height: 1.5; }}
+  .gaia-chip {{ display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 9px; font-size: 12px;
+      line-height: 1.5; font-weight: 500; background: {SURFACE}; color: {BODY}; white-space: nowrap; }}
+  .gaia-chip.hi {{ background: {OK_BG}; color: {OK}; }}
+  .gaia-chip.mid {{ background: {WAIT_BG}; color: {WAIT}; }}
+  .gaia-chip.lo {{ background: {BAD_BG}; color: {BAD}; }}
   .gaia-meta .gaia-chip {{ margin: 0 6px; }}
+  .gaia-err {{ color: {BAD}; background: {BAD_BG}; border-radius: 8px; padding: 6px 10px; margin: 4px 0; font-size: 13px; }}
+  /* one line with a button: what just happened, and Undo */
+  [class*="st-key-okstrip_"] {{ background: {OK_BG}; border-radius: 12px; padding: 10px 20px; min-height: 52px; }}
+  [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; }}
+  [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
+  [class*="st-key-okstrip_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}
+  .gaia-note {{ display: flex; gap: 11px; background: {WAIT_BG}; color: {WAIT_TEXT}; border-radius: 8px; padding: 12px 14px;
+      font-size: 13px; line-height: 1.5; }}
+  .gaia-note b {{ font-weight: 600; }}
+  .gaia-note ul, .gaia-list {{ margin: 4px 0 0; padding-left: 18px; }}
+  .gaia-list {{ color: {BODY}; font-size: 13px; line-height: 1.75; }}
+  .gaia-list li, .gaia-note li {{ font-size: 13px !important; margin: 0 !important; }}
+  .gaia-label {{ font-size: 13px; font-weight: 600; color: {INK}; }}
+  .gaia-tile {{ width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; background: {SURFACE};
+      color: {STEP_DONE}; flex: none; }}
+  .gaia-tile.bad {{ background: {BAD_BG}; color: {BAD}; }}
+  .gaia-tile.ok {{ background: {OK_BG}; color: {OK}; }}
+  .gaia-lead {{ display: flex; gap: 14px; align-items: center; min-width: 0; }}
+  .gaia-lead > div:last-child {{ min-width: 0; }}
   /* Streamlit pulls markdown up by 1rem for paragraph margins; our HTML blocks have none */
-  [data-testid="stMarkdownContainer"]:has(.gaia-card, .gaia-facts, .gaia-cardtitle, .gaia-section, .cc, .gaia-ws,
-    .gaia-steptitle, .gaia-hr, .cc-feed, .gaia-meta) {{ margin-bottom: 0; }}
+  [data-testid="stMarkdownContainer"]:has(> div, > span) {{ margin-bottom: 0; }}
   .st-key-g-togglealign {{ padding-bottom: 10px; }}
-  [class*="_bulkrow"] [data-testid="stMarkdownContainer"] p, [class*="st-key-wiznav_"] p {{ margin: 0; }}
-  /* segmented controls read as pill chips */
+  [class*="_bulkrow"] [data-testid="stMarkdownContainer"] p {{ margin: 0; }}
   [data-testid="stButtonGroup"] {{ gap: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
-  [data-testid="stButtonGroup"] button {{ border-radius: 999px !important; border: 1px solid {BORDER} !important;
-    min-height: 34px; padding: 0 14px; margin: 0 !important; }}
-  [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: #FDEAF1; color: #B0174E;
-    border-color: #F6C3D6 !important; }}
-  @media (max-width: 640px) {{
-    [data-testid="stMainBlockContainer"], .block-container {{ padding: 4rem 1.1rem 2rem; }}
-    .gaia-title {{ font-size: 1.6rem; }}
-    [class*="st-key-wizstep_"], [class*="st-key-setcard_"] {{ box-shadow: none; border: none !important;
-      padding: 4px 0 !important; background: transparent; }}
-    .st-key-intent_card {{ padding: 16px !important; }}
-    [class*="st-key-rc_"] {{ padding: 12px 14px !important; }}
+  [data-testid="stButtonGroup"] button {{ border-radius: 8px !important; border: 1px solid {CONTROL} !important;
+    min-height: 36px !important; padding: 0 14px; margin: 0 !important; background: #fff; }}
+  [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: {SELECTED}; color: {PRIMARY};
+    border-color: {FOCUS} !important; }}
+  @media (max-width: 768px) {{
+    [data-testid="stMainBlockContainer"], .block-container {{ padding: 0 16px 32px; }}
+    .st-key-topbar {{ gap: 8px; }}
+    .gaia-crumbs > :not(b) {{ display: none; }}
+    .gaia-title {{ font-size: 22px; }}
     [class*="st-key-rcact_"] {{ justify-content: flex-start !important; }}
-    .gaia-wt, .gaia-wd {{ display: none; }}
-    [class*="st-key-wizbar_"] {{ margin-bottom: 1rem; }}
-    .gaia-wn {{ width: 28px; height: 28px; font-size: .8rem; }}
-    [data-testid="stColumn"]:not(:last-child) .gaia-ws::after {{ top: 13px; left: 34px; }}
-    .stTabs [data-baseweb="tab-list"] {{ overflow-x: auto; scrollbar-width: none; }}
+    .gaia-ws:not(.current) > div:last-child {{ display: none; }}
+    .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
+    [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
+    .stTabs [role="tablist"] {{ overflow-x: auto; scrollbar-width: none; }}
   }}
 </style>
 """
@@ -308,106 +377,150 @@ def busy_css() -> str:
 
 
 def command_css() -> str:
-    """Home's command center (D-069). Light, on the app's own surfaces."""
+    """Home (D-069, D-176): the goal box, the totals and the two lists."""
     return f"""
 <style>
-  [data-testid="stHorizontalBlock"]:has(> [class*="st-key-intent_ex_"]),
-  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-intent_ex_"]) {{ row-gap: 0; column-gap: 20px; }}
-  [class*="st-key-intent_ex_"] button {{ min-height: 0; padding: 4px 0; }}
-  [class*="st-key-intent_ex_"] button {{ justify-content: flex-start; align-items: flex-start; }}
-  [class*="st-key-intent_ex_"] button div, [class*="st-key-intent_ex_"] button p {{ white-space: normal; text-align: left; }}
-  .intent-eyebrow {{ color: {PRIMARY}; font-size: .74rem; font-weight: 600; letter-spacing: .14em;
-    text-transform: uppercase; margin-bottom: 6px; }}
-  .intent-sub {{ color: {MUTED}; font-size: .8rem; font-weight: 600; margin: 10px 0 4px; }}
-  .intent-title {{ font-size: 1.2rem; font-weight: 650; color: {INK}; line-height: 1.35; }}
+  [class*="st-key-intent_ex_"] button {{ min-height: 34px !important; padding: 0 12px !important; background: {CANVAS} !important;
+    border: 1px solid {BORDER} !important; }}
+  [class*="st-key-intent_ex_"] button p {{ font-size: 13px !important; font-weight: 400; color: {BODY}; }}
+  [class*="st-key-intent_ex_"] button p strong {{ font-weight: 500; color: {PRIMARY}; }}
+  .intent-eyebrow {{ color: {MUTED}; font-size: 13px; font-weight: 500; }}
+  .intent-sub {{ color: {MUTED}; font-size: 13px; font-weight: 500; }}
+  .intent-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}
   .intent-badges {{ display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }}
   .intent-step {{ display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; }}
   .intent-dot {{ flex: 0 0 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center;
-    justify-content: center; font-size: .78rem; font-weight: 700; background: {SURFACE}; color: {MUTED};
-    border: 1px solid {BORDER}; margin-top: 2px; }}
-  .intent-step.done .intent-dot {{ background: #E8F6EE; color: #15803D; border-color: #BFE5CD; }}
-  .intent-step.ready .intent-dot {{ background: #FDEAF1; color: {PRIMARY}; border-color: #F6C3D6; }}
-  .intent-step.needs .intent-dot {{ background: #FFF4E5; color: #B45309; border-color: #F8D9A8; }}
-  .intent-step.waiting .intent-dot {{ background: #EEF6FC; color: #1D6FA5; border-color: #C9E3F4; }}
-  .intent-lens {{ background: #EEF6FC; border: 1px solid #C9E3F4; color: #134E75; border-radius: 10px;
-    padding: 8px 12px; font-size: .88rem; }}
-  .intent-pill {{ display: inline-block; font-size: .74rem; font-weight: 600; padding: 3px 10px; border-radius: 999px;
-    background: #FDEAF1; color: #B0174E; border: 1px solid #F6C3D6; }}
-  .intent-pill.draft {{ background: {SURFACE}; color: {MUTED}; border-color: {BORDER}; }}
-  .intent-stitle {{ font-weight: 600; color: {INK}; font-size: .95rem; line-height: 1.3; }}
-  .intent-sdetail {{ color: {MUTED}; font-size: .84rem; line-height: 1.4; margin-top: 2px; }}
-  .cc {{ background: linear-gradient(180deg, #FFFFFF 0%, {SURFACE} 100%); border: 1px solid {BORDER};
-    border-radius: 22px; padding: 26px 28px 22px; box-shadow: 0 1px 2px rgba(17,17,17,.04), 0 12px 32px rgba(23,20,42,.06);
-    position: relative; overflow: hidden; }}
-  .cc::before {{ content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: {GRADIENT}; }}
-  .cc-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }}
-  .cc-eyebrow {{ color: {PRIMARY}; font-size: .74rem; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }}
-  .cc-head {{ font-size: 1.9rem; font-weight: 700; color: {INK}; line-height: 1.2; margin-top: 4px; letter-spacing: -.01em; }}
-  .cc-subhead {{ color: {MUTED}; font-size: .92rem; margin-top: 6px; }}
-  .cc-live {{ display: flex; align-items: center; gap: 8px; color: {MUTED}; font-size: .8rem; white-space: nowrap;
-    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 999px; padding: 6px 12px; }}
-  .cc-pulse {{ width: 8px; height: 8px; border-radius: 50%; background: #16A34A; box-shadow: 0 0 0 0 rgba(22,163,74,.5);
-    animation: cc-pulse 2s infinite; }}
-  @keyframes cc-pulse {{ 70% {{ box-shadow: 0 0 0 8px rgba(22,163,74,0); }} 100% {{ box-shadow: 0 0 0 0 rgba(22,163,74,0); }} }}
-  .cc-run {{ display: inline-flex; align-items: center; gap: 6px; color: {INK}; font-weight: 500; margin-right: 6px;
-    padding-right: 10px; border-right: 1px solid {BORDER}; }}
-  .cc-spin {{ width: 10px; height: 10px; border: 2px solid {BORDER}; border-top-color: {PRIMARY}; border-radius: 50%;
-    animation: cc-spin .8s linear infinite; }}
+    justify-content: center; font-size: 12px; font-weight: 600; background: {SURFACE}; color: {MUTED}; margin-top: 1px; }}
+  .intent-step.done .intent-dot {{ background: {OK_BG}; color: {OK}; }}
+  .intent-step.ready .intent-dot {{ background: {SELECTED}; color: {PRIMARY}; }}
+  .intent-step.needs .intent-dot, .intent-step.waiting .intent-dot {{ background: {WAIT_BG}; color: {WAIT}; }}
+  .intent-lens {{ background: {SURFACE}; color: {BODY}; border-radius: 8px; padding: 8px 14px; font-size: 13px; }}
+  .intent-pill {{ display: inline-block; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 6px;
+    background: {SELECTED}; color: {PRIMARY}; }}
+  .intent-pill.draft {{ background: {SURFACE}; color: {MUTED}; }}
+  .intent-stitle {{ font-weight: 600; color: {INK}; font-size: 14px; line-height: 1.4; }}
+  .intent-sdetail {{ color: {MUTED}; font-size: 13px; line-height: 1.45; margin-top: 2px; }}
+  .home-totals {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #fff;
+    border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; }}
+  .home-totals > div {{ padding: 16px 20px; box-shadow: 1px 0 0 {BORDER}, 0 1px 0 {BORDER}; }}
+  .home-totals span {{ color: {MUTED}; font-size: 13px; }}
+  .home-totals b {{ font-size: 26px; font-weight: 600; color: {INK}; margin-right: 9px; line-height: 1.35;
+    letter-spacing: -.01em; font-variant-numeric: tabular-nums; }}
+  .home-bar {{ height: 6px; border-radius: 3px; background: {TRACK}; margin-top: 8px; overflow: hidden; }}
+  .home-bar i {{ display: block; height: 100%; border-radius: 3px; background: {GRADIENT}; }}
+  .need-title {{ color: {INK}; font-weight: 600; font-size: 14px; line-height: 1.5; }}
+  .st-key-panel_rows_needs [data-testid="stExpander"] details {{ border: 0; border-top: 1px solid {BORDER}; border-radius: 0; }}
+  .st-key-panel_rows_needs [data-testid="stExpander"] summary {{ padding: 15px 20px; color: {PRIMARY}; }}
+  .st-key-panel_rows_needs [data-testid="stExpander"] summary p {{ font-weight: 600; }}
+  .st-key-panel_rows_needs [data-testid="stExpanderDetails"] {{ padding: 0; }}
+  .st-key-panel_rows_needs [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"] {{ gap: 0; }}
+  .stand {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; }}
+  .stand > .panel-title {{ padding: 16px 20px; }}
+  .stand a {{ display: block; padding: 11px 20px 12px; border-top: 1px solid {BORDER}; text-decoration: none !important; }}
+  .stand a:hover {{ background: {TABLE_HEAD}; }}
+  .stand-top {{ display: flex; justify-content: space-between; gap: 12px; font-size: 13px; line-height: 1.6; color: {MUTED}; }}
+  .stand-top b {{ font-size: 14px; font-weight: 600; color: {INK}; }}
+  .stand-top .bad {{ color: {BAD}; }}
+  .stand-bar {{ display: flex; gap: 4px; margin-top: 9px; }}
+  .stand-bar i {{ flex: 1; height: 6px; border-radius: 3px; background: {TRACK}; }}
+  .stand-bar i.done {{ background: {STEP_DONE}; }}
+  .stand-bar i.current {{ background: {GRADIENT}; }}
+  .stand-bar i.bad {{ background: {BAD}; }}
+  .cc-subhead {{ color: {MUTED}; font-size: 13px; }}
+  .cc-spin {{ display: inline-block; width: 10px; height: 10px; border: 2px solid {BORDER}; border-top-color: {PRIMARY};
+    border-radius: 50%; animation: cc-spin .8s linear infinite; }}
   @keyframes cc-spin {{ to {{ transform: rotate(360deg); }} }}
-  .cc-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }}
-  .cc-inst {{ background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 18px; padding: 14px 14px 12px;
+  @keyframes cc-pulse {{ 50% {{ opacity: .35; }} }}
+  .cc-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }}
+  .cc-inst {{ background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 12px; padding: 14px;
     display: flex; flex-direction: column; align-items: center; justify-content: space-between; min-height: 196px; }}
-  .cc-dial {{ width: 138px; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; margin-top: 4px;
-    -webkit-mask: radial-gradient(circle, transparent 0 0, #000 0); }}
+  .cc-dial {{ width: 138px; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; margin-top: 4px; }}
   .cc-dial-in {{ width: 112px; aspect-ratio: 1; border-radius: 50%; background: #FFFFFF; display: flex;
     flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 8px; }}
-  .cc-val {{ font-size: 1.85rem; font-weight: 700; color: {INK}; line-height: 1; letter-spacing: -.02em; }}
-  .cc-unit {{ color: {MUTED}; font-size: .7rem; line-height: 1.3; margin-top: 6px; }}
-  .cc-label {{ color: {INK}; font-weight: 600; font-size: .86rem; margin-top: 2px; }}
+  .cc-val {{ font-size: 26px; font-weight: 600; color: {INK}; line-height: 1; }}
+  .cc-unit {{ color: {MUTED}; font-size: 11px; line-height: 1.3; margin-top: 6px; }}
+  .cc-label {{ color: {INK}; font-weight: 600; font-size: 13px; margin-top: 2px; }}
   .cc-queue {{ align-items: stretch; }}
-  .cc-big {{ font-size: 2.6rem; font-weight: 700; color: {INK}; line-height: 1; margin-top: 6px; letter-spacing: -.02em; }}
-  .cc-unit2 {{ color: {MUTED}; font-size: .78rem; margin-top: 4px; }}
+  .cc-big {{ font-size: 30px; font-weight: 600; color: {INK}; line-height: 1; margin-top: 6px; }}
+  .cc-unit2 {{ color: {MUTED}; font-size: 12px; margin-top: 4px; }}
   .cc-unit2 b {{ color: {PRIMARY}; font-weight: 600; }}
   .cc-bars {{ margin-top: 10px; display: grid; gap: 5px; }}
-  .cc-bar {{ display: grid; grid-template-columns: 82px 1fr 26px; align-items: center; gap: 8px; font-size: .74rem; color: {MUTED}; }}
-  .cc-bar i {{ display: block; height: 6px; border-radius: 6px; background: {GRADIENT}; min-width: 4px; }}
+  .cc-bar {{ display: grid; grid-template-columns: 82px 1fr 26px; align-items: center; gap: 8px; font-size: 12px; color: {MUTED}; }}
+  .cc-bar i {{ display: block; height: 6px; border-radius: 3px; background: {STEP_DONE}; min-width: 4px; }}
   .cc-bar b {{ color: {INK}; font-weight: 600; text-align: right; }}
   .cc-queue .cc-label {{ align-self: center; }}
-  .cc-mods {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }}
-  .cc-mod {{ display: grid; grid-template-columns: 12px 1fr auto; column-gap: 10px; row-gap: 4px; align-items: center;
-    align-content: start;
-    background: #FFFFFF; border: 1px solid {BORDER}; border-radius: 14px; padding: 12px 14px; text-decoration: none !important;
-    transition: border-color .15s, box-shadow .15s, transform .15s; }}
-  .cc-mod:hover {{ border-color: #D9D6E6; box-shadow: 0 6px 16px rgba(23,20,42,.07); transform: translateY(-1px); }}
-  .cc-led {{ width: 10px; height: 10px; border-radius: 50%; background: #C9C6D6; }}
-  .cc-mod.ok .cc-led {{ background: #16A34A; box-shadow: 0 0 0 3px rgba(22,163,74,.15); }}
-  .cc-mod.attention .cc-led {{ background: #E59E0B; box-shadow: 0 0 0 3px rgba(229,158,11,.18); }}
-  .cc-mod.alert .cc-led {{ background: {PRIMARY}; box-shadow: 0 0 0 3px rgba(227,48,111,.18); animation: cc-pulse-r 1.6s infinite; }}
-  @keyframes cc-pulse-r {{ 50% {{ box-shadow: 0 0 0 6px rgba(227,48,111,.06); }} }}
-  .cc-mname {{ color: {INK}; font-weight: 600; font-size: .9rem; }}
-  .cc-mstate {{ color: {MUTED}; font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }}
-  .cc-mod.attention .cc-mstate {{ color: #B7791F; }}
-  .cc-mod.alert .cc-mstate {{ color: {PRIMARY}; }}
-  .cc-mod.ok .cc-mstate {{ color: #15803D; }}
-  .cc-mline {{ grid-column: 2 / 4; color: {MUTED}; font-size: .8rem; line-height: 1.35; }}
-  .need-title {{ color: {INK}; font-weight: 600; font-size: 1rem; line-height: 1.4; }}
-  .st-key-needs_you [class*="st-key-need_"]:not([class*="need_go"]) {{ border-top: 1px solid {BORDER}; padding-top: 14px; }}
-  .st-key-needs_you .cc-subhead {{ margin-bottom: 14px; }}
-  .cc-mods {{ grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }}
-  /* six modules: two even rows, not one tile left over */
-  @media (min-width: 901px) {{ .cc-mods:has(> :nth-child(6):last-child) {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
-  .cc-next {{ font-size: 1.35rem; font-weight: 700; color: {INK}; margin: 4px 0 2px; }}
   .cc-feed {{ display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; padding: 8px 0;
-    border-bottom: 1px solid {BORDER}; font-size: .88rem; }}
+    border-bottom: 1px solid {BORDER}; font-size: 13px; }}
   .cc-feed:last-child {{ border-bottom: none; }}
   .cc-fdot {{ width: 8px; height: 8px; border-radius: 50%; background: #C9C6D6; }}
-  .cc-fdot.succeeded {{ background: #16A34A; }}
-  .cc-fdot.failed {{ background: {PRIMARY}; }}
+  .cc-fdot.succeeded {{ background: {OK}; }}
+  .cc-fdot.failed {{ background: {BAD}; }}
   .cc-fdot.running {{ background: #E59E0B; animation: cc-pulse 2s infinite; }}
   .cc-fjob {{ color: {INK}; font-weight: 500; }}
-  .cc-fwhen {{ color: {MUTED}; font-size: .8rem; }}
-  @media (max-width: 900px) {{ .cc-grid, .cc-mods {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-  @media (max-width: 640px) {{ .cc {{ padding: 20px 18px 18px; }} .cc-top {{ flex-direction: column-reverse; gap: 10px; }}
-    .cc-head {{ font-size: 1.45rem; }} .cc-grid, .cc-mods {{ gap: 10px; }} }}
+  .cc-fwhen {{ color: {MUTED}; font-size: 12px; }}
+  @media (max-width: 900px) {{ .cc-grid, .home-totals {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+</style>
+"""
+
+
+def review_css() -> str:
+    """The list-beside-detail screens (D-176): Meanings, Mapping's join and Governance."""
+    return f"""
+<style>
+  [class*="st-key-thead_"] {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 16px; }}
+  [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
+  /* a row that opens: its button lies over it, its label is for screen readers */
+  [class*="st-key-pick_"] {{ position: relative; padding: 12px 16px; border-top: 1px solid {BORDER}; }}
+  [class*="st-key-pick_"]:hover {{ background: {TABLE_HEAD}; }}
+  [class*="st-key-pick_on_"], [class*="st-key-pick_on_"]:hover {{ background: {SELECTED}; }}
+  [class*="st-key-pick_"] [data-testid="stElementContainer"]:has(.stButton) {{ position: absolute; inset: 0;
+    width: auto !important; z-index: 2; }}
+  [class*="st-key-pick_"] .stButton, [class*="st-key-pick_"] .stButton > div {{ width: 100%; height: 100%; }}
+  [class*="st-key-pick_"] .stButton button {{ width: 100%; height: 100%; min-height: 0; opacity: 0; cursor: pointer; }}
+  [class*="st-key-pick_"]:has(button:focus-visible) {{ outline: 3px solid {FOCUS}; outline-offset: -3px; }}
+  .row3 {{ display: grid; grid-template-columns: 34% 1fr 116px; gap: 16px; align-items: center; }}
+  .row3 > div {{ min-width: 0; }}
+  .row3 b, .rowq b {{ font-size: 14px; font-weight: 600; color: {INK}; display: block; line-height: 1.45; }}
+  .row3 .mono, .rowq .mono {{ display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }}
+  .row3 p, .row3 .txt {{ font-size: 13px; color: {BODY}; line-height: 1.5; margin: 0; display: -webkit-box;
+    -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+  .rowq {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; }}
+  .rowq > div {{ min-width: 0; }}
+  [class*="st-key-tfoot_"] {{ padding: 10px 16px 10px 20px; border-top: 1px solid {BORDER}; }}
+  [class*="st-key-small_"] .stButton button, [class*="st-key-small_"] [data-testid="stPopoverButton"] {{ min-height: 36px; font-size: 13px; }}
+  .side-title {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }}
+  .side-title b {{ font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
+  .side-title.big b {{ font-size: 20px; }}
+  [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
+  [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
+  @media (min-width: 1100px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
+  /* the join, drawn */
+  .join {{ display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 20px; }}
+  .join-pic {{ background: {CANVAS}; border-radius: 12px; padding: 24px 16px; display: grid; align-items: center; gap: 12px;
+    grid-template-columns: minmax(0,1fr) 110px minmax(0,1fr); }}
+  .join-tbl {{ background: #fff; border: 1px solid {CONTROL}; border-radius: 10px; overflow: hidden; }}
+  .join-tbl header {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; padding: 10px 14px; font-size: 13px; color: {MUTED}; }}
+  .join-tbl header b {{ display: block; font-family: {MONO}; font-size: 13px; color: {INK}; overflow-wrap: anywhere; }}
+  .join-tbl div {{ display: flex; justify-content: space-between; gap: 8px; padding: 7px 14px; font-family: {MONO}; font-size: 12px;
+    color: {BODY}; overflow-wrap: anywhere; }}
+  .join-tbl div.key {{ color: {PRIMARY}; }}
+  .join-tbl div.key i {{ font: 500 12px {FONT}, sans-serif; }}
+  .join-line {{ text-align: center; font-size: 12px; color: {MUTED}; }}
+  .join-line b {{ display: block; font-size: 13px; font-weight: 600; color: {INK}; padding-bottom: 7px;
+    border-bottom: 2px solid {PRIMARY}; margin-bottom: 7px; }}
+  .join-cards {{ display: grid; gap: 12px; align-content: start; }}
+  .join-card {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 14px 16px; font-size: 13px; color: {MUTED}; }}
+  .join-card > div {{ display: flex; justify-content: space-between; gap: 10px; color: {INK}; }}
+  .join-card > b {{ display: block; font-size: 22px; font-weight: 600; color: {INK}; margin: 6px 0 2px; }}
+  .join-card code {{ font-family: {MONO}; font-size: 12px; background: none; padding: 0; color: {BODY}; overflow-wrap: anywhere; }}
+  /* what each side sees */
+  .sees {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
+  .sees > div {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 15px 16px; font-size: 13px; color: {MUTED}; line-height: 1.6; }}
+  .sees > div:first-child {{ background: {CANVAS}; }}
+  .sees b {{ display: block; font-family: {MONO}; font-weight: 400; font-size: 16px; color: {INK}; margin: 4px 0; overflow-wrap: anywhere; }}
+  .two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }}
+  @media (max-width: 1000px) {{ .join, .two, .sees {{ grid-template-columns: 1fr; }} }}
+  @media (max-width: 640px) {{ .join-pic {{ grid-template-columns: 1fr; }}
+    .row3 {{ grid-template-columns: 1fr; gap: 4px; }} }}
 </style>
 """

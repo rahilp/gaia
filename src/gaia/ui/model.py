@@ -97,6 +97,14 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
 REVIEW_STEP = {"semantics": "choose"}
+MODULE_SCREEN = {
+    "core": "Column meanings",
+    "quality": "Quality",
+    "mapping": "Mapping workbench",
+    "pipelines": "Pipelines",
+    "semantics": "KPI library",
+    "governance": "Governance",
+}
 # Steps only a person can take when nothing waits for review. The others are Gaia's own jobs.
 PERSON_STEPS = {
     "core": ("scope", "sync"),
@@ -628,6 +636,8 @@ READ_ACTIONS = frozenset(
     {
         "due_drafts",
         "needs_you",
+        "waiting_counts",
+        "search_index",
         "next_waiting",
         "access_approvers",
         "can_approve_access",
@@ -887,10 +897,19 @@ class AppModel:
         queue = s.select(items.QUEUE_VIEW) if s.table_exists(items.QUEUE_VIEW) else []
         out: dict[str, Any] = {
             "assets_in_scope": len(assets),
+            "catalogs": sorted({str(a["asset_id"]).split(".")[0] for a in assets}),
             "columns": len(meanings),
             "columns_approved": approved,
             "pct_columns_approved": round(100.0 * approved / len(meanings), 1) if meanings else 0.0,
             "pending_by_module": dict(Counter(r["module"] for r in queue)),
+            "one_click": sum(
+                1
+                for r in queue
+                if r["item_type"] not in NO_BULK
+                and float(r.get("confidence") or 0) >= self.g.cfg.review.bulk_approve_min_confidence
+            )
+            if self.can_bulk()
+            else 0,
             "assigned_to_me": sum(1 for r in queue if str(r.get("assigned_to") or "").lower() in self._me()),
         }
         month = _month_start()
@@ -959,7 +978,7 @@ class AppModel:
             )
             modules.append(
                 {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
-                 "failed_job": broken}
+                 "steps": [s.done for s in steps], "failed_job": broken}
             )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
@@ -991,6 +1010,7 @@ class AppModel:
                     "detail": detail,
                     "screen": screen,
                     "button": button,
+                    "icon": "bad" if rank == 0 else ctx.get("module") or "queue",
                     "ctx": ctx,
                 }
             )
@@ -1008,7 +1028,7 @@ class AppModel:
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
-                add(2, "Review " + _n(n, "access change"), "Governance · Each one is decided on its own.", "Governance",
+                add(2, "Review " + _n(n, "access change"), "Governance. Each one is decided on its own.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         if not self.can_run_jobs():
             return out
@@ -1040,16 +1060,16 @@ class AppModel:
                 add(
                     2,
                     title,
-                    f"{name} · Gaia is sure about {sure:,} of them, so those take one click."
+                    f"{name}. Gaia is sure about {sure:,}, so those take one click."
                     if sure
-                    else f"{name} · These need a closer look.",
+                    else f"{name}. These need a closer look.",
                     screen,
                     "Review",
                     module=key,
                     step=REVIEW_STEP.get(key, "review"),
                 )
             elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
-                add(3, step.title, f"{name} · {step.status}", screen, "Open", module=key, step=step.key)
+                add(3, step.title, f"{name}. {step.status}", screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
@@ -2835,6 +2855,24 @@ class AppModel:
             "high": high,
         }
 
+    def waiting_counts(self) -> dict[str, int]:
+        """How many items wait for a person, by the screen that shows them; "Review queue" has them all."""
+        s = self.g.store
+        if not s.table_exists(items.QUEUE_VIEW):
+            return {}
+        rows = s.select(items.QUEUE_VIEW)
+        by = Counter(
+            "Business rules" if r["item_type"] == "business_rule" else MODULE_SCREEN[r["module"]]
+            for r in rows
+        )
+        return {"Review queue": len(rows), **by}
+
+    def search_index(self) -> list[Any]:
+        """Names the search in the top bar can find. An auditor sees the audit log only."""
+        from gaia.services.search import build
+
+        return [] if self.read_only() else build(self.g.store)
+
     def waiting(
         self,
         item_types: list[str],
@@ -2935,7 +2973,7 @@ class AppModel:
                 else 0
             )
             return [
-                Step("scope", "Choose tables", assets > 0, f"{assets} tables in scope"),
+                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} in scope"),
                 Step(
                     "find",
                     "Find and describe",
@@ -3010,7 +3048,7 @@ class AppModel:
                     "code",
                     "Generate code",
                     art["total"] > 0,
-                    f"{art['total']} tables" if art["total"] else "Not run yet",
+                    _n(art["total"], "table") if art["total"] else "Not run yet",
                 ),
                 Step(
                     "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
