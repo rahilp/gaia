@@ -523,7 +523,7 @@ def render_config(
     raw.setdefault("governance", {})["policy_schema"] = a.governance.policy_schema
     raw["modules"] = list(a.modules)
     functions = (cur.get("sql") or {}).get("extra_functions") if isinstance(cur.get("sql"), dict) else None
-    if functions:  # set by hand, and nothing in the answers replaces it (D-191)
+    if functions:  # set by hand, and nothing in the answers replaces it (D-194)
         raw.setdefault("sql", {})["extra_functions"] = list(functions)
         notes.append(f"kept sql.extra_functions from the current gaia.yaml ({len(functions)} function(s))")
     try:

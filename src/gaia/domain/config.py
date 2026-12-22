@@ -505,7 +505,7 @@ class AutopilotConfig(BaseModel):
 
 
 class SqlConfig(BaseModel):
-    """What SQL that a model wrote or a person typed may call (D-191). Set in gaia.yaml only."""
+    """What SQL that a model wrote or a person typed may call (D-194). Set in gaia.yaml only."""
 
     # Functions allowed besides the built-in ones Gaia lists (services/sql_builtins.py): a built-in by its
     # name, or a function of your own by its full name, catalog.schema.function. A function someone created
@@ -612,7 +612,7 @@ def load_config(path: str | Path) -> GaiaConfig:
 
 # section -> fields an admin may change in the app (None: every field of the section). ``state``,
 # ``platform`` and ``adapter`` are deploy-time only: the app needs them to find its own tables. So is ``sql``:
-# which functions unreviewed SQL may call is not a choice to make from inside the app (D-191).
+# which functions unreviewed SQL may call is not a choice to make from inside the app (D-194).
 EDITABLE: dict[str, set[str] | None] = {
     "scope": None,
     "context": {"query_history_days", "lineage_hops", "query_history_table"},

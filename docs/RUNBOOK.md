@@ -180,11 +180,11 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
-## Upgrading to the SQL check (D-191)
+## Upgrading to the SQL check (D-194)
 
 Deploy the new code. There is no migration. From then on, SQL that a model drafted or a person typed (a mapping
 expression, a row filter, a join condition, a quality rule's condition or query, a KPI's formula, a target
-column's default) passes only if it is one expression made of Spark's built-in functions; D-191 lists what is
+column's default) passes only if it is one expression made of Spark's built-in functions; D-194 lists what is
 refused. Gaia says why in plain words wherever it refuses something.
 
 - **Your own functions.** A function someone created can run any code as the app or the job, so none is

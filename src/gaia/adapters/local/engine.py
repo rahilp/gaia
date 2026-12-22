@@ -57,7 +57,7 @@ def get_spark() -> Any:
                 .appName("gaia-local")
                 .config("spark.sql.catalogImplementation", "in-memory")
                 .config("spark.sql.session.timeZone", "UTC")
-                .config("spark.sql.variable.substitute", "false")  # ${...} in SQL text stays text (D-191)
+                .config("spark.sql.variable.substitute", "false")  # ${...} in SQL text stays text (D-194)
                 .config("spark.sql.shuffle.partitions", "4")
                 .config("spark.ui.enabled", "false")
                 .config("spark.ui.showConsoleProgress", "false")

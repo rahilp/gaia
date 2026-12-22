@@ -87,7 +87,7 @@ def _name(asset_id: str) -> str:
 def _runs(sql: Any) -> bool:
     """``sql`` is one safe expression as it is written (services/sqlsafe). Genie runs a benchmark's SQL as
     whoever runs Gaia's jobs and an example's SQL as whoever asks, so text that was stored before Gaia
-    checked what a formula may call, or changed in the table since, is left out of the space (D-191)."""
+    checked what a formula may call, or changed in the table since, is left out of the space (D-194)."""
     try:
         sqlsafe.check_as_written(str(sql))
     except sqlsafe.UnsafeSQL:

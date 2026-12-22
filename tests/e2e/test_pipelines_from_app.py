@@ -35,7 +35,7 @@ columns:
   - {name: cust_name, type: string}
 """
 # The fake model fills cust_no from LEGACY_CUST_NO, which 300 of the 800 customers have. The code's row count
-# check then fails, and code whose checks failed can't be approved (D-191). A person corrects the mapping.
+# check then fails, and code whose checks failed can't be approved (D-194). A person corrects the mapping.
 CUST_NO = {"transform_expr": "cust_hdr.CUST_NO", "source_refs_json": '["gaia_demo.erp2.cust_hdr.CUST_NO"]'}
 PID = pipeline_id("General")
 TABLE = "erp2_account_app"

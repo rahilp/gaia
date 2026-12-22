@@ -41,7 +41,7 @@ def quote_name(*parts: str) -> str:
 def string_literal(text: str) -> str:
     """A Spark SQL string literal. Backslash is an escape character in Spark SQL by default. ``${`` is written
     ``$\\{``, which reads back as the same two characters: a Spark session replaces ``${name}`` in the text of
-    a statement, also inside a string, with a setting's or an environment variable's value (D-191)."""
+    a statement, also inside a string, with a setting's or an environment variable's value (D-194)."""
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("${", "$\\{") + "'"
 
 
@@ -123,7 +123,7 @@ def _affected(rows: list[Row]) -> int:
 # Spark replaces ${name}, ${env:NAME}, ${system:name} and ${sparkconf:name} in the text of a statement before
 # it reads the SQL (spark.sql.variable.substitute, on by default): a name it doesn't know becomes nothing, an
 # environment variable becomes its value. Text GAIA puts into SQL never needs that, and a description or a
-# formula that someone typed must not be able to read the compute's settings (D-191).
+# formula that someone typed must not be able to read the compute's settings (D-194).
 SUBSTITUTE_SETTING = "spark.sql.variable.substitute"
 _PROBE = "SELECT '${gaia.probe}' AS v"
 

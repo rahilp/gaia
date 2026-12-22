@@ -279,7 +279,7 @@ are on, or Settings → Updates still lists pending changes, press **Apply updat
   file is kept in the state folder). Change deploy-time settings in the answers file, not in gaia.yaml. Four
   things set by hand in gaia.yaml are kept: `audit.legal_hold: true`, `privacy.allow_masking_off: false` and
   roles added there, so an upgrade never loosens them, and `sql.extra_functions`, the functions of your own
-  that a formula, rule or mapping may call (D-191). To lift a legal hold, set it false in both.
+  that a formula, rule or mapping may call (D-194). To lift a legal hold, set it false in both.
 - **Unfinished install?** `make upgrade` refuses until it is finished (`make install-resume`) or restarted.
 - **Run it as the person who installed** (or the same CI identity): a bundle deployment belongs to the user
   who deployed it. The preflight refuses otherwise.

@@ -971,7 +971,7 @@ def test_functions_allowed_by_hand_are_kept_on_upgrade(env: dict[str, Any]) -> N
     cfg, text, _ = render_config(env["cfg"], validate(answers()), base_text=TEMPLATE.read_text(), notes=notes)
     assert cfg.sql.extra_functions == [
         "main.fn.clean_name"
-    ]  # the answers file has no question for it (D-191)
+    ]  # the answers file has no question for it (D-194)
     assert "main.fn.clean_name" in text and any("sql.extra_functions" in n for n in notes)
     fresh, _, _ = render_config(TEMPLATE, validate(answers()))
     assert fresh.sql.extra_functions == []
