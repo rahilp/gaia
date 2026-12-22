@@ -696,6 +696,10 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 "gaia_dq_rules", {"rule_id": [str(r["rule_id"]) for r in rows], "is_current": True}
             )
         }
+        try:
+            fixes = m.dq_fixes([str(r["rule_id"]) for r in rows[:100]])
+        except Exception:  # before the update that adds suggestions has run
+            fixes = {}
         st.markdown(
             '<div class="failhead"><span>Rule</span><span>Table</span><span>Rows failing</span></div>',
             unsafe_allow_html=True,
@@ -722,6 +726,42 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 box = st.container(key=f"small_fail_{r['rule_id']}", width="content")
                 if box.button("See rows" if counted else "See rule", key=f"see_{r['rule_id']}"):
                     _rows_dialog(m, str(r["rule_id"]), what)
+            for f in fixes.get(str(r["rule_id"]), []):
+                _suggested(m, f)
+
+
+def _suggested(m: AppModel, f: dict[str, Any]) -> None:
+    """One tested suggestion under a failing rule: a corrected rule to apply, or the SQL that corrects the
+    data for whoever loads the table (D-189)."""
+    fid = str(f["fix_id"])
+    with st.container(key=f"notestrip_fix_{fid}", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            '<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;'
+            f"<b>Gaia suggests:</b> {e(str(f['summary']))}",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if m.read_only():
+            return
+        if f["kind"] == "correct_rule":
+            if st.button("Apply", key=f"fix_apply_{fid}", type="primary"):
+                did = ui._guard(m.apply_dq_fix, fid)
+                if did is not None:
+                    ui._run().clear()
+                    ui._done(
+                        "Applied. Gaia is checking the table again."
+                        if did.get("run_id")
+                        else "Applied. The next check uses it."
+                    )
+        elif f.get("sql_text"):
+            with st.popover("See the fix"):
+                st.code(str(f["sql_text"]), language="sql", wrap_lines=True)
+                meta(
+                    "Gaia doesn't change your data. Give this to whoever loads the table, or run it "
+                    "yourself. The next check clears this once the data is right."
+                )
+        if st.button("Not this", key=f"fix_no_{fid}", type="tertiary") and ui._guard(m.dismiss_dq_fix, fid):
+            st.rerun()
 
 
 @st.dialog("What fails", width="large")

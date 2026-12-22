@@ -180,6 +180,15 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to fix suggestions (D-189)
+
+Deploy the new code and run `gaia-quality-setup` (quality migration 0003 adds `gaia_dq_fixes`). Until it has
+run, checks work as before and suggest nothing. After it, each `gaia-dq-run` works out a suggestion for the
+failing accepted-values, max-length and numeric range rules: one or two small queries per failing rule, no
+model call. Nothing is applied without a person. To turn it off: Settings → Modules → Data quality → "Suggest a
+fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
+`SELECT rule_id, kind, status, decided_by, decided_at, summary FROM gaia_dq_fixes ORDER BY created_at DESC`.
+
 ## Upgrading to the Genie space (D-188)
 
 Deploy the new code and run `gaia-core-setup` (core migration 0016 adds `gaia_genie_spaces`). Until it has run,

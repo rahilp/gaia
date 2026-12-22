@@ -278,7 +278,12 @@ KPI owners, engineers and admins can edit it; changes are audited.
 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for
    example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
-   to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it.
+   to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it. Under a failing rule Gaia says
+   what it would do, already tested on the table. When the rule is behind the data, for example a new status
+   code that hundreds of rows use, it suggests the corrected rule and says how many rows would still fail:
+   press **Apply** and the table is checked again. When the data is wrong, for example 'a ' where the rule
+   expects 'A', **See the fix** has the SQL that corrects it for whoever loads the table. Gaia doesn't
+   change your source data. **Not this** removes a suggestion for good.
 
 Under **More options** on each step of Data quality:
 
