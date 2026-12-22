@@ -524,3 +524,85 @@ def test_date_rules_on_text_columns_cannot_fail_the_query() -> None:
         RuleSpec(id="f", type="freshness", column="LOADED_AT", params={"max_age_hours": 24}), SCHEMA, table
     )
     assert "try_cast(`LOADED_AT` AS TIMESTAMP)" in str(fresh.age_expr)
+
+
+# --- the Genie space: a stored formula is checked before it is written into SQL Genie runs ---------------
+def _certified(store: Any, name: str, sql: str, dims: list[dict[str, str]] | None = None) -> None:
+    store.insert(
+        "gaia_kpis",
+        [
+            {
+                "kpi_id": items.new_id(),
+                "name": name,
+                "business_definition": f"{name}, as finance counts it.",
+                "expression_sql": sql,
+                "source_asset": MSTR,
+                "dimensions_json": items.dumps(dims or []),
+                "status": "approved",
+                "version": 1,
+                "is_current": True,
+            }
+        ],
+    )
+
+
+def _space_text(store: Any) -> tuple[Any, str]:
+    from gaia.services import genie
+
+    built = genie.build(gaia(store))
+    assert built is not None
+    return built, json.dumps(built.space)
+
+
+def test_a_genie_space_takes_formulas_that_pass_the_sql_check(store: Any) -> None:
+    store.insert("gaia_assets", [{"asset_id": MSTR, "in_scope": True}])
+    _certified(store, "Net revenue", "SUM(AMT - COALESCE(RFND_AMT, 0))", [{"name": "region", "expr": "RGN"}])
+    built, text = _space_text(store)
+    assert built.kpis == 1 and built.benchmarks == 2  # the KPI, and the KPI by its first dimension
+    assert "SUM(AMT - COALESCE(RFND_AMT, 0))" in text and "SELECT RGN AS `region`" in text
+
+
+@pytest.mark.parametrize(
+    ("formula", "word"),
+    [
+        ("secret('scope', 'key')", "secret"),  # stored before formulas were checked, or changed since
+        ("SUM(AMT) FROM gaia_demo.hr.salaries --", "salaries"),
+        ("(SELECT max(SSN) FROM gaia_demo.crm.mbr_mstr)", "SSN"),
+        ("main.fn.anything(AMT)", "anything"),
+        ("SUM(AMT); DROP TABLE t", "DROP"),
+    ],
+)
+def test_a_formula_that_fails_the_sql_check_is_left_out_of_the_genie_space(
+    store: Any, formula: str, word: str
+) -> None:
+    store.insert("gaia_assets", [{"asset_id": MSTR, "in_scope": True}])
+    _certified(store, "Net revenue", "SUM(AMT)")
+    _certified(store, "Odd one", formula)
+    built, text = _space_text(store)
+    assert built.kpis == 1 and built.benchmarks == 1
+    assert "Odd one" not in text and word not in text  # not as SQL, and not in the instructions either
+
+
+@pytest.mark.parametrize(
+    ("expr", "word"),
+    [
+        ("secret('scope', 'key') AS x, 1", "secret"),  # two select items once it stands in the SELECT
+        ("1 FROM gaia_demo.hr.salaries --", "salaries"),
+        ("Order date", "Order date"),  # a name with a note: not SQL anyone runs
+        ("ai_query('endpoint', RGN)", "ai_query"),
+    ],
+)
+def test_a_dimension_that_is_not_one_safe_expression_gets_no_benchmark(
+    store: Any, expr: str, word: str
+) -> None:
+    store.insert("gaia_assets", [{"asset_id": MSTR, "in_scope": True}])
+    _certified(store, "Net revenue", "SUM(AMT)", [{"name": "region", "expr": expr}])
+    built, text = _space_text(store)
+    assert built.kpis == 1 and built.benchmarks == 1  # the KPI alone
+    assert word not in text and "GROUP BY" not in text
+
+
+def test_a_table_name_with_a_backtick_stays_one_name() -> None:
+    from gaia.services.genie import _name
+
+    assert _name("c.s.odd`name") == "`c`.`s`.`odd``name`"

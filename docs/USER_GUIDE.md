@@ -155,6 +155,15 @@ undo your own decisions for an hour, as long as nobody has changed the item sinc
 access changes can't be undone this way: open the item and retire or remove it. Both the decision and the undo stay in
 the audit log.
 
+**SQL you type, and SQL Gaia drafts.** A mapping expression, a row filter, a join condition, a quality rule's
+condition and a KPI's formula are each one SQL expression over the table's columns, made of Spark's built-in
+functions. Gaia checks every one before it runs it, a model's draft and your edit alike, and says why when it
+refuses: a second statement, a query inside the expression, a function that reads secrets or files or calls a
+model, `${`, or a function that isn't built in. A function your team wrote can run any code, so an admin names
+the ones you trust in `gaia.yaml` (`sql.extra_functions`). A quality rule written as a whole query may read
+only its own table. Generated code can't be edited while you approve it: change what it is built from, and
+Gaia writes it again.
+
 **To review** has the same lists for everything in every module, one type at a time.
 
 ## Business rules
@@ -354,8 +363,8 @@ validation checks that the table still has every column the code writes, with a 
   Gaia creates the table first and then loads it, and existing rows keep their numbers on later merges.
 - `audit_columns: [_source_system, _source_tables, _loaded_at, _batch_id, _record_hash]`. `_batch_id` is
   the same for every row one load writes; `_record_hash` changes when any value in the row changes.
-- per column, `null_policy: keep`, `default` (with `default: "'unknown'"`, a SQL value), or `reject` to leave
-  out rows where it's missing. Validation reports how many rows the policy leaves out.
+- per column, `null_policy: keep`, `default` (with `default: "'unknown'"`: a SQL value that reads no column,
+  such as `'unknown'`, `0` or `current_date()`), or `reject` to leave out rows where it's missing. Validation reports how many rows the policy leaves out.
 
 **Values that don't fit.** For `string(40)` columns Gaia counts values longer than 40 characters, and for
 `decimal(p,s)` columns values that the type would round or can't hold. Either blocks approval until you fix
