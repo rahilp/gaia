@@ -6,6 +6,7 @@ Nothing here deploys, refreshes or merges without a recorded approval, and nothi
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ from gaia.services.review import ReviewService
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELED"}
 PROMOTERS = {Role.ENGINEER, Role.ADMIN}
+
+log = logging.getLogger(__name__)
 
 
 class ReleaseError(RuntimeError):
@@ -749,6 +752,45 @@ def _owner_approvals(g: Gaia, pid: str, locked: list[str]) -> list[dict[str, Any
         and set(locked) <= set((items.loads(a.get("after_json"), {}) or {}).get("datasets", []))
     ]
     return sorted(out, key=lambda a: str(a.get("event_at")), reverse=True)
+
+
+def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: float = 3600) -> ReleaseResult:
+    """One normal load now, besides the schedule: the approved code that is already there, no rebuild (D-180)."""
+    from gaia.services.pipelines.harvest import harvest
+    from gaia.services.pipelines.precheck import precheck
+
+    if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
+        raise access.deny(
+            g.store,
+            actor,
+            action="run_pipeline",
+            required="engineer or admin",
+            message="Only an engineer or admin can run a pipeline.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
+    ref = deployed(g, pid).get(env)
+    if ref is None:
+        raise ReleaseError(f"{pid} isn't deployed to {env}.")
+    ready = precheck(g, pid, actor=actor.name)
+    if not ready.ok:
+        raise ReleaseError(
+            "A source column is gone: " + "; ".join(f"{a}: {c}" for a, c in ready.blocked.items())
+        )
+    spec = for_env(g, load_spec(g, pid), env)
+    uid, state, err = _run_update(g, pid, spec, ref, env, actor=actor.name, timeout_s=timeout_s)
+    try:
+        harvest(g, pid)  # its rows and checks show straight away; the scheduled harvest also picks it up
+    except Exception as e:
+        log.info("couldn't collect the run of %s: %s", pid, scrub_error(e, 200))
+    return ReleaseResult(
+        pid,
+        env,
+        "ran",
+        ok=state == "COMPLETED",
+        update_id=uid,
+        messages=[f"run {(state or 'failed').lower()}" + (f": {scrub_error(err, 200)}" if err else "")],
+    )
 
 
 def full_refresh(

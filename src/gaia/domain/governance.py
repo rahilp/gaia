@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -167,9 +168,11 @@ def strategies_for(data_type: str) -> list[str]:
     return ["null"]
 
 
-def default_strategy(category: str | None, data_type: str) -> str:
+def default_strategy(category: str | None, data_type: str, styles: Mapping[str, str] | None = None) -> str:
+    """How GAIA proposes to mask this kind of data. ``styles``: what the customer chose in settings."""
     allowed = strategies_for(data_type)
-    want = _BY_CATEGORY.get(str(category or ""), "redact")
+    kind = str(category or "")
+    want = (styles or {}).get(kind) or _BY_CATEGORY.get(kind, "redact")
     return want if want in allowed else ("redact" if "redact" in allowed else "null")
 
 

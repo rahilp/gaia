@@ -335,8 +335,20 @@ class GovernanceConfig(BaseModel):
     # Groups that are too broad to read sensitive tables; GAIA proposes removing their table access.
     broad_groups: list[str] = Field(default_factory=lambda: ["account users"])
     owner_groups: list[OwnerRule] = Field(default_factory=list)
+    # Kind of data (email, phone, birth_date) -> what people without access see, for new proposals. A kind that
+    # isn't here gets GAIA's default.
+    mask_styles: dict[str, str] = Field(default_factory=dict)
     # GAIA's jobs and pipelines keep seeing real values; otherwise profiles, rules and loads read masked ones.
     exempt_gaia_jobs: bool = True
+
+    @field_validator("mask_styles")
+    @classmethod
+    def _known_styles(cls, v: dict[str, str]) -> dict[str, str]:
+        known = {"redact", "last4", "email_domain", "hash", "year", "null"}
+        bad = sorted({s for s in v.values() if s not in known})
+        if bad:
+            raise ValueError(f"unknown way to mask: {', '.join(bad)}")
+        return v
 
     @field_validator("policy_schema")
     @classmethod

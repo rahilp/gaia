@@ -95,6 +95,7 @@ class SurrogateKey(BaseModel):
 class TargetModel(BaseModel):
     target: str
     description: str | None = None
+    purpose: str | None = None  # what the table is for, in the words of the person who asked for it
     columns: list[TargetColumn] = Field(min_length=1)
     # Rows whose business key is missing can't be loaded; duplicates of a business key are collapsed
     # (latest by the driving source's load timestamp). Both are reported (DECISIONS D-021).

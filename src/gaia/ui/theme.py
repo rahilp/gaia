@@ -285,6 +285,49 @@ CSS = f"""
   .gaia-err {{ color: {BAD}; background: {BAD_BG}; border-radius: 8px; padding: 6px 10px; margin: 4px 0; font-size: 13px; }}
   /* one line with a button: what just happened, and Undo */
   [class*="st-key-okstrip_"] {{ background: {OK_BG}; border-radius: 12px; padding: 10px 20px; min-height: 52px; }}
+  [class*="st-key-warnstrip_"], [class*="st-key-notestrip_"] {{ background: {WAIT_BG}; border-radius: 12px; padding: 10px 20px;
+    min-height: 48px; flex-wrap: nowrap; }}
+  [class*="st-key-notestrip_"] {{ background: {SURFACE}; }}
+  [class*="st-key-warnstrip_"] p {{ color: {WAIT}; font-size: 14px; margin: 0; }}
+  [class*="st-key-notestrip_"] p {{ color: {BODY}; font-size: 14px; margin: 0; }}
+  [class*="st-key-warnstrip_"] .stButton button p {{ color: {WAIT}; font-weight: 600; text-decoration: underline; white-space: nowrap; }}
+  :is([class*="st-key-warnstrip_"], [class*="st-key-notestrip_"]) [data-testid="stMarkdownContainer"] {{ margin: 0; }}
+  :is([class*="st-key-warnstrip_"], [class*="st-key-notestrip_"]) .gmi {{ vertical-align: -4px; }}
+  .st-key-panel_side :is([class*="st-key-warnstrip_"], [class*="st-key-notestrip_"]) {{ border-radius: 8px; padding: 8px 12px; }}
+  .st-key-panel_side :is([class*="st-key-warnstrip_"], [class*="st-key-notestrip_"]) p {{ font-size: 13px; }}
+  .rowv {{ display: grid; grid-template-columns: 18px 1fr auto; gap: 12px; }}
+  .rowv > div {{ min-width: 0; font-size: 13px; line-height: 1.6; }}
+  .rowv > div > b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
+  .rowv .mono {{ display: block; overflow-wrap: anywhere; }}
+  .rowv .uses {{ text-align: right; color: {MUTED}; }}
+  .rowv .uses b {{ margin: 0; }}
+  .rowv .dot {{ width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid #8A85A0; background: #fff; margin-top: 3px; }}
+  .rowv .dot.on {{ border: 5px solid {PRIMARY}; }}
+  .rowk, .rowl, .rowt, .rowm {{ display: grid; gap: 16px; align-items: center; font-size: 13px; color: {BODY}; }}
+  .rowk {{ grid-template-columns: 1.5fr 1.3fr 1.2fr 110px; }}
+  .rowl {{ grid-template-columns: 1.2fr 1.3fr 1.3fr .7fr; }}
+  .rowt {{ grid-template-columns: 1fr 1fr; }}
+  .rowm {{ grid-template-columns: 1fr 1.4fr 1fr; }}
+  .rowm.head {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 20px; color: {MUTED}; font-size: 12px; font-weight: 500; }}
+  :is(.rowk, .rowl, .rowt, .rowm) > * {{ min-width: 0; overflow-wrap: anywhere; }}
+  :is(.rowk, .rowl, .rowt) b {{ display: block; font-size: 14px; font-weight: 600; color: {INK}; }}
+  :is([class*="st-key-thead_"]) :is(.rowk, .rowl) > div {{ color: {MUTED}; font-size: 12px; font-weight: 500; }}
+  .ten {{ display: flex; align-items: center; gap: 3px; }}
+  .ten i {{ width: 7px; height: 18px; border-radius: 2px; background: {STEP_DONE}; }}
+  .ten i.bad {{ background: {BAD}; }}
+  .ten em {{ font-style: normal; margin-left: 8px; }}
+  .ticks > div {{ display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid {BORDER}; font-size: 14px; }}
+  .ticks {{ margin-top: 6px; }}
+  .ticks b {{ flex: 1; font-weight: 400; color: {INK}; }}
+  .ticks > div > span:last-child {{ color: {MUTED}; font-size: 13px; }}
+  .ticks .ok {{ color: {OK}; }}
+  .ticks .wait {{ color: {WAIT}; }}
+  [class*="st-key-kpihead_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-kpihead_"] > [data-testid="stLayoutWrapper"]:last-child {{ flex: none; }}
+  [class*="st-key-small_kpi_"] {{ flex-wrap: nowrap !important; }}
+  .stMultiSelect [data-baseweb="tag"], .stMultiSelect [data-testid="stMultiSelectTag"] {{ background: {SURFACE} !important; color: {INK} !important; }}
+  .stMultiSelect [data-baseweb="tag"] * {{ color: {INK} !important; }}
+  .factline {{ display: flex; flex-wrap: wrap; gap: 4px 28px; }}
   [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; margin: 0; }}
   [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
   [class*="st-key-okstrip_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}
@@ -470,6 +513,7 @@ def review_css() -> str:
     """The list-beside-detail screens (D-176): Meanings, Mapping's join and Governance."""
     return f"""
 <style>
+  [class*="st-key-thead_psrc"] .rowk, [class*="st-key-thead_live"] .rowl {{ margin: 0 96px 0 4px; }}
   [class*="st-key-thead_"] {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 16px; }}
   [class*="st-key-thead_"] .row3 > div, [class*="st-key-thead_"] .row5 > div, [class*="st-key-thead_"] p {{ color: {MUTED}; font-size: 12px; font-weight: 500; margin: 0; }}
   /* a row that opens: its button lies over it, its label is for screen readers */

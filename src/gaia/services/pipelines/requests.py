@@ -18,7 +18,7 @@ from gaia.services.container import Gaia
 from gaia.services.review import ReviewService
 
 TABLE = "gaia_pipeline_requests"
-KINDS = {"promote", "full_refresh", "restore", "keep", "unpause"}
+KINDS = {"promote", "full_refresh", "restore", "keep", "unpause", "run"}
 ENGINEERS = {Role.ENGINEER, Role.ADMIN}
 
 
@@ -51,6 +51,11 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if dev is None or dev.code_hash != art["code_hash"]:
             raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
+    if kind == "run":
+        if "prod" not in deployed(g, pid):
+            raise ReleaseError("Gaia hasn't deployed this pipeline to production, so it can't start it.")
+        if any(r["kind"] == "run" for r in pending(g, pid)):
+            raise ValueError("Somebody already asked for a run. It starts in a minute.")
     if kind == "full_refresh" and not params.get("datasets"):
         raise ValueError("Pick at least one table to refresh.")
     if kind in ("restore", "keep") and not p_drift(params):
@@ -195,6 +200,11 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     if kind == "promote":
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
         return out.pr_url or "; ".join(out.messages) or out.action
+    if kind == "run":
+        out = release.run_now(g, pid, actor)
+        if not out.ok:
+            raise RuntimeError("; ".join(out.messages))
+        return "; ".join(out.messages)
     if kind == "full_refresh":
         out = release.full_refresh(
             g, pid, list(p["datasets"]), actor, env=str(p.get("env") or "dev"), note=str(p.get("note") or "")

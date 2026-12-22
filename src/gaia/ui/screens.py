@@ -33,7 +33,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand, shell
 from gaia.ui.layout import button_row
-from gaia.ui.model import CODEGEN_INPUTS, DONE, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
+from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import (
     behind_apps_proxy,
     build_app_gaia,
@@ -2491,10 +2491,10 @@ NP_KEYS = (
     "np_target",
     "np_desc",
     "np_paste",
-    "np_editing",
     "np_goal",
-    "np_drafted",
     "np_ai_call",
+    "np_existing",
+    "np_audit",
 )
 
 
@@ -2518,7 +2518,8 @@ def _load_project_form(m: AppModel, project_id: str) -> None:
     ss["np_rows"] = rows_from_model(model)
     ss["np_target"] = model.target
     ss["np_desc"] = model.description or ""
-    ss["np_editing"] = p["name"]
+    ss["np_goal"] = model.purpose or ""
+    ss["np_existing"], ss["np_audit"] = model.existing_table, model.audit_columns
 
 
 def _archived_projects(m: AppModel) -> None:
@@ -2535,261 +2536,6 @@ def _archived_projects(m: AppModel) -> None:
             ):
                 _run().clear()
                 st.rerun()
-
-
-def _new_mapping_project(m: AppModel) -> None:
-    """D-063: the project form. The builder and the YAML are one target model: the YAML view always shows
-    what the builder holds, and pasted or uploaded YAML loads into the builder."""
-    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, rows_from_model, yaml_from_rows
-
-    ss = st.session_state
-    ss.setdefault(
-        "np_rows",
-        [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}],
-    )
-    ss.setdefault("np_grid", 0)
-    st.markdown("Describe the table you want and pick its sources. Gaia proposes how to fill every column.")
-    if ss.get("np_goal"):
-        st.info(
-            "Pre-filled from your goal: the name and source tables. The target's columns are still up to you."
-        )
-    name = st.text_input("Project name", key="np_name", placeholder="e.g. Customer 360")
-    opts = {o["asset_id"]: o for o in m.mapping_source_options()}
-    sources = st.multiselect(
-        "Source tables",
-        list(opts),
-        format_func=lambda a: _source_label(opts[a]),
-        key="np_sources",
-        placeholder="Search tables by name…",
-        help="Tables Gaia has found in scope. Quality is the latest data quality score; meanings shows how many "
-        "columns already have an approved meaning, which makes proposals better.",
-    )
-    if not opts:
-        st.caption("Gaia hasn't found any tables yet. Run Column meanings → Find and describe first.")
-    st.markdown("**Target table**")
-    if sources and m.can_create_mapping_project():
-        c = st.columns([2, 3], vertical_alignment="center")
-        if c[0].button("Draft the columns with AI", key="np_ai", icon=":material/auto_awesome:"):
-            model = _guard(m.draft_target, list(sources), str(ss.get("np_goal") or name or ""))
-            if model is not None:
-                ss["np_rows"] = rows_from_model(model)
-                ss["np_target"] = model.target
-                ss["np_desc"] = model.description or ""
-                ss["np_drafted"] = len(model.columns)
-                ss["np_ai_call"] = getattr(m, "last_draft_call_id", None)
-                ss["np_grid"] += 1
-                st.rerun()
-        c[1].caption(
-            f"Gaia drafted {ss['np_drafted']} columns. Check each one before you create the project."
-            if ss.get("np_drafted")
-            else "Gaia proposes columns from the sources' approved meanings. You edit them below."
-        )
-    build, existing, paste = st.tabs(["Build it", "Load an existing table", "Paste or upload YAML"])
-    with existing:
-        st.caption(
-            "Load an existing Unity Catalog table: Gaia imports its columns, types, comments and primary key, "
-            "and the approved code merges into it (or appends, when it has no key)."
-        )
-        tbl = st.text_input("Table", key="np_existing_in", placeholder="catalog.schema.table")
-        if st.button("Import its columns", key="np_import", disabled=not tbl.strip()):
-            res = _guard(m.import_target_yaml, tbl)
-            if res:
-                chk0 = check_target(res)
-                if chk0.model is not None:
-                    ss["np_rows"] = rows_from_model(chk0.model)
-                    ss["np_target"] = chk0.model.target
-                    ss["np_desc"] = chk0.model.description or ""
-                    ss["np_existing"] = chk0.model.existing_table
-                    ss["np_audit"] = chk0.model.audit_columns
-                    ss["np_grid"] += 1
-                    st.rerun()
-        if ss.get("np_existing"):
-            st.success(f"Loads into `{ss['np_existing']}`. Edit the columns in **Build it**.")
-            if st.button("Create a new table instead", key="np_existing_clear"):
-                ss.pop("np_existing", None)
-                ss.pop("np_audit", None)
-                st.rerun()
-    with paste:
-        up = st.file_uploader("Upload a target model (.yaml)", type=["yaml", "yml"], key="np_upload")
-        pasted = st.text_area(
-            "Or paste it here",
-            key="np_paste",
-            height=220,
-            placeholder="target: customer\ndescription: One row per customer\ncolumns:\n"
-            "  - { name: customer_id, type: string, required: true, business_key: true }",
-        )
-        source_text = up.getvalue().decode("utf-8", "replace") if up is not None else pasted
-        if st.button("Load into the builder", key="np_load", disabled=not source_text.strip()):
-            chk = check_target(source_text)
-            if chk.model is not None and chk.ok:
-                ss["np_rows"] = rows_from_model(chk.model)
-                ss["np_target"] = chk.model.target
-                ss["np_desc"] = chk.model.description or ""
-                ss["np_existing"] = chk.model.existing_table
-                ss["np_audit"] = chk.model.audit_columns
-                ss["np_grid"] += 1
-                st.rerun()
-            ss["np_paste_errors"] = [i.message for i in chk.errors]
-        _issues(ss.pop("np_paste_errors", []))
-        st.caption("Same YAML format as the mapping export (see demo/targets/customer.yaml).")
-    with build:
-        target = st.text_input("Target table name", key="np_target", placeholder="e.g. customer")
-        slot_target = st.container()
-        desc = st.text_input("What one row means", key="np_desc", placeholder="e.g. One row per customer")
-        grid = st.data_editor(
-            pd.DataFrame(ss["np_rows"], columns=COLUMNS),
-            num_rows="dynamic",
-            hide_index=True,
-            width="stretch",
-            key=f"np_cols_{ss['np_grid']}",
-            column_config={
-                "name": st.column_config.TextColumn("Column", required=True),
-                "type": st.column_config.SelectboxColumn(
-                    "Type",
-                    options=TARGET_TYPES
-                    + sorted({str(r["type"]) for r in ss["np_rows"] if r.get("type")} - set(TARGET_TYPES)),
-                    required=True,
-                ),
-                "required": st.column_config.CheckboxColumn("Required"),
-                "business_key": st.column_config.CheckboxColumn("Business key"),
-                "description": st.column_config.TextColumn("Description", width="large"),
-            },
-        )
-        slot_cols = st.container()
-    rows = grid.to_dict("records")
-    text = yaml_from_rows(
-        target, desc, rows, {"existing_table": ss.get("np_existing"), "audit_columns": ss.get("np_audit")}
-    )
-    touched = bool(target.strip()) or any(str(r.get("name") or "").strip() for r in rows)
-    chk = check_target(text)
-    if touched:
-        with slot_target:
-            _issues(chk.at("target"))
-        with slot_cols:
-            _issues(chk.at("columns") + chk.at("column"))
-            for w in chk.warnings:
-                st.warning(w.message, icon=":material/key:")
-    with paste, st.expander("The target as YAML (what the builder holds now)"):
-        st.code(text, language="yaml")
-        _download(
-            st,
-            "Download",
-            lambda: m.download_text("target_yaml", "yaml", f"{target or 'target'}.yaml", text),
-            f"{target or 'target'}.yaml",
-            "text/yaml",
-            key="np_dl",
-        )
-    st.markdown("**Where it will be created**")
-    location_ok = True
-    try:
-        if ss.get("np_existing"):
-            st.markdown(
-                f"`{ss['np_existing']}` <span class='gaia-meta'>· an existing table: loaded with merge or append "
-                "only when you approve the generated code</span>",
-                unsafe_allow_html=True,
-            )
-            raise LookupError
-        loc = m.target_location(target.strip() if chk.ok else "")
-        st.markdown(
-            f"`{loc}` <span class='gaia-meta'>· created only when you approve the generated code</span>",
-            unsafe_allow_html=True,
-        )
-    except LookupError:
-        pass
-    except ValueError as e:
-        location_ok = False
-        st.error(_err(e), icon=":material/block:")
-    missing = []
-    if not name.strip():
-        missing.append("a project name")
-    if not sources:
-        missing.append("at least one source table")
-    if not chk.ok:
-        missing.append("a valid target table")
-    if missing and location_ok:
-        st.caption("To create the project, add " + ", ".join(missing) + ".")
-    if st.button(
-        "Create project and propose mappings",
-        type="primary",
-        key="np_create",
-        disabled=bool(missing) or not location_ok,
-        icon=":material/add:",
-    ):
-        res = _guard(m.create_mapping_project, name, text, sources, ai_call_id=ss.get("np_ai_call"))
-        if res:
-            ss["map_project"] = res["project_id"]
-            ss["np_open"] = False
-            ss["wizard_mapping"] = 1  # on to "Propose mappings", where its progress shows
-            for k in (
-                "np_name",
-                "np_sources",
-                "np_target",
-                "np_desc",
-                "np_rows",
-                "np_paste",
-                "np_existing",
-                "np_audit",
-            ):
-                ss.pop(k, None)
-            ss["np_grid"] = ss.get("np_grid", 0) + 1
-            if res["run_id"]:
-                st.toast(
-                    f"Created {res['name']}. Gaia is proposing mappings.", icon=":material/check_circle:"
-                )
-            else:
-                ss["np_not_deployed"] = True
-            st.rerun()
-
-
-STATE_TEXT = {
-    "not_started": ("Not proposed yet.", "info"),
-    "not_deployed": ("", "warning"),
-    "queued": ("⏳ Waiting to start. Jobs usually start within a minute.", "info"),
-    "running": ("⏳ Proposing: Gaia is reading the sources and matching columns.", "info"),
-    "done": ("✅ Done. The proposals are below and in Review mappings and joins.", "success"),
-    "failed": ("❌ Proposing failed.", "error"),
-}
-
-
-def _propose_progress(m: AppModel, pid: str) -> None:
-    """The project's propose run, refreshed every few seconds while it's queued or running."""
-
-    def body() -> None:
-        stt = m.propose_status(pid)
-        text, kind = STATE_TEXT.get(stt["state"], (stt["state"], "info"))
-        if stt["state"] == "not_deployed":
-            text = "Project saved, but Gaia couldn't start proposing. " + str(stt.get("detail") or "")
-        getattr(st, kind)(text)
-        if stt["state"] == "failed" and stt.get("detail"):
-            with st.expander("What went wrong"):
-                st.code(str(stt["detail"]))
-        rows = m.project_proposals(pid)
-        if rows:
-            df = pd.DataFrame(
-                [
-                    {
-                        "What": f"{r['target_entity']}.{r['target_column']}"
-                        if r.get("target_column")
-                        else f"Join {_short(r.get('left_asset'))} → {_short(r.get('right_asset'))}",
-                        "Proposal": r.get("transform_expr")
-                        or r.get("transform_type")
-                        or r.get("condition_sql"),
-                        "Confidence": r.get("confidence"),
-                        "Status": ITEM_STATUS.get(str(r.get("status")), r.get("status")),
-                    }
-                    for r in rows
-                ]
-            )
-            _table(df, hide_index=True)
-        if stt["state"] in ("done", "failed", "not_started") and m.can_run_jobs():
-            label = "Propose for this project" if stt["state"] == "not_started" else "Propose again"
-            if st.button(label, key=f"repropose_{pid}", icon=":material/play_arrow:") and _guard(
-                m.propose_project, pid
-            ):
-                st.rerun()
-
-    live = m.propose_status(pid)["state"] in ("queued", "running")
-    st.fragment(body, run_every=5 if live else None)()
 
 
 # --- guided flows (D-062) -----------------------------------------------------------------------------
@@ -3793,6 +3539,8 @@ def _row_filter_form(m: AppModel, pid: str) -> None:
 
 
 def mapping_workbench() -> None:
+    from gaia.ui import build
+
     m = _model()
     head = _header("Mapping", "Describe the table you need. Gaia works out how to fill it from your sources.")
     every = m.mapping_projects()
@@ -3812,6 +3560,8 @@ def mapping_workbench() -> None:
             ss["np_open"] = True
             ss["wizard_mapping"] = 0
     pid: str | None = None
+    if (made := ss.pop("np_made", None)) in names_by_id:
+        ss["map_project"] = made
     if projects:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
@@ -3833,248 +3583,48 @@ def mapping_workbench() -> None:
             icon=":material/warning:",
         )
 
-    def project() -> None:
-        _why(
-            "Name the target table, say what one row means, list its columns, and pick the source tables. "
-            "Gaia uses this to propose where each column comes from. Nothing is created in your schemas yet."
-        )
-        if not m.can_create_mapping_project():
-            st.info("Engineers and admins create mapping projects." if not projects else "")
-            if projects:
-                st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
-            return
-        if not projects:
-            _new_mapping_project(m)
-            return
-        st.markdown("**Projects:** " + ", ".join(p["name"] for p in projects))
-        if not ss.get("np_open"):
-            row = st.container(horizontal=True, gap="small", horizontal_alignment="distribute")
-            left = row.container(horizontal=True, gap="small")
-            if left.button("New mapping project", icon=":material/add:"):
-                _clear_project_form()
-                ss["np_open"] = True
-                st.rerun()
-            if pid and left.button("Edit this project", icon=":material/edit:"):
-                _load_project_form(m, pid)
-                ss["np_open"] = True
-                st.rerun()
-            if pid:
-                with row.popover("Archive this project", icon=":material/archive:"):
-                    st.caption(
-                        "Its waiting proposals are rejected (you can reopen them) and jobs skip it. "
-                        "Tables Gaia already created stay as they are."
-                    )
-                    if (
-                        st.button("Archive", key="np_archive", type="primary")
-                        and _guard(m.set_project_archived, pid, True) is not None
-                    ):
-                        _run().clear()
-                        st.rerun()
-            _archived_projects(m)
-            return
-        with st.container(border=True):
-            if ss.get("np_editing"):
-                st.info(f"Editing **{ss['np_editing']}**. Saving updates the project and proposes again.")
-            _new_mapping_project(m)
-            if st.button("Cancel", key="np_cancel"):
-                ss["np_open"] = False
-                _clear_project_form()
-                st.rerun()
-
-    def propose() -> None:
-        _why(
-            "Gaia proposes a source and transform for every target column, and how to join the source tables."
-        )
-        if pid:
-            _impact(m, pid)
-            _propose_progress(m, pid)
-        else:
-            st.info("Create a project first.")
-
     def review() -> None:
         from gaia.ui.workbench import mapping_review
 
         if not pid:
-            with st.container(key="panel_map_none"):
-                st.markdown("Create a project first.")
+            build.none_yet("review", "No project yet", "Describe the table you need first.")
             return
         mapping_review(m, pid, "wiz_map", others=m.mapping_waiting_elsewhere(pid))
-
-    def code() -> None:
-        _why(
-            "Once mappings and joins are approved, Gaia writes the transform code and checks it: row counts, "
-            "required columns, types and unique keys. If a check fails, Gaia tries to fix the mapping behind it and "
-            "sends you the changed mapping to approve."
-        )
-        fixes = [r for p in projects for r in m.code_fixes(p["project_id"])]
-        if fixes:
-            st.info(
-                "Gaia changed "
-                + ", ".join(f"**{r['target_entity']}.{r['target_column']}**" for r in fixes)
-                + " so the code passes its checks. Approve the change below; the code is then written again.",
-                icon=":material/auto_fix_high:",
-            )
-            _review_list(m, ["mapping"], "wiz_codefix")
-        _job_step(m, "gaia-map-codegen", "Generate code")
-        if pid and m.can_run_jobs():
-            with _more():
-                if st.button(f"Generate code for {names_by_id.get(pid, 'this project')} only"):
-                    _guard(m.generate_code, pid)
-
-    def build() -> None:
-        _why(
-            "Read the generated code and approve it. Only then does Gaia create the table. Code is approved one table "
-            "at a time, never in bulk."
-        )
-        _review_list(m, ["map_artifact"], "wiz_build")
-        for p in projects:
-            for art in m.mapping_workbench(p["project_id"])["artifacts"]:
-                with st.expander(
-                    f"{art['target_entity']} → {art['target_object']} · {ITEM_STATUS.get(str(art['status']), art['status'])}"
-                ):
-                    rep = json.loads(art.get("validation_report_json") or "{}")
-                    if ask := (rep.get("repair") or {}).get("question"):
-                        st.info(
-                            f"Gaia couldn't fix the failed check on its own. {ask}", icon=":material/help:"
-                        )
-                    _reconciliation(rep)
-                    st.code(art.get("code") or "", language="python")
-        if pid:
-            _mapping_document(m, pid, names_by_id.get(pid, "mapping"))
 
     _wizard(
         "mapping",
         m.steps("mapping", project=pid),
-        {"project": project, "propose": propose, "review": review, "code": code, "build": build},
+        {
+            "project": lambda: build.mapping_target(m, pid, projects),
+            "propose": lambda: build.mapping_propose(m, pid),
+            "review": review,
+            "code": lambda: build.mapping_code(m, pid),
+            "build": lambda: build.mapping_build(m, pid, names_by_id.get(str(pid), "mapping")),
+        },
         right=head,
-        open_=frozenset({"review"}),
+        open_=frozenset({"project", "propose", "review", "code", "build"}),
     )
 
 
 # KPIs -------------------------------------------------------------------------------------------------------
 def kpi_library() -> None:
+    from gaia.ui import build
+
     m = _model()
     head = _header("KPIs", "One agreed definition for every KPI.")
     _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
-
-    def find() -> None:
-        _why(
-            "Gaia finds KPIs in query history, dashboards and reports, and groups the different ways people "
-            "calculate the same one, like revenue by order date versus invoice date."
-        )
-        _job_step(m, "gaia-kpi-discover", "Find KPIs")
-
-    def choose() -> None:
-        _why(
-            "For each KPI, compare the versions side by side and certify the official one. Pick several to keep "
-            "them as separate, clearly named KPIs."
-        )
-        if not lib["candidates"]:
-            st.success("Nothing is waiting for you here.", icon=":material/task_alt:")
-        for cand in lib["candidates"]:
-            _certify(m, cand)
-        if lib["turned_down"]:
-            with st.expander(f"Turned down ({len(lib['turned_down'])})"):
-                for cand in lib["turned_down"]:
-                    c = st.columns([4, 1], vertical_alignment="center")
-                    c[0].markdown(
-                        f"**{html.escape(str(cand['kpi_name']))}** · {html.escape(str(cand.get('review_note') or ''))}"
-                    )
-                    if (
-                        c[1].button("Reopen", key=f"kcreo_{cand['candidate_id']}")
-                        and _guard(m.reopen_item, "kpi_candidate", str(cand["candidate_id"]), "reopened")
-                        is not None
-                    ):
-                        _run().clear()
-                        st.rerun()
-
-    def library() -> None:
-        _why("Certified KPIs, published to the catalog as metric views so every tool uses the same numbers.")
-        _review_list(m, ["kpi"], "wiz_kpi")
-        _new_kpi(m)
-        live = [k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")]
-        if not live:
-            st.caption("No certified KPIs yet.")
-        for k in live:
-            _library_kpi(m, k, lib["publishing"]["views"].get(str(k["source_asset"]), ""))
-        gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
-        if gone:
-            with st.expander(f"Retired or removed ({len(gone)})"):
-                for k in gone:
-                    c = st.columns([4, 1], vertical_alignment="center")
-                    c[0].markdown(f"**{k['name']}** · {k.get('review_note') or ''}")
-                    if (
-                        c[1].button("Reopen", key=f"kreo_{k['kpi_id']}")
-                        and _guard(m.reopen_item, "kpi", str(k["kpi_id"]), "reopened from the KPI library")
-                        is not None
-                    ):
-                        _run().clear()
-                        st.rerun()
-
-    def publish() -> None:
-        pub = lib["publishing"]
-        _why(
-            "A certified KPI becomes a measure in a metric view in the catalog, so Databricks SQL, dashboards "
-            "and Genie all use the same calculation."
-            + (
-                " Gaia publishes on its own a few minutes after you certify."
-                if pub["mode"] == "auto_on_approve"
-                else " Publishing is manual here: press Publish now when you're ready."
-            )
-        )
-        if pub["blocked"]:
-            st.error(pub["blocked"], icon=":material/block:")
-        a, b, c = st.columns(3)
-        a.metric("Waiting to publish", len(pub["waiting"]))
-        b.metric("Published", len(pub["published"]))
-        c.metric("Couldn't publish", len(pub["failed"]))
-
-        def rows(ks: list[dict[str, Any]], extra: str | None = None) -> pd.DataFrame:
-            return pd.DataFrame(
-                [
-                    {
-                        "Name": k["name"],
-                        "Metric view": pub["views"].get(str(k["source_asset"]), ""),
-                        "Certified (UTC)": _when(k.get("certified_at"), suffix=False),
-                        **(
-                            {
-                                extra: k.get("publish_error")
-                                if extra == "Why"
-                                else _when(k.get("published_at"))
-                            }
-                            if extra
-                            else {}
-                        ),
-                    }
-                    for k in ks
-                ]
-            )
-
-        if pub["failed"]:
-            st.markdown("**Couldn't publish**")
-            for k in pub["failed"]:
-                _failed_kpi(m, k, pub["views"].get(str(k["source_asset"]), ""))
-        if pub["waiting"]:
-            st.markdown("**Waiting to publish**")
-            _table(rows(pub["waiting"]), hide_index=True)
-        if not pub["blocked"]:
-            _job_step(
-                m,
-                PUBLISH_JOB,
-                "Publish now",
-                "Publishes everything approved: KPIs, column meanings and built tables. It takes a few minutes; "
-                "press Refresh to see the result.",
-            )
-        if pub["published"]:
-            st.markdown("**Published**")
-            _table(rows(pub["published"], "Published"), hide_index=True)
-
     _wizard(
         "semantics",
         m.steps("semantics"),
-        {"find": find, "choose": choose, "library": library, "publish": publish},
+        {
+            "find": lambda: build.kpi_find(m, lib),
+            "choose": lambda: build.kpi_choose(m, lib),
+            "library": lambda: build.kpi_list(m, lib),
+            "publish": lambda: build.kpi_publish(m, lib),
+        },
         right=head,
+        open_=frozenset({"find", "choose", "library", "publish"}),
     )
 
 
@@ -4326,67 +3876,12 @@ def _control_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def governance_screen() -> None:
+    from gaia.ui import control
+
     m = _model()
     head = _header("Governance", "Who can see which data. Gaia proposes, your security people decide.")
     _from_goal("Governance", "governance")
     gov = m.governance()
-    cfg = gov["cfg"]
-    tags = cfg.protect_with == "policy_tags"
-
-    def who() -> None:
-        _why(
-            "Changes here decide who can see data, so only people with the <b>security</b> role approve them, one "
-            "at a time, and never their own. Gaia admins can't approve them unless they have that role too."
-        )
-        rows = [
-            ("Who approves", ", ".join(gov["approvers"]), "Settings → People → Roles, role security"),
-            ("Who sees real values", ", ".join(gov["sees_values"]), "Settings → Modules → Governance"),
-            (
-                "How columns are protected",
-                f"The tag {cfg.policy_tag_key}, for your own access policies"
-                if tags
-                else "A mask on each column",
-                "",
-            ),
-        ]
-        if not tags:
-            rows.append(("Mask functions are kept in", cfg.policy_schema, "Settings → Modules → Governance"))
-        for label, value, where in rows:
-            st.markdown(f"**{label}:** {value or f'not set yet ({where})'}")
-        if not gov["approvers"]:
-            st.warning("Nobody can approve access changes yet. An admin gives the security role to a group.")
-        st.caption(
-            "Gaia's jobs also need MANAGE on your tables. An admin downloads the script in Settings → Advanced → Grants."
-        )
-
-    def find() -> None:
-        _why(
-            "Gaia looks for sensitive columns that everyone with access can read, groups that are too broad, and "
-            "tables with the wrong owner. It proposes a change for each and changes nothing itself."
-        )
-        _job_step(m, "gaia-gov-scan", "Check who can see data", allowed=m.can_approve_access())
-        scan = gov["scan"]
-        if not scan:
-            return
-        a, b, c = st.columns(3)
-        a.metric("Tables checked", scan.get("tables", 0))
-        b.metric("Sensitive columns", scan.get("sensitive_columns", 0))
-        c.metric("Already protected", scan.get("protected_columns", 0))
-        inherited = scan.get("inherited_access") or []
-        if inherited:
-            with st.expander(f"Broad access Gaia can't change ({len(inherited)})"):
-                st.caption(
-                    "These groups get access from the schema or catalog, so taking it away on one table does "
-                    "nothing. Your Databricks admin changes it there."
-                )
-                _table(_df(inherited, ["asset", "group", "privilege", "from"]), hide_index=True)
-        if scan.get("skipped"):
-            with st.expander(f"Left as they are ({sum(scan['skipped'].values())})"):
-                for why, n in scan["skipped"].items():
-                    st.markdown(f"- {why} ({n})")
-        if scan.get("errors"):
-            with st.expander(f"Couldn't check ({len(scan['errors'])})"):
-                st.code("\n".join(scan["errors"]), language=None)
 
     def review() -> None:
         from gaia.ui.workbench import access_review
@@ -4404,43 +3899,17 @@ def governance_screen() -> None:
                         _open_item("gov_control", str(r["control_id"]))
         _propose_control(m, gov)
 
-    def watch() -> None:
-        _why(
-            "Every day Gaia checks that these are still in place. If someone changes one in Databricks, it asks "
-            "the approver whether to put it back."
-        )
-        a, b, c = st.columns(3)
-        a.metric("In place", len(gov["in_place"]))
-        b.metric("Being applied", len(gov["applying"]))
-        c.metric("Changed outside Gaia", len(gov["drifted"]))
-        for r in [*gov["applying"], *gov["drifted"]]:
-            if r.get("publish_error"):
-                st.error(f"{r['title']} in {_short(r['asset_id'])}: {_err(str(r['publish_error']))}")
-        if gov["applying"]:
-            _job_step(m, "gaia-gov-apply", "Apply approved changes", allowed=m.can_approve_access())
-        if gov["in_place"]:
-            _table(_control_rows(gov["in_place"]), hide_index=True)
-            _open_picker(
-                m,
-                "gov_control",
-                gov["in_place"],
-                "control_id",
-                lambda r: f"{r['title']} in {_short(r['asset_id'])}",
-                "gv_open",
-            )
-        else:
-            st.caption("Nothing is in place yet.")
-        st.caption(
-            "Turning this module off leaves masks, filters and access as they are. Never delete the schema that "
-            "holds the mask functions: tables that use them can't be read without it."
-        )
-
     _wizard(
         "governance",
         m.steps("governance"),
-        {"who": who, "find": find, "review": review, "watch": watch},
+        {
+            "who": lambda: control.governance_who(m, gov),
+            "find": lambda: control.governance_find(m, gov),
+            "review": review,
+            "watch": lambda: control.governance_keep(m, gov),
+        },
         right=head,
-        open_=frozenset({"review"}),
+        open_=frozenset({"who", "find", "review", "watch"}),
     )
 
 
@@ -4627,153 +4096,6 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
             ):
                 _run().clear()
                 st.rerun()
-
-
-KPI_STATUS = {
-    "approved": "Certified · publishing",
-    "published": "Published",
-    "drifted": "Changed outside Gaia",
-}
-
-
-def _library_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
-    dims = m.kpi_dims(k)
-    cols = m.kpi_columns(str(k["source_asset"])) if dims else {}
-    status = KPI_STATUS.get(str(k["status"]), str(k["status"]).capitalize())
-    if k.get("publish_error"):
-        status = "Couldn't publish (see Publish)"
-    with st.container(border=True):
-        st.markdown(
-            f"<div class='gaia-card-title'>{k['name']}</div>"
-            f"<div class='gaia-card-sub'>{status} &nbsp;·&nbsp; {view or _short(k['source_asset'])}"
-            f" &nbsp;·&nbsp; v{k['version']} &nbsp;·&nbsp; owner {k.get('owner') or '—'}</div>"
-            f"<div class='gaia-card-main'>{k.get('business_definition') or ''}</div>"
-            f"<div class='gaia-card-meta'><span class='gaia-raw'>{k['expression_sql']}</span>"
-            + (f"<span>by {', '.join(cols.get(d, d) for d in dims)}</span>" if dims else "")
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        with st.expander("Edit or retire"):
-            edit, retire = st.tabs(["Edit", "Retire"])
-            with edit:
-                st.caption("Saving makes a new version and publishes it again. The metric view follows.")
-                _kpi_form(m, k, "edit", "Save changes")
-            with retire:
-                st.caption(RETIRE_EFFECT["kpi"])
-                why = st.text_input("Why", key=f"kret_{k['kpi_id']}")
-                if (
-                    st.button("Retire KPI", key=f"kretb_{k['kpi_id']}", disabled=not why.strip())
-                    and _guard(m.retire_item, "kpi", str(k["kpi_id"]), why) is not None
-                ):
-                    _run().clear()
-                    st.rerun()
-
-
-def _certify(m: AppModel, cand: dict[str, Any]) -> None:
-    from gaia.services.semantics.decide import KPIChoice
-
-    with st.container(border=True):
-        st.markdown(
-            f"**{cand['kpi_name']}** <span class='gaia-meta'>· {_short(cand.get('source_asset'))}</span>",
-            unsafe_allow_html=True,
-        )
-        if cand.get("unfinished"):
-            st.warning(
-                "This was approved, but no version was certified, so there is no KPI to publish yet. "
-                "Pick the version below and press Certify.",
-                icon=":material/info:",
-            )
-        st.write(cand.get("diff_summary") or "")
-        variants = json.loads(cand.get("variants_json") or "[]")
-        _table(
-            pd.DataFrame(
-                [
-                    {
-                        "Version": v.get("variant_id"),
-                        "Calculation": v.get("expression"),
-                        "Dated by": v.get("time_column"),
-                        "Filters": ", ".join(v.get("filters") or []),
-                        "Used in queries": v.get("usage_count"),
-                        "People using it": v.get("users"),
-                    }
-                    for v in variants
-                ]
-            ),
-            hide_index=True,
-        )
-        ids = [str(v["variant_id"]) for v in variants if v.get("variant_id")]
-        chosen = st.multiselect(
-            "Certify which versions (pick several to keep them apart)",
-            ids,
-            default=[cand.get("recommended_variant")] if cand.get("recommended_variant") in ids else [],
-            key=f"v_{cand['candidate_id']}",
-        )
-        st.caption(
-            f"Gaia recommends {cand.get('recommended_variant')}: {cand.get('proposed_definition') or ''}"
-        )
-        choices = []
-        for v in chosen:
-            name = st.text_input(
-                f"Name for {v}",
-                cand["kpi_name"] if len(chosen) == 1 else "",
-                key=f"n_{cand['candidate_id']}_{v}",
-            )
-            definition = st.text_area(f"Definition for {v}", "", key=f"d_{cand['candidate_id']}_{v}")
-            if name:
-                choices.append(KPIChoice(name=name, variant=v, definition=definition or None))
-        c = button_row(f"certify_{cand['candidate_id']}")
-        if c.button(
-            "Certify", key=f"c_{cand['candidate_id']}", type="primary", disabled=not choices
-        ) and _guard(m.certify, cand["candidate_id"], choices):
-            _done("Certified.")
-        if not cand.get("unfinished"):
-            with c.popover("Not a KPI"):
-                reason = st.text_input(
-                    "Why not?", key=f"nk_{cand['candidate_id']}", placeholder="e.g. a one-off analysis query"
-                )
-                if st.button("Remove it", key=f"nkb_{cand['candidate_id']}"):
-                    if not reason.strip():
-                        st.error("Say why, so others know.")
-                    elif _guard(m.reject, "kpi_candidate", cand["candidate_id"], reason):
-                        _done("Removed. Reopen it under Choose if you change your mind.")
-
-
-def _new_kpi(m: AppModel) -> None:
-    """A KPI Gaia didn't find: written by hand, checked against the table, then certified by its owner."""
-    tables = m.kpi_tables()
-    if not tables:
-        return
-    with st.expander("Add a KPI by hand", icon=":material/add_chart:"):
-        st.caption(
-            "For a KPI Gaia didn't find in query history. Gaia checks the calculation runs on the table. "
-            "It waits for the table's business owner; someone other than you certifies it."
-        )
-        asset = st.selectbox("Table", tables, format_func=_short, key="nkpi_asset")
-        c = st.columns(2)
-        name = c[0].text_input("Name", key="nkpi_name", placeholder="e.g. Net revenue")
-        sql = c[1].text_input("Calculation", key="nkpi_sql", placeholder="e.g. SUM(net_amount)")
-        cols = m.kpi_columns(asset)
-        dims = st.multiselect(
-            "Slice it by (optional)", list(cols), format_func=lambda x: cols[x], key="nkpi_dims"
-        )
-        definition = st.text_area(
-            "What it means", key="nkpi_def", placeholder="Revenue after returns and discounts, by order date."
-        )
-        if st.button("Add KPI", type="primary", key="nkpi_go"):
-            missing = [
-                w
-                for w, v in (("a name", name), ("the calculation", sql), ("what it means", definition))
-                if not v.strip()
-            ]
-            if missing:
-                st.error("Add " + ", ".join(missing) + ".")
-                return
-            row = _guard(m.define_kpi, name, asset, sql, definition, dims)
-            if row is not None:
-                for k in ("nkpi_name", "nkpi_sql", "nkpi_dims", "nkpi_def"):
-                    st.session_state.pop(k, None)
-                _run().clear()
-                _done("Added. It waits for the business owner.")
 
 
 def _lines(text: str) -> list[str]:
@@ -6644,32 +5966,13 @@ def _pipe_request(m: AppModel, pid: str, kind: str, params: dict[str, Any], done
     )
 
 
-def _pipe_report(art: dict[str, Any] | None) -> None:
-    rep = json.loads((art or {}).get("validation_report_json") or "{}")
-    est = json.loads((art or {}).get("cost_estimate_json") or "{}")
-    if not rep and not est:
-        st.caption("Not tested yet.")
-        return
-    a, b, c = st.columns(3)
-    a.metric("Dev check", "Passed" if rep.get("ok") else "Not passed" if rep else "-")
-    if rep.get("first_run"):
-        b.metric("First run", str(rep["first_run"].get("state", "-")).capitalize())
-    if est:
-        c.metric(
-            "Estimated cost",
-            f"${float(est.get('monthly_estimate') or 0):,.0f}/mo",
-            help=f"Cap ${float(est.get('monthly_cap') or 0):,.0f}/mo. {est.get('basis') or ''}",
-        )
-    _issues([str(x) for x in rep.get("errors", [])])
-    for line in rep.get("reconciliation", []):
-        st.caption(f"Reconciliation: {line}")
-
-
 def pipelines_screen() -> None:
+    from gaia.ui import control
+
     m = _model()
     head = _header(
         "Pipelines",
-        "Turn approved mappings into production pipelines, with your quality rules checked on every load.",
+        "Turn approved mappings into pipelines that run in production.",
     )
     goal = _from_goal("Pipelines", "pipelines")
     pls = m.pipelines()
@@ -6678,6 +5981,8 @@ def pipelines_screen() -> None:
         names = {p["pipeline_id"]: f"{p.get('subject_area') or p['name']}  ({p['name']})" for p in pls}
         if goal["_fresh"] and goal.get("pipeline") in names:
             st.session_state["pipe_pick"] = goal["pipeline"]
+        if (nxt := st.session_state.pop("pipe_next", None)) in names:
+            st.session_state["pipe_pick"] = nxt
         if st.session_state.get("pipe_pick") not in names:
             st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
         pid = head.selectbox(
@@ -6689,295 +5994,19 @@ def pipelines_screen() -> None:
             label_visibility="collapsed",
         )
     d = m.pipeline(pid) if pid else None
-    art = d["artifact"] if d else None
-    approved = bool(art and art.get("status") in DONE)
-
-    def need_pipeline() -> bool:
-        if not d:
-            st.info("Draft pipelines first (step 1).", icon=":material/info:")
-        return d is not None
-
-    def build() -> None:
-        _why(
-            "Gaia turns approved mappings into pipeline code: one pipeline per subject area, from the targets' "
-            "business domain. Approved quality rules become checks on every load. Nothing is deployed yet."
-        )
-        _job_step(m, "gaia-pipe-draft", "Draft pipelines")
-        if not d:
-            return
-        st.markdown("**Where the data comes from**")
-        st.caption(
-            "Sources already in Unity Catalog are read directly; file drops load through Auto Loader. "
-            "Anything else needs a landing table first."
-        )
-        df = _df(d["sources"], ["asset_id", "ingestion_path", "landing_table", "status"])
-        if not df.empty:
-            df["asset_id"] = df["asset_id"].map(_short)
-            df["ingestion_path"] = df["ingestion_path"].map(lambda v: INGEST_LABEL.get(str(v), v))
-        _table(df, empty="No sources recorded for this pipeline.")
-        _review_list(m, ["pipeline_source"], "wiz_psrc")
-
-    def review() -> None:
-        if not need_pipeline():
-            return
-        assert d is not None and pid is not None
-        _why(
-            "Read what changed, check the rules applied on every load and the schedule, then approve the code. "
-            "Breaking changes (a removed column, a new key, history rules) need the business owner first."
-        )
-        if art:
-            st.markdown(
-                f"**Code v{art.get('pipeline_version')}** · "
-                f"{CHANGE_LABEL.get(str(art.get('change_class') or 'new'), art.get('change_class'))} · "
-                f"{ITEM_STATUS.get(str(art.get('status')), str(art.get('status')))}"
-            )
-            for r in json.loads(art.get("change_reasons_json") or "[]"):
-                st.caption(f"• {r}")
-        diff_tab, code_tab, checks_tab, sched_tab = st.tabs(
-            ["What changed", "Code", "Checks", "Schedule and cost"]
-        )
-        code = m.pipeline_code(pid)
-        if code["withheld"]:
-            st.info(code["withheld"], icon=":material/visibility_off:")
-        with diff_tab:
-            _diff_view(code["diff"])
-        with code_tab:
-            _files_view(m, pid, code["files"], key=pid)
-        with checks_tab:
-            st.caption(
-                "Rows that break an error-level rule are kept aside in a quarantine table by default, so data "
-                "keeps flowing and nothing slips through quietly. Change the action on any check before approving."
-            )
-            _review_list(m, ["pipeline_expectation"], "wiz_pexp")
-            df = _df(
-                d["expectations"], ["dataset", "expectation_name", "expectation_sql", "action", "status"]
-            )
-            if not df.empty:
-                df["action"] = df["action"].map(lambda v: PIPE_ACTION.get(str(v), v))
-            _table(df, empty="No checks on this pipeline.")
-        with sched_tab:
-            row = d["row"]
-            a, b = st.columns(2)
-            a.metric("Schedule", str(row.get("schedule") or "-"), help=str(row.get("timezone") or ""))
-            b.metric("Cost alert", f"${float(row.get('monthly_cost_alert') or 0):,.0f}/mo")
-            st.caption("Alerts at 80% and 100% of the monthly cap. Gaia never stops a pipeline over cost.")
-            _review_list(m, ["pipeline"], "wiz_pset")
-            _pipe_report(art)
-        if art and art.get("status") in WAITING:
-            with st.container(key=f"g-inset-approve_{pid}"):
-                st.markdown('<div class="gaia-cardtitle">Approve this code</div>', unsafe_allow_html=True)
-                note = st.text_input("Note (optional)", key=f"pnote_{pid}", width=560)
-                reason = st.text_input("Reason to reject", key=f"preason_{pid}", width=560)
-                row = st.container(horizontal=True, gap="small")
-                if row.button(
-                    "Approve code", key=f"papprove_{pid}", type="primary", icon=":material/check:"
-                ) and _guard(m.approve, "pipeline_artifact", art["artifact_id"], note=note or None):
-                    _done("Approved. Test it in dev next.")
-                if row.button("Reject", key=f"preject_{pid}", disabled=not reason.strip()) and _guard(
-                    m.reject, "pipeline_artifact", art["artifact_id"], reason
-                ):
-                    _done("Rejected.")
-
-    def dev() -> None:
-        if not need_pipeline():
-            return
-        assert d is not None and pid is not None
-        _why(
-            "First a check that writes nothing: Gaia deploys the definition to dev, validates it and estimates "
-            "the cost. Once the code is approved, deploy it to dev and run it once; Gaia reconciles row counts."
-        )
-        row = st.container(horizontal=True, gap="small", vertical_alignment="center")
-        _pipe_job(m, "gaia-pipe-validate", "Test without writing data", pid, primary=not approved, where=row)
-        _pipe_job(
-            m,
-            "gaia-pipe-deploy",
-            "Deploy to dev and run",
-            pid,
-            disabled=not approved,
-            help="Approve the code first.",
-            primary=approved,
-            where=row,
-        )
-        if row.button("Refresh", key=f"pref_dev_{pid}", icon=":material/refresh:", type="tertiary"):
-            st.rerun()
-        if not m.can_run_jobs():
-            st.info("An engineer or admin tests and deploys pipelines.")
-        _pipe_report(art)
-        ref = d["deployed"].get("dev")
-        if ref:
-            same = art is not None and ref.code_hash == art.get("code_hash")
-            st.caption(
-                f"In dev: {'this version' if same else 'an older version'} (workspace pipeline {ref.platform_id})."
-            )
-
-    def release() -> None:
-        if not need_pipeline():
-            return
-        assert d is not None and pid is not None
-        _why(DEPLOY_MODE.get(d["mode"], ""))
-        ref = d["deployed"].get("dev")
-        ready = approved and ref is not None and art is not None and ref.code_hash == art.get("code_hash")
-        if m.can_run_jobs():
-            with st.container(key=f"g-inset-promote_{pid}"):
-                st.markdown('<div class="gaia-cardtitle">Promote to production</div>', unsafe_allow_html=True)
-                if not ready:
-                    st.caption("Approve the code and run this version in dev first.")
-                note = st.text_input("Note for the release (optional)", key=f"prnote_{pid}", width=560)
-                label = (
-                    "Approve and deploy to prod"
-                    if d["mode"] == "gaia"
-                    else "Approve and open the pull request"
-                )
-                if st.button(label, key=f"promote_{pid}", type="primary", disabled=not ready):
-                    _pipe_request(
-                        m, pid, "promote", {"note": note}, "Promotion approved. Gaia is carrying it out."
-                    )
-        rows = d["deployments"]
-        df = _df(rows, ["env", "result", "release_state", "pr_url", "deployed_by", "deployed_at"])
-        _table(
-            df,
-            empty="Not deployed anywhere yet.",
-            column_config={"pr_url": st.column_config.LinkColumn("Pull request")},
-        )
-        if any(r.get("pr_url") and r.get("release_state") in ("pending", "merged") for r in rows):
-            _pipe_job(m, "gaia-pipe-release", "Check the pull request now", pid)
-            st.caption("Gaia also checks it on a schedule.")
-
-    def watch() -> None:
-        if not need_pipeline():
-            return
-        assert d is not None and pid is not None
-        _why(
-            "Every run comes back into Gaia: rows loaded, rows kept aside, check results, cost and failures."
-        )
-        if d["paused"]:
-            st.warning(
-                "Paused: a source column this pipeline reads is gone. Approve the remap in Mapping, approve the "
-                "regenerated code, then resume.",
-                icon=":material/pause_circle:",
-            )
-            if m.can_run_jobs() and st.button("Resume the schedule", key=f"unpause_{pid}", type="primary"):
-                _pipe_request(m, pid, "unpause", {}, "Resuming once the source check passes.")
-        if button_row(f"pref_{pid}").button("Refresh", key=f"pref_w_{pid}", icon=":material/refresh:"):
-            st.rerun()
-        st.markdown("**Runs**")
-        runs = d["runs"]
-        df = _df(
-            runs,
-            [
-                "env",
-                "state",
-                "started_at",
-                "duration_s",
-                "rows_upserted",
-                "rows_quarantined",
-                "rows_dropped",
-                "cost_estimate",
-                "error",
-            ],
-        )
-        if not df.empty:
-            df["state"] = df["state"].map(lambda v: str(v).capitalize())
-            df["duration_s"] = pd.to_numeric(df["duration_s"], errors="coerce").map(
-                lambda v: "" if pd.isna(v) else f"{v / 60:.1f} min" if v >= 60 else f"{v:.0f} s"
-            )
-            df["cost_estimate"] = pd.to_numeric(df["cost_estimate"], errors="coerce").map(
-                lambda v: "" if pd.isna(v) else f"${v:,.2f}"
-            )
-            df = df.rename(
-                columns={
-                    "duration_s": "duration",
-                    "rows_upserted": "rows_loaded",
-                    "rows_quarantined": "rows_kept_aside",
-                }
-            )
-        _table(df, empty="No runs collected yet. Runs are collected every 6 hours, or from the Jobs screen.")
-        st.markdown("**Incidents**")
-        if not d["incidents"]:
-            st.caption("No incidents.")
-        for inc in d["incidents"]:
-            label = INCIDENT_STATUS.get(str(inc["status"]), str(inc["status"]).capitalize())
-            with st.expander(f"{label} · {inc.get('summary') or inc['kind']}"):
-                st.write(f"Likely cause: {inc.get('likely_cause') or '-'}")
-                st.write(f"What to do: {inc.get('suggested_action') or '-'}")
-                row = button_row(f"pinc_{inc['incident_id']}")
-                for nxt in INCIDENT_NEXT.get(str(inc["status"]), []):
-                    if _incident_action(m, row, inc, nxt, f"pinc_{inc['incident_id']}_{nxt}"):
-                        st.rerun()
-        if d["drift"]:
-            st.markdown("**Changed outside Gaia**")
-            for ev in d["drift"]:
-                env = str(ev["entity_id"]).rsplit("@", 1)[-1]
-                with st.container(border=True):
-                    st.markdown(f"Someone edited the code running in **{env}**.")
-                    if m.can_run_jobs():
-                        row = button_row(f"drift_{ev['drift_id']}")
-                        git_prod = env == "prod" and d["mode"] == "git"
-                        if row.button(
-                            "Restore the approved code",
-                            key=f"restore_{ev['drift_id']}",
-                            disabled=git_prod,
-                            help="In git mode, revert the change in your repository." if git_prod else None,
-                        ):
-                            _pipe_request(m, pid, "restore", {"drift_id": ev["drift_id"]}, "Restoring.")
-                        if row.button("Keep the edit", key=f"keep_{ev['drift_id']}"):
-                            _pipe_request(m, pid, "keep", {"drift_id": ev["drift_id"]}, "Keeping the edit.")
-        _full_refresh(m, pid, d)
-        if d["requests"]:
-            st.markdown("**Approved actions**")
-            df = _df(d["requests"], ["kind", "requested_by", "requested_at", "status", "result"])
-            if not df.empty:
-                df["kind"] = df["kind"].map(lambda v: str(v).replace("_", " ").capitalize())
-                df["status"] = df["status"].map(lambda v: REQUEST_STATE.get(str(v), v))
-            _table(df)
-
     _wizard(
         "pipelines",
         m.steps("pipelines"),
-        {"build": build, "review": review, "dev": dev, "release": release, "watch": watch},
+        {
+            "build": lambda: control.pipes_draft(m, pls, pid),
+            "review": lambda: control.pipes_review(m, d, pid),
+            "dev": lambda: control.pipes_test(m, pls, pid),
+            "release": lambda: control.pipes_release(m, pls, pid),
+            "watch": lambda: control.pipes_watch(m, pls, pid),
+        },
         right=head,
+        open_=frozenset({"build", "review", "dev", "release", "watch"}),
     )
-
-
-def _full_refresh(m: AppModel, pid: str, d: dict[str, Any]) -> None:
-    tables = [
-        r for r in d["datasets"] if r.get("kind") not in ("temp_view",) and r.get("layer") != "validation"
-    ]
-    if not tables or not (m.can_run_jobs() or m.can_approve_history_loss()):
-        return
-    with st.expander("Full refresh (rebuild tables from scratch)"):
-        st.caption(
-            "Gaia never does this on its own. Tables that keep history lose anything the sources no longer hold, "
-            "so they also need the business owner's approval, from a second person."
-        )
-        locked = {str(r["dataset"]) for r in tables if not r.get("resettable")}
-        pick = st.multiselect(
-            "Tables",
-            [str(r["dataset"]) for r in tables],
-            format_func=lambda n: n + ("  (keeps history)" if n in locked else ""),
-            key=f"fr_pick_{pid}",
-        )
-        env = st.radio("Where", ["dev", "prod"], horizontal=True, key=f"fr_env_{pid}")
-        note = st.text_input("Why", key=f"fr_note_{pid}")
-        row = button_row(f"fr_{pid}")
-        losing = sorted(set(pick) & locked)
-        if (
-            losing
-            and m.can_approve_history_loss()
-            and row.button(f"Accept losing history in {len(losing)} table(s)", key=f"fr_owner_{pid}")
-            and _guard(m.approve_refresh_history, pid, losing, note)
-        ):
-            _done("Recorded. An engineer can run the refresh now.")
-        if m.can_run_jobs() and row.button(
-            "Run the full refresh", key=f"fr_run_{pid}", type="primary", disabled=not pick or not note.strip()
-        ):
-            _pipe_request(
-                m,
-                pid,
-                "full_refresh",
-                {"datasets": pick, "env": env, "note": note},
-                "Full refresh requested.",
-            )
 
 
 def _masking_card(m: AppModel) -> None:

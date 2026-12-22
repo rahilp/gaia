@@ -692,6 +692,7 @@ READ_ACTIONS = frozenset(
         "download_pipeline_bundle",
         "download_rules",
         "download_text",
+        "download_mapping_code",
         "drift_for",
         "evidence_pack",
         "glossary",
@@ -2418,6 +2419,19 @@ class AppModel:
             what=what, fmt=fmt, file_name=file_name, content=text, items_=[], includes_values=False
         )
 
+    def download_mapping_code(self, artifact_id: str) -> bytes:
+        """The generated code as this person may see it: values in it stay hidden without the right to see them."""
+        d = self.item("map_artifact", artifact_id)
+        code = str(d["row"].get("code") or "")
+        return self._export(
+            what="mapping_code",
+            fmt="py",
+            file_name=f"{d['row'].get('target_entity')}.py",
+            content=code,
+            items_=[{"type": "map_artifact", "id": artifact_id, "version": d["row"].get("version")}],
+            includes_values=not d.get("code_withheld") and has_code_literals(code),
+        )
+
     def download_rules(self, asset: str, include_proposed: bool = False) -> bytes:
         self._require_values([asset], "asset", asset)
         text = self._export_rules(asset, include_proposed)
@@ -3313,11 +3327,14 @@ class AppModel:
             runs = len(s.select("gaia_pipeline_runs", limit=1)) if s.table_exists("gaia_pipeline_runs") else 0
             return [
                 Step(
-                    "build", "Draft pipelines", bool(pls), f"{len(pls)} pipelines" if pls else "Not run yet"
+                    "build",
+                    "Draft pipelines",
+                    bool(pls),
+                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}" if pls else "Not run yet",
                 ),
                 Step(
                     "review",
-                    "Review code and checks",
+                    "Review code",
                     bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
                     f"{waiting} waiting",
                 ),
@@ -3326,7 +3343,7 @@ class AppModel:
                 ),
                 Step(
                     "release",
-                    "Release to production",
+                    "Release",
                     bool(pls) and released == len(pls),
                     f"{released} released",
                 ),
@@ -3341,7 +3358,7 @@ class AppModel:
                 Step("find", "Find KPIs", found, f"{cand['total']} KPIs found" if found else "Not run yet"),
                 Step(
                     "choose",
-                    "Choose official versions",
+                    "Choose versions",
                     found and cand["waiting"] == 0,
                     f"{cand['waiting']} waiting",
                 ),
@@ -3421,11 +3438,16 @@ class AppModel:
             "sees_values": self._clear_groups(),
             "approvers": self.access_approvers(),
             "scan": _loads(last[0].get("stats_json"), {}) if last else None,
+            "waiting": [r for r in rows if r["status"] in WAITING],
             "applying": [r for r in rows if r["status"] == "approved"],
             "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
             "removed": [r for r in rows if r["status"] == "published" and r["operation"] == "remove"],
             "rejected": [r for r in rows if r["status"] == "rejected"],
             "drifted": [r for r in rows if r["status"] == "drifted"],
+            # changed outside Gaia, with a proposal to put it back
+            "changed": [
+                r for r in rows if r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:")
+            ],
         }
 
     def _clear_groups(self) -> list[str]:

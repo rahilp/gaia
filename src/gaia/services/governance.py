@@ -674,7 +674,7 @@ def _scan_table(
                 policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
             )
         else:
-            c = mask(g, st.asset_id, name, gov.default_strategy(category, dtype))
+            c = mask(g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles))
             draft(c, why, evidence, 0.9 if sure else 0.7)
     stats.sensitive_columns += n_sensitive
     if open_columns and cfg.broad_groups:
