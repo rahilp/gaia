@@ -1,0 +1,173 @@
+"""D-166: primary keys and relationships are worked out from the data, approved by people, then declared."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from test_core_e2e import ENGINEER, run_core
+
+from gaia.domain import Actor, AssetRef
+from gaia.jobs.core import job_drift, job_infer, job_publish
+from gaia.services import items
+from gaia.services.publish import auto_publish_hook
+from gaia.services.review import PermissionDenied, ReviewService
+from gaia.services.table_keys import fk_id, pk_id
+from gaia.ui.model import AppModel
+
+MBR, ADDR = "gaia_demo.crm.mbr_mstr", "gaia_demo.crm.mbr_addr"
+CUST, LOC = "gaia_demo.erp.cust", "gaia_demo.erp.loc"
+HDR, DTL = "gaia_demo.pos.txn_hdr", "gaia_demo.pos.txn_dtl"
+HDR_LOC = fk_id(HDR, ["LOC_NO"], LOC)
+
+
+@pytest.fixture()
+def core(gaia_local):
+    run_core(gaia_local)
+    return gaia_local
+
+
+def _review(g) -> ReviewService:
+    return ReviewService(g.store, on_approved=auto_publish_hook(g))
+
+
+def _key(g, key_id: str) -> dict:
+    return items.get_current(g.store, "table_key", key_id)
+
+
+def _approve(g, key_id: str, **kw) -> dict:
+    _review(g).approve("table_key", key_id, ENGINEER, **kw)
+    return _key(g, key_id)
+
+
+def _platform_ops(g) -> list[str]:
+    rows = g.store.select(
+        "gaia_audit_log", {"entity_type": "table_key", "outcome": "done"}, order_by="event_at"
+    )
+    return [str(r["action"]) for r in rows if str(r["action"]).startswith("platform:")]
+
+
+def test_proposals_match_the_data(core) -> None:
+    g = core
+    rows = {r["key_id"]: r for r in g.store.select("gaia_table_keys", {"is_current": True})}
+    assert set(rows) == {
+        *(pk_id(t) for t in (MBR, ADDR, CUST, LOC, HDR, DTL)),
+        fk_id(MBR, ["CUST_NO"], CUST),
+        HDR_LOC,
+    }
+    assert json.loads(rows[pk_id(DTL)]["columns_json"]) == ["TXN_ID", "LN_NO"]  # one column isn't enough
+    # the demo's planted blanks and repeats are found, and said in words
+    assert "10 rows have no value" in rows[pk_id(MBR)]["rationale"]
+    assert "40 rows repeat" in rows[pk_id(HDR)]["rationale"]
+    assert rows[pk_id(LOC)]["rationale"] is None
+    assert json.loads(rows[HDR_LOC]["checks_json"])["orphan_rows"] == 80
+    queue = ReviewService(g.store).queue(module="core")
+    assert sum(r["item_type"] == "table_key" for r in queue) == len(rows)
+
+
+def test_unchanged_tables_are_not_counted_again(core, monkeypatch) -> None:
+    g = core
+    from gaia.services import table_keys
+
+    def boom(*a, **k):
+        raise AssertionError("counted again")
+
+    monkeypatch.setattr(table_keys, "check_primary", boom)
+    monkeypatch.setattr(table_keys, "check_foreign", boom)
+    again = job_infer(g)
+    assert (again.keys_proposed, again.relationships_proposed) == (0, 0) and not again.errors
+
+
+def test_a_key_the_data_contradicts_cannot_be_approved(core) -> None:
+    g = core
+    with pytest.raises(ValueError, match="40 rows repeat"):
+        _approve(g, pk_id(HDR))
+    # other columns weren't counted yet, so they're counted at publish, and refused there
+    cur = _approve(g, pk_id(HDR), edits={"columns_json": '["LOC_NO"]'})
+    assert cur["status"] == "approved" and "can't be the primary key yet" in cur["publish_error"]
+    with pytest.raises(ValueError, match="List the key columns"):
+        _approve(g, pk_id(MBR), edits={"columns_json": "MBR_ID"})
+    assert g.collector.primary_key(AssetRef.parse(HDR)) == [] and not _platform_ops(g)
+
+
+def test_approving_declares_the_key_then_the_relationship(core) -> None:
+    g = core
+    waiting = _approve(g, HDR_LOC)
+    assert waiting["status"] == "approved" and "Waiting for loc's primary key" in waiting["publish_error"]
+    assert g.collector.foreign_keys(AssetRef.parse(HDR)) == []
+    done = _approve(g, pk_id(LOC))
+    assert done["status"] == "published" and json.loads(done["not_null_set_json"]) == ["LOC_NO"]
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == ["LOC_NO"]
+    # the relationship that waited follows on its own
+    assert _key(g, HDR_LOC)["status"] == "published" and _key(g, HDR_LOC)["publish_error"] is None
+    ((_, cols, ref, ref_cols),) = g.collector.foreign_keys(AssetRef.parse(HDR))
+    assert (cols, ref, ref_cols) == (["LOC_NO"], LOC, ["LOC_NO"])
+    assert _platform_ops(g) == ["platform:add_primary_key", "platform:add_foreign_key"]
+    assert job_publish(g).published == 0
+
+
+def test_retiring_takes_it_off_again(core) -> None:
+    g = core
+    _approve(g, HDR_LOC)
+    _approve(g, pk_id(LOC))
+    review = _review(g)
+    review.retire("table_key", pk_id(LOC), ENGINEER, reason="wrong")
+    stats = job_publish(g)  # the relationship still points at it: nothing cascades
+    assert stats.withdrawn == 0 and "still references" in stats.errors[0]
+    review.retire("table_key", HDR_LOC, ENGINEER, reason="wrong")
+    assert job_publish(g).withdrawn == 2
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == []
+    assert not g.publisher.platform.is_not_null(f"{LOC}.LOC_NO")  # blanks are accepted again
+    assert job_publish(g).withdrawn == 0
+
+
+def test_a_customer_key_is_kept(core) -> None:
+    g = core
+    g.publisher.platform.primary_keys[CUST.lower()] = ["CUST_NO"]
+    cur = _approve(g, pk_id(CUST))
+    assert cur["status"] == "approved" and "already declares a primary key" in cur["publish_error"]
+    # and relationships may point at it
+    assert _approve(g, fk_id(MBR, ["CUST_NO"], CUST))["status"] == "published"
+
+
+def test_a_key_that_disappears_goes_back_to_review(core) -> None:
+    g = core
+    _approve(g, pk_id(LOC))
+    assert job_drift(g).drifted == 0
+    g.publisher.platform.drop_constraint(LOC, "gaia_pk_loc")
+    assert pk_id(LOC) in job_drift(g).events
+    cur = _key(g, pk_id(LOC))
+    assert cur["status"] == "proposed" and "no longer on the table" in cur["evidence_json"]
+    assert _approve(g, pk_id(LOC))["status"] == "published"
+    g.publisher.platform.drop_constraint(LOC, "gaia_pk_loc")
+    job_drift(g)
+    _review(g).reject("table_key", pk_id(LOC), ENGINEER, reason="leave it off")
+    job_publish(g)
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == []
+
+
+def test_a_refused_write_is_explained_and_retried(core, monkeypatch) -> None:
+    g = core
+
+    def refuse(*a):
+        raise RuntimeError("PERMISSION_DENIED: needs MANAGE")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(g.publisher, "add_primary_key", refuse)
+        cur = _approve(g, pk_id(LOC))
+    assert cur["status"] == "approved" and "PERMISSION_DENIED" in cur["publish_error"]
+    assert json.loads(cur["not_null_set_json"]) == ["LOC_NO"]  # known, so a retirement can undo it
+    assert job_publish(g).published == 1
+    assert json.loads(_key(g, pk_id(LOC))["not_null_set_json"]) == ["LOC_NO"]
+
+
+def test_settings_roles_and_bulk(core) -> None:
+    g = core
+    with pytest.raises(PermissionDenied):
+        _review(g).approve("table_key", pk_id(LOC), Actor(name="someone@x.example"))
+    assert _review(g).bulk_approve("table_key", [pk_id(LOC)], ENGINEER).approved == []
+    detail = AppModel(g, ENGINEER).item("table_key", pk_id(HDR))
+    assert detail["key"]["columns"] == ["TXN_ID"] and "40 rows" in detail["key"]["problem"]
+    g.cfg.keys.write_to_catalog = False
+    assert _approve(g, pk_id(LOC))["status"] == "approved"
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == []

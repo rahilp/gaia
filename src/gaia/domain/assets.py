@@ -58,6 +58,7 @@ class TableSchema(BaseModel):
     comment: str | None = None
     owner: str | None = None
     tags: dict[str, str] = Field(default_factory=dict)
+    table_type: str | None = None  # MANAGED, VIEW, STREAMING_TABLE, ...; None when the platform doesn't say
 
     def schema_hash(self) -> str:
         payload = [(c.name.lower(), c.data_type.lower()) for c in self.columns]

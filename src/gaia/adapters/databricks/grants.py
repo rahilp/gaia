@@ -89,6 +89,15 @@ def grant_script(
         "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
         "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
     ]
+    if cfg.keys.write_to_catalog:
+        lines += [
+            "--    Declaring approved primary keys and relationships needs more than MODIFY: Gaia's jobs must own",
+            "--    the table or have MANAGE on it. MANAGE also lets them grant access and drop the table, so it is",
+            "--    left commented out. Uncomment it, or run Gaia's jobs as the tables' owner; without either, an",
+            "--    approved key stays in Gaia with the reason. Turn this off in Settings, Keys and relationships.",
+            *[f"-- GRANT MANAGE ON CATALOG {quote_name(cat)} TO {sp};" for cat in catalogs],
+            *[f"-- GRANT MANAGE ON SCHEMA {quote_name(cat, sch)} TO {sp};" for cat, sch in schemas],
+        ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
     for cat in catalogs:
         lines += [

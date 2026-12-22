@@ -161,6 +161,27 @@ as the table comment. If the table already has a comment someone else wrote (for
 Explorer), Gaia keeps it and the description stays in Gaia, unless an admin allows replacing it. Retiring a
 published description puts back the comment that was there before.
 
+### Keys and relationships
+
+With the column meanings, Gaia works out each table's **primary key** (the column or columns that identify one
+row) and its **relationships** (a column that points to another table's key). It uses the meanings, joins in query
+history and approved mapping joins, then counts the rows. No AI model is asked and only counts are kept.
+
+They wait in the **Review queue** and in **Review meanings**, one at a time. Each card shows what the data says:
+
+- A primary key with blank or repeated values, or on an empty table, can't be approved. Fix the data, then run
+  the draft again.
+- A relationship shows how many rows point to nothing. You can still approve it: Unity Catalog doesn't check it.
+- A relationship can only be written once the other table has its primary key, so approve that one too.
+
+Once approved, Gaia adds the key in Unity Catalog, where Catalog Explorer and Genie can use it.
+**Publishing a primary key also makes its columns NOT NULL, so a later load with a blank key fails.** Unity Catalog
+does not stop repeated values. A key someone else declared is never replaced. Retiring a published key removes it
+and lets the columns be blank again if Gaia was the one that changed that.
+
+An admin can turn off the proposals, or the writing to Unity Catalog, in **Settings → Review & publishing → Keys and
+relationships**.
+
 ## Reviewing one item
 
 **Details** (or **Review item**) shows everything about one proposal:
