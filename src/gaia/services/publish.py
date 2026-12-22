@@ -78,6 +78,7 @@ class PublishStats:
     blocked_by_drift: int = 0
     withdrawn: int = 0
     kept_existing: int = 0  # comments someone else wrote, left alone (D-140, D-142)
+    fixes_found: int = 0  # failed KPIs with a fix waiting for the owner (D-164)
     errors: list[str] = field(default_factory=list)
 
 

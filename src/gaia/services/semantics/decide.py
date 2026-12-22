@@ -266,6 +266,7 @@ def fix_kpi(
         "published_at": None,
         "published_hash": None,
         "publish_error": None,
+        **items.existing(g.store, "gaia_kpis", {"publish_fix_json": None}),
     }
     new = items.add_version(
         g.store,
