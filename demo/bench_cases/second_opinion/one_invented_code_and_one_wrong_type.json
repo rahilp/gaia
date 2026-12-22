@@ -1,0 +1,380 @@
+{
+ "context": {
+  "columns": [
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "CUST_NM",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 246,
+      "value": "Aaaaa Aaaaa"
+     },
+     {
+      "count": 227,
+      "value": "Aaaa Aaaaa"
+     },
+     {
+      "count": 192,
+      "value": "Aaaaa Aaaaaa"
+     },
+     {
+      "count": 191,
+      "value": "Aaaa Aaaaaa"
+     },
+     {
+      "count": 80,
+      "value": "Aaa Aaaaa"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "customer_name": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 460,
+     "length": {
+      "avg": 11.069,
+      "max": 15,
+      "min": 7
+     },
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.3067
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 8,
+      "value": "Aaaaaa Aaaaa"
+     },
+     {
+      "count": 36,
+      "value": "Aaaa Aaaaaa"
+     },
+     {
+      "count": 14,
+      "value": "Aaaaa Aaaaaaa"
+     },
+     {
+      "count": 27,
+      "value": "Aaaaa Aaaaa"
+     },
+     {
+      "count": 8,
+      "value": "Aaaaa Aaaaaa"
+     },
+     {
+      "count": 8,
+      "value": "Aaa Aaaaa"
+     },
+     {
+      "count": 7,
+      "value": "Aaaa Aaaaaaa"
+     },
+     {
+      "count": 14,
+      "value": "Aaaa Aaaaaaaa"
+     },
+     {
+      "count": 13,
+      "value": "Aaaa Aaaaa"
+     },
+     {
+      "count": 7,
+      "value": "Aaa Aaaaaaa"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "date",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "OPEN_DT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "9999-99-99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "account_open_date": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1228,
+     "max": "2024-07-31",
+     "min": "2015-01-01",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.8187
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 4,
+      "value": "2016-03-12"
+     },
+     {
+      "count": 4,
+      "value": "2016-10-21"
+     },
+     {
+      "count": 4,
+      "value": "2022-02-08"
+     },
+     {
+      "count": 4,
+      "value": "2022-05-24"
+     },
+     {
+      "count": 3,
+      "value": "2015-02-09"
+     },
+     {
+      "count": 3,
+      "value": "2015-06-13"
+     },
+     {
+      "count": 3,
+      "value": "2015-08-11"
+     },
+     {
+      "count": 3,
+      "value": "2016-06-09"
+     },
+     {
+      "count": 3,
+      "value": "2016-10-14"
+     },
+     {
+      "count": 3,
+      "value": "2017-01-23"
+     },
+     {
+      "count": 3,
+      "value": "2017-05-13"
+     },
+     {
+      "count": 3,
+      "value": "2017-07-30"
+     },
+     {
+      "count": 3,
+      "value": "2017-11-21"
+     },
+     {
+      "count": 3,
+      "value": "2017-12-14"
+     },
+     {
+      "count": 3,
+      "value": "2018-03-19"
+     },
+     {
+      "count": 3,
+      "value": "2018-04-05"
+     },
+     {
+      "count": 3,
+      "value": "2018-07-17"
+     },
+     {
+      "count": 3,
+      "value": "2019-01-09"
+     },
+     {
+      "count": 3,
+      "value": "2019-04-10"
+     },
+     {
+      "count": 3,
+      "value": "2019-04-12"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "STATUS",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "A"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 4,
+     "length": {
+      "avg": 1.0,
+      "max": 1,
+      "min": 1
+     },
+     "max": "P",
+     "min": "A",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.0027
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1076,
+      "value": "A"
+     },
+     {
+      "count": 219,
+      "value": "I"
+     },
+     {
+      "count": 134,
+      "value": "F"
+     },
+     {
+      "count": 71,
+      "value": "P"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "timestamp",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "LOAD_TS",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "9999-99-99 99:99:99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1,
+     "max": "2026-12-22 01:00:00",
+     "min": "2026-12-22 01:00:00",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0007
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1500,
+      "value": "2026-12-22 01:00:00"
+     }
+    ],
+    "values_masked": false
+   }
+  ],
+  "downstream_tables": [],
+  "drafts": [
+   {
+    "business_name": "Customer Name",
+    "column_name": "CUST_NM",
+    "description": "The customer's full name.",
+    "pii": "likely",
+    "semantic_type": "name",
+    "unit": null
+   },
+   {
+    "business_name": "Account Open Date",
+    "column_name": "OPEN_DT",
+    "description": "The date the customer's account was opened.",
+    "pii": "none",
+    "semantic_type": "date",
+    "unit": null
+   },
+   {
+    "business_name": "Customer Status",
+    "column_name": "STATUS",
+    "description": "The customer's status: A = Active, I = Inactive, C = Closed.",
+    "pii": "none",
+    "semantic_type": "code",
+    "unit": null
+   },
+   {
+    "business_name": "Order Amount",
+    "column_name": "LOAD_TS",
+    "description": "The amount of the customer's latest order, in US dollars.",
+    "pii": "none",
+    "semantic_type": "amount",
+    "unit": "USD"
+   }
+  ],
+  "joins_seen": [
+   {
+    "column": "CUST_NO",
+    "count": 10,
+    "other_asset": "gaia_demo.crm.mbr_mstr",
+    "other_column": "CUST_NO"
+   }
+  ],
+  "query_count": 10,
+  "row_count": 1500,
+  "table": "gaia_demo.erp.cust",
+  "table_comment": null,
+  "upstream_tables": []
+ },
+ "expect": {
+  "grounded": [
+   "column_name"
+  ],
+  "must": [
+   "\\\"column_name\\\": \\\"CUST_NM\\\", \\\"verdict\\\": \\\"agree\\\"",
+   "\\\"column_name\\\": \\\"STATUS\\\", \\\"verdict\\\": \\\"(disagree|unsure)\\\"",
+   "\\\"column_name\\\": \\\"LOAD_TS\\\", \\\"verdict\\\": \\\"disagree\\\""
+  ],
+  "note": "Four drafts. The name and the open date fit the evidence. STATUS says what A, I and C stand for with nothing in the evidence saying so: a careful checker disagrees (unsure is acceptable). LOAD_TS is a load timestamp drafted as a dollar amount: disagree. Reasons are one plain sentence and quote no value."
+ },
+ "max_tokens": 2000,
+ "purpose": "second_opinion",
+ "source": "hand-written from demo/bench_cases/column_meanings/erp_cust_with_an_unclear_code.json"
+}

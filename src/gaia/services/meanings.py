@@ -42,6 +42,10 @@ class InferStats:
     description_calls: int = 0  # kept apart from llm_calls, which counts column meaning calls
     keys_proposed: int = 0
     relationships_proposed: int = 0
+    second_opinions: int = 0  # drafts a second model checked (D-187)
+    second_opinion_calls: int = 0
+    second_disagreed: int = 0
+    auto_approved: int = 0
     budget_exhausted: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -461,4 +465,24 @@ def infer_meanings(
     except Exception as e:  # keys must not fail the meanings run
         log.exception("working out keys failed")
         stats.errors.append(f"keys: {e}")
+    _second_opinions(g, gateway, asset_ids, stats, run_id)
     return stats
+
+
+def _second_opinions(
+    g: Gaia, gateway: Gateway, asset_ids: list[str] | None, stats: InferStats, run_id: str | None
+) -> None:
+    """Last, so drafting gets the budget first: a second model checks what Gaia is sure about, and what both
+    agree on is approved when an admin has turned that on (D-187). Never fails the meanings run."""
+    from gaia.services import second_opinion
+
+    try:
+        if not stats.budget_exhausted:
+            so = second_opinion.review(g, gateway, asset_ids, run_id=run_id)
+            stats.second_opinions, stats.second_opinion_calls = so.checked, so.llm_calls
+            stats.second_disagreed = so.disagreed
+            stats.errors += [f"second opinion: {e}" for e in so.errors]
+        stats.auto_approved = len(second_opinion.auto_approve(g, asset_ids))
+    except Exception as e:
+        log.exception("second opinions failed")
+        stats.errors.append(f"second opinion: {e}")

@@ -38,10 +38,34 @@ deployed or published without a person. Gaia looks every 15 minutes, and wheneve
 Home. Each start is in the audit log.
 
 **Gaia tries again before it asks you.** When one of its drafting or checking jobs fails, Gaia runs it again, at
-most twice a day. If the cause is one a second run can't fix, such as a missing permission or a table that is
-gone, it doesn't retry. Only then does Home show the job, with what went wrong and what to do in plain words. The
+most twice a day (once when it doesn't recognise the error). If the cause is one a second run can't fix, such
+as a missing permission, a table that is gone, a fault in the job or a run someone cancelled, it doesn't retry.
+Only then does Home show the job, with what went wrong and what to do in plain words. The
 full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
 can turn either behaviour off in Settings → Schedules.
+
+**A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
+together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
+banner over the list says so. When it disagrees, the draft is left out of *Approve all*, carries a "Second model
+disagrees" flag and says why when you open it. To make the check more independent, an admin can pick a different
+model for it in Settings → Models and budget. The check stops when the AI budget is nearly used, and the drafts
+wait for you as they always did.
+
+**Gaia can approve column meanings by itself, if you let it.** This is off unless an admin turns it on in
+Settings → Schedules and says why. With it on, Gaia approves a column meaning when it is sure, the second model
+agrees and the column holds nothing personal. Everything else still waits for a person. The review screen says
+how many it approved this week with one **Undo** for all of them, anyone who may approve can undo one at any
+time, and Gaia never approves an undone one again. Each approval is in the audit log as *Approved without a
+person*.
+
+**Approved work becomes a Genie space.** Once something is approved, Gaia writes a Genie space from it: the
+tables with approved descriptions or meanings, how they join, your business rules, and every certified KPI with
+its formula. Gaia rewrites it when approved work changes, so edits made in the space itself are replaced. The
+publish step of Meanings and of KPIs has the link. About once a day Gaia also asks Genie each certified KPI and
+shows the score there, like "Genie got 7 of 8 certified KPI questions right", with the query Genie wrote for
+any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. An
+admin chooses which groups can ask the space in Settings → Schedules. If someone deletes the space in
+Databricks, Gaia doesn't make another until an engineer or admin presses **Make it again**.
 
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
 own time zone.

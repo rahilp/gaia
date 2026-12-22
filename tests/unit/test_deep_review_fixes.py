@@ -1,4 +1,4 @@
-"""Fixes from the deep review of security, generated code and the audit trail (D-188). No Spark needed.
+"""Fixes from the deep review of security, generated code and the audit trail (D-191). No Spark needed.
 
 Each test names the behaviour it protects: SQL typed at approval, code whose checks failed, the publish sweep,
 retired business rules, the exported notebook, values put into generated SQL, the sensitive flag of a mapped

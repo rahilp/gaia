@@ -1,0 +1,9 @@
+target: product
+description: "One row per item the company sells."
+columns:
+  - { name: sku,             type: string, required: true, business_key: true, description: "Item number as eight digits with leading zeros, the way the web shop writes it" }
+  - { name: product_name,    type: string, required: true, description: "Item description" }
+  - { name: department_name, type: string, description: "Name of the department" }
+  - { name: unit_cost,       type: double, description: "Unit cost in dollars" }
+  - { name: list_price,      type: double, description: "Retail price in dollars" }
+  - { name: product_status,  type: string, description: "active, discontinued, seasonal" }

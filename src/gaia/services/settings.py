@@ -159,6 +159,10 @@ FIELD_NOTE_REQUIRED: dict[tuple[str, str], tuple[Any, str]] = {
         False,
         "Say why one engineer may promote their own code. It goes in the audit log.",
     ),
+    ("review", "auto_approve"): (
+        True,
+        "Say why Gaia may approve column meanings without a person. It goes in the audit log.",
+    ),
 }
 
 

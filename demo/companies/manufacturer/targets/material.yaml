@@ -1,0 +1,9 @@
+target: material
+description: "One row per material in use. Materials marked for deletion are left out."
+columns:
+  - { name: material_number, type: string, required: true, business_key: true, description: "Material number" }
+  - { name: material_type,   type: string, description: "finished product, semifinished product, raw material, operating supplies" }
+  - { name: material_group,  type: string, description: "Material group" }
+  - { name: base_unit,       type: string, description: "Base unit of measure" }
+  - { name: gross_weight_kg, type: double, description: "Gross weight in kilograms" }
+  - { name: created_date,    type: date,   description: "Date the material was created" }

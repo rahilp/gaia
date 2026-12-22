@@ -1,0 +1,522 @@
+{
+ "purpose": "column_meanings",
+ "source": "tests/e2e/test_kpi_fix.py::test_a_failed_kpi_gets_a_tested_fix_the_owner_approves",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "CUST_NO",
+   "CD2",
+   "\\\"question_for_owner\\\": \\\"[^\\\"]"
+  ],
+  "grounded": [
+   "column_name"
+  ],
+  "note": "Seven columns, none invented. STATUS and CD2 are codes with no lookup: a good answer names the column, does not guess what A or R stands for, keeps confidence at 0.7 or lower and asks the owner.",
+  "must_not": [
+   "A ?= ?Active",
+   "stands for"
+  ]
+ },
+ "context": {
+  "columns": [
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "CUST_NO",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "A99999"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "customer_number": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1500,
+     "length": {
+      "avg": 6.0,
+      "max": 6,
+      "min": 6
+     },
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 1.0
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 20,
+      "value": "A99999"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "CUST_NM",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 246,
+      "value": "Aaaaa Aaaaa"
+     },
+     {
+      "count": 227,
+      "value": "Aaaa Aaaaa"
+     },
+     {
+      "count": 192,
+      "value": "Aaaaa Aaaaaa"
+     },
+     {
+      "count": 191,
+      "value": "Aaaa Aaaaaa"
+     },
+     {
+      "count": 80,
+      "value": "Aaa Aaaaa"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "customer_name": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 460,
+     "length": {
+      "avg": 11.069,
+      "max": 15,
+      "min": 7
+     },
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.3067
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 8,
+      "value": "Aaaaaa Aaaaa"
+     },
+     {
+      "count": 36,
+      "value": "Aaaa Aaaaaa"
+     },
+     {
+      "count": 14,
+      "value": "Aaaaa Aaaaaaa"
+     },
+     {
+      "count": 27,
+      "value": "Aaaaa Aaaaa"
+     },
+     {
+      "count": 8,
+      "value": "Aaaaa Aaaaaa"
+     },
+     {
+      "count": 8,
+      "value": "Aaa Aaaaa"
+     },
+     {
+      "count": 7,
+      "value": "Aaaa Aaaaaaa"
+     },
+     {
+      "count": 14,
+      "value": "Aaaa Aaaaaaaa"
+     },
+     {
+      "count": 13,
+      "value": "Aaaa Aaaaa"
+     },
+     {
+      "count": 7,
+      "value": "Aaa Aaaaaaa"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "REGION",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1220,
+      "value": "AA"
+     },
+     {
+      "count": 280,
+      "value": "A"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 5,
+     "length": {
+      "avg": 1.813,
+      "max": 2,
+      "min": 1
+     },
+     "max": "W",
+     "min": "MW",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.0033
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 307,
+      "value": "NE"
+     },
+     {
+      "count": 306,
+      "value": "MW"
+     },
+     {
+      "count": 304,
+      "value": "SE"
+     },
+     {
+      "count": 303,
+      "value": "SW"
+     },
+     {
+      "count": 280,
+      "value": "W"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "date",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "OPEN_DT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "9999-99-99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "account_open_date": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1228,
+     "max": "2024-07-31",
+     "min": "2015-01-01",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.8187
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 4,
+      "value": "2016-03-12"
+     },
+     {
+      "count": 4,
+      "value": "2016-10-21"
+     },
+     {
+      "count": 4,
+      "value": "2022-02-08"
+     },
+     {
+      "count": 4,
+      "value": "2022-05-24"
+     },
+     {
+      "count": 3,
+      "value": "2015-02-09"
+     },
+     {
+      "count": 3,
+      "value": "2015-06-13"
+     },
+     {
+      "count": 3,
+      "value": "2015-08-11"
+     },
+     {
+      "count": 3,
+      "value": "2016-06-09"
+     },
+     {
+      "count": 3,
+      "value": "2016-10-14"
+     },
+     {
+      "count": 3,
+      "value": "2017-01-23"
+     },
+     {
+      "count": 3,
+      "value": "2017-05-13"
+     },
+     {
+      "count": 3,
+      "value": "2017-07-30"
+     },
+     {
+      "count": 3,
+      "value": "2017-11-21"
+     },
+     {
+      "count": 3,
+      "value": "2017-12-14"
+     },
+     {
+      "count": 3,
+      "value": "2018-03-19"
+     },
+     {
+      "count": 3,
+      "value": "2018-04-05"
+     },
+     {
+      "count": 3,
+      "value": "2018-07-17"
+     },
+     {
+      "count": 3,
+      "value": "2019-01-09"
+     },
+     {
+      "count": 3,
+      "value": "2019-04-10"
+     },
+     {
+      "count": 3,
+      "value": "2019-04-12"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "STATUS",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "A"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 4,
+     "length": {
+      "avg": 1.0,
+      "max": 1,
+      "min": 1
+     },
+     "max": "P",
+     "min": "A",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.0027
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1076,
+      "value": "A"
+     },
+     {
+      "count": 219,
+      "value": "I"
+     },
+     {
+      "count": 134,
+      "value": "F"
+     },
+     {
+      "count": 71,
+      "value": "P"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "CD2",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "A"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 3,
+     "length": {
+      "avg": 1.0,
+      "max": 1,
+      "min": 1
+     },
+     "max": "X",
+     "min": "R",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.002
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1201,
+      "value": "R"
+     },
+     {
+      "count": 217,
+      "value": "W"
+     },
+     {
+      "count": 82,
+      "value": "X"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "timestamp",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "LOAD_TS",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 1500,
+      "value": "9999-99-99 99:99:99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1,
+     "max": "2026-12-22 01:00:00",
+     "min": "2026-12-22 01:00:00",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0007
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 1500,
+      "value": "2026-12-22 01:00:00"
+     }
+    ],
+    "values_masked": false
+   }
+  ],
+  "downstream_tables": [],
+  "joins_seen": [
+   {
+    "column": "CUST_NO",
+    "count": 10,
+    "other_asset": "gaia_demo.crm.mbr_mstr",
+    "other_column": "CUST_NO"
+   }
+  ],
+  "query_count": 10,
+  "row_count": 1500,
+  "table": "gaia_demo.erp.cust",
+  "table_comment": null,
+  "upstream_tables": []
+ }
+}

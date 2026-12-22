@@ -1,0 +1,91 @@
+{
+ "purpose": "kpi_differences",
+ "source": "tests/e2e/test_kpi_fix.py::test_a_failed_kpi_gets_a_tested_fix_the_owner_approves",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"recommended_variant\\\": \\\"v1\\\"",
+   "\\\"proposed_sql\\\": \\\"COUNT\\(DISTINCT MBR_ID\\)",
+   "Member Status",
+   "'F'|frozen"
+  ],
+  "grounded": [
+   "proposed_dimensions"
+  ],
+  "note": "Two versions differ only in whether status F counts. The more used one (A only, 15 of 23) is recommended. The calculation is an aggregate expression GAIA can run as a measure, not a whole query, and the summary uses business names.",
+  "must_not": [
+   "\\\"proposed_sql\\\": \\\"\\s*SELECT",
+   "\\\"diff_summary\\\": \\\"[^\\\"]*MBR_STS_CD"
+  ]
+ },
+ "context": {
+  "columns": {
+   "HM_LOC_NO": {
+    "business_name": "Home Location",
+    "description": "Reference to the Home Location that this member record belongs to.",
+    "semantic_type": "foreign_key",
+    "status": "proposed"
+   },
+   "MBR_ID": {
+    "business_name": "Member ID",
+    "description": "Unique identifier of the member record.",
+    "semantic_type": "identifier",
+    "status": "proposed"
+   },
+   "MBR_STS_CD": {
+    "business_name": "Member Status",
+    "description": "Coded value for member status.",
+    "semantic_type": "code",
+    "status": "proposed"
+   }
+  },
+  "kpi_name": "Active Members",
+  "source_asset": "gaia_demo.crm.mbr_mstr",
+  "variants": [
+   {
+    "examples": [
+     "SELECT COUNT(DISTINCT MBR_ID) AS active_members FROM gaia_demo.crm.mbr_mstr WHERE MBR_STS_CD = 'A'"
+    ],
+    "expression": "COUNT(DISTINCT MBR_ID)",
+    "filters": [
+     "MBR_STS_CD = 'A'"
+    ],
+    "grain": {},
+    "names": {
+     "active_members": 15
+    },
+    "sources": {
+     "query_history": 15
+    },
+    "sql": "COUNT(DISTINCT MBR_ID) FILTER (WHERE MBR_STS_CD = 'A')",
+    "time_column": null,
+    "usage_count": 15,
+    "users": 4,
+    "variant_id": "v1"
+   },
+   {
+    "examples": [
+     "SELECT m.HM_LOC_NO AS home_location, COUNT(DISTINCT m.MBR_ID) AS active_members FROM gaia_demo.crm.mbr_mstr m WHERE m.MBR_STS_CD IN ('A', 'F') GROUP BY m.HM_LOC_NO"
+    ],
+    "expression": "COUNT(DISTINCT MBR_ID)",
+    "filters": [
+     "MBR_STS_CD IN ('A', 'F')"
+    ],
+    "grain": {
+     "HM_LOC_NO": 8
+    },
+    "names": {
+     "active_members": 8
+    },
+    "sources": {
+     "query_history": 8
+    },
+    "sql": "COUNT(DISTINCT MBR_ID) FILTER (WHERE MBR_STS_CD IN ('A', 'F'))",
+    "time_column": null,
+    "usage_count": 8,
+    "users": 4,
+    "variant_id": "v2"
+   }
+  ]
+ }
+}

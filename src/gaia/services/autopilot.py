@@ -32,6 +32,8 @@ from gaia.services.container import Gaia
 log = logging.getLogger(__name__)
 
 START, RETRY, GAVE_UP = "auto_start", "auto_retry", "auto_gave_up"
+WAITED = "auto_waited"  # a start that didn't happen (not deployed, refused, skipped): tried again later
+SECOND_OPINION = "gaia-core-infer-meanings second opinion"  # the key of that one start
 JOB_NAME = "gaia-core-autopilot"  # the name its work is recorded under in gaia_runs
 PURPOSE = "job_failure"
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
@@ -39,6 +41,8 @@ WAITING = ("proposed", "needs_owner")
 ASSET_BATCH = 40  # tables per started run: a job parameter has a size limit
 RETRY_WINDOW = timedelta(hours=24)  # an older failure is left alone
 RETRY_PATIENCE = timedelta(hours=1)  # how long a started retry may take to show up as a run
+WAIT = timedelta(hours=6)  # how long a start that didn't happen is left alone before it is tried again
+UNKNOWN_RETRIES = 1  # an error Gaia doesn't recognise gets one more run, not the daily allowance
 
 # Recorded job -> the platform job it runs in (some are a task of another job).
 PLATFORM_JOB = {
@@ -65,7 +69,7 @@ RETRYABLE: dict[str, tuple[str, str]] = {
 }
 # The parameters of a failed run that are passed on when it is run again.
 RETRY_PARAMS = {
-    "gaia-core-infer-meanings": ("asset",),
+    "gaia-core-infer-meanings": ("asset", "force"),
     "gaia-dq-draft": ("asset",),
     "gaia-dq-run": ("asset",),
     "gaia-map-propose": ("project",),
@@ -77,7 +81,7 @@ RETRY_PARAMS = {
 # -- Why a job failed ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Diagnosis:
-    kind: str  # busy | permission | missing | model | budget | unknown
+    kind: str  # busy | budget | model | permission | missing | cancelled | fault | unknown
     cause: str
     next_step: str
     retry: bool  # running it again may work
@@ -126,6 +130,22 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         "Check the tables in Settings → Tables. Gaia picks the change up the next time it finds tables.",
         False,
     ),
+    (
+        "cancelled",
+        r"\bcancel+ed\b|\bCANCELED\b|\bCANCELLED\b",
+        "The run was cancelled.",
+        "Run it again from Jobs when you want it.",
+        False,
+    ),
+    (  # the same input gives the same error: a second run only spends compute and model calls
+        "fault",
+        r"PARSE_SYNTAX_ERROR|CAST_INVALID_INPUT|DATATYPE_MISMATCH|UNRESOLVED_ROUTINE|DIVIDE_BY_ZERO|"
+        r"\b(ValidationError|KeyError|TypeError|AttributeError|IndexError|AssertionError|ZeroDivisionError|"
+        r"NotImplementedError)\b",
+        "The job stopped on a fault that running it again won't fix.",
+        "An engineer opens Jobs to read the full error.",
+        False,
+    ),
 )
 _UNKNOWN = Diagnosis(
     "unknown",
@@ -165,6 +185,8 @@ def _explain(g: Gaia, job: str, error: str, tries: int, run_id: str | None) -> D
     }
     try:
         gateway = g.gateway(run_id=run_id, module="core")
+        if not gateway.room_for_extras():  # what is left of the budget goes to drafting (D-187)
+            return None
         got = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), JobFailureExplanation, max_tokens=400)
     except (AIFailed, BudgetExceeded) as e:
         log.info("no explanation for the failure of %s: %s", job, scrub_error(e, 200))
@@ -249,6 +271,15 @@ def due(g: Gaia) -> list[Due]:
             Due(f"gaia-core-discover scope v{v}", "gaia-core-discover", None, "the chosen tables changed")
         )
     describing = _running(g, "gaia-core-discover", "gaia-core-profile", "gaia-core-infer-meanings")
+    if cfg.review.second_opinion and not describing and _unchecked(g):
+        out.append(
+            Due(
+                SECOND_OPINION,
+                "gaia-core-infer-meanings",
+                None,
+                "drafts Gaia is sure about hadn't been checked by a second model",
+            )
+        )
     if "quality" in mods and not describing:
         described = {str(r["asset_id"]) for r in s.select("gaia_column_meanings", {"is_current": True})}
         ruled = {str(r["asset_id"]) for r in s.select("gaia_dq_rules")} if described else set()
@@ -299,6 +330,16 @@ def due(g: Gaia) -> list[Due]:
     return out
 
 
+def _unchecked(g: Gaia) -> bool:
+    """Drafts written before second opinions existed are checked once, by one run of the meanings job; later
+    drafts are checked in the run that writes them."""
+    from gaia.services import second_opinion
+
+    if any(str(r["entity_id"]) == SECOND_OPINION for r in _started(g)):
+        return False
+    return bool(second_opinion.unchecked(g))
+
+
 def _scope_changed(g: Gaia) -> int | None:
     """The version of the saved table choice, when it changed after tables were last looked for."""
     from gaia.services import settings as settings_svc
@@ -326,22 +367,59 @@ def _assets_tried(g: Gaia, job: str) -> set[str]:
     return out
 
 
+def _skipped(g: Gaia, run_id: str) -> bool:
+    """The platform refused to start this run (another run of the job was going)."""
+    try:
+        status = getattr(g.runtime, "run_status", None)
+        return bool(((status(str(run_id)) if callable(status) else None) or {}).get("skipped"))
+    except Exception:  # can't tell: the run was accepted, so take it as started
+        return False
+
+
+def _waiting(g: Gaia) -> set[str]:
+    """Starts that didn't happen in the last few hours: left alone for now, so a job that can't be started
+    isn't asked for, and a run isn't recorded for it, every 15 minutes."""
+    cutoff = items.now() - WAIT
+    rows = g.store.select("gaia_audit_log", {"entity_type": "job", "action": WAITED})
+    return {str(r["entity_id"]) for r in rows if (_when(r.get("event_at")) or cutoff) > cutoff}
+
+
+def _wait(g: Gaia, key: str, job: str, why: str, actor: str, actor_type: ActorType) -> None:
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=actor_type,
+        entity_type="job",
+        entity_id=key,
+        action=WAITED,
+        after={"job": job},
+        reason=f"Gaia didn't start {job}: {why}. It tries again in {int(WAIT.total_seconds() // 3600)} hours.",
+    )
+
+
 def start_due(g: Gaia, *, actor: str, actor_type: ActorType = ActorType.USER) -> list[str]:
     """Start each due job once. Returns the jobs started. A job that isn't deployed, or that the caller may
     not start, is skipped and tried again next time."""
     if not g.cfg.autopilot.enabled:
         return []
-    seen = {str(r["entity_id"]) for r in _started(g)}
+    seen = {str(r["entity_id"]) for r in _started(g)} | _waiting(g)
     started: list[str] = []
     for d in due(g):
-        if d.key in seen:
+        # One start of a job per pass, and none while it runs: the platform skips a second run of a job
+        # that takes one at a time, and a skipped start must not be remembered as done.
+        if d.key in seen or d.job in started or _running(g, d.job):
             continue
         try:
             run_id = g.runtime.trigger_job(d.job, d.params) if d.params else g.runtime.trigger_job(d.job)
+            why_not = None if run_id else "the job isn't deployed"
         except Exception as e:
             log.warning("couldn't start %s on its own: %s", d.job, scrub_error(e, 200))
-            continue
-        if not run_id:  # the job isn't deployed
+            run_id, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
+        if run_id and _skipped(g, run_id):
+            why_not = "Databricks skipped the run because another run of the job was going"
+        if why_not:
+            _wait(g, d.key, d.job, why_not, actor, actor_type)
+            seen.add(d.key)
             continue
         items.audit(
             g.store,
@@ -443,31 +521,42 @@ def retry_failed(
     done: list[dict[str, Any]] = []
     handled: set[str] = set()  # platform jobs handled in this pass: two failed tasks of one job, one retry
     now = items.now()
+    failed = {str(r["run_id"]): r for r in _latest_failures(g)}
+    waiting = _waiting(g)
     for job, note in sorted(notes(g).items()):
         target = PLATFORM_JOB.get(job, job)
-        if job not in RETRYABLE or note.state != "new" or target in handled:
+        run = failed.get(note.run_id)
+        if job not in RETRYABLE or note.state != "new" or target in handled or run is None:
             continue
         if note.at is None or now - note.at > RETRY_WINDOW or _running(g, target, job):
             continue
+        if f"retry {note.run_id}" in waiting:
+            continue
         handled.add(target)
-        run = next(r for r in _latest_failures(g) if str(r["run_id"]) == note.run_id)
         d = diagnose(run.get("error"))
-        again = d.retry and note.tries < cfg.max_retries_per_day
+        allowed = (
+            min(cfg.max_retries_per_day, UNKNOWN_RETRIES) if d.kind == "unknown" else cfg.max_retries_per_day
+        )
+        again = d.retry and note.tries < allowed
         after: dict[str, Any] = {"failed_run": note.run_id, "recorded_job": job, "kind": d.kind}
         if again:
             params = _retry_params(target, run)
             try:
                 started = g.runtime.trigger_job(target, params) if params else g.runtime.trigger_job(target)
+                why_not = None if started else "the job isn't deployed"
             except Exception as e:
                 log.warning("couldn't run %s again: %s", target, scrub_error(e, 200))
-                continue
-            if not started:  # not deployed: nothing to run again
+                started, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
+            if started and _skipped(g, started):
+                why_not = "Databricks skipped the run because another run of the job was going"
+            if why_not:
+                _wait(g, f"retry {note.run_id}", target, why_not, actor, actor_type)
                 continue
             after |= {"cause": d.cause, "next_step": d.next_step, "run_id": started, "source": d.source}
             if params:
                 after["params"] = params
         else:
-            if d.kind == "unknown":
+            if d.kind in ("unknown", "fault"):
                 d = _explain(g, job, str(run.get("error") or ""), note.tries, run_id) or d
             after |= {"cause": d.cause, "next_step": d.next_step, "source": d.source}
         items.audit(
@@ -493,7 +582,13 @@ def retry_failed(
 
 def _retry_params(job: str, run: dict[str, Any]) -> dict[str, str] | None:
     had = items.loads(run.get("parameters_json"), {}) or {}
-    keep = {k: str(had[k]) for k in RETRY_PARAMS.get(job, ()) if had.get(k)}
+    keep = {
+        k: str(had.get(k) or had[f"{k}_flag"])
+        for k in RETRY_PARAMS.get(job, ())
+        if had.get(k) or had.get(f"{k}_flag")
+    }
+    if str(keep.get("force", "")).lower() in ("", "false", "0", "none"):
+        keep.pop("force", None)  # only a forced run needs it said again: without it the retry does nothing
     return keep or None
 
 
@@ -513,6 +608,13 @@ def advance(
             out["retried" if d["did"] == "retried" else "gave_up"].append(d["job"])
     except Exception as e:
         log.warning("autopilot couldn't look at failed jobs: %s", scrub_error(e, 300))
+    try:  # no model call: what both models already agree on, once an admin turns approving on (D-187)
+        from gaia.services import second_opinion
+
+        if approved := second_opinion.auto_approve(g):
+            out["approved"] = len(approved)
+    except Exception as e:
+        log.warning("autopilot couldn't approve what both models agree on: %s", scrub_error(e, 300))
     return out
 
 
@@ -520,8 +622,13 @@ def has_work(g: Gaia) -> bool:
     """Whether a pass would do anything: the sweep records a run only then."""
     if not g.cfg.autopilot.enabled:
         return False
-    seen = {str(r["entity_id"]) for r in _started(g)}
-    if any(d.key not in seen for d in due(g)):
+    waiting = _waiting(g)
+    seen = {str(r["entity_id"]) for r in _started(g)} | waiting
+    if any(d.key not in seen and not _running(g, d.job) for d in due(g)):
+        return True
+    from gaia.services import second_opinion
+
+    if second_opinion.waiting_to_approve(g):
         return True
     if not g.cfg.autopilot.retry_failed_jobs:
         return False
@@ -531,6 +638,7 @@ def has_work(g: Gaia) -> bool:
         and n.job in RETRYABLE
         and n.at is not None
         and now - n.at <= RETRY_WINDOW
+        and f"retry {n.run_id}" not in waiting
         and not _running(g, PLATFORM_JOB.get(n.job, n.job), n.job)
         for n in notes(g).values()
     )

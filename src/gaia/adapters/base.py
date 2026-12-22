@@ -271,3 +271,32 @@ class GitOps(Protocol):
     def pull_request_state(self, url: str) -> tuple[str, str | None]: ...  # (open|merged|closed, merge sha)
 
     def files_at(self, ref: str, folder: str) -> dict[str, str]: ...  # path under folder -> text
+
+
+@runtime_checkable
+class GenieOps(Protocol):
+    """A Genie space written from approved work and scored with its benchmark questions (D-188). ``space`` is
+    the space's configuration as Databricks exports it (``serialized_space``, version 2)."""
+
+    def create(self, *, title: str, description: str, space: dict[str, Any], parent_path: str = "") -> str:
+        """Create the space and return its id."""
+        ...
+
+    def update(self, space_id: str, *, title: str, description: str, space: dict[str, Any]) -> bool:
+        """Replace the space's configuration. False when the space is gone (deleted or in the trash)."""
+        ...
+
+    def url(self, space_id: str) -> str: ...
+
+    def share(self, space_id: str, groups: list[str]) -> None:
+        """Let these groups ask the space questions. It adds to who can; it takes nobody's access away."""
+        ...
+
+    def start_check(self, space_id: str) -> str:
+        """Ask Genie every benchmark question in the space; returns the run's id. Doesn't wait."""
+        ...
+
+    def check(self, space_id: str, run_id: str) -> dict[str, Any]:
+        """``{"done": bool, "status", "questions", "correct", "needs_review", "results"}``. ``results`` (once
+        done) is one ``{"question", "verdict", "sql"}`` per question: Genie's SQL, never a result value."""
+        ...

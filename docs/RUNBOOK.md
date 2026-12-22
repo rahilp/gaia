@@ -180,6 +180,34 @@ setup jobs from the app.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
 
+## Upgrading to the Genie space (D-188)
+
+Deploy the new code and run `gaia-core-setup` (core migration 0016 adds `gaia_genie_spaces`). Until it has run,
+no space is made. After it, the 15-minute publish job writes one Genie space once something is approved, and
+rewrites it when approved work changes. It makes no model call of Gaia's own.
+
+- **What the job's principal needs.** To create a Genie space: the Databricks SQL entitlement, CAN USE on the
+  warehouse in `databricks.warehouse_id`, and SELECT on the tables in the space. Without them the write is
+  refused; the publish step shows the error and "Try again".
+- **Who can ask it.** Only the job's principal and workspace admins, until groups are named in Settings →
+  Schedules → "Groups that can ask it" (`genie.share_with`). It gives no access to data.
+- **Scoring.** At most once a day Gaia asks Genie each certified KPI (up to 10 questions) and keeps how many it
+  got right. Turn it off with "Score it with the certified KPIs" (`genie.check`).
+- **To have no space.** Turn off "Keep a Genie space written from approved work" before running setup. A space
+  that already exists stays as it is: delete it in Databricks. Gaia doesn't make another after a deletion until
+  someone presses "Make it again".
+- **What it did.** `SELECT * FROM gaia_audit_log WHERE action LIKE 'platform:genie%' OR action = 'genie_check'
+  ORDER BY event_at`, and the row in `gaia_genie_spaces`.
+
+## Upgrading to second opinions (D-187)
+
+Deploy the new code and run `gaia-core-setup` (core migration 0015 adds `gaia_second_opinions`). Until it has run,
+no second opinion is asked for and nothing is approved without a person; nothing else changes. After it, the
+next 15-minute pass starts `gaia-core-infer-meanings` once to check the drafts already waiting: one model call per
+table that has a draft at or above "sure". To skip that, turn off "Have a second model check what Gaia is sure
+about" in Settings → Schedules before running setup. `review.auto_approve` stays off until an admin turns it on.
+What Gaia approved by itself: `SELECT * FROM gaia_audit_log WHERE action = 'auto_approve' ORDER BY event_at`.
+
 ## Upgrading to keys and relationships (D-166)
 
 1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds

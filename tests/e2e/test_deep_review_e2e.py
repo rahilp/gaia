@@ -1,4 +1,4 @@
-"""Fixes from the deep review (D-188), end to end on the demo data with local Spark and the fake LLM.
+"""Fixes from the deep review (D-191), end to end on the demo data with local Spark and the fake LLM.
 
 SQL that people or a model wrote never reads outside its table, one rule that can't run doesn't hide the
 others, generated code can't be pointed at another table, and one unsafe formula stops the whole metric view.

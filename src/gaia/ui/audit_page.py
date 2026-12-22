@@ -121,6 +121,8 @@ VERB = {
     "auto_start": "Started",
     "auto_retry": "Ran again:",
     "auto_gave_up": "Stopped retrying",
+    "auto_waited": "Couldn't start yet:",
+    "auto_approve": "Approved without a person:",
     "setup": "Set up",
     "upgrade": "Updated",
     "uninstall": "Turned off",

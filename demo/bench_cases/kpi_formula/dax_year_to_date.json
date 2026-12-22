@@ -1,0 +1,33 @@
+{
+ "purpose": "kpi_formula",
+ "source": "written for the bench",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"supported\\\": false"
+  ],
+  "note": "Year to date depends on the report's date context and on a Date table that is not listed: not supported, with the reason."
+ },
+ "context": {
+  "name": "Revenue YTD",
+  "formula": "TOTALYTD(SUM(txn_hdr[AMT]), 'Date'[Date])",
+  "language": "dax",
+  "tables": [
+   "txn_hdr",
+   "Date"
+  ],
+  "columns": [
+   "TXN_ID",
+   "MBR_ID",
+   "LOC_NO",
+   "C_O_D",
+   "SHP_DT",
+   "INV_DT",
+   "AMT",
+   "TAX_AMT",
+   "RFND_AMT",
+   "PMT_TYP",
+   "LOAD_TS"
+  ]
+ }
+}

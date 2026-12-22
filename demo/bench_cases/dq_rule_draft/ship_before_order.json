@@ -1,0 +1,1265 @@
+{
+ "purpose": "dq_rule_draft",
+ "source": "rule_from_words on the demo, after the fake model described the tables",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "column_comparison",
+   "SHP_DT",
+   "C_O_D"
+  ],
+  "note": "One rule comparing Ship Date with Order Date (ship on or after order), not a question back. Every rule has to compile: the right `params` keys for its type.",
+  "rules_run": true
+ },
+ "context": {
+  "already_tried": [],
+  "baseline_rules": [],
+  "columns": [
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Transaction ID",
+     "description": "Unique identifier of the transaction record.",
+     "semantic_type": "identifier",
+     "status": "proposed"
+    },
+    "name": "TXN_ID",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "A9999999"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "transaction_id": 23
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 8000,
+     "length": {
+      "avg": 8.0,
+      "max": 8,
+      "min": 8
+     },
+     "max": "T5008000",
+     "min": "T5000001",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.995
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 2,
+      "value": "T5000025"
+     },
+     {
+      "count": 2,
+      "value": "T5000063"
+     },
+     {
+      "count": 2,
+      "value": "T5000420"
+     },
+     {
+      "count": 2,
+      "value": "T5000923"
+     },
+     {
+      "count": 2,
+      "value": "T5000976"
+     },
+     {
+      "count": 2,
+      "value": "T5001282"
+     },
+     {
+      "count": 2,
+      "value": "T5001355"
+     },
+     {
+      "count": 2,
+      "value": "T5001368"
+     },
+     {
+      "count": 2,
+      "value": "T5001981"
+     },
+     {
+      "count": 2,
+      "value": "T5002088"
+     },
+     {
+      "count": 2,
+      "value": "T5002131"
+     },
+     {
+      "count": 2,
+      "value": "T5002292"
+     },
+     {
+      "count": 2,
+      "value": "T5002630"
+     },
+     {
+      "count": 2,
+      "value": "T5002694"
+     },
+     {
+      "count": 2,
+      "value": "T5002745"
+     },
+     {
+      "count": 2,
+      "value": "T5002940"
+     },
+     {
+      "count": 2,
+      "value": "T5003045"
+     },
+     {
+      "count": 2,
+      "value": "T5003574"
+     },
+     {
+      "count": 2,
+      "value": "T5003718"
+     },
+     {
+      "count": 2,
+      "value": "T5003725"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Member ID",
+     "description": "Reference to the Member ID that this transaction record belongs to.",
+     "semantic_type": "foreign_key",
+     "status": "proposed"
+    },
+    "name": "MBR_ID",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "A999999"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1961,
+     "length": {
+      "avg": 7.0,
+      "max": 7,
+      "min": 7
+     },
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.2439
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 203,
+      "value": "A999999"
+     }
+    ],
+    "values_masked": true
+   },
+   {
+    "data_type": "int",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Location ID",
+     "description": "Reference to the Location ID that this transaction record belongs to.",
+     "semantic_type": "foreign_key",
+     "status": "proposed"
+    },
+    "name": "LOC_NO",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "999"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "location_id": 20
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 20
+    },
+    "stats": {
+     "distinct_count": 30,
+     "max": "905",
+     "min": "101",
+     "null_pct": 0.0,
+     "quantiles": {
+      "p001": 101.0,
+      "p50": 113.0,
+      "p999": 905.0
+     },
+     "type_shares": {},
+     "unique_ratio": 0.0037
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 350,
+      "value": "114"
+     },
+     {
+      "count": 340,
+      "value": "125"
+     },
+     {
+      "count": 338,
+      "value": "107"
+     },
+     {
+      "count": 337,
+      "value": "124"
+     },
+     {
+      "count": 332,
+      "value": "117"
+     },
+     {
+      "count": 330,
+      "value": "115"
+     },
+     {
+      "count": 330,
+      "value": "120"
+     },
+     {
+      "count": 327,
+      "value": "112"
+     },
+     {
+      "count": 326,
+      "value": "111"
+     },
+     {
+      "count": 325,
+      "value": "106"
+     },
+     {
+      "count": 325,
+      "value": "108"
+     },
+     {
+      "count": 320,
+      "value": "113"
+     },
+     {
+      "count": 316,
+      "value": "116"
+     },
+     {
+      "count": 315,
+      "value": "110"
+     },
+     {
+      "count": 315,
+      "value": "123"
+     },
+     {
+      "count": 313,
+      "value": "101"
+     },
+     {
+      "count": 313,
+      "value": "119"
+     },
+     {
+      "count": 309,
+      "value": "105"
+     },
+     {
+      "count": 307,
+      "value": "102"
+     },
+     {
+      "count": 305,
+      "value": "118"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "date",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Order Date",
+     "description": "Calendar date: order date.",
+     "semantic_type": "date",
+     "status": "proposed"
+    },
+    "name": "C_O_D",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "9999-99-99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "order_date": 15
+     },
+     "expression_aliases": {
+      "order_month": 30
+     },
+     "filters": {
+      "c_o_d >= <date>": 77
+     },
+     "group_by_count": 30
+    },
+    "stats": {
+     "distinct_count": 758,
+     "max": "2029-05-17",
+     "min": "2024-12-11",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0943
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 22,
+      "value": "2026-09-04"
+     },
+     {
+      "count": 22,
+      "value": "2026-11-26"
+     },
+     {
+      "count": 21,
+      "value": "2024-12-20"
+     },
+     {
+      "count": 21,
+      "value": "2025-04-18"
+     },
+     {
+      "count": 21,
+      "value": "2026-08-16"
+     },
+     {
+      "count": 20,
+      "value": "2025-08-28"
+     },
+     {
+      "count": 20,
+      "value": "2025-11-24"
+     },
+     {
+      "count": 20,
+      "value": "2026-07-19"
+     },
+     {
+      "count": 20,
+      "value": "2026-09-20"
+     },
+     {
+      "count": 20,
+      "value": "2026-11-04"
+     },
+     {
+      "count": 19,
+      "value": "2025-08-25"
+     },
+     {
+      "count": 19,
+      "value": "2025-09-11"
+     },
+     {
+      "count": 19,
+      "value": "2026-09-15"
+     },
+     {
+      "count": 18,
+      "value": "2024-12-18"
+     },
+     {
+      "count": 18,
+      "value": "2025-04-05"
+     },
+     {
+      "count": 18,
+      "value": "2025-04-25"
+     },
+     {
+      "count": 18,
+      "value": "2025-06-24"
+     },
+     {
+      "count": 18,
+      "value": "2025-08-15"
+     },
+     {
+      "count": 18,
+      "value": "2025-09-02"
+     },
+     {
+      "count": 18,
+      "value": "2025-10-30"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "date",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Ship Date",
+     "description": "Calendar date: ship date.",
+     "semantic_type": "date",
+     "status": "proposed"
+    },
+    "name": "SHP_DT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "9999-99-99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "ship_date": 15
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 766,
+     "max": "2029-05-22",
+     "min": "2024-12-11",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0953
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 23,
+      "value": "2025-08-07"
+     },
+     {
+      "count": 23,
+      "value": "2025-11-01"
+     },
+     {
+      "count": 23,
+      "value": "2026-09-02"
+     },
+     {
+      "count": 22,
+      "value": "2026-04-15"
+     },
+     {
+      "count": 21,
+      "value": "2025-05-29"
+     },
+     {
+      "count": 21,
+      "value": "2025-11-30"
+     },
+     {
+      "count": 20,
+      "value": "2025-06-08"
+     },
+     {
+      "count": 20,
+      "value": "2025-06-17"
+     },
+     {
+      "count": 20,
+      "value": "2025-08-06"
+     },
+     {
+      "count": 20,
+      "value": "2025-12-06"
+     },
+     {
+      "count": 20,
+      "value": "2026-04-23"
+     },
+     {
+      "count": 19,
+      "value": "2024-12-24"
+     },
+     {
+      "count": 19,
+      "value": "2025-04-27"
+     },
+     {
+      "count": 19,
+      "value": "2025-05-27"
+     },
+     {
+      "count": 19,
+      "value": "2025-09-29"
+     },
+     {
+      "count": 19,
+      "value": "2026-04-06"
+     },
+     {
+      "count": 19,
+      "value": "2026-09-18"
+     },
+     {
+      "count": 19,
+      "value": "2026-11-07"
+     },
+     {
+      "count": 19,
+      "value": "2026-11-29"
+     },
+     {
+      "count": 18,
+      "value": "2024-12-22"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "date",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Invoice Date",
+     "description": "Calendar date: invoice date.",
+     "semantic_type": "date",
+     "status": "proposed"
+    },
+    "name": "INV_DT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "9999-99-99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "invoice_date": 8
+     },
+     "expression_aliases": {
+      "invoice_month": 8
+     },
+     "filters": {
+      "inv_dt >= <date>": 8
+     },
+     "group_by_count": 8
+    },
+    "stats": {
+     "distinct_count": 761,
+     "max": "2029-05-18",
+     "min": "2024-12-11",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0947
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 26,
+      "value": "2025-11-27"
+     },
+     {
+      "count": 22,
+      "value": "2026-05-15"
+     },
+     {
+      "count": 21,
+      "value": "2025-03-06"
+     },
+     {
+      "count": 21,
+      "value": "2025-06-21"
+     },
+     {
+      "count": 21,
+      "value": "2025-09-27"
+     },
+     {
+      "count": 21,
+      "value": "2026-04-21"
+     },
+     {
+      "count": 21,
+      "value": "2026-08-17"
+     },
+     {
+      "count": 21,
+      "value": "2026-11-05"
+     },
+     {
+      "count": 21,
+      "value": "2026-11-29"
+     },
+     {
+      "count": 20,
+      "value": "2024-12-28"
+     },
+     {
+      "count": 20,
+      "value": "2025-02-21"
+     },
+     {
+      "count": 20,
+      "value": "2025-05-27"
+     },
+     {
+      "count": 20,
+      "value": "2026-04-07"
+     },
+     {
+      "count": 19,
+      "value": "2025-01-14"
+     },
+     {
+      "count": 19,
+      "value": "2025-06-03"
+     },
+     {
+      "count": 19,
+      "value": "2025-07-24"
+     },
+     {
+      "count": 19,
+      "value": "2025-09-15"
+     },
+     {
+      "count": 19,
+      "value": "2025-11-02"
+     },
+     {
+      "count": 19,
+      "value": "2026-08-10"
+     },
+     {
+      "count": 19,
+      "value": "2026-09-04"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "double",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Amount",
+     "description": "Money amount: amount, in US dollars.",
+     "semantic_type": "amount",
+     "status": "proposed"
+    },
+    "name": "AMT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 4481,
+      "value": "999.99"
+     },
+     {
+      "count": 2700,
+      "value": "99.99"
+     },
+     {
+      "count": 508,
+      "value": "999.9"
+     },
+     {
+      "count": 311,
+      "value": "99.9"
+     },
+     {
+      "count": 23,
+      "value": "-999.99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {
+      "SUM": 70
+     },
+     "aliases": {
+      "amount": 15
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 6783,
+     "max": "249.0",
+     "min": "-243.68",
+     "null_pct": 0.0,
+     "quantiles": {
+      "p001": -210.57,
+      "p50": 129.27,
+      "p999": 248.8
+     },
+     "type_shares": {},
+     "unique_ratio": 0.8437
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 5,
+      "value": "176.35"
+     },
+     {
+      "count": 5,
+      "value": "80.4"
+     },
+     {
+      "count": 4,
+      "value": "165.37"
+     },
+     {
+      "count": 4,
+      "value": "168.34"
+     },
+     {
+      "count": 4,
+      "value": "172.9"
+     },
+     {
+      "count": 4,
+      "value": "18.25"
+     },
+     {
+      "count": 4,
+      "value": "198.76"
+     },
+     {
+      "count": 4,
+      "value": "224.2"
+     },
+     {
+      "count": 4,
+      "value": "43.03"
+     },
+     {
+      "count": 4,
+      "value": "47.35"
+     },
+     {
+      "count": 4,
+      "value": "63.19"
+     },
+     {
+      "count": 4,
+      "value": "80.49"
+     },
+     {
+      "count": 3,
+      "value": "100.34"
+     },
+     {
+      "count": 3,
+      "value": "100.52"
+     },
+     {
+      "count": 3,
+      "value": "100.79"
+     },
+     {
+      "count": 3,
+      "value": "101.78"
+     },
+     {
+      "count": 3,
+      "value": "102.14"
+     },
+     {
+      "count": 3,
+      "value": "106.31"
+     },
+     {
+      "count": 3,
+      "value": "108.84"
+     },
+     {
+      "count": 3,
+      "value": "11.57"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "double",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Tax Amount",
+     "description": "Money amount: tax amount, in US dollars.",
+     "semantic_type": "amount",
+     "status": "proposed"
+    },
+    "name": "TAX_AMT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 3845,
+      "value": "9.99"
+     },
+     {
+      "count": 3415,
+      "value": "99.99"
+     },
+     {
+      "count": 429,
+      "value": "9.9"
+     },
+     {
+      "count": 351,
+      "value": "99.9"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {
+      "SUM": 12
+     },
+     "aliases": {
+      "tax_amount": 8
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1711,
+     "max": "18.05",
+     "min": "0.73",
+     "null_pct": 0.0,
+     "quantiles": {
+      "p001": 0.74,
+      "p50": 9.42,
+      "p999": 18.04
+     },
+     "type_shares": {},
+     "unique_ratio": 0.2128
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 16,
+      "value": "14.41"
+     },
+     {
+      "count": 14,
+      "value": "15.6"
+     },
+     {
+      "count": 13,
+      "value": "1.77"
+     },
+     {
+      "count": 13,
+      "value": "11.97"
+     },
+     {
+      "count": 12,
+      "value": "12.03"
+     },
+     {
+      "count": 12,
+      "value": "12.4"
+     },
+     {
+      "count": 12,
+      "value": "14.47"
+     },
+     {
+      "count": 12,
+      "value": "2.07"
+     },
+     {
+      "count": 12,
+      "value": "2.42"
+     },
+     {
+      "count": 12,
+      "value": "3.04"
+     },
+     {
+      "count": 12,
+      "value": "4.95"
+     },
+     {
+      "count": 11,
+      "value": "10.83"
+     },
+     {
+      "count": 11,
+      "value": "11.12"
+     },
+     {
+      "count": 11,
+      "value": "2.4"
+     },
+     {
+      "count": 11,
+      "value": "2.97"
+     },
+     {
+      "count": 11,
+      "value": "3.44"
+     },
+     {
+      "count": 11,
+      "value": "5.55"
+     },
+     {
+      "count": 11,
+      "value": "5.77"
+     },
+     {
+      "count": 11,
+      "value": "8.13"
+     },
+     {
+      "count": 11,
+      "value": "9.33"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "double",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Refund Amount",
+     "description": "Money amount: refund amount, in US dollars.",
+     "semantic_type": "amount",
+     "status": "proposed"
+    },
+    "name": "RFND_AMT",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 375,
+      "value": "99.99"
+     },
+     {
+      "count": 160,
+      "value": "999.99"
+     },
+     {
+      "count": 40,
+      "value": "99.9"
+     },
+     {
+      "count": 24,
+      "value": "9.99"
+     },
+     {
+      "count": 23,
+      "value": "999.9"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {
+      "SUM": 20
+     },
+     "aliases": {
+      "refund_amount": 8
+     },
+     "expression_aliases": {},
+     "filters": {
+      "rfnd_amt > <n>": 8
+     },
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 615,
+     "max": "354.3",
+     "min": "2.51",
+     "null_pct": 0.922264,
+     "quantiles": {
+      "p001": 2.51,
+      "p50": 60.46,
+      "p999": 354.3
+     },
+     "type_shares": {},
+     "unique_ratio": 0.984
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 2,
+      "value": "117.41"
+     },
+     {
+      "count": 2,
+      "value": "12.76"
+     },
+     {
+      "count": 2,
+      "value": "130.03"
+     },
+     {
+      "count": 2,
+      "value": "18.24"
+     },
+     {
+      "count": 2,
+      "value": "21.25"
+     },
+     {
+      "count": 2,
+      "value": "31.86"
+     },
+     {
+      "count": 2,
+      "value": "40.78"
+     },
+     {
+      "count": 2,
+      "value": "46.37"
+     },
+     {
+      "count": 2,
+      "value": "47.4"
+     },
+     {
+      "count": 2,
+      "value": "69.3"
+     },
+     {
+      "count": 1,
+      "value": "10.1"
+     },
+     {
+      "count": 1,
+      "value": "10.28"
+     },
+     {
+      "count": 1,
+      "value": "10.46"
+     },
+     {
+      "count": 1,
+      "value": "100.12"
+     },
+     {
+      "count": 1,
+      "value": "100.64"
+     },
+     {
+      "count": 1,
+      "value": "100.89"
+     },
+     {
+      "count": 1,
+      "value": "100.98"
+     },
+     {
+      "count": 1,
+      "value": "101.33"
+     },
+     {
+      "count": 1,
+      "value": "101.66"
+     },
+     {
+      "count": 1,
+      "value": "102.59"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "string",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Payment Type",
+     "description": "Coded value for payment type.",
+     "semantic_type": "code",
+     "status": "proposed"
+    },
+    "name": "PMT_TYP",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 7223,
+      "value": "AAAA"
+     },
+     {
+      "count": 817,
+      "value": "AAA"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "payment_type": 8
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 3,
+     "length": {
+      "avg": 3.898,
+      "max": 4,
+      "min": 3
+     },
+     "max": "CASH",
+     "min": "ACH",
+     "null_pct": 0.0,
+     "type_shares": {
+      "currency": 0.0,
+      "date": 0.0,
+      "email": 0.0,
+      "phone": 0.0,
+      "zip": 0.0
+     },
+     "unique_ratio": 0.0004
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 6388,
+      "value": "CARD"
+     },
+     {
+      "count": 835,
+      "value": "CASH"
+     },
+     {
+      "count": 817,
+      "value": "ACH"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "timestamp",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "meaning": {
+     "business_name": "Load Timestamp",
+     "description": "Date and time: load timestamp.",
+     "semantic_type": "timestamp",
+     "status": "proposed"
+    },
+    "name": "LOAD_TS",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 8040,
+      "value": "9999-99-99 99:99:99"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {},
+     "expression_aliases": {},
+     "filters": {
+      "load_ts >= <date>": 30
+     },
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 1,
+     "max": "2026-12-01 01:00:00",
+     "min": "2026-12-01 01:00:00",
+     "null_pct": 0.0,
+     "type_shares": {},
+     "unique_ratio": 0.0001
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 8040,
+      "value": "2026-12-01 01:00:00"
+     }
+    ],
+    "values_masked": false
+   }
+  ],
+  "downstream_tables": [],
+  "joins_seen": [
+   {
+    "column": "LOC_NO",
+    "count": 12,
+    "other_asset": "gaia_demo.erp.loc",
+    "other_column": "LOC_NO"
+   },
+   {
+    "column": "MBR_ID",
+    "count": 8,
+    "other_asset": "gaia_demo.crm.mbr_mstr",
+    "other_column": "MBR_ID"
+   }
+  ],
+  "query_count": 131,
+  "request": "An order can't ship before it was ordered",
+  "row_count": 8040,
+  "table": "gaia_demo.pos.txn_hdr",
+  "table_comment": null,
+  "upstream_tables": []
+ }
+}

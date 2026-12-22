@@ -1,0 +1,4 @@
+# What drafting should find in the query history.
+from_query_history:
+  - { column: gaia_mfg.sap.afko.STTXT,      sql_contains: "IN ('CNF', 'TECO')", min_queries: 3 }
+  - { column: gaia_mfg.mes.mch_evt.RSN_GRP, sql_contains: "= 'U'",              min_queries: 3 }

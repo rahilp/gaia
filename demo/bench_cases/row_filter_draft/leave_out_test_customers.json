@@ -1,0 +1,263 @@
+{
+ "purpose": "row_filter_draft",
+ "source": "tests/e2e/test_mapping_joinfix.py::test_row_filter_from_plain_words",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "IS_TEST"
+  ],
+  "note": "A filter that keeps rows where IS_TEST is not Y (25 of 800 are test rows)."
+ },
+ "context": {
+  "already_tried": [],
+  "asset_id": "gaia_demo.erp2.cust_hdr",
+  "business_rules": [],
+  "columns": [
+   {
+    "business_name": "Company Code",
+    "data_type": "string",
+    "description": "Coded value for company code.",
+    "name": "COMPANY_CODE",
+    "top_values": [
+     {
+      "count": 500,
+      "value": "US01"
+     },
+     {
+      "count": 300,
+      "value": "CA01"
+     }
+    ]
+   },
+   {
+    "business_name": "Customer Number",
+    "data_type": "string",
+    "description": "Reference to the Customer Number that this customer record belongs to.",
+    "name": "CUST_NO",
+    "top_values": [
+     {
+      "count": 40,
+      "value": "A99999"
+     }
+    ]
+   },
+   {
+    "business_name": "Legacy Customer Number",
+    "data_type": "string",
+    "description": "Unique identifier of the customer record.",
+    "name": "LEGACY_CUST_NO",
+    "top_values": [
+     {
+      "count": 20,
+      "value": "A99999"
+     }
+    ]
+   },
+   {
+    "business_name": "Customer Name",
+    "data_type": "string",
+    "description": "Customer Name.",
+    "name": "CUST_NAME",
+    "top_values": [
+     {
+      "count": 25,
+      "value": "AAAA AAAAAAAA"
+     },
+     {
+      "count": 6,
+      "value": "Aaaa Aaaaaaaa"
+     },
+     {
+      "count": 17,
+      "value": "Aaaaa Aaaaa"
+     },
+     {
+      "count": 9,
+      "value": "Aaaa Aaaaaa"
+     },
+     {
+      "count": 5,
+      "value": "Aaaa Aaa"
+     },
+     {
+      "count": 9,
+      "value": "Aaaaa Aaaaaaa"
+     },
+     {
+      "count": 5,
+      "value": "Aaa Aaaaa"
+     },
+     {
+      "count": 9,
+      "value": "Aaa Aaaaaa"
+     },
+     {
+      "count": 4,
+      "value": "Aaaaa Aaaaaa"
+     },
+     {
+      "count": 4,
+      "value": "Aaaaa Aaaaaaaa"
+     }
+    ]
+   },
+   {
+    "business_name": "Email",
+    "data_type": "string",
+    "description": "Email address of the customer.",
+    "name": "EMAIL",
+    "top_values": [
+     {
+      "count": 3,
+      "value": "a9.aa99@aaaaaaa.aaa"
+     },
+     {
+      "count": 2,
+      "value": "a99.aa99@aaaaaaa.aaa"
+     },
+     {
+      "count": 15,
+      "value": "a999.aa99@aaaaaaa.aaa"
+     }
+    ]
+   },
+   {
+    "business_name": "Region",
+    "data_type": "string",
+    "description": "Category: region.",
+    "name": "REGION",
+    "top_values": [
+     {
+      "count": 169,
+      "value": "MW"
+     },
+     {
+      "count": 166,
+      "value": "W"
+     },
+     {
+      "count": 164,
+      "value": "NE"
+     },
+     {
+      "count": 160,
+      "value": "SW"
+     },
+     {
+      "count": 141,
+      "value": "SE"
+     }
+    ]
+   },
+   {
+    "business_name": "Customer Status Code",
+    "data_type": "string",
+    "description": "Coded value for customer status code.",
+    "name": "STATUS_CD",
+    "top_values": [
+     {
+      "count": 571,
+      "value": "A"
+     },
+     {
+      "count": 108,
+      "value": "I"
+     },
+     {
+      "count": 71,
+      "value": "F"
+     },
+     {
+      "count": 37,
+      "value": "P"
+     },
+     {
+      "count": 13,
+      "value": "X"
+     }
+    ]
+   },
+   {
+    "business_name": "Is Test",
+    "data_type": "string",
+    "description": "Category: is test.",
+    "name": "IS_TEST",
+    "top_values": [
+     {
+      "count": 775,
+      "value": "N"
+     },
+     {
+      "count": 25,
+      "value": "Y"
+     }
+    ]
+   },
+   {
+    "business_name": "Is Deleted",
+    "data_type": "string",
+    "description": "Category: is deleted.",
+    "name": "IS_DELETED",
+    "top_values": [
+     {
+      "count": 800,
+      "value": "N"
+     }
+    ]
+   },
+   {
+    "business_name": "Updated Timestamp",
+    "data_type": "timestamp",
+    "description": "Date and time: updated timestamp.",
+    "name": "UPDATED_TS",
+    "top_values": [
+     {
+      "count": 4,
+      "value": "2026-10-24 04:00:00"
+     },
+     {
+      "count": 4,
+      "value": "2026-11-12 08:00:00"
+     },
+     {
+      "count": 4,
+      "value": "2026-12-01 02:00:00"
+     },
+     {
+      "count": 4,
+      "value": "2026-12-18 23:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-10-28 02:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-10-29 11:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-10-30 03:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-11-01 05:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-11-01 17:00:00"
+     },
+     {
+      "count": 3,
+      "value": "2026-11-05 11:00:00"
+     }
+    ]
+   }
+  ],
+  "request": "Leave out test customers",
+  "target": {
+   "description": "One row per ERP2 customer account.",
+   "name": "customer_account"
+  }
+ }
+}

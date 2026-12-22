@@ -1,4 +1,4 @@
-"""The SQL check agrees with Spark's own parser (D-188).
+"""The SQL check agrees with Spark's own parser (D-191).
 
 The check reads SQL with sqlglot; what runs is what Spark reads. Wherever the two read a text differently the
 check has to refuse it, or a model's draft could call a function or read a table the check never saw. These

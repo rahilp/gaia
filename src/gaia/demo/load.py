@@ -27,9 +27,12 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from gaia.adapters.databricks.sql import quote_name, string_literal
+
+if TYPE_CHECKING:
+    from gaia.demo.companies.kit import Company
 
 log = logging.getLogger(__name__)
 
@@ -88,13 +91,13 @@ class LoadSummary:
 # ---- safety --------------------------------------------------------------------------------------
 
 
-def catalog_state(t: Target, catalog: str) -> str:
+def catalog_state(t: Target, catalog: str, marker: str = MARKER) -> str:
     """``missing``, ``demo`` (has the marker) or ``other`` (exists, not ours)."""
     names = {str(next(iter(r.values()))) for r in t.sql(f"SHOW CATALOGS LIKE {string_literal(catalog)}")}
     if catalog not in names:
         return "missing"
     rows = t.sql(f"DESCRIBE CATALOG EXTENDED {quote_name(catalog)}")
-    return "demo" if any(MARKER in str(v) for r in rows for v in r.values()) else "other"
+    return "demo" if any(marker in str(v) for r in rows for v in r.values()) else "other"
 
 
 def _require(confirm: str, expected: str, action: str) -> None:
@@ -206,16 +209,22 @@ def load(
     seed: int = 42,
     replay: Callable[[str], None] | None = None,
     gaia_schema: str = "",
+    company: Company | None = None,
 ) -> LoadSummary:
     """Write the demo into ``catalog``. ``replay`` runs one query (on a SQL warehouse); ``None`` skips it.
+    ``company``: a practice company instead of Crunchy Fit. Each has its own marker, so one never
+    overwrites another's catalog.
 
     ``gaia_schema`` (catalog.schema): GAIA's own schema in this dev workspace, marked dev first (D-108)."""
     import pyarrow as pa
 
-    from gaia.demo import generator as gen
+    from gaia.demo import generator
 
+    gen: Any = company or generator
+    marker = company.marker if company else MARKER
+    schemas = ("raw", *company.schemas) if company else SCHEMAS
     _require(confirm, CONFIRM_LOAD, "load demo data")
-    state = catalog_state(t, catalog)
+    state = catalog_state(t, catalog, marker)
     if state == "other":
         raise DemoRefused(
             f"Catalog {catalog!r} already exists and isn't a GAIA demo catalog. Pick another name with "
@@ -229,10 +238,10 @@ def load(
         except Exception as e:
             raise RuntimeError(
                 f"Couldn't create catalog {catalog!r} ({e}). If the workspace needs a managed location, "
-                f"create the catalog yourself, then run: COMMENT ON CATALOG `{catalog}` IS '{MARKER}'"
+                f"create the catalog yourself, then run: COMMENT ON CATALOG `{catalog}` IS '{marker}'"
             ) from e
-    t.sql(f"COMMENT ON CATALOG {quote_name(catalog)} IS {string_literal(MARKER)}")
-    for s in SCHEMAS:
+    t.sql(f"COMMENT ON CATALOG {quote_name(catalog)} IS {string_literal(marker)}")
+    for s in schemas:
         t.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_name(catalog, s)}")
 
     ds = gen.build(as_of, seed)
@@ -276,10 +285,10 @@ def load(
     return summary
 
 
-def drop(t: Target, *, catalog: str, confirm: str) -> bool:
+def drop(t: Target, *, catalog: str, confirm: str, marker: str = MARKER) -> bool:
     """Drop ``catalog`` if, and only if, it carries the demo marker. Returns whether it dropped."""
     _require(confirm, CONFIRM_DROP, "drop the demo catalog")
-    state = catalog_state(t, catalog)
+    state = catalog_state(t, catalog, marker)
     if state == "missing":
         return False
     if state != "demo":
@@ -330,14 +339,21 @@ def warehouse_replayer(warehouse_id: str) -> Callable[[str], None]:
 
 def _args(argv: list[str] | None, confirm_word: str) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="GAIA demo data (dev only)")
-    ap.add_argument("--catalog", default="gaia_demo")
+    ap.add_argument("--company", default="", help="insurer, retailer or manufacturer; empty = Crunchy Fit")
+    ap.add_argument("--catalog", default="", help="default: gaia_demo, or the practice company's own")
     ap.add_argument("--confirm", default="", help=f"must be {confirm_word!r}")
     ap.add_argument("--as-of", default="")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--warehouse-id", default="", help="SQL warehouse for the query replay")
     ap.add_argument("--skip-queries", action="store_true")
     ap.add_argument("--gaia-schema", default="", help="GAIA's catalog.schema to mark as dev (D-108)")
-    return ap.parse_args(argv)
+    a = ap.parse_args(argv)
+    if a.company:
+        from gaia.demo.companies import company
+
+        a.company = company(a.company)
+    a.catalog = a.catalog or (a.company.catalog if a.company else "gaia_demo")
+    return a
 
 
 def _spark() -> Any:
@@ -364,6 +380,7 @@ def load_main(argv: list[str] | None = None) -> None:
         seed=a.seed,
         replay=replay,
         gaia_schema=a.gaia_schema.strip(),
+        company=a.company or None,
     )
     print(
         f"GAIA demo loaded into {s.catalog}: {len(s.tables)} tables, lineage via {s.lineage_tables}, "
@@ -379,5 +396,6 @@ def drop_main(argv: list[str] | None = None) -> None:
 
     app_logs.configure(None, process="demo", level="INFO")
     a = _args(argv, CONFIRM_DROP)
-    dropped = drop(SparkTarget(_spark()), catalog=a.catalog, confirm=a.confirm)
+    marker = a.company.marker if a.company else MARKER
+    dropped = drop(SparkTarget(_spark()), catalog=a.catalog, confirm=a.confirm, marker=marker)
     print(f"Dropped {a.catalog}" if dropped else f"{a.catalog} doesn't exist; nothing to drop")

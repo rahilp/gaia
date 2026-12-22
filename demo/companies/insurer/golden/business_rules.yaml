@@ -1,0 +1,5 @@
+# What drafting should find in the query history.
+from_query_history:
+  - { column: gaia_insurer.clm.clm_hdr.CLM_STS,   sql_contains: "= 'P'",         min_queries: 3 }
+  - { column: gaia_insurer.enr.mbr_elig.ELIG_STS, sql_contains: "= 'A'",         min_queries: 3 }
+  - { column: gaia_insurer.enr.mbr_elig.ELIG_STS, sql_contains: "IN ('A', 'C')", min_queries: 3 }

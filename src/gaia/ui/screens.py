@@ -922,6 +922,12 @@ JOB_TITLES = {
 }
 
 
+def md_plain(text: str) -> str:
+    """Text for ``st.markdown`` that shows as written: a model's sentence can't add a link, an image or
+    formatting."""
+    return re.sub(r"([\\`*_{}\[\]()#+!|<>~$])", r"\\\1", str(text))
+
+
 def why_failed(run: dict[str, Any], m: AppModel | None = None) -> str:
     """A failed run in plain words: the cause, what Gaia did about it and what a person does next (D-182)."""
     from gaia.services import autopilot
@@ -1836,6 +1842,9 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
     if d.get("samples"):
         shown = "  ".join(str(x.get("value") or "") for x in d["samples"][:8])
         rows.append(("Masked samples", f"\0{shown}"))
+    if (op := d.get("second_opinion")) and str(op.get("verdict")) in SECOND_OPINION:
+        words = SECOND_OPINION[str(op["verdict"])][0].removeprefix("A second model ").capitalize()
+        rows.append(("Second model", f"{words}. {op.get('reason') or ''}".strip()))
     if rows:
         with st.container(key="panel_evidence"):
             st.markdown(
@@ -2736,6 +2745,18 @@ def _conf_chip(conf: Any, sure: float = 0.9) -> str:
     return f'<span class="gaia-chip {cls}" title="{float(conf or 0):.0%} confident">{word}</span>'
 
 
+SECOND_OPINION = {
+    "agree": ("A second model agrees", "verified"),
+    "disagree": ("A second model disagrees", "error"),
+    "unsure": ("A second model wasn't sure", "help"),
+}
+
+
+def _doubted(r: dict[str, Any]) -> bool:
+    """A second model looked at this draft and disagreed: a person reads it before it is approved (D-187)."""
+    return (r.get("second_opinion") or {}).get("verdict") == "disagree"
+
+
 SEVERITY = {"error": "Counts as an error", "warn": "Warning only", "info": "For information"}
 RULE_KIND = {
     "not_null": "Required",
@@ -2962,6 +2983,12 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         meta.append(f"For {e(str(who))}")
     if r.get("question_for_owner"):
         meta.append("Question: " + e(str(r["question_for_owner"])))
+    if op := r.get("second_opinion"):
+        words = SECOND_OPINION.get(str(op.get("verdict")), ("", ""))[0]
+        if words and op.get("verdict") != "agree" and op.get("reason"):
+            words += ": " + e(str(op["reason"]))
+        if words:
+            meta.append(words)
     return title, [x for x in sub if x], body, meta
 
 
@@ -3069,6 +3096,39 @@ def _undo_strip(m: AppModel, key: str) -> None:
                 _done("Undone. It's back in the list." if n == 1 else f"{n:,} undone.")
 
 
+def _gaia_approved_strip(m: AppModel, key: str) -> None:
+    """What Gaia approved without a person in the last week, with one Undo for all of it (D-187)."""
+    try:
+        mine = m.approved_by_gaia()
+    except Exception:  # before the update that adds second opinions has run
+        return
+    if not mine or m.read_only():
+        return
+    n = len(mine)
+    what = PLURAL["column_meaning"] if n > 1 else SINGULAR["column_meaning"]
+    with st.container(
+        key=f"okstrip_{key}_auto",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            '<span class="gmi" aria-hidden="true">verified</span>&ensp;'
+            f"Gaia approved {n:,} {what} by itself this week, because a second model agreed.",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if st.button("Undo", key=f"{key}_auto_undo", type="tertiary"):
+            res = _guard(m.undo_decisions, mine)
+            if res is not None:
+                _run().clear()
+                kept = res["kept"]
+                _done(
+                    f"{res['undone']:,} back in the list."
+                    + (f" {len(kept):,} stayed approved: {kept[0]}" if kept else "")
+                )
+
+
 def _waiting_rows(
     m: AppModel,
     item_types: list[str],
@@ -3118,9 +3178,23 @@ def _sure_banner(
     thr = m.g.cfg.review.bulk_approve_min_confidence
     if not m.can_bulk():
         return rows, False
-    sure = [r for r in rows if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
+    sure = [
+        r
+        for r in rows
+        if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr and not _doubted(r)
+    ]
     if not sure:
         return rows, False
+    meanings = [r for r in sure if r["item_type"] == "column_meaning"]
+    checked = sum(1 for r in meanings if (r.get("second_opinion") or {}).get("verdict") == "agree")
+    them = "them" if len(meanings) == len(sure) else "the column meanings"
+    second = (
+        f" A second model checked {them} and agrees."
+        if checked and checked == len(meanings)
+        else f" A second model checked {checked:,} of {them} and agrees."
+        if checked
+        else ""
+    )
     types = list(dict.fromkeys(str(r["item_type"]) for r in sure))
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
@@ -3140,7 +3214,8 @@ def _sure_banner(
             '<div class="gaia-lead"><span class="gaia-tile ok"><span class="gmi" aria-hidden="true">'
             'check_circle</span></span><div><div class="need-title">'
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
-            f'<div class="gaia-meta">{thr:.0%} confident or more. You can change any of them later.</div>'
+            f'<div class="gaia-meta">{thr:.0%} confident or more.{second} You can change any of them '
+            "later.</div>"
             "</div></div>",
             unsafe_allow_html=True,
             width="content",
@@ -3400,7 +3475,7 @@ def _last_run_line(m: AppModel, job: str) -> None:
         unsafe_allow_html=True,
     )
     if r["status"] == "failed" and r.get("error"):
-        st.markdown(why_failed(r, m))
+        st.markdown(md_plain(why_failed(r, m)))
         with st.expander("The full error"):
             st.code(_err(str(r["error"]))[-1500:])
 

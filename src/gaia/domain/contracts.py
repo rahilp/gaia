@@ -45,13 +45,13 @@ class DraftedRule(RuleSpec):
 
 
 class DQRulesResponse(BaseModel):
-    """Output of ``dq_rules.v1``."""
+    """Output of ``dq_rules``."""
 
     rules: list[DraftedRule]
 
 
 class RuleFromWordsResponse(BaseModel):
-    """Output of ``dq_rule_draft.v1``: a person's sentence as one quality rule."""
+    """Output of ``dq_rule_draft``: a person's sentence as one quality rule."""
 
     rule: DraftedRule | None = None  # None when the table can't answer it
     question: str | None = None

@@ -44,9 +44,15 @@ class LLMConfig(BaseModel):
     backend: Literal["databricks", "fake"] = "databricks"
     chat_endpoint: str = ""
     embed_endpoint: str = ""
+    # The model that checks drafts (D-187). Blank = the model that writes; another model is a more
+    # independent check.
+    review_endpoint: str = ""
     max_columns_per_call: int = 60
     max_tokens_per_run: int = 2_000_000
     max_tokens_per_month: int = 20_000_000
+    # The share of the month's budget kept for drafting (D-187): once the rest is used, Gaia stops asking for
+    # second opinions and for explanations of failed jobs, so what is left goes to the drafts themselves.
+    reserve_for_drafts: float = Field(default=0.2, ge=0.0, le=0.9)
     concurrency: int = 4
     # Not in Appendix A: USD per 1k tokens, used for the estimated cost in gaia_llm_calls (DECISIONS D-005).
     cost_per_1k_input: float = 0.0
@@ -90,6 +96,12 @@ class ReviewConfig(BaseModel):
     owner_threshold: float = 0.5
     close_alternative_gap: float = 0.15
     bulk_approve_min_confidence: float = 0.9
+    # A second model checks each column meaning Gaia is sure about, one call per table (D-187).
+    second_opinion: bool = True
+    # Approve a column meaning without a person when Gaia is sure, the second model agrees and the column
+    # holds nothing personal (D-187). Off unless an admin turns it on; every approval is in the audit log and
+    # anyone who may approve can undo it.
+    auto_approve: bool = False
 
 
 class PublishConfig(BaseModel):
@@ -493,7 +505,7 @@ class AutopilotConfig(BaseModel):
 
 
 class SqlConfig(BaseModel):
-    """What SQL that a model wrote or a person typed may call (D-188). Set in gaia.yaml only."""
+    """What SQL that a model wrote or a person typed may call (D-191). Set in gaia.yaml only."""
 
     # Functions allowed besides the built-in ones Gaia lists (services/sql_builtins.py): a built-in by its
     # name, or a function of your own by its full name, catalog.schema.function. A function someone created
@@ -511,6 +523,27 @@ class SqlConfig(BaseModel):
                 + ", ".join(bad)
             )
         return out
+
+
+class GenieConfig(BaseModel):
+    """A Genie space kept in step with approved work (D-188). Gaia writes it from what people approved, with
+    no model call of its own, and asks Genie the certified KPIs as benchmark questions to score it."""
+
+    enabled: bool = True  # nothing is created until some work is approved
+    title: str = "Gaia: approved data"
+    parent_path: str = ""  # workspace folder for the space; blank = the home folder of whoever runs the job
+    max_tables: int = Field(default=25, ge=1, le=30)  # Genie answers best over a few well-described tables
+    # Groups that may ask the space questions. Empty = only whoever runs Gaia's jobs, and workspace admins.
+    # It gives no access to data: Genie answers each person from the tables they can already read.
+    share_with: list[str] = Field(default_factory=list)
+    check: bool = True  # ask Genie the benchmark questions after the space changed
+    max_benchmarks: int = Field(default=10, ge=0, le=100)  # each one is a question Genie answers
+    check_hours: int = Field(default=24, ge=1)  # at least this long between two checks
+
+    @field_validator("share_with")
+    @classmethod
+    def _groups(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(check_group(x) for x in v if str(x).strip()))
 
 
 class NotificationsConfig(BaseModel):
@@ -555,6 +588,7 @@ class GaiaConfig(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
     sql: SqlConfig = Field(default_factory=SqlConfig)
+    genie: GenieConfig = Field(default_factory=GenieConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -578,13 +612,15 @@ def load_config(path: str | Path) -> GaiaConfig:
 
 # section -> fields an admin may change in the app (None: every field of the section). ``state``,
 # ``platform`` and ``adapter`` are deploy-time only: the app needs them to find its own tables. So is ``sql``:
-# which functions unreviewed SQL may call is not a choice to make from inside the app (D-188).
+# which functions unreviewed SQL may call is not a choice to make from inside the app (D-191).
 EDITABLE: dict[str, set[str] | None] = {
     "scope": None,
     "context": {"query_history_days", "lineage_hops", "query_history_table"},
     "llm": {
         "chat_endpoint",
         "embed_endpoint",
+        "review_endpoint",
+        "reserve_for_drafts",
         "max_tokens_per_run",
         "max_tokens_per_month",
         "concurrency",
@@ -681,6 +717,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "schedules": None,
     "notifications": {"failure_emails"},
     "autopilot": None,
+    "genie": None,
 }
 # Audit keys that change what the nightly check reports: each change is announced (D-155).
 SENSITIVE_AUDIT_KEYS = ("known_principals", "reconcile_since")

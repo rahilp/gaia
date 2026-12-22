@@ -1,0 +1,58 @@
+# Expected column meanings for Harbor Mutual Health. Same rules as demo/golden/meanings.yaml.
+gaia_insurer.enr.mbr_elig:
+  SBSCR_ID:  { names: [Subscriber ID, Subscriber Identifier], types: [identifier, foreign_key] }
+  DEP_SEQ:   { names: [Dependent Number, Dependent Sequence, Dependent Sequence Number], types: [identifier, code] }
+  MBR_FST:   { names: [First Name, Member First Name], types: [name] }
+  MBR_LST:   { names: [Last Name, Member Last Name], types: [name] }
+  BRTH_DT:   { names: [Birth Date, Date of Birth, Member Birth Date, Member Date of Birth], types: [date] }
+  GNDR_CD:   { names: [Gender, Gender Code, Member Gender, Member Gender Code], types: [code, category] }
+  REL_CD:    { names: [Relationship, Relationship Code, Relationship to Subscriber, Subscriber Relationship Code, Member Relationship Code], types: [code, category] }
+  PLN_CD:    { names: [Plan Code, Health Plan Code], types: [code, foreign_key] }
+  ELIG_STS:  { names: [Eligibility Status, Member Eligibility Status, Eligibility Status Code], types: [code, category] }
+  EFF_DT:    { names: [Coverage Start Date, Effective Date, Coverage Effective Date], types: [date] }
+  TERM_DT:   { names: [Coverage End Date, Termination Date, Coverage Termination Date], types: [date] }
+  ST_CD:     { names: [State, State Code, Member State], types: [code, address] }
+  ZIP_CD:    { names: [ZIP Code, Member ZIP Code, Postal Code], types: [code, address] }
+  UPD_TS:    { names: [Updated Timestamp, Update Timestamp, Last Updated, Last Updated Timestamp, Record Updated Timestamp], types: [timestamp] }
+gaia_insurer.enr.pln_ref:
+  PLN_CD:    { names: [Plan Code, Health Plan Code], types: [code, identifier] }
+  PLN_DESC:  { names: [Plan Name, Plan Description], types: [name, free_text, category] }
+  MTL_LVL:   { names: [Metal Level, Metal Level Code, Plan Metal Level, Metal Tier], types: [code, category] }
+  DED_AMT:   { names: [Deductible, Deductible Amount, Plan Deductible Amount, Annual Deductible Amount], types: [amount] }
+  OOP_MAX:   { names: [Out of Pocket Maximum, Out of Pocket Max, Annual Out of Pocket Maximum], types: [amount] }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_insurer.clm.clm_hdr:
+  CLM_NBR:   { names: [Claim Number, Claim ID], types: [identifier] }
+  SBSCR_ID:  { names: [Subscriber ID, Subscriber Identifier], types: [foreign_key, identifier] }
+  DEP_SEQ:   { names: [Dependent Number, Dependent Sequence, Dependent Sequence Number], types: [foreign_key, identifier, code] }
+  REND_NPI:  { names: [Rendering Provider NPI, Rendering NPI, Provider NPI], types: [foreign_key, identifier] }
+  SVC_FR_DT: { names: [Service From Date, Service Start Date], types: [date] }
+  SVC_TO_DT: { names: [Service To Date, Service End Date], types: [date] }
+  RCV_DT:    { names: [Received Date, Claim Received Date], types: [date] }
+  PD_DT:     { names: [Paid Date, Claim Paid Date, Payment Date], types: [date] }
+  CLM_STS:   { names: [Claim Status, Claim Status Code], types: [code, category] }
+  PRIN_DX:   { names: [Primary Diagnosis, Principal Diagnosis, Primary Diagnosis Code, Principal Diagnosis Code], types: [code] }
+  BIL_AMT:   { names: [Billed Amount], types: [amount] }
+  ALW_AMT:   { names: [Allowed Amount], types: [amount] }
+  PD_AMT:    { names: [Paid Amount, Plan Paid Amount], types: [amount] }
+  MBR_LIAB:  { names: [Member Responsibility, Member Liability, Member Responsibility Amount, Member Liability Amount], types: [amount] }
+  CD7:       { names: [Submission Channel, Claim Submission Channel], types: [code, category], ambiguous: true }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_insurer.clm.clm_ln:
+  CLM_NBR:   { names: [Claim Number, Claim ID], types: [foreign_key, identifier] }
+  LN_NO:     { names: [Line Number, Claim Line Number], types: [identifier, quantity] }
+  PROC_CD:   { names: [Procedure Code], types: [code] }
+  UNT:       { names: [Units, Unit Count, Service Units], types: [quantity] }
+  LN_BIL:    { names: [Line Billed Amount, Billed Amount, Line Bill Amount], types: [amount] }
+  DT_A:      { names: [Line Service Date, Service Date], types: [date] }
+  DT_B:      { names: [Line Priced Date, Priced Date, Pricing Date], types: [date] }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }
+gaia_insurer.prv.prov_dir:
+  NPI:       { names: [Provider NPI, NPI, National Provider Identifier], types: [identifier] }
+  PRV_NM:    { names: [Provider Name], types: [name] }
+  SPC_CD:    { names: [Specialty Code, Provider Specialty Code, Taxonomy Code, Provider Taxonomy Code], types: [code] }
+  NTWK_IND:  { names: [In Network Flag, In Network Indicator, Network Indicator, Network Flag], types: [flag, code] }
+  PRV_ST:    { names: [Provider State, Provider State Code, State], types: [code, address] }
+  CRED_DT:   { names: [Credentialed Date, Credentialing Date], types: [date] }
+  CLS3:      { names: [Contract Class, Provider Contract Class], types: [code, category], ambiguous: true }
+  LOAD_TS:   { names: [Load Timestamp, Load Time], types: [timestamp] }

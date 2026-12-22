@@ -26,6 +26,7 @@ from gaia.domain import audit_context
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
+from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
@@ -666,12 +667,15 @@ WRITE_ACTIONS = frozenset(
         "propose_control",
         "propose_control_removal",
         "propose_control_again",
+        "genie_again",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
         "decides",
+        "approved_by_gaia",
+        "genie_space",
         "audit_item_names",
         "my_tables",
         "due_drafts",
@@ -1282,6 +1286,9 @@ class AppModel:
         if item_type == "column_meaning":
             detail["alternatives"] = _loads(row.get("alternatives_json"), []) or []
             detail["samples"] = self._samples(str(row["asset_id"]), str(row["column_name"]))
+            from gaia.services import second_opinion
+
+            detail["second_opinion"] = second_opinion.verdict_for(self.g.store, row)
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
@@ -1805,6 +1812,46 @@ class AppModel:
         if last is not None:
             self._withdraw(*last)
         return {"undone": undone, "kept": kept}
+
+    def approved_by_gaia(self, days: int = 7) -> list[tuple[str, str, int]]:
+        """Column meanings Gaia approved without a person in the last ``days`` that still stand, as
+        (item type, id, version): what ``undo_decisions`` takes (D-187)."""
+        from gaia.services.second_opinion import AUTO_REVIEWER, ITEM_TYPE, approved_by_gaia
+
+        since = canonical_time(items.now() - timedelta(days=days)) or ""
+        rows = self.g.store.select(
+            "gaia_column_meanings",
+            {"is_current": True, "reviewer": AUTO_REVIEWER, "status": ["approved", "published"]},
+        )
+        return [
+            (ITEM_TYPE, str(r["meaning_id"]), int(r["version"]))
+            for r in rows
+            if approved_by_gaia(r) and (canonical_time(r.get("reviewed_at")) or "") >= since
+        ]
+
+    def genie_space(self) -> dict[str, Any] | None:
+        """The Genie space Gaia keeps from approved work, and how Genie did on the certified KPIs (D-188).
+        None when there is none, or when Gaia isn't keeping one."""
+        from gaia.services import genie
+
+        if not (self.g.cfg.genie.enabled and self.g.store.table_exists(genie.TABLE)):
+            return None
+        return genie.summary(self.g)
+
+    def genie_again(self) -> bool:
+        """Ask for the space again after it was deleted in Databricks or a write was refused. The next
+        publish run writes it. Engineers and admins."""
+        from gaia.services import genie
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "genie_again",
+                "engineer or admin",
+                "engineers and admins can ask for the Genie space again",
+                "genie_space",
+                genie.KEY,
+            )
+        return genie.again(self.g, actor=self.actor.name)
 
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
         return self.review.reopen(item_type, item_id, self.actor, note=note)
@@ -3187,6 +3234,10 @@ class AppModel:
                 r["column_label"] = names.get((str(r.get("asset_id")), str(r["column_name"]).lower()))
             if r.get("asset_id"):
                 r["table_label"] = tables.get(str(r["asset_id"]))
+        if "column_meaning" in item_types:
+            from gaia.services import second_opinion
+
+            second_opinion.attach(self.g.store, out)
         return sorted(out, key=lambda r: -float(r.get("confidence") or 0))
 
     def approved_names(self, asset_ids: set[str]) -> dict[tuple[str, str], str]:

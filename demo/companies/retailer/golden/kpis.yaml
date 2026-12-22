@@ -1,0 +1,18 @@
+kpis:
+  store_sales:
+    asset: gaia_retail.stores.sls_tkt
+    variants:
+      - { id: gross,                  expression: "SUM(SLS_AMT)",                     time_column: BUS_DT, queries: 26 }
+      - { id: net_of_returns,         expression: "SUM(SLS_AMT - RTN_AMT)",           time_column: BUS_DT, queries: 17 }
+      - { id: net_of_disc_and_return, expression: "SUM(SLS_AMT - DSC_AMT - RTN_AMT)", time_column: BUS_DT, queries: 9 }
+    differences: "Variants differ on whether returns are subtracted, and whether discounts are subtracted too."
+    must_mention: [[return], [discount]]
+  web_sales:
+    asset: gaia_retail.web.orders
+    variants:
+      - { id: by_order_date,  expression: "SUM(subtotal_cents) / 100", filter: "is_test = false", time_column: placed_at,  queries: 22 }
+      - { id: by_ship_date,   expression: "SUM(subtotal_cents) / 100", filter: "is_test = false", time_column: shipped_at, queries: 13 }
+      - { id: net_not_cancelled, expression: "SUM(subtotal_cents - COALESCE(discount_cents, 0)) / 100", filter: ["is_test = false", "state <> 'cancelled'"], time_column: placed_at, queries: 8 }
+      - { id: with_test_orders, expression: "SUM(subtotal_cents) / 100", time_column: placed_at, queries: 5 }
+    differences: "Variants differ on whether sales are dated by order or by shipment, whether discounts and cancelled orders are taken out, and whether test orders are counted."
+    must_mention: [[ship], [discount], [cancel], [test, every row]]

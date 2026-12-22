@@ -1,4 +1,4 @@
-"""What the SQL check lets through is a list, not everything except a list (D-188).
+"""What the SQL check lets through is a list, not everything except a list (D-191).
 
 SQL that a model wrote or a person typed may call only the warehouse's own built-in functions
 (``sql_builtins``), may be made only of the parts a value or a rule's query needs, and may not hold ``${``.

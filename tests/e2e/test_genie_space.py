@@ -1,0 +1,372 @@
+"""D-188: Gaia keeps a Genie space written from approved work, and scores it by asking Genie the certified
+KPIs."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gaia.domain.config import load_config
+from gaia.domain.review import Actor
+from gaia.factory import build_local
+from gaia.jobs.core import job_discover, job_genie, job_infer, job_profile, job_setup
+from gaia.services import genie, items
+from gaia.services.publish import publish_pending
+
+DEMO_CONFIG = Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"
+ENGINEER = Actor(name="data-engineers@crunchyfit.example")
+STEWARD = Actor(name="crm@crunchyfit.example", groups=["crm-stewards@crunchyfit.example"])
+MBR, CUST, TXN, LOC = (
+    "gaia_demo.crm.mbr_mstr",
+    "gaia_demo.erp.cust",
+    "gaia_demo.pos.txn_hdr",
+    "gaia_demo.erp.loc",
+)
+REVENUE_SQL = "SUM(AMT - COALESCE(RFND_AMT, 0))"
+
+
+@pytest.fixture(scope="module")
+def described(demo_data: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    state = tmp_path_factory.mktemp("genie") / "state.db"
+    g = build_local(load_config(DEMO_CONFIG), demo_data, state)
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    job_setup(g, "semantics")
+    return state
+
+
+@pytest.fixture()
+def g(cfg: Any, demo_data: Path, described: Path, tmp_path: Path) -> Any:
+    for f in described.parent.iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    return build_local(cfg, demo_data, tmp_path / "state.db")
+
+
+def _approve(g: Any, table: str, **where: Any) -> list[dict[str, Any]]:
+    """What a person's approval leaves behind: the current version approved."""
+    rows = g.store.select(table, {"is_current": True, **where})
+    for r in rows:
+        key = next(k for k in r if k.endswith("_id") and k != "asset_id")
+        g.store.update(
+            table, {"status": "approved", "reviewer": ENGINEER.name}, {key: r[key], "version": r["version"]}
+        )
+    return rows
+
+
+def _certify(g: Any, name: str, sql: str, asset: str, dims: list[dict[str, str]] | None = None) -> str:
+    kid = items.new_id()
+    g.store.insert(
+        "gaia_kpis",
+        [
+            {
+                "kpi_id": kid,
+                "name": name,
+                "business_definition": f"{name}, as finance counts it.",
+                "expression_sql": sql,
+                "source_asset": asset,
+                "dimensions_json": items.dumps(dims or []),
+                "status": "approved",
+                "version": 1,
+                "is_current": True,
+                "certified_at": items.now(),
+            }
+        ],
+    )
+    return kid
+
+
+def _approved_basics(g: Any) -> None:
+    _approve(g, "gaia_table_descriptions", asset_id=MBR)
+    _approve(g, "gaia_table_descriptions", asset_id=CUST)
+    _approve(g, "gaia_column_meanings", asset_id=MBR)
+    _approve(g, "gaia_table_keys", asset_id=MBR, kind="foreign")
+
+
+def _space(g: Any) -> dict[str, Any]:
+    (one,) = g.genie_ops.spaces.values()
+    return one
+
+
+def test_nothing_approved_means_no_space(g) -> None:
+    assert genie.build(g) is None
+    assert not genie.sync(g).any() and job_genie(g) is None
+    assert g.genie_ops.spaces == {} and genie.state(g) is None
+
+
+def test_the_space_holds_only_what_people_approved(g) -> None:
+    _approved_basics(g)
+    stats = genie.sync(g)
+    assert stats.wrote == "created" and not stats.errors
+    one = _space(g)
+    space = one["space"]
+    assert space["version"] == 2
+    tables = {t["identifier"]: t for t in space["data_sources"]["tables"]}
+    assert set(tables) == {MBR, CUST}  # LOC, TXN and the rest have nothing approved
+    assert list(tables) == sorted(tables)
+    described = g.store.select("gaia_table_descriptions", {"asset_id": MBR, "is_current": True})[0]
+    assert described["description"].split()[0] in tables[MBR]["description"][0]
+    approved = {
+        r["column_name"]
+        for r in g.store.select("gaia_column_meanings", {"asset_id": MBR, "is_current": True})
+    }
+    assert {c["column_name"] for c in tables[MBR]["column_configs"]} == approved
+    assert "column_configs" not in tables[CUST]  # its meanings are still drafts
+    (join,) = space["instructions"]["join_specs"]
+    assert join["left"]["identifier"] == MBR and join["right"]["identifier"] == CUST
+    assert join["sql"] == [
+        "`crm_mbr_mstr`.`CUST_NO` = `erp_cust`.`CUST_NO`",
+        "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--",
+    ]
+    assert "benchmarks" not in space and "Written by Gaia from approved work: 2 tables" in one["description"]
+    row = genie.state(g)
+    assert (
+        row["space_id"] in g.genie_ops.spaces and row["tables"] == 2 and row["url"].endswith(row["space_id"])
+    )
+    # written down as a platform write, before and after
+    log = g.store.select("gaia_audit_log", {"action": "platform:genie_create"}, order_by="event_at")
+    assert [r["outcome"] for r in log] == ["attempt", "done"]
+    assert json.loads(log[1]["after_json"])["space_id"] == row["space_id"]
+    assert not g.store.select("gaia_llm_calls", {"purpose": "genie"})  # no model call of Gaia's own
+
+
+def test_published_meanings_are_left_to_the_catalog_comments(g) -> None:
+    _approved_basics(g)
+    publish_pending(g)
+    genie.sync(g)
+    (mbr,) = [t for t in _space(g)["space"]["data_sources"]["tables"] if t["identifier"] == MBR]
+    assert "column_configs" not in mbr and mbr["description"]
+
+
+def test_it_is_written_again_only_when_approved_work_changed(g) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    sid = genie.state(g)["space_id"]
+    assert not genie.sync(g).any() and job_genie(g) is None and g.genie_ops.writes == 1
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    did = job_genie(g)
+    assert did and did["wrote"] == "updated" and g.genie_ops.writes == 2
+    assert genie.state(g)["space_id"] == sid and genie.state(g)["tables"] == 3
+    assert [r["outcome"] for r in g.store.select("gaia_audit_log", {"action": "platform:genie_update"})] == [
+        "attempt",
+        "done",
+    ]
+
+
+def test_certified_kpis_become_instructions_examples_and_benchmark_questions(g) -> None:
+    _approved_basics(g)
+    _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
+    genie.sync(g)
+    space = _space(g)["space"]
+    assert TXN in {t["identifier"] for t in space["data_sources"]["tables"]}  # a KPI's table is always in
+    (text,) = space["instructions"]["text_instructions"]
+    said = "".join(text["content"])
+    assert "certified KPI formulas" in said and REVENUE_SQL in said and "as finance counts it" in said
+    (example,) = space["instructions"]["example_question_sqls"]
+    assert example["question"] == ["What is Revenue?"] and REVENUE_SQL in "".join(example["sql"])
+    asked = {b["question"][0]: "".join(b["answer"][0]["content"]) for b in space["benchmarks"]["questions"]}
+    assert set(asked) == {"What is our revenue?", "What is Revenue by store?"}
+    assert (
+        asked["What is our revenue?"]
+        == f"SELECT {REVENUE_SQL} AS `revenue`\nFROM `gaia_demo`.`pos`.`txn_hdr`\n"
+    )
+    assert "GROUP BY 1" in asked["What is Revenue by store?"]
+    assert all(len(x["id"]) == 32 for x in space["benchmarks"]["questions"])
+    assert space["config"]["sample_questions"][0]["question"] == ["What is Revenue?"]
+
+
+def test_genie_is_asked_the_certified_kpis_and_the_score_is_kept_without_values(g) -> None:
+    _approved_basics(g)
+    _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
+    g.genie_ops.wrong = {"What is Revenue by store?"}
+    g.genie_ops.pending = True
+    first = genie.sync(g)
+    assert first.wrote == "created" and first.check_started and not first.check_done
+    assert genie.summary(g)["check"]["status"] == "running"
+    assert not genie.sync(g).any()  # still answering: nothing to say, and no second run
+    g.genie_ops.pending = False
+    done = genie.sync(g)
+    assert done.check_done and (done.correct, done.questions) == (1, 2)
+    ck = genie.summary(g)["check"]
+    assert ck["status"] == "done" and ck["current"] and (ck["correct"], ck["questions"]) == (1, 2)
+    (wrong,) = ck["wrong"]
+    assert wrong["question"] == "What is Revenue by store?" and "SELECT" in wrong["sql"]
+    assert set(wrong) == {"question", "verdict", "sql"}  # Genie's query, never the rows it returned
+    (noted,) = g.store.select("gaia_audit_log", {"action": "genie_check"})
+    assert json.loads(noted["after_json"])["correct"] == 1
+    assert len(g.genie_ops.runs) == 1 and not genie.sync(g).any()
+
+
+def test_a_space_that_changes_all_day_is_scored_once_a_day(g) -> None:
+    _approved_basics(g)
+    _certify(g, "Revenue", REVENUE_SQL, TXN)
+    genie.sync(g)
+    genie.sync(g)
+    assert len(g.genie_ops.runs) == 1
+    _certify(g, "Refunds", "SUM(RFND_AMT)", TXN)
+    assert genie.sync(g).wrote == "updated"
+    assert len(g.genie_ops.runs) == 1
+    assert genie.summary(g)["check"]["current"] is False  # the score shown is from before the change
+    g.store.update(
+        genie.TABLE, {"checked_at": items.now() - genie.timedelta(hours=25)}, {"space_key": genie.KEY}
+    )
+    assert genie.sync(g).check_started and len(g.genie_ops.runs) == 2
+
+
+def test_no_scoring_when_it_is_switched_off(g) -> None:
+    g.cfg.genie.check = False
+    _approved_basics(g)
+    _certify(g, "Revenue", REVENUE_SQL, TXN)
+    assert genie.sync(g).wrote == "created" and not g.genie_ops.runs
+    assert genie.summary(g)["check"] is None
+
+
+def test_a_space_someone_deleted_is_not_made_again_until_a_person_asks(g) -> None:
+    from gaia.ui.model import AppModel
+
+    _approved_basics(g)
+    genie.sync(g)
+    old = genie.state(g)["space_id"]
+    g.genie_ops.trashed.add(old)
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    assert genie.sync(g).wrote is None
+    assert genie.summary(g)["removed"] and not genie.summary(g)["url"]
+    assert not genie.sync(g).any() and len(g.genie_ops.spaces) == 1
+    with pytest.raises(PermissionError):
+        AppModel(g, STEWARD).genie_again()
+    assert AppModel(g, ENGINEER).genie_again() is True
+    assert g.store.select("gaia_audit_log", {"action": "genie_again"})[0]["actor"] == ENGINEER.name
+    assert genie.sync(g).wrote == "created"
+    assert genie.state(g)["space_id"] != old and not genie.summary(g)["removed"]
+
+
+def test_a_refused_write_is_said_and_not_sent_again_until_something_changes(g, monkeypatch) -> None:
+    _approved_basics(g)
+    tries = []
+
+    def refuse(**kw: Any) -> str:
+        tries.append(kw["title"])
+        raise RuntimeError("Unknown field in serialized_space near 'SENTINEL_VALUE'")
+
+    real = g.genie_ops.create
+    monkeypatch.setattr(g.genie_ops, "create", refuse)
+    stats = genie.sync(g)
+    assert stats.errors and stats.wrote is None
+    sp = genie.summary(g)
+    assert "Unknown field" in sp["error"] and "SENTINEL" not in sp["error"] and not sp["url"]
+    assert [r["outcome"] for r in g.store.select("gaia_audit_log", {"action": "platform:genie_create"})] == [
+        "attempt",
+        "failed",
+    ]
+    assert not genie.sync(g).any() and len(tries) == 1  # the same content isn't sent again right away
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    genie.sync(g)
+    assert len(tries) == 2  # different content is
+    monkeypatch.setattr(g.genie_ops, "create", real)
+    assert genie.again(g, actor=ENGINEER.name) is True
+    assert genie.sync(g).wrote == "created" and genie.summary(g)["error"] is None
+
+
+def test_it_is_shared_with_the_groups_in_settings_and_nobody_else(g) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    sid = genie.state(g)["space_id"]
+    assert g.genie_ops.shared == {}
+    g.cfg.genie.share_with = ["analysts"]
+    assert genie.sync(g).wrote == "updated"  # a change of who can ask is applied on the next pass
+    assert g.genie_ops.shared == {sid: {"analysts"}} and genie.summary(g)["shared_with"] == ["analysts"]
+    with pytest.raises(ValueError):
+        type(g.cfg.genie)(share_with=["someone@example.com"])  # groups only, like every grant Gaia makes
+
+
+def test_switched_off_it_does_nothing(g) -> None:
+    from gaia.ui.model import AppModel
+
+    g.cfg.genie.enabled = False
+    _approved_basics(g)
+    assert not genie.sync(g).any() and g.genie_ops.spaces == {}
+    assert AppModel(g, ENGINEER).genie_space() is None
+
+
+def test_kpi_tables_come_first_when_there_are_more_tables_than_fit(g) -> None:
+    for asset in (MBR, CUST, LOC):
+        _approve(g, "gaia_table_descriptions", asset_id=asset)
+    _certify(g, "Revenue", REVENUE_SQL, TXN)
+    g.cfg.genie.max_tables = 2
+    built = genie.build(g)
+    assert built and TXN in built.tables and len(built.tables) == 2 and built.left_out == 2
+
+
+def test_a_table_out_of_scope_or_a_retired_kpi_leaves_the_space(g) -> None:
+    _approved_basics(g)
+    kid = _certify(g, "Revenue", REVENUE_SQL, TXN)
+    genie.sync(g)
+    g.store.update("gaia_kpis", {"status": "retired"}, {"kpi_id": kid})
+    g.store.update("gaia_assets", {"in_scope": False}, {"asset_id": CUST})
+    assert genie.sync(g).wrote == "updated"
+    space = _space(g)["space"]
+    assert {t["identifier"] for t in space["data_sources"]["tables"]} == {MBR}
+    assert "benchmarks" not in space and "join_specs" not in space.get("instructions", {})
+
+
+# -- In the app ---------------------------------------------------------------------------------------------
+def _publish_screen() -> None:
+    from gaia.ui import screens, steps
+
+    steps.meanings_publish(screens._model())
+
+
+def _app(g: Any, monkeypatch: Any, who: Actor = ENGINEER) -> Any:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    def get() -> Any:
+        return g
+
+    get.clear = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(screens, "_gaia", get)
+    at = AppTest.from_function(_publish_screen, default_timeout=180)
+    at.session_state["act_as"] = who.name
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _words(at: Any) -> str:
+    return " ".join(str(x.value) for x in at.markdown)
+
+
+def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> None:
+    assert "Ask in Genie" not in _words(_app(g, monkeypatch))  # nothing before there is a space
+    _approved_basics(g)
+    _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
+    g.genie_ops.wrong = {"What is Revenue by store?"}
+    genie.sync(g)
+    genie.sync(g)
+    at = _app(g, monkeypatch)
+    words = _words(at)
+    assert "Ask in Genie" in words
+    assert "Gaia keeps a Genie space written from approved work: 3 tables and 1 certified KPI." in words
+    assert "Genie got 1 of 2 certified KPI questions right" in words
+    assert "What is Revenue by store?" in words
+    (link,) = [b for b in at.get("link_button") if b.proto.label == "Open in Genie"]
+    assert link.proto.url == genie.state(g)["url"]
+
+
+def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    g.genie_ops.trashed.add(genie.state(g)["space_id"])
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    genie.sync(g)
+    at = _app(g, monkeypatch)
+    assert "The Genie space was deleted in Databricks, so Gaia stopped keeping one." in _words(at)
+    next(b for b in at.button if b.key == "genie_again").click().run()
+    assert not at.exception, at.exception
+    assert genie.state(g) is None and genie.sync(g).wrote == "created"

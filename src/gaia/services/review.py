@@ -39,6 +39,9 @@ UNDOABLE = {
     "map_filter",
 }
 UNDO_MINUTES = 60
+# What Gaia may approve without a person, when an admin turns that on (D-187): an approval that only records
+# a decision and writes a comment that can be taken back.
+AUTO_APPROVABLE = {"column_meaning"}
 # SQL a person can type while approving or changing an item. Nobody drafted or test-ran it, so it gets the
 # refusals a draft gets (services/sqlsafe): one expression, nothing that reaches outside the data.
 SQL_EDITS: dict[str, dict[str, str]] = {
@@ -353,6 +356,39 @@ class ReviewService:
             self.on_approved(item_type, result)
         return result
 
+    def auto_approve(self, item_type: str, item_id: str, *, opinion: Row) -> Row:
+        """Approve a draft without a person (D-187): Gaia is sure and a second model agrees. The caller checks
+        the setting and the conditions; this records it. The audit row is ``auto_approve`` by a service, with
+        the checker and its reason, and anyone who may approve the item can undo it."""
+        from gaia.services import second_opinion as so
+
+        if item_type not in AUTO_APPROVABLE:
+            raise ValueError(f"{item_type} items are approved by a person")
+        row = self.get(item_type, item_id)
+        if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
+            raise ValueError(f"{item_type} {item_id} isn't waiting for an engineer")
+        if opinion.get("verdict") != so.AGREE or opinion.get("draft_hash") != so.draft_hash(row):
+            raise ValueError("the second opinion isn't an agreement with this draft")
+        business_rules.check_usable(self.store, item_type, row)
+        note = (
+            f"{so.AUTO_NOTE}: Gaia was {float(row.get('confidence') or 0):.0%} sure and a second "
+            f"model ({opinion.get('model') or opinion.get('endpoint') or 'unnamed'}) agreed."
+        )
+        result = items.set_status(
+            self.store,
+            item_type,
+            row,
+            Status.APPROVED,
+            actor=so.AUTO_ACTOR,
+            actor_type=ActorType.SERVICE,
+            extra={"reviewer": so.AUTO_REVIEWER, "reviewed_at": items.now(), "review_note": note},
+            approval=Approval("auto"),
+            action=so.AUTO_APPROVE,
+        )
+        if self.on_approved:
+            self.on_approved(item_type, result)
+        return result
+
     def _check_control(
         self, row: Row, actor: Actor, item_type: str, edits: Row | None, on_behalf: OnBehalf | None
     ) -> None:
@@ -596,11 +632,15 @@ class ReviewService:
         if status != Status.REJECTED and item_type not in UNDOABLE:
             raise ValueError("This approval can't be undone. Retire the item instead.")
         self._require(actor, row, item_type, action="approve")
-        if str(row.get("reviewer") or "") != actor.name:
-            raise ValueError("Only the person who decided can undo it.")
-        since = canonical_time(items.now() - timedelta(minutes=UNDO_MINUTES)) or ""
-        if (canonical_time(row.get("reviewed_at")) or "") < since:
-            raise ValueError("This was decided a while ago. Open it to change it.")
+        from gaia.services.second_opinion import approved_by_gaia
+
+        # What Gaia approved without a person, anyone who may approve it can take back, at any time (D-187).
+        if not (approved_by_gaia(row) and status != Status.REJECTED):
+            if str(row.get("reviewer") or "") != actor.name:
+                raise ValueError("Only the person who decided can undo it.")
+            since = canonical_time(items.now() - timedelta(minutes=UNDO_MINUTES)) or ""
+            if (canonical_time(row.get("reviewed_at")) or "") < since:
+                raise ValueError("This was decided a while ago. Open it to change it.")
         now = int(row["version"])
         draft = row
         if now != version:  # approved with edits: the draft is the version before
@@ -777,13 +817,25 @@ class ReviewService:
         total = len(item_ids)
         if progress:
             progress(res, total)
+        opinions: dict[tuple[str, str], Row] = {}
+        if item_type == "column_meaning":  # read once, not once per item
+            from gaia.services import second_opinion as so
+
+            opinions = so.latest(self.store)
         for iid in item_ids:
-            self._bulk_one(item_type, iid, actor, res)
+            self._bulk_one(item_type, iid, actor, res, opinions)
             if progress:
                 progress(res, total)
         return res
 
-    def _bulk_one(self, item_type: str, iid: str, actor: Actor, res: BulkResult) -> None:
+    def _bulk_one(
+        self,
+        item_type: str,
+        iid: str,
+        actor: Actor,
+        res: BulkResult,
+        opinions: dict[tuple[str, str], Row] | None = None,
+    ) -> None:
         try:
             row = self.get(item_type, iid)
         except KeyError as e:
@@ -811,5 +863,12 @@ class ReviewService:
         if float(row["confidence"] or 0) < self.bulk_min_confidence:
             res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
             return
+        if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
+            from gaia.services import second_opinion as so
+
+            op = (opinions or {}).get((str(iid), so.draft_hash(row)))
+            if op and op.get("verdict") == so.DISAGREE:
+                res.skipped[iid] = f"a second model disagreed: {op.get('reason') or 'no reason given'}"
+                return
         self.approve(item_type, iid, actor, note="bulk approve")
         res.approved.append(iid)
