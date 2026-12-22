@@ -169,6 +169,73 @@ def side_job(
         _went_wrong(run, m)
 
 
+def genie_card(m: AppModel) -> None:
+    """The Genie space Gaia keeps from approved work: where it is, what is in it, and how many certified KPI
+    questions Genie answered the way the certified formula does (D-188). Nothing is drawn before there is
+    one."""
+    try:
+        sp = m.genie_space()
+    except Exception:  # before the update that adds it has run
+        return
+    if not sp:
+        return
+    with st.container(key="panel_genie"):
+        title("Ask in Genie")
+        if sp["removed"] or not sp["url"]:
+            text(
+                "The Genie space was deleted in Databricks, so Gaia stopped keeping one."
+                if sp["removed"]
+                else "Gaia couldn't make the Genie space."
+            )
+            if sp["error"]:
+                meta(e(ui._err(str(sp["error"]))[:300]))
+            if (
+                m.can_run_jobs()
+                and st.button("Make it again", key="genie_again", width="stretch")
+                and ui._guard(m.genie_again) is not None
+            ):
+                ui._done("Gaia writes it on the next publish run, within 15 minutes.")
+            return
+        n, k = sp["tables"], sp["kpis"]
+        text(
+            f"Gaia keeps a Genie space written from approved work: {n:,} table{'' if n == 1 else 's'}"
+            + (f" and {k:,} certified KPI{'' if k == 1 else 's'}" if k else "")
+            + ". People ask it questions in plain words."
+        )
+        st.link_button("Open in Genie", str(sp["url"]), width="stretch")
+        ck = sp["check"]
+        bits = [f"Updated {ui._near(sp['updated_at'])}"]
+        if ck and ck["status"] == "running":
+            bits.append("Genie is answering the certified KPI questions now")
+        elif ck and ck["status"] == "done" and ck["questions"]:
+            bits.append(
+                f"Genie got {ck['correct']:,} of {ck['questions']:,} certified KPI questions right"
+                + ("" if ck["current"] else ", before the latest change")
+            )
+        meta("<br>".join(e(x) for x in bits))
+        if sp["error"]:
+            meta(e("The last update didn't go through: " + ui._err(str(sp["error"]))[:300]))
+            if (
+                m.can_run_jobs()
+                and st.button("Try again", key="genie_again", type="tertiary")
+                and ui._guard(m.genie_again) is not None
+            ):
+                ui._done("Gaia tries again on the next publish run, within 15 minutes.")
+        wrong = (ck or {}).get("wrong") or []
+        if ck and ck["status"] == "done" and wrong:
+            with st.expander(f"{len(wrong):,} Genie answered differently"):
+                for w in wrong[:10]:
+                    st.markdown(f"**{e(str(w.get('question') or ''))}**", unsafe_allow_html=True)
+                    if w.get("sql"):
+                        st.code(str(w["sql"])[:1500], language="sql", wrap_lines=True)
+                    else:
+                        meta("Genie didn't answer with a query.")
+                meta(
+                    "A certified KPI's meaning or the column meanings it uses may need clearer words. "
+                    "Gaia asks again after the next change."
+                )
+
+
 def last_run(m: AppModel, job: str, where: Any) -> None:
     run = m.last_run(job)
     if not run:
@@ -297,6 +364,7 @@ def meanings_publish(m: AppModel) -> None:
             "Publish now",
             primary=not auto and bool(got["waiting"]),
         )
+        genie_card(m)
 
 
 def meanings_sync(m: AppModel) -> None:

@@ -345,6 +345,22 @@ def test_schedules_tab_saves_and_starts_the_apply_job(app_env, monkeypatch) -> N
     assert svc.saved(app_env.store)["schedules"]["gaia-core-discover"]["paused"] is True
 
 
+def test_schedules_tab_sets_who_can_ask_the_genie_space_and_turns_it_off(app_env) -> None:
+    at = _settings_app(app_env, "schedules")
+    assert _live().cfg.genie.enabled and _live().cfg.genie.check
+    at.text_input(key="sch_genie_share").set_value("analysts, finance").run()
+    at.toggle(key="sch_genie_check").set_value(False).run()
+    at.button(key="save_schedules").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert svc.saved(app_env.store)["genie"] == {"check": False, "share_with": ["analysts", "finance"]}
+    at = _settings_app(app_env, "schedules")
+    at.toggle(key="sch_genie").set_value(False).run()
+    at.button(key="save_schedules").click().run()
+    assert not at.error, [e.value for e in at.error]
+    assert not _live().cfg.genie.enabled and _live().cfg.genie.share_with == ["analysts", "finance"]
+
+
 def test_schedules_tab_turns_autopilot_off(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "schedules")
     calls = _spy(monkeypatch, "trigger_job")

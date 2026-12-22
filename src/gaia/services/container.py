@@ -8,6 +8,7 @@ from typing import cast
 from gaia.adapters.base import (
     ContextCollector,
     Engine,
+    GenieOps,
     GovernanceOps,
     PipelineOps,
     Publisher,
@@ -31,6 +32,7 @@ class Gaia:
     extras: dict[str, object] = field(default_factory=dict)
     pipeline_ops: PipelineOps | None = None  # Pipelines module (spec 12.11)
     governance_ops: GovernanceOps | None = None  # Governance module (D-170)
+    genie_ops: GenieOps | None = None  # a Genie space from approved work (D-188)
 
     def gateway(self, *, run_id: str | None, module: str = "core") -> Gateway:
         return Gateway(

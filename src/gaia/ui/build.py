@@ -17,6 +17,7 @@ from gaia.ui.browse import html_table as table
 from gaia.ui.model import DONE, PUBLISH_JOB, WAITING, AppModel
 from gaia.ui.steps import (
     _went_wrong,
+    genie_card,
     in_catalog,
     job_and_numbers,
     job_panel,
@@ -1142,3 +1143,4 @@ def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:
             "Publish now",
             primary=not auto and bool(pub["waiting"]) and not pub["blocked"],
         )
+        genie_card(m)
