@@ -171,8 +171,8 @@ def side_job(
 
 def genie_card(m: AppModel) -> None:
     """The Genie space Gaia keeps from approved work: where it is, what is in it, and how many certified KPI
-    questions Genie answered the way the certified formula does (D-188). Nothing is drawn before there is
-    one."""
+    questions Genie answered the way the certified formula does (D-188). Before there is one it says what it
+    is waiting for, so nobody has to look for it."""
     try:
         sp = m.genie_space()
     except Exception:  # before the update that adds it has run
@@ -181,6 +181,13 @@ def genie_card(m: AppModel) -> None:
         return
     with st.container(key="panel_genie"):
         title("Ask in Genie")
+        if sp["pending"]:
+            text(
+                "Gaia writes a Genie space from approved work, so people can ask the data questions in "
+                "plain words. There isn't one yet: the link shows up here, and on Home, within 15 minutes "
+                "of the first approved meaning or certified KPI."
+            )
+            return
         if sp["removed"] or not sp["url"]:
             text(
                 "The Genie space was deleted in Databricks, so Gaia stopped keeping one."

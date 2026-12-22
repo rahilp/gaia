@@ -1832,12 +1832,14 @@ class AppModel:
 
     def genie_space(self) -> dict[str, Any] | None:
         """The Genie space Gaia keeps from approved work, and how Genie did on the certified KPIs (D-188).
-        None when there is none, or when Gaia isn't keeping one."""
+        None when Gaia isn't keeping one. ``pending``: it is, and there is none yet because nothing it could
+        be written from is approved."""
         from gaia.services import genie
 
         if not (self.g.cfg.genie.enabled and self.g.store.table_exists(genie.TABLE)):
             return None
-        return genie.summary(self.g)
+        got = genie.summary(self.g)
+        return {"pending": True} if got is None else {"pending": False, **got}
 
     def genie_again(self) -> bool:
         """Ask for the space again after it was deleted in Databricks or a write was refused. The next

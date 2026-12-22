@@ -60,8 +60,9 @@ person*.
 
 **Approved work becomes a Genie space.** Once something is approved, Gaia writes a Genie space from it: the
 tables with approved descriptions or meanings, how they join, your business rules, and every certified KPI with
-its formula. Gaia rewrites it when approved work changes, so edits made in the space itself are replaced. The
-publish step of Meanings and of KPIs has the link. About once a day Gaia also asks Genie each certified KPI and
+its formula. Gaia rewrites it when approved work changes, so edits made in the space itself are replaced. Home has
+an **Ask in Genie** button once the space exists, and the publish step of Meanings and of KPIs has an "Ask in
+Genie" box: before there is a space it says what it is waiting for, after that it has the link. About once a day Gaia also asks Genie each certified KPI and
 shows the score there, like "Genie got 7 of 8 certified KPI questions right", with the query Genie wrote for
 any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. An
 admin chooses which groups can ask the space in Settings → Schedules. If someone deletes the space in
