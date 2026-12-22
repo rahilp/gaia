@@ -15,6 +15,7 @@ from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.project import Project
 from gaia.services.profiling import _q
+from gaia.services.sqlsafe import UnsafeSQL, standalone, text_literal
 
 if TYPE_CHECKING:
     from gaia.services.mapping.codegen import Plan
@@ -116,6 +117,12 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     """Surrogate key, null policy and audit columns around the generated SELECT."""
     model = plan.project.model
     blockers = [p for p in model.problems() if not p.startswith("choose what happens")]
+    for tc in model.columns:  # a default goes into the code as it is, so it may not read anything
+        if tc.null_policy == "default" and tc.default is not None:
+            try:
+                standalone(tc.default)
+            except UnsafeSQL as e:
+                blockers.append(f"{tc.name}: the default {tc.default} {e}")
     if blockers:
         return blockers
     warnings = [p for p in model.problems() if p.startswith("choose what happens")]
@@ -134,14 +141,14 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     cols: list[tuple[str, str, str | None]] = []
     if sk and sk.method == "hash":
         parts = [_q(k) for k in plan.business_keys] or [_q(n) for n, _, _ in plan.columns]
-        sys_expr = "_source_system" if union else f"'{system}'"
+        sys_expr = "_source_system" if union else text_literal(system)
         sel.append(f"xxhash64({sys_expr}, {', '.join(parts)}) AS {_q(sk.name)}")
         cols.append((sk.name, "bigint", "Surrogate key: a hash of the source system and business key"))
     where: list[str] = []
     for n, t, d in plan.columns:
         c = model.column(n)
         if c and c.null_policy == "default" and c.default is not None:
-            sel.append(f"COALESCE({_q(n)}, CAST({c.default} AS {sql_type(t)})) AS {_q(n)}")
+            sel.append(f"COALESCE({_q(n)}, CAST({standalone(c.default)} AS {sql_type(t)})) AS {_q(n)}")
         else:
             sel.append(_q(n))
         if c and c.effective_null_policy() == "reject" and not c.business_key:
@@ -150,12 +157,12 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     fields = ", ".join(f"'{n}', {_q(n)}" for n, _, _ in plan.columns if n != "_source_system")
     audit = {
         "_source_system": (
-            "_source_system" if union else f"'{system}'",
+            "_source_system" if union else text_literal(system),
             "string",
             "Source system of the row",
         ),
         "_source_tables": (
-            "'" + ",".join(sorted(a.lower() for a in plan.project.sources)) + "'",
+            text_literal(",".join(sorted(a.lower() for a in plan.project.sources))),
             "string",
             "Source tables the target is built from",
         ),

@@ -4123,7 +4123,8 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
     kid = str(k["kpi_id"])
     with st.container(border=True):
         st.markdown(
-            f"<div class='gaia-card-title'>{k['name']}</div><div class='gaia-card-sub'>{view or _short(k['source_asset'])}</div>",
+            f"<div class='gaia-card-title'>{html.escape(str(k['name']))}</div>"
+            f"<div class='gaia-card-sub'>{html.escape(str(view or _short(k['source_asset'])))}</div>",
             unsafe_allow_html=True,
         )
         st.error(k["reason"], icon=":material/error:")

@@ -18,6 +18,7 @@ from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.profiling import _q
+from gaia.services.sqlsafe import text_literal as _lit
 
 PURPOSE = "crosswalks"
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -33,10 +34,6 @@ class RefNotUsable(ValueError):
 
 def ref_id(name: str) -> str:
     return SLUG.sub("-", name.lower()).strip("-")
-
-
-def _lit(v: str) -> str:
-    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def refs(sql: str | None) -> list[str]:

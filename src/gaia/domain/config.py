@@ -492,6 +492,27 @@ class AutopilotConfig(BaseModel):
     explain_failures: bool = True  # ask the model to say an unrecognised failure in plain words
 
 
+class SqlConfig(BaseModel):
+    """What SQL that a model wrote or a person typed may call (D-188). Set in gaia.yaml only."""
+
+    # Functions allowed besides the built-in ones Gaia lists (services/sql_builtins.py): a built-in by its
+    # name, or a function of your own by its full name, catalog.schema.function. A function someone created
+    # can run any code as the app or the job, so name only ones whose owner you trust.
+    extra_functions: list[str] = Field(default_factory=list)
+
+    @field_validator("extra_functions")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        out = [str(x).replace("`", "").strip().lower() for x in v if x and str(x).strip()]
+        bad = [x for x in out if not re.fullmatch(r"[a-z_]\w*|[^\s.]+\.[^\s.]+\.[a-z_]\w*", x)]
+        if bad:
+            raise ValueError(
+                "sql.extra_functions takes a built-in function's name or catalog.schema.function, not "
+                + ", ".join(bad)
+            )
+        return out
+
+
 class NotificationsConfig(BaseModel):
     """Job failure emails (D-155): set on every GAIA job when schedules are applied."""
 
@@ -533,6 +554,7 @@ class GaiaConfig(BaseModel):
     schedules: dict[str, JobSchedule] = Field(default_factory=dict)  # job name -> saved schedule (D-155)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
+    sql: SqlConfig = Field(default_factory=SqlConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
@@ -555,7 +577,8 @@ def load_config(path: str | Path) -> GaiaConfig:
 # -- Settings changed in the app (D-059, D-071) ---------------------------------------------------------
 
 # section -> fields an admin may change in the app (None: every field of the section). ``state``,
-# ``platform`` and ``adapter`` are deploy-time only: the app needs them to find its own tables.
+# ``platform`` and ``adapter`` are deploy-time only: the app needs them to find its own tables. So is ``sql``:
+# which functions unreviewed SQL may call is not a choice to make from inside the app (D-188).
 EDITABLE: dict[str, set[str] | None] = {
     "scope": None,
     "context": {"query_history_days", "lineage_hops", "query_history_table"},

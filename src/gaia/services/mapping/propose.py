@@ -16,7 +16,7 @@ from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
-from gaia.services import items
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
 from gaia.services.mapping.joinfix import fix_edges
@@ -291,15 +291,16 @@ def validate_sample(
         except (RuleNotUsable, refdata.RefNotUsable) as e:
             raise ExprError(str(e)) from e
         qexpr, used = qualify_expr(expr, by_alias)
-        kept = qualify_expr(raw, by_alias)[0] if refdata.refs(raw) else qexpr  # store CODE_MAP, not its CASE
+        # store CODE_MAP, not its CASE: the stored text keeps its references, in the form that is replaced
+        kept = qualify_expr(raw, by_alias, refs=sqlsafe.MAPPING_REFS)[0] if refdata.refs(raw) else qexpr
         needed = {alias_asset[a] for a in used} - {driving}
         path = join_path(joins, driving, needed)
+        frm = from_clause(g, project, driving, path, sample_rows=g.cfg.mapping.sample_rows)
     except ExprError as e:
         return {"compiled": False, "error": str(e)}
-    n = g.cfg.mapping.sample_rows
     sql = (
         f"SELECT COUNT(*) AS n, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS nulls, MAX(typeof(v)) AS t "
-        f"FROM (SELECT {qexpr} AS v {from_clause(g, project, driving, path, sample_rows=n)}) x"
+        f"FROM (SELECT {qexpr} AS v {frm}) x"
     )
     try:
         row = g.engine.sql(sql)[0]

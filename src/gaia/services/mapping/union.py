@@ -19,6 +19,7 @@ from gaia.services.mapping.project import Project
 from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _lit, _q, profile_from_rows
+from gaia.services.sqlsafe import text_literal
 
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
 LIVE = APPROVED | {Status.PROPOSED.value, Status.NEEDS_OWNER.value}
@@ -157,7 +158,7 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
             continue
         alias = sub.aliases()[drv]
         nat = _key_sql(alias, cols)
-        prefixed = f"concat('{str(sub.branch).upper()}:', {nat})"
+        prefixed = f"concat({text_literal(str(sub.branch).upper() + ':')}, {nat})"
         refs = [f"{drv}.{c}" for c in cols]
         ev = [f"{AssetRef.parse(drv).table} is unique on {' + '.join(cols)}"]
         if strategy == "none":
@@ -231,6 +232,9 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
 def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set[str]) -> str | None:
     """Each branch's key and column values stacked, with live (or approved) mappings and joins: for
     measuring conflicts before anything is approved."""
+    from gaia.services import business_rules
+    from gaia.services.mapping import refdata
+    from gaia.services.mapping.codegen import expand_rules
     from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
 
     parts = []
@@ -253,10 +257,12 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
             m = maps.get(c.name.lower())
             expr = "NULL"
             if m is not None:
-                try:
-                    q, al = qualify_expr(str(m["transform_expr"]), by_alias)
+                try:  # RULE and CODE_MAP references are replaced first, as in the generated code
+                    x = expand_rules(g, sub, str(m["transform_expr"]), "mapping", str(m["mapping_id"]))
+                    x = refdata.expand(g.store, x, live=statuses == LIVE, system=sub.branch)
+                    q, al = qualify_expr(x, by_alias)
                     expr, used = f"CAST({q} AS STRING)", used | {alias_asset[a] for a in al}
-                except ExprError:
+                except (ExprError, business_rules.RuleNotUsable, refdata.RefNotUsable):
                     pass
             sel.append(f"{expr} AS {_q(c.name)}")
         drv = items.get_current(g.store, "map_branch", sub.item_prefix)
@@ -268,10 +274,10 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
         ]
         try:
             path = join_path(joins, driving, used - {driving})
+            frm = from_clause(g, sub, driving, path)
         except (ExprError, StopIteration):
             return None
-        frm = from_clause(g, sub, driving, path)
-        parts.append(f"SELECT '{sub.branch}' AS _sys, {', '.join(sel)} {frm}")
+        parts.append(f"SELECT {text_literal(sub.branch)} AS _sys, {', '.join(sel)} {frm}")
     return " UNION ALL ".join(parts)
 
 
@@ -418,7 +424,7 @@ def propose_union(
 def _order_sql(systems: list[str]) -> str:
     return (
         "CASE _source_system "
-        + " ".join(f"WHEN '{s}' THEN {i}" for i, s in enumerate(systems))
+        + " ".join(f"WHEN {text_literal(s)} THEN {i}" for i, s in enumerate(systems))
         + " ELSE 99 END"
     )
 

@@ -407,9 +407,33 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
         batch = g.cfg.publish.batch_size
         for i in range(0, len(rows), batch):
             for r in rows[i : i + batch]:
-                fn(g, r, stats)
+                _publish_one(g, item_type, fn, r, stats)
     withdraw_retired(g, stats)
     return stats
+
+
+def _publish_one(g: Gaia, item_type: str, fn: Any, row: Row, stats: PublishStats) -> None:
+    """One item of the sweep. Publishers record the platform writes that fail; anything else they raise (a
+    table that was dropped, an item its writer refuses) is recorded on the item and counted here, so one
+    item never stops the ones after it or the withdrawals."""
+    try:
+        fn(g, row, stats)
+    except Exception as e:
+        t = items.ITEM_TYPES[item_type]
+        log.exception("publishing %s %s failed", item_type, row.get(t.id_col))
+        stats.failed += 1
+        stats.errors.append(f"{item_type} {row.get(t.id_col)}: {scrub_error(e)}")
+        try:  # unchanged text isn't logged again, so a lasting failure is recorded once
+            items.set_fields(
+                g.store,
+                item_type,
+                row,
+                items.existing(g.store, t.table, {"publish_error": scrub_error(e, 1000)}),
+                actor=PUBLISHER,
+                action="publish_error",
+            )
+        except Exception:
+            log.exception("couldn't record the publish error on %s %s", item_type, row.get(t.id_col))
 
 
 def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats:

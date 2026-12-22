@@ -8,8 +8,8 @@ import contextlib
 import re
 from typing import Any
 
-from gaia.domain.mapping import TargetModel, sql_type
-from gaia.services import items
+from gaia.domain.mapping import TargetColumn, TargetModel, sql_type
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
@@ -29,6 +29,16 @@ def _source_col(m: dict[str, Any] | None, aliases: dict[str, str]) -> str | None
     asset = ".".join(refs[0].split(".")[:3]).lower()
     al = {a.lower(): v for a, v in aliases.items()}
     return colref(al[asset], refs[0].split(".")[-1]) if asset in al else None
+
+
+def _default(c: TargetColumn) -> str | bool | None:
+    """The column's default as it goes into the SQL; None when it has none, False when it can't be used."""
+    if c.null_policy != "default" or c.default is None:
+        return None
+    try:
+        return sqlsafe.standalone(c.default)
+    except sqlsafe.UnsafeSQL:
+        return False
 
 
 def spec(
@@ -75,6 +85,7 @@ def spec(
         and not c.business_key
         and c.name.lower() not in agg_exprs
         and (maps.get(c.name.lower()) or {}).get("transform_type") != "default"  # COALESCE changes nulls
+        and _default(c) is not False  # a default that can't be used stops the code (target.finish)
     ]
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     cols = [f"{e} AS k{i}" for i, e in enumerate(keys.values())]
@@ -85,8 +96,8 @@ def spec(
         tc = model.column(n)
         assert tc is not None
         v = f"CAST({src[n]} AS {sql_type(tc.type)})"
-        if tc.null_policy == "default" and tc.default is not None:
-            v = f"COALESCE({v}, CAST({tc.default} AS {sql_type(tc.type)}))"
+        if default := _default(tc):
+            v = f"COALESCE({v}, CAST({default} AS {sql_type(tc.type)}))"
         cols.append(f"CAST({v} AS STRING) AS c{i}")
     rn = ""
     if order and keys:

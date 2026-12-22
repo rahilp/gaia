@@ -14,7 +14,8 @@ from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor, Approval, OnBehalf
-from gaia.services import access, business_rules, items, separation
+from gaia.services import access, business_rules, items, separation, sqlsafe
+from gaia.services import roles as role_grants
 from gaia.services.access import PermissionDenied
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
@@ -38,6 +39,47 @@ UNDOABLE = {
     "map_filter",
 }
 UNDO_MINUTES = 60
+# SQL a person can type while approving or changing an item. Nobody drafted or test-ran it, so it gets the
+# refusals a draft gets (services/sqlsafe): one expression, nothing that reaches outside the data.
+SQL_EDITS: dict[str, dict[str, str]] = {
+    "mapping": {"transform_expr": "the expression"},
+    "map_join": {"condition_sql": "the join condition"},
+    "map_filter": {"filter_sql": "the row filter"},
+    "kpi": {"expression_sql": "the formula"},
+}
+# Where GAIA's own references may stand: the mapping code replaces them before the SQL runs.
+SQL_REFS: dict[str, tuple[str, ...]] = {"mapping": sqlsafe.MAPPING_REFS, "map_filter": sqlsafe.RULE_REFS}
+
+
+def checked_edits(item_type: str, edits: Row) -> Row:
+    """``edits`` with their SQL checked and stored without comments. Raises ``ValueError`` in plain words."""
+    out = dict(edits)
+
+    def safe(sql: str, what: str) -> str:
+        try:
+            return sqlsafe.checked_expression(sql, SQL_REFS.get(item_type, ()))
+        except sqlsafe.UnsafeSQL as e:
+            raise ValueError(f"Gaia can't use {what}: {str(e).rstrip('.')}.") from e
+
+    for f, what in SQL_EDITS.get(item_type, {}).items():
+        if isinstance(out.get(f), str) and out[f].strip():
+            out[f] = safe(out[f], what)
+    if item_type == "kpi" and out.get("dimensions_json"):
+        try:
+            dims = items.loads(out["dimensions_json"], None)
+        except ValueError:
+            dims = None
+        if not isinstance(dims, list):
+            raise ValueError('The dimensions must be a list, such as ["region"].')
+        for d in dims:
+            expr = d.get("expr") if isinstance(d, dict) else d
+            if not isinstance(expr, str) or not expr.strip():
+                raise ValueError("Every dimension needs a column or an expression.")
+            try:  # a column's name with a note passes; it is resolved, or left out, where it is used
+                sqlsafe.check_loose(expr)
+            except sqlsafe.UnsafeSQL as e:
+                raise ValueError(f"Gaia can't use the dimension {expr[:60]}: {str(e).rstrip('.')}.") from e
+    return out
 
 
 @dataclass
@@ -94,6 +136,18 @@ class ReviewService:
         if Role.AUDITOR in out:
             return {Role.AUDITOR}
         return out
+
+    def global_roles(self, actor: Actor) -> set[Role]:
+        """The roles ``actor`` holds on every table. Settings, roles, masking and the audit log aren't about one
+        table, so a role given for some tables (``sales.*.*``) or a domain steward's owner role doesn't count
+        for them. ``roles_for(actor, None)`` answers the looser question: any role on any table."""
+        principals = {p.lower() for p in actor.principals}
+        out = {
+            Role(r["role"])
+            for r in self.store.select("gaia_roles")
+            if str(r["principal"]).lower() in principals and role_grants.everywhere(r.get("scope_pattern"))
+        }
+        return {Role.AUDITOR} if Role.AUDITOR in out else out
 
     def _roles_ok(self, actor: Actor, row: Row, item_type: str, action: str) -> tuple[bool, str, set[Role]]:
         """(allowed, the role it needs, the actor's roles). Checks only; logs nothing."""
@@ -237,6 +291,11 @@ class ReviewService:
                 approval.override_of,
                 (*approval.exceptions, *exceptions),
             )
+        if edits:
+            bad = set(edits) - set(ITEM_TYPES[item_type].editable)
+            if bad:
+                raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
+            edits = checked_edits(item_type, edits)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
         if item_type == "map_join":
@@ -246,6 +305,11 @@ class ReviewService:
                 raise ValueError(problem)
         if item_type == "table_key" and (problem := keys.approval_problem(merged)):
             raise ValueError(problem)
+        if item_type == "map_artifact":
+            from gaia.services.mapping.writer import approval_problem as code_problem
+
+            if problem := code_problem(merged):
+                raise ValueError(problem)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
@@ -255,10 +319,6 @@ class ReviewService:
             stamp |= {"owner": owner, "certified_at": items.now(), "assigned_to": owner}
             stamp |= items.existing(self.store, "gaia_kpis", {"certified_by": actor.name})
         if edits:
-            t = ITEM_TYPES[item_type]
-            bad = set(edits) - set(t.editable)
-            if bad:
-                raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
             new = {k: v for k, v in row.items()}
             new.update(edits)
             new.update(stamp)
@@ -439,6 +499,7 @@ class ReviewService:
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
         if not edits:
             raise ValueError("Nothing changed.")
+        edits = checked_edits(item_type, edits)
         if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
             raise ValueError(problem)
         result = self._next_version(
@@ -505,12 +566,17 @@ class ReviewService:
                 item_id,
             )
         status = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        fresh: Row = {"status": status.value}
+        if item_type == "business_rule":
+            # A fresh decision means both approvals again. The copied ones would leave nothing to approve,
+            # so the rule could never come back.
+            fresh = business_rules.fresh_review(self.store, row.get("owner"), row.get("asset_id"))
         return self._next_version(
             row,
             item_type,
             actor,
             {
-                "status": status.value,
+                **fresh,
                 "review_note": note,
                 "proposed_by": f"user:{actor.name}",
                 "proposed_at": items.now(),
@@ -650,7 +716,8 @@ class ReviewService:
         row = self.get(item_type, item_id)
         if item_type in SECURITY_ITEMS and role != Role.SECURITY:
             raise ValueError("Access changes stay with the security role.")
-        roles = self.roles_for(actor, None)
+        t = ITEM_TYPES[item_type]
+        roles = self.roles_for(actor, row.get(t.asset_sql) if t.asset_sql in row else None)
         if not roles & {Role.ADMIN, Role.ENGINEER}:
             raise self._deny(
                 actor,
@@ -660,7 +727,6 @@ class ReviewService:
                 item_type,
                 item_id,
             )
-        t = ITEM_TYPES[item_type]
         items.logged_change(
             self.store,
             lambda: self.store.update(

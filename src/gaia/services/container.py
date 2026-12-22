@@ -31,6 +31,12 @@ class Gaia:
     pipeline_ops: PipelineOps | None = None  # Pipelines module (spec 12.11)
     governance_ops: GovernanceOps | None = None  # Governance module (D-170)
 
+    def __post_init__(self) -> None:
+        from gaia.services import sqlsafe
+
+        # The functions gaia.yaml allows in model-written and typed SQL besides the built-in ones (D-188).
+        sqlsafe.allow_functions(self.cfg.sql.extra_functions)
+
     def gateway(self, *, run_id: str | None, module: str = "core") -> Gateway:
         return Gateway(
             self.llm_backend,
