@@ -4732,7 +4732,10 @@ def _pipe_job(
     help: str = "",
     primary: bool = True,
     where: Any = None,
+    say: Any = None,
 ) -> None:
+    """``say`` is where its answer shows, when the button sits in a row too narrow for a sentence."""
+    say = say or st
     if not m.can_run_jobs():
         return
     if (where or st).button(
@@ -4746,12 +4749,12 @@ def _pipe_job(
             with st.spinner(f"Starting {label.lower()}…"):
                 run_id = m.start_pipeline_job(job, pid)
         except (PermissionDenied, PermissionError, ValueError) as e:
-            st.error(_err(e))
+            say.error(_err(e))
             return
         if run_id:
-            st.success(f"Started: {label}. It runs in the background; press Refresh in a minute.")
+            say.success("Started. Its result shows here in a few minutes.")
         else:
-            st.warning(
+            say.warning(
                 "Couldn't start it: the Pipelines jobs aren't deployed, or the app isn't allowed to run them."
             )
 

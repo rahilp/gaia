@@ -748,10 +748,11 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
         return
     every = _all(m, pls)
     left, right = st.columns([2, 1], gap="medium")
+    said = left.container()
     with left, st.container(key="panel_rows_ptest"):
         panel_head("ptest", "Test in dev")
         for p in pls:
-            _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid)
+            _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
         _last_test(every[pid])
     dev, prod = m.g.cfg.pipelines.dev_schema, m.g.cfg.pipelines.prod_schema
@@ -765,7 +766,7 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
         st.info("An engineer or admin tests and deploys pipelines.")
 
 
-def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool) -> None:
+def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, said: Any) -> None:
     pid, art = str(p["pipeline_id"]), d["artifact"]
     approved = bool(art and art["status"] in DONE)
     word, cls, when = _test(d)
@@ -779,7 +780,13 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool) -
         )
         bar = st.container(key=f"small_test_{pid}", width="content")
         ui._pipe_job(
-            m, "gaia-pipe-validate", "Test without writing", pid, primary=chosen and not approved, where=bar
+            m,
+            "gaia-pipe-validate",
+            "Test without writing",
+            pid,
+            primary=chosen and not approved,
+            where=bar,
+            say=said,
         )
         ui._pipe_job(
             m,
@@ -790,6 +797,7 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool) -
             help="" if approved else "Approve the code first.",
             primary=chosen and approved and not _here(d, "dev"),
             where=bar,
+            say=said,
         )
 
 

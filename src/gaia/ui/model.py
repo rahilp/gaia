@@ -4783,18 +4783,18 @@ class AppModel:
             if any(str(v or "").strip() for v in d.values())
         ]
         need = {
-            "name": "a domain name",
-            "tables": "table patterns",
-            "owner": "an accountable owner",
-            "stewards": "stewards",
+            "name": "a name",
+            "tables": "its tables",
+            "owner": "an owner",
+            "stewards": "a helper",
         }
         for i, d in enumerate(clean, 1):
             missing = [label for k, label in need.items() if not d[k]]
             if missing:
-                raise ValueError(f"Row {i} ({d['name'] or 'unnamed'}) needs {' and '.join(missing)}.")
+                raise ValueError(f"{d['name'] or f'Area {i}'} needs {' and '.join(missing)}.")
         names = [str(d["name"]).lower() for d in clean]
         if len(names) != len(set(names)):
-            raise ValueError("Each domain needs its own name.")
+            raise ValueError("Each area needs its own name.")
         self.save_settings("ownership", {"domains": clean}, note)
         return self.route_to_stewards()
 

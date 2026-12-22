@@ -922,7 +922,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   **Download everything**, every source as files plus `manifest.json` with each file's sha256. It is
   logged like any export. GAIA's own app logs are in a table for your SIEM.
 - *Retention?* Six years for audit, AI-call, run and settings history. **Legal hold** in **Settings →
-  Advanced → Audit & logs** keeps everything.
+  Advanced → Audit and logs** keeps everything.
 - *Is GAIA's own schema PHI?* Treat it as such: it holds masked samples and query text. The grant script
   limits reads to GAIA, the audit admin group and named data viewers. Auditors get no direct table access;
   they read through the app, which withholds values and logs the view.

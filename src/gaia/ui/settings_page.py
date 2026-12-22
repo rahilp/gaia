@@ -774,7 +774,9 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 if mod in pending and st.button("Apply update", key=f"upd_{mod}"):
                     ui._guard(m.apply_update, mod)
 
-            want = switch(label, mod in on, f"mod_{mod}", line, disabled=busy, note=update)
+            # its own key while busy, so the switch starts from the new state once the job has finished
+            key = f"mod_{mod}{'_busy' if busy else ''}"
+            want = switch(label, mod in on, key, line, disabled=busy, note=update)
             if want and mod not in on:
                 todo.append((mod, "install", False, "", ""))
             elif not want and mod in on:
