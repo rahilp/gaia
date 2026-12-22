@@ -1,0 +1,11 @@
+target: web_order
+description: "One row per real web order, in dollars, with its customer. Test orders are left out."
+columns:
+  - { name: order_id,        type: string, required: true, business_key: true, description: "Web order ID" }
+  - { name: customer_email,  type: string, description: "Email address of the customer" }
+  - { name: customer_name,   type: string, description: "Name of the customer" }
+  - { name: order_date,      type: date,   required: true, description: "Date the order was placed" }
+  - { name: shipped_date,    type: date,   description: "Date the order shipped" }
+  - { name: order_status,    type: string, required: true, description: "placed, paid, shipped, cancelled, returned" }
+  - { name: subtotal_amount, type: double, required: true, description: "Order subtotal in dollars, before discounts" }
+  - { name: discount_amount, type: double, description: "Order discount in dollars; 0 when there was no discount" }

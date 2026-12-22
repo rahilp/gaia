@@ -1,0 +1,14 @@
+target: claim
+description: "One row per claim, with the provider and the member's state."
+columns:
+  - { name: claim_number,     type: string, required: true, business_key: true, description: "Claim number" }
+  - { name: subscriber_id,    type: string, required: true, description: "Subscriber ID" }
+  - { name: dependent_number, type: string, required: true, description: "Dependent number" }
+  - { name: member_state,     type: string, description: "Two-letter US state of the member" }
+  - { name: provider_name,    type: string, description: "Name of the rendering provider" }
+  - { name: service_date,     type: date,   required: true, description: "First date of service" }
+  - { name: paid_date,        type: date,   description: "Date the claim was paid; empty while it is pended" }
+  - { name: billed_amount,    type: double, required: true, description: "Amount the provider billed" }
+  - { name: allowed_amount,   type: double, description: "Amount the plan allows" }
+  - { name: paid_amount,      type: double, description: "Amount the plan paid; 0 when nothing has been paid" }
+  - { name: claim_status,     type: string, description: "paid, denied, pended, reversed" }

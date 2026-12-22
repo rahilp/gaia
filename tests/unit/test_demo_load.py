@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from gaia.demo.companies import COMPANIES
 from gaia.demo.load import (
     CONFIRM_DROP,
     CONFIRM_LOAD,
@@ -40,7 +41,7 @@ class FakeTarget:
         if statement.startswith("CREATE CATALOG"):
             self.catalogs[statement.split("`")[1]] = ""
         if statement.startswith("COMMENT ON CATALOG"):
-            self.catalogs[statement.split("`")[1]] = MARKER
+            self.catalogs[statement.split("`")[1]] = statement.split(" IS '", 1)[1].rstrip("'")
         return []
 
     def write_table(self, full_name: str, table: Any) -> None:
@@ -115,6 +116,25 @@ def test_drop_only_drops_marked_catalogs() -> None:
     t = FakeTarget({"gaia_demo": MARKER})
     assert drop(t, catalog="gaia_demo", confirm=CONFIRM_DROP)
     assert t.statements[-1] == "DROP CATALOG `gaia_demo` CASCADE"
+
+
+def test_practice_company_loads_into_its_own_catalog_only() -> None:
+    insurer = COMPANIES["insurer"]
+    t = FakeTarget()
+    s = load(t, catalog=insurer.catalog, confirm=CONFIRM_LOAD, as_of=AS_OF, company=insurer)
+    assert t.catalogs == {"gaia_insurer": insurer.marker}
+    assert set(s.tables) == {"enr.pln_ref", "enr.mbr_elig", "prv.prov_dir", "clm.clm_hdr", "clm.clm_ln"}
+    assert set(s.lineage_tables) == {"enr.mbr_elig", "prv.prov_dir"}
+    assert all(name.startswith("gaia_insurer.") for name in t.tables)
+    assert not any("`pos`" in x or "`crm`" in x for x in t.statements)
+    # one company's loader never writes to, or drops, another's catalog
+    crunchy = FakeTarget({"gaia_demo": MARKER})
+    with pytest.raises(DemoRefused):
+        load(crunchy, catalog="gaia_demo", confirm=CONFIRM_LOAD, as_of=AS_OF, company=insurer)
+    with pytest.raises(DemoRefused):
+        drop(crunchy, catalog="gaia_demo", confirm=CONFIRM_DROP, marker=insurer.marker)
+    assert len({c.marker for c in COMPANIES.values()} | {MARKER}) == 4
+    assert drop(t, catalog="gaia_insurer", confirm=CONFIRM_DROP, marker=insurer.marker)
 
 
 def test_install_bundles_never_reference_demo_data() -> None:

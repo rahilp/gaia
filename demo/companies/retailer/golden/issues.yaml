@@ -1,0 +1,17 @@
+# The planted quality issues. `rows` is how many rows `rule` fails; `rule` is one right answer (the tests run
+# it), and any rule type in `catch_with` on the column counts.
+issues:
+  - { id: 1,  asset: gaia_retail.web.customers,   column: email,          issue: "one shopper, two accounts",             catch_with: [unique], rows: 30, rule: { type: unique } }
+  - { id: 2,  asset: gaia_retail.web.orders,      column: order_id,       issue: "orders synced twice",                   catch_with: [unique], rows: 35, rule: { type: unique } }
+  - { id: 3,  asset: gaia_retail.web.orders,      column: shipped_at,     issue: "shipped before it was ordered",         catch_with: [column_comparison, custom_sql], rows: 40, rule: { type: column_comparison, params: { left: shipped_at, op: ">=", right: placed_at } } }
+  - { id: 4,  asset: gaia_retail.web.orders,      column: discount_cents, issue: "discount larger than the order",        catch_with: [column_comparison, custom_sql], rows: 25, rule: { type: column_comparison, params: { left: discount_cents, op: "<=", right: subtotal_cents } } }
+  - { id: 5,  asset: gaia_retail.web.orders,      column: cust_ref,       issue: "orders of deleted customers",           catch_with: [referential], rows: 60, rule: { type: referential, params: { ref_asset: gaia_retail.web.customers, ref_column: id } } }
+  - { id: 6,  asset: gaia_retail.web.order_items, column: sku,            issue: "items not in the item master",          catch_with: [referential], rows: 90, rule: { type: referential, params: { ref_asset: gaia_retail.merch.itm_mstr, ref_column: ITM_NO } } }
+  - { id: 7,  asset: gaia_retail.web.order_items, column: qty,            issue: "zero and negative quantities",          catch_with: [range], rows: 30, rule: { type: range, params: { min: 1 } } }
+  - { id: 8,  asset: gaia_retail.stores.sls_tkt,  column: BUS_DT,         issue: "register clock 40 years ahead",         catch_with: [not_future], rows: 35, rule: { type: not_future } }
+  - { id: 9,  asset: gaia_retail.stores.sls_tkt,  column: STR_NO,         issue: "stores 88 and 97 don't exist",          catch_with: [referential], rows: 55, rule: { type: referential, params: { ref_asset: gaia_retail.stores.str_dim, ref_column: STR_NO } } }
+  - { id: 10, asset: gaia_retail.stores.sls_tkt,  column: TNDR_CD,        issue: "tender codes ?? and ZZ",                catch_with: [accepted_values, pattern], rows: 30, rule: { type: accepted_values, params: { values: [CC, CA, GC, MO] } } }
+  - { id: 11, asset: gaia_retail.stores.sls_tkt,  column: SLS_AMT,        issue: "negative sales amounts",                catch_with: [range], rows: 25, rule: { type: range, params: { min: 0 } } }
+  - { id: 12, asset: gaia_retail.merch.itm_mstr,  column: UNT_CST,        issue: "cost above the retail price",           catch_with: [column_comparison, custom_sql], rows: 8, rule: { type: column_comparison, params: { left: UNT_CST, op: "<=", right: RTL_PRC } } }
+  - { id: 13, asset: gaia_retail.merch.itm_mstr,  column: UPC,            issue: "11-digit UPCs that lost their zero",    catch_with: [pattern, custom_sql], rows: 10, rule: { type: pattern, params: { regex: "^[0-9]{12}$" } } }
+  - { id: 14, asset: gaia_retail.merch.itm_mstr,  column: LOAD_TS,        issue: "no load for 6 days",                    catch_with: [freshness], rows: 1, rule: { type: freshness, params: { timestamp_column: LOAD_TS, max_age_hours: 30 } } }

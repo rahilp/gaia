@@ -1,0 +1,56 @@
+# Golden mapping to `web_order`, `store_sale` and `product`. `transform` and `expr` may list several right answers.
+targets:
+  web_order:
+    sources: [gaia_retail.web.orders, gaia_retail.web.customers]
+    row_filters:  # rows to leave out
+      - { asset: gaia_retail.web.orders, drop_when: "is_test", column: is_test }
+    joins:
+      - { left: gaia_retail.web.orders.cust_ref, right: gaia_retail.web.customers.id, type: left, expected_match_rate: 0.988 }
+    columns:
+      order_id:        { sources: [gaia_retail.web.orders.order_id],       transform: direct }
+      customer_email:  { sources: [gaia_retail.web.customers.email],       transform: lookup }
+      customer_name:   { sources: [gaia_retail.web.customers.full_name],   transform: lookup }
+      order_date:      { sources: [gaia_retail.web.orders.placed_at],      transform: [cast, derive, standardize],
+                         expr: ["CAST(placed_at AS DATE)", "TO_DATE(placed_at)", "DATE(placed_at)"] }
+      shipped_date:    { sources: [gaia_retail.web.orders.shipped_at],     transform: [cast, derive, standardize],
+                         expr: ["CAST(shipped_at AS DATE)", "TO_DATE(shipped_at)", "DATE(shipped_at)"] }
+      order_status:    { sources: [gaia_retail.web.orders.state],          transform: [direct, code_map] }
+      # the web shop keeps cents; the target is in dollars
+      subtotal_amount: { sources: [gaia_retail.web.orders.subtotal_cents], transform: [convert, derive],
+                         expr: ["subtotal_cents / 100", "subtotal_cents / 100.0", "CAST(subtotal_cents AS DOUBLE) / 100",
+                                "CAST(subtotal_cents AS DOUBLE) / 100.0", "CAST(subtotal_cents / 100.0 AS DOUBLE)", "CAST(subtotal_cents / 100 AS DOUBLE)"] }
+      discount_amount: { sources: [gaia_retail.web.orders.discount_cents], transform: [convert, default, derive],
+                         expr: ["COALESCE(discount_cents, 0) / 100", "COALESCE(discount_cents, 0) / 100.0",
+                                "COALESCE(discount_cents / 100, 0)", "COALESCE(discount_cents / 100.0, 0)",
+                                "CAST(COALESCE(discount_cents, 0) AS DOUBLE) / 100", "CAST(COALESCE(discount_cents, 0) AS DOUBLE) / 100.0",
+                                "CAST(COALESCE(discount_cents, 0) / 100.0 AS DOUBLE)"] }
+  store_sale:
+    sources: [gaia_retail.stores.sls_tkt, gaia_retail.stores.str_dim]
+    joins:
+      - { left: gaia_retail.stores.sls_tkt.STR_NO, right: gaia_retail.stores.str_dim.STR_NO, type: left, expected_match_rate: 0.991 }
+    columns:
+      ticket_number:  { sources: [gaia_retail.stores.sls_tkt.TKT_NO],   transform: direct }
+      sale_date:      { sources: [gaia_retail.stores.sls_tkt.BUS_DT],   transform: direct }
+      store_name:     { sources: [gaia_retail.stores.str_dim.STR_NM],   transform: lookup }
+      district_code:  { sources: [gaia_retail.stores.str_dim.DIST_CD],  transform: lookup }
+      gross_amount:   { sources: [gaia_retail.stores.sls_tkt.SLS_AMT],  transform: direct }
+      net_amount:     { sources: [gaia_retail.stores.sls_tkt.SLS_AMT, gaia_retail.stores.sls_tkt.DSC_AMT, gaia_retail.stores.sls_tkt.RTN_AMT],
+                        transform: derive, expr: ["SLS_AMT - DSC_AMT - RTN_AMT", "SLS_AMT - RTN_AMT - DSC_AMT",
+                                                  "SLS_AMT - COALESCE(DSC_AMT, 0) - COALESCE(RTN_AMT, 0)"] }
+      loyalty_number: { sources: [gaia_retail.stores.sls_tkt.LYLTY_NO], transform: direct }
+      tender_type:    { sources: [gaia_retail.stores.sls_tkt.TNDR_CD],  transform: code_map,
+                        expr: "CODE_MAP('tender-type', TNDR_CD)",
+                        ref_table: { default: unknown, values: { CA: cash, CC: card, GC: gift card, MO: mobile } } }
+  product:
+    sources: [gaia_retail.merch.itm_mstr]
+    columns:
+      # eight digits with leading zeros, the way the web shop writes them
+      sku:             { sources: [gaia_retail.merch.itm_mstr.ITM_NO],  transform: [standardize, cast, convert, derive],
+                         expr: ["LPAD(CAST(ITM_NO AS STRING), 8, '0')", "LPAD(ITM_NO, 8, '0')", "FORMAT_STRING('%08d', ITM_NO)"] }
+      product_name:    { sources: [gaia_retail.merch.itm_mstr.ITM_DSC], transform: direct }
+      department_name: { sources: [gaia_retail.merch.itm_mstr.DPT_NM],  transform: direct }
+      unit_cost:       { sources: [gaia_retail.merch.itm_mstr.UNT_CST], transform: direct }
+      list_price:      { sources: [gaia_retail.merch.itm_mstr.RTL_PRC], transform: direct }
+      product_status:  { sources: [gaia_retail.merch.itm_mstr.ITM_STS], transform: code_map,
+                         expr: "CODE_MAP('product-status', ITM_STS)",
+                         ref_table: { default: unknown, values: { A: active, D: discontinued, S: seasonal } } }
