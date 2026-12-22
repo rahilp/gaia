@@ -1,0 +1,114 @@
+{
+ "purpose": "intent",
+ "source": "tests/e2e/test_intent_interpret.py::test_model_reads_the_goal_and_keeps_explicit_tables",
+ "max_tokens": 400,
+ "expect": {
+  "must": [
+   "\\\"goal_type\\\": \\\"quality\\\"",
+   "table:gaia_demo\\.crm\\.mbr_mstr"
+  ],
+  "grounded": [
+   "ref"
+  ],
+  "note": "A quality goal on the one table the person named."
+ },
+ "context": {
+  "candidates": [
+   {
+    "business_names": [],
+    "group": "gaia_demo.crm",
+    "kind": "table",
+    "label": "crm.mbr_mstr",
+    "ref": "table:gaia_demo.crm.mbr_mstr"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "schema",
+    "label": "crm",
+    "ref": "schema:gaia_demo.crm"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "schema",
+    "label": "erp",
+    "ref": "schema:gaia_demo.erp"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "schema",
+    "label": "pos",
+    "ref": "schema:gaia_demo.pos"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "domain",
+    "label": "Members",
+    "ref": "domain:Members"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "domain",
+    "label": "Sales & Finance",
+    "ref": "domain:Sales & Finance"
+   },
+   {
+    "business_names": [],
+    "group": "",
+    "kind": "domain",
+    "label": "Operations",
+    "ref": "domain:Operations"
+   }
+  ],
+  "explicit": [
+   "table:gaia_demo.crm.mbr_mstr"
+  ],
+  "goal_types": [
+   {
+    "example": "Document @crm",
+    "id": "describe",
+    "meaning": "document what tables and columns mean"
+   },
+   {
+    "example": "Make sure @pos.txn_hdr has no bad dates",
+    "id": "quality",
+    "meaning": "make sure data is valid, complete and fresh"
+   },
+   {
+    "example": "Build a clean customer table from @crm.mbr_mstr and @erp2",
+    "id": "build",
+    "meaning": "combine and clean source tables into a new target table"
+   },
+   {
+    "example": "Load the customer table every night",
+    "id": "pipeline",
+    "meaning": "load a mapped table on a schedule in production"
+   },
+   {
+    "example": "Define net revenue from @pos",
+    "id": "kpi",
+    "meaning": "define and certify a business metric"
+   },
+   {
+    "example": "A member is active when status is A or F",
+    "id": "rule",
+    "meaning": "capture a reusable business definition or rule"
+   },
+   {
+    "example": "Why does net revenue differ between @pos and the finance report?",
+    "id": "explain",
+    "meaning": "find out why numbers or definitions differ"
+   },
+   {
+    "example": "",
+    "id": "unclear",
+    "meaning": "the request fits none or several"
+   }
+  ],
+  "text": "check data quality on mbr_mstr"
+ }
+}

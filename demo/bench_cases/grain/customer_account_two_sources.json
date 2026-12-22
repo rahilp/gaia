@@ -1,0 +1,52 @@
+{
+ "purpose": "grain",
+ "source": "tests/e2e/test_mapping_joinfix.py::test_the_proposal_run_leaves_a_fixed_join_to_approve",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "\\\"fits\\\": true"
+  ],
+  "grounded": [
+   "asset_id",
+   "keys"
+  ],
+  "note": "The driving table is one row per company code and customer number, which is the target's grain. The address table has no unique key: say so, do not invent one."
+ },
+ "context": {
+  "driving_source": "gaia_demo.erp2.cust_hdr",
+  "key_repeats": {
+   "distinct_keys": 775,
+   "rows": 775
+  },
+  "measured_fit": true,
+  "sources": [
+   {
+    "asset_id": "gaia_demo.erp2.cust_hdr",
+    "business_names": "company code and customer number",
+    "row_count": 800,
+    "unique_keys": [
+     "COMPANY_CODE",
+     "CUST_NO"
+    ]
+   },
+   {
+    "asset_id": "gaia_demo.erp2.cust_addr",
+    "business_names": null,
+    "row_count": null,
+    "unique_keys": []
+   }
+  ],
+  "target": {
+   "business_key": [
+    "company_code",
+    "customer_no"
+   ],
+   "business_key_source_columns": [
+    "COMPANY_CODE",
+    "CUST_NO"
+   ],
+   "grain": "one row per company and customer number",
+   "name": "customer_account"
+  }
+ }
+}

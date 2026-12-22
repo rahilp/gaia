@@ -111,5 +111,19 @@ be added later without touching it. A test enforces this.
 
 Tests and the local demo use `llm/backends/fake.py`: canned responses where they exist (recorded from
 a real dev run with `RecordingBackend`), otherwise a deterministic heuristic that reads only the prompt's
-context block. Its accuracy on the demo says the context carries the right evidence; real-model accuracy
-is measured on Databricks in M1.
+context block. Its accuracy on the demo says the context carries the right evidence.
+
+## Real-model bench
+
+`make bench ENDPOINT=<chat endpoint>` (with `DATABRICKS_HOST` and a sign-in the Databricks SDK finds) asks a
+real model one saved example of each prompt (`demo/bench_cases/`) and checks each answer: valid for the
+schema, says what a good answer must, names nothing that isn't in the context, and for quality rules,
+compiles. `WHAT=flow BENCH_ARGS="--stages semantics"` runs the Crunchy Fit demo end to end on that model
+and scores it against `demo/golden`.
+
+Model usage is scarce, so every real answer is saved under the exact prompt that produced it
+(`.gaia/bench/cache`, or `--cache`): a second run costs nothing, and after a prompt is rewritten only its
+own calls are asked again. `MAX_NEW` (default 25) is a hard stop on new calls and `--offline` makes none.
+`report.md` and `report.json` hold every answer, so reading them and rewriting a weak prompt needs no
+further calls. A prompt rewrite gets a new version (`<purpose>.v<N+1>.md` and the registry in
+`llm/templates.py`); add or change a case when the context a prompt receives changes.

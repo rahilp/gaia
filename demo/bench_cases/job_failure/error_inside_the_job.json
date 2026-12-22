@@ -1,0 +1,20 @@
+{
+ "purpose": "job_failure",
+ "source": "tests/e2e/test_simple_flow.py::test_gaia_stops_after_two_tries_and_says_why",
+ "max_tokens": 400,
+ "expect": {
+  "must": [
+   "\\\"try_again\\\": false"
+  ],
+  "must_not": [
+   "Traceback"
+  ],
+  "note": "Gaia already ran it twice. The cause is a fault in the job, not something an admin can switch on: say so plainly without inventing a cause, and do not echo the stack trace."
+ },
+ "context": {
+  "error": "Traceback ...\nValueError: unexpected shape",
+  "job": "gaia-core-drift",
+  "times_gaia_ran_it_again": 2,
+  "what_the_job_does": "looks for descriptions and KPIs changed outside Gaia"
+ }
+}

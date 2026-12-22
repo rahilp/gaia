@@ -1,0 +1,51 @@
+{
+ "purpose": "dq_incident_explain",
+ "source": "the demo's Quality stage (demo/run_demo.py), with the fake model",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "ZIP",
+   "20 ?%|0\\.2\\b|twenty"
+  ],
+  "note": "Blank ZIP codes went from 1% to 20% in one run with no schema change: say that, a likely cause upstream, and a next step."
+ },
+ "context": {
+  "column_meaning": {
+   "business_name": "ZIP Code",
+   "description": "ZIP Code of the member's address.",
+   "semantic_type": "address",
+   "status": "published"
+  },
+  "history": [
+   {
+    "at": "2026-12-22T18:47:57.604635+00:00",
+    "run_id": "cf15121f-ed1b-41d2-806a-0957d7efedfb",
+    "value": 0.01
+   },
+   {
+    "at": "2026-12-22T18:47:52.272628+00:00",
+    "run_id": "d09ecc08-265a-483b-8a4a-26d0aa15907d",
+    "value": 0.01
+   },
+   {
+    "at": "2026-12-22T18:47:46.608940+00:00",
+    "run_id": "7d79862f-33bb-456a-8995-31c318665e3e",
+    "value": 0.01
+   }
+  ],
+  "incident": {
+   "asset": "gaia_demo.crm.mbr_addr",
+   "baseline_median": 0.01,
+   "column": "ZIP5",
+   "kind": "anomaly",
+   "latest": 0.2,
+   "metric": "null_pct",
+   "metric_label": "share of blank (null) values",
+   "z_score": 38.0
+  },
+  "name": "gaia_demo.crm.mbr_addr:stat:null_pct:ZIP5",
+  "rule": null,
+  "schema_changes": [],
+  "upstream_tables": []
+ }
+}
