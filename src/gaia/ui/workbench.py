@@ -66,7 +66,8 @@ def _tag(r: dict[str, Any]) -> str:
     if r["item_type"] == "map_join" and r.get("fan_out"):
         return '<span class="gaia-chip lo">Repeats rows</span>'
     if r["item_type"] == "column_meaning":
-        return _personal(r)
+        doubt = '<span class="gaia-chip lo">Second model disagrees</span>' if ui._doubted(r) else ""
+        return doubt + _personal(r)
     return ""
 
 
@@ -99,6 +100,8 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
     """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
     (``ui._waiting_rows``)."""
     rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
+    if "column_meaning" in types:
+        ui._gaia_approved_strip(m, key)
     if not rows:
         ui._undo_strip(m, key)
         ui._nothing_waiting(in_focus)
@@ -282,6 +285,10 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         st.markdown(
             _note(f"<b>Question</b><br>{e(str(r['question_for_owner']))}", "help"), unsafe_allow_html=True
         )
+    if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
+        words, icon = ui.SECOND_OPINION[str(op["verdict"])]
+        why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""
+        st.markdown(_note(f"<b>{words}</b>{why_op}", icon), unsafe_allow_html=True)
     if said := PERSONAL.get(str(r.get("pii") or "")):
         hide = (
             " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""

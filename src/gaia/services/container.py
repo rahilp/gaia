@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import cast
 
 from gaia.adapters.base import (
     ContextCollector,
@@ -41,6 +42,15 @@ class Gaia:
             privacy_fingerprint=self.privacy_fingerprint(),
             privacy_version=self.privacy_version,
         )
+
+    def second_backend(self) -> ChatBackend:
+        """The model that checks drafts (D-187): ``llm.review_endpoint`` when it is set and the backend can
+        switch endpoints, otherwise the model that writes."""
+        name = self.cfg.llm.review_endpoint.strip()
+        switch = getattr(self.llm_backend, "with_chat_endpoint", None)
+        if name and callable(switch) and name != getattr(self.llm_backend, "chat_endpoint", None):
+            return cast(ChatBackend, switch(name))
+        return self.llm_backend
 
     def privacy_fingerprint(self) -> str:
         """sha256 of the privacy settings in effect (D-133)."""

@@ -44,6 +44,20 @@ Only then does Home show the job, with what went wrong and what to do in plain w
 full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
 can turn either behaviour off in Settings → Schedules.
 
+**A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
+together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
+banner over the list says so. When it disagrees, the draft is left out of *Approve all*, carries a "Second model
+disagrees" flag and says why when you open it. To make the check more independent, an admin can pick a different
+model for it in Settings → Models and budget. The check stops when the AI budget is nearly used, and the drafts
+wait for you as they always did.
+
+**Gaia can approve column meanings by itself, if you let it.** This is off unless an admin turns it on in
+Settings → Schedules and says why. With it on, Gaia approves a column meaning when it is sure, the second model
+agrees and the column holds nothing personal. Everything else still waits for a person. The review screen says
+how many it approved this week with one **Undo** for all of them, anyone who may approve can undo one at any
+time, and Gaia never approves an undone one again. Each approval is in the audit log as *Approved without a
+person*.
+
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
 own time zone.
 

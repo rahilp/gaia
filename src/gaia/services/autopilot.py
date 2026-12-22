@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 START, RETRY, GAVE_UP = "auto_start", "auto_retry", "auto_gave_up"
 WAITED = "auto_waited"  # a start that didn't happen (not deployed, refused, skipped): tried again later
+SECOND_OPINION = "gaia-core-infer-meanings second opinion"  # the key of that one start
 JOB_NAME = "gaia-core-autopilot"  # the name its work is recorded under in gaia_runs
 PURPOSE = "job_failure"
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
@@ -184,6 +185,8 @@ def _explain(g: Gaia, job: str, error: str, tries: int, run_id: str | None) -> D
     }
     try:
         gateway = g.gateway(run_id=run_id, module="core")
+        if not gateway.room_for_extras():  # what is left of the budget goes to drafting (D-187)
+            return None
         got = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), JobFailureExplanation, max_tokens=400)
     except (AIFailed, BudgetExceeded) as e:
         log.info("no explanation for the failure of %s: %s", job, scrub_error(e, 200))
@@ -268,6 +271,15 @@ def due(g: Gaia) -> list[Due]:
             Due(f"gaia-core-discover scope v{v}", "gaia-core-discover", None, "the chosen tables changed")
         )
     describing = _running(g, "gaia-core-discover", "gaia-core-profile", "gaia-core-infer-meanings")
+    if cfg.review.second_opinion and not describing and _unchecked(g):
+        out.append(
+            Due(
+                SECOND_OPINION,
+                "gaia-core-infer-meanings",
+                None,
+                "drafts Gaia is sure about hadn't been checked by a second model",
+            )
+        )
     if "quality" in mods and not describing:
         described = {str(r["asset_id"]) for r in s.select("gaia_column_meanings", {"is_current": True})}
         ruled = {str(r["asset_id"]) for r in s.select("gaia_dq_rules")} if described else set()
@@ -316,6 +328,16 @@ def due(g: Gaia) -> list[Due]:
     if "governance" in mods:
         first("gaia-gov-scan", True, "Governance was turned on and nothing had been checked yet")
     return out
+
+
+def _unchecked(g: Gaia) -> bool:
+    """Drafts written before second opinions existed are checked once, by one run of the meanings job; later
+    drafts are checked in the run that writes them."""
+    from gaia.services import second_opinion
+
+    if any(str(r["entity_id"]) == SECOND_OPINION for r in _started(g)):
+        return False
+    return bool(second_opinion.unchecked(g))
 
 
 def _scope_changed(g: Gaia) -> int | None:
@@ -586,6 +608,13 @@ def advance(
             out["retried" if d["did"] == "retried" else "gave_up"].append(d["job"])
     except Exception as e:
         log.warning("autopilot couldn't look at failed jobs: %s", scrub_error(e, 300))
+    try:  # no model call: what both models already agree on, once an admin turns approving on (D-187)
+        from gaia.services import second_opinion
+
+        if approved := second_opinion.auto_approve(g):
+            out["approved"] = len(approved)
+    except Exception as e:
+        log.warning("autopilot couldn't approve what both models agree on: %s", scrub_error(e, 300))
     return out
 
 
@@ -596,6 +625,10 @@ def has_work(g: Gaia) -> bool:
     waiting = _waiting(g)
     seen = {str(r["entity_id"]) for r in _started(g)} | waiting
     if any(d.key not in seen and not _running(g, d.job) for d in due(g)):
+        return True
+    from gaia.services import second_opinion
+
+    if second_opinion.waiting_to_approve(g):
         return True
     if not g.cfg.autopilot.retry_failed_jobs:
         return False

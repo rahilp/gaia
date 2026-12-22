@@ -512,6 +512,7 @@ def set_status(
     extra: Row | None = None,
     check: bool = True,
     approval: Approval | None = None,
+    action: str | None = None,
 ) -> Row:
     t = ITEM_TYPES[item_type]
     if check:
@@ -527,7 +528,7 @@ def set_status(
         actor_type=actor_type,
         entity_type=item_type,
         entity_id=row[t.id_col],
-        action=f"status:{status.value}",
+        action=action or f"status:{status.value}",
         before={k: row.get(k) for k in keys},  # every field the change overwrites (D-136)
         after={k: after[k] for k in keys if k in after},
         undo=lambda: store.update(t.table, {"status": row["status"]}, key),

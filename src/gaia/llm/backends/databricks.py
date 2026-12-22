@@ -42,6 +42,18 @@ class DatabricksBackend:
         self.attempts = attempts
         self.backoff_s = backoff_s
 
+    def with_chat_endpoint(self, endpoint: str) -> DatabricksBackend:
+        """The same workspace and settings on another chat endpoint (a second opinion, D-187)."""
+        return DatabricksBackend(
+            self.w,
+            endpoint,
+            self.embed_endpoint,
+            response_format=self.response_format,
+            temperature=self.temperature,
+            attempts=self.attempts,
+            backoff_s=self.backoff_s,
+        )
+
     def _invoke(self, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
         for attempt in range(1, self.attempts + 1):
             try:

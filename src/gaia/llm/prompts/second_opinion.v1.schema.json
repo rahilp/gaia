@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "ColumnOpinion": {
+      "properties": {
+        "column_name": {
+          "title": "Column Name",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "agree",
+            "disagree",
+            "unsure"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column_name",
+        "verdict"
+      ],
+      "title": "ColumnOpinion",
+      "type": "object"
+    }
+  },
+  "description": "Output of prompt ``second_opinion`` (D-187): another model's check of drafted column meanings.",
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/ColumnOpinion"
+      },
+      "title": "Columns",
+      "type": "array"
+    }
+  },
+  "required": [
+    "columns"
+  ],
+  "title": "SecondOpinionResponse",
+  "type": "object"
+}

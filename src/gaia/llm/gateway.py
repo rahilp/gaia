@@ -123,11 +123,28 @@ class Gateway:
             )
 
     # -- main entry -------------------------------------------------------------------------------
+    def room_for_extras(self) -> bool:
+        """Whether the month's budget still has more than the share kept for drafting (D-187). Second opinions
+        and explanations of failed jobs are only asked for while it does."""
+        kept = self.cfg.max_tokens_per_month * self.cfg.reserve_for_drafts
+        return (
+            self.run_tokens < self.cfg.max_tokens_per_run
+            and self.month_tokens < self.cfg.max_tokens_per_month - kept
+        )
+
     def complete(
-        self, purpose: str, prompt: RenderedPrompt, schema: type[T], *, max_tokens: int | None = None
+        self,
+        purpose: str,
+        prompt: RenderedPrompt,
+        schema: type[T],
+        *,
+        max_tokens: int | None = None,
+        backend: ChatBackend | None = None,
     ) -> Completion[T]:
-        """A validated answer plus its logged call. Each attempt is one row; a retry names the first."""
+        """A validated answer plus its logged call. Each attempt is one row; a retry names the first.
+        ``backend``: another model for this call (a second opinion); it spends from the same budgets."""
         json_schema = schema.model_json_schema()
+        via = backend or self.backend
         user = prompt.user
         last_error = ""
         first: str | None = None
@@ -136,7 +153,7 @@ class Gateway:
             started = time.monotonic()
             retry_of = first if attempt == 2 else None
             try:
-                res = self.backend.chat(
+                res = via.chat(
                     purpose=purpose,
                     system=prompt.system,
                     user=user,
@@ -152,6 +169,7 @@ class Gateway:
                     scrub_error(repr(e)),
                     attempt=attempt,
                     retry_of=retry_of,
+                    backend=via,
                 )
                 first = first or call.call_id
                 last_error = f"backend error: {scrub_error(e)}"
@@ -164,7 +182,14 @@ class Gateway:
             except (ValueError, ValidationError) as e:
                 last_error = str(e)[:2000]  # raw text: the retry prompt only, never stored
                 call = self._log(
-                    prompt, res, latency, "invalid", invalid_summary(e), attempt=attempt, retry_of=retry_of
+                    prompt,
+                    res,
+                    latency,
+                    "invalid",
+                    invalid_summary(e),
+                    attempt=attempt,
+                    retry_of=retry_of,
+                    backend=via,
                 )
                 first = first or call.call_id
                 user = (
@@ -181,14 +206,21 @@ class Gateway:
                 None,
                 attempt=attempt,
                 retry_of=retry_of,
+                backend=via,
             )
             return Completion(parsed, call)
         raise AIFailed(f"{purpose}: no valid output after retry: {scrub_error(last_error)}")
 
     def complete_json(
-        self, purpose: str, prompt: RenderedPrompt, schema: type[T], *, max_tokens: int | None = None
+        self,
+        purpose: str,
+        prompt: RenderedPrompt,
+        schema: type[T],
+        *,
+        max_tokens: int | None = None,
+        backend: ChatBackend | None = None,
     ) -> T:
-        c = self.complete(purpose, prompt, schema, max_tokens=max_tokens)
+        c = self.complete(purpose, prompt, schema, max_tokens=max_tokens, backend=backend)
         self.last_call = c.call
         return c.value
 
@@ -245,11 +277,10 @@ class Gateway:
             "platform_run_id": ctx.platform_run_id,
         }
 
-    def _endpoint(self, kind: str) -> str:
+    def _endpoint(self, kind: str, backend: ChatBackend | None = None) -> str:
+        b = backend or self.backend
         attr = "embed_endpoint" if kind == "embed" else "chat_endpoint"
-        return str(
-            getattr(self.backend, attr, None) or getattr(self.backend, "endpoint", None) or self.backend.name
-        )
+        return str(getattr(b, attr, None) or getattr(b, "endpoint", None) or b.name)
 
     def _insert(self, row: dict[str, Any]) -> None:
         if self.store is None:
@@ -268,8 +299,10 @@ class Gateway:
         *,
         attempt: int = 1,
         retry_of: str | None = None,
+        backend: ChatBackend | None = None,
     ) -> AICall:
         self.calls += 1
+        via = backend or self.backend
         in_t = res.input_tokens if res else 0
         out_t = res.output_tokens if res else 0
         cost = in_t / 1000 * self.cfg.cost_per_1k_input + out_t / 1000 * self.cfg.cost_per_1k_output
@@ -279,9 +312,9 @@ class Gateway:
         call = AICall(
             call_id=str(uuid.uuid4()),
             run_id=run_id,
-            backend=self.backend.name,
+            backend=via.name,
             model=res.model if res else None,
-            endpoint=self._endpoint("chat"),
+            endpoint=self._endpoint("chat", via),
             prompt_template=prompt.template,
             prompt_version=str(prompt.version),
             prompt_hash=prompt.hash,  # never the prompt itself: it can hold sample values
