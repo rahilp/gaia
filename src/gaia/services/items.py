@@ -402,6 +402,10 @@ def audit(
     return str(row["event_id"])
 
 
+# The note on a draft whose approval was taken back; publishing withdraws what that approval had written (D-177)
+UNDONE = "Approval undone, back for review"
+
+
 def logged_change(
     store: StateStore,
     apply: Callable[[], T],

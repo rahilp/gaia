@@ -457,6 +457,11 @@ class PublishTrigger:
             self._last = time.monotonic()
         self._start(PUBLISH_JOB, item_type, row)
 
+    def withdraw(self, item_type: str, row: Row) -> None:
+        """Never skipped: the run an approval started a moment ago may already have read what is undone now."""
+        if self.g.cfg.publish.mode == "auto_on_approve":
+            self._start(PUBLISH_JOB, item_type, row)
+
     def _start(self, job: str, item_type: str, row: Row) -> None:
         from gaia.domain import audit_context
         from gaia.services.items import ITEM_TYPES
@@ -562,6 +567,7 @@ WRITE_ACTIONS = frozenset(
         "start_due_drafts",
         "approve",
         "reject",
+        "undo_decisions",
         "change_item",
         "retire_item",
         "reopen_item",
@@ -1674,15 +1680,42 @@ class AppModel:
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
+        self._withdraw(item_type, row)
+        return row
+
+    def _withdraw(self, item_type: str, row: Row) -> None:
+        """Take what an item had published off the platform: the publish job on Databricks, in place locally."""
         hook = self.review.on_approved
         if self.g.cfg.adapter == "databricks":
-            if hook is not None:
+            if isinstance(hook, PublishTrigger):
+                hook.withdraw(item_type, row)
+            elif hook is not None:
                 hook(item_type, row)  # starts the publish job, which withdraws it
         else:
             from gaia.services.publish import withdraw_retired
 
             withdraw_retired(self.g)
-        return row
+
+    def undo_decisions(self, decided: list[tuple[str, str, int]]) -> dict[str, Any]:
+        """Undo this person's own decisions: (item type, id, the version they decided on). Each is checked on
+        its own; the ones that changed since are left alone and said (D-177)."""
+        undone, kept = 0, []
+        last: tuple[str, Row] | None = None
+        for item_type, item_id, version in decided:
+            try:
+                row = self.review.undo(item_type, item_id, self.actor, version=version)
+            except (ValueError, KeyError, access.PermissionDenied) as e:
+                kept.append(str(e.args[0] if e.args else e))
+                continue
+            undone += 1
+            if row.get("review_note") == items.UNDONE and item_type in (
+                "column_meaning",
+                "table_description",
+            ):
+                last = (item_type, row)
+        if last is not None:
+            self._withdraw(*last)
+        return {"undone": undone, "kept": kept}
 
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
         return self.review.reopen(item_type, item_id, self.actor, note=note)
