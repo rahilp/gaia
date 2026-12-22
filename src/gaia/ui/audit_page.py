@@ -1,0 +1,730 @@
+"""The Audit page (D-176): what happened, in plain sentences, and whether the log itself is intact.
+
+Reading either tab is logged before anything is shown, and nothing is shown when that can't be written."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import html
+import json
+import re
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
+
+import pandas as pd
+import streamlit as st
+
+from gaia.services.audit_view import AUTH_LABELS
+from gaia.ui import screens as ui
+from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.steps import lines, meta, title
+
+if TYPE_CHECKING:
+    from gaia.ui.model import AppModel
+
+e = html.escape
+Row = dict[str, Any]
+TABS = ("What happened", "Is the log intact?")
+CHANNEL_WORD = {"app": "App", "cli": "Command line", "job": "Job", "system": "System"}
+SHORT = {"exceptions": "Exceptions"}
+COUNTED = {
+    "changes": "change",
+    "access": "view",
+    "exports": "export",
+    "ai_calls": "AI call",
+    "runs": "run",
+    "denials": "refusal",
+    "exceptions": "exception",
+    "app_logs": "log line",
+}
+# The word people pick -> the actions it stands for
+ACTIONS = {
+    "Suggested": "propose*",
+    "Approved": "status:approved, approve*, edit_and_approve, bulk_approve, certify",
+    "Rejected": "status:rejected, reject",
+    "Published": "status:published",
+    "Undone": "undo",
+    "Changed in Databricks": "platform:*",
+    "Role given or taken away": "grant, revoke",
+    "Settings": "update",
+}
+ACTION_HINT = {
+    "denials": "e.g. denied:approve*",
+    "access": "e.g. column_samples",
+    "exports": "e.g. audit_export",
+    "ai_calls": "e.g. mappings*",
+    "runs": "e.g. gaia-dq-run",
+    "app_logs": "e.g. gaia.*",
+}
+ACTION_NAME = {
+    "denials": "Tried to",
+    "access": "Why",
+    "exports": "What",
+    "ai_calls": "Prompt",
+    "runs": "Job",
+    "app_logs": "Logger",
+}
+
+
+# Words ------------------------------------------------------------------------------------------------------
+NOUN = {
+    "column_meaning": "a meaning",
+    "table_meaning": "a table name",
+    "table_description": "a table description",
+    "table_key": "a key",
+    "dq_rule": "a quality rule",
+    "dq_incident": "a data problem",
+    "map_join": "a join",
+    "mapping": "a column mapping",
+    "map_project": "a mapping",
+    "map_artifact": "generated code",
+    "kpi_candidate": "a KPI",
+    "kpi": "a KPI",
+    "map_branch": "source rows",
+    "map_filter": "a row filter",
+    "map_precedence": "which source wins",
+    "map_aggregation": "a roll-up",
+    "ref_table": "a code list",
+    "business_rule": "a business rule",
+    "pipeline": "a pipeline",
+    "pipeline_source": "a pipeline source",
+    "pipeline_expectation": "a pipeline check",
+    "pipeline_artifact": "pipeline code",
+    "pipeline_deployment": "a pipeline release",
+    "gov_control": "an access change",
+    "job": "a job",
+    "module": "a module",
+    "role": "a role",
+    "settings": "settings",
+    "goal": "a goal",
+    "audit_chain": "the audit log",
+    "archive": "the archive",
+    "secret": "a secret",
+}
+VERB = {
+    "approve": "Approved",
+    "bulk_approve": "Approved",
+    "edit_and_approve": "Changed and approved",
+    "certify": "Made official:",
+    "reject": "Rejected",
+    "undo": "Undid a decision on",
+    "back_to_review": "Sent back to review:",
+    "create": "Created",
+    "define": "Wrote",
+    "update": "Changed",
+    "edit": "Changed",
+    "change": "Changed",
+    "archive": "Archived",
+    "start": "Started",
+    "auto_start": "Started",
+    "setup": "Set up",
+    "upgrade": "Updated",
+    "uninstall": "Turned off",
+    "grant": "Gave",
+    "revoke": "Took away",
+    "open": "Opened",
+    "resolved": "Closed",
+    "reassign": "Asked someone else about",
+    "send_to_owner": "Asked the business owner about",
+    "assign": "Assigned",
+    "deployed_ref": "Recorded the release of",
+    "propose_requested": "Asked for suggestions for",
+    "acknowledge": "Accepted a finding in",
+    "seal": "Sealed",
+    "verify_passed": "Checked, all intact:",
+    "delete": "Deleted",
+    "note": "Added a note to",
+    "run_pipeline": "Started",
+}
+STATUS_VERB = {
+    "approved": "Approved",
+    "published": "Published",
+    "rejected": "Rejected",
+    "proposed": "Sent back to review:",
+    "needs_owner": "Asked the business owner about",
+    "superseded": "Replaced",
+    "retired": "Retired",
+    "drifted": "Found an outside change to",
+}
+PLATFORM = {
+    "set_column_comment": "Wrote a meaning to the catalog",
+    "set_table_comment": "Wrote a table description to the catalog",
+    "replace_metric_view": "Wrote a KPI to the catalog",
+    "verify_metric_view": "Checked a KPI in the catalog",
+    "write_target": "Built a mapped table",
+    "deploy_pipeline": "Deployed a pipeline",
+    "validate_pipeline": "Checked a pipeline in Databricks",
+    "start_update": "Started a pipeline",
+    "governance_mask": "Set a mask on a column",
+    "job_schedule": "Changed a job's schedule",
+}
+OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
+
+
+def humanize(x: Any) -> str:
+    s = re.sub(r"[_\-:.]+", " ", str(x or "")).strip()
+    return s[:1].upper() + s[1:]
+
+
+def said(r: Row) -> str:
+    """One audit row as a sentence: "Approved a join"."""
+    action, kind = str(r.get("action") or ""), str(r.get("entity_type") or "")
+    noun = NOUN.get(kind) or humanize(kind).lower()
+    head, _, tail = action.partition(":")
+    end = OUTCOME.get(str(r.get("outcome") or ""), "")
+    if head == "platform":
+        return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
+    if head == "denied":
+        return f"Was refused: {humanize(tail).lower()}"
+    if head == "status":
+        return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
+    if head in ("propose", "regenerate", "draft"):
+        return f"Suggested {noun}" + end
+    if head == "approve" and tail:
+        return f"Approved {noun} ({humanize(tail).lower()})" + end
+    if verb := VERB.get(action):
+        return f"{verb} {noun}" + end
+    return f"{humanize(action)}: {noun}" + end
+
+
+def who(r: Row, key: str = "actor") -> str:
+    """The name, with the whole identity on hover. Gaia's own work says Gaia; the download has every name."""
+    name = str(r.get(key) or "")
+    kind = str(r.get("actor_type") or "")
+    if kind in ("service", "ai") or name.startswith(("ai:", "gaia:", "rule:")):
+        shown = "Gaia's AI" if kind == "ai" or name.startswith("ai:") else "Gaia"
+    else:
+        shown = name or "Gaia"
+    return f'<span title="{e(name, quote=True)}">{e(shown)}</span>'
+
+
+def at(v: Any) -> str:
+    t = ui._utc(v)
+    if not t:
+        return e(str(v or ""))
+    x = pd.Timestamp(t)
+    year = "" if x.year == pd.Timestamp.now(tz="UTC").year else f" {x.year}"
+    return f'<span class="nowrap">{x:%b} {x.day}{year}, {x:%H:%M:%S}</span>'
+
+
+def item(r: Row) -> str:
+    x = str(r.get("entity_id") or r.get("asset_id") or "")
+    return f'<span class="mono clip" title="{e(x, quote=True)}">{e(str(r.get("_name") or x))}</span>'
+
+
+def how(r: Row) -> str:
+    word = CHANNEL_WORD.get(str(r.get("channel") or ""), humanize(r.get("channel")))
+    auth = AUTH_LABELS.get(str(r.get("auth_method") or ""))
+    return e(word) + (f'<div class="gaia-meta">{e(auth)}</div>' if auth else "")
+
+
+def text(key: str, *, words: bool = True) -> Callable[[Row], str]:
+    return lambda r: e(humanize(r.get(key)) if words else str(r.get(key) or ""))
+
+
+def _state(r: Row) -> str:
+    s = str(r.get("status") or r.get("level") or "").lower()
+    good = s in ("succeeded", "ok", "done")
+    bad = s in ("failed", "error", "critical")
+    return chip(humanize(s), "hi" if good else "lo" if bad else "")
+
+
+def _values(r: Row) -> str:
+    return "Masked" if r.get("masked") else chip("Real values", "mid")
+
+
+def _tokens(r: Row) -> str:
+    n = int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0)
+    return f"{n:,}" if n else ""
+
+
+Column = tuple[str, Callable[[Row], str]]
+SHOWN: dict[str, Sequence[Column]] = {
+    "changes": [
+        ("When", lambda r: at(r.get("event_at"))),
+        ("Who", who),
+        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("Item", item),
+        ("How", how),
+    ],
+    "access": [
+        ("When", lambda r: at(r.get("accessed_at"))),
+        ("Who", who),
+        ("Looked at", text("purpose")),
+        ("Item", item),
+        ("Values", _values),
+        ("How", how),
+    ],
+    "exports": [
+        ("When", lambda r: at(r.get("exported_at"))),
+        ("Who", who),
+        ("What", text("what")),
+        ("File", lambda r: mono(r.get("file_name"))),
+        ("Real values", lambda r: chip("Yes", "mid") if r.get("includes_values") else "No"),
+        ("How", how),
+    ],
+    "ai_calls": [
+        ("When", lambda r: at(r.get("called_at"))),
+        ("Asked by", lambda r: who(r, "requested_by" if r.get("requested_by") else "actor")),
+        ("For", text("purpose")),
+        ("Model", lambda r: mono(r.get("model"))),
+        ("Tokens", _tokens),
+        ("Result", _state),
+    ],
+    "runs": [
+        ("Started", lambda r: at(r.get("started_at"))),
+        ("Job", lambda r: e(ui.JOB_TITLES.get(str(r.get("job")), str(r.get("job") or "")))),
+        ("Asked by", lambda r: who(r, "requested_by")),
+        ("Result", _state),
+        ("How", how),
+    ],
+    "denials": [
+        ("When", lambda r: at(r.get("event_at"))),
+        ("Who", who),
+        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("Item", item),
+        ("Needs", text("required")),
+        ("How", how),
+    ],
+    "exceptions": [
+        ("When", lambda r: at(r.get("event_at"))),
+        ("Who", who),
+        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("Item", item),
+        ("Why it's here", text("sod_exception")),
+    ],
+    "app_logs": [
+        ("When", lambda r: at(r.get("logged_at"))),
+        ("Level", _state),
+        ("Message", text("message", words=False)),
+        ("From", lambda r: mono(r.get("logger"))),
+    ],
+}
+
+
+# The page ---------------------------------------------------------------------------------------------------
+def page() -> None:
+    m = ui._model()
+    head = ui._header("Audit", "Who did what, and when. Times are UTC. The log never shows data values.")
+    if not m.can_audit():
+        with contextlib.suppress(PermissionError):
+            m.audit_view("changes", {})  # writes the denied:audit_view row
+        st.info("Only auditors and admins see the audit log.")
+        return
+    if m.read_only():
+        head.html('<span class="gaia-ro">Read only</span>')
+    download = head.container(width="content")
+    with st.container(key="tabrow"):
+        tab = (
+            st.segmented_control(
+                "Audit", TABS, default=TABS[0], key="logtab", label_visibility="collapsed", required=True
+            )
+            or TABS[0]
+        )
+    ui._crumb(tab)
+    if tab == TABS[1]:
+        f = {k: v for k, v in _kept().items() if k != "action"}
+        _integrity(m)
+    else:
+        f = _happened(m)
+    ui._download(
+        download,
+        "Download everything",
+        lambda: m.audit_download_all({k: v for k, v in f.items() if k != "action"}, "csv"),
+        f"gaia_audit_export_{_stamp()}.zip",
+        "application/zip",
+        key="audit_all_dl",
+        icon=":material/download:",
+        help="A zip of every source for the dates and filters on the page, with the integrity report and a "
+        "manifest of sha256 hashes. The action filter is left out, because each source has its own.",
+    )
+
+
+def _stamp() -> str:
+    return pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+
+
+def _kept() -> Row:
+    today = pd.Timestamp.now(tz="UTC").date()
+    kept: Row = st.session_state.setdefault("audit_f", {})
+    return {"since": today - dt.timedelta(days=30), "until": today, **kept}
+
+
+# What happened ----------------------------------------------------------------------------------------------
+def _happened(m: AppModel) -> Row:
+    with st.container(key="panel_audit_find"):
+        sources = {k: SHORT.get(k, v) for k, v in m.audit_sources().items()}
+        with st.container(key="seg_audit", width="content"):
+            labels = list(sources.values())
+            pick = (
+                st.segmented_control(
+                    "Show",
+                    labels,
+                    default=labels[0],
+                    key="audit_src",
+                    label_visibility="collapsed",
+                    required=True,
+                )
+                or labels[0]
+            )
+        src = next(k for k, v in sources.items() if v == pick)
+        f = _filters(m, src)
+    _source(m, src, f)
+    return f
+
+
+def _clear() -> None:
+    for k in [k for k in st.session_state if str(k).startswith("audit_") and k != "audit_src"]:
+        del st.session_state[k]
+
+
+def _choice(where: Any, label: str, options: list[str], now: str, key: str, words: Any) -> str:
+    got = where.selectbox(
+        label, ["", *options], index=options.index(now) + 1 if now in options else 0, key=key,
+        format_func=lambda x: words(x) if x else "Any",
+    )  # fmt: skip
+    return str(got or "")
+
+
+def _filters(m: AppModel, src: str) -> Row:
+    """One line of filters, kept while someone moves between the sources and the tabs."""
+    f = _kept()
+    a, b, c, d, g, h = st.columns(6)
+    since = a.date_input("From", f["since"], key="audit_since")
+    until = b.date_input("To", f["until"], key="audit_until")
+    actor = c.text_input("Person", f.get("actor", ""), key="audit_actor", placeholder="Anyone")
+    actions: Row = st.session_state.setdefault("audit_actions", {})  # each source has its own actions
+    if src in ACTION_NAME:
+        action = d.text_input(
+            ACTION_NAME[src], actions.get(src, ""), key=f"audit_action_{src}", placeholder=ACTION_HINT[src],
+            help="The exact name, or its start followed by *.",
+        )  # fmt: skip
+    else:
+        words = list(ACTIONS)
+        now = actions.get(src, "")
+        got = d.selectbox(
+            "Action",
+            ["Any", *words, *([now] if now and now not in words else [])],
+            index=0 if not now else words.index(now) + 1 if now in words else len(words) + 1,
+            key=f"audit_action_{src}",
+            accept_new_options=True,
+            help="Pick one, or type an action's name from the download, such as setup or platform:*.",
+        )
+        action = "" if got in (None, "Any") else str(got)
+    actions[src] = action.strip()
+    mods = ["core", *[x for x in m.installed() if x != "core"]]
+    module = _choice(g, "Module", mods, f.get("module", ""), "audit_module", lambda x: ui.MODULE_LABEL.get(x, humanize(x)))  # fmt: skip
+    item_id = h.text_input("Item", f.get("item_id", ""), key="audit_item", placeholder="Name or id")
+    kinds = [*ui.ITEM_TYPES, *ui.AUDIT_ENTITY_TYPES]
+    more = [f.get(k) for k in ("item_type", "channel", "outcome")]
+    row = st.container(horizontal=True, key="audit_more_row", vertical_alignment="center")
+    n = sum(bool(x) for x in more)
+    with row.popover(f"More filters ({n})" if n else "More filters", icon=":material/tune:"):
+        kind = _choice(st, "Kind of item", kinds, more[0] or "", "audit_type", lambda x: ui.KIND_LABEL.get(x, humanize(x)))  # fmt: skip
+        channel = _choice(st, "How", ui.AUDIT_CHANNELS, more[1] or "", "audit_channel", lambda x: CHANNEL_WORD.get(x, x))  # fmt: skip
+        outcome = _choice(st, "Result", ui.AUDIT_OUTCOMES, more[2] or "", "audit_outcome", humanize)
+    row.button("Clear", key="audit_clear", type="tertiary", on_click=_clear)
+    out = {
+        "since": since if isinstance(since, dt.date) else None,
+        "until": until if isinstance(until, dt.date) else None,
+        "actor": actor.strip(),
+        "item_type": kind,
+        "item_id": item_id.strip(),
+        "channel": channel,
+        "module": module,
+        "outcome": outcome,
+    }
+    st.session_state["audit_f"] = out
+    return {**out, "action": ACTIONS.get(actions[src], actions[src])}
+
+
+def _source(m: AppModel, src: str, f: Row) -> None:
+    """The page of rows as a table people can read, the pager, and the downloads."""
+    key = f"audit_pg_{src}"
+    state = st.session_state.setdefault(key, {"page": 1, "size": 50, "sort": None, "desc": True})
+    try:
+        res = m.audit_view(src, f, state["page"], state["size"], state["sort"], state["desc"])
+    except ValueError as x:
+        st.error(ui._err(x))
+        return
+    except Exception as x:  # the view couldn't be logged: nothing is shown (fails closed)
+        st.error(
+            f"Couldn't record this view, so nothing is shown. An admin may need to finish setup. ({ui._err(x)})"
+        )
+        return
+    total, rows = int(res["total"]), res["rows"]
+    with st.container(key="panel_rows_audit"):
+        right = panel_head("audit", f"{total:,} {COUNTED[src]}{'' if total == 1 else 's'}")
+        everything = right.toggle("All columns", key=f"{key}_all") if rows else False
+        for fmt, mime in (("csv", "text/csv"), ("json", "application/json")):
+            ui._download(
+                right,
+                fmt.upper(),
+                lambda fmt=fmt: m.audit_download(src, f, fmt),
+                f"gaia_audit_{src}_{_stamp()}.{fmt}",
+                mime,
+                key=f"{key}_dl_{fmt}",
+                icon=":material/download:",
+                help="Every matching row and column (no data values). The download is logged with its sha256.",
+            )
+        if not rows:
+            with st.container(key="prow_none_audit"):
+                st.markdown("Nothing matches these filters.")
+        elif everything:
+            flat = [
+                {k: (json.dumps(v, default=str) if isinstance(v, dict | list) else v) for k, v in r.items()}
+                for r in rows
+            ]
+            ui._table(pd.DataFrame(flat))
+        else:
+            cols = SHOWN[src]
+            names = m.audit_item_names(rows)
+            rows = [
+                {**r, "_name": names.get((str(r.get("entity_type")), str(r.get("entity_id"))))} for r in rows
+            ]
+            st.markdown(
+                html_table([h for h, _ in cols], [[draw(r) for _, draw in cols] for r in rows]),
+                unsafe_allow_html=True,
+            )
+        if rows:
+            _foot(key, state, res)
+    _open_one(m, key, rows)
+
+
+def _foot(key: str, state: Row, res: Row) -> None:
+    start = (res["page"] - 1) * state["size"]
+
+    def go(by: int) -> None:
+        state["page"] = max(1, res["page"] + by)
+
+    with st.container(
+        key="tfoot_audit", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+    ):
+        meta_ = f"{start + 1:,}–{start + len(res['rows']):,} of {res['total']:,}"
+        st.markdown(f'<div class="gaia-meta">{meta_}</div>', unsafe_allow_html=True, width="content")
+        nav = st.container(horizontal=True, width="content", key="small_audit_pages")
+        with nav.popover("Sort"):
+            cols = [
+                c
+                for c in res["columns"]
+                if c.endswith("_at")
+                or c in ("actor", "action", "outcome", "status", "level", "job", "purpose", "what")
+            ]
+            sort = st.selectbox("Sort by", ["(time)", *cols], key=f"{key}_sort", format_func=_sort_word)
+            desc = st.toggle("Newest or last first", value=state["desc"], key=f"{key}_desc")
+            size = st.segmented_control("Rows on a page", [25, 50, 100], default=state["size"], key=f"{key}_size")  # fmt: skip
+            new = {"sort": None if sort == "(time)" else sort, "desc": desc, "size": int(size or 50)}
+            if any(state[k] != v for k, v in new.items()):
+                state.update(new, page=1)
+                st.rerun()
+        nav.button("Previous", key=f"{key}_prev", on_click=go, args=(-1,), disabled=res["page"] <= 1)
+        nav.button("Next page", key=f"{key}_next", on_click=go, args=(1,), disabled=res["page"] >= res["pages"])  # fmt: skip
+
+
+def _sort_word(c: str) -> str:
+    return "Time" if c == "(time)" else ui._label(c)
+
+
+def _open_one(m: AppModel, key: str, rows: list[Row]) -> None:
+    found = [
+        (str(r["entity_type"]), str(r["entity_id"]))
+        for r in rows
+        if r.get("entity_type") in ui.ITEM_TYPES and r.get("entity_id") not in (None, "")
+    ]
+    if not found:
+        return
+    names = m.audit_item_names(rows)
+    row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+    pick = row.selectbox(
+        "Open an item on this page",
+        list(dict.fromkeys(found)),
+        format_func=lambda x: f"{ui.KIND_LABEL.get(x[0], x[0])} · {names.get(x) or x[1]}",
+        key=f"{key}_open",
+        width=420,
+    )
+    if row.button("Open", key=f"{key}_open_btn"):
+        ui._open_item(pick[0], pick[1])
+
+
+# Is the log intact? -----------------------------------------------------------------------------------------
+def _integrity(m: AppModel) -> None:
+    try:
+        d = m.audit_integrity()
+    except Exception as x:
+        st.error(f"Couldn't record this view, so nothing is shown. ({ui._err(x)})")
+        return
+    last, seals, mask = d.get("last_verify") or {}, d.get("seals") or {}, d.get("masking") or {}
+    found, accepted = d.get("open_findings") or [], d.get("accepted") or []
+    loose = d.get("unconfirmed") or []
+    _verdict(last, found, accepted)
+    n = int(seals.get("count") or 0)
+    hold = {True: "On", False: "Off"}.get(d.get("legal_hold"), "Not known")  # type: ignore[arg-type]
+    cells = [
+        ("Seals", f"{n:,}", f"to {ui._near(seals['to_at'])}" if seals.get("to_at") else ""),
+        ("Open findings", f"{len(found):,}", ""),
+        ("Unconfirmed changes", f"{len(loose):,}", ""),
+        ("Legal hold", hold, "nothing is deleted" if d.get("legal_hold") else ""),
+    ]
+    st.html(
+        '<div class="home-totals">'
+        + "".join(
+            f"<div><span>{k}</span><div><b>{e(v)}</b><span>{e(sub)}</span></div></div>" for k, v, sub in cells
+        )
+        + "</div>"
+    )
+    admin = m.is_admin() and not m.read_only()
+    left, right = st.columns(2, gap="medium")
+    with left, st.container(key="panel_log_checks"):
+        title("Checks")
+        seal = str(last.get("last_seal_hash") or seals.get("seal_hash") or "")
+        windows = mask.get("windows") or []
+        lines(
+            [
+                ("Last check", e(_first_up(ui._near(last["at"]))) if last.get("at") else "Not yet"),
+                (
+                    "Last seal",
+                    f'<span class="mono" title="{e(seal)}">{e(seal[:12])}</span>' if seal else "None yet",
+                ),
+                ("Masking", _mask_line(mask, windows)),
+                ("Findings", f"{len(found) or 'None'} open, {len(accepted) or 'none'} accepted"),
+            ]
+        )
+        if admin:
+            _job(m, "gaia-core-audit-verify", "Check the log now", primary=True)
+    with right, st.container(key="panel_log_archive"):
+        _archive(m, d.get("archive") or [], admin)
+    if found:
+        _list("Open findings", "findings", ["Kind", "Table", "Item", "What"],
+              [[e(humanize(x.get("kind"))), mono(x.get("table")), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in found])  # fmt: skip
+        if admin:
+            _accept(m, found)
+    if loose:
+        _list("Unconfirmed changes", "loose", ["Kind", "Item", "What"],
+              [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in loose])  # fmt: skip
+    if accepted:
+        with st.expander(f"Accepted findings ({len(accepted)})"):
+            ui._table(ui._df(accepted, ["kind", "table", "detail", "acked_by", "acked_at"]))
+    if windows:
+        with st.expander(f"Times masking was turned off ({len(windows)})"):
+            ui._table(
+                ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
+            )
+    ui._download(
+        st.container(horizontal=True),
+        "This report as JSON",
+        lambda: m.audit_download("integrity", {}, "json"),
+        f"gaia_audit_integrity_{_stamp()}.json",
+        "application/json",
+        key="audit_integrity_dl",
+        icon=":material/download:",
+    )
+
+
+def _first_up(x: str) -> str:
+    return x[:1].upper() + x[1:]
+
+
+def _verdict(last: Row, found: list[Row], accepted: list[Row]) -> None:
+    when = ui._near(last.get("at")) if last else ""
+    if not last:
+        key, icon, says = "warnstrip_log", "schedule", "The log hasn't been checked yet."
+    elif last.get("passed") and not found:
+        key, icon = "okstrip_log", "check"
+        says = f"The log is intact. Every entry matches its seal, checked {when}."
+        if accepted:
+            says = f"The log matches its seals, apart from {len(accepted)} accepted finding{'' if len(accepted) == 1 else 's'}, checked {when}."
+    else:
+        n = len(found) or int(last.get("problems") or 0)
+        key, icon = "warnstrip_log", "warning"
+        says = f"The last check found {n} problem{'' if n == 1 else 's'}, {when}. Look at each one below."
+    with st.container(key=key):
+        st.markdown(f'<span class="gmi" aria-hidden="true">{icon}</span> {e(says)}', unsafe_allow_html=True)
+
+
+def _mask_line(mask: Row, windows: list[Row]) -> str:
+    if not mask.get("on", True):
+        return f"Off until {e(ui._near(mask.get('expires_at')))}"
+    if not windows:
+        return "On, never turned off"
+    return "On"
+
+
+def _job(m: AppModel, job: str, label: str, *, primary: bool = False) -> None:
+    if st.button(label, key=f"btn_{job}", type="primary" if primary else "secondary"):
+        ui._start(m, job, label)
+
+
+def _list(head: str, key: str, heads: list[str], rows: list[list[str]]) -> None:
+    with st.container(key=f"panel_rows_log_{key}"):
+        panel_head(f"log_{key}", head)
+        st.markdown(html_table(heads, rows), unsafe_allow_html=True)
+
+
+def _archive(m: AppModel, done: list[Row], admin: bool) -> None:
+    title("Archive")
+    try:
+        a = m.archive_manifests()
+    except Exception as x:
+        a = {"root": "", "manifests": [], "note": ui._err(x)}
+    last = max((str(x["last_at"]) for x in done if x.get("last_at")), default="")
+    failed = [str(x["table"]) for x in done if x.get("last_status") not in (None, "done")]
+    lines(
+        [
+            ("Last archive", e(_first_up(ui._near(last))) if last else "Not yet"),
+            ("Where", mono(a["root"]) if a.get("root") else ""),
+            ("Rows kept there", sum(int(x.get("rows") or 0) for x in done) if done else ""),
+            ("The log is kept for", "6 years"),
+        ]
+    )
+    if failed:
+        st.warning("The last archive failed for " + ", ".join(failed) + ".")
+    if admin:
+        _job(m, "gaia-core-audit-archive", "Archive now")
+    if a["note"]:
+        meta(e(str(a["note"])))
+    elif a["manifests"]:
+        _check_files(m, a["manifests"])
+    if done:
+        with st.expander("Each table"):
+            ui._table(
+                ui._df(done, ["table", "archived_to", "rows", "last_status", "last_at", "manifest_sha256"])
+            )
+
+
+def _check_files(m: AppModel, names: list[str]) -> None:
+    row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+    pick = row.selectbox("Check a day's files", names, key="arch_pick", width=300)
+    if row.button("Check files", key="arch_check"):
+        try:
+            with st.spinner("Checking the archive files…"):
+                res = m.verify_archive(pick)
+        except (ui.PermissionDenied, PermissionError, ValueError) as x:
+            st.error(ui._err(x))
+            return
+        if res["ok"]:
+            st.success(f"{pick}: every file matches its manifest and seal.")
+        else:
+            st.error(f"{pick}: {len(res['problems'])} problem(s).")
+            st.markdown("\n".join(f"- {e(p)}" for p in res["problems"][:20]))
+
+
+def _accept(m: AppModel, found: list[Row]) -> None:
+    with st.popover("Accept a finding", icon=":material/task_alt:"):
+        pick = st.selectbox(
+            "Finding",
+            found,
+            format_func=lambda f: f"{humanize(f.get('kind'))} · {f.get('subject') or f.get('table')}",
+            key="ack_pick",
+        )
+        reason = st.text_area("Why is it accepted? This goes in the audit log.", key="ack_reason", height=80)
+        if st.button("Accept finding", type="primary", key="ack_go", disabled=not reason.strip()):
+            try:
+                with st.spinner("Checking the audit log again…"):
+                    m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)
+            except (ui.PermissionDenied, PermissionError, ValueError) as x:
+                st.error(ui._err(x))
+            else:
+                st.toast("Finding accepted.", icon=":material/check_circle:")
+                ui._run().clear()
+                st.rerun()

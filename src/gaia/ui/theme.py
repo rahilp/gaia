@@ -496,6 +496,40 @@ def command_css() -> str:
     letter-spacing: -.01em; font-variant-numeric: tabular-nums; }}
   .home-bar {{ height: 6px; border-radius: 3px; background: {TRACK}; margin-top: 8px; overflow: hidden; }}
   .home-bar i {{ display: block; height: 100%; border-radius: 3px; background: {GRADIENT}; }}
+  .goal-step {{ display: flex; gap: 14px; align-items: center; }}
+  .goal-step > div {{ flex: 1; min-width: 0; }}
+  .goal-n {{ flex: none; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 600; background: {SURFACE}; color: {BODY}; }}
+  .goal-n.done {{ background: #D3EBDD; color: {OK}; }}
+  .goal-n.done .gmi {{ font-size: 17px; }}
+  .goal-n.next {{ background: {GRADIENT}; color: #fff; }}
+  .goal-who {{ flex: none; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: {MUTED}; min-width: 74px; }}
+  [class*="st-key-prow_plan_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-prow_plan_"] > *:first-child {{ flex: 1 1 auto; }}
+  .st-key-panel_caught_up {{ padding: 48px 24px 52px !important; }}
+  .caught {{ text-align: center; }}
+  .caught .gmi {{ width: 56px; height: 56px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    background: {OK_BG}; color: {OK}; font-size: 30px; }}
+  .caught h1 {{ font-size: 26px; font-weight: 600; letter-spacing: -.015em; margin: 18px 0 4px; padding: 0; }}
+  .caught p {{ color: {MUTED}; margin: 0 auto 6px; max-width: 48ch; }}
+  .stand.own > div:not(.panel-title) {{ padding: 12px 20px; border-top: 1px solid {BORDER}; }}
+  .st-key-panel_rows_guide [data-testid="stExpander"] details {{ border: 0; border-top: 1px solid {BORDER}; border-radius: 0; }}
+  .st-key-panel_rows_guide [data-testid="stExpander"] summary {{ padding: 13px 20px; }}
+  .st-key-entry {{ width: 100%; max-width: 520px; margin: 0 auto; padding-top: 56px; gap: 24px; }}
+  .entry-logo {{ display: inline-block; padding: 12px 18px; border-radius: 12px; background: {INK}; }}
+  .entry-logo img {{ display: block; }}
+  .st-key-panel_entry {{ padding: 28px !important; }}
+  .entry-title {{ font-size: 24px !important; font-weight: 600; margin: 0 0 6px; padding: 0; }}
+  .entry-says {{ color: {BODY}; margin: 0; }}
+  .entry-who {{ padding: 14px 16px; border-radius: 10px; background: {CANVAS}; }}
+  .entry-who span {{ display: block; font-size: 13px; color: {MUTED}; }}
+  .entry-who b {{ font-weight: 500; }}
+  .entry-steps {{ list-style: none; margin: 0 !important; padding: 0 !important; }}
+  .entry-steps li {{ display: flex; gap: 12px; align-items: center; padding: 11px 0; margin: 0; border-top: 1px solid {BORDER}; }}
+  .entry-steps li > span:nth-child(2) {{ flex: 1; }}
+  .entry-steps small {{ font-size: 13px; color: {MUTED}; }}
+  .entry-steps .gmi {{ font-size: 19px; color: {MUTED}; }}
+  .entry-steps .gmi.ok {{ color: {OK}; }}
   .need-title {{ color: {INK}; font-weight: 600; font-size: 14px; line-height: 1.5; }}
   .st-key-panel_rows_needs [data-testid="stExpander"] details {{ border: 0; border-top: 1px solid {BORDER}; border-radius: 0; }}
   .st-key-panel_rows_needs [data-testid="stExpander"] summary {{ padding: 15px 20px; color: {PRIMARY}; }}
@@ -632,6 +666,11 @@ def review_css() -> str:
   .st-key-scroll_tables {{ max-height: 640px; overflow-y: auto; }}
   .score {{ font-size: 13px; color: {MUTED}; font-variant-numeric: tabular-nums; flex: none; }}
   .score.bad {{ color: {BAD}; font-weight: 600; }}
+  /* the audit log */
+  .gt .nowrap {{ white-space: nowrap; }}
+  .gt .clip {{ display: inline-block; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }}
+  .st-key-panel_rows_audit .gt {{ overflow-x: auto; }}
+  .st-key-panel_audit_find .stDateInput :is(div:has(> input), input, [role="group"], [data-baseweb]) {{ background: #fff !important; }}
   /* a page's own tabs, and a small switch inside a panel's first line */
   .st-key-tabrow {{ border-bottom: 1px solid {BORDER}; }}
   .st-key-tabrow [data-testid="stButtonGroup"] {{ gap: 6px; }}

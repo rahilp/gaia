@@ -25,14 +25,11 @@ if TYPE_CHECKING:
 MAX_PER_HOUR = 20
 MAX_STEPS = 12
 STATE_WORD = {
-    "done": ("✓", "Done"),
-    "ready": ("●", "Ready"),
-    "waiting": ("◔", "Waiting"),
-    "needs": ("!", "Needs a step first"),
-    "unavailable": ("–", "Not available"),
-    "optional": ("○", "Optional"),
+    "waiting": "Waiting",
+    "needs": "Needs a step first",
+    "unavailable": "Not available",
+    "optional": "Optional",
 }
-SOURCE_WORD = {"model": "AI", "keyword": "Keywords", "slash": "You chose", "manual": "You chose"}
 WHO_WORD = {"engineer": "Engineers", "owner": "Business owners", "admin": "Admin"}
 E = html.escape
 
@@ -142,7 +139,7 @@ def intent_panel(m: AppModel) -> None:
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
         ex = _examples(cat)
-        if ex and not st.session_state.get("intent_goal"):
+        if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
                 ex_row.button(
@@ -160,21 +157,23 @@ def intent_panel(m: AppModel) -> None:
                 )
         if go and text.strip():
             with st.spinner("Reading your request…"):
-                st.session_state["intent_goal"] = _interpret(m, cat, text)
+                _open(_interpret(m, cat, text))
         _saved_goals(m, cat)
-    goal: Goal | None = st.session_state.get("intent_goal")
-    focused = st.session_state.get("focus_goal_id")
-    if (
-        goal is None
-        and focused
-        and (row := goals_svc.get(m.g.store, focused))
-        and row.get("status") == "active"
-    ):
-        goal, gone = goals_svc.to_goal(row, cat)
-        st.session_state["intent_goal"] = goal
-        st.session_state["_intent_gone"] = gone
-    if goal is not None:
-        _goal_card(m, cat, goal)
+
+
+def _open(goal: Goal, gone: list[str] | None = None) -> None:
+    st.session_state["intent_goal"] = goal
+    st.session_state["_intent_gone"] = gone or []
+    st.session_state["intent_open"] = True
+    st.session_state.pop("intent_all_steps", None)
+    st.rerun()
+
+
+def _close(*, forget: bool) -> None:
+    st.session_state.pop("intent_open", None)
+    if forget:
+        st.session_state.pop("intent_goal", None)
+        st.session_state.pop("_intent_gone", None)
 
 
 def _no_tables(m: AppModel) -> None:
@@ -209,19 +208,25 @@ def _no_tables(m: AppModel) -> None:
 
 def _saved_goals(m: AppModel, cat: Catalog) -> None:
     rows = goals_svc.list_goals(m.g.store)
-    if not rows:
+    draft: Goal | None = st.session_state.get("intent_goal")
+    if draft is not None and draft.goal_id:
+        draft = None  # it's in the list
+    if not rows and draft is None:
         return
-    st.markdown('<div class="intent-sub">Team goals</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="intent-sub">{"Team goals" if rows else "Your plan"}</div>', unsafe_allow_html=True
+    )
     row = st.container(horizontal=True, gap="small", key="g-sm-goals")
+    if draft is not None and row.button(
+        f"{_md_escape(draft.summary or draft.text)} · Draft", key="intent_open_draft"
+    ):
+        _open(draft)
     for r in rows[:4]:
         label = f"{_md_escape(str(r['title']))} · {_type_label(str(r['goal_type']))}"
         if row.button(label, key=f"intent_open_{r['goal_id']}"):
-            goal, gone = goals_svc.to_goal(r, cat)
-            st.session_state["intent_goal"] = goal
-            st.session_state["_intent_gone"] = gone
-            st.rerun()
+            _open(*goals_svc.to_goal(r, cat))
     if len(rows) > 4:
-        st.caption(f"{len(rows) - 4} more in the Focus list in the sidebar.")
+        st.caption(f"{len(rows) - 4} more in the Focus list, under your name in the sidebar.")
 
 
 def _md_escape(text: str) -> str:
@@ -236,51 +241,65 @@ def _type_label(value: str) -> str:
         return "Goal"
 
 
-def _goal_card(m: AppModel, cat: Catalog, goal: Goal) -> None:
+def goal_page(m: AppModel) -> bool:
+    """The open goal as a page of its own (D-176): the plan on the left, how Gaia read the goal on the right.
+    False when no goal is open, and Home shows as usual."""
+    goal: Goal | None = st.session_state.get("intent_goal")
+    if goal is None or not st.session_state.get("intent_open"):
+        return False
+    from gaia.ui import screens as ui
+
+    cat = catalog(m)
+    unclear = goal.goal_type == GoalType.UNCLEAR
+    plan = None if unclear else build_plan(m.g, cat, goal)
+    sub = (
+        "Gaia needs to know what kind of goal this is."
+        if plan is None
+        else "All done."
+        if plan.complete
+        else f"{plan.done} of {plan.counted} steps done. Nothing runs until you press the button on each step."
+    )
+    head = ui._header(goal.summary or goal.title or goal.text, sub, leaf="Your goal")
+    if not unclear:
+        _actions(m, goal, head)
+    left, right = st.columns([3, 2], gap="medium")
+    with right:
+        _reading(goal)
+    with left:
+        if plan is None:
+            st.info(goal.clarification or "Pick the kind of goal on the right.")
+        else:
+            _plan_card(m, plan)
+    return True
+
+
+def _reading(goal: Goal) -> None:
+    """How Gaia read the goal. A change here changes the plan at once."""
     note = st.session_state.pop("_intent_note", None)
     gone = st.session_state.pop("_intent_gone", [])
-    with st.container(border=True, key="goalcard_goal"):
-        top = st.columns([3, 2], vertical_alignment="center")
-        top[0].markdown(
-            f'<div class="intent-eyebrow">Gaia understood</div>'
-            f'<div class="intent-title">{E(goal.summary or goal.title or goal.text)}</div>',
-            unsafe_allow_html=True,
-        )
-        badge = SOURCE_WORD.get(goal.source, "AI")
-        check = " · Please check" if goal.source == "model" and goal.confidence < 0.7 else ""
-        top[1].markdown(
-            f'<div class="intent-badges"><span class="intent-pill">{E(badge)}{check}</span>'
-            + (
-                f'<span class="intent-pill">Team goal · {E(goal.owner)}</span>'
-                if goal.goal_id
-                else '<span class="intent-pill draft">Draft</span>'
-            )
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        if note:
-            st.caption(note)
+    gid = goal.goal_id or "draft"
+    with st.container(key="panel_goal"):
+        st.markdown('<div class="panel-title">How Gaia read your goal</div>', unsafe_allow_html=True)
         types = [t for t in GoalType if t != GoalType.UNCLEAR]
-        c1, c2 = st.columns([1, 2])
         idx = types.index(goal.goal_type) if goal.goal_type in types else None
-        pick = c1.selectbox(
+        pick = st.selectbox(
             "Kind of goal",
             types,
             index=idx,
             format_func=lambda t: GOALS[t].label,
-            key=f"intent_type_{goal.goal_id or 'draft'}_{goal.goal_type.value}",
+            key=f"intent_type_{gid}_{goal.goal_type.value}",
             placeholder="Pick one",
         )
         if pick is not None and pick != goal.goal_type:
             goal.goal_type = pick
             goal.clarification = None
             st.rerun()
-        kept = c2.multiselect(
+        kept = st.multiselect(
             "What it covers",
             goal.objects,
             default=goal.objects,
             format_func=_obj_label,
-            key=f"intent_objs_{goal.goal_id or 'draft'}_{len(goal.objects)}_{hash(tuple(o.ref for o in goal.objects))}",
+            key=f"intent_objs_{gid}_{len(goal.objects)}_{hash(tuple(o.ref for o in goal.objects))}",
         )
         if [o.ref for o in kept] != [o.ref for o in goal.objects]:
             goal.objects = list(kept)
@@ -309,12 +328,26 @@ def _goal_card(m: AppModel, cat: Catalog, goal: Goal) -> None:
                 + ", ".join(E(o.label) for o in goal.out_of_scope)
                 + ". The plan starts by adding them."
             )
-        if goal.goal_type == GoalType.UNCLEAR:
-            st.info(goal.clarification or "Pick the kind of goal above.")
-            return
-        _actions(m, goal)
-    plan = build_plan(m.g, cat, goal)
-    _plan_card(m, plan)
+        if note:
+            st.caption(note)
+        st.markdown(f'<div class="gaia-meta">{E(_read_by(goal))}</div>', unsafe_allow_html=True)
+        saved = bool(goal.goal_id)
+        row = st.container(horizontal=True)
+        row.button("Back to Home", key="intent_back", on_click=lambda: _close(forget=False))
+        if not saved:
+            row.button(
+                "Start over", key="intent_clear", on_click=lambda: _close(forget=True), type="tertiary"
+            )
+
+
+def _read_by(goal: Goal) -> str:
+    if goal.goal_id:
+        return f"A team goal, saved by {goal.owner}. A change here updates your plan. Save it for everyone."
+    how = {"model": "Read by AI.", "keyword": "Read by keywords."}.get(
+        goal.source, "You chose the kind of goal."
+    )
+    sure = " Gaia isn't sure about this one." if goal.source == "model" and goal.confidence < 0.7 else ""
+    return f"{how}{sure} If it got this wrong, change it here and the plan updates."
 
 
 def _obj_label(o: ObjRef) -> str:
@@ -330,7 +363,7 @@ def _obj_label(o: ObjRef) -> str:
     return f"{kind.get(o.kind, o.kind)}: {o.label}"
 
 
-def _actions(m: AppModel, goal: Goal) -> None:
+def _actions(m: AppModel, goal: Goal, row: Any) -> None:
     store = m.g.store
     if not goals_svc.available(store):
         st.caption("Saving goals needs Core setup to run once more. Ask an admin.")
@@ -338,10 +371,8 @@ def _actions(m: AppModel, goal: Goal) -> None:
     actor = m.actor.name
     admin = m.is_admin()
     mine = not goal.goal_id or goal.owner == actor or admin
-    row = st.container(horizontal=True, gap="small")
-    c1 = c2 = c3 = row
     gid = goal.goal_id or "draft"
-    if mine and c1.button(
+    if mine and row.button(
         "Save changes" if goal.goal_id else "Save as team goal",
         key=f"intent_save_{gid}",
         icon=":material/bookmark_add:",
@@ -358,55 +389,50 @@ def _actions(m: AppModel, goal: Goal) -> None:
     if (
         goal.goal_id
         and focused != goal.goal_id
-        and c2.button("Focus on this", key=f"intent_focus_{gid}", icon=":material/center_focus_strong:")
+        and row.button("Focus on this", key=f"intent_focus_{gid}", icon=":material/center_focus_strong:")
     ):
         set_focus(m, goal.goal_id)
         st.rerun()
-    if goal.goal_id and mine and c3.button("Archive", key=f"intent_archive_{gid}", icon=":material/archive:"):
+    if (
+        goal.goal_id
+        and mine
+        and row.button("Archive", key=f"intent_archive_{gid}", icon=":material/archive:")
+    ):
         goals_svc.archive(store, goal.goal_id, actor, admin=admin)
         if focused == goal.goal_id:
             set_focus(m, None)
-        st.session_state.pop("intent_goal", None)
+        _close(forget=True)
         st.toast("Archived.")
         st.rerun()
-    if not goal.goal_id:
-        c2.button(
-            "Clear",
-            key="intent_clear",
-            on_click=lambda: st.session_state.pop("intent_goal", None),
-            type="tertiary",
-        )
 
 
 def _plan_card(m: AppModel, plan: Plan) -> None:
     from gaia.ui.screens import _pages
 
     roles = _role_names(m)
-    with st.container(border=True, key="goalcard_plan"):
-        nxt = plan.next_step()
-        st.markdown(
-            f'<div class="intent-eyebrow">The plan · {plan.done} of {plan.counted} steps done</div>'
-            f'<div class="intent-title">{E("All done" if plan.complete else (nxt.title if nxt else "Waiting on others"))}</div>'
-            f'<div class="gaia-why">{E(_scope_line(plan))}</div>',
-            unsafe_allow_html=True,
-        )
-        for w in plan.warnings:
-            st.caption(w)
-        done = [s for s in plan.steps if s.done]
-        rest = [s for s in plan.steps if not s.done]
-        if done:
-            with st.expander(f"{len(done)} step{'s' if len(done) != 1 else ''} already done"):
-                for s in done:
-                    _step_row(m, plan, s, roles, _pages())
-        show_all = st.session_state.get("intent_all_steps", False)
-        for s in rest if show_all else rest[:MAX_STEPS]:
-            _step_row(m, plan, s, roles, _pages())
-        if len(rest) > MAX_STEPS and not show_all:
-            st.button(
-                "Show all steps",
-                key="intent_all",
-                on_click=lambda: st.session_state.update(intent_all_steps=True),
+    with st.container(key="panel_rows_plan"):
+        with st.container(key="panelhead_plan"):
+            st.markdown(
+                f'<div class="panel-title">The plan</div><div class="panel-sub">{E(_scope_line(plan))}</div>',
+                unsafe_allow_html=True,
             )
+        for i, w in enumerate(plan.warnings):
+            with st.container(key=f"prow_planwarn_{i}"):
+                st.markdown(E(w))
+        show_all = st.session_state.get("intent_all_steps", False)
+        steps = plan.steps
+        if len([s for s in steps if not s.done]) > MAX_STEPS and not show_all:
+            steps = steps[: next((i for i, s in enumerate(steps) if not s.done), 0) + MAX_STEPS]
+        for n, s in enumerate(steps, start=1):
+            _step_row(m, plan, s, n, roles, _pages())
+        if len(steps) < len(plan.steps):
+            with st.container(key="more_plan"):
+                st.button(
+                    "Show all steps",
+                    key="intent_all",
+                    type="tertiary",
+                    on_click=lambda: st.session_state.update(intent_all_steps=True),
+                )
 
 
 def _scope_line(plan: Plan) -> str:
@@ -414,27 +440,36 @@ def _scope_line(plan: Plan) -> str:
     return f"Covers {n} table{'s' if n != 1 else ''}" + (" (too many to list)" if plan.summary_only else "")
 
 
-def _step_row(m: AppModel, plan: Plan, s: PlanStep, roles: set[str], pages: dict[str, Any]) -> None:
-    icon, word = STATE_WORD.get(s.state, ("·", s.state))
-    who = WHO_WORD.get(s.who, s.who)
-    c1, c2 = st.columns([5, 2], vertical_alignment="center")
-    c1.markdown(
-        f'<div class="intent-step {E(s.state)}"><span class="intent-dot" aria-hidden="true">{icon}</span>'
-        f'<div><div class="intent-stitle">{E(s.title)}{" · AI drafts" if s.uses_ai else ""}</div>'
-        f'<div class="intent-sdetail">{E(word)} · {E(s.detail)} · {E(who)}</div></div></div>',
-        unsafe_allow_html=True,
-    )
-    if s.action is None or s.done:
-        return
-    key = f"intent_step_{plan.goal.goal_id or 'draft'}_{s.id}"
+def _step_row(m: AppModel, plan: Plan, s: PlanStep, n: int, roles: set[str], pages: dict[str, Any]) -> None:
+    """One step: its number, what it is, who does it, and the one button that starts it."""
+    nxt = s is _next_for(plan, roles)
+    who = WHO_WORD.get(s.who, s.who.split("@")[0])
     allowed = can_do(s, roles)
-    if c2.container(horizontal=True, horizontal_alignment="right").button(
-        s.action.label if allowed else f"Ask {who}",
-        key=key,
-        disabled=not allowed or s.action.screen not in pages,
-        type="primary" if s is plan.next_step() and allowed else "secondary",
+    detail = " · ".join(x for x in ("" if s.done or nxt else STATE_WORD.get(s.state, ""), s.detail) if x)
+    side = "Done" if s.done else "You" if allowed and nxt else who
+    cls = "done" if s.done else "next" if nxt else ""
+    mark = '<span class="gmi">check</span>' if s.done else str(n)
+    with st.container(
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+        key=f"prow_plan_{n}",
     ):
-        handoff.go(s.action.screen, s.action.handoff, pages, plan.goal.goal_id)
+        st.markdown(
+            f'<div class="goal-step"><span class="goal-n {cls}" aria-hidden="true">{mark}</span>'
+            f'<div><div class="need-title">{E(s.title)}{" · AI drafts" if s.uses_ai else ""}</div>'
+            f'<div class="gaia-meta">{E(detail)}</div></div><span class="goal-who">{E(side)}</span></div>',
+            unsafe_allow_html=True,
+        )
+        if s.action is None or s.done:
+            return
+        if st.button(
+            s.action.label if allowed else f"Ask {who}",
+            key=f"intent_step_{plan.goal.goal_id or 'draft'}_{s.id}",
+            disabled=not allowed or s.action.screen not in pages,
+            type="primary" if nxt and allowed else "secondary",
+        ):
+            handoff.go(s.action.screen, s.action.handoff, pages, plan.goal.goal_id)
 
 
 # --- focus --------------------------------------------------------------------------------------------------

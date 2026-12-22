@@ -33,7 +33,7 @@ class AuditFilters:
     since: date | None = None  # UTC days, inclusive
     until: date | None = None
     actor: str = ""  # contains, any case
-    action: str = ""  # exact, or a prefix ending in *
+    action: str = ""  # exact, or a prefix ending in *; several with commas
     item_type: str = ""
     item_id: str = ""
     channel: str = ""
@@ -368,10 +368,10 @@ def _item_links(store: StateStore, f: AuditFilters) -> tuple[set[str], set[str]]
 
 
 def _action_ok(value: Any, want: str) -> bool:
-    v = str(value or "")
-    if want.endswith("*"):
-        return v.lower().startswith(want[:-1].lower())
-    return v.lower() == want.lower()
+    """``want``: an action, the start of one followed by ``*``, or several of these separated by commas."""
+    v = str(value or "").lower()
+    each = [w.strip().lower() for w in want.split(",") if w.strip()]
+    return any(v.startswith(w[:-1]) if w.endswith("*") else v == w for w in each)
 
 
 def _raw(store: StateStore, src: Source, f: AuditFilters) -> list[Row]:
@@ -391,9 +391,18 @@ def _raw(store: StateStore, src: Source, f: AuditFilters) -> list[Row]:
             where["entity_type"] = f.item_type
     lo, hi = f.bounds()
     try:
-        return evidence.select_window(
+        rows = evidence.select_window(
             store, src.table, where or None, column=src.time_col, since=lo, until=hi
         )
+        if rows or "entity_id" not in where:
+            return rows
+        # no item has exactly this id: look for it inside the ids, so part of a name finds something
+        where.pop("entity_id")
+        part = f.item_id.lower()
+        rows = evidence.select_window(
+            store, src.table, where or None, column=src.time_col, since=lo, until=hi
+        )
+        return [r for r in rows if part in str(r.get("entity_id") or "").lower()]
     except KeyError:  # a column the table lacks before a migration: filter here instead
         rows = evidence.select_window(store, src.table, None, column=src.time_col, since=lo, until=hi)
         return [r for r in rows if all(str(r.get(k)) == str(v) for k, v in where.items())]

@@ -6,6 +6,7 @@ attributed to the signed-in user; module screens exist only for modules register
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -562,6 +563,31 @@ def _split(v: Any) -> list[str]:
 C = TypeVar("C")
 
 # Every public AppModel method that changes something: refused for auditors, who are read-only (D-144).
+# Things in the audit log that aren't reviewed, so items.ITEM_TYPES doesn't have them: their table and id
+_NAMED_BY = {
+    "map_project": ("gaia_map_projects", "project_id"),
+    "dq_incident": ("gaia_dq_incidents", "incident_id"),
+}
+
+
+def _audit_name(kind: str, r: Row) -> str:
+    """The table, column or name an audit row is about, without the catalog."""
+
+    def short(x: Any) -> str:
+        parts = str(x or "").split(".")
+        return ".".join(parts[-2:])
+
+    if r.get("target_entity"):
+        return ".".join(str(x) for x in (r["target_entity"], r.get("target_column")) if x)
+    if kind in ("kpi", "business_rule", "ref_table", "pipeline", "map_project"):
+        return str(r.get("name") or "")
+    if kind == "kpi_candidate":
+        return str(r.get("kpi_name") or "")
+    if kind == "table_key" and r.get("ref_asset"):
+        return f"{short(r.get('asset_id'))} to {short(r['ref_asset'])}"
+    return ".".join(str(x) for x in (short(r.get("asset_id")), r.get("column_name")) if x)
+
+
 WRITE_ACTIONS = frozenset(
     {
         "start_due_drafts",
@@ -645,6 +671,9 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "decides",
+        "audit_item_names",
+        "my_tables",
         "due_drafts",
         "needs_you",
         "waiting_counts",
@@ -949,6 +978,39 @@ class AppModel:
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
         return out
 
+    def my_tables(self) -> list[dict[str, Any]]:
+        """The tables this person owns: name, latest quality score, open problems and columns approved."""
+        s = self.g.store
+        mine = [
+            str(a["asset_id"])
+            for a in s.select("gaia_assets", {"in_scope": True})
+            if Role.OWNER in self.roles(str(a["asset_id"]))
+        ]
+        if not mine:
+            return []
+        columns: Counter[str] = Counter()
+        approved: Counter[str] = Counter()
+        for r in s.select("gaia_column_meanings", {"is_current": True, "asset_id": mine}):
+            columns[str(r["asset_id"])] += 1
+            approved[str(r["asset_id"])] += r["status"] in ("approved", "published")
+        problems: Counter[str] = Counter()
+        if "quality" in self.installed():
+            for r in s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"], "asset_id": mine}):
+                problems[str(r["asset_id"])] += 1
+        scores, names = self.table_scores(), self.table_names(set(mine))
+        out = [
+            {
+                "asset_id": a,
+                "name": names.get(a) or ".".join(a.split(".")[-2:]),
+                "score": scores.get(a),
+                "problems": problems[a],
+                "approved": approved[a],
+                "columns": columns[a],
+            }
+            for a in mine
+        ]
+        return sorted(out, key=lambda t: (-t["problems"], t["name"].lower()))
+
     def command(self) -> dict[str, Any]:
         """Home's at-a-glance view: health, coverage, budget, each module's state and the next move."""
         h = self.home()
@@ -1204,9 +1266,31 @@ class AppModel:
         if assets is not None:
             rows = [r for r in rows if str(r.get("asset") or "") in assets]
         if mine:
-            me = self._me()
-            rows = [r for r in rows if str(r.get("assigned_to") or "").lower() in me]
+            rows = self._asking_me(rows)
         return rows
+
+    def _asking_me(self, rows: list[Row]) -> list[Row]:
+        """The waiting items meant for this person: sent to them by name, and, for someone who isn't an
+        engineer or admin, the ones their own role decides on their own tables (D-176)."""
+        me, builder = self._me(), self.can_run_jobs()
+        held: dict[str, set[str]] = {}
+
+        def mine(r: Row) -> bool:
+            if str(r.get("assigned_to") or "").lower() in me:
+                return True
+            role = str(r.get("assigned_role") or "")
+            if builder or role not in (Role.OWNER.value, Role.SECURITY.value):
+                return False
+            asset = str(r.get("asset") or "")
+            if asset not in held:
+                held[asset] = {x.value for x in self.roles(asset)}
+            return role in held[asset]
+
+        return [r for r in rows if mine(r)]
+
+    def decides(self) -> bool:
+        """Not an engineer or admin, but asked to decide some things: a business owner or access approver."""
+        return not self.can_run_jobs() and bool(self.roles() & {Role.OWNER, Role.SECURITY})
 
     def bulk_approve(self, item_type: str, item_ids: list[str], progress: Any = None) -> Any:
         if item_type in NO_BULK:
@@ -3073,6 +3157,8 @@ class AppModel:
         if not s.table_exists(items.QUEUE_VIEW):
             return {}
         rows = s.select(items.QUEUE_VIEW)
+        if not self.can_run_jobs():
+            rows = self._asking_me(rows)
         by = Counter(
             "Business rules" if r["item_type"] == "business_rule" else MODULE_SCREEN[r["module"]]
             for r in rows
@@ -4513,6 +4599,28 @@ class AppModel:
             "first_at": pg.first_at,
             "last_at": pg.last_at,
         }
+
+    def audit_item_names(self, rows: list[Row]) -> dict[tuple[str, str], str]:
+        """(item type, id) -> what the item is about, for the ids people can't read. Tables, columns and names
+        only: a description or a rule's text can quote a value, so those are never used."""
+        if not self.can_audit():
+            return {}
+        want: dict[str, set[str]] = {}
+        for r in rows:
+            kind, id_ = str(r.get("entity_type") or ""), str(r.get("entity_id") or "")
+            if id_ and kind in (*items.ITEM_TYPES, *_NAMED_BY):
+                want.setdefault(kind, set()).add(id_)
+        out: dict[tuple[str, str], str] = {}
+        for kind, ids in want.items():
+            t = items.ITEM_TYPES.get(kind)
+            table, col = _NAMED_BY[kind] if t is None else (t.table, t.id_col)
+            with contextlib.suppress(Exception):  # a module that was never set up: its ids stay as they are
+                for r in sorted(
+                    self.g.store.select(table, {col: sorted(ids)}), key=lambda r: int(r.get("version") or 0)
+                ):
+                    if name := _audit_name(kind, r):
+                        out[(kind, str(r[col]))] = name
+        return out
 
     def audit_integrity(self) -> dict[str, Any]:
         """Verify and seal status, findings, unconfirmed changes, archive and masking (logged as a view)."""
