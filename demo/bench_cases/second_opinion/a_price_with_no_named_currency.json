@@ -1,0 +1,236 @@
+{
+ "context": {
+  "columns": [
+   {
+    "data_type": "int",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "QTY",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 19996,
+      "value": "9"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "quantity": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 5,
+     "max": "5",
+     "min": "1",
+     "null_pct": 0.0,
+     "quantiles": {
+      "p001": 1.0,
+      "p50": 3.0,
+      "p999": 5.0
+     },
+     "type_shares": {},
+     "unique_ratio": 0.0003
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 4045,
+      "value": "4"
+     },
+     {
+      "count": 4024,
+      "value": "1"
+     },
+     {
+      "count": 4013,
+      "value": "2"
+     },
+     {
+      "count": 3973,
+      "value": "5"
+     },
+     {
+      "count": 3941,
+      "value": "3"
+     }
+    ],
+    "values_masked": false
+   },
+   {
+    "data_type": "double",
+    "existing_comment": null,
+    "known_meanings": [],
+    "lineage_from": [],
+    "name": "UNIT_PRC",
+    "nullable": true,
+    "pattern_shapes": [
+     {
+      "count": 16866,
+      "value": "99.99"
+     },
+     {
+      "count": 1928,
+      "value": "99.9"
+     },
+     {
+      "count": 1093,
+      "value": "9.99"
+     },
+     {
+      "count": 109,
+      "value": "9.9"
+     }
+    ],
+    "query_usage": {
+     "aggregations": {},
+     "aliases": {
+      "unit_price": 10
+     },
+     "expression_aliases": {},
+     "filters": {},
+     "group_by_count": 0
+    },
+    "stats": {
+     "distinct_count": 7615,
+     "max": "89.0",
+     "min": "4.99",
+     "null_pct": 0.0,
+     "quantiles": {
+      "p001": 5.06,
+      "p50": 47.38,
+      "p999": 88.9
+     },
+     "type_shares": {},
+     "unique_ratio": 0.3808
+    },
+    "tags": {},
+    "top_values": [
+     {
+      "count": 9,
+      "value": "16.11"
+     },
+     {
+      "count": 9,
+      "value": "33.54"
+     },
+     {
+      "count": 9,
+      "value": "39.29"
+     },
+     {
+      "count": 9,
+      "value": "64.47"
+     },
+     {
+      "count": 9,
+      "value": "7.03"
+     },
+     {
+      "count": 9,
+      "value": "75.8"
+     },
+     {
+      "count": 9,
+      "value": "86.52"
+     },
+     {
+      "count": 8,
+      "value": "11.25"
+     },
+     {
+      "count": 8,
+      "value": "12.99"
+     },
+     {
+      "count": 8,
+      "value": "13.7"
+     },
+     {
+      "count": 8,
+      "value": "21.13"
+     },
+     {
+      "count": 8,
+      "value": "21.67"
+     },
+     {
+      "count": 8,
+      "value": "25.58"
+     },
+     {
+      "count": 8,
+      "value": "30.25"
+     },
+     {
+      "count": 8,
+      "value": "31.08"
+     },
+     {
+      "count": 8,
+      "value": "39.49"
+     },
+     {
+      "count": 8,
+      "value": "49.92"
+     },
+     {
+      "count": 8,
+      "value": "5.46"
+     },
+     {
+      "count": 8,
+      "value": "51.35"
+     },
+     {
+      "count": 8,
+      "value": "51.76"
+     }
+    ],
+    "values_masked": false
+   }
+  ],
+  "downstream_tables": [],
+  "drafts": [
+   {
+    "business_name": "Quantity",
+    "column_name": "QTY",
+    "description": "Number of units of the product purchased on this line.",
+    "pii": "none",
+    "semantic_type": "quantity",
+    "unit": null
+   },
+   {
+    "business_name": "Unit Price",
+    "column_name": "UNIT_PRC",
+    "description": "Price per single unit of the product, in the transaction currency.",
+    "pii": "none",
+    "semantic_type": "amount",
+    "unit": "currency"
+   }
+  ],
+  "joins_seen": [],
+  "query_count": 10,
+  "row_count": 19996,
+  "table": "gaia_demo.pos.txn_dtl",
+  "table_comment": null,
+  "upstream_tables": []
+ },
+ "expect": {
+  "grounded": [
+   "column_name"
+  ],
+  "must": [
+   "\\\"column_name\\\": \\\"QTY\\\", \\\"verdict\\\": \\\"agree\\\"",
+   "\\\"column_name\\\": \\\"UNIT_PRC\\\", \\\"verdict\\\": \\\"agree\\\""
+  ],
+  "note": "The first live pass disagreed with Unit Price because its unit said currency. The draft names no particular currency, so there is nothing the evidence fails to show: agree."
+ },
+ "max_tokens": 2000,
+ "purpose": "second_opinion",
+ "source": "context built by Gaia from the demo company (gaia_demo.pos.txn_dtl); drafts as the test workspace's model wrote them on 2026-12-22"
+}

@@ -71,6 +71,7 @@ class AssetEvaluation:
     schema_snapshot: dict[str, str]
     queries: int = 0
     row_pass_queries: int = 0
+    fixes: int = 0  # tested suggestions made for what failed (D-189)
 
 
 def _halves(group: list[int]) -> list[list[int]]:

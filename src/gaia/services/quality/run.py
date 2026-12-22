@@ -32,6 +32,7 @@ class RunStats:
     failed_error: int = 0
     queries: int = 0
     row_pass_queries: int = 0
+    suggested: int = 0  # tested suggestions for failing rules (D-189)
     errors: list[str] = field(default_factory=list)
 
 
@@ -71,6 +72,10 @@ def evaluate_and_record(
     if record:
         g.store.insert("gaia_dq_results", result_rows(ev, run_id))
         g.store.insert("gaia_dq_scores", [score_row(ev, run_id, g.cfg.quality.score_weights)])
+        if table is None:  # the table itself, not a pipeline's staged copy
+            from gaia.services.quality import fix
+
+            ev.fixes = fix.record(g, asset, ev.results, run_id)
     return ev
 
 
@@ -91,6 +96,7 @@ def run_quality(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | No
         stats.rules += len(ev.results)
         stats.queries += ev.queries
         stats.row_pass_queries += ev.row_pass_queries
+        stats.suggested += ev.fixes
         for r in ev.results:
             if not r.passed:
                 stats.failed += 1

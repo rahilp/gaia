@@ -888,6 +888,16 @@ def _quality_fields(d: Draft) -> None:
         ),
         score_weights=ui._weights("What counts in the health score", dict(q.score_weights), "qw"),
     )
+    d.put(
+        "quality",
+        suggest_fixes=switch(
+            "Suggest a fix for each failing rule",
+            q.suggest_fixes,
+            "ql_fix",
+            "After a check, Gaia works out whether the rule is behind the data or the data is wrong, and "
+            "tests its suggestion on the table. No model call.",
+        ),
+    )
 
 
 def _mapping_fields(d: Draft) -> None:
@@ -1851,6 +1861,7 @@ FIELDS = {
     ("databricks", "notify_webhook"): "Daily summary webhook",
     ("databricks", "app_url"): "Link to Gaia in messages",
     ("quality", "notify_webhook"): "Problem webhook",
+    ("quality", "suggest_fixes"): "Suggest a fix for each failing rule",
     ("notifications", "failure_emails"): "Email when a job fails",
     ("genie", "enabled"): "Keep a Genie space written from approved work",
     ("genie", "check"): "Score the Genie space with the certified KPIs",

@@ -64,7 +64,7 @@ def test_the_meanings_job_checks_what_gaia_is_sure_about_and_nothing_else(g) -> 
     # one call per table that had a sure draft, logged like any other call
     calls = g.store.select("gaia_llm_calls", {"purpose": "second_opinion"})
     assert len(calls) == len({str(r["asset_id"]) for r in sure})
-    assert all(c["status"] == "ok" and c["prompt_template"] == "second_opinion.v1" for c in calls)
+    assert all(c["status"] == "ok" and c["prompt_template"] == "second_opinion.v2" for c in calls)
     one = next(iter(seen.values()))
     assert one["verdict"] in ("agree", "disagree", "unsure") and one["call_id"] and one["draft_hash"]
 
@@ -81,6 +81,19 @@ def test_a_second_run_asks_nothing_and_an_edited_draft_is_asked_again(g) -> None
     assert [len(v) for v in so.unchecked(g).values()] == [1]
     job_infer(g)
     assert len(g.store.select("gaia_llm_calls", {"purpose": "second_opinion"})) == before + 1
+
+
+def test_a_newer_check_reads_again_only_what_the_older_one_doubted(g) -> None:
+    doubted, agreed = _sure(g)[:2]
+    g.store.update(so.TABLE, {"prompt_template": "second_opinion.v1"}, {"item_type": so.ITEM_TYPE})
+    g.store.update(so.TABLE, {"verdict": "unsure"}, {"item_id": str(doubted["meaning_id"])})
+    todo = [r["meaning_id"] for rows in so.unchecked(g).values() for r in rows]
+    assert todo == [doubted["meaning_id"]] and agreed["meaning_id"] not in todo
+    before = len(g.store.select("gaia_llm_calls", {"purpose": "second_opinion"}))
+    job_infer(g)
+    assert len(g.store.select("gaia_llm_calls", {"purpose": "second_opinion"})) == before + 1
+    assert _opinions(g)[str(doubted["meaning_id"])]["prompt_template"] == so.versioned(so.PURPOSE)
+    assert so.unchecked(g) == {}  # and a doubt from the current check is not asked again
 
 
 def test_the_checker_sees_the_draft_but_not_the_first_models_reasons(g) -> None:
