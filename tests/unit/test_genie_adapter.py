@@ -112,3 +112,28 @@ def test_a_check_keeps_the_verdict_and_the_sql_and_never_the_rows() -> None:
         {"question": "What is our revenue?", "verdict": "GOOD", "sql": "SELECT SUM(AMT) FROM t"}
     ]
     assert "SENTINEL" not in json.dumps(done)
+
+
+def test_a_job_gets_its_warehouse_from_the_bundle_when_the_config_names_none(tmp_path: Any) -> None:
+    """A hand-written gaia.yaml can leave databricks.warehouse_id out; the publish job still needs one to
+    write a Genie space, so the bundle passes its own."""
+    import argparse
+    from pathlib import Path
+
+    import yaml
+
+    import conftest
+    from gaia.factory import build_from_args
+
+    raw = yaml.safe_load(Path(conftest.DEMO_CONFIG).read_text())
+    raw.setdefault("databricks", {})["warehouse_id"] = ""
+    blank = tmp_path / "blank.yaml"
+    blank.write_text(yaml.safe_dump(raw))
+    args = argparse.Namespace(config=str(blank), data_dir=str(tmp_path), state=":memory:", warehouse_id="wh1")
+    assert build_from_args(args).cfg.databricks.warehouse_id == "wh1"
+
+    raw["databricks"]["warehouse_id"] = "named"
+    named = tmp_path / "named.yaml"
+    named.write_text(yaml.safe_dump(raw))
+    args = argparse.Namespace(config=str(named), data_dir=str(tmp_path), state=":memory:", warehouse_id="wh1")
+    assert build_from_args(args).cfg.databricks.warehouse_id == "named"

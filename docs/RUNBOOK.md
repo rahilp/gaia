@@ -198,6 +198,9 @@ rewrites it when approved work changes. It makes no model call of Gaia's own.
 - **What the job's principal needs.** To create a Genie space: the Databricks SQL entitlement, CAN USE on the
   warehouse in `databricks.warehouse_id`, and SELECT on the tables in the space. Without them the write is
   refused; the publish step shows the error and "Try again".
+- **"databricks.warehouse_id is not set".** The config names no SQL warehouse. The installer writes it; a
+  hand-written `gaia.yaml` can leave it out. From this version the Core bundle also passes its `warehouse_id`
+  variable to every Core job, which fills it in, so redeploying Core fixes it. Then press "Try again".
 - **Who can ask it.** Only the job's principal and workspace admins, until groups are named in Settings →
   Schedules → "Groups that can ask it" (`genie.share_with`). It gives no access to data.
 - **Scoring.** At most once a day Gaia asks Genie each certified KPI (up to 10 questions) and keeps how many it
