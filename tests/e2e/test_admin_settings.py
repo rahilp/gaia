@@ -355,7 +355,7 @@ def test_schedules_tab_sets_who_can_ask_the_genie_space_and_turns_it_off(app_env
     assert not at.error, [e.value for e in at.error]
     assert svc.saved(app_env.store)["genie"] == {"check": False, "share_with": ["analysts", "finance"]}
     at = _settings_app(app_env, "schedules")
-    assert at.selectbox(key="sch_genie_schemas").value == "auto"  # a space per schema only when one is too small
+    assert at.selectbox(key="sch_genie_schemas").value == "auto"  # per schema only when one is too small
     at.selectbox(key="sch_genie_schemas").set_value("never").run()
     at.button(key="save_schedules").click().run()
     assert not at.error, [e.value for e in at.error]

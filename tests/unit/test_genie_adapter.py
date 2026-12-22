@@ -67,6 +67,13 @@ def test_share_adds_can_run_for_groups() -> None:
     ]
     ops.share("abc", [])
     assert len(api.calls) == 1
+    ops.share("abc", ["finance"], ["ada@example.com"])  # a person is named by their sign-in address
+    assert api.calls[-1][2] == {
+        "access_control_list": [
+            {"group_name": "finance", "permission_level": "CAN_RUN"},
+            {"user_name": "ada@example.com", "permission_level": "CAN_RUN"},
+        ]
+    }
 
 
 def test_a_check_keeps_the_verdict_and_the_sql_and_never_the_rows() -> None:

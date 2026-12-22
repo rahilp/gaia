@@ -217,6 +217,12 @@ the space for everything is scored. To keep the one space only: Settings → Sch
 schema", "One space only". Spaces Gaia keeps: `SELECT space_key, title, url, tables, left_out, error FROM
 gaia_genie_spaces`. Gaia never deletes a space: delete one in Databricks and it stays deleted.
 
+**Sharing (D-193).** The same migration adds the share columns. Share on the "Ask in Genie" box asks for a
+group or a person to get "can view and ask" on every space Gaia keeps; the publish job does it within a minute or
+two (the app starts it), as whoever runs Gaia's jobs, who can manage the spaces as the one who made them. It
+reads no table and grants nothing on one. Who asked and who was added: `SELECT * FROM gaia_audit_log WHERE action
+IN ('genie_share', 'platform:genie_share') ORDER BY event_at`. Gaia never removes a share.
+
 ## Upgrading to second opinions (D-187)
 
 Deploy the new code and run `gaia-core-setup` (core migration 0015 adds `gaia_second_opinions`). Until it has run,

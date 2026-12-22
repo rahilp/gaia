@@ -67,8 +67,11 @@ shows the score there, like "Genie got 7 of 8 certified KPI questions right", wi
 any it answered differently. That usually means a KPI's meaning or a column meaning needs clearer words. A space
 holds 25 tables. While everything approved fits, there is one space for all your schemas, so a question can
 cross them. When it no longer fits, the box says how many tables were left out, and Gaia also keeps one space per
-schema and lists them there. An admin chooses which groups can ask the spaces, and whether to keep a space per
-schema, in Settings → Schedules. If someone deletes the space in
+schema and lists them there. **Share** on the box shows who can ask, lets an engineer or admin add a group or a person by
+email, and has the link to send. Sharing lets someone open the space and ask; Genie answers each person only from
+the tables they can already read, so it gives no access to data. To take someone off, use Share in the space in
+Databricks. An admin can also list groups, and choose whether to keep a space per schema, in Settings →
+Schedules. If someone deletes the space in
 Databricks, Gaia doesn't make another until an engineer or admin presses **Make it again**.
 
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your

@@ -284,6 +284,86 @@ def test_it_is_shared_with_the_groups_in_settings_and_nobody_else(g) -> None:
         type(g.cfg.genie)(share_with=["someone@example.com"])  # groups only, like every grant Gaia makes
 
 
+def test_an_engineer_shares_the_space_with_a_group_and_a_person(g) -> None:
+    from gaia.ui.model import AppModel
+
+    with pytest.raises(ValueError, match="no Genie space to share yet"):
+        AppModel(g, ENGINEER).genie_share("analysts")
+    _approved_basics(g)
+    genie.sync(g)
+    sid = genie.state(g)["space_id"]
+    with pytest.raises(PermissionError):
+        AppModel(g, STEWARD).genie_share("analysts")
+    assert AppModel(g, ENGINEER).genie_share("analysts, ada@crunchyfit.example") == [
+        "ada@crunchyfit.example",
+        "analysts",
+    ]
+    assert g.genie_ops.shared[sid] == {"analysts", "ada@crunchyfit.example"}
+    got = genie.summary(g)
+    assert got["shared_with"] == ["ada@crunchyfit.example", "analysts"] and not got["share_pending"]
+    (asked,) = g.store.select("gaia_audit_log", {"action": "genie_share"})  # who asked, and for whom
+    assert asked["actor"] == ENGINEER.name and "ada@crunchyfit.example" in json.dumps(asked, default=str)
+    done = g.store.select("gaia_audit_log", {"action": "platform:genie_share", "outcome": "done"})
+    assert len(done) == 2  # one write to Databricks per name
+    # Sharing changes who can ask, not what the space says: nothing is written again, nobody is added twice,
+    # and nothing is lost when the space is next written.
+    assert not genie.sync(g).any()
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    assert genie.sync(g).wrote == "updated"
+    assert genie.summary(g)["shared_with"] == ["ada@crunchyfit.example", "analysts"]
+
+
+def test_the_app_only_asks_and_the_publish_job_does_the_share(g) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    assert genie.share(g, ["analysts"], actor=ENGINEER.name) == ["analysts"]
+    assert not g.genie_ops.shared  # the app has no rights on the space: nothing is done yet
+    got = genie.summary(g)
+    assert got["shared_with"] == ["analysts"] and got["share_pending"] == ["analysts"]
+    stats = job_genie(g)
+    assert stats and stats["shared"] == 1 and g.genie_ops.shared[genie.state(g)["space_id"]] == {"analysts"}
+    assert not genie.summary(g)["share_pending"] and job_genie(g) is None
+
+
+def test_a_name_databricks_does_not_have_is_tried_once_and_said(g) -> None:
+    from gaia.ui.model import AppModel
+
+    _approved_basics(g)
+    genie.sync(g)
+    g.genie_ops.unknown = {"analysts-typo"}
+    AppModel(g, ENGINEER).genie_share("analysts-typo, finance")
+    got = genie.summary(g)
+    assert got["shared_with"] == ["finance"] and not got["share_pending"]
+    assert got["share_error"] == (
+        "Gaia couldn't share with analysts-typo: Databricks has no group or person by that name."
+    )
+    genie.sync(g)
+    genie.sync(g)
+    failed = g.store.select("gaia_audit_log", {"action": "platform:genie_share", "outcome": "failed"})
+    assert len(failed) == 1  # not every fifteen minutes
+    AppModel(g, ENGINEER).genie_share("analysts")  # the next share clears what was said
+    assert genie.summary(g)["share_error"] is None
+    for bad in ("a`b", "not an@email", "0f8fad5b-d9cb-469f-a165-70867728950e"):
+        with pytest.raises(ValueError):
+            genie.share_name(bad)
+
+
+def test_sharing_reaches_every_schema_space_and_the_ones_made_later(g) -> None:
+    from gaia.ui.model import AppModel
+
+    for asset in (MBR, CUST):
+        _approve(g, "gaia_table_descriptions", asset_id=asset)
+    g.cfg.genie.max_tables, g.cfg.genie.share_with = 1, ["everyone"]
+    genie.sync(g)  # the one for everything, crm and erp
+    AppModel(g, ENGINEER).genie_share("finance")
+    assert len(g.genie_ops.shared) == 3
+    assert all(v == {"everyone", "finance"} for v in g.genie_ops.shared.values())
+    _certify(g, "Revenue", REVENUE_SQL, TXN)
+    genie.sync(g)  # pos gets a space now
+    pos = genie.state(g, "schema:gaia_demo.pos")["space_id"]
+    assert g.genie_ops.shared[pos] == {"everyone", "finance"}
+
+
 def test_switched_off_it_does_nothing(g) -> None:
     from gaia.ui.model import AppModel
 
@@ -488,6 +568,23 @@ def test_the_box_says_what_was_left_out_and_lists_each_schema_space(g, monkeypat
         url = genie.state(g, f"schema:gaia_demo.{schema}")["url"]
         assert f'<a href="{url}"' in words and f">gaia_demo.{schema}</a>" in words
     assert "2 tables" in words and "1 table<" in words.replace("1 table\n", "1 table<")
+
+
+def test_the_box_has_a_share_button_that_says_it_gives_no_access_to_data(g, monkeypatch) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    at = _app(g, monkeypatch)
+    words = _words(at)
+    assert "Not shared yet." in words and "Sharing here gives no access to data." in words
+    assert genie.state(g)["url"] in [c.value for c in at.code]  # the link to send
+    at.text_input(key="genie_share_who").set_value("analysts").run()
+    at.button(key="genie_share").click().run()
+    assert not at.exception, at.exception
+    assert g.genie_ops.shared[genie.state(g)["space_id"]] == {"analysts"}
+    assert "Shared with analysts." in _words(_app(g, monkeypatch))
+    owner = _app(g, monkeypatch, STEWARD)  # reads who can ask; adding is for engineers and admins
+    assert "An engineer or admin can add people." in _words(owner)
+    assert not [b for b in owner.button if b.key == "genie_share"]
 
 
 def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:

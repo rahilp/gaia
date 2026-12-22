@@ -210,6 +210,7 @@ def genie_card(m: AppModel) -> None:
             + ". People ask it questions in plain words."
         )
         st.link_button("Open in Genie", str(sp["url"]), width="stretch")
+        _genie_share(m, sp)
         _genie_areas(sp)
         ck = sp["check"]
         bits = [f"Updated {ui._near(sp['updated_at'])}"]
@@ -242,6 +243,45 @@ def genie_card(m: AppModel) -> None:
                     "A certified KPI's meaning or the column meanings it uses may need clearer words. "
                     "Gaia asks again after the next change."
                 )
+
+
+def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
+    """Who can ask the space, and adding a group or a person (D-193). Opening the space and reading the
+    tables are two things: this gives the first and says so."""
+    with st.popover("Share", icon=":material/group_add:", width="stretch"):
+        title("Who can ask")
+        shared = [str(x) for x in sp.get("shared_with") or []]
+        text(
+            "Shared with " + ", ".join(e(x) for x in shared) + "."
+            if shared
+            else "Not shared yet. Whoever runs Gaia's jobs and workspace admins can open it."
+        )
+        waiting = [str(x) for x in sp.get("share_pending") or []]
+        if waiting:
+            meta("Being added now: " + ", ".join(e(x) for x in waiting) + ". It takes a minute or two.")
+        if sp.get("share_error"):
+            meta(e(str(sp["share_error"])))
+        if m.can_run_jobs():
+            who = st.text_input(
+                "Add a group or a person",
+                key="genie_share_who",
+                placeholder="analysts, or name@company.com",
+                help="A group's name as Databricks has it, or the email address a person signs in with. "
+                "Separate several with commas.",
+            )
+            if st.button("Share", key="genie_share", type="primary", disabled=not who.strip()):
+                added = ui._guard(m.genie_share, who)
+                if added:
+                    ui._done("Gaia is adding " + ", ".join(added) + ". It takes a minute or two.")
+        else:
+            meta("An engineer or admin can add people.")
+        meta(
+            "They can open the space and ask. Genie answers each person only from tables they can already "
+            "read, so someone without access to the data gets no answer. Sharing here gives no access to "
+            "data. To take someone off, use Share in the space in Databricks."
+        )
+        st.caption("Link to send")
+        st.code(str(sp["url"]), language=None, wrap_lines=True)
 
 
 def _genie_areas(sp: dict[str, Any]) -> None:

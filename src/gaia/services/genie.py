@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -44,6 +45,8 @@ MAX_KPIS, MAX_RULES, MAX_LINE = 50, 40, 400  # a space with more instructions th
 GOOD = "GOOD"
 # Someone deleted the space in Databricks. Gaia doesn't make another until a person asks (``again``).
 REMOVED = "removed"
+NO_SUCH = re.compile(r"Principal: \w+\((.+?)\) does not exist")  # what the workspace says of an unknown name
+SERVICE = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 @dataclass
@@ -68,6 +71,7 @@ class Built:
 class Stats:
     wrote: str | None = None  # created | updated: the main space, or else the first schema space written
     spaces: int = 0  # spaces written in this pass
+    shared: int = 0  # shares done in this pass that someone asked for in the app
     check_started: bool = False
     check_done: bool = False
     correct: int | None = None
@@ -75,7 +79,7 @@ class Stats:
     errors: list[str] = field(default_factory=list)
 
     def any(self) -> bool:
-        return bool(self.wrote or self.check_started or self.check_done or self.errors)
+        return bool(self.wrote or self.shared or self.check_started or self.check_done or self.errors)
 
 
 def ready(g: Gaia) -> bool:
@@ -399,7 +403,35 @@ def sync(g: Gaia, *, actor: str = "gaia-job") -> Stats:
     rows = {str(r["space_key"]): r for r in states(g)}
     for built in spaces:
         _sync_one(g, ops, rows.get(built.key), built, actor, stats)
+    try:
+        _share_all(g, ops, actor, stats)
+    except Exception as e:
+        log.warning("the Genie spaces weren't shared: %s", scrub_error(e, 300))
+        stats.errors.append(scrub_error(e, 300))
     return stats
+
+
+def _share_all(g: Gaia, ops: Any, actor: str, stats: Stats) -> None:
+    """Do the shares people asked for in the app, on every space. A name that can't be added is taken off
+    the list and said in the app, so it is tried once, not every fifteen minutes."""
+    want = asked(g)
+    if not want:
+        return
+    refused: dict[str, str] = {}
+    for row in states(g):
+        added, got = _share_asked(g, ops, row, [n for n in want if n not in refused], actor)
+        stats.shared += added
+        refused |= got
+    if refused:
+        said = "; ".join(f"{n}: {why}" for n, why in sorted(refused.items()))
+        _save(
+            g,
+            state(g),
+            {
+                "share_asked_json": items.dumps([n for n in want if n not in refused]),
+                "share_error": f"Gaia couldn't share with {said}."[:1000],
+            },
+        )
 
 
 def _sync_one(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: Stats) -> None:
@@ -485,6 +517,95 @@ def _write(g: Gaia, ops: Any, row: Row | None, built: Built, actor: str, stats: 
         },
         built.key,
     )
+
+
+def asked(g: Gaia) -> list[str]:
+    """Who people asked to share the spaces with from the app, on top of the groups in settings. Kept on
+    the main space's row; the job gives every space Gaia keeps to each of them."""
+    return [str(x) for x in items.loads((state(g) or {}).get("share_asked_json"), []) or []]
+
+
+def _split(names: list[str]) -> tuple[list[str], list[str]]:
+    """Groups, then people: a person is named by the address they sign in with."""
+    names = sorted(set(names))
+    return [n for n in names if "@" not in n], [n for n in names if "@" in n]
+
+
+def share_name(name: str) -> str:
+    """A group's name or a person's sign-in address, as someone typed it."""
+    v = str(name or "").strip()
+    if not v or len(v) > 200 or any(c in v for c in "`\n\r,;\"'"):
+        raise ValueError("Give one group name or one email address.")
+    if SERVICE.fullmatch(v):
+        raise ValueError("Share with a group or a person, not a service principal.")
+    if "@" in v and (" " in v or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v)):
+        raise ValueError(f"{v} doesn't look like an email address.")
+    return v
+
+
+def share(
+    g: Gaia, names: list[str], *, actor: str, actor_type: ActorType | str = ActorType.USER
+) -> list[str]:
+    """Someone asks for these groups or people to be able to open the spaces and ask (D-193). It is kept and
+    audited here; the publish job does it, because the app has no rights on the spaces (D-046). It adds to
+    who can ask, takes nobody's access away, and gives no access to any table. Returns the names asked for.
+    Raises ValueError when there is no space yet or a name isn't one."""
+    names = sorted({share_name(n) for n in names if str(n).strip()})
+    if not names:
+        raise ValueError("Give a group name or an email address.")
+    main = state(g)
+    if not main or not main.get("space_id") or main.get("error") == REMOVED:
+        raise ValueError("There is no Genie space to share yet.")
+    if not areas_ready(g):
+        raise ValueError("Apply the latest Gaia update first: Settings, Updates.")
+    before = asked(g)
+    after = sorted({*before, *names})
+    _save(g, main, {"share_asked_json": items.dumps(after), "share_error": None})
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=actor_type,
+        entity_type="genie_space",
+        entity_id=KEY,
+        action="genie_share",
+        before={"share_with": before},
+        after={"share_with": after},
+    )
+    return names
+
+
+def _share_asked(g: Gaia, ops: Any, row: Row, want: list[str], actor: str) -> tuple[int, dict[str, str]]:
+    """Give one space to whoever was asked for and doesn't have it yet, one audited write per name. Returns
+    how many it added, and the names it couldn't add, each with why."""
+    have = {str(x) for x in items.loads(row.get("also_shared_json"), []) or []}
+    todo = sorted(set(want) - have)
+    if not todo or not row.get("space_id") or row.get("error"):
+        return 0, {}
+    space_id = str(row["space_id"])
+    refused: dict[str, str] = {}
+    for name in todo:
+        groups, users = _split([name])
+        try:
+            with platform_write(
+                g.store,
+                actor=actor,
+                actor_type=ActorType.SERVICE,
+                entity_type="genie_space",
+                entity_id=str(row["space_key"]),
+                op="genie_share",
+                target={"genie_space": space_id, "share_with": name},
+                before={"shared_with": sorted(have)},
+                intended={"shared_with": sorted({*have, name})},
+            ):
+                ops.share(space_id, groups, users)
+            have.add(name)
+        except Exception as e:
+            unknown = NO_SUCH.search(str(e))
+            refused[name] = (
+                "Databricks has no group or person by that name" if unknown else scrub_error(e, 200)
+            )
+    _save(g, row, {"also_shared_json": items.dumps(sorted(have))})
+    return len(todo) - len(refused), refused
 
 
 def again(g: Gaia, *, actor: str, actor_type: ActorType | str = ActorType.USER) -> bool:
@@ -579,6 +700,9 @@ def summary(g: Gaia) -> dict[str, Any] | None:
         return None
     results = items.loads(row.get("check_results_json"), []) or []
     current = row.get("check_hash") == row.get("content_hash")
+    settings = items.loads(row.get("shared_json"), []) or []
+    added = items.loads(row.get("also_shared_json"), []) or []
+    want = items.loads(row.get("share_asked_json"), []) or []
     return {
         "url": row.get("url"),
         "title": row.get("title"),
@@ -590,7 +714,10 @@ def summary(g: Gaia) -> dict[str, Any] | None:
         "updated_at": row.get("updated_at"),
         "removed": row.get("error") == REMOVED,
         "error": None if row.get("error") == REMOVED else row.get("error"),
-        "shared_with": items.loads(row.get("shared_json"), []) or [],
+        "shared_with": sorted({str(x) for x in [*settings, *added, *want]}),
+        # asked for in the app and not done yet: the publish job does it
+        "share_pending": sorted(set(want) - set(added)),
+        "share_error": row.get("share_error"),
         "check": {
             "status": row.get("check_status"),
             "current": current,  # the last check was of the space as it is now
