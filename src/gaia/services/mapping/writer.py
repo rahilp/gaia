@@ -7,8 +7,12 @@ proposed for the new table.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from typing import Any
+
+from sqlglot import exp
 
 from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
@@ -16,16 +20,28 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import load_project, source_meanings
 from gaia.services.platform_writes import platform_write
 
 WRITER = "gaia:map-writer"
+_PII_RANK = {"none": 0, "possible": 1, "likely": 2}
+
+
+CHECK_FAILED = (
+    "A check failed, so Gaia can't build this table. Change the mappings and generate the code again."
+)
 
 
 class ArtifactNotWritable(RuntimeError):
     pass
+
+
+def approval_problem(row: Row) -> str | None:
+    """Why this generated code can't be approved: the writer only builds code whose checks all passed, so
+    approving anything else would leave an approval that never builds."""
+    return None if row.get("validation_status") == "passed" else CHECK_FAILED
 
 
 def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
@@ -58,6 +74,27 @@ def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
     )
 
 
+def _strongest_pii(refs: list[str], expr: str | None, aliases: dict[str, str], meanings: Any) -> str:
+    """A target column is as sensitive as the most sensitive source column it is built from. Every column
+    counts: the ones the mapping declares and the ones its expression reads, so ``COALESCE(nickname, ssn)``
+    or ``CONCAT(first, ' ', last)`` doesn't arrive in the target marked as harmless."""
+    read = {tuple(r.lower().rpartition(".")[::2]) for r in refs}
+    by_alias = {alias.lower(): asset.lower() for asset, alias in aliases.items()}
+    try:
+        cols = list(sqlsafe.parse_one(expr).find_all(exp.Column)) if expr and expr.strip() else []
+    except sqlsafe.UnsafeSQL:
+        cols = []
+    for c in cols:
+        owners = [by_alias[c.table.lower()]] if c.table.lower() in by_alias else list(by_alias.values())
+        read |= {(a, c.name.lower()) for a in owners}
+    worst = "none"
+    for asset, col in read:
+        pii = str((meanings(asset).get(col) or {}).get("pii") or "none")
+        if _PII_RANK.get(pii, 0) > _PII_RANK[worst]:
+            worst = pii
+    return worst
+
+
 def flow_back_meanings(
     g: Gaia, project_id: str, target: AssetRef, approver: str, artifact: Row | None = None
 ) -> list[Row]:
@@ -79,6 +116,14 @@ def flow_back_meanings(
         for m in g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
     }
     written = []
+    known: dict[str, dict[str, dict[str, Any]]] = {}  # asset (lower case) -> its columns' meanings
+    by_lower = {a.lower(): a for a in project.sources}
+
+    def meanings(asset: str) -> dict[str, dict[str, Any]]:
+        if asset not in known:
+            known[asset] = source_meanings(g, by_lower.get(asset, asset))
+        return known[asset]
+
     for c in project.model.columns:
         m = maps.get(c.name.lower())
         refs = items.loads(m["source_refs_json"], []) if m else []
@@ -86,6 +131,7 @@ def flow_back_meanings(
         if refs:
             aid, _, col = refs[0].rpartition(".")
             src_meaning = source_meanings(g, aid).get(col.lower(), {})
+        pii = _strongest_pii(refs, m["transform_expr"] if m else None, project.aliases(), meanings)
         direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
         bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
             "_", " "
@@ -124,7 +170,7 @@ def flow_back_meanings(
             "description": c.description or src_meaning.get("description") or bname,
             "semantic_type": stype or "other",
             "unit": src_meaning.get("unit"),
-            "pii": src_meaning.get("pii") or "none",
+            "pii": pii,
             "alternatives_json": "[]",
             "question_for_owner": None,
             "status": Status.APPROVED.value,
@@ -232,18 +278,45 @@ def _sha(text: str | None) -> str | None:
     return hashlib.sha256(text.encode()).hexdigest() if text is not None else None
 
 
+def _same_as_checked(row: Row, report: dict[str, Any]) -> None:
+    """The SQL was validated for one target and one write mode (``codegen.inputs_hash``). A row that says
+    anything else is not what was reviewed, and writing it could replace a table nobody agreed to replace."""
+    now = hashlib.sha256(
+        json.dumps([report.get("select_sql"), row["write_mode"], row["target_object"]]).encode()
+    ).hexdigest()
+    if now != report.get("inputs_hash"):
+        raise ArtifactNotWritable(
+            f"artifact {row['artifact_id']} no longer matches the code that was checked (its target, write "
+            "mode or SQL changed); generate the code again"
+        )
+
+
 def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
     if row["status"] != Status.APPROVED.value:
         raise ArtifactNotWritable(f"artifact {row['artifact_id']} is {row['status']}, not approved")
     report = items.loads(row["validation_report_json"], {})
-    if row["validation_status"] != "passed":
-        raise ArtifactNotWritable(f"artifact {row['artifact_id']} failed validation; regenerate it")
+    if approval_problem(row):
+        # Approved before approving it was refused, or changed outside Gaia. Nothing is written; the item
+        # says why (once: unchanged fields aren't logged again), and the sweep carries on.
+        row = items.set_fields(
+            g.store,
+            "map_artifact",
+            row,
+            {"publish_error": CHECK_FAILED},
+            actor=WRITER,
+            action="publish_error",
+        )
+        if stats is not None:
+            stats.failed += 1
+            stats.errors.append(f"{row['target_object']}: {CHECK_FAILED}")
+        return row
     target = AssetRef.parse(str(row["target_object"]))
     from gaia.services.mapping.target import BATCH
 
     batch = str(uuid.uuid4())
     mode = str(row["write_mode"])
     try:
+        _same_as_checked(row, report)
         exists = g.engine.table_exists(target)
         with platform_write(
             g.store,

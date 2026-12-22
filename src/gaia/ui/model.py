@@ -935,7 +935,7 @@ class AppModel:
 
     def can_audit(self) -> bool:
         try:
-            return bool(self.roles() & {Role.AUDITOR, Role.ADMIN})
+            return bool(self.review.global_roles(self.actor) & {Role.AUDITOR, Role.ADMIN})
         except Exception:
             return False
 
@@ -943,7 +943,9 @@ class AppModel:
         return self.review.roles_for(self.actor, asset)
 
     def is_admin(self) -> bool:
-        return Role.ADMIN in self.roles()
+        """An admin of everything. Settings, roles, masking, the audit log and the admin jobs aren't about one
+        table, so the admin role given for some tables only doesn't open them."""
+        return Role.ADMIN in self.review.global_roles(self.actor)
 
     def can_bulk(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
@@ -2276,11 +2278,15 @@ class AppModel:
     def set_incident(self, incident_id: str, status: str, reason: str | None = None) -> None:
         from gaia.services.quality.monitor import set_incident_status
 
-        self._quality_guard("set_incident")
+        self._quality_guard("set_incident", self._incident_table(incident_id))
         set_incident_status(self.g, incident_id, status, self.actor.name, reason)
 
+    def _incident_table(self, incident_id: str) -> str | None:
+        rows = self.g.store.select("gaia_dq_incidents", {"incident_id": incident_id})
+        return str(rows[0]["asset_id"]) if rows and rows[0].get("asset_id") else None
+
     def assign_incident(self, incident_id: str, assignee: str) -> None:
-        self._quality_guard("assign_incident")
+        self._quality_guard("assign_incident", self._incident_table(incident_id))
         if not assignee.strip():
             raise ValueError("Pick who should handle it.")
         prior = self.g.store.select("gaia_dq_incidents", {"incident_id": incident_id})
@@ -2310,6 +2316,7 @@ class AppModel:
         from gaia.services.quality import fix
 
         f = fix.get(self.g, fix_id)
+        self._quality_guard("apply_dq_fix", str(f["asset_id"]))
         if f["kind"] != fix.CORRECT or not f.get("edits_json"):
             raise ValueError(
                 "This suggestion is for the data, not the rule. Gaia doesn't change source data."
@@ -2337,8 +2344,8 @@ class AppModel:
         """Not this: the same suggestion isn't made for the rule again."""
         from gaia.services.quality import fix
 
-        self._quality_guard("dismiss_dq_fix")
         f = fix.get(self.g, fix_id)
+        self._quality_guard("dismiss_dq_fix", str(f["asset_id"]))  # a role for another table doesn't count
         items.logged_change(
             self.g.store,
             lambda: fix.decided(self.g, fix_id, fix.DISMISSED, self.actor.name),
@@ -2352,10 +2359,17 @@ class AppModel:
         )
         return True
 
-    def _quality_guard(self, action: str = "quality") -> None:
-        if not self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
+    def _quality_guard(self, action: str = "quality", asset: str | None = None) -> None:
+        """Quality work on a table is for its admins, engineers and owners: a role given for other tables
+        doesn't count. With no table, any of the three roles on any table does."""
+        if not self.roles(asset) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
             raise self._deny(
-                action, "admin, engineer or owner", "admins, engineers and owners work on data quality"
+                action,
+                "admin, engineer or owner",
+                "admins, engineers and owners work on data quality"
+                + (f", and your role doesn't cover {asset}" if asset and self.roles() else ""),
+                "asset" if asset else "access",
+                asset or "",
             )
 
     # rule files and hand-written rules (Appendix C); proposals still go through review
@@ -2376,8 +2390,10 @@ class AppModel:
 
     def import_rules(self, yaml_text: str) -> dict[str, Any]:
         from gaia.services.quality.drafting import import_yaml
+        from gaia.services.quality.rules import from_yaml
 
         self._quality_guard("import_rules")
+        self._quality_guard("import_rules", from_yaml(yaml_text)[0].strip())  # the table the file names
         stats = import_yaml(self.g, yaml_text, self.actor.name)
         return {"proposed": stats.proposed, "invalid": stats.invalid, "errors": stats.errors}
 
@@ -2410,7 +2426,7 @@ class AppModel:
         from gaia.llm.gateway import AIFailed, BudgetExceeded
         from gaia.services.quality.drafting import rule_from_words
 
-        self._quality_guard("draft_rule")
+        self._quality_guard("draft_rule", asset)
         if not words.strip():
             raise ValueError("Say what must be true.")
         gateway = self.g.gateway(run_id=None, module="quality")
@@ -3146,7 +3162,7 @@ class AppModel:
         """Flagged approvals and blocked same-person attempts (D-134). Admins only."""
         from gaia.services import separation
 
-        if Role.ADMIN not in self.roles():
+        if not self.is_admin():
             raise self._deny("approval_exceptions", "admin", "only admins see the approval exceptions")
         return separation.exceptions(self.g.store, limit=limit)
 

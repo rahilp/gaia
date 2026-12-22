@@ -20,7 +20,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import check_measure, measure_columns, variant_sql
+from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, variant_sql
 
 
 @dataclass
@@ -39,8 +39,10 @@ def kpi_id(source_asset: str, name: str) -> str:
 
 
 def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
-    """A dimension Databricks can build: a column of the table (named from its meaning) or an expression that
-    runs on it. Model output like "C_O_D (order date)" resolves to C_O_D; anything else is dropped."""
+    """A dimension Databricks can build: a column of the table (named from its meaning) or an expression over
+    its columns that runs. Model output like "C_O_D (order date)" resolves to C_O_D; anything else is dropped,
+    including text that is more than one expression over this table (``check_expr``): the text is typed by
+    people or written by a model, and it is run here before anyone approves it."""
     if isinstance(d, dict):
         if not d.get("expr"):
             return None
@@ -68,10 +70,11 @@ def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
             out["comment"] = str(m["description"])
         return out
     try:  # an expression over the table's columns, e.g. DATE_TRUNC('month', order_date)
-        g.engine.sql(f"SELECT {expr} AS d FROM {g.engine.table_name(AssetRef.parse(asset))} LIMIT 0")
+        checked = check_expr(g, asset, expr, set(cols.values()))
+        g.engine.sql(f"SELECT {checked} AS d FROM {g.engine.table_name(AssetRef.parse(asset))} LIMIT 0")
     except Exception:
         return None
-    return {"name": slug(re.sub(r"\W+", " ", expr)), "expr": expr}
+    return {"name": slug(re.sub(r"\W+", " ", expr)), "expr": checked}
 
 
 def _is_note(rest: str) -> bool:

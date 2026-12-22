@@ -167,6 +167,23 @@ def test_not_this_is_remembered_and_a_viewer_cannot_say_it(g, admin) -> None:
     assert job_run(g, assets=[MBR]).suggested == 0 and _fixes(g, rid) == []
 
 
+def test_a_role_for_other_tables_can_neither_dismiss_nor_apply_it(g, admin) -> None:
+    """Quality work on a table needs the role on that table (D-194)."""
+    from gaia.services import roles
+
+    pos = Actor(name="pos-eng@crunchyfit.example")
+    roles.grant(g.store, pos.name, "engineer", "gaia_demo.pos.*", actor=admin.actor.name, reason="POS team")
+    rid = _rule(admin, MBR, "accepted_values", "MBR_STS_CD", {"values": ["A", "I", "F"]})
+    job_run(g, assets=[MBR])
+    (f,) = _fixes(g, rid)
+    with pytest.raises(PermissionError, match=f"doesn't cover {MBR}"):
+        AppModel(g, pos).dismiss_dq_fix(f["fix_id"])
+    with pytest.raises(PermissionError):
+        AppModel(g, pos).apply_dq_fix(f["fix_id"])
+    assert fix.get(g, f["fix_id"])["status"] == "suggested"
+    assert not g.store.select("gaia_audit_log", {"action": "dismiss_fix", "entity_id": rid})
+
+
 def test_switched_off_nothing_is_suggested(g, admin) -> None:
     g.cfg.quality.suggest_fixes = False
     rid = _rule(admin, MBR, "accepted_values", "MBR_STS_CD", {"values": ["A", "I", "F"]})

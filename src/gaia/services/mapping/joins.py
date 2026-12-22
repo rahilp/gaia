@@ -16,8 +16,10 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, query_usage
 from gaia.services.mapping.project import Project, source_meanings
+from gaia.services.mapping.sqlbuild import checked
 from gaia.services.masking import Sensitivity
 from gaia.services.profiling import _q, profile_from_rows
+from gaia.services.sqlsafe import text_literal
 
 KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
 _PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -167,8 +169,8 @@ def _counts(
     """Row counts of the left table, its left join and its inner join to the right table."""
     lt, rt = _tables(g, e)
     on = " AND ".join(f"l.{_q(lc)} = r.{_q(rc)}" for lc, rc in keys)
-    if join_filter:
-        on += f" AND ({join_filter})"
+    if join_filter:  # typed by a person or written by the model: one checked expression, never raw text
+        on += f" AND ({checked(join_filter, 'join filter')})"
     right = rt
     if dedupe:
         part = ", ".join(_q(rc) for _, rc in keys)
@@ -247,7 +249,7 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
         if not top or len(top) > 10:
             continue
         for t in top:
-            lit = "'" + str(t["v"]).replace("'", "''") + "'"
+            lit = text_literal(t["v"])  # a value with a quote or a backslash stays one string
             c = _counts(g, e, keys, f"r.{_q(col)} = {lit}")
             if c["lj"] != c["n"] or not c["m"]:
                 continue

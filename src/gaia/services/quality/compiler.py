@@ -5,7 +5,9 @@ executor sums every row rule's fail expression in one aggregate pass per asset. 
 to their own small query (or to an aggregate that joins the same pass, for freshness).
 
 Every column name is checked against the table schema and backtick-quoted; every literal goes through
-``_lit``. Custom SQL is parsed with sqlglot and may only reference this table's columns.
+``_lit``. Custom SQL goes through ``sqlsafe``: a row condition may only use this table's columns, a dataset
+query may only read this table, neither may call a function that reaches outside the data, and what runs is
+the checked statement, not the text that was given.
 """
 
 from __future__ import annotations
@@ -14,11 +16,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-import sqlglot
 from sqlglot import exp
 
 from gaia.domain.assets import TableSchema
 from gaia.domain.contracts import RuleSpec
+from gaia.services import sqlsafe
 from gaia.services.profiling import _lit, _q
 
 ROW_TYPES = {
@@ -47,16 +49,6 @@ DIMENSION = {
     "freshness": "timeliness",
     "row_count_change": "timeliness",
 }
-_DISALLOWED = (
-    exp.Select,
-    exp.Subquery,
-    exp.Insert,
-    exp.Update,
-    exp.Delete,
-    exp.Drop,
-    exp.Create,
-    exp.Command,
-)
 
 
 class RuleCompileError(ValueError):
@@ -105,17 +97,34 @@ def _is_date(t: str) -> bool:
     return t.startswith("date")
 
 
+_PY_GROUP = re.compile(r"(?<!\\)((?:\\\\)*)\(\?P<([A-Za-z_]\w*)>")
+_PY_BACKREF = re.compile(r"(?<!\\)((?:\\\\)*)\(\?P=([A-Za-z_]\w*)\)")
+
+
+def _engine_regex(rx: str) -> str:
+    """``rx`` as the engine reads it. The check above uses Python's regex and the engine uses Java's, which
+    spells a named group ``(?<n>...)`` instead of ``(?P<n>...)`` and takes no underscore in the name. Nothing
+    reads a group by name here, so each name is replaced by one both accept."""
+    names: dict[str, str] = {}
+
+    def group(m: re.Match[str]) -> str:
+        names[m.group(2)] = f"g{len(names) + 1}"
+        return f"{m.group(1)}(?<{names[m.group(2)]}>"
+
+    out = _PY_GROUP.sub(group, rx)
+    return _PY_BACKREF.sub(lambda m: f"{m.group(1)}\\k<{names.get(m.group(2), m.group(2))}>", out)
+
+
 def _is_ts(t: str) -> bool:
     return t.startswith("timestamp")
 
 
 def _check_custom(schema: TableSchema, sql: str) -> exp.Expr:
     try:
-        tree = sqlglot.parse_one(sql, read="spark")
-    except sqlglot.errors.ParseError as e:
-        raise RuleCompileError(f"custom SQL does not parse: {e}") from e
-    if tree is None or any(tree.find_all(*_DISALLOWED)) or isinstance(tree, _DISALLOWED):
-        raise RuleCompileError("custom row SQL must be a boolean expression without subqueries")
+        tree = sqlsafe.parse_one(sql)
+        sqlsafe.check_expression(tree)
+    except sqlsafe.UnsafeSQL as e:
+        raise RuleCompileError(f"custom row SQL {e}") from e
     names = {c.name.lower() for c in schema.columns}
     for c in tree.find_all(exp.Column):
         if c.name.lower() not in names:
@@ -166,7 +175,7 @@ def compile_rule(
         return Compiled(
             rule,
             "row",
-            f"({c} IS NOT NULL AND NOT (CAST({c} AS STRING) RLIKE {_lit(rx)}))",
+            f"({c} IS NOT NULL AND NOT (CAST({c} AS STRING) RLIKE {_lit(_engine_regex(rx))}))",
             [rule.column or ""],
         )
     if t == "max_length":
@@ -181,8 +190,8 @@ def compile_rule(
             cond = f"{c} > current_timestamp()"
         elif _is_date(dt):
             cond = f"{c} > current_date()"
-        else:
-            cond = f"to_date(CAST({c} AS STRING)) > current_date()"
+        else:  # text that isn't a date is no date in the future; a plain cast would stop the whole check
+            cond = f"try_cast(CAST({c} AS STRING) AS DATE) > current_date()"
         return Compiled(rule, "row", f"({c} IS NOT NULL AND {cond})", [rule.column or ""])
     if t == "column_comparison":
         left = p.get("left") or rule.column
@@ -201,18 +210,19 @@ def compile_rule(
     if t == "custom_sql":
         if "row_condition" in p:
             tree = _check_custom(schema, str(p["row_condition"]))
-            cond = tree.sql(dialect="spark")
+            cond = sqlsafe.render(tree)
             cols = sorted({c.name for c in tree.find_all(exp.Column)})
             real = [schema.column(c).name for c in cols if schema.column(c)]  # type: ignore[union-attr]
             return Compiled(rule, "row", f"(NOT coalesce(({cond}), false))", real)
         if "dataset_sql" in p:
-            sql = str(p["dataset_sql"]).replace("{table}", table)
             try:
-                ds_tree = sqlglot.parse_one(sql, read="spark")
-            except sqlglot.errors.ParseError as e:
-                raise RuleCompileError(f"dataset SQL does not parse: {e}") from e
-            if not isinstance(ds_tree, exp.Select):
-                raise RuleCompileError("dataset SQL must be a single SELECT returning a `passed` column")
+                ds_tree = sqlsafe.parse_one(str(p["dataset_sql"]).replace("{table}", table))
+                sqlsafe.check_query(ds_tree, table)
+            except sqlsafe.UnsafeSQL as e:
+                raise RuleCompileError(
+                    f"dataset SQL {e}. It is one SELECT over {{table}} that returns a `passed` column"
+                ) from e
+            sql = sqlsafe.render(ds_tree)
             return Compiled(
                 rule,
                 "dataset",
@@ -263,7 +273,7 @@ def compile_rule(
         hours = p.get("max_age_hours")
         if not isinstance(hours, int | float) or hours <= 0:
             raise RuleCompileError("freshness needs positive `max_age_hours`")
-        ts = c if _is_ts(dt) else f"CAST({c} AS TIMESTAMP)"
+        ts = c if _is_ts(dt) else f"CAST({c} AS TIMESTAMP)" if _is_date(dt) else f"try_cast({c} AS TIMESTAMP)"
         age = f"(unix_timestamp(current_timestamp()) - unix_timestamp(MAX({ts}))) / 3600.0"
         return Compiled(rule, "freshness", columns=[str(col_name)], age_expr=age)
     if t == "row_count_change":

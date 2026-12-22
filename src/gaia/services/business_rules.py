@@ -135,6 +135,9 @@ def _fresh_review(store: StateStore, owner: str | None, asset_id: str | None) ->
     }
 
 
+fresh_review = _fresh_review
+
+
 def pending_half(row: Row) -> str | None:
     """``statement``, ``sql`` or None when both are approved."""
     if not row.get("statement_approved_by"):
@@ -246,19 +249,26 @@ def _diff(old: Row, edits: Row) -> list[str]:
 
 # --- reading -------------------------------------------------------------------------------------------
 def rule_at(store: StateStore, rule_id: str, version: int | None = None) -> Row:
-    """The given version, else the latest approved one."""
+    """The given version, else the latest approved one. Retiring a rule stops every use of it: nothing from
+    before the retirement is usable, until the rule is reopened and both halves are approved again."""
     hist = items.history(store, "business_rule", rule_id)
+    retired = max((i for i, r in enumerate(hist) if r["status"] == Status.RETIRED.value), default=-1)
+    live = hist[retired + 1 :]
     if version is not None:
-        hit = [r for r in hist if int(r["version"]) == int(version)]
+        hit = [r for r in live if int(r["version"]) == int(version)]
     else:
-        hit = [
-            r
-            for r in hist
-            if r["status"] in APPROVED or (r.get("sql_approved_by") and r.get("statement_approved_by"))
-        ]
-        hit = hit[-1:]
+        hit = [r for r in live if r["status"] in APPROVED][-1:]
     if not hit:
-        raise RuleNotUsable(f"business rule {rule_id} has no approved version")
+        if retired < 0:
+            raise RuleNotUsable(f"business rule {rule_id} has no approved version")
+        if not live:
+            raise RuleNotUsable(f"business rule {rule_id} is retired")
+        if version is not None and any(r["status"] in APPROVED for r in live):
+            # approved again since: what uses it was sent back to review and takes the new version there
+            raise RuleNotUsable(
+                f"business rule {rule_id} was retired after version {version}; approve what uses it again"
+            )
+        raise RuleNotUsable(f"business rule {rule_id} was retired and isn't approved again yet")
     return hit[0]
 
 

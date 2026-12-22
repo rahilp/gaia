@@ -19,7 +19,7 @@ from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.platform_writes import platform_write
 from gaia.services.publish import PUBLISHER, PublishStats, drift_resolution, resolve_drift, text_hash
@@ -267,6 +267,13 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     text = build_yaml(asset, kpis)
     mname = measure_name(str(row["name"]))
     try:
+        for (
+            k
+        ) in kpis:  # every measure goes into the one statement as it is written, so none goes in unchecked
+            try:
+                sqlsafe.check_as_written(str(k["expression_sql"]))
+            except sqlsafe.UnsafeSQL as e:
+                raise ValueError(f"the formula of {k['name']} can't be used: {e}") from e
         want = measure_value(g, str(row["source_asset"]), str(row["expression_sql"]))
         _verify_on_staging(g, row, view, text, mname, want)
     except Exception as e:

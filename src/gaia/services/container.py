@@ -34,6 +34,12 @@ class Gaia:
     governance_ops: GovernanceOps | None = None  # Governance module (D-170)
     genie_ops: GenieOps | None = None  # a Genie space from approved work (D-188)
 
+    def __post_init__(self) -> None:
+        from gaia.services import sqlsafe
+
+        # The functions gaia.yaml allows in model-written and typed SQL besides the built-in ones (D-194).
+        sqlsafe.allow_functions(self.cfg.sql.extra_functions)
+
     def gateway(self, *, run_id: str | None, module: str = "core") -> Gateway:
         return Gateway(
             self.llm_backend,

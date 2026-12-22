@@ -3,43 +3,38 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
-import sqlglot
 from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
+from gaia.services import sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
 from gaia.services.profiling import _q
 
-_DISALLOWED = (
-    exp.Select,
-    exp.Subquery,
-    exp.Insert,
-    exp.Update,
-    exp.Delete,
-    exp.Drop,
-    exp.Create,
-    exp.Command,
-)
-
 
 class ExprError(ValueError):
-    """A transform expression GAIA won't run (doesn't parse, unknown column, subquery, DDL)."""
+    """A transform expression GAIA won't run (doesn't parse, unknown column, subquery, DDL, a function that
+    reaches outside the data)."""
 
 
-def qualify_expr(expr: str, columns_by_alias: dict[str, set[str]]) -> tuple[str, set[str]]:
+def qualify_expr(
+    expr: str, columns_by_alias: dict[str, set[str]], *, refs: Collection[str] = ()
+) -> tuple[str, set[str]]:
     """Parse a Spark SQL expression, qualify bare columns with their source alias and check every column.
 
-    Returns the rewritten expression and the aliases it reads.
+    Returns the rewritten expression and the aliases it reads. Run the returned expression, not ``expr``: it is
+    the one statement that was checked, without comments (``sqlsafe``). ``refs`` (``sqlsafe.MAPPING_REFS``)
+    is only for text that is stored with its RULE('id') or CODE_MAP('id', value) references: SQL that runs has
+    them replaced first, and one left in it is refused here like any function that isn't built in.
     """
     try:
-        tree = sqlglot.parse_one(expr, read="spark")
-    except sqlglot.errors.ParseError as e:
-        raise ExprError(f"does not parse: {e}") from e
-    if tree is None or isinstance(tree, _DISALLOWED) or any(tree.find_all(*_DISALLOWED)):
-        raise ExprError("must be a single expression without subqueries or statements")
+        tree = sqlsafe.parse_one(expr)
+        sqlsafe.check_expression(tree, refs)
+    except sqlsafe.UnsafeSQL as e:
+        raise ExprError(str(e)) from e
     lower = {a.lower(): {c.lower(): c for c in cols} for a, cols in columns_by_alias.items()}
     used: set[str] = set()
     for col in list(tree.find_all(exp.Column)):
@@ -57,7 +52,19 @@ def qualify_expr(expr: str, columns_by_alias: dict[str, set[str]]) -> tuple[str,
             col.set("table", exp.to_identifier(alias))
         col.set("this", exp.to_identifier(lower[alias][name]))
         used.add(alias)
-    return tree.sql(dialect="spark"), used
+    return sqlsafe.render(tree), used
+
+
+def checked(sql: str, what: str) -> str:
+    """One expression that reaches nothing but the rows it is given (``sqlsafe``), re-rendered without comments.
+    For a join condition or a join filter, which a person can type or edit while approving: unlike
+    ``qualify_expr`` it leaves column names to the engine."""
+    try:
+        tree = sqlsafe.parse_one(sql)
+        sqlsafe.check_expression(tree)
+    except sqlsafe.UnsafeSQL as e:
+        raise ExprError(f"{what}: {e}") from e
+    return sqlsafe.render(tree)
 
 
 def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> list[dict[str, Any]]:
@@ -89,6 +96,7 @@ def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> li
 def from_clause(
     g: Gaia, project: Project, driving: str, joins: list[dict[str, Any]], *, sample_rows: int | None = None
 ) -> str:
+    """``FROM driving JOIN ...``. Raises ``ExprError`` for a join condition or filter GAIA won't run."""
     aliases = project.aliases()
     base = g.engine.table_name(AssetRef.parse(driving))
     if sample_rows:
@@ -105,9 +113,9 @@ def from_clause(
                 f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {newest}{part}) AS _gaia_rn "
                 f"FROM {t}) WHERE _gaia_rn = 1)"
             )
-        on = str(j["condition_sql"])
+        on = checked(str(j["condition_sql"]), "join condition")
         if j.get("join_filter_sql"):
-            on += f" AND ({j['join_filter_sql']})"
+            on += f" AND ({checked(str(j['join_filter_sql']), 'join filter')})"
         lines.append(f"{jt} {t} AS {aliases[str(j['right_asset'])]} ON {on}")
     return "\n".join(lines)
 

@@ -28,6 +28,8 @@ mapping: { target_schema: "", write_mode: table }
 semantics: { metric_view_schema: "" }
 governance: { policy_schema: "" }   # Governance keeps its mask and filter functions here; not GAIA's own schema
 databricks: { warehouse_id: "", notify_webhook: "", app_url: "" }
+sql: { extra_functions: [] }        # functions a formula, rule or mapping may call besides Spark's built-in ones:
+                                    # one of your own by its full name (main.shared.fiscal_week). Names you trust only
 roles:
   - { principal: "gaia-admins", role: admin }
   - { principal: "data-engineers", role: engineer }
