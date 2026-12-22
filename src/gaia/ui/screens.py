@@ -863,7 +863,10 @@ def _validation(v: Any) -> None:
         return
     for k, val in v.items():
         label = str(k).replace("_", " ").capitalize()
-        if isinstance(val, bool):
+        if k == "blocker":  # true means a problem, unlike every other check
+            if val:
+                st.markdown("❌ A required column has no source")
+        elif isinstance(val, bool):
             st.markdown(f"{'✅' if val else '❌'} {label}")
         elif isinstance(val, (dict, list)):
             with st.expander(label):
@@ -1125,7 +1128,7 @@ ITEM_LABELS = {
 
 # Plain labels for proposal fields; anything else is shown with its name tidied up.
 FIELD_LABELS = {
-    "business_name": "Proposed meaning",
+    "business_name": "Meaning",
     "semantic_type": "Kind of value",
     "pii": "Personal data",
     "expression": "Expression",
@@ -1258,7 +1261,6 @@ def _show_fields(fields: dict[str, Any]) -> None:
 def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable: list[str]) -> None:
     """Already decided: change it, retire it, or reopen it (D-075)."""
     status = str(row["status"])
-    st.divider()
     who = row.get("reviewer") or "someone"
     when = _when(row.get("reviewed_at"))
     st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f" on {when}" if when else ""))
@@ -1356,15 +1358,14 @@ ON_BEHALF_METHODS = ["email", "meeting", "chat", "phone", "document", "other"]
 def _on_behalf_form(item_id: str, owner: str | None) -> dict[str, str] | bool | None:
     """Someone agreed outside Gaia (D-134): who, how, and where the evidence is. None when unchecked; False while
     a required field is missing (the approve buttons stay disabled)."""
-    if not st.checkbox(
+    if not st.toggle(
         f"{owner} agreed outside Gaia" if owner else "I'm recording someone else's decision",
         key=f"ob_{item_id}",
         help="Record a decision made by email, chat or in a meeting. It's listed with the approval exceptions.",
     ):
         return None
-    c = st.columns(2)
-    who = c[0].text_input("Who agreed", value=owner or "", key=f"ob_who_{item_id}")
-    how = c[1].selectbox("How", ON_BEHALF_METHODS, key=f"ob_how_{item_id}")
+    who = st.text_input("Who agreed", value=owner or "", key=f"ob_who_{item_id}")
+    how = st.selectbox("How", ON_BEHALF_METHODS, key=f"ob_how_{item_id}")
     ref = st.text_input(
         "Evidence", key=f"ob_ref_{item_id}", placeholder="Email subject and date, meeting date, document link"
     )
@@ -1412,15 +1413,14 @@ def _provenance(p: dict[str, Any]) -> None:
 def review_item() -> None:
     m = _model()
     ro = m.read_only()
-    if not ro and "Review queue" in _pages():
-        st.page_link(_pages()["Review queue"], label="Back to the list", icon=":material/arrow_back:")
-    _header(
-        "Review item",
-        "An item's proposal, evidence and history. Read only."
-        if ro
-        else "Check the proposal and its evidence, then decide.",
-    )
     current = st.session_state.get("item")
+    if not current:
+        _header(
+            "Review item",
+            "An item's proposal, evidence and history. Read only."
+            if ro
+            else "Check the proposal and its evidence, then decide.",
+        )
     if ro:
         st.caption("Read only: auditors can't change items.")
     if not current and not ro:
@@ -1459,66 +1459,143 @@ def _open_by_id(current: tuple[str, str] | None) -> None:
             st.rerun()
 
 
+def _part(title: str) -> None:
+    st.markdown(f'<div class="panel-title part">{html.escape(title)}</div>', unsafe_allow_html=True)
+
+
+INLINE_EDIT = ("column_meaning", "table_meaning", "table_description", "dq_rule")
+
+
+def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple[str, str]:
+    """An item's page title, and the line under it (HTML): where it is and what kind of item it is."""
+    kind = KIND_LABEL.get(item_type, item_type.replace("_", " ").capitalize())
+    name = {
+        "column_meaning": row.get("business_name") or row.get("column_name"),
+        "table_meaning": row.get("business_name"),
+        "dq_rule": row.get("description"),
+        "kpi": row.get("name"),
+        "business_rule": row.get("name"),
+        "gov_control": row.get("title"),
+    }.get(item_type)
+    where = html.escape(_short(asset or str(row.get("asset_id") or "")))
+    if item_type == "column_meaning":
+        where = f'<span class="mono">{html.escape(str(row.get("column_name")))}</span> in {where}'
+    elif where:
+        where = f'<span class="mono">{where}</span>'
+    if not name:
+        return _item_heading(item_type, row, _short(asset) if asset else None), where
+    word = "an" if kind[:1].lower() in "aeiou" else "a"
+    said = f"{word} {kind if kind.isupper() else kind[:1].lower() + kind[1:]}"
+    return str(name), f"{where}, {said}" if where else said[:1].upper() + said[1:]
+
+
 def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     item_type, item_id = current
     try:
         d = m.item(item_type, item_id)
     except KeyError as e:
+        _header("Review item")
         st.error(_err(e))
         return
     row = d["row"]
-    st.subheader(_item_heading(item_type, row, d["asset"]))
+    title, sub = _item_title(item_type, row, d["asset"])
+    right = _header(title, sub, leaf=title)
     own = m.owner_of(str(d["asset"]))
-    thr = m.g.cfg.review.bulk_approve_min_confidence
+    waiting = row["status"] in ("proposed", "needs_owner")
     owner_call = row["status"] == "needs_owner" or row.get("assigned_role") == "owner"
-    who = row.get("assigned_to") or ("Engineers" if not owner_call else own.reviewer)
+    who = str(row.get("assigned_to") or ("engineers" if not owner_call else own.reviewer))
     if item_type == "gov_control":
         who = WAITING_FOR["security"]
-    facts = [
-        (
-            "Gaia is",
-            _conf_word(row.get("confidence"), thr)[0],
-            f"{float(row.get('confidence') or 0):.0%} confident",
-        ),
-        (
-            "Status",
-            ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize()),
-            "",
-        ),
-        ("Waiting for", str(who).split("@")[0].replace(".", " ").replace("-", " ").title(), str(who))
-        if "@" in str(who)
-        else ("Waiting for", str(who), ""),
-    ]
-    if item_type == "gov_control" and row["status"] not in WAITING:
-        facts.pop()  # nobody has to decide on it any more
-    if owner_call and own.owner:
-        extra = f"{own.domain}" + (f" · {own.owner_email}" if own.owner_email else "")
-        facts.append(("Business owner", own.owner, extra))
-    esc = html.escape
-    st.html(
-        "<div class='gaia-facts'>"
-        + "".join(
-            f"<div><span>{esc(k)}</span><b>{esc(v)}</b>"
-            + (f"<small>{esc(x)}</small>" if x else "")
-            + "</div>"
-            for k, v, x in facts
-        )
-        + "</div>"
+    word, cls = _conf_word(row.get("confidence"), m.g.cfg.review.bulk_approve_min_confidence)
+    chips = (
+        f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
+        if word
+        else ""
     )
-    if owner_call and not own.owner:
-        st.caption(
-            "No business domain covers this table yet, so it goes to the table's catalog owner. "
-            + (
-                "Set domains, owners and stewards in Settings → People."
-                if m.is_admin()
-                else "Ask a Gaia admin to add a business domain for it."
-            )
-        )
+    state = (
+        f"Waiting for {who.split('@')[0]}"
+        if waiting
+        else ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize())
+    )
+    right.markdown(
+        f'{chips} <span class="gaia-chip" title="{html.escape(who if waiting else "")}">{html.escape(state)}</span>',
+        unsafe_allow_html=True,
+        width="content",
+    )
+    if not ro and (nxt := m.next_waiting(item_type, item_id)) and right.button("Next item", key="item_next"):
+        st.session_state["item"] = nxt
+        st.rerun()
     if item_type == "gov_control":
-        _control_page(m, item_id, row, d)
+        with st.container(key="panel_control"):
+            _control_page(m, item_id, row, d)
         return
-    st.markdown("**Proposal**")
-    _show_fields({k: row.get(k) for k in d["editable"]})
+    edits: dict[str, Any] | None = {}
+    left, side = st.columns([2.35, 1], gap="medium")
+    inline = item_type in INLINE_EDIT and waiting and not ro
+    with left:
+        with st.container(key="panel_proposal"):
+            head = st.container(
+                horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
+            )
+            head.markdown('<div class="panel-title">Proposal</div>', unsafe_allow_html=True, width="content")
+            if inline:
+                head.markdown(
+                    '<div class="gaia-meta">Changes are kept as a new version</div>',
+                    unsafe_allow_html=True,
+                    width="content",
+                )
+                edits = _inline_editor(row, _editable(d), f"edit_{item_id}_{row['version']}")
+            else:
+                _show_fields({k: row.get(k) for k in d["editable"]})
+            _item_details(m, ro, item_type, item_id, row, d)
+        _evidence(m, item_type, item_id, d)
+        if not ro:
+            with st.container(key="fold_history"), st.expander("History"):
+                _history(d)
+    with side.container(key="panel_decision"):
+        st.markdown(
+            f'<div class="panel-title">{"Your decision" if waiting and not ro else "Decision"}</div>',
+            unsafe_allow_html=True,
+        )
+        if ro:
+            _read_only_item(row, d)
+        elif waiting:
+            _decide(m, item_type, item_id, row, d, own, owner_call, edits, inline)
+        else:
+            _decided(m, item_type, item_id, row, _editable(d))
+
+
+def _history(d: dict[str, Any]) -> None:
+    _table(
+        _df(
+            d["history"],
+            ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
+        ),
+        hide_index=True,
+    )
+
+
+def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str, Any] | None:
+    """The proposal's own fields, ready to change: short ones side by side, long ones below."""
+    long = [f for f in fields if f in ("description", "expression", "condition_sql") or f.endswith("_json")]
+    short = [f for f in fields if f not in long]
+    edits: dict[str, Any] = {}
+    ok = True
+    n = 4 if len(short) == 4 else 3
+    for i in range(0, len(short), n):
+        for col, f in zip(st.columns(n), short[i : i + n], strict=False):
+            with col:
+                got = _field_editor(row, [f], key)
+            edits.update(got or {})
+            ok = ok and got is not None
+    got = _field_editor(row, long, key, {"description", "expression"})
+    return {**edits, **got} if ok and got is not None else None
+
+
+def _item_details(
+    m: AppModel, ro: bool, item_type: str, item_id: str, row: dict[str, Any], d: dict[str, Any]
+) -> None:
+    """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
     if row.get("question_for_owner"):
         st.warning(f"Question for the owner: {row['question_for_owner']}")
     if row.get("rationale"):
@@ -1544,10 +1621,10 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         if dr["samples"]:
             _table(_df(dr["samples"]), hide_index=True)
     if d.get("variants"):
-        st.markdown("**Variants side by side**")
+        _part("Variants side by side")
         _table(_df(d["variants"]), hide_index=True)
     if d.get("validation"):
-        st.markdown("**Validation**")
+        _part("Validation")
         _validation(d["validation"])
     if d.get("join") and not ro:
         _join_panel(m, item_id, row, d["join"])
@@ -1560,7 +1637,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         if d["rule"]["inputs"]:
             _table(_df(d["rule"]["inputs"], ["name", "term", "column"]), hide_index=True)
     if d.get("uses"):
-        st.markdown("**Everything that uses this rule**")
+        _part("Everything that uses this rule")
         _table(_df(d["uses"], ["what", "name", "status", "rule_version"]), hide_index=True)
     if d.get("code"):
         c = d["code"]
@@ -1589,55 +1666,55 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     if d.get("table_comment"):
         _comment_compare(d["table_comment"], f"rv_{item_id}")
     if d.get("drift") and ro:
-        st.markdown("**Changed outside Gaia**")
+        _part("Changed outside Gaia")
         st.caption(
             f"Changed by {d['drift'].get('changed_by') or 'unknown'}. The texts are in the evidence pack."
         )
     elif d.get("drift"):
         dr = d["drift"]
-        st.markdown("**Changed outside Gaia**")
+        _part("Changed outside Gaia")
         a, b = st.columns(2)
         a.text_area("Now on the platform", dr.get("platform_value") or "", disabled=True)
         b.text_area("Approved in Gaia", dr.get("gaia_value") or "", disabled=True)
         st.caption(
             f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
         )
-    if ro:
-        _evidence(m, item_type, item_id, d)
-        _read_only_item(row, d)
-        return
-    if row["status"] not in ("proposed", "needs_owner"):
-        _decided(m, item_type, item_id, row, _editable(d))
-        _evidence(m, item_type, item_id, d)
-        return
-    _decide(m, item_type, item_id, row, d, own, owner_call)
-    _evidence(m, item_type, item_id, d)
-    with st.expander("History"):
-        _table(
-            _df(
-                d["history"],
-                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
-            ),
-            hide_index=True,
-        )
 
 
 def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> None:
-    """Why Gaia proposed it: evidence, other answers it weighed, samples and the AI call. Folded: the reason
-    is already stated above the decision."""
-    with st.expander("Evidence", icon=":material/search:"):
-        for ev in d["evidence"]:
-            st.markdown(f"- {ev}")
-        if d.get("alternatives"):
-            st.markdown("**Other answers Gaia weighed**")
+    """Why Gaia proposed it: evidence, samples, other answers it weighed and the AI call."""
+    rows = []
+    for ev in d["evidence"]:
+        name, sep, rest = str(ev).partition(": ")
+        rows.append((name, rest) if sep and len(name) <= 24 else ("", str(ev)))
+    if d.get("samples"):
+        shown = "  ".join(str(x.get("value") or "") for x in d["samples"][:8])
+        rows.append(("Masked samples", f"\0{shown}"))
+    if rows:
+        with st.container(key="panel_evidence"):
+            st.markdown(
+                '<div class="panel-title">Evidence</div><div class="evrows">'
+                + "".join(
+                    (f"<div><span>{html.escape(k[:1].upper() + k[1:])}</span>" if k else '<div class="one">')
+                    + (
+                        f'<b class="mono">{html.escape(v[1:])}</b></div>'
+                        if v.startswith("\0")
+                        else f"<b>{html.escape(v[:1].upper() + v[1:] if not k else v)}</b></div>"
+                    )
+                    for k, v in rows
+                )
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+    if d.get("alternatives"):
+        with st.container(key="fold_alternatives"), st.expander("Other answers Gaia weighed"):
             _table(_df(d["alternatives"]), hide_index=True)
-        if d.get("samples"):
-            st.markdown("**Sample values (masked)**")
-            _table(_df(d["samples"]), hide_index=True)
-        if d.get("provenance"):
-            _provenance(d["provenance"])
-        if m.can_audit():
-            _pack_button(m, item_type, item_id)
+    if d.get("provenance") or m.can_audit():
+        with st.container(key="fold_provenance"), st.expander("How it was drafted"):
+            if d.get("provenance"):
+                _provenance(d["provenance"])
+            if m.can_audit():
+                _pack_button(m, item_type, item_id)
 
 
 def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None:
@@ -1663,26 +1740,77 @@ def _decide(
     d: dict[str, Any],
     own: Any,
     owner_call: bool,
+    inline: dict[str, Any] | None,
+    in_place: bool,
 ) -> None:
-    st.divider()
-    note = st.text_input("Note (optional)")
-    on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
-    a, d2 = button_row(f"decide_{item_id}", right=True)
-    if (
-        a.button("Approve", type="primary", disabled=on_behalf is False)
-        and _guard(m.approve, item_type, item_id, note=note or None, on_behalf=on_behalf or None) is not None
-    ):
-        _after_decision(m, item_type, item_id, "Approved.")
-    with a.popover("Edit and approve"):
-        edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
-        if (
-            st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False)
-            and _guard(
-                m.approve, item_type, item_id, note=note or None, edits=edits, on_behalf=on_behalf or None
+    """``inline``: what was changed in the proposal's own fields, None when a change isn't valid.
+    ``in_place``: the fields are open on the page, so there is no separate edit form."""
+    from gaia.ui.workbench import PERSONAL, _note
+
+    if owner_call:
+        who = own.owner or own.reviewer
+        st.markdown(
+            f'<div class="gaia-meta">{html.escape(str(who))} owns this'
+            + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
+            + ".</div>",
+            unsafe_allow_html=True,
+        )
+        if not own.owner:
+            st.caption(
+                "No business domain covers this table yet, so it goes to the table's catalog owner. "
+                + (
+                    "Set domains, owners and stewards in Settings → People."
+                    if m.is_admin()
+                    else "Ask a Gaia admin to add a business domain for it."
+                )
             )
-            is not None
-        ):
-            _after_decision(m, item_type, item_id, "Approved with your changes.")
+    if said := PERSONAL.get(str(row.get("pii") or "")):
+        st.markdown(
+            _note(
+                said
+                + (
+                    " Approving marks it, so Governance can suggest a mask."
+                    if "governance" in m.installed()
+                    else ""
+                )
+            ),
+            unsafe_allow_html=True,
+        )
+    note = st.text_input("Note (optional)")
+    foot = st.container(key="decide_buttons")
+    st.divider()
+    on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
+    if (
+        foot.button(
+            "Save and approve" if inline else "Approve",
+            type="primary",
+            icon=":material/check:",
+            width="stretch",
+            disabled=on_behalf is False or inline is None,
+        )
+        and _guard(
+            m.approve,
+            item_type,
+            item_id,
+            note=note or None,
+            edits=inline or None,
+            on_behalf=on_behalf or None,
+        )
+        is not None
+    ):
+        _after_decision(m, item_type, item_id, "Approved with your changes." if inline else "Approved.")
+    a = d2 = foot.container(horizontal=True, key="decide_more")
+    if not in_place:
+        with a.popover("Edit and approve"):
+            edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+            if (
+                st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False)
+                and _guard(
+                    m.approve, item_type, item_id, note=note or None, edits=edits, on_behalf=on_behalf or None
+                )
+                is not None
+            ):
+                _after_decision(m, item_type, item_id, "Approved with your changes.")
     with a.popover("Reject"):
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item") and _guard(m.reject, item_type, item_id, reason) is not None:
@@ -1730,7 +1858,6 @@ def _pack_button(m: Any, item_type: str, item_id: str) -> None:
 
 def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
     """The decision so far and the history; no actions (auditors)."""
-    st.divider()
     status = str(row["status"])
     if row.get("reviewer"):
         st.markdown(
@@ -1740,13 +1867,7 @@ def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
     else:
         st.markdown(f"**{ITEM_STATUS.get(status, status)}**")
     with st.expander("History", expanded=True):
-        _table(
-            _df(
-                d["history"],
-                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
-            ),
-            hide_index=True,
-        )
+        _history(d)
 
 
 def _diff_view(diff: str) -> None:
@@ -4079,13 +4200,7 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
     else:
         _decided_control(m, item_id, row, c)
     with st.expander("History"):
-        _table(
-            _df(
-                d["history"],
-                ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
-            ),
-            hide_index=True,
-        )
+        _history(d)
 
 
 def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:

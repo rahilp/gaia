@@ -311,7 +311,7 @@ CSS = f"""
   [data-testid="stButtonGroup"] {{ gap: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
   [data-testid="stButtonGroup"] button {{ border-radius: 8px !important; border: 1px solid {CONTROL} !important;
     min-height: 36px !important; padding: 0 14px; margin: 0 !important; background: #fff; }}
-  [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: {SELECTED}; color: {PRIMARY};
+  [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ background: {SELECTED}; color: {PRIMARY};
     border-color: {FOCUS} !important; }}
   @media (max-width: 768px) {{
     [data-testid="stMainBlockContainer"], .block-container {{ padding: 0 16px 32px; }}
@@ -505,7 +505,7 @@ def review_css() -> str:
   .st-key-typerow {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; padding: 6px; }}
   .st-key-typerow [data-testid="stButtonGroup"] {{ gap: 4px; }}
   .st-key-typerow [data-testid="stButtonGroup"] button {{ border: 0 !important; min-height: 38px !important; color: {INK}; }}
-  .st-key-typerow button[data-testid$="Active"] p {{ font-weight: 600; color: {INK}; }}
+  .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
   @media (min-width: 1100px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
@@ -551,13 +551,26 @@ def review_css() -> str:
   .st-key-tabrow [data-testid="stButtonGroup"] {{ gap: 6px; }}
   .st-key-tabrow [data-testid="stButtonGroup"] button {{ border: 0 !important; border-bottom: 2px solid transparent !important;
     border-radius: 0 !important; background: none; color: {MUTED}; min-height: 42px !important; }}
-  .st-key-tabrow [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ border-bottom-color: {PRIMARY} !important; color: {INK};
+  .st-key-tabrow [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ border-bottom-color: {PRIMARY} !important; color: {INK};
     font-weight: 600; background: none; }}
   [class*="st-key-seg_"] [data-testid="stButtonGroup"] {{ gap: 2px; background: #EDEDF3; border-radius: 8px; padding: 3px; }}
   [class*="st-key-seg_"] [data-testid="stButtonGroup"] button {{ border: 0 !important; min-height: 32px !important; background: none;
     border-radius: 6px !important; color: {BODY}; }}
-  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button[data-testid$="Active"] {{ background: #fff; color: {INK}; font-weight: 600;
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ background: #fff; color: {INK}; font-weight: 600;
     box-shadow: 0 1px 2px rgba(23,20,42,.14); }}
+  .st-key-tabrow [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ background: none !important; }}
+  .st-key-tabrow [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) p {{ color: {INK}; }}
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ background: #fff !important; }}
+  [class*="st-key-seg_"] [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) p {{ color: {INK}; }}
+  [class*="st-key-prow_"][data-testid="stVerticalBlock"].stHorizontalBlock, [class*="st-key-prow_job_"], [class*="st-key-prow_on_job_"],
+  [class*="st-key-prow_rule_"] {{ flex-wrap: nowrap !important; }}
+  .panel-title.part {{ font-size: 14px; margin-top: 14px; }}
+  .evrows > div {{ display: grid; grid-template-columns: 170px 1fr; gap: 16px; padding: 11px 0; border-top: 1px solid {BORDER}; font-size: 13px; }}
+  .evrows > div.one {{ grid-template-columns: 1fr; }}
+  .evrows > div:first-child {{ margin-top: 12px; }}
+  .evrows span {{ color: {MUTED}; }}
+  .evrows b {{ font-weight: 400; color: {INK}; overflow-wrap: anywhere; }}
+  [class*="st-key-fold_"] [data-testid="stExpander"] details {{ background: #fff; border-radius: 12px; }}
   .rowrule {{ display: grid; grid-template-columns: 1fr 200px; gap: 20px; align-items: start; font-size: 13px; color: {MUTED}; }}
   .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
@@ -570,6 +583,7 @@ def review_css() -> str:
   .gt th {{ background: {TABLE_HEAD}; color: {MUTED}; font-size: 12px !important; font-weight: 500 !important; text-align: left; white-space: nowrap; }}
   .gt th, .gt td {{ border: 0 !important; border-top: 1px solid {BORDER} !important; padding: 11px 16px !important; font-size: 13px;
     color: {BODY}; vertical-align: middle; }}
+  .gt td:first-child b {{ white-space: nowrap; }}
   .gt td b {{ font-weight: 600; color: {INK}; }}
   .gt .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
   [class*="st-key-panel_rows_"] .stTabs [role="tablist"] {{ padding: 4px 8px 0; margin-bottom: 0; }}
