@@ -34,7 +34,7 @@ KEY = "main"  # one space for now; the key leaves room for one per business area
 APPROVED = ("approved", "published")
 RETRY_AFTER = timedelta(hours=6)  # after a write Genie refused
 CHECK_PATIENCE = timedelta(hours=2)  # a benchmark run that never finishes is given up on
-MAX_RULES, MAX_LINE = 40, 400
+MAX_KPIS, MAX_RULES, MAX_LINE = 50, 40, 400  # a space with more instructions than this answers worse
 GOOD = "GOOD"
 # Someone deleted the space in Databricks. Gaia doesn't make another until a person asks (``again``).
 REMOVED = "removed"
@@ -132,15 +132,9 @@ def build(g: Gaia) -> Built | None:
     for asset in chosen:
         entry: dict[str, Any] = {"identifier": asset}
         d = descriptions.get(asset)
-        words = " ".join(
-            x
-            for x in (
-                _one_line((names.get(asset) or {}).get("business_name"), 120),
-                _one_line((d or {}).get("description"), 1000),
-                _grain(d),
-            )
-            if x
-        )
+        name = _one_line((names.get(asset) or {}).get("business_name"), 120)
+        said = " ".join(x for x in (_one_line((d or {}).get("description"), 1000), _grain(d)) if x)
+        words = f"{name}: {said}" if name and said else name or said
         if words:
             entry["description"] = [words]
         # Published meanings are already the column comments Genie reads; the rest are given here.
@@ -158,6 +152,7 @@ def build(g: Gaia) -> Built | None:
         tables.append(entry)
 
     kpis = sorted((k for k in kpis if str(k["source_asset"]) in inside), key=lambda k: str(k["name"]).lower())
+    kpis = kpis[:MAX_KPIS]
     instructions = _instructions(g, kpis, inside)
     examples, benchmarks, samples = [], [], []
     for k in kpis:
