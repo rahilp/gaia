@@ -115,7 +115,7 @@ def _integrity(who: str) -> Any:
 
     at = AppTest.from_function(_screen, args=("Audit",), default_timeout=180)
     at.session_state["act_as"] = who
-    at.session_state["audit_src"] = "Integrity"
+    at.session_state["logtab"] = "Is the log intact?"
     at.run()
     assert not at.exception, at.exception
     return at
@@ -138,7 +138,7 @@ def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path
         job_audit_verify(app_env)
     at = _integrity(app_env.admin_principal())
     labels = [b.label for b in at.button]
-    assert "Check audit log now" in labels and "Archive now" in labels
+    assert "Check the log now" in labels and "Archive now" in labels
     at.button(key="btn_gaia-core-audit-verify").click().run()
     assert screens._gaia().runtime.triggered[-1] == ("gaia-core-audit-verify", None)
     accept = at.button(key="ack_go")
@@ -156,11 +156,11 @@ def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> No
     job_audit_archive(app_env)
     at = _integrity(AUDITOR)
     labels = [b.label for b in at.button]
-    assert "Check audit log now" not in labels and "Accept finding" not in labels
+    assert "Check the log now" not in labels and "Accept finding" not in labels
     at.button(key="arch_check").click().run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
     assert any("every file matches" in s.value for s in at.success)
     row = app_env.store.select("gaia_audit_log", {"action": "archive_verify"})[-1]
     assert row["outcome"] == "ok" and row["actor"] == AUDITOR
-    assert any(b.label == "Download everything (zip)" for b in at.get("download_button"))
+    assert any(b.label == "Download everything" for b in at.get("download_button"))

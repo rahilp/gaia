@@ -87,9 +87,12 @@ CSS = f"""
 <style>
   /* page frame: white panels on a quiet canvas */
   .stApp, [data-testid="stMain"] {{ background: {CANVAS}; }}
-  [data-testid="stMain"] {{ overflow-x: hidden; }}
-  [data-testid="stHeader"] {{ background: transparent; pointer-events: none; }}
-  [data-testid="stHeader"] button, [data-testid="stHeader"] a {{ pointer-events: auto; }}
+  /* narrow layouts go by the page's own width, which the open menu takes from: @container page (...) */
+  [data-testid="stMain"] {{ overflow-x: hidden; container: page / inline-size; }}
+  /* Streamlit's own header lies over the top bar: only its buttons take clicks, or it covers search and Help */
+  [data-testid="stHeader"] {{ background: transparent; }}
+  [data-testid="stHeader"], [data-testid="stHeader"] div {{ pointer-events: none; }}
+  [data-testid="stHeader"] :is(button, a) {{ pointer-events: auto; }}
   [data-testid="stMainBlockContainer"], .block-container {{ max-width: 1384px; padding: 0 32px 48px;
     margin: 0 auto; }}
   [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {{ gap: 20px; }}
@@ -108,6 +111,10 @@ CSS = f"""
   .st-key-topbar::before {{ content: ""; position: absolute; inset: 0 -100vw; background: #fff;
     border-bottom: 1px solid {BORDER}; z-index: -1; }}
   .stApp:has([data-testid="stExpandSidebarButton"]) .st-key-topbar {{ padding-left: 72px; }}
+  /* the menu's open and close buttons: big enough for a thumb, without moving anything */
+  [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button {{ position: relative; }}
+  [data-testid="stExpandSidebarButton"]::after, [data-testid="stSidebarCollapseButton"] button::after {{ content: "";
+    position: absolute; inset: -10px; }}
   .gaia-crumbs {{ display: flex; align-items: center; gap: 9px; font-size: 13px; color: {MUTED}; white-space: nowrap; }}
   .gaia-crumbs b {{ color: {INK}; font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }}
   .gaia-crumbs i {{ font-style: normal; color: #A3A1AE; }}
@@ -399,15 +406,29 @@ CSS = f"""
     [data-testid="stMainBlockContainer"], .block-container {{ padding: 0 16px 32px; }}
     .st-key-topbar {{ gap: 8px; }}
     .gaia-crumbs > :not(b) {{ display: none; }}
+    [data-testid="stLayoutWrapper"]:has(> .st-key-topbar_find) {{ flex: 1 1 0 !important; min-width: 96px; }}
+    .gaia-crumbs b {{ max-width: 34vw; }}
     .gaia-title {{ font-size: 22px; }}
     [class*="st-key-rcact_"] {{ justify-content: flex-start !important; }}
-    .gaia-ws:not(.current) > div:last-child {{ display: none; }}
-    .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
-    [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
     .stTabs [role="tablist"] {{ overflow-x: auto; scrollbar-width: none; }}
+  }}
+  @container page (max-width: 900px) {{
+    /* a list and the panel beside it: one under the other */
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-panel_"], > [data-testid="stColumn"] .st-key-setnav) {{ flex-wrap: wrap; }}
+    [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="st-key-panel_"], .st-key-setnav) {{ flex: 1 1 100% !important;
+      min-width: 100% !important; width: 100% !important; }}
     .st-key-setnav {{ flex-direction: row !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
     .st-key-setnav > *:has(.setnav-group) {{ display: none; }}
     .st-key-setnav > * {{ flex: none; width: auto !important; }}
+    [data-testid="stColumn"] {{ scroll-margin-top: 76px; }}
+  }}
+  @container page (max-width: 700px) {{
+    .gaia-ws:not(.current) > div:last-child {{ display: none; }}
+    .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
+    [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
+    .rowjob {{ grid-template-columns: 1fr !important; gap: 4px !important; }}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-audit_since) {{ flex-wrap: wrap; }}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-audit_since) > [data-testid="stColumn"] {{ flex: 1 1 45% !important; min-width: 45% !important; }}
   }}
 </style>
 """
@@ -542,6 +563,7 @@ def command_css() -> str:
   .stand a:hover {{ background: {TABLE_HEAD}; }}
   .stand-top {{ display: flex; justify-content: space-between; gap: 12px; font-size: 13px; line-height: 1.6; color: {MUTED}; }}
   .stand-top b {{ font-size: 14px; font-weight: 600; color: {INK}; }}
+  .stand-top span {{ white-space: nowrap; }}
   .stand-top .bad {{ color: {BAD}; }}
   .stand-bar {{ display: flex; gap: 4px; margin-top: 9px; }}
   .stand-bar i {{ flex: 1; height: 6px; border-radius: 3px; background: {TRACK}; }}
@@ -580,7 +602,7 @@ def command_css() -> str:
   .cc-fdot.running {{ background: #E59E0B; animation: cc-pulse 2s infinite; }}
   .cc-fjob {{ color: {INK}; font-weight: 500; }}
   .cc-fwhen {{ color: {MUTED}; font-size: 12px; }}
-  @media (max-width: 900px) {{ .cc-grid, .home-totals {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @container page (max-width: 700px) {{ .cc-grid, .home-totals {{ grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }} }}
 </style>
 """
 
@@ -628,7 +650,7 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
-  @media (min-width: 1100px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
+  @container page (min-width: 901px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
   /* the target table: four columns of text, then the row's buttons */
   [class*="st-key-trow_"] {{ padding: 12px 16px; border-top: 1px solid {BORDER}; min-height: 61px; flex-wrap: nowrap; }}
   .row5 {{ display: grid; grid-template-columns: 1.1fr 1.35fr 1.35fr 110px; gap: 16px; align-items: center; font-size: 13px;
@@ -747,8 +769,10 @@ def review_css() -> str:
   .sees > div:first-child {{ background: {CANVAS}; }}
   .sees b {{ display: block; font-family: {MONO}; font-weight: 400; font-size: 16px; color: {INK}; margin: 4px 0; overflow-wrap: anywhere; }}
   .two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }}
-  @media (max-width: 1000px) {{ .join, .two, .sees {{ grid-template-columns: 1fr; }} }}
-  @media (max-width: 640px) {{ .join-pic {{ grid-template-columns: 1fr; }}
+  @container page (max-width: 700px) {{ .join, .two, .sees {{ grid-template-columns: 1fr; }} }}
+  @container page (max-width: 520px) {{ [class*="st-key-thead_"]:has(.row3), .st-key-thead_sched {{ display: none; }}
+    [class*="st-key-prow_role_"] {{ flex-wrap: wrap !important; }}
+    [class*="st-key-prow_role_"] > * {{ flex: 1 1 100% !important; max-width: 100% !important; }} .join-pic {{ grid-template-columns: 1fr; }}
     .row3 {{ grid-template-columns: 1fr; gap: 4px; }} }}
 </style>
 """

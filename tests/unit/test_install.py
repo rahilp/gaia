@@ -1016,7 +1016,7 @@ def test_upgrade_skips_module_setups_when_gaia_install_is_unreadable(env: dict[s
     assert rc == 0, out
     runs = [" ".join(c[1:]) for c in fake.log[n:] if c[:3] == ["databricks", "bundle", "run"]]
     assert not any("gaia_quality_setup" in c for c in runs)
-    assert "Settings → Advanced → Updates" in state(env)["steps"]["quality.setup"]["detail"]
+    assert "Settings → Updates" in state(env)["steps"]["quality.setup"]["detail"]
 
 
 def test_secret_scope_step_customer_sp_and_idempotent(env: dict[str, Any]) -> None:

@@ -42,11 +42,39 @@ CSS = """
   white-space: nowrap; }
 .gs-opt span { flex: none; font-size: 12px; color: #5C5C66; }
 .gs-opt[aria-selected="true"] { background: #FDF1F5; }
+@media (max-width: 768px) { .gs-list { right: -46px; width: calc(100vw - 32px); max-width: none; } }
 .gs-empty { padding: 10px; font-size: 13px; color: #5C5C66; }
 """
 
 JS = r"""
+// On a narrow window the menu lies over the page. Streamlit closes it after a tap only on a phone, so this
+// closes it in a narrow desktop window too, and when someone taps the page beside it.
+const closeMenu = () => {
+  if (window.innerWidth > 768) return;
+  const side = document.querySelector('[data-testid="stSidebar"]');
+  if (side && side.getBoundingClientRect().right > 5)
+    side.querySelector('[data-testid="stSidebarCollapseButton"] button')?.click();
+};
+// Where a list sits above its panel instead of beside it, opening a row moves the page down to the panel.
+const showPanel = (row) => {
+  const main = row.closest('[data-testid="stMain"]');
+  const panel = row.closest('[data-testid="stColumn"]')?.nextElementSibling;
+  if (!panel || main.clientWidth > 900 || row.className.includes("kv_")) return;  // kv_: versions to compare
+  setTimeout(() => panel.scrollIntoView({ block: "start", behavior: "smooth" }), 700);
+};
+const watchMenu = () => {
+  if (window.gaiaMenu) return;
+  window.gaiaMenu = true;
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest?.('[data-testid="stMain"]')) closeMenu();
+    const row = ev.target.closest?.('[class*="st-key-pick_"]');
+    if (row) showPanel(row);
+    if (ev.target.closest?.('[data-testid="stSidebarNavLink"]')) setTimeout(closeMenu, 400);
+  });
+};
+
 export default function (component) {
+  watchMenu();
   const { data, parentElement, setStateValue, setTriggerValue } = component;
   let box = parentElement.querySelector(".gs");
   if (!box) {

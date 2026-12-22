@@ -273,10 +273,10 @@ def test_every_settings_section_draws(app_env) -> None:
     [
         ("alerts", lambda at: at.text_input(key="nt_url").input("https://gaia.example"), "databricks", "app_url", "https://gaia.example"),
         ("ai", lambda at: at.number_input(key="llm_month").set_value(3_000_000), "llm", "max_tokens_per_month", 3_000_000),
-        ("privacy", lambda at: at.toggle(key="pr_send").set_value(False), "privacy", "send_samples", False),
+        ("privacy", lambda at: at.toggle(key="pv_send").set_value(False), "privacy", "send_samples", False),
         ("audit", lambda at: at.number_input(key="au_hist").set_value(3000), "audit", "history_retention_days", 3000),
         ("audit", lambda at: at.selectbox(key="lg_level").set_value("WARNING"), "logs", "level", "WARNING"),
-        ("modules", lambda at: at.number_input(key="ql_z").set_value(4.0), "quality", "anomaly_z", 4.0),
+        ("modules", lambda at: at.number_input(key="ql_z").set_value(5.0), "quality", "anomaly_z", 5.0),
     ],
 )  # fmt: skip
 def test_a_settings_section_saves(app_env, slug, change, section, field, want) -> None:
@@ -309,15 +309,15 @@ def test_updates_tab_applies_core_then_modules(app_env) -> None:
     assert app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
 
 
-def test_secret_value_set_in_the_app_is_never_kept(app_env) -> None:
+def test_secret_value_set_in_the_app_is_never_kept(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "alerts")
+    calls = _spy(monkeypatch, "put_secret")
     at.text_input(key="nt_review_newval").input("https://hooks.example/SENTINEL_HOOK_42")
     at.run()
     at.button(key="save_alerts").click().run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
-    rt = _live().runtime
-    assert rt.secret_writes[-1] == ("gaia", "teams_webhook")
+    assert calls[-1][:2] == ("gaia", "teams_webhook")
     assert at.text_input(key="nt_review_newval").value == ""  # the box clears
     assert _live().cfg.databricks.notify_webhook == "{{secrets/gaia/teams_webhook}}"
     dump = json.dumps([app_env.store.select(t) for t in ("gaia_audit_log", "gaia_settings")], default=str)
@@ -333,16 +333,30 @@ def test_grants_tab_has_the_revoke_toggle(app_env) -> None:
     assert not [b for b in at.get("link_button")]  # no workspace host locally
 
 
-def test_schedules_tab_saves_and_starts_the_apply_job(app_env) -> None:
+def test_schedules_tab_saves_and_starts_the_apply_job(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "schedules")
+    calls = _spy(monkeypatch, "trigger_job")
     at.toggle(key="sch_on_gaia-core-discover").set_value(False).run()
     at.text_input(key="note_schedules").input("quiet week")
     at.button(key="save_schedules").click().run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
-    live = _live()
-    assert live.runtime.triggered[-1] == ("gaia-core-schedules", None)
+    assert calls[-1][0] == "gaia-core-schedules"
     assert svc.saved(app_env.store)["schedules"]["gaia-core-discover"]["paused"] is True
+
+
+def _spy(monkeypatch, method: str) -> list[tuple]:
+    """Every call to a runtime method. Saving reloads the app, so a new runtime replaces the old one."""
+    seen: list[tuple] = []
+    cls = type(_live().runtime)
+    real = getattr(cls, method)
+
+    def call(self, *args, **kw):
+        seen.append(args)
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(cls, method, call)
+    return seen
 
 
 def _no_job(monkeypatch) -> None:
@@ -369,14 +383,15 @@ def test_install_refusal_shows_only_the_real_reason(app_env) -> None:
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
 
 
-def test_install_starts_the_module_setup_job(app_env) -> None:
+def test_install_starts_the_module_setup_job(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "modules")
+    calls = _spy(monkeypatch, "trigger_job")
     at.toggle(key="mod_semantics").set_value(True).run()
     at.button(key="save_modules").click().run()
     assert not at.exception, at.exception
     t = _texts(at)
     assert not t["error"], t
-    assert _live().runtime.triggered[-1] == ("gaia-semantics-setup", None)
+    assert calls[-1][0] == "gaia-semantics-setup"
     row = app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})[-1]
     assert json.loads(row["after_json"])["run_id"]
 
@@ -467,8 +482,9 @@ def test_updates_tab_names_the_audit_admin_and_the_last_setup_run(app_env) -> No
     assert rows["core"]["audit_admin"] is True  # 0009+ change the audit tables
 
 
-def test_a_module_turns_off_only_after_its_name_is_typed(app_env) -> None:
+def test_a_module_turns_off_only_after_its_name_is_typed(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "modules")
+    calls = _spy(monkeypatch, "trigger_job")
     at.toggle(key="mod_quality").set_value(False).run()
     at.button(key="save_modules").click().run()
     assert any("Type the module's name" in e.value for e in at.error)
@@ -476,7 +492,7 @@ def test_a_module_turns_off_only_after_its_name_is_typed(app_env) -> None:
     at.text_input(key="conf_quality").input("quality").run()
     at.button(key="save_modules").click().run()
     assert not at.exception, at.exception
-    assert _live().runtime.triggered[-1][0] == "gaia-quality-teardown"
+    assert calls[-1][0] == "gaia-quality-teardown"
 
 
 @pytest.mark.parametrize(

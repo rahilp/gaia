@@ -164,10 +164,12 @@ def test_deciding_moves_on_to_the_next_item(core, tmp_path, monkeypatch) -> None
     assert m.review.get("column_meaning", first)["status"] in ("approved", "published")
 
 
-def test_settings_has_six_tabs() -> None:
-    from gaia.ui.screens import SETTINGS_TABS
+def test_settings_is_one_list_of_sections() -> None:
+    from gaia.ui import settings_page as sp
 
-    assert SETTINGS_TABS == ["Tables", "People", "AI & privacy", "Modules", "Schedules & alerts", "Advanced"]
+    listed = [slug for slugs in sp.GROUPS.values() for slug in slugs]
+    assert sorted(listed) == sorted(sp.PAGES) and len(listed) == len(set(listed))
+    assert listed[:4] == ["tables", "modules", "schedules", "alerts"]
 
 
 def _cached(g: Any) -> Any:

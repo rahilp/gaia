@@ -41,12 +41,12 @@ def test_type_a_goal_see_the_plan_and_save_it(gaia_local, tmp_path, monkeypatch,
     try:
         at = AppTest.from_function(_home, default_timeout=180).run()
         assert not at.exception
-        assert "What do you want to get done?" in _text(at)
+        assert at.text_input(key="intent_text").placeholder == "What do you want to get done?"
         at.text_input(key="intent_text").input("Document what the tables in @crm mean")
         next(b for b in at.button if b.label == "Plan it").click().run()
         assert not at.exception, at.exception
         page = _text(at)
-        assert "Gaia understood" in page and "The plan" in page
+        assert "How Gaia read your goal" in page and "The plan" in page
         assert "<script" not in page
         next(b for b in at.button if b.label == "Save as team goal").click().run()
         assert not at.exception, at.exception

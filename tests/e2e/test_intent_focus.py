@@ -68,6 +68,7 @@ def test_queue_shows_the_focus_and_a_way_out(gaia_local, tmp_path, monkeypatch, 
     try:
         at = AppTest.from_function(_screen, args=("Review queue",), default_timeout=180)
         at.session_state["focus_goal_id"] = gid
+        at.session_state["act_as"] = "data-engineers@crunchyfit.example"
         at.run()
         assert not at.exception, at.exception
         banner = " ".join(str(e.proto) for e in at.markdown)
