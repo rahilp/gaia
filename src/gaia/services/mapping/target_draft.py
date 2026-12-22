@@ -40,7 +40,7 @@ def draft_target_call(g: Any, sources: list[str], goal: str) -> tuple[TargetMode
 
     ctx = context(g, sources, goal)
     if not any(s["columns"] for s in ctx["sources"]):
-        raise ValueError("Gaia hasn't described these tables' columns yet. Run Column meanings first.")
+        raise ValueError("Gaia hasn't described these tables' columns yet. Run Meanings first.")
     gateway = g.gateway(run_id=None, module="mapping")
     out: TargetDraftResponse = gateway.complete_json(
         "target_draft", templates.render("target_draft", ctx), TargetDraftResponse, max_tokens=3000

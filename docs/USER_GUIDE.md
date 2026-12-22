@@ -11,25 +11,31 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
-The menu is grouped by what you're doing:
+Start on **Home**. The top card lists what needs you, most urgent first, with one button for each. When it says
+"You're all caught up", there's nothing to do. Below it are the goal box, where each module stands, and
+**Numbers and activity** (health scores, recent jobs, AI budget) for when you want them.
 
-| Group | Pages |
+| Menu | Pages |
 |---|---|
-| **Overview** | Home |
-| **Work** | Review queue (everything waiting for a decision), Run (start jobs) |
-| **Define** | Business rules, Glossary: the business's own definitions |
-| **Build** | Column meanings, Mapping, Data quality, Pipelines, KPI library, in the order an engagement usually goes |
-| **Browse** | Tables |
-| **Admin** | Audit (admins and auditors), Settings (admins only), Help |
+| Top | **Home**, **To review** (everything waiting for a decision), **Tables**, **Definitions** (business rules and the glossary) |
+| **Build** | **Meanings**, **Mapping**, **Data quality**, **Pipelines**, **KPIs**, in the order an engagement usually goes |
+| **Manage** | **Jobs**, **Audit** (admins and auditors), **Settings** (admins only), **Help** |
 
-Order is a suggestion, not a gate: any page works whenever you need it.
+Business owners get a shorter menu: Meanings, Mapping, Pipelines and Jobs are for engineers and admins. Links to
+those pages still work.
+
+**Gaia moves on by itself.** When everything a draft needs is ready, Gaia starts it: it looks at new tables as
+soon as you save them, drafts quality rules and KPIs when you turn those modules on, writes the mapping code once
+the last mapping is approved, and drafts the pipeline once the code is approved. These are drafts only. Nothing is
+approved, built, deployed or published without a person. Each start happens once, when an engineer or admin opens
+Home or a module, and is in the audit log.
 
 **Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
 own time zone.
 
 ## Say what you want (Home)
 
-The box at the top of **Home** turns a goal into a plan. Type what you want in plain words and press
+The box on **Home** turns a goal into a plan. Type what you want in plain words and press
 **Plan it** (or Enter):
 
 - Type **@** to tag a table, schema, business domain, KPI, business rule, mapping project or pipeline. A list
@@ -59,14 +65,14 @@ an admin can change or archive it.
 **Focus.** *Focus on this* (or the **Focus** list in the sidebar) narrows review lists and Tables to the
 goal's tables and to the mappings and pipelines built from them. A blue line always says how much is
 hidden; **Show everything** turns it off. Focus never changes what you're allowed to do, and *Approve all
-confident (in focus)* only approves what you can see. Your focus comes back for a day.
+… in focus* only approves what you can see. Your focus comes back for a day.
 
 ## Who does what
 
 | Role | What they do in Gaia |
 |---|---|
 | **Admin** | Sets up scope, models, budgets, notifications and roles on the **Settings** page. |
-| **Engineer** | Starts jobs on the **Run** page, does the first review pass, bulk-approves confident drafts, reviews generated code. |
+| **Engineer** | Starts jobs on the **Jobs** page, does the first review pass, bulk-approves confident drafts, reviews generated code. |
 | **Owner** | Answers questions about their own tables and certifies KPIs. Sees only items for their tables. |
 | **Security** | Approves changes to who can see data (masks, row filters, group access, table owners), one at a time and never their own. Only used by the Governance module. |
 | **Auditor** | Reads the audit log on the **Audit** page and downloads evidence. Can't change anything and never sees data values. |
@@ -84,32 +90,32 @@ Gaia follows the usual data-governance split:
 - **Stewards**: the people or Databricks groups who decide in Gaia for the owner, day to day. Using a group
   means the work doesn't stop when one person is away.
 
-Admins set these in **Settings → Business owners**. Decisions that need the business go to the domain's
+Admins set these in **Settings → People → Business owners**. Decisions that need the business go to the domain's
 stewards, and the review page shows the accountable owner. If the owner agreed by email or in a meeting, the
 steward ticks **"<owner> agreed outside Gaia"**, says how (email, meeting, chat, phone, document) and where the
 evidence is, then approves. The approval records who agreed, the method and the evidence, and it is listed under
-**Settings → Privacy & audit → Approval exceptions**, with admin decisions made for an owner. One person can't
+**Settings → Advanced → Audit & logs → Approval exceptions**, with admin decisions made for an owner. One person can't
 give both approvals of a two-person decision (a business rule's statement and SQL, a breaking pipeline change's
 impact and code, a full refresh's owner and engineer approvals).
 A table with no domain goes to its catalog owner, then to the Gaia admin.
 
 ## How each module works
 
-Every page under **Build** (**Column meanings**, **Data quality**, **Mapping**, **Pipelines**, **KPI library**, **Governance**) is a short set of
+Every page under **Build** (**Meanings**, **Mapping**, **Data quality**, **Pipelines**, **KPIs**, **Governance**) is a short set of
 numbered steps. The steps across the top show what's done (✓) and where you are. The page opens on the first
 step that still needs you. Each step says what it's for and has one main button. Click any step
 across the top to jump straight to it, forward or back, or use **Next** and **Back**.
 
 You approve and reject right on the step: every item is a card with **Approve**, **Reject** and **Details**.
-Engineers also get **Approve all confident …**, which approves every item Gaia is at least 90% sure of (you can
+Engineers also get **Gaia is sure about …** with one **Approve all** button, which approves every item Gaia is at least 90% sure of (you can
 change that number in Settings). Generated code and KPI versions open on their own page, because you need to
 read the code or compare the versions first.
 
-The **Review queue** has the same cards for everything in every module, one type at a time.
+**To review** has the same cards for everything in every module, one type at a time.
 
 ## Business rules
 
-**Business rules** (under Define) is one library of the rules the business runs on, such as "Members with
+**Business rules** (under Definitions) is one library of the rules the business runs on, such as "Members with
 status A or F count as active". Each rule has:
 
 - a **statement** in the business owner's words, and
@@ -131,7 +137,7 @@ Gaia can draft rules for you: paste legacy SQL, a stored procedure or workshop n
 or notes**, or use **Find in query history** to turn conditions analysts keep writing into rules. People
 approve every one.
 
-## Column meanings
+## Meanings
 
 1. **Choose tables**: list the tables Gaia should look at, for example `sales.*`. Admins edit the list right here.
 2. **Find and describe**: Gaia finds the tables, profiles them and proposes a meaning for every column. It also
@@ -157,7 +163,7 @@ next to the table's comment in Unity Catalog now and what it becomes after publi
 - **Dismiss** rejects the draft with a reason. Gaia doesn't draft that table again on its own.
 - **Regenerate** asks the AI for a new draft to review.
 
-Drafts also wait in the **Review queue** and in **Review meanings**. Once approved, Gaia writes the description
+Drafts also wait in **To review** and in **Review meanings**. Once approved, Gaia writes the description
 as the table comment. If the table already has a comment someone else wrote (for example one accepted in Catalog
 Explorer), Gaia keeps it and the description stays in Gaia, unless an admin allows replacing it. Retiring a
 published description puts back the comment that was there before.
@@ -168,7 +174,7 @@ With the column meanings, Gaia works out each table's **primary key** (the colum
 row) and its **relationships** (a column that points to another table's key). It uses the meanings, joins in query
 history and approved mapping joins, then counts the rows. No AI model is asked and only counts are kept.
 
-They wait in the **Review queue** and in **Review meanings**, one at a time. Each card shows what the data says:
+They wait in **To review** and in **Review meanings**, one at a time. Each card shows what the data says:
 
 - A primary key with blank or repeated values, or on an empty table, can't be approved. Fix the data, then run
   the draft again.
@@ -180,7 +186,7 @@ Once approved, Gaia adds the key in Unity Catalog, where Catalog Explorer and Ge
 does not stop repeated values. A key someone else declared is never replaced. Retiring a published key removes it
 and lets the columns be blank again if Gaia was the one that changed that.
 
-An admin can turn off the proposals, or the writing to Unity Catalog, in **Settings → Review & publishing → Keys and
+An admin can turn off the proposals, or the writing to Unity Catalog, in **Settings → Advanced → Review & publishing → Keys and
 relationships**.
 
 ## Reviewing one item
@@ -192,11 +198,14 @@ relationships**.
 - **Masked samples**: personal data is masked before you or the model see it.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
-use **Owner / reassign** to send it to the business owner's stewards, hand it to someone else, or add a
+use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a
 question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
-until a steward decides.
+until a steward decides. After a decision, Gaia opens the next item of the same kind.
 
-**Review queue filters**: narrow the queue by who it's waiting for (engineers or business owners), a minimum
+**Evidence** and **History** are folded under the decision, with sample values, the other answers Gaia weighed and
+the AI call behind the draft.
+
+**Filters** on To review: narrow the list by who it's waiting for (engineers or business owners), a minimum
 confidence, or **Only mine**.
 
 ### Changing a decision later
@@ -211,7 +220,7 @@ Nothing approved is final. Open an approved or published item:
 
 ## Glossary
 
-**Glossary** (under Define) lists business terms, synonyms and abbreviations Gaia uses when it reads column
+**Glossary** (under Definitions) lists business terms, synonyms and abbreviations Gaia uses when it reads column
 names. Search and filter it, add or edit one term, import a CSV, or remove a term. The CSV needs `term` and
 `definition` columns and can add `synonyms` (separated by `;`) and `owner`; a term already there is replaced.
 KPI owners, engineers and admins can edit it; changes are audited.
@@ -227,7 +236,7 @@ KPI owners, engineers and admins can edit it; changes are audited.
    example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
    to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it.
 
-More tools in Data quality:
+Under **More options** on each step of Data quality:
 
 - **One table**: draft or run rules for a single table, optionally redrafting rules it already has.
 - **Write a rule**: add a rule by hand (pick the table, column and kind of check). It goes to review like any
@@ -312,7 +321,7 @@ read in the session's time zone (UTC unless set).
 - the sum of each amount column, month by month (by the target's first date column), source against target;
 - the number of distinct business keys;
 - 25 sample rows, compared value by value with the source columns they come from.
-Sums may differ by 0.1% (Settings → Mapping & KPIs → Allowed difference in reconciled amounts). When duplicate keys were collapsed, the
+Sums may differ by 0.1% (Settings → Modules → Mapping and KPIs → Allowed difference in reconciled amounts). When duplicate keys were collapsed, the
 report shows how much they added up to, so a difference has an explanation. Anything out of tolerance fails
 the checks, and code that failed its checks can't be approved. You'll find the report under each table in
 **Approve and build**.
@@ -382,7 +391,7 @@ The engineer who approved a pipeline's code can't also promote it: a second engi
    (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
    review item page) certifies Gaia's recommended version under the KPI's name. If what Gaia found isn't
    a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
-3. **KPI library**: certified KPIs and anything still waiting for you. **Add a KPI by hand** covers one
+3. **KPI library** step: certified KPIs and anything still waiting for you. **Add a KPI by hand** covers one
    Gaia didn't find: pick the table, name it, write the calculation (an aggregate such as `SUM(AMT)`) and
    say what it means. Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner. Someone
    other than its author has to certify it, even when the author is the owner.
@@ -404,8 +413,8 @@ flags those changes for review.
 ## Governance
 
 Decides who can see which data. It's off until an admin turns it on, because it lets Gaia change access to your
-tables. Set it up in **Settings → Governance**: a schema for the mask functions (its own, not Gaia's), and the
-groups that see real values. Then give a security group the **security** role in **Settings → People & roles**.
+tables. Set it up in **Settings → Modules → Governance**: a schema for the mask functions (its own, not Gaia's), and the
+groups that see real values. Then give a security group the **security** role in **Settings → People → Roles**.
 
 1. **Choose who decides**: shows who approves, who sees real values, and what is still missing.
 2. **Find what's exposed**: Gaia looks for sensitive columns without a mask, groups that are too broad, and tables
@@ -441,8 +450,8 @@ Good to know:
 
 ## Running jobs
 
-The **Run** page starts any Gaia job now. Admins also see **Check audit log now** and **Archive now**. Jobs
-also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules**):
+The **Jobs** page starts any Gaia job now. You rarely need it. Admins also see **Check audit log now** and **Archive now**. Jobs
+also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules & alerts → Schedules**):
 
 | Job | When |
 |---|---|
@@ -466,7 +475,8 @@ and opens any column's meaning or rule for review.
 
 ## Settings
 
-Only admins see the **Settings** page. Every change is saved as a new version with a note, and each job
+Only admins see the **Settings** page. Gaia works with the defaults: most teams only ever use Tables, People and
+Modules. Every change is saved as a new version with a note, and each job
 uses it from its next run, with no redeploy.
 
 Anything Gaia can look up is a dropdown: model endpoints, catalogs and schemas, tables, secret scopes and keys,
@@ -476,25 +486,27 @@ it's on: turn on BI tools to see Power BI and Tableau, and turn on Power BI to s
 
 | Tab | What it controls |
 |---|---|
-| Scope | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
-| Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. **Table descriptions**: whether the AI drafts them, whether approved ones are written as the table comment, and whether Gaia may replace a comment it didn't write (off by default). |
-| AI models | Chat and embedding endpoints, with **Test connection** (it tests the app's access; jobs use the grants), the AI budget per run and per month, columns per model call, and the cost per 1,000 tokens. **Profiling**: how many rows and top values Gaia profiles. |
-| Privacy & audit | Whether sample values go to the model, how many, which platform tags mean personal data, and the group that may read Gaia's copies of personal data. **Masking** is always on; to see real values for a while, turn it off with a reason and a length (up to the limit set here). A banner shows on every page until it turns back on by itself, or you turn it back on. **Audit**: legal hold, history kept, when a job counts as stuck, the auditor group, principals allowed to write audit tables directly, and where item checks start (these last two need a note, are announced on the review webhook and are listed in the next audit check). **App logs**: how much Gaia logs. **Keep Delta history longer**: SQL to copy. Every step is in the audit log. |
-| Quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
-| Mapping & KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, sample rows and reconciliation tolerance, one metric view per fact table or subject area, the view name, BI names that differ from table names, and the BI tools Gaia reads. |
-| Pipelines | How code reaches production (pull request or Gaia), the Git repository and its token, dev and production schemas, the service principals runs use, schedule, time zone, what happens to rows that break an error rule, how long quarantined rows are kept, file drops and sources not in Unity Catalog yet, and the monthly cost alert. |
-| Governance | How sensitive columns are protected (a mask, or a tag your own policies look for), where mask functions are kept, which groups see real values, which groups are too broad, who should own which tables, and whether Gaia's jobs see real values. Needs a note. |
-| Schedules | When each Gaia job runs (daily, weekly or a Quartz expression, with a time zone; publishing every N minutes), and pausing one. Saving starts a small job that applies it; jobs of a module that's off stay paused. |
-| Notifications | Teams or Slack webhooks, and who gets an email when a Gaia job fails. **Set value…** next to a secret field sends the value straight to Databricks secrets (scope `gaia`); Gaia keeps only the reference and never shows the value again. Then press Save on the card. |
-| Business owners | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |
-| People & roles | Who is an admin, engineer, owner or security approver, and for which tables. Domain stewards get the owner role for their domain automatically. |
-| Modules | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off. Pipelines needs Mapping; Mapping, KPIs, Pipelines and Governance need their schema set first. Removing asks you to type the module name and pauses its jobs; deleting its tables too asks for `purge <module>`. A module with an update waiting shows **Apply update**. |
-| Updates | Which version is installed, which is deployed, and the pending changes. After whoever installed Gaia deploys new code (`make upgrade`), **Apply update** runs Core's setup, then the modules'. **Run setup again** repairs a module. It shows the last Core setup run and whether it finished; when an update changes audit tables kept in a separate audit schema, it says an audit admin must run `gaia-core-setup` from Databricks Jobs. Admins also see a note on Home when an update is waiting. |
-| Grants | The grant script for the current scope, to copy or download, with **Include REVOKEs** (reads the current grants; if Gaia can't see them all, it says so and lists none), **Open SQL editor**, and links to the model endpoints and warehouse. Gaia runs nothing itself. |
-| History | Who changed what and when, what each version changed, and one-click revert to any version. |
+| **Tables** | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for grants until a discovery run can read it. |
+| **People** → Roles | Who is an admin, engineer, owner or security approver, and for which tables. Domain stewards get the owner role for their domain automatically. |
+| **People** → Business owners | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |
+| **AI & privacy** → Models and budget | Chat and embedding endpoints, with **Test connection** (it tests the app's access; jobs use the grants), the AI budget per run and per month, columns per model call, and the cost per 1,000 tokens. |
+| **AI & privacy** → Privacy | Whether sample values go to the model, how many, which platform tags mean personal data, and the group that may read Gaia's copies of personal data. **Masking** is always on; to see real values for a while, turn it off with a reason and a length (up to the limit set here). A banner shows on every page until it turns back on by itself, or you turn it back on. |
+| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off. Pipelines needs Mapping; Mapping, KPIs, Pipelines and Governance need their schema set first. Removing asks you to type the module name and pauses its jobs; deleting its tables too asks for `purge <module>`. A module with an update waiting shows **Apply update**. Each module's own settings are below: |
+| Modules → Data quality | Anomaly sensitivity, when a draft rule is flagged, and how the health score is weighted. |
+| Modules → Mapping and KPIs | Where mapped tables and metric views are written, how mapping candidates are scored, sample rows and reconciliation tolerance, one metric view per fact table or subject area, the view name, BI names that differ from table names, and the BI tools Gaia reads. |
+| Modules → Pipelines | How code reaches production (pull request or Gaia), the Git repository and its token, dev and production schemas, the service principals runs use, schedule, time zone, what happens to rows that break an error rule, how long quarantined rows are kept, file drops and sources not in Unity Catalog yet, and the monthly cost alert. |
+| Modules → Governance | How sensitive columns are protected (a mask, or a tag your own policies look for), where mask functions are kept, which groups see real values, which groups are too broad, who should own which tables, and whether Gaia's jobs see real values. Needs a note. |
+| **Schedules & alerts** → Schedules | When each Gaia job runs (daily, weekly or a Quartz expression, with a time zone; publishing every N minutes), and pausing one. Saving starts a small job that applies it; jobs of a module that's off stay paused. |
+| **Schedules & alerts** → Alerts | Teams or Slack webhooks, and who gets an email when a Gaia job fails. **Set value…** next to a secret field sends the value straight to Databricks secrets (scope `gaia`); Gaia keeps only the reference and never shows the value again. Then press Save on the card. |
+| **Advanced** → Updates | Which version is installed, which is deployed, and the pending changes. After whoever installed Gaia deploys new code (`make upgrade`), **Apply update** runs Core's setup, then the modules'. **Run setup again** repairs a module. It shows the last Core setup run and whether it finished; when an update changes audit tables kept in a separate audit schema, it says an audit admin must run `gaia-core-setup` from Databricks Jobs. Admins also see a note on Home when an update is waiting. |
+| **Advanced** → Grants | The grant script for the current scope, to copy or download, with **Include REVOKEs** (reads the current grants; if Gaia can't see them all, it says so and lists none), **Open SQL editor**, and links to the model endpoints and warehouse. Gaia runs nothing itself. |
+| **Advanced** → Review & publishing | Confidence thresholds, when to send to owners, the catalog comment format, governed mode. **Table descriptions**: whether the AI drafts them, whether approved ones are written as the table comment, and whether Gaia may replace a comment it didn't write (off by default). |
+| **Advanced** → Reading data | How many days of query history and lineage Gaia reads, and from which table. **Profiling**: how many rows and top values Gaia profiles. |
+| **Advanced** → Audit & logs | **Audit**: legal hold, history kept, when a job counts as stuck, the auditor group, principals allowed to write audit tables directly, and where item checks start (these last two need a note, are announced on the review webhook and are listed in the next audit check). **App logs**: how much Gaia logs. **Keep Delta history longer**: SQL to copy. Every step is in the audit log. |
+| **Advanced** → History | Who changed what and when, what each version changed, and one-click revert to any version. |
 
 Gaia's own catalog and schema are set at deploy time, because the app needs them to start. They're shown
-under **Modules**, read only. **Reset to defaults** goes back to the install values. Every change is in the
+under **Modules → Set when Gaia was installed**, read only. **Reset to defaults** goes back to the install values. Every change is in the
 audit log.
 
 ## For auditors
@@ -533,7 +545,7 @@ Audit page, **Download everything** and the evidence pack. Each is recorded in t
 ## Questions
 
 - **I approved something but don't see it in Catalog Explorer.** Publishing takes a few minutes. Check
-  Home → Recent jobs for a failed publish job.
+  Home → Numbers and activity for a failed publish job.
 - **A button says the job couldn't start.** The module's job isn't deployed or the app isn't allowed to run
   it. Whoever installed Gaia runs `make upgrade` once.
 - **I don't see a screen.** It belongs to a module that isn't installed, or your role can't use it.

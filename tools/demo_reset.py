@@ -116,7 +116,7 @@ def reset_guard(sql: Any, state: str, cfg: Any) -> None:
     if hold:
         raise SystemExit(
             f"A legal hold is on for {state}, so the reset won't delete its history. An admin must turn the "
-            "legal hold off in Settings → Privacy & audit (with a reason) first."
+            "legal hold off in Settings → Advanced → Audit & logs (with a reason) first."
         )
 
 

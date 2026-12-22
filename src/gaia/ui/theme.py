@@ -140,8 +140,6 @@ CSS = f"""
   [data-testid="stColumn"]:nth-child(4) [data-testid="stMetricLabel"] p::before {{ background: {ORANGE}; }}
   [data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 16px; }}
   [data-testid="stSidebar"] {{ background: linear-gradient(180deg, #141414 0%, {NAVY} 55%, #231A3A 100%); }}
-  /* D-096: Review item stays a page (cards open it) but is not a menu entry */
-  [data-testid="stSidebarNavLinkContainer"]:has(a[href$="/review-item"]) {{ display: none; }}
   .stTabs [aria-selected="true"] {{ color: {PRIMARY} !important; }}
   .gaia-header {{ margin-bottom: 1.4rem; }}
   .gaia-eyebrow {{ color: {MUTED}; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.18em;
@@ -392,6 +390,12 @@ def command_css() -> str:
   .cc-mod.alert .cc-mstate {{ color: {PRIMARY}; }}
   .cc-mod.ok .cc-mstate {{ color: #15803D; }}
   .cc-mline {{ grid-column: 2 / 4; color: {MUTED}; font-size: .8rem; line-height: 1.35; }}
+  .need-title {{ color: {INK}; font-weight: 600; font-size: 1rem; line-height: 1.4; }}
+  .st-key-needs_you [class*="st-key-need_"]:not([class*="need_go"]) {{ border-top: 1px solid {BORDER}; padding-top: 14px; }}
+  .st-key-needs_you .cc-subhead {{ margin-bottom: 14px; }}
+  .cc-mods {{ grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }}
+  /* six modules: two even rows, not one tile left over */
+  @media (min-width: 901px) {{ .cc-mods:has(> :nth-child(6):last-child) {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
   .cc-next {{ font-size: 1.35rem; font-weight: 700; color: {INK}; margin: 4px 0 2px; }}
   .cc-feed {{ display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; padding: 8px 0;
     border-bottom: 1px solid {BORDER}; font-size: .88rem; }}

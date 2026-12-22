@@ -528,7 +528,7 @@ def git_ops(g: Gaia) -> GitOps:
         return cast(GitOps, g.extras["git_ops"])
     p = g.cfg.pipelines
     if not p.git_remote:
-        raise ReleaseError("No Git remote is configured (Settings → Pipelines → Git remote).")
+        raise ReleaseError("No Git remote is configured (Settings → Modules → Pipelines → Git remote).")
     if not p.git_token_secret:
         raise ReleaseError("Set Pipelines → Git token secret to a {{secrets/<scope>/<key>}} reference.")
     make = g.extras.get("make_git_ops")

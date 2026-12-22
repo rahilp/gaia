@@ -179,7 +179,7 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
             return f"{c.params['owner']} already owns it."
         return None
     if not c.params.get("tag"):
-        return "Set the tag your access policies look for first (Settings → Governance)."
+        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
     live = st.tags.get(str(c.column_name).lower(), {}).get(str(c.params["tag"]))
     if c.operation == "remove":
         return None if live is not None else "The column doesn't have this tag."
@@ -194,9 +194,9 @@ def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
             return "Gaia has no mask on this column."
         return None
     if not home:
-        return "Choose where mask functions are kept first (Settings → Governance)."
+        return "Choose where mask functions are kept first (Settings → Modules → Governance)."
     if not c.params.get("clear_groups"):
-        return "Choose which groups see real values first (Settings → Governance)."
+        return "Choose which groups see real values first (Settings → Modules → Governance)."
     if c.params.get("strategy") not in gov.strategies_for(st.column_type(c.column_name)):
         return f"This mask doesn't work on a {st.column_type(c.column_name)} column."
     if live is not None and live.function != c.function:
@@ -218,7 +218,7 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
             return "Gaia has no row filter on this table."
         return None
     if not g.cfg.governance.policy_schema:
-        return "Choose where filter functions are kept first (Settings → Governance)."
+        return "Choose where filter functions are kept first (Settings → Modules → Governance)."
     if not st.column(col):
         return f"The table has no column {col}."
     if not gov.filterable(st.column_type(col)):
