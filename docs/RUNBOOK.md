@@ -217,6 +217,10 @@ table that has a draft at or above "sure". To skip that, turn off "Have a second
 about" in Settings → Schedules before running setup. `review.auto_approve` stays off until an admin turns it on.
 What Gaia approved by itself: `SELECT * FROM gaia_audit_log WHERE action = 'auto_approve' ORDER BY event_at`.
 
+**A newer check (D-190).** Deploying a new version of the check needs no setup job. The next 15-minute pass starts
+`gaia-core-infer-meanings` once and asks again only about the drafts the older version doubted: one call per table
+that has one. Drafts it agreed with are not read again.
+
 ## Upgrading to keys and relationships (D-166)
 
 1. **Order.** Deploy the new code and run `gaia-core-setup` before the app takes traffic (core migration 0014 adds
