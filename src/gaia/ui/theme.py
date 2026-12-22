@@ -394,6 +394,8 @@ def command_css() -> str:
   .st-key-needs_you [class*="st-key-need_"]:not([class*="need_go"]) {{ border-top: 1px solid {BORDER}; padding-top: 14px; }}
   .st-key-needs_you .cc-subhead {{ margin-bottom: 14px; }}
   .cc-mods {{ grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }}
+  /* six modules: two even rows, not one tile left over */
+  @media (min-width: 901px) {{ .cc-mods:has(> :nth-child(6):last-child) {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
   .cc-next {{ font-size: 1.35rem; font-weight: 700; color: {INK}; margin: 4px 0 2px; }}
   .cc-feed {{ display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; padding: 8px 0;
     border-bottom: 1px solid {BORDER}; font-size: .88rem; }}
