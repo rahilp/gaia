@@ -695,13 +695,21 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
         return
     if m.read_only():
         return
-    if status == "needs_owner":
+    failed = art.get("validation_status") != "passed"  # the writer never builds code whose checks failed
+    if failed:
         who = art.get("assigned_to") or "the table's owner"
-        meta(f"A check failed, so {e(str(who))} decides.")
-    read = st.checkbox("I have read the code", key=f"build_read_{aid}")
+        meta(
+            f"A check failed, so Gaia can't build this table. {e(str(who))} decides what to change: "
+            "fix the mappings and generate the code again, or send it back with a note."
+        )
+    read = st.checkbox("I have read the code", key=f"build_read_{aid}", disabled=failed)
     if (
         st.button(
-            "Approve and build", key=f"build_ok_{aid}", type="primary", width="stretch", disabled=not read
+            "Approve and build",
+            key=f"build_ok_{aid}",
+            type="primary",
+            width="stretch",
+            disabled=failed or not read,
         )
         and ui._guard(m.approve, "map_artifact", aid) is not None
     ):

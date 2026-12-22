@@ -33,7 +33,7 @@ from gaia.services.semantics.metricview import (
     measure_name,
     view_ref,
 )
-from gaia.services.semantics.sql import SQLCheckError, check_measure, measure_value
+from gaia.services.semantics.sql import SQLCheckError, check_measure, embeddable, measure_value
 
 log = logging.getLogger(__name__)
 PURPOSE = "kpi_fix"
@@ -83,7 +83,7 @@ def _check(g: Gaia, kpi: Row, sql: str, dims: list[Any]) -> str | None:
     """Why this calculation can't be published, or None. No values from the data are in the answer."""
     asset = str(kpi["source_asset"])
     try:
-        check_measure(g, asset, sql)
+        sql = check_measure(g, asset, sql)
         trial = {
             **kpi,
             "expression_sql": sql,
@@ -153,7 +153,7 @@ def try_fix(g: Gaia, gateway: Gateway, kpi: Row) -> dict[str, Any]:
         if not resp.fixable or not resp.expression_sql:
             question = resp.question_for_owner or resp.rationale
             break
-        sql = resp.expression_sql.strip()
+        sql = embeddable(resp.expression_sql.strip())
         error = _check(g, kpi, sql, list(resp.dimensions))
         if error is None and runs and not _close(measure_value(g, asset, sql), certified):
             error = "it gives a different number than the certified calculation"

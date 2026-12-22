@@ -3,6 +3,8 @@
 Per asset: one aggregate pass computes every row rule's failure count, freshness ages and the monitor's
 column stats (null counts, approximate distinct counts). Dataset rules (unique, referential, custom
 dataset SQL) each run one small query. Failure samples are fetched only for failing rules and masked.
+When that pass fails because of one rule (it compiles but the data or the engine rejects it), the rules run
+in halves until the one at fault stands alone, so only that rule is reported as "could not run".
 """
 
 from __future__ import annotations
@@ -72,6 +74,12 @@ class AssetEvaluation:
     fixes: int = 0  # tested suggestions made for what failed (D-189)
 
 
+def _halves(group: list[int]) -> list[list[int]]:
+    """``group`` in two parts (one when it has a single member, none when it is empty)."""
+    half = (len(group) + 1) // 2
+    return [g for g in (group[half:], group[:half]) if g]
+
+
 def _tolerance(spec: RuleSpec) -> float:
     t = spec.params.get("tolerance", 0)
     return float(t) if isinstance(t, int | float) else 0.0
@@ -119,26 +127,60 @@ def evaluate_asset(
         compiled.append((r, c))
 
     # --- one pass: row rules + freshness ages + monitor stats ----------------------------------------
-    exprs = ["COUNT(*) AS __n"]
+    base = ["COUNT(*) AS __n"]
+    per_rule: dict[int, str] = {}
     for i, (_, c) in enumerate(compiled):
         if c.kind == "row":
-            exprs.append(f"SUM(CASE WHEN {c.fail_expr} THEN 1 ELSE 0 END) AS r{i}")
+            per_rule[i] = f"SUM(CASE WHEN {c.fail_expr} THEN 1 ELSE 0 END) AS r{i}"
         elif c.kind == "freshness":
-            exprs.append(f"{c.age_expr} AS a{i}")
+            per_rule[i] = f"{c.age_expr} AS a{i}"
     if with_stats:
         for j, col in enumerate(schema.columns):
             q = _q(col.name)
-            exprs.append(f"SUM(CASE WHEN {q} IS NULL THEN 1 ELSE 0 END) AS sn{j}")
+            base.append(f"SUM(CASE WHEN {q} IS NULL THEN 1 ELSE 0 END) AS sn{j}")
             if not col.data_type.lower().startswith(("array", "map", "struct", "binary")):
-                exprs.append(f"approx_count_distinct({q}) AS sd{j}")
-    agg = engine.sql(f"SELECT {ROW_PASS_TAG} {', '.join(exprs)} FROM {table}")[0]
-    queries += 1
+                base.append(f"approx_count_distinct({q}) AS sd{j}")
+
+    def one_pass(parts: list[str]) -> dict[str, Any]:
+        return engine.sql(f"SELECT {ROW_PASS_TAG} {', '.join(parts)} FROM {table}")[0]
+
+    row_passes = 1
+    broken: dict[int, str] = {}
+    try:
+        agg = one_pass([*base, *per_rule.values()])
+    except Exception as whole:
+        # A rule that compiles can still fail on the data (a pattern the engine rejects, text that isn't a
+        # number). It must not take the table's other rules and its score with it. The table's own numbers
+        # run first: if the table can't be read that raises again and nothing else is tried. Then the rules
+        # run in halves until each one at fault stands alone. Only this path costs more than one pass.
+        log.warning(
+            "the checks on %s failed as one query; finding the rule at fault: %s",
+            asset.asset_id,
+            scrub_error(whole, 300),
+        )
+        agg = one_pass(base)
+        row_passes += 1
+        pending = _halves(list(per_rule))
+        while pending:
+            group = pending.pop()
+            row_passes += 1
+            try:
+                agg.update(one_pass([per_rule[i] for i in group]))
+            except Exception as e:
+                if len(group) > 1:
+                    pending += _halves(group)
+                    continue
+                broken[group[0]] = scrub_error(e, 500)  # platform errors can quote row values (D-121)
+                log.warning("rule %s failed to run: %s", compiled[group[0]][0].rule_id, broken[group[0]])
+    queries += row_passes
     n = int(agg["__n"] or 0)
 
     for i, (r, c) in enumerate(compiled):
         res = results[r.rule_id]
         try:
-            if c.kind == "row":
+            if i in broken:
+                res.error = broken[i]
+            elif c.kind == "row":
                 res.rows_checked = n
                 res.rows_failed = int(agg.get(f"r{i}") or 0)
             elif c.kind == "freshness":
@@ -188,7 +230,7 @@ def evaluate_asset(
             if agg.get(f"sd{j}") is not None:
                 stats[f"distinct:{col.name}"] = float(agg[f"sd{j}"])
     snapshot = {c.name: c.data_type for c in schema.columns}
-    return AssetEvaluation(asset.asset_id, n, list(results.values()), stats, snapshot, queries, 1)
+    return AssetEvaluation(asset.asset_id, n, list(results.values()), stats, snapshot, queries, row_passes)
 
 
 # --- persistence -------------------------------------------------------------------------------------

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import sqlglot
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
 
 from gaia.domain.assets import AssetRef
+from gaia.services import sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 
@@ -29,13 +28,27 @@ def measure_columns(g: Gaia, asset: str) -> set[str]:
     return {c.name for c in g.collector.describe(AssetRef.parse(asset)).columns}
 
 
-def check_measure(g: Gaia, asset: str, sql: str) -> str:
-    """Parse, check columns and aggregation, then run it once over the table. Returns the SQL unqualified."""
+embeddable = sqlsafe.embeddable
+
+
+def check_expr(g: Gaia, asset: str, sql: str, columns: set[str] | None = None) -> str:
+    """``sql`` as one expression over the table's own columns: no subquery, statement or function that reaches
+    outside the data. Returns the text to store and run (unqualified, comments removed)."""
     try:
-        tree = sqlglot.parse_one(sql, dialect="databricks")
-    except SqlglotError as e:
-        raise SQLCheckError(f"doesn't parse: {str(e).splitlines()[0]}") from e
-    if tree is None or not any(True for _ in tree.find_all(exp.AggFunc)):
+        qualify_expr(sql, {"source": columns if columns is not None else measure_columns(g, asset)})
+        return sqlsafe.render(sqlsafe.parse_one(sql))
+    except (ExprError, sqlsafe.UnsafeSQL) as e:
+        raise SQLCheckError(str(e)) from e
+
+
+def check_measure(g: Gaia, asset: str, sql: str) -> str:
+    """Parse, check columns and aggregation, then run it once over the table. Returns the SQL unqualified:
+    as given, or without its comments when it had any (``embeddable``)."""
+    try:
+        tree = sqlsafe.parse_one(sql)
+    except sqlsafe.UnsafeSQL as e:
+        raise SQLCheckError(str(e)) from e
+    if not any(True for _ in tree.find_all(exp.AggFunc)):
         raise SQLCheckError("a KPI must be an aggregate (SUM, COUNT, AVG ...)")
     try:
         qualified, _ = qualify_expr(sql, {"source": measure_columns(g, asset)})
@@ -45,9 +58,22 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
         g.engine.sql(f"SELECT {qualified} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source")
     except Exception as e:
         raise SQLCheckError(str(e).splitlines()[0][:200]) from e
-    return sql
+    try:  # the stored text goes into the metric view as it is written, so it is checked as written too
+        return sqlsafe.checked_expression(sql)
+    except sqlsafe.UnsafeSQL as e:
+        raise SQLCheckError(str(e)) from e
 
 
 def measure_value(g: Gaia, asset: str, sql: str) -> Any:
-    rows = g.engine.sql(f"SELECT {sql} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source")
+    """The measure's value over the whole table. ``sql`` is a stored formula, and one can reach the store
+    without ``check_measure`` (an edit made while approving, a change copied from the platform), so it is
+    checked again here and what runs is the checked expression."""
+    try:
+        tree = sqlsafe.parse_one(sql)
+        sqlsafe.check_expression(tree)
+    except sqlsafe.UnsafeSQL as e:
+        raise SQLCheckError(str(e)) from e
+    rows = g.engine.sql(
+        f"SELECT {sqlsafe.render(tree)} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source"
+    )
     return rows[0]["v"] if rows else None

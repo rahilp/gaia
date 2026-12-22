@@ -910,10 +910,17 @@ def sensitive_setting_notices(store: StateStore) -> list[Finding]:
 
 
 def admin_principals(store: StateStore, admin_group: str = "") -> set[str]:
-    """Lower-cased users and groups that hold the admin role (gaia_roles), plus ``audit.admin_group``."""
+    """Lower-cased users and groups that hold the admin role on every table (gaia_roles), plus
+    ``audit.admin_group``. An admin of some tables only can't accept a finding about the whole log."""
+    from gaia.services.roles import everywhere
+
     out = {admin_group.strip().lower()} if admin_group.strip() else set()
     if store.table_exists("gaia_roles"):
-        out |= {str(r["principal"]).lower() for r in store.select("gaia_roles", {"role": "admin"})}
+        out |= {
+            str(r["principal"]).lower()
+            for r in store.select("gaia_roles", {"role": "admin"})
+            if everywhere(r.get("scope_pattern"))
+        }
     return out
 
 

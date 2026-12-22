@@ -23,7 +23,7 @@ from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.platform_writes import platform_write
 
@@ -81,7 +81,18 @@ def _id(*parts: str) -> str:
 
 def _name(asset_id: str) -> str:
     a = AssetRef.parse(asset_id)
-    return f"`{a.catalog}`.`{a.schema_}`.`{a.table}`"
+    return ".".join("`" + p.replace("`", "``") + "`" for p in (a.catalog, a.schema_, a.table))
+
+
+def _runs(sql: Any) -> bool:
+    """``sql`` is one safe expression as it is written (services/sqlsafe). Genie runs a benchmark's SQL as
+    whoever runs Gaia's jobs and an example's SQL as whoever asks, so text that was stored before Gaia
+    checked what a formula may call, or changed in the table since, is left out of the space (D-194)."""
+    try:
+        sqlsafe.check_as_written(str(sql))
+    except sqlsafe.UnsafeSQL:
+        return False
+    return True
 
 
 def _lines(text: str) -> list[str]:
@@ -114,6 +125,11 @@ def build(g: Gaia) -> Built | None:
     for r in _current(g, "gaia_column_meanings"):
         meanings.setdefault(str(r["asset_id"]), []).append(r)
     kpis = [k for k in _current(g, "gaia_kpis") if k.get("expression_sql") and k.get("source_asset")]
+    safe = [k for k in kpis if _runs(k["expression_sql"])]
+    if len(safe) != len(kpis):
+        unsafe = sorted(str(k["name"]) for k in kpis if k not in safe)
+        log.warning("left out of the Genie space, their formulas don't pass Gaia's SQL check: %s", unsafe)
+        kpis = safe
     kpi_tables = {str(k["source_asset"]) for k in kpis}
     keys = [k for k in _current(g, "gaia_table_keys", kind="foreign") if k.get("ref_asset")]
     linked = {str(k["asset_id"]) for k in keys} | {str(k["ref_asset"]) for k in keys}
@@ -165,8 +181,8 @@ def build(g: Gaia) -> Built | None:
         benchmarks.append(_benchmark(str(k["kpi_id"]), f"What is our {name.lower()}?", sql))
         dims = [d for d in items.loads(k.get("dimensions_json"), []) or [] if isinstance(d, dict)]
         for d in dims[:1]:
-            if not (d.get("name") and d.get("expr")):
-                continue
+            if not (d.get("name") and d.get("expr") and _runs(d["expr"])):
+                continue  # a name with a note, or text that isn't one safe expression
             by = (
                 f"SELECT {d['expr']} AS `{_measure(str(d['name']))}`, {k['expression_sql']} AS "
                 f"`{_measure(name)}`\nFROM {_name(src)}\nGROUP BY 1\nORDER BY 1"

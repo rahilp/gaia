@@ -89,8 +89,10 @@ def _dax_scalar(text: str, tables: set[str]) -> str:
         return f"`{m.group(3)}`"
 
     s = _DAX_COL.sub(col, text)
-    s = re.sub(
-        r'"((?:[^"]|"")*)"', lambda m: "'" + m.group(1).replace('""', '"').replace("'", "\\'") + "'", s
+    s = re.sub(  # DAX has no backslash escape; Spark does, so a backslash is doubled to stay a backslash
+        r'"((?:[^"]|"")*)"',
+        lambda m: "'" + m.group(1).replace('""', '"').replace("\\", "\\\\").replace("'", "\\'") + "'",
+        s,
     )
     s = s.replace("&&", " AND ").replace("||", " OR ")
     s = re.sub(r"\bIN\s*\{([^}]*)\}", lambda m: f"IN ({m.group(1)})", s, flags=re.I)

@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 from gaia.domain.pipelines import REF, Dataset, Expectation, PipelineSpec
+from gaia.services.sqlsafe import text_literal as _lit
 
 ON_VIOLATION = {
     "warn": "",
@@ -14,10 +15,6 @@ ON_VIOLATION = {
     "quarantine": " ON VIOLATION DROP ROW",
     "fail": " ON VIOLATION FAIL UPDATE",
 }
-
-
-def _lit(s: str) -> str:
-    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _q(name: str) -> str:

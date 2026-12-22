@@ -23,6 +23,12 @@ END = ("revoke", "config_remove")
 CONFIG_REASON = "gaia.yaml roles"
 
 
+def everywhere(scope: Any) -> bool:
+    """Whether a role's ``scope_pattern`` names every table: ``*``, ``*.*`` or ``*.*.*`` (blank means ``*``)."""
+    parts = (str(scope or "*").strip() or "*").split(".")
+    return len(parts) <= 3 and all(p and set(p) == {"*"} for p in parts)
+
+
 def _key(principal: Any, role: Any, scope: Any) -> tuple[str, str, str]:
     return (str(principal or "").strip().lower(), str(role or "").lower(), str(scope or "*").strip().lower())
 

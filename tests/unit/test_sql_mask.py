@@ -63,6 +63,51 @@ def test_unparsable_uses_regex_fallback() -> None:
     assert "John Smith" not in out and "1234567" not in out and "'<masked>'" in out
 
 
+@pytest.mark.parametrize(
+    ("sql", "gone"),
+    [
+        ("SELECT 1 FROM t WHERE sts = 'A' -- asked by John Smith, SSN 123-45-6789", "John Smith"),
+        ("SELECT /* ticket for jane@x.com */ 1 FROM t WHERE sts = 'A'", "jane@x.com"),
+        ("SELECT 1 FROM t /* member M000123\n called twice */ WHERE sts = 'A'", "M000123"),
+    ],
+)
+def test_comments_are_removed(sql: str, gone: str) -> None:
+    # people paste names and ticket text into comments; nothing downstream needs them
+    out = m(sql)
+    assert gone not in out and "--" not in out and "/*" not in out and "sts = 'A'" in out
+
+
+def test_a_hint_is_not_a_comment() -> None:
+    sql = "SELECT /*+ BROADCAST(t) */ 1 FROM t WHERE sts = 'A'"
+    assert m(sql) == sql
+    assert m("SELECT '--not a comment' AS c FROM t WHERE sts = 'A'").endswith("WHERE sts = 'A'")
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "r'Smith'",  # raw
+        "N'Smith'",  # national
+        "X'DEADBEEF01'",  # hex
+        "U&'Smith'",  # unicode
+        "$$Smith$$",  # dollar quoted
+        '"Smith"',  # Spark reads double quotes as text
+    ],
+)
+def test_every_way_to_write_text_is_masked(literal: str) -> None:
+    out = m(f"SELECT 1 FROM t WHERE lst_nm = {literal}")
+    assert out == "SELECT 1 FROM t WHERE lst_nm = '<masked>'"
+
+
+def test_fallback_masks_comments_and_every_kind_of_string() -> None:
+    out = m("SELEKT broken ( 'John Smith' -- call 555-123-4567\n /* jane@x.com */ $$Jane Doe$$ 123456789")
+    for gone in ("John Smith", "555-123-4567", "jane@x.com", "Jane Doe", "123456789"):
+        assert gone not in out
+    # a quote inside a comment does not start a string that swallows the rest
+    out = m("SELEKT broken -- it's fine\n WHERE nm = 'Jane Doe' AND sts = 'A'")
+    assert "Jane Doe" not in out and "it's" not in out and "sts = 'A'" in out
+
+
 def test_callback_marks_tagged_column() -> None:
     sql = "SELECT 1 FROM t WHERE GENDER_CD = 'F'"
     assert m(sql) == sql

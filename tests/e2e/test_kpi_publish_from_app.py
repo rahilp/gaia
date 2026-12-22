@@ -89,7 +89,8 @@ def test_model_dimension_notes_resolve_and_junk_is_dropped(kg) -> None:
     )
     exprs = [d["expr"] for d in dims]
     assert exprs[0] == "C_O_D" and "not a column at all" not in exprs
-    assert "DATE_TRUNC('month', C_O_D)" in exprs and exprs.count("C_O_D") == 1
+    # an expression is stored as the SQL check writes it (the unit in capitals), which is what runs (D-194)
+    assert "DATE_TRUNC('MONTH', C_O_D)" in exprs and exprs.count("C_O_D") == 1
 
 
 def test_a_kpi_that_failed_to_publish_can_be_fixed_or_removed(kg) -> None:

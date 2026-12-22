@@ -146,7 +146,7 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
 
 `git pull && make upgrade` (D-154) is the one routine command-line step after install. It does the order below
 for every release: deploy every bundle, Core setup, the setup of each module that is on, then
-`bundle run gaia_app` (the app on the new code), a smoke check and a report. It pauses only if the grant script has new lines (the after-setup archive volume grants are not re-asked). It renders gaia.yaml from the committed template and the saved answers, and keeps a legal hold, `allow_masking_off: false` and extra roles set there by hand. Before `git pull`, run `git checkout -- platforms/databricks/config/gaia.yaml`. The
+`bundle run gaia_app` (the app on the new code), a smoke check and a report. It pauses only if the grant script has new lines (the after-setup archive volume grants are not re-asked). It renders gaia.yaml from the committed template and the saved answers, and keeps a legal hold, `allow_masking_off: false`, extra roles and `sql.extra_functions` set there by hand. Before `git pull`, run `git checkout -- platforms/databricks/config/gaia.yaml`. The
 release notes below say what each upgrade changes and what to check. Afterwards, Settings → Updates shows whether
 anything is still pending (for example if the upgrade couldn't read which modules are on); **Apply update** runs the
 setup jobs from the app.
@@ -186,6 +186,33 @@ setup jobs from the app.
    action LIKE 'platform:%' ORDER BY event_at`.
 8. **To verify on a workspace.** The `DESCRIBE HISTORY` reads behind mapping write versions and drift attribution
    (D-130, D-137), and that the staging metric view `<view>__gaia_check` can be created next to the live one.
+
+## Upgrading to the SQL check (D-194)
+
+Deploy the new code. There is no migration. From then on, SQL that a model drafted or a person typed (a mapping
+expression, a row filter, a join condition, a quality rule's condition or query, a KPI's formula, a target
+column's default) passes only if it is one expression made of Spark's built-in functions; D-194 lists what is
+refused. Gaia says why in plain words wherever it refuses something.
+
+- **Your own functions.** A function someone created can run any code as the app or the job, so none is
+  allowed until you name it. In `gaia.yaml`:
+  `sql: { extra_functions: [main.shared.fiscal_week] }` (its full name), then deploy. A built-in that a newer
+  runtime adds is allowed the same way, by its short name. The list is kept by `make upgrade`, can't be changed
+  in the app, and can't allow a function Gaia refuses for what it does (`secret`, `ai_query`, `read_files` ...).
+- **Work approved before the upgrade** is not changed, and is checked when it is next used:
+  - a mapping expression, filter or join condition that no longer passes stops its project's code from being
+    generated, with the reason; change the item (it is reviewed again) or allow the function;
+  - a quality rule that no longer passes is reported as a rule that couldn't run, and the table's other rules
+    still run;
+  - a KPI formula that no longer passes stops its metric view from being published (`publish_error` on the KPI
+    says which formula) and is left out of the Genie space.
+- **`${`** in any SQL text is refused, because Spark would put a setting's value there. Write `'$' || '{'` for
+  the two characters. On compute where Gaia can't turn that off, a statement that holds `${` is not run and the
+  error says so.
+- **Generated code** can no longer be edited while approving. Change what it is built from and Gaia writes it
+  again.
+- **Roles given for some tables** (`roles` with a scope) now count for those tables only. Someone who used the
+  audit pages or another page that covers every table through such a role needs the role without a scope.
 
 ## Upgrading to fix suggestions (D-189)
 

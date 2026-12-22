@@ -34,6 +34,7 @@ from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qu
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
+from gaia.services.sqlsafe import comment_text, text_literal
 
 log = logging.getLogger(__name__)
 RN = "_gaia_rn"
@@ -79,7 +80,7 @@ def artifact_id(project: Project) -> str:
 
 
 def _sql_str(s: str | None) -> str:
-    return "'" + (s or "").replace("\\", "\\\\").replace("'", "\\'") + "'"
+    return text_literal(s or "")
 
 
 def _current(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
@@ -247,7 +248,10 @@ def branch_plan(
         return [f"joins: {e or 'no approved join path'}"]
     keys = [c.name for c in model.business_keys]
     dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
-    frm = from_clause(g, project, driving, path)
+    try:
+        frm = from_clause(g, project, driving, path)
+    except ExprError as e:
+        return [f"joins: {e}"]
     conds = ([] if project.keep_null_keys else [f"{exprs[k]} IS NOT NULL" for k in keys]) + where
     if keys and not agg:
         key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
@@ -280,7 +284,7 @@ def branch_plan(
         None,
     )
     if union:
-        sel.append((f"'{project.branch}' AS _source_system", "source system of this branch"))
+        sel.append((f"{text_literal(project.branch)} AS _source_system", "source system of this branch"))
         sel.append(
             (
                 f"{colref(aliases[driving], ts) if ts and not group_by else 'CAST(NULL AS TIMESTAMP)'} AS _gaia_ts",
@@ -298,7 +302,7 @@ def branch_plan(
         )
     for i, (expr_sql, note) in enumerate(sel):
         comma = "," if i < len(sel) - 1 else ""
-        clean = " ".join((note or "").split())
+        clean = comment_text(note)
         lines.append(f"    {expr_sql}{comma}" + (f"  -- {clean}" if clean else ""))
     lines += ["  " + ln for ln in frm.splitlines()]
     if conds:
@@ -456,19 +460,33 @@ def write_statements(plan: Plan, mode: str) -> list[str]:
     return out
 
 
+def _py_string(sql: str) -> str:
+    """``sql`` on its own lines as a Python string that evaluates to exactly that text. A raw triple-quoted
+    string keeps the SQL readable and its backslashes as they are. What it can't hold: three double quotes in
+    a row (escaping them changes the SQL, or ends the string early after a backslash), a carriage return
+    (Python reads one in a file as a line feed) and a NUL. SQL with any of those is written as an ordinary
+    escaped string instead."""
+    text = f"\n{sql}\n"
+    plain = '"""' not in sql and "\r" not in sql and "\x00" not in sql
+    return f'r"""{text}"""' if plain else repr(text)
+
+
+def _one_line(text: Any) -> str:
+    """Free text for a ``#`` comment: a line break in a project name must not start a line of code."""
+    return " ".join(str(text or "").split())
+
+
 def notebook(plan: Plan, mode: str, approver_note: str = "") -> str:
     stmts = write_statements(plan, mode)
-    # raw strings: SQL literals carry backslash escapes that a plain Python string would eat
-    body = "\n\n".join(
-        f'spark.sql(r"""\n{s.replace(chr(34) * 3, chr(92) + chr(34) * 3)}\n""".replace("{BATCH}", batch_id))'
-        for s in stmts
-    )
+    body = "\n\n".join(f'spark.sql({_py_string(s)}.replace("{BATCH}", batch_id))' for s in stmts)
+    note = _one_line(approver_note)
     return (
         "# Databricks notebook source\n"
-        f"# GAIA generated: target {plan.target_object} from mapping project '{plan.project.name}'.\n"
+        f"# GAIA generated: target {_one_line(plan.target_object)} from mapping project "
+        f"'{_one_line(plan.project.name)}'.\n"
         "# Created only after this artifact is approved in GAIA. Do not edit by hand: change the mappings\n"
         "# in GAIA and regenerate, so the review trail stays complete.\n"
-        f"# Write mode: {mode}.{(' ' + approver_note) if approver_note else ''}\n\n"
+        f"# Write mode: {_one_line(mode)}.{(' ' + note) if note else ''}\n\n"
         "# COMMAND ----------\n\n"
         "import uuid\n\nbatch_id = str(uuid.uuid4())  # _batch_id of every row this run writes\n\n"
         f"{body}\n"
