@@ -111,7 +111,7 @@ and say what the auditor sees.
    runs the grants and starts the app. 20 to 30 minutes on Free Edition. It refuses while a legal hold is on,
    so never turn on **Legal hold** in a demo.
 3. **Open the app as an admin.** Check the sidebar shows your name and the `admin` pill.
-4. **Give the other two logins their roles** in **Settings → People → Roles → Grant a role** (a **Why** is
+4. **Give the other two logins their roles** in **Settings → Roles → Grant a role** (a **Why** is
    required; it goes in the audit log):
    - the second engineer: **Role** `engineer`, **Tables** `*`;
    - the auditor: **Role** `auditor`, **Tables** `*`. Pick a user with no other Gaia role who isn't in an
@@ -123,13 +123,13 @@ and say what the auditor sees.
    can grant both for you: add `ENGINEER=<second engineer>` and `AUDITOR=<auditor>` to `make demo-prep-dev`
    (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
    from this account." and the app opens on **Audit**.
-5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Advanced → Grants → Download grant
-   script** and run it if the scope changed. **Settings → AI & privacy → Test connection** must pass.
+5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
+   script** and run it if the scope changed. **Settings → Models and budget → Test the connection** must pass.
 6. **Settings → Modules → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
    `gaia_demo.curated` and `gaia_demo.curated_prod`). For **How code reaches production**, *No Git: Gaia
    deploys after approval* is simplest for a demo. Pick a pull request mode only if a demo Git repository
    is set up. Leave **A second engineer promotes to production** on, unless you present alone (2.1).
-7. **Settings → Advanced → Review & publishing → Publishing**: leave **Replace column comments someone else wrote** off.
+7. **Settings → Review and publishing → Publishing**: leave **Replace column comments someone else wrote** off.
    The demo data has one comment Gaia didn't write (`erp.loc.LOC_NM`, "Store name"), and Act 5 shows Gaia
    keeping it. Leave **Replace table comments Gaia didn't write** (under **Table descriptions**) off too.
 8. **Settings → People → Business owners**: check the three domains. Leave the **Members** domain out if you want
@@ -471,7 +471,7 @@ approve a table description that becomes the Unity Catalog table comment.
 "aha" on `DT1`.
 
 **Questions**
-- *Who can approve what?* Roles in **Settings → People → Roles**: admin, engineer, owner, per table, and a
+- *Who can approve what?* Roles in **Settings → Roles**: admin, engineer, owner, per table, and a
   read-only auditor. Owners only see items for their tables.
 - *Can someone approve their own AI draft in bulk?* Only engineers and admins get bulk approve, only
   above the confidence bar, and every approval is logged.
@@ -480,7 +480,7 @@ approve a table description that becomes the Unity Catalog table comment.
   `DT1` and the table comment in Catalog Explorer now or at the end of Act 5.
 - *We already wrote comments on some tables. Will GAIA overwrite them?* No. On first publish GAIA keeps a
   column or table comment it didn't write; the item stays approved in GAIA and the decision is logged. An
-  admin can allow replacing them in **Settings → Advanced → Review & publishing** (**Replace column comments someone
+  admin can allow replacing them in **Settings → Review and publishing** (**Replace column comments someone
   else wrote**; for tables, **Replace table comments Gaia didn't write**). Act 5 shows one kept.
 - *Does the model see table values for the description?* No: names, meanings, row counts, keys, lineage and
   null and unique ratios. No sample values, no min or max.
@@ -534,7 +534,7 @@ space sees them, and the one comment the customer wrote is untouched.
 - *Can we import our existing glossary?* Yes, **Import a CSV** (`term`, `definition`, optional `synonyms`
   and `owner`). Every import is audited with the definitions it replaced.
 - *Why didn't it replace "Store name"?* A comment someone else wrote is kept on first publish. An admin can
-  turn on **Replace column comments someone else wrote** in **Settings → Advanced → Review & publishing**.
+  turn on **Replace column comments someone else wrote** in **Settings → Review and publishing**.
 - *What if the owner is away?* Stewards can be a group, so work doesn't stop.
 
 **If it fails**
@@ -956,7 +956,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
 
 **Next steps to propose**
 1. Pick the pilot domain and its accountable owner.
-2. Workspace prerequisites: grants (from **Settings → Advanced → Grants**), model endpoints, query history access, and
+2. Workspace prerequisites: grants (from **Settings → Grants**), model endpoints, query history access, and
    who holds the admin and auditor roles.
 3. Install (about a day), then a weekly review rhythm with the stewards.
 4. Agree success measures: share of columns approved, rules running, time to a reconciled target, KPIs
@@ -1106,7 +1106,7 @@ $G app                               # http://localhost:8501
   engineer") or a stewards group (owner). This picker is for local demos only, and every row it writes is
   marked `local_unverified`.
 - For Act 11, as the admin grant `auditor` (**Tables** `*`) to a new name such as
-  `auditor@crunchyfit.example` in **Settings → People → Roles**, then pick it in **Principal**.
+  `auditor@crunchyfit.example` in **Settings → Roles**, then pick it in **Principal**.
 - Audit locally: `$G audit-verify` checks and seals (rows younger than 6 hours aren't sealed, so a fresh
   setup shows few or no seals), `$G audit archive --as gaia-admin@insightglobal.example` runs the daily
   archive, and `$G audit export --out .gaia/audit_export --as gaia-admin@insightglobal.example` writes every

@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
 from gaia.domain import audit_context
@@ -122,10 +122,10 @@ MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")
 
 # What a module needs set before it's turned on: (setting path, where it is in Settings).
 TARGET_SETTING = {
-    "mapping": ("mapping.target_schema", "Modules → Mapping and KPIs → Write mapped tables to"),
-    "semantics": ("semantics.metric_view_schema", "Modules → Mapping and KPIs → Publish metric views to"),
+    "mapping": ("mapping.target_schema", "Modules → Mapping → Write mapped tables to"),
+    "semantics": ("semantics.metric_view_schema", "Modules → KPIs → Publish metric views to"),
     "pipelines": ("pipelines.prod_schema", "Modules → Pipelines → Production tables go to"),
-    "governance": ("governance.policy_schema", "Modules → Governance → Keep mask functions in"),
+    "governance": ("governance.policy_schema", "Modules → Governance → Where mask functions live"),
 }
 
 
@@ -267,7 +267,7 @@ def publish_reason(error: str) -> str:
     if measure:
         return f"Databricks couldn't read the calculation for “{measure.group(1).replace('_', ' ')}” ({text}). Fix it below."
     if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
-        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Advanced → Grants."
+        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
     if error.startswith("metric view returns"):
         return f"The published view gives a different number than the certified calculation: {error}."
     return text[:300]
@@ -608,6 +608,8 @@ WRITE_ACTIONS = frozenset(
         "ask_to_release",
         "certify",
         "save_settings",
+        "save_settings_all",
+        "send_test_message",
         "reset_settings",
         "revert_settings",
         "save_scope",
@@ -664,6 +666,7 @@ READ_ACTIONS = frozenset(
         "secret_scope",
         "updates",
         "last_setup_run",
+        "last_module_action",
         "verify_archive",
         "asset",
         "assets",
@@ -758,6 +761,8 @@ READ_ACTIONS = frozenset(
         "screens",
         "settings",
         "settings_history",
+        "settings_changes",
+        "month_tokens",
         "setup_done",
         "steps",
         "table_columns",
@@ -2648,7 +2653,7 @@ class AppModel:
         if not schema:
             raise ValueError(
                 "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
-                "Settings → Modules → Mapping and KPIs → Write mapped tables to (catalog.schema, for example "
+                "Settings → Modules → Mapping → Write mapped tables to (catalog.schema, for example "
                 "main.gaia_targets)."
             )
         return f"{schema}.{target}" if target else f"{schema}.<target name>"
@@ -2809,7 +2814,7 @@ class AppModel:
                 {},
                 (
                     "Gaia doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
-                    "Settings → Modules → Mapping and KPIs → Publish metric views to (catalog.schema, for example "
+                    "Settings → Modules → KPIs → Publish metric views to (catalog.schema, for example "
                     "main.gaia_metrics)."
                 ),
             )
@@ -3231,7 +3236,10 @@ class AppModel:
                     f"{c['published']} published, {c['approved']} ready",
                 ),
                 Step(
-                    "sync", "Keep in sync", c["published"] > 0 and drift == 0, f"{drift} changed outside Gaia"
+                    "sync",
+                    "Keep in sync",
+                    c["published"] > 0 and drift == 0,
+                    f"{drift} changed outside Gaia" if drift else "",
                 ),
             ]
         if module == "quality":
@@ -3402,7 +3410,7 @@ class AppModel:
                     "watch",
                     "Keep in place",
                     c["published"] > 0 and c["approved"] == 0 and changed == 0,
-                    f"{c['published']} in place, {changed} changed outside Gaia",
+                    f"{c['published']} in place" + (f", {changed} changed outside Gaia" if changed else ""),
                 ),
             ]
         raise ValueError(f"unknown module {module}")
@@ -3570,6 +3578,83 @@ class AppModel:
             sender: Any = self.g.extras.get("sender")
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
         return True
+
+    def save_settings_all(self, changes: dict[str, dict[str, Any]], note: str = "") -> list[str]:
+        """One Save of a Settings page (D-176): every section is checked first, then each is saved."""
+        self._admin("save_settings")
+        settings_svc.check_all(self.g.store, self.base_cfg, changes, note)
+        for section, values in changes.items():
+            self.save_settings(section, values, note)
+        return sorted(changes)
+
+    def send_test_message(self, webhook: str) -> bool:
+        """Send one test message to ``webhook``: a saved secret's reference, or an address just typed."""
+        self._admin("send_test_message")
+        from gaia.services import notify
+
+        url = settings_svc.resolve_secret(self.g.runtime, webhook)
+        if not str(url or "").startswith("https://"):
+            raise ValueError("Enter the webhook's address first. It starts with https://.")
+        ok, sender = True, cast(Any, self.g.extras.get("sender"))
+        try:
+            notify.test_message(self.g, url, self.actor.name, sender=sender)
+        except Exception as e:  # the address is a secret: only the kind of failure is shown or logged
+            ok, why = False, type(e).__name__ + (f" {e.code}" if hasattr(e, "code") else "")
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="settings",
+            entity_id="webhook",
+            action="test_message",
+            after={"sent": ok},
+        )
+        if not ok:
+            raise ValueError(f"The test message didn't get through ({why}). Check the address.")
+        return True
+
+    def month_tokens(self) -> int:
+        """AI tokens used since the start of this month (UTC), the number the monthly budget counts."""
+        self._admin("month_tokens")
+        from gaia.llm.gateway import month_tokens_used
+
+        return int(month_tokens_used(self.g.store))
+
+    def settings_changes(self) -> list[dict[str, Any]]:
+        """One row per changed setting and per module turned on or off, newest first."""
+        self._admin("settings_history")
+        base = self.base_cfg
+        out: list[dict[str, Any]] = []
+        for r in settings_svc.history(self.g.store):
+            default = _dump(getattr(base, r["section"], None))
+            for c in r["changes"]:
+                out.append(
+                    {
+                        "at": str(r.get("updated_at") or ""),
+                        "who": r.get("updated_by"),
+                        "section": r["section"],
+                        "field": c["field"],
+                        "before": default.get(c["field"]) if c["before"] is None else c["before"],
+                        "after": default.get(c["field"]) if c["after"] is None else c["after"],
+                        "note": r.get("note") or "",
+                    }
+                )
+        for r in self.g.store.select("gaia_audit_log", {"entity_type": "module"}):
+            act = str(r.get("action") or "").split(" ")[0]
+            if act in ("install", "uninstall"):
+                on = act == "install"
+                out.append(
+                    {
+                        "at": str(r.get("event_at") or ""),
+                        "who": r.get("actor"),
+                        "section": "module",
+                        "field": r.get("entity_id"),
+                        "before": not on,
+                        "after": on,
+                        "note": r.get("reason") or "",
+                    }
+                )
+        return sorted(out, key=lambda x: x["at"], reverse=True)
 
     # -- Get started (D-157): what the installer no longer asks, an admin settles here -------------------
     def get_started(self) -> list[dict[str, Any]]:
@@ -3912,7 +3997,7 @@ class AppModel:
         if module not in MODULES:
             raise ValueError(
                 "only Quality, Mapping, Pipelines, KPIs and Governance are turned on or off here; Core updates "
-                "are in Settings → Advanced → Updates"
+                "are in Settings → Updates"
             )
         installed = items.installed_modules(self.g.store)
         if action == "install" and module == "pipelines" and "mapping" not in installed:
@@ -3979,7 +4064,7 @@ class AppModel:
         if not self._setup_admin():
             raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
         if self.setup_done():
-            raise ValueError("Gaia is already set up; updates are in Settings → Advanced → Updates")
+            raise ValueError("Gaia is already set up; updates are in Settings → Updates")
         run_id = self.g.runtime.trigger_job(CORE_SETUP_JOB)
         if not run_id:
             raise ValueError("The setup job isn't deployed. Whoever installed Gaia runs the installer again.")
@@ -4067,6 +4152,26 @@ class AppModel:
         status = getattr(self.g.runtime, "run_status", None)
         state = status(run_id) if callable(status) else None
         return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
+
+    def last_module_action(self, module: str) -> dict[str, Any] | None:
+        """The latest time ``module`` was turned on or off here, with its job's state when readable."""
+        self._admin("settings")
+        if not self.g.store.table_exists("gaia_audit_log"):
+            return None
+        for r in self.g.store.select(
+            "gaia_audit_log",
+            {"entity_type": "module", "entity_id": module},
+            order_by="event_at DESC",
+            limit=20,
+        ):
+            act = str(r.get("action") or "").split(" ")[0]
+            if act not in ("install", "uninstall"):
+                continue
+            run_id = str(json.loads(r.get("after_json") or "{}").get("run_id") or "")
+            status = getattr(self.g.runtime, "run_status", None)
+            state = status(run_id) if run_id and callable(status) else None
+            return {"action": act, "at": r.get("event_at"), "state": (state or {}).get("state", "started")}
+        return None
 
     def apply_update(self, module: str = "core", force: bool = False) -> str | None:
         """Run a module's setup job to apply the deployed code's migrations (core first)."""

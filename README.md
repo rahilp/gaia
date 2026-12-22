@@ -72,7 +72,7 @@ On Databricks: copy `platforms/databricks/config/install.example.yaml`, fill it 
 `make install-check ANSWERS=<file>` and `make install ANSWERS=<file>` (it pauses once for the customer's
 admin to run the grant file). It deploys Core, the app and every module, and runs Core setup. **Everything after
 install is in the app**: turning modules on, applying updates, secret values, job schedules, grants and the audit
-checks. The only command-line steps left are rare admin ones: deploying new code (`git pull && make upgrade`, then Settings → Advanced → Updates), moving jobs to a service principal, removing the bundles entirely, deleting an archive after 6 years, sealing without checking (expert use) and checking an archive kept outside a volume. The
+checks. The only command-line steps left are rare admin ones: deploying new code (`git pull && make upgrade`, then Settings → Updates), moving jobs to a service principal, removing the bundles entirely, deleting an archive after 6 years, sealing without checking (expert use) and checking an archive kept outside a volume. The
 [install guide](docs/INSTALL_DATABRICKS.md) has the decision checklist, what the admin runs, upgrades and
 troubleshooting.
 

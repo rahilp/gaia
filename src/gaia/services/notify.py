@@ -119,6 +119,14 @@ def settings_notice(
         return False
 
 
+def test_message(g: Gaia, url: str, who: str, *, sender: Sender | None = None) -> None:
+    """One message that shows a webhook works. Raises when it can't be sent."""
+    text = f"GAIA: this is a test from {who}. Messages from GAIA will arrive here."
+    if g.cfg.databricks.app_url:
+        text += f"\nOpen GAIA: {g.cfg.databricks.app_url.rstrip('/')}"
+    (sender or post_json)(url, {"text": text})
+
+
 def release_ask(g: Gaia, pipeline: str, who: str, note: str, *, sender: Sender | None = None) -> bool:
     """An engineer asks a second one to deploy a pipeline (D-179), to the review webhook."""
     url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)

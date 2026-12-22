@@ -94,7 +94,7 @@ Admins set these in **Settings → People → Business owners**. Decisions that 
 stewards, and the review page shows the accountable owner. If the owner agreed by email or in a meeting, the
 steward ticks **"<owner> agreed outside Gaia"**, says how (email, meeting, chat, phone, document) and where the
 evidence is, then approves. The approval records who agreed, the method and the evidence, and it is listed under
-**Settings → Advanced → Audit & logs → Approval exceptions**, with admin decisions made for an owner. One person can't
+**Settings → Audit and logs → Approval exceptions**, with admin decisions made for an owner. One person can't
 give both approvals of a two-person decision (a business rule's statement and SQL, a breaking pipeline change's
 impact and code, a full refresh's owner and engineer approvals).
 A table with no domain goes to its catalog owner, then to the Gaia admin.
@@ -186,7 +186,7 @@ Once approved, Gaia adds the key in Unity Catalog, where Catalog Explorer and Ge
 does not stop repeated values. A key someone else declared is never replaced. Retiring a published key removes it
 and lets the columns be blank again if Gaia was the one that changed that.
 
-An admin can turn off the proposals, or the writing to Unity Catalog, in **Settings → Advanced → Review & publishing → Keys and
+An admin can turn off the proposals, or the writing to Unity Catalog, in **Settings → Review and publishing → Keys and
 relationships**.
 
 ## Reviewing one item
@@ -414,7 +414,7 @@ flags those changes for review.
 
 Decides who can see which data. It's off until an admin turns it on, because it lets Gaia change access to your
 tables. Set it up in **Settings → Modules → Governance**: a schema for the mask functions (its own, not Gaia's), and the
-groups that see real values. Then give a security group the **security** role in **Settings → People → Roles**.
+groups that see real values. Then give a security group the **security** role in **Settings → Roles**.
 
 1. **Choose who decides**: shows who approves, who sees real values, and what is still missing.
 2. **Find what's exposed**: Gaia looks for sensitive columns without a mask, groups that are too broad, and tables
@@ -451,7 +451,7 @@ Good to know:
 ## Running jobs
 
 The **Jobs** page starts any Gaia job now. You rarely need it. Admins also see **Check audit log now** and **Archive now**. Jobs
-also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules & alerts → Schedules**):
+also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules → Schedules**):
 
 | Job | When |
 |---|---|

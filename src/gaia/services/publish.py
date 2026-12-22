@@ -220,11 +220,11 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
 
 KEPT_COLUMN_COMMENT = (
     "The column already has a comment Gaia didn't write, so Gaia kept it. "
-    "An admin can allow replacing it in Settings → Advanced → Review & publishing."
+    "An admin can allow replacing it in Settings → Review and publishing."
 )
 KEPT_COMMENT = (
     "The table already has a comment Gaia didn't write, so Gaia kept it. "
-    "An admin can allow replacing it in Settings → Advanced → Review & publishing."
+    "An admin can allow replacing it in Settings → Review and publishing."
 )
 
 

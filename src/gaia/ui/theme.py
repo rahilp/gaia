@@ -131,6 +131,7 @@ CSS = f"""
     font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-tertiary"]:hover {{ color: #8F1444; }}
   .stButton button[data-testid="stBaseButton-primary"],
+  .stDownloadButton button[data-testid="stBaseButton-primary"],
   .stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] {{
     background: {GRADIENT} !important; border: none !important; color: #fff !important; font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-primary"] p,
@@ -325,8 +326,46 @@ CSS = f"""
   [class*="st-key-kpihead_"] {{ flex-wrap: nowrap !important; }}
   [class*="st-key-kpihead_"] > [data-testid="stLayoutWrapper"]:last-child {{ flex: none; }}
   [class*="st-key-small_kpi_"] {{ flex-wrap: nowrap !important; }}
-  .stMultiSelect [data-baseweb="tag"], .stMultiSelect [data-testid="stMultiSelectTag"] {{ background: {SURFACE} !important; color: {INK} !important; }}
-  .stMultiSelect [data-baseweb="tag"] * {{ color: {INK} !important; }}
+  .stMultiSelect [data-tag] {{ background: {SURFACE} !important; color: {INK} !important; }}
+  .stMultiSelect [data-tag] * {{ color: {INK} !important; }}
+  .stMultiSelect [data-testid="stMultiSelectTagsContainer"], .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]),
+  .stTimeInput div:has(> input), .stTimeInput input, .stTimeInput [role="group"] {{ background: #fff !important; }}
+  /* settings: one list of sections, one form */
+  .st-key-setnav {{ gap: 2px !important; margin-top: 8px; }}
+  .setnav-group {{ font-size: 12px; font-weight: 500; color: {MUTED}; padding: 14px 12px 6px; }}
+  .st-key-setnav > :first-child .setnav-group {{ padding-top: 0; }}
+  [class*="st-key-setnav_"] button {{ justify-content: flex-start !important; min-height: 38px !important; padding: 0 12px !important; border-radius: 8px; }}
+  [class*="st-key-setnav_"] button > div {{ justify-content: flex-start; }}
+  [class*="st-key-setnav_"] button p {{ color: {INK}; font-size: 14px; font-weight: 400; }}
+  [class*="st-key-setnav_"] button:hover {{ background: #EDEDF3; }}
+  [class*="st-key-setnav_on_"] button, [class*="st-key-setnav_on_"] button:hover {{ background: #fff; box-shadow: 0 1px 3px rgba(23,20,42,.14); }}
+  [class*="st-key-setnav_on_"] button p {{ font-weight: 600; }}
+  .swname {{ font-size: 14px; font-weight: 600; color: {INK}; line-height: 1.5; }}
+  [class*="st-key-swrow_"] {{ flex-wrap: nowrap; padding: 12px 0; border-top: 1px solid {BORDER}; }}
+  [data-testid="stLayoutWrapper"]:first-child > [class*="st-key-swrow_"] {{ border-top: 0; padding-top: 0; }}
+  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-swrow_"]) + [data-testid="stLayoutWrapper"]:has(> [class*="st-key-swrow_"]) {{ margin-top: -14px; }}
+  [class*="st-key-panel_set_"] > [data-testid="stLayoutWrapper"]:last-child > [class*="st-key-swrow_"] {{ padding-bottom: 0; }}
+  [class*="st-key-panel_set_"] {{ gap: 14px; }}
+  [class*="st-key-swrow_"] [data-testid="stElementContainer"]:has(.stCheckbox) {{ flex: none; width: auto !important; }}
+  .gaia-meta.under {{ margin-top: -8px; }}
+  [class*="st-key-savebar_"] {{ gap: 14px; margin-top: 4px; }}
+  [class*="st-key-savebar_"] button {{ min-height: 44px; }}
+  .budget {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; color: {MUTED}; }}
+  .budget b {{ font-size: 22px; font-weight: 600; color: {INK}; }}
+  .budget span {{ font-size: 13px; }}
+  .budget-bar {{ height: 8px; background: {SURFACE}; border-radius: 4px; margin-top: 12px; overflow: hidden; }}
+  .budget-bar i {{ display: block; height: 100%; background: {STEP_DONE}; border-radius: 4px; }}
+  .budget-bar.bad i {{ background: {BAD}; }}
+  [class*="st-key-schrow_"] {{ padding: 9px 16px; border-top: 1px solid {BORDER}; min-height: 58px; justify-content: center; }}
+  [class*="st-key-schrow_"] .gaia-chip, .chips .gaia-chip {{ white-space: normal; overflow-wrap: anywhere; }}
+  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+  .chips.end {{ justify-content: flex-end; }}
+  [class*="st-key-thead_sched"], [class*="st-key-thead_areas"] {{ min-height: 38px; justify-content: center; }}
+  [class*="st-key-thead_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}
+  [class*="st-key-prow_role_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-prow_role_"] > *:first-child {{ flex: 1 1 40%; }}
+  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-rolewho_"]) {{ flex: 1 1 60%; }}
+  [class*="st-key-rolewho_"] {{ flex-wrap: nowrap !important; }}
   .factline {{ display: flex; flex-wrap: wrap; gap: 4px 28px; }}
   [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; margin: 0; }}
   [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
@@ -366,6 +405,9 @@ CSS = f"""
     .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
     [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
     .stTabs [role="tablist"] {{ overflow-x: auto; scrollbar-width: none; }}
+    .st-key-setnav {{ flex-direction: row !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
+    .st-key-setnav > *:has(.setnav-group) {{ display: none; }}
+    .st-key-setnav > * {{ flex: none; width: auto !important; }}
   }}
 </style>
 """
