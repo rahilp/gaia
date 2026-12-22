@@ -237,7 +237,8 @@ def _use(d: Demo) -> None:
 
 def test_a_reset_leaves_fresh_demo_data_and_a_new_gaia(demo: Demo) -> None:
     before = len(demo.g.store.select("gaia_audit_log"))
-    res = demo.run(demo.request())
+    asked = demo.request()
+    res = demo.run(asked)
     left = set(demo.ws.objects)
     assert left == {f"gaia_demo.{t}" for t in reset.DEMO_TABLES} | {
         "gaia_demo.curated.already_there",
@@ -265,6 +266,11 @@ def test_a_reset_leaves_fresh_demo_data_and_a_new_gaia(demo: Demo) -> None:
     demo.g = demo.rebuild()
     state = demo.app().demo_reset()
     assert state["run"] is None and state["last"]["requested_by"] == ADMIN
+
+    drops = len(demo.ws.drops())
+    with pytest.raises(DemoRefused, match="No admin asked"):  # the same request can't be used twice
+        demo.run(asked)
+    assert len(demo.ws.drops()) == drops
 
 
 # ---- never on anything else ------------------------------------------------------------------------

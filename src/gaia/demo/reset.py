@@ -320,6 +320,8 @@ def request_rows(g: Gaia) -> list[Row]:
     if not who or not corr:
         return []
     rows = _all(g, "gaia_audit_log", {"correlation_id": corr}, order_by="event_at")
+    if any(r.get("action") == "demo_reset" for r in rows):
+        return []  # already used: one request, one reset
     rows = [
         r
         for r in rows
