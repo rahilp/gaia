@@ -74,7 +74,7 @@ def require_no_legal_hold(g: Gaia, what: str) -> None:
         )
     if app:
         raise LegalHoldError(
-            f"A legal hold is on, so Gaia won't {what}. An admin can turn it off in Settings → Advanced → Audit & logs, "
+            f"A legal hold is on, so Gaia won't {what}. An admin can turn it off in Settings → Audit and logs, "
             "with a reason."
         )
 

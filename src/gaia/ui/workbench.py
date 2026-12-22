@@ -1,0 +1,976 @@
+"""The list beside its detail (D-176): pick a draft on the left, read why and decide on the right."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from collections.abc import Callable
+from typing import Any
+
+import streamlit as st
+
+from gaia.domain.keys import columns_of
+from gaia.ui import screens as ui
+from gaia.ui.model import AppModel
+
+MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
+PAGE = 8
+PERSONAL = {"yes": "Personal data.", "likely": "Likely personal data.", "possible": "May be personal data."}
+e = html.escape
+
+
+def _loads(v: Any) -> list[Any]:
+    out = json.loads(v) if isinstance(v, str) and v else v
+    return out if isinstance(out, list) else []
+
+
+def describe(r: dict[str, Any]) -> dict[str, Any]:
+    """One waiting draft as the list shows it. ``name``, ``mono`` and ``body`` are HTML; ``text`` is what a
+    person may reword right here (None: nothing)."""
+    t = str(r["item_type"])
+    table = ui._short(r.get("asset_id"))
+    title, sub, body, facts = ui._card_parts(r)
+    d: dict[str, Any] = {"name": title, "mono": " · ".join(sub), "body": body, "facts": facts, "text": None}
+    if t in ("column_meaning", "table_meaning", "table_description"):
+        col = str(r.get("column_name") or "")
+        d |= {"mono": " · ".join(e(x) for x in (col, table) if x), "text": str(r.get("description") or "")}
+        d["facts"] = [e(str(r["grain"]).capitalize())] if r.get("grain") else []
+    elif t == "table_key":
+        cols = e(", ".join(columns_of(r)))
+        d["mono"] = " · ".join(x for x in (cols, e(table)) if x)
+        if r.get("kind") == "primary":
+            d["name"] = f"{cols} identifies each row"
+    elif t == "dq_rule":
+        kind = str(r.get("rule_type") or "")
+        col = str(r.get("column_name") or "")
+        about = str(r.get("column_label") or col or r.get("table_label") or table)
+        d["name"] = e(f"{ui.RULE_KIND.get(kind, kind.replace('_', ' ').capitalize())}: {about}")
+        d["mono"] = " · ".join(e(x) for x in (col, table) if x)
+        d["body"] = title
+        d["facts"] = facts[1:]  # the first says what the chip says
+    elif t == "mapping" and not body:
+        d["body"] = HOW.get(str(r.get("transform_type")), "")
+    elif not body and facts:
+        d["body"], d["facts"] = facts[0], facts[1:]
+    return d
+
+
+def _tag(r: dict[str, Any]) -> str:
+    """The one flag a row carries."""
+    if r["item_type"] == "dq_rule":
+        word, cls = {"error": ("Error", "lo"), "warn": ("Warning", "mid")}.get(
+            str(r.get("severity")), ("Note", "")
+        )
+        return f'<span class="gaia-chip {cls}">{word}</span>'
+    if r["item_type"] == "map_join" and r.get("fan_out"):
+        return '<span class="gaia-chip lo">Repeats rows</span>'
+    if r["item_type"] == "column_meaning":
+        return _personal(r)
+    return ""
+
+
+def _heads(types: set[str]) -> tuple[str, str, str]:
+    if types == {"dq_rule"}:
+        return "Rule", "What must be true", "If it fails"
+    if types <= set(MEANING_TYPES):
+        return "Meaning", "Draft description", "Personal data" if "column_meaning" in types else ""
+    return "Item", "What Gaia drafted", ""
+
+
+def _personal(r: dict[str, Any]) -> str:
+    pii = str(r.get("pii") or "none")
+    if pii in ("", "none"):
+        return ""
+    return (
+        f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(ui.PII_LABEL.get(pii, pii))}</span>'
+    )
+
+
+def _note(text: str, icon: str = "shield") -> str:
+    return f'<div class="gaia-note"><span class="gmi" aria-hidden="true">{icon}</span><div>{text}</div></div>'
+
+
+def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> None:
+    review(m, MEANING_TYPES, key, only=only)
+
+
+def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
+    """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
+    (``ui._waiting_rows``)."""
+    rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
+    if not rows:
+        ui._undo_strip(m, key)
+        ui._nothing_waiting(in_focus)
+        return
+    rows, closer = ui._sure_banner(m, rows, key, in_focus)
+    if not _from_side(key):
+        ui._undo_strip(m, key)
+    _list_and_side(m, rows, key, closer)
+
+
+def _plain(d: dict[str, Any]) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", " ", f"{d['name']} {d['mono']} {d['text'] or d['body']}")).lower()
+
+
+def _from_side(key: str) -> bool:
+    """Whether the last decision was made in the side panel, which then says it."""
+    return bool((st.session_state.get(f"{key}_undo") or {}).get("side"))
+
+
+@st.fragment
+def _list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool) -> None:
+    """Picking, filtering and paging redraw only this part, from the rows already read."""
+    ss = st.session_state
+    left, right = st.columns([2.1, 1], gap="medium")
+    with left.container(key=f"panel_rows_{key}"):
+        with st.container(
+            key=f"panelhead_{key}",
+            horizontal=True,
+            vertical_alignment="center",
+            horizontal_alignment="distribute",
+        ):
+            title = st.empty()
+            tools = st.container(horizontal=True, width="content", vertical_alignment="center")
+            text = tools.text_input(
+                "Filter",
+                key=f"{key}_find",
+                placeholder="Filter",
+                label_visibility="collapsed",
+                icon=":material/search:",
+                width=172,
+            )
+            tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
+            if ss.get(f"{key}_table") not in ("", *tables):
+                ss.pop(f"{key}_table", None)
+            table = (
+                ""
+                if len(tables) < 2
+                else tools.selectbox(
+                    "Table",
+                    ["", *tables],
+                    key=f"{key}_table",
+                    format_func=lambda a: ui._short(a) if a else "All tables",
+                    label_visibility="collapsed",
+                    width=190,
+                )
+            )
+        shown = [(r, describe(r)) for r in rows if not table or r.get("asset_id") == table]
+        if words := (text or "").lower().split():
+            shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]
+        n = len(shown)
+        what = f"need{'s' if n == 1 else ''} a closer look" if closer else "waiting"
+        title.markdown(
+            f'<div class="panel-title">{n:,} {what}</div>', unsafe_allow_html=True, width="content"
+        )
+        pages = max(1, -(-n // PAGE))
+        page = min(int(ss.get(f"{key}_page", 0)), pages - 1)
+        here = shown[page * PAGE : (page + 1) * PAGE]
+        cur = _current(here, key)
+        if not here:
+            with st.container(key=f"prow_{key}_none"):
+                st.markdown("Nothing matches. Clear the filter to see the rest.")
+        else:
+            _rows(here, cur, key)
+            _foot(n, page, pages, len(here), key)
+    with right.container(key="panel_side"):
+        if _from_side(key):
+            ui._undo_strip(m, key)
+        if cur is None:
+            st.markdown(
+                '<div class="gaia-meta">Pick a draft on the left to read it.</div>', unsafe_allow_html=True
+            )
+        else:
+            _side(m, *here[cur], key=key, at=cur)
+
+
+def _current(here: list[tuple[dict[str, Any], dict[str, Any]]], key: str) -> int | None:
+    """The picked row; once it's decided, the one that took its place."""
+    if not here:
+        return None
+    ss = st.session_state
+    ids = [str(r["item_id"]) + r["item_type"] for r, _ in here]
+    if ss.get(f"{key}_sel") in ids:
+        return ids.index(ss[f"{key}_sel"])
+    return min(int(ss.get(f"{key}_at", 0)), len(here) - 1)
+
+
+def _name(d: dict[str, Any]) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", d["name"]))
+
+
+def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, key: str) -> None:
+    def pick(rid: str, i: int) -> None:
+        st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = rid, i
+
+    with st.container(key=f"thead_{key}"):
+        a, b, c = _heads({str(r["item_type"]) for r, _ in here})
+        st.markdown(
+            f'<div class="row3"><div>{a}</div><div>{b}</div><div>{c}</div></div>', unsafe_allow_html=True
+        )
+    for i, (r, d) in enumerate(here):
+        rid = str(r["item_id"]) + r["item_type"]
+        with st.container(key=f"pick_{'on_' if i == cur else ''}{key}_{i}"):
+            st.markdown(
+                f'<div class="row3"><div><b>{d["name"]}</b><span class="mono">{d["mono"]}</span></div>'
+                f'<div class="txt">{e(d["text"]) if d["text"] else d["body"]}</div><div>{_tag(r)}</div></div>',
+                unsafe_allow_html=True,
+            )
+            st.button(f"Open {_name(d)}", key=f"{key}_pick_{i}", on_click=pick, args=(rid, i))
+
+
+def _foot(n: int, page: int, pages: int, here: int, key: str) -> None:
+    def go(to: int) -> None:
+        st.session_state[f"{key}_page"], st.session_state[f"{key}_at"] = to, 0
+        st.session_state.pop(f"{key}_sel", None)
+
+    with st.container(
+        key=f"tfoot_{key}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+    ):
+        first = page * PAGE + 1
+        st.markdown(
+            f'<div class="gaia-meta">{first}–{first + here - 1} of {n:,}</div>',
+            unsafe_allow_html=True,
+            width="content",
+        )
+        if pages > 1:
+            nav = st.container(horizontal=True, width="content", key=f"small_{key}_pages")
+            if page:
+                nav.button("Previous page", key=f"{key}_prev", on_click=go, args=(page - 1,))
+            if page < pages - 1:
+                nav.button("Next page", key=f"{key}_next", on_click=go, args=(page + 1,))
+
+
+def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: int) -> None:
+    from gaia.ui.model import INLINE_APPROVE
+
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    thr = m.g.cfg.review.bulk_approve_min_confidence
+    st.markdown(
+        f'<div class="side-title"><b>{d["name"]}</b>{ui._conf_chip(r.get("confidence"), thr)}</div>'
+        f'<span class="mono">{d["mono"]}</span>',
+        unsafe_allow_html=True,
+    )
+    may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
+    here = may and t in INLINE_APPROVE
+    text = d["text"]
+    if text is not None and here:
+        text = st.text_area(
+            "Description", text, key=f"{key}_text_{t}_{iid}_{r['version']}", height=112, max_chars=1000
+        )
+    elif text or d["body"]:
+        label = "Description" if text else "What must be true" if t == "dq_rule" else "What Gaia drafted"
+        st.markdown(
+            f'<div class="gaia-label">{label}</div><div class="side-text">{e(text) if text else d["body"]}</div>',
+            unsafe_allow_html=True,
+        )
+    if d["facts"]:
+        st.markdown(
+            '<div class="gaia-meta">' + "<br>".join(x for x in d["facts"] if x) + "</div>",
+            unsafe_allow_html=True,
+        )
+    why = [
+        str(x)
+        for x in (r.get("rationale"), *_loads(r.get("evidence_json")))
+        if x and e(str(x)) not in d["facts"]
+    ]
+    if why:
+        st.markdown(
+            _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
+        )
+    if r.get("question_for_owner"):
+        st.markdown(
+            _note(f"<b>Question</b><br>{e(str(r['question_for_owner']))}", "help"), unsafe_allow_html=True
+        )
+    if said := PERSONAL.get(str(r.get("pii") or "")):
+        hide = (
+            " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""
+        )
+        st.markdown(_note(said + hide), unsafe_allow_html=True)
+    if here:
+        _buttons(m, r, d, text, key, at)
+    elif not may and not m.read_only():
+        who = r.get("assigned_to") or (
+            "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
+        )
+        st.markdown(
+            f'<div class="gaia-meta">Waiting for {e(str(who))} to decide.</div>', unsafe_allow_html=True
+        )
+    with st.container(key=f"sidefoot_{key}", horizontal=True, horizontal_alignment="distribute"):
+        inline = here or not may
+        if st.button(
+            "All evidence and history" if inline else "Open to decide",
+            key=f"{key}_open",
+            type="tertiary" if inline else "primary",
+        ):
+            ui._open_item(t, iid)
+        if not m.read_only() and t in (
+            "column_meaning",
+            "table_meaning",
+            "table_description",
+            "dq_rule",
+            "mapping",
+        ):
+            with st.popover("Ask someone else", type="tertiary"):
+                _ask(m, r, d, key, at)
+
+
+def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -> None:
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    people = m.reviewers()
+    if own := str(m.owner_of(str(r.get("asset") or "")).reviewer or ""):
+        people = list(dict.fromkeys([own, *people]))
+    who = st.selectbox(
+        "Who decides",
+        people,
+        index=None if not people else 0,
+        key=f"{key}_ask_{t}_{iid}",
+        accept_new_options=True,
+        placeholder="A Databricks user or group",
+        help="They need access to this app.",
+    )
+    q = st.text_input("What do you want to know? (optional)", key=f"{key}_askq_{t}_{iid}")
+    if st.button("Send", key=f"{key}_asksend", type="primary", disabled=not who):
+        fn = m.reassign if r.get("status") == "needs_owner" else m.send_to_owner
+        if ui._guard(fn, t, iid, str(who)) is None:
+            return
+        if q.strip():
+            ui._guard(m.ask, t, iid, q.strip())
+        _decided(r, key, at, lambda: ui._remember(key, f"Sent to {who}: {_name(d)}.", []))
+
+
+def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None]) -> None:
+    """Say it in the panel, then open the draft that takes this one's place."""
+    remember()
+    ss = st.session_state
+    ss[f"{key}_undo"]["side"] = True
+    ss[f"{key}_at"] = at
+    ss.pop(f"{key}_sel", None)
+    ui._recheck_due(str(r["item_type"]))
+    ui._run().clear()
+    st.rerun()
+
+
+def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    changed = text is not None and text.strip() != str(d["text"]).strip()
+    with st.container(key=f"decide2_{key}", horizontal=True):
+        if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
+            if (
+                m.can_run_jobs()
+                and st.button("Fix it for me", key=f"{key}_fix", type="primary", width="stretch")
+                and ui._guard(m.fix_join, iid)
+            ):
+                ui._done("Fixed. Check the join, then approve it.")
+        elif st.button(
+            "Save and approve" if changed else "Approve",
+            key=f"{key}_ok",
+            type="primary",
+            icon=":material/check:",
+            width="stretch",
+            disabled=text is not None and not text.strip(),
+        ) and ui._guard(m.approve, t, iid, edits={"description": str(text).strip()} if changed else None):
+            said = "Approved with your changes" if changed else "Approved"
+            _decided(
+                r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
+            )
+        with st.popover("Reject", width=116):
+            reason = st.text_input("Why is it wrong?", key=f"{key}_why_{t}_{iid}")
+            if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, t, iid, reason):
+                _decided(r, key, at, lambda: ui._remember_rejected(key, r))
+
+
+# Mapping: the join drawn, then the target table line by line ------------------------------------------------
+OTHER_MAPPING = ["map_branch", "map_filter", "map_aggregation", "map_precedence", "ref_table"]
+HOW = {
+    "direct": "Copied as is",
+    "rename": "Copied as is",
+    "cast": "Changed to the right type",
+    "concat": "Put together from several columns",
+    "split": "Part of the value",
+    "lookup": "Looked up",
+    "constant": "The same value on every row",
+    "default": "Copied, with a value for blanks",
+    "conditional": "Depends on a condition",
+    "standardize": "Written one way",
+    "convert": "Converted",
+    "parse": "Read out of the text",
+    "code_map": "Codes turned into names",
+    "unmapped": "No source found yet",
+}
+WAITING = ("proposed", "needs_owner")
+
+
+def _table_name(asset: Any) -> str:
+    return str(asset or "").split(".")[-1]
+
+
+def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
+    """One project's joins, drawn with what they do to the rows, and its target table (D-176)."""
+    w = m.mapping_workbench(pid)
+    sources = set(_loads(m.project(pid).get("sources_json")))
+    rows, in_focus = ui._waiting_rows(m, ["mapping", "map_join", *OTHER_MAPPING], key)
+    mine = [
+        r
+        for r in rows
+        if r.get("project_id") == pid or (r["item_type"] == "ref_table" and r.get("source_asset") in sources)
+    ]
+    joins = [r for r in mine if r["item_type"] == "map_join"]
+    ui._sure_banner(m, [r for r in mine if r["item_type"] == "mapping"], key, in_focus, look_first=False)
+    ui._undo_strip(m, key)
+    for r in sorted(
+        joins, key=lambda r: not (r.get("fan_out") or json.loads(r.get("fix_json") or "{}").get("summary"))
+    ):
+        _join(m, r, w["mappings"], key)
+    done = [j for j in w["joins"] if j["status"] not in (*WAITING, "rejected", "retired")]
+    _target(m, pid, w, key)
+    if rest := [t for t in OTHER_MAPPING if any(r["item_type"] == t for r in mine)]:
+        st.markdown('<div class="gaia-section">Other choices for this table</div>', unsafe_allow_html=True)
+        ids = {(r["item_type"], r["item_id"]) for r in mine}
+        ui._review_list(m, rest, f"{key}_other", keep=lambda r: (r["item_type"], r["item_id"]) in ids)
+    if done:
+        with st.expander(f"Approved join{'s' if len(done) > 1 else ''} ({len(done)})"):
+            for j in done:
+                d = _join_detail(j)
+                st.markdown(_join_picture(j, d, w["mappings"]), unsafe_allow_html=True)
+                if st.button("Open the full page", key=f"{key}_openjoin_{j['join_id']}", type="tertiary"):
+                    ui._open_item("map_join", str(j["join_id"]))
+    if others:
+        st.markdown(
+            f'<div class="gaia-meta">{others:,} more {"is" if others == 1 else "are"} waiting in other projects. '
+            "Pick another project at the top.</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _join_detail(r: dict[str, Any]) -> dict[str, Any]:
+    fix = json.loads(r.get("fix_json") or "{}")
+    imp = json.loads(r.get("row_impact_json") or "{}")
+    before, left = int(fix.get("rows_before") or 0), int(imp.get("left_rows") or 0)
+    after = int(imp.get("inner_join_rows" if r.get("join_type") == "inner" else "left_join_rows") or 0)
+    return {
+        "left": left,
+        "after": after,
+        "before": before,
+        "unmatched": int(imp.get("dropped_by_inner") or 0),
+        "fan_out": bool(r.get("fan_out")),
+        "fixed": bool(fix.get("summary")) and not r.get("fan_out") and before > left,
+        "summary": str(fix.get("summary") or ""),
+        "unfixed": fix.get("unfixed"),
+        "options": fix.get("options") or [],
+        "keys": _loads(r.get("keys_json")),
+        "measured": bool(imp),
+    }
+
+
+def _join_picture(r: dict[str, Any], d: dict[str, Any], mappings: list[dict[str, Any]]) -> str:
+    """Two tables with their keys and the columns this project takes, and the line between them."""
+    lt, rt = str(r.get("left_asset")), str(r.get("right_asset"))
+    used: dict[str, list[str]] = {lt: [], rt: []}
+    for x in mappings:
+        for ref in _loads(x.get("source_refs_json")):
+            asset, _, col = str(ref).rpartition(".")
+            if asset in used and col not in used[asset]:
+                used[asset].append(col)
+    flt = str(r.get("join_filter_sql") or "")
+
+    def table(asset: str, keys: list[str], sub: str) -> str:
+        low = {k.lower() for k in keys}
+        rest = [c for c in used[asset] if c.lower() not in low]
+        if asset == rt and flt.startswith(f"{_table_name(rt)}."):  # the column the fix looks at comes first
+            col = flt.split(".", 1)[1].split(" ", 1)[0]
+            rest = [col, *(c for c in rest if c != col)]
+        return (
+            f'<div class="join-tbl"><header><b>{e(ui._short(asset))}</b>{e(sub)}</header>'
+            + "".join(f'<div class="key"><span>{e(k)}</span><i>key</i></div>' for k in keys)
+            + "".join(f"<div>{e(c)}</div>" for c in rest[:3])
+            + (f'<div class="more">{len(rest) - 3} more</div>' if len(rest) > 3 else "")
+            + "</div>"
+        )
+
+    lk, rk = [str(k[0]) for k in d["keys"]], [str(k[1]) for k in d["keys"]]
+    many = d["fan_out"] or d["fixed"]
+    matched = d["left"] - d["unmatched"]
+    right_sub = (
+        "Several rows for some" if many else f"Matches {matched:,} of {d['left']:,}" if d["measured"] else ""
+    )
+    on = (
+        "on both keys"
+        if len(lk) == 2
+        else f"on {len(lk)} keys"
+        if len(lk) > 2
+        else "on one key"
+        if lk
+        else ""
+    )
+    left_sub = f"{d['left']:,} rows" if d["measured"] else ""
+    return (
+        f'<div class="join-pic">{table(lt, lk, left_sub)}'
+        f'<div class="join-line"><b>{e(str(r.get("join_type") or "").capitalize())} join</b>{on}</div>'
+        f"{table(rt, rk, right_sub)}</div>"
+    )
+
+
+def _join_cards(r: dict[str, Any], d: dict[str, Any]) -> str:
+    def card(label: str, chip: str, cls: str, n: int, text: str) -> str:
+        return (
+            f'<div class="join-card"><div><span>{label}</span><span class="gaia-chip {cls}">{chip}</span></div>'
+            f"<b>{n:,} rows</b>{text}</div>"
+        )
+
+    left = e(ui._short(r.get("left_asset")))
+    if not d["measured"]:
+        return '<div class="join-cards"><div class="join-card">Not measured yet.</div></div>'
+    blank = (
+        f"{d['unmatched']:,} have no match and are "
+        + ("left out" if r.get("join_type") == "inner" else "kept")
+        if d["unmatched"]
+        else "Every row finds its match"
+    )
+    if d["fan_out"]:
+        ok = [o for o in d["options"] if o.get("kind") != "aggregate"]
+        return (
+            '<div class="join-cards">'
+            + card(
+                "As drafted",
+                "Repeats rows",
+                "lo",
+                d["after"],
+                f"{d['after'] - d['left']:,} more than {left} has",
+            )
+            + '<div class="join-card"><div><span>What could fix it</span></div>'
+            + (
+                '<ul class="gaia-list">' + "".join(f"<li>{e(str(o['summary']))}</li>" for o in ok) + "</ul>"
+                if ok
+                else "Gaia tries when you press the button."
+            )
+            + "</div></div>"
+        )
+    if d["fixed"]:
+        return (
+            '<div class="join-cards">'
+            + card(
+                "As drafted",
+                "Repeats rows",
+                "lo",
+                d["before"],
+                f"{d['before'] - d['left']:,} more than {left} has",
+            )
+            + card("With Gaia's fix", "One row stays one row", "hi", d["after"], e(d["summary"]))
+            + "</div>"
+        )
+    same = d["after"] == d["left"]
+    return (
+        '<div class="join-cards">'
+        + card(f"In {left}", "Before", "", d["left"], "")
+        + card(
+            "After the join",
+            "One row stays one row" if same else "Fewer rows",
+            "hi" if same else "mid",
+            d["after"],
+            blank,
+        )
+        + "</div>"
+    )
+
+
+def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: str) -> None:
+    jid, d = str(r["item_id"]), _join_detail(r)
+    left, right = ui._short(r.get("left_asset")), ui._short(r.get("right_asset"))
+    if d["fan_out"] or d["fixed"]:
+        title = f"This join would repeat rows of {left}"
+        sub = str(r.get("rationale") or "")
+        if d["fan_out"]:
+            sub = f"Some rows match several rows of {right}. It can't be approved like this."
+            if d["unfixed"]:
+                sub += f" Gaia couldn't fix it: {d['unfixed']}"
+    else:
+        title, sub = f"Joining {left} to {right}", str(r.get("rationale") or "")
+    may = m.review.may(m.actor, r, "map_join", "approve") and not m.read_only()
+    with st.container(key=f"panel_{key}_join_{jid}"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="top"):
+            st.markdown(
+                f'<div class="panel-title">{e(title)}</div><div class="panel-sub">{e(sub)}</div>',
+                unsafe_allow_html=True,
+                width="stretch",
+            )
+            act = st.container(horizontal=True, width="content")
+            if may:
+                with act.popover("Reject"):
+                    why = st.text_input("Why is it wrong?", key=f"{key}_why_{jid}")
+                    if st.button("Reject it", key=f"{key}_no_{jid}") and ui._guard(
+                        m.reject, "map_join", jid, why
+                    ):
+                        ui._remember_rejected(key, r)
+                        _again("map_join")
+            if m.can_run_jobs():
+                with act.popover("Change the join"):
+                    _change_join(m, r, d, key)
+            if d["fan_out"]:
+                if m.can_run_jobs() and act.button("Fix it for me", key=f"{key}_fix_{jid}", type="primary"):
+                    with st.spinner("Measuring what fixes it…"):
+                        ok = ui._guard(m.fix_join, jid)
+                    if ok:
+                        ui._done("Fixed. Check the join, then approve it.")
+            elif may and act.button(
+                "Use Gaia's fix" if d["fixed"] else "Approve", key=f"{key}_ok_{jid}", type="primary"
+            ):
+                if ui._guard(m.approve, "map_join", jid):
+                    ui._remember(key, "Join approved.", [("map_join", jid, int(r["version"]))])
+                    _again("map_join")
+            elif not may and not m.read_only():
+                act.markdown('<div class="gaia-meta">Waiting for an engineer.</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="join">{_join_picture(r, d, mappings)}{_join_cards(r, d)}</div>',
+            unsafe_allow_html=True,
+        )
+
+
+def _again(item_type: str) -> None:
+    ui._recheck_due(item_type)
+    ui._run().clear()
+    st.rerun()
+
+
+def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) -> None:
+    jid = str(r["item_id"])
+    for o in d["options"]:
+        if o.get("kind") == "aggregate" or o.get("summary") == d["summary"]:
+            continue
+        rate = f" ({float(o['match_rate']):.0%} of rows match)" if o.get("match_rate") is not None else ""
+        if (
+            st.button(
+                f"{o['summary']}{rate}", key=f"{key}_opt_{o.get('id', o['kind'])}_{jid}", width="stretch"
+            )
+            and ui._guard(m.revise_join, jid, fix=o.get("id", o["kind"])) is not None
+        ):
+            _again("map_join")
+    jt = st.radio(
+        "Join type",
+        ["left", "inner"],
+        index=1 if r.get("join_type") == "inner" else 0,
+        format_func=lambda t: (
+            f"Left: keep every row of {ui._short(r.get('left_asset'))}"
+            if t == "left"
+            else "Inner: only rows that match"
+        ),
+        key=f"{key}_jt_{jid}",
+    )
+    flt = st.text_input(
+        f"Only join these rows of {_table_name(r.get('right_asset'))} (SQL, optional)",
+        str(r.get("join_filter_sql") or ""),
+        placeholder=f"{_table_name(r.get('right_asset'))}.STATUS = 'A'",
+        key=f"{key}_jf_{jid}",
+    )
+    st.caption("Gaia measures the rows again before you approve.")
+    if (
+        st.button("Measure again", key=f"{key}_jm_{jid}")
+        and ui._guard(m.revise_join, jid, join_type=jt, join_filter_sql=flt) is not None
+    ):
+        _again("map_join")
+
+
+def _how(x: dict[str, Any], main: str) -> str:
+    t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
+    refs = [str(r).rpartition(".")[0] for r in _loads(x.get("source_refs_json"))]
+    if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
+        return f"From the joined {e(_table_name(refs[0]))}"
+    if t in HOW and t not in ("conditional", "concat"):
+        return e(HOW[t])
+    return f'<span class="mono clip" title="{e(expr)}">{e(expr or HOW.get(t, t))}</span>'
+
+
+def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
+    """The table being built: each column, where it comes from, how, and whether it's agreed."""
+    entities = list(dict.fromkeys(str(t["target_entity"]) for t in w["targets"]))
+    by: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for x in w["mappings"]:
+        by.setdefault((str(x["target_entity"]), str(x["target_column"])), []).append(x)
+    lefts = [str(j["left_asset"]) for j in w["joins"]]
+    grain = _grain(m, pid)
+    for n, entity in enumerate(entities):
+        with st.container(key=f"panel_rows_{key}_target_{n}"):
+            with st.container(
+                key=f"panelhead_{key}_target_{n}",
+                horizontal=True,
+                horizontal_alignment="distribute",
+                vertical_alignment="center",
+            ):
+                st.markdown(
+                    f'<div class="panel-title">{e(entity)}</div>'
+                    + (f'<div class="panel-sub">{e(grain)}</div>' if grain else ""),
+                    unsafe_allow_html=True,
+                    width="content",
+                )
+                if n == 0 and m.can_run_jobs():
+                    with st.popover("Add a row filter"):
+                        ui._row_filter_form(m, pid)
+            with st.container(key=f"thead_{key}_target_{n}"):
+                st.markdown(
+                    '<div class="row5"><div>Target column</div><div>Comes from</div><div>How</div>'
+                    "<div>Status</div></div>",
+                    unsafe_allow_html=True,
+                )
+            for t in (t for t in w["targets"] if str(t["target_entity"]) == entity):
+                found = by.get((entity, str(t["target_column"]))) or [{}]
+                for x in found:
+                    _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key)
+
+
+def _grain(m: AppModel, pid: str) -> str:
+    import yaml
+
+    try:
+        doc = yaml.safe_load(str(m.project(pid).get("target_model_yaml") or "")) or {}
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+    text = str(doc.get("grain") or doc.get("description") or "").strip()
+    return text[:1].upper() + text[1:]
+
+
+def _target_row(
+    m: AppModel, t: dict[str, Any], x: dict[str, Any], main: str, several: bool, key: str
+) -> None:
+    mid = str(x.get("mapping_id") or "")
+    waiting = x.get("status") in WAITING
+    refs = [".".join(str(r).split(".")[-2:]) for r in _loads(x.get("source_refs_json"))]
+    tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
+    frm = (
+        f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'
+        if several
+        else ""
+    )
+    status = str(x.get("status") or "")
+    chip = {"approved": ("Approved", "hi"), "published": ("Built", "hi"), "rejected": ("Rejected", "lo")}
+    word, cls = ("Waiting", "mid") if waiting else chip.get(status, ("Not mapped yet", ""))
+    who = f' title="For {e(str(x["assigned_to"]))}"' if x.get("assigned_to") else ""
+    with st.container(
+        key=f"trow_{key}_{mid or t['target_column']}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            f'<div class="row5"><div><span class="mono ink">{e(str(t["target_column"]))}</span>{tag}{frm}</div>'
+            f'<div class="mono">{"<br>".join(e(r) for r in refs) or "Nothing yet"}</div>'
+            f"<div>{_how(x, main) if x else ''}</div>"
+            f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>',
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        act = st.container(
+            horizontal=True,
+            width=178,
+            horizontal_alignment="right",
+            key=f"small_{key}_{mid or t['target_column']}",
+        )
+        if not mid:
+            return
+        may = waiting and x.get("transform_type") != "unmapped" and not m.read_only()
+        may = may and m.review.may(m.actor, x, "mapping", "approve")
+        if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
+            ui._open_item("mapping", mid)
+        if (
+            may
+            and act.button("Approve", key=f"{key}_ok_{mid}")
+            and ui._guard(m.approve, "mapping", mid) is not None
+        ):
+            ui._remember(key, f"{t['target_column']} approved.", [("mapping", mid, int(x["version"]))])
+            _again("mapping")
+
+
+# Governance: the queue, and one change with what each side sees --------------------------------------------
+QUEUE = 5
+
+
+def access_review(m: AppModel, key: str, **narrow: Any) -> None:
+    """Access changes, one at a time: who sees what before and after, then the decision (D-176)."""
+    rows, in_focus = ui._waiting_rows(m, ["gov_control"], key, **narrow)
+    said = st.session_state.get(f"{key}_said")
+    if not rows:
+        if said:
+            _said(said, key)
+        ui._nothing_waiting(in_focus)
+        return
+    ss = st.session_state
+    ids = [str(r["item_id"]) for r in rows]
+    at = (
+        ids.index(ss[f"{key}_sel"])
+        if ss.get(f"{key}_sel") in ids
+        else min(int(ss.get(f"{key}_at", 0)), len(ids) - 1)
+    )
+
+    def pick(i: int) -> None:
+        ss[f"{key}_sel"], ss[f"{key}_at"] = ids[i], i
+        ss.pop(f"{key}_said", None)
+
+    def more() -> None:
+        ss[f"{key}_shown"] = shown + 2 * QUEUE
+
+    shown = max(int(ss.get(f"{key}_shown", QUEUE)), at + 1)
+    left, right = st.columns([1, 2.85], gap="medium")
+    with left.container(key=f"panel_rows_{key}"):
+        n = len(rows)
+        with st.container(key=f"panelhead_{key}", vertical_alignment="center"):
+            st.markdown(
+                f'<div class="panel-title">{n:,} change{"" if n == 1 else "s"} to review</div>',
+                unsafe_allow_html=True,
+            )
+        for i, r in enumerate(rows[:shown]):
+            c = float(r.get("confidence") or 0)
+            cls = ui._conf_word(c)[1]
+            with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
+                st.markdown(
+                    f'<div class="rowq"><div><b>{e(str(r.get("title") or ""))}</b><span class="mono">'
+                    f'{e(ui._short(r.get("asset_id")))}</span></div><span class="gaia-chip {cls}">{c:.0%}</span></div>',
+                    unsafe_allow_html=True,
+                )
+                st.button(f"Open {r.get('title')}", key=f"{key}_pick_{i}", on_click=pick, args=(i,))
+        if n > shown:
+            with st.container(key=f"more_{key}"):
+                st.button(f"Show {n - shown} more", key=f"{key}_more", on_click=more, type="tertiary")
+    with right:
+        if said:
+            _said(said, key)
+        _access_change(m, ids[at], key, at)
+
+
+def _said(text: str, key: str) -> None:
+    with st.container(key=f"okstrip_{key}"):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{e(text)}', unsafe_allow_html=True
+        )
+
+
+def _bullets(title: str, lines: list[str]) -> str:
+    return (
+        f'<div><div class="gaia-label">{e(title)}</div><ul class="gaia-list">'
+        + "".join(f"<li>{e(x)}</li>" for x in lines)
+        + "</ul></div>"
+    )
+
+
+def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
+    d = m.item("gov_control", cid)
+    row, c = d["row"], d["control"]
+    col, conf = str(row.get("column_name") or ""), float(row.get("confidence") or 0)
+    ui._crumb(col or str(row.get("title") or ""))
+    with st.container(key="panel_rows_gv_detail"):
+        with st.container(key=f"pad_{key}"):
+            where = " · ".join(e(x) for x in (col, str(row.get("asset_id") or "")) if x)
+            st.markdown(
+                f'<div class="side-title big"><b>{e(str(row.get("title") or ""))}</b>'
+                f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{conf:.0%} confident</span></div>'
+                f'<span class="mono">{where}</span>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div class="sees">'
+                + "".join(f"<div>{e(x['who'])}<b>{e(x['value'])}</b>{e(x['text'])}</div>" for x in c["sees"])
+                + "</div>"
+                + (
+                    '<div class="gaia-meta">Example values, not your data.</div>'
+                    if row["kind"] == "mask"
+                    else ""
+                ),
+                unsafe_allow_html=True,
+            )
+            impact = c["impact"]
+            why = [
+                re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x))
+                for x in (*d["evidence"], row.get("rationale"))
+                if x
+            ]
+            two = [_bullets("Why Gaia suggests it", why)] if why else []
+            if impact.get("days") is not None:
+                two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))
+            if two:
+                st.markdown(f'<div class="two">{"".join(two)}</div>', unsafe_allow_html=True)
+            if impact.get("warnings"):
+                items = "".join(f"<li>{e(str(w))}</li>" for w in impact["warnings"])
+                st.markdown(
+                    _note(f"<b>Before you approve</b><ul>{items}</ul>", "warning"), unsafe_allow_html=True
+                )
+            if c["unchecked"]:
+                if row.get("publish_error"):
+                    st.error(
+                        f"Gaia couldn't check this against the table: {ui._err(str(row['publish_error']))}"
+                    )
+                else:
+                    st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+            elif row.get("publish_error"):
+                st.error(ui._err(str(row["publish_error"])))
+            if c["statements"]:
+                with st.expander("See the exact SQL Gaia runs"):
+                    st.code(";\n\n".join(c["statements"]) + ";", language="sql", wrap_lines=True)
+            if st.button("Open the full page", key=f"{key}_open", type="tertiary"):
+                ui._open_item("gov_control", cid)
+        if not m.read_only():
+            with st.container(key=f"tfoot_{key}"):
+                _decide_access(m, row, c, key, at)
+
+
+def _readers(impact: dict[str, Any]) -> list[str]:
+    readers = impact.get("readers")
+    if readers is None:
+        return ["Gaia couldn't read who uses this table."]
+    if not readers:
+        return ["Nobody."]
+    more = int(impact.get("readers_total") or 0) - len(readers)
+    return [str(x) for x in readers] + ([f"{more:,} more"] if more > 0 else [])
+
+
+def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str, at: int) -> None:
+    cid, title = str(row["control_id"]), str(row.get("title") or "")
+
+    def decided(text: str) -> None:
+        ss = st.session_state
+        ss[f"{key}_said"], ss[f"{key}_at"] = text, at
+        ss.pop(f"{key}_sel", None)
+        ui._run().clear()
+        st.rerun()
+
+    if not c["can_approve"]:
+        mine = c["proposer"] == m.actor.name
+        who = ", ".join(c["approvers"]) or "nobody yet. An admin adds them in Settings, under People"
+        st.markdown(
+            f'<div class="gaia-meta">{"You proposed this, so someone else approves it" if mine else "Only people with the security role decide this"}: '
+            f"{e(who)}.</div>",
+            unsafe_allow_html=True,
+        )
+        if mine:
+            with st.popover("Withdraw it"):
+                why = st.text_input("Why?", key=f"{key}_wd_{cid}")
+                if st.button("Withdraw", key=f"{key}_wdgo") and ui._guard(m.reject, "gov_control", cid, why):
+                    decided(f"Withdrawn: {title}.")
+        return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        note = st.text_input(
+            "Note",
+            key=f"{key}_note_{cid}",
+            placeholder="Add a note (optional)",
+            label_visibility="collapsed",
+            width="stretch",
+        )
+        with st.popover("Reject"):
+            why = st.text_input("Why is it wrong?", key=f"{key}_why_{cid}")
+            if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, "gov_control", cid, why):
+                decided(f"Rejected: {title}.")
+        if st.button("Approve and apply", key=f"{key}_ok", type="primary", disabled=c["unchecked"]):
+            with st.spinner("Applying…"):
+                out = ui._guard(m.approve, "gov_control", cid, note=note or None)
+            if out is not None:
+                now = (m.review.get("gov_control", cid) or {}).get("status")
+                decided(
+                    {
+                        "published": f"In place: {title}. To take it back, open it under Keep in place.",
+                        "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
+                    }.get(str(now), f"The table changed since, so this came back to you: {title}.")
+                )
+    st.markdown(
+        '<div class="gaia-meta">Gaia reads the table again first. If it changed since, this comes back to you '
+        "instead.</div>",
+        unsafe_allow_html=True,
+    )

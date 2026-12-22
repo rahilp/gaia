@@ -154,7 +154,7 @@ Each of these touches production objects with no audit row:
 - *Fix:* Require an engineer, owner or admin role, or a new data-viewer role, before showing samples. Show aggregates only to everyone else.
 - *Size:* S
 - *Evidence:* `model.py:296-303, 429-535`; `screens.py:4612`
-- *Status:* Done in slice 3 (D-118..D-127): data-viewer capability checked in the model layer (item rows and history carry no raw values; value helpers are private, D-127), new `data_viewer` role, one `denied:view_values` row per withheld item per session (D-125). The auditor role (slice 5) won't see values.
+- *Status:* Done in slice 3 (D-118..D-127): data-viewer capability checked in the model layer (item rows and history carry no raw values; value helpers are private, D-127), new `data_viewer` role, one `denied:view_values` row per withheld item per session (D-125). The auditor role (slice 5) won't see values. Since the redesign, a person with no role no longer gets in: they see a page that asks an admin for one.
 
 **14. GAIA's own tables hold unmasked patient data copies.**
 - *Missing:* Raw values sit in several places:

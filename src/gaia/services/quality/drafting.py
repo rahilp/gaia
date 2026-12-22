@@ -9,9 +9,10 @@ from typing import Any
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, TableSchema
-from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleSpec
+from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleFromWordsResponse, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
+from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import items
@@ -317,6 +318,67 @@ def manual_drafts(specs: list[RuleSpec], origin: str, why: str, confidence: floa
         r = DraftedRule(**s.model_dump(), rationale=why, confidence=confidence)
         out.append(Draft(r, [why], origin))
     return out
+
+
+FROM_WORDS = "dq_rule_draft"
+MAX_TRIES = 3
+MAX_WORDS_CONFIDENCE = 0.85  # a person reads it before it counts: never in "approve all" by default
+
+
+def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dict[str, Any]:
+    """A person says what must be true; the model writes one rule, it is test-run on today's data, then it
+    waits for review like any other (D-178). A rule that can't run goes back to the model."""
+    rows = g.store.select("gaia_assets", {"asset_id": asset_id, "in_scope": True})
+    if not rows:
+        raise ValueError(f"{asset_id} isn't a table Gaia has found.")
+    asset, schemas = AssetRef.parse(asset_id), SchemaCache(g)
+    schema = schemas.get(asset_id) or g.collector.describe(asset)
+    current = g.store.select("gaia_dq_rules", {"asset_id": asset_id, "is_current": True})
+    known = manual_drafts([spec_from_row(r) for r in current if r["status"] != "rejected"], "manual", "")
+    ctx = model_context(g, asset, schemas, current_meanings(g, asset_id), known)
+    taken = {str(r["rule_id"]) for r in current}
+    tried: list[dict[str, str]] = []
+    for _ in range(MAX_TRIES):
+        prompt = render(FROM_WORDS, {**ctx, "request": words, "already_tried": tried})
+        resp = gateway.complete_json(FROM_WORDS, prompt, RuleFromWordsResponse)
+        rule = resp.rule
+        if rule is None:
+            raise ValueError(
+                f"Gaia couldn't turn that into a rule. {resp.question or 'Say which column it is about.'}"
+            )
+        err = _valid(rule, schema, g)
+        if err is None:
+            for d in known:
+                if signature(d.rule) == signature(rule):
+                    raise ValueError(f"This table already has that rule: {d.rule.description or d.rule.id}")
+            rule.id = base = slug(rule.id) if rule.id and rule.id != "x" else default_rule_slug(rule)
+            n = 1
+            while rule_id_for(asset_id, rule.id) in taken:
+                n += 1
+                rule.id = f"{base}_{n}"
+            rule.confidence = min(rule.confidence, MAX_WORDS_CONFIDENCE)
+            draft = Draft(rule, [f"asked for: {words}"], "words")
+            err = next(iter(dry_run(g, asset, schema, [draft]).values())).error
+        if err is not None:
+            tried.append(
+                {
+                    "rule": f"{rule.type} {rule.column or ''} {items.dumps(rule.params)}",
+                    "result": scrub_error(err, 200),
+                }
+            )
+            continue
+        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+            return propose(
+                g,
+                asset,
+                schema,
+                [draft],
+                proposed_by=f"ai:{g.llm_backend.name}:{versioned(FROM_WORDS)}",
+                owner=reviewer_for(g, asset_id),
+                stats=DraftStats(),
+                actor_type=ActorType.AI,
+            )[0]
+    raise ValueError(f"Gaia tried {len(tried)} rules and none could run. The last one: {tried[-1]['result']}")
 
 
 # --- YAML import/export (Appendix C) -----------------------------------------------------------------

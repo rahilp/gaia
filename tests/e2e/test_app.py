@@ -342,5 +342,5 @@ def test_home_tells_admins_about_a_pending_update(demo, tmp_path, monkeypatch, c
     at.session_state["act_as"] = cfg.roles[0].principal
     at.run()
     assert not at.exception, at.exception
-    assert any("Settings → Advanced → Updates" in i.value for i in at.info)
+    assert any("Settings → Updates" in i.value for i in at.info)
     screens._gaia.clear()

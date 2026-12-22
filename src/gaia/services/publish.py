@@ -94,6 +94,11 @@ def _last_published_hash(g: Gaia, item_type: str, item_id: str) -> str | None:
     return None
 
 
+def _is_last(live: str | None, last: str | None) -> bool:
+    """The live text is what Gaia left there: what it last published, or nothing after it took that away."""
+    return text_hash(live) == last or (not live and last == text_hash(""))
+
+
 def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     stats = stats or PublishStats()
     asset = AssetRef.parse(row["asset_id"])
@@ -128,7 +133,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
             return row
     if last_hash:
         live = g.publisher.get_column_comment(asset, row["column_name"])
-        if text_hash(live) != last_hash and text_hash(live) != text_hash(text):
+        if not _is_last(live, last_hash) and text_hash(live) != text_hash(text):
             # Allowed only when a person already reviewed this exact platform value as a drift proposal
             # (kept it or restored the approved one).
             known = [
@@ -215,11 +220,11 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
 
 KEPT_COLUMN_COMMENT = (
     "The column already has a comment Gaia didn't write, so Gaia kept it. "
-    "An admin can allow replacing it in Settings → Advanced → Review & publishing."
+    "An admin can allow replacing it in Settings → Review and publishing."
 )
 KEPT_COMMENT = (
     "The table already has a comment Gaia didn't write, so Gaia kept it. "
-    "An admin can allow replacing it in Settings → Advanced → Review & publishing."
+    "An admin can allow replacing it in Settings → Review and publishing."
 )
 
 
@@ -408,34 +413,14 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
 
 
 def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats:
-    """Take retired items off the platform (D-075). Idempotent: safe to run on every sweep."""
+    """Take retired items off the platform (D-075), and what an undone approval had put there (D-177).
+    Idempotent: safe to run on every sweep."""
     stats = stats or PublishStats()
     if g.store.table_exists("gaia_column_meanings"):
-        for r in g.store.select("gaia_column_meanings", {"is_current": True, "status": Status.RETIRED.value}):
-            last = _last_published_hash(g, "column_meaning", r["meaning_id"])
-            asset = AssetRef.parse(r["asset_id"])
-            # only clear a comment that is still exactly what Gaia wrote
-            live = g.publisher.get_column_comment(asset, r["column_name"])
-            if last and text_hash(live) == last:
-                try:
-                    with platform_write(
-                        g.store,
-                        actor=PUBLISHER,
-                        entity_type="column_meaning",
-                        entity_id=str(r["meaning_id"]),
-                        op="clear_column_comment",
-                        target={"object": f"{r['asset_id']}.{r['column_name']}", "kind": "column_comment"},
-                        before={"comment": live},
-                    ) as w:
-                        g.publisher.set_column_comment(asset, r["column_name"], "")
-                        w.note(written="")
-                    stats.withdrawn += 1
-                except Exception as e:
-                    stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {scrub_error(e)}")
+        for r in _to_withdraw(g, "column_meaning"):
+            _withdraw_column_comment(g, r, stats)
     if g.store.table_exists("gaia_table_descriptions"):
-        for r in g.store.select(
-            "gaia_table_descriptions", {"is_current": True, "status": Status.RETIRED.value}
-        ):
+        for r in _to_withdraw(g, "table_description"):
             _withdraw_table_comment(g, r, stats)
     from gaia.services.table_keys import withdraw_keys
 
@@ -445,6 +430,63 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
 
         withdraw_kpis(g, stats)
     return stats
+
+
+def _to_withdraw(g: Gaia, item_type: str) -> list[Row]:
+    table = items.ITEM_TYPES[item_type].table
+    waiting = [Status.PROPOSED.value, Status.NEEDS_OWNER.value]
+    return [
+        *g.store.select(table, {"is_current": True, "status": Status.RETIRED.value}),
+        *g.store.select(table, {"is_current": True, "status": waiting, "review_note": items.UNDONE}),
+    ]
+
+
+def _before_undone(g: Gaia, item_type: str, r: Row, last: str | None) -> Row | None:
+    """The version published before the one whose approval was undone: its text is the one to put back."""
+    if r["status"] == Status.RETIRED.value:
+        return None
+    hist = items.history(g.store, item_type, r[items.ITEM_TYPES[item_type].id_col])
+    return next(
+        (
+            h
+            for h in reversed(hist)
+            if h.get("published_hash") and str(h["published_hash"]) not in (last, text_hash(""))
+        ),
+        None,
+    )
+
+
+def _withdraw_column_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
+    """Clear a comment that is still exactly what Gaia wrote, or put back Gaia's previous one."""
+    last = _last_published_hash(g, "column_meaning", r["meaning_id"])
+    asset = AssetRef.parse(r["asset_id"])
+    live = g.publisher.get_column_comment(asset, r["column_name"])
+    if not live or not last or text_hash(live) != last:
+        return
+    earlier = _before_undone(g, "column_meaning", r, last)
+    text = comment_text(g.cfg.publish.comment_template, earlier) if earlier else ""
+    if text == live:
+        return
+    try:
+        with platform_write(
+            g.store,
+            actor=PUBLISHER,
+            entity_type="column_meaning",
+            entity_id=str(r["meaning_id"]),
+            op="restore_column_comment" if text else "clear_column_comment",
+            target={"object": f"{r['asset_id']}.{r['column_name']}", "kind": "column_comment"},
+            before={"comment": live},
+        ) as w:
+            g.publisher.set_column_comment(asset, r["column_name"], text)
+            w.note(written=text)
+    except Exception as e:
+        stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {scrub_error(e)}")
+        return
+    # what Gaia left there, so approving it again isn't taken for a change made outside Gaia
+    items.set_fields(
+        g.store, "column_meaning", r, {"published_hash": text_hash(text)}, actor=PUBLISHER, action="withdrawn"
+    )
+    stats.withdrawn += 1
 
 
 def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
@@ -466,6 +508,8 @@ def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
         ),
         None,
     )
+    if earlier := _before_undone(g, "table_description", r, last):
+        before = str(earlier.get("description") or "").strip()
     try:
         with platform_write(
             g.store,

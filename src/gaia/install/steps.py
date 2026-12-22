@@ -491,7 +491,7 @@ def s_module(ctx: Ctx, step: Step) -> Outcome:
         add = ctx.facts.get("add_module")
         if on is None and m != add:
             return Outcome(
-                detail="couldn't read which modules are on: apply the update in Settings → Advanced → Updates"
+                detail="couldn't read which modules are on: apply the update in Settings → Updates"
             )
         if on is not None and m not in on:
             return Outcome(detail="not turned on (Settings → Modules)")

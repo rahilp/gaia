@@ -52,6 +52,10 @@ LABELS = {
 SETUP_JOB = "gaia-core-schedules"
 
 
+def hourly(every: int, mm: int = 0) -> str:
+    return f"0 {int(mm)} {'*' if int(every) == 1 else f'*/{int(every)}'} * * ?"
+
+
 def daily(hh: int, mm: int) -> str:
     return f"0 {int(mm)} {int(hh)} * * ?"
 
@@ -61,15 +65,19 @@ def weekly(day: str, hh: int, mm: int) -> str:
 
 
 _DAILY = re.compile(r"^0 (\d{1,2}) (\d{1,2}) \* \* \?$")
+_HOURLY = re.compile(r"^0 (\d{1,2}) (?:\*|\*/(\d{1,2})) \* \* \?$")
 _WEEKLY = re.compile(r"^0 (\d{1,2}) (\d{1,2}) \? \* ([A-Z]{3})$")
 
 
 def describe(cron: str | None) -> dict[str, Any]:
-    """A Quartz expression as {kind: daily|weekly|custom, hh, mm, day} for the form."""
+    """A Quartz expression as {kind: daily|weekly|hourly|custom, hh, mm, day} for the form."""
     c = (cron or "").strip()
     m = _DAILY.match(c)
     if m:
         return {"kind": "daily", "hh": int(m.group(2)), "mm": int(m.group(1)), "day": "MON"}
+    m = _HOURLY.match(c)
+    if m:
+        return {"kind": "hourly", "hh": 0, "mm": int(m.group(1)), "day": "MON", "every": int(m.group(2) or 1)}
     m = _WEEKLY.match(c)
     if m:
         return {"kind": "weekly", "hh": int(m.group(2)), "mm": int(m.group(1)), "day": m.group(3)}
@@ -87,6 +95,8 @@ def plain(s: dict[str, Any] | None) -> str:
         tz = s.get("timezone") or "UTC"
         if d["kind"] == "daily":
             text = f"daily at {d['hh']:02d}:{d['mm']:02d} {tz}"
+        elif d["kind"] == "hourly":
+            text = "every hour" if d["every"] == 1 else f"every {d['every']} hours"
         elif d["kind"] == "weekly":
             text = f"weekly on {d['day'].capitalize()} at {d['hh']:02d}:{d['mm']:02d} {tz}"
         else:
@@ -94,6 +104,42 @@ def plain(s: dict[str, Any] | None) -> str:
     else:
         text = "on demand"
     return text + (" · paused" if s.get("paused") else "")
+
+
+def words(s: dict[str, Any]) -> str:
+    """A schedule as the Jobs screen says it: "Every day, 02:30 UTC"."""
+    if s.get("paused"):
+        return "Paused"
+    if s.get("every_minutes"):
+        return f"Every {s['every_minutes']} minutes"
+    d = describe(s.get("cron"))
+    if d["kind"] == "custom":
+        return "On its own schedule" if s.get("cron") else "By hand"
+    if d["kind"] == "hourly":
+        return "Every hour" if d["every"] == 1 else f"Every {d['every']} hours"
+    days = {"MON": "Monday", "TUE": "Tuesday", "WED": "Wednesday", "THU": "Thursday", "FRI": "Friday"}
+    days |= {"SAT": "Saturday", "SUN": "Sunday"}
+    every = "Every day" if d["kind"] == "daily" else f"Every {days.get(d['day'], d['day'])}"
+    return f"{every}, {d['hh']:02d}:{d['mm']:02d} {s.get('timezone') or 'UTC'}"
+
+
+def times(g: Gaia) -> dict[str, str]:
+    """Scheduled job -> when it runs, from what's deployed and saved. A job that can't be read says only that
+    it has a schedule."""
+    get = getattr(g.runtime, "job_schedule", None)
+    out: dict[str, str] = {}
+    installed = _installed(g)
+    for job, (module, _kind) in SCHEDULED.items():
+        if module not in installed:
+            continue
+        deployed: dict[str, Any] | None = None
+        if callable(get):
+            try:
+                deployed = get(job)
+            except Exception as e:  # the app may not be allowed to read the job
+                log.info("couldn't read the schedule of %s: %s", job, scrub_error(e, 200))
+        out[job] = words(wanted(g, job, deployed, installed)) if deployed else "On its own schedule"
+    return out
 
 
 def _installed(g: Gaia) -> set[str]:

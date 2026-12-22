@@ -117,3 +117,29 @@ def settings_notice(
     except Exception as e:
         log.warning("settings notice failed: %s", e)
         return False
+
+
+def test_message(g: Gaia, url: str, who: str, *, sender: Sender | None = None) -> None:
+    """One message that shows a webhook works. Raises when it can't be sent."""
+    text = f"GAIA: this is a test from {who}. Messages from GAIA will arrive here."
+    if g.cfg.databricks.app_url:
+        text += f"\nOpen GAIA: {g.cfg.databricks.app_url.rstrip('/')}"
+    (sender or post_json)(url, {"text": text})
+
+
+def release_ask(g: Gaia, pipeline: str, who: str, note: str, *, sender: Sender | None = None) -> bool:
+    """An engineer asks a second one to deploy a pipeline (D-179), to the review webhook."""
+    url = resolve_secret(g.runtime, g.cfg.databricks.notify_webhook)
+    if not url:
+        return False
+    text = f"GAIA: {who} asks a second engineer to release {pipeline} to production."
+    if note:
+        text += f" Note: {note}"
+    if g.cfg.databricks.app_url:
+        text += f"\nOpen it: {g.cfg.databricks.app_url.rstrip('/')}/pipelines"
+    try:
+        (sender or post_json)(url, {"text": text})
+        return True
+    except Exception as e:
+        log.warning("release ask notification failed: %s", e)
+        return False

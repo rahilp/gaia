@@ -1,0 +1,662 @@
+"""Tables and Jobs: what Gaia knows about each table, and the work it does on its own (D-176)."""
+
+from __future__ import annotations
+
+import html
+import time
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
+
+import streamlit as st
+
+from gaia.ui import screens as ui
+from gaia.ui.model import AppModel
+
+e = html.escape
+LOW_SCORE = 0.9
+TIMES_SECONDS = 600  # how long a session keeps the jobs' schedules it read
+
+
+def html_table(heads: Sequence[str], rows: Iterable[Sequence[str]], *, right: Iterable[int] = ()) -> str:
+    """A plain table; cells are HTML. ``right``: the columns that hold numbers."""
+    num = set(right)
+
+    def cell(tag: str, i: int, x: str) -> str:
+        return f"<{tag}{' class=num' if i in num else ''}>{x}</{tag}>"
+
+    return (
+        '<div class="gt"><table><thead><tr>'
+        + "".join(cell("th", i, e(h)) for i, h in enumerate(heads))
+        + "</tr></thead><tbody>"
+        + "".join("<tr>" + "".join(cell("td", i, x) for i, x in enumerate(r)) + "</tr>" for r in rows)
+        + "</tbody></table></div>"
+    )
+
+
+def chip(word: str, cls: str = "") -> str:
+    return f'<span class="gaia-chip {cls}">{e(word)}</span>'
+
+
+def status_chip(status: Any) -> str:
+    s = str(status or "")
+    word = ui.ITEM_STATUS.get(s, s.replace("_", " ").capitalize())
+    if s in ("proposed", "needs_owner"):
+        word = "Waiting"
+    cls = {"approved": "hi", "published": "hi", "proposed": "mid", "needs_owner": "mid", "rejected": "lo"}
+    return chip(word, cls.get(s, ""))
+
+
+def mono(x: Any) -> str:
+    return f'<span class="mono">{e(str(x or ""))}</span>'
+
+
+def panel_head(key: str, title: str, sub: str = "") -> Any:
+    """A panel's first line: its title, and a place at the right end for buttons."""
+    head = st.container(
+        key=f"panelhead_{key}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    )
+    head.markdown(
+        f'<div class="panel-title">{e(title)}</div>' + (f'<div class="panel-sub">{sub}</div>' if sub else ""),
+        unsafe_allow_html=True,
+        width="content",
+    )
+    return head.container(horizontal=True, width="content", vertical_alignment="center")
+
+
+# Tables -----------------------------------------------------------------------------------------------------
+def tables() -> None:
+    from gaia.ui.intent import lens, lens_banner
+
+    m = ui._model()
+    ui._header("Tables", "What Gaia knows about each table.")
+    assets = m.assets()
+    if not assets:
+        st.info("No tables yet. Start **Find and describe tables** on the Meanings page.")
+        return
+    goal = ui._from_goal("Asset")
+    ss = st.session_state
+    focus = lens(m)
+    if goal["_fresh"]:
+        ss.pop("asset_open", None)
+    want = goal.get("asset") if goal["_fresh"] and goal.get("asset") in assets else None
+    found = ss.get("asset_open")  # picked in the search: listed even outside the focused goal
+    if focus is not None:
+        shown = [a for a in assets if a in focus[1] or a in (want, found)]
+        lens_banner(m, len(shown), len(assets), "tables", "asset")
+        if not shown:
+            st.info("None of the goal's tables are here yet. Show everything to pick another table.")
+            return
+        assets = shown
+    else:
+        lens_banner(m, 0, 0, "", "asset")
+    if want:
+        ss["asset_pick"] = want
+    if ss.get("asset_pick") not in assets:
+        ss["asset_pick"] = assets[0]
+    aid = str(ss["asset_pick"])
+    ui._crumb(ui._short(aid))
+    names, scores = m.table_names(), m.table_scores()
+    left, right = st.columns([1, 3.35], gap="medium")
+    with left:
+        _table_list(assets, aid, names, scores)
+    with right:
+        _one_table(m, aid, names.get(aid, ""), scores.get(aid))
+
+
+def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]) -> None:
+    ss = st.session_state
+
+    def pick(a: str) -> None:
+        ss["asset_pick"] = a
+
+    with st.container(key="panel_rows_tables"):
+        with st.container(key="pad_small_tables"):
+            q = st.text_input(
+                "Find a table",
+                key="asset_find",
+                placeholder="Find a table",
+                label_visibility="collapsed",
+                icon=":material/search:",
+            )
+        words = (q or "").lower().split()
+        found = [a for a in assets if all(w in f"{a} {names.get(a, '')}".lower() for w in words)]
+        if not found:
+            with st.container(key="prow_tables_none"):
+                st.markdown("No table matches.")
+        with st.container(key="scroll_tables", gap=None):
+            for i, a in enumerate(found[:200]):
+                score = scores.get(a)
+                bad = " bad" if score is not None and score < LOW_SCORE else ""
+                name = names.get(a) or a.split(".")[-1]
+                with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
+                    st.markdown(
+                        f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span></div>'
+                        + (f'<span class="score{bad}">{score:.1%}</span>' if score is not None else "")
+                        + "</div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.button(f"Open {name}", key=f"asset_go_{i}", on_click=pick, args=(a,))
+        if len(found) > 200:
+            with st.container(key="prow_tables_more"):
+                st.markdown(f"{len(found) - 200:,} more. Type to narrow the list.")
+
+
+def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
+    own, a = m.owner_of(aid), m.asset(aid)
+    info, cols = a["asset"], a["columns"]
+    with st.container(key="panel_table"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.markdown(
+                f'<div class="side-title"><b>{e(name or aid.split(".")[-1])}</b></div>{mono(aid)}',
+                unsafe_allow_html=True,
+                width="content",
+            )
+            if m.can_run_jobs():
+                act = st.container(horizontal=True, width="content")
+                _run_for(m, act, aid, "quality" in m.installed())
+        ui._description_panel(m, aid)
+    rows = info.get("row_count_est")
+    done = sum(1 for c in cols if c.get("status") in ("approved", "published"))
+    owner = str(info.get("owner") or "Unknown")
+    facts = [
+        ("Business owner", own.owner or "Not set", f"Catalog owner: {owner}"),
+        ("Rows", f"{int(rows):,}" if rows not in (None, "") else "Not counted", "About" if rows else ""),
+        ("Meanings", f"{done} of {len(cols)}", "approved"),
+    ]
+    if "rules" in a:
+        facts.insert(2, ("Quality", f"{score:.1%}" if score is not None else "Not checked", "Last run"))
+    st.markdown(
+        '<div class="gaia-facts">'
+        + "".join(
+            f'<div><span>{e(k)}</span><b title="{e(v)}">{e(v)}</b><small>{e(x)}</small></div>'
+            for k, v, x in facts
+        )
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(key="panel_rows_tabletabs"):
+        names = ["Columns", *(["Quality"] if "rules" in a else []), "Where it comes from"]
+        tab = dict(zip(names, st.tabs(names), strict=True))
+        with tab["Columns"]:
+            _columns(m, aid, cols)
+        if "rules" in a:
+            with tab["Quality"]:
+                _quality(m, aid, a)
+        with tab["Where it comes from"], st.container(key="pad_lineage"):
+            ui._asset_lineage(a)
+
+
+def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
+    with act.popover("Describe again"):
+        st.markdown("Gaia reads this table again and drafts what's missing or changed.")
+        again = st.checkbox("Redo approved meanings too", key=f"redo_{aid}")
+        if (
+            st.button("Describe again", key=f"rerun_{aid}", type="primary")
+            and ui._guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again) is not None
+        ):
+            st.success("Started. It takes a few minutes.")
+    if (
+        quality
+        and act.button("Check quality", key=f"check_{aid}")
+        and ui._guard(m.run_for_table, "gaia-dq-run", aid) is not None
+    ):
+        st.toast("Started. The score here changes when it finishes.", icon=":material/check_circle:")
+
+
+def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
+    if not cols:
+        with st.container(key="pad_columns"):
+            st.markdown("Gaia hasn't described this table's columns yet.")
+        return
+    st.markdown(
+        html_table(
+            ["Column", "Meaning", "Description", "Status", "Personal data"],
+            [
+                (
+                    mono(c["column_name"]),
+                    f"<b>{e(str(c.get('business_name') or ''))}</b>",
+                    e(str(c.get("description") or "")),
+                    status_chip(c.get("status")),
+                    e(ui.PII_LABEL.get(str(c.get("pii") or ""), "No")),
+                )
+                for c in cols
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
+    with st.container(key="pad_columns_open"):
+        ui._open_picker(
+            m, "column_meaning", cols, "meaning_id", lambda r: str(r["column_name"]), f"col_{aid}"
+        )
+
+
+def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
+    latest = m.table_results(aid)
+    rules = [r for r in a["rules"] if r.get("status") not in ("rejected", "retired")]
+    if not rules:
+        with st.container(key="pad_rules"):
+            st.markdown("No quality rules for this table yet.")
+        return
+
+    def result(r: dict[str, Any]) -> tuple[str, str, str]:
+        x = latest.get(str(r["rule_id"]))
+        if x is None:
+            return status_chip(r.get("status")), "", ""
+        ok = bool(x.get("passed"))
+        return (
+            chip("Passing", "hi") if ok else chip("Failing", "lo"),
+            f"{int(x.get('rows_failed') or 0):,}",
+            f"{int(x.get('rows_checked') or 0):,}",
+        )
+
+    rules.sort(key=lambda r: bool((latest.get(str(r["rule_id"])) or {"passed": True}).get("passed")))
+    st.markdown(
+        html_table(
+            ["Rule", "Result", "Rows failing", "Rows checked"],
+            [(e(str(r.get("description") or r.get("rule_type") or "")), *result(r)) for r in rules],
+            right=(2, 3),
+        ),
+        unsafe_allow_html=True,
+    )
+    with st.container(key="pad_rules_open"):
+        ui._open_picker(
+            m,
+            "dq_rule",
+            rules,
+            "rule_id",
+            lambda r: str(r.get("description") or r.get("rule_type") or ""),
+            f"rule_{aid}",
+        )
+        for x in [i for i in a["incidents"] if i.get("status") not in ("resolved", "dismissed")]:
+            st.markdown(
+                f'<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>'
+                f"{e(str(x.get('summary') or ''))}</b><br>{e(str(x.get('suggested_action') or ''))}</div></div>",
+                unsafe_allow_html=True,
+            )
+
+
+# Jobs -------------------------------------------------------------------------------------------------------
+def jobs() -> None:
+    m = ui._model()
+    ui._header("Jobs", "Gaia runs these on its own schedule. Start one here if you can't wait.")
+    goal = ui._from_goal("Run")
+    if goal.get("job"):
+        name = ui.JOB_TITLES.get(str(goal["job"]), str(goal["job"]))
+        st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
+    left, right = st.columns([2, 1], gap="medium")
+    with left:
+        ui._running(m)
+        if m.can_run_jobs():
+            _job_groups(m, str(goal.get("job") or ""))
+        else:
+            st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
+    with right:
+        _recent(m)
+
+
+def _times(m: AppModel) -> dict[str, str]:
+    ss = st.session_state
+    at, got = ss.get("_job_times") or (0.0, None)
+    if got is None or time.monotonic() - at > TIMES_SECONDS:
+        got = m.job_times()
+        ss["_job_times"] = (time.monotonic(), got)
+    return dict(got)
+
+
+def _job_groups(m: AppModel, want: str) -> None:
+    names = {**ui.MODULE_LABEL, "core": "Meanings"}
+    todo = [j for j in m.runnable_jobs() if not j.per_pipeline]
+    times = _times(m)
+    for mod in dict.fromkeys(j.module for j in todo):
+        with st.container(key=f"panel_rows_jobs_{mod}"):
+            panel_head(f"jobs_{mod}", names.get(mod, mod))
+            for j in (j for j in todo if j.module == mod):
+                on = "on_" if j.job == want else ""
+                with st.container(
+                    key=f"prow_{on}job_{j.job}",
+                    horizontal=True,
+                    vertical_alignment="center",
+                    horizontal_alignment="distribute",
+                ):
+                    st.markdown(
+                        f'<div class="rowjob"><div><b>{e(j.label)}</b><span>{e(j.what)}</span></div>'
+                        f"<div>{e(times.get(j.job, 'By hand'))}</div></div>",
+                        unsafe_allow_html=True,
+                        width="stretch",
+                    )
+                    if st.container(key=f"small_job_{j.job}", width="content").button(
+                        "Run now", key=f"run_{j.job}"
+                    ):
+                        ui._start(m, j.job, j.label)
+
+
+RUN_CHIP = {
+    "succeeded": ("Finished", "hi"),
+    "failed": ("Failed", "lo"),
+    "running": ("Running", "mid"),
+    "cancelled": ("Cancelled", ""),
+}
+
+
+def took(r: dict[str, Any]) -> str:
+    """How long a run took, from its own start and end; nothing when either is missing."""
+    import pandas as pd
+
+    a, b = (pd.to_datetime(r.get(k), utc=True, errors="coerce") for k in ("started_at", "ended_at"))
+    if pd.isna(a) or pd.isna(b) or b < a:
+        return ""
+    s = int((b - a).total_seconds())
+    return f"took {s} s" if s < 90 else f"took {round(s / 60)} min" if s < 5400 else f"took {s / 3600:.1f} h"
+
+
+def _recent(m: AppModel) -> None:
+    ss = st.session_state
+    rows = m.recent_runs()
+    with st.container(key="panel_rows_recent"):
+        panel_head("recent", "Recent runs")
+        if not rows:
+            with st.container(key="prow_recent_none"):
+                st.markdown("No jobs have run yet.")
+            return
+        n = len(rows) if ss.get("runs_all") else 8
+        for i, r in enumerate(rows[:n]):
+            word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+            line = ", ".join(x for x in (ui._near(r.get("started_at")), took(r)) if x)
+            with st.container(key=f"prow_run_{i}"):
+                st.markdown(
+                    f'<div class="rowq"><div><b>{e(ui.JOB_TITLES.get(str(r["job"]), str(r["job"])))}</b>'
+                    f'<span class="gaia-meta">{e(line)}</span></div>{chip(word, cls)}</div>',
+                    unsafe_allow_html=True,
+                )
+                if r.get("error"):
+                    with st.popover("What went wrong", type="tertiary", key=f"small_err_{i}"):
+                        st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
+        if len(rows) > n:
+            _more(f"Show {len(rows) - n} more", "runs_more", lambda: ss.update(runs_all=True))
+
+
+def _more(label: str, key: str, fn: Callable[[], None]) -> None:
+    with st.container(key=f"more_{key}"):
+        st.button(label, key=key, on_click=fn, type="tertiary")
+
+
+# Definitions: business rules and the glossary ---------------------------------------------------------------
+DEFINITIONS_SUB = "One definition of each business rule and term, used everywhere."
+FROM = {"All": None, "Columns": "column", "KPIs": "kpi", "Added": "glossary"}
+FROM_CHIP = {"column": "Column", "kpi": "KPI", "glossary": "Added"}
+TERMS_PAGE = 12
+
+
+def _page_foot(key: str, n: int, size: int) -> tuple[int, int]:
+    """The page to show (start, end), kept in the session."""
+    pages = max(1, -(-n // size))
+    page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
+    return page * size, min(n, (page + 1) * size)
+
+
+def _draw_foot(key: str, n: int, size: int) -> None:
+    ss = st.session_state
+    start, end = _page_foot(key, n, size)
+
+    def go(by: int) -> None:
+        ss[f"{key}_page"] = start // size + by
+
+    with st.container(
+        key=f"tfoot_{key}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+    ):
+        st.markdown(
+            f'<div class="gaia-meta">{start + 1}–{end} of {n:,}</div>',
+            unsafe_allow_html=True,
+            width="content",
+        )
+        nav = st.container(horizontal=True, width="content", key=f"small_{key}_pages")
+        if start:
+            nav.button("Previous page", key=f"{key}_prev", on_click=go, args=(-1,))
+        if end < n:
+            nav.button("Next page", key=f"{key}_next", on_click=go, args=(1,))
+
+
+def _segments(where: Any, options: list[str], key: str) -> str:
+    box = where.container(key=f"seg_{key}", width="content")
+    return str(
+        box.segmented_control(
+            "Show", options, default=options[0], key=key, label_visibility="collapsed", required=True
+        )
+        or options[0]
+    )
+
+
+def _filter(where: Any, key: str) -> str:
+    return (
+        str(
+            where.text_input(
+                "Filter",
+                key=key,
+                placeholder="Filter",
+                label_visibility="collapsed",
+                icon=":material/search:",
+                width=190,
+            )
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+
+
+def glossary() -> None:
+    m = ui._model()
+    head = ui._header("Definitions", DEFINITIONS_SUB, leaf="Glossary")
+    rows, edit = m.glossary(), m.can_edit_glossary()
+    ss = st.session_state
+    if found := ss.pop("glossary_find", None):  # from the search in the top bar
+        ss["gl_q"] = found
+        ss["gl_page"] = 0
+    if edit:
+        _term_actions(m, head, rows)
+    ui._definitions_switch(m, "Glossary")
+    left, right = st.columns([2.1, 1], gap="medium") if edit else (st.container(), None)
+    with left.container(key="panel_rows_terms"):
+        tools = panel_head("terms", f"{len(rows):,} term{'' if len(rows) == 1 else 's'}")
+        kind = FROM.get(_segments(tools, list(FROM), "gl_kind"))
+        words = _filter(tools, "gl_q").split()
+        shown = [
+            r
+            for r in rows
+            if (kind is None or r["kind"] == kind)
+            and all(
+                w
+                in " ".join(
+                    str(r.get(k) or "") for k in ("term", "definition", "used_in", "synonyms")
+                ).lower()
+                for w in words
+            )
+        ]
+        if not shown:
+            with st.container(key="prow_terms_none"):
+                st.markdown(
+                    "Nothing matches. Clear the filter to see the rest."
+                    if rows
+                    else "No terms yet. Approve column meanings, certify KPIs, or add a term."
+                )
+        else:
+            start, end = _page_foot("gl", len(shown), TERMS_PAGE)
+            st.markdown(
+                html_table(
+                    ["Term", "Definition", "Comes from", "Owner"],
+                    [
+                        (
+                            f'<b title="{e(str(r.get("used_in") or ""))}">{e(str(r["term"]))}</b>',
+                            e(str(r.get("definition") or "")),
+                            chip(FROM_CHIP.get(str(r["kind"]), str(r["kind"]))),
+                            e(str(r.get("owner") or "").split("@")[0]),
+                        )
+                        for r in shown[start:end]
+                    ],
+                ),
+                unsafe_allow_html=True,
+            )
+            _draw_foot("gl", len(shown), TERMS_PAGE)
+    if right is not None:
+        with right.container(key="panel_side"), st.form("term", border=False, clear_on_submit=False):
+            st.markdown('<div class="panel-title">Add or change a term</div>', unsafe_allow_html=True)
+            term = st.text_input("Term")
+            definition = st.text_area("Definition", height=90)
+            syn = st.text_input("Synonyms (optional)", placeholder="member number; mbr id")
+            owner = st.text_input("Owner (optional)")
+            if (
+                st.form_submit_button("Save term", type="primary", width="stretch")
+                and ui._guard(m.save_term, term, definition, syn, owner) is not None
+            ):
+                ui._run().clear()
+                ui._done("Term saved.")
+
+
+def _term_actions(m: AppModel, head: Any, rows: list[dict[str, Any]]) -> None:
+    own = [str(r["term"]) for r in rows if r["kind"] == "glossary"]
+    if own:
+        with head.popover("Remove a term"):
+            st.caption(
+                "Only terms that people added. Column meanings and KPIs are retired on their own pages."
+            )
+            pick = st.selectbox("Term", own, key="gl_remove")
+            if st.button("Remove term") and ui._guard(m.delete_term, pick) is not None:
+                ui._run().clear()
+                ui._done("Term removed.")
+    with head.popover("Import a CSV"):
+        st.caption(
+            "Columns: term, definition, and optionally synonyms (separated by ;) and owner. A term already there "
+            "is replaced."
+        )
+        up = st.file_uploader("Glossary CSV", type=["csv"])
+        if up is not None and st.button("Import", type="primary"):
+            n = ui._guard(m.import_glossary, up.getvalue().decode("utf-8-sig"))
+            if n is not None:
+                ui._run().clear()
+                ui._done(f"Imported {n} terms.")
+
+
+def _rule_status(r: dict[str, Any]) -> str:
+    if r["status"] in ("proposed", "needs_owner"):
+        half = "Waiting for the owner" if not r.get("statement_approved_by") else "Waiting for the SQL"
+        return chip(half, "mid")
+    return status_chip(r["status"])
+
+
+def rules() -> None:
+    m = ui._model()
+    head = ui._header("Definitions", DEFINITIONS_SUB, leaf="Business rules")
+    ui._definitions_switch(m, "Business rules")
+    goal = ui._from_goal("Business rules")
+    if goal["_fresh"] and goal.get("text"):
+        st.session_state["br_text"] = str(goal["text"])[:2000]
+        st.info("Your goal is pasted below under Draft rules. Say where it came from, then draft.")
+    every, edit = m.business_rules(), m.can_edit_rules()
+    if edit:
+        if head.button(
+            "Find in query history", key="br_hist", help="Conditions people write again and again"
+        ):
+            with st.spinner("Looking for logic that repeats in your queries…"):
+                res = ui._guard(m.draft_business_rules, "query_history")
+            if res is not None:
+                ui._draft_result(res)
+        if head.button("Write a rule", key="br_write"):
+            _write_rule_dialog(m)
+    with st.container(key="panel_rows_rules"):
+        tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'}")
+        show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
+        words = _filter(tools, "br_q").split()
+        want = {"Waiting": ("proposed", "needs_owner"), "Approved": ("approved", "published")}.get(show)
+        shown = [
+            r
+            for r in every
+            if (want is None or r["status"] in want)
+            and all(
+                w
+                in " ".join(
+                    str(r.get(k) or "") for k in ("name", "statement", "expression_sql", "inputs_json")
+                ).lower()
+                for w in words
+            )
+        ]
+        if not shown:
+            with st.container(key="prow_rules_none"):
+                st.markdown(
+                    "Nothing matches."
+                    if every
+                    else "No business rules yet. Write one, or let Gaia draft them from code, notes or query history."
+                )
+        start, end = _page_foot("br", len(shown), TERMS_PAGE)
+        for r in shown[start:end]:
+            _rule_row(m, r)
+        if len(shown) > TERMS_PAGE:
+            _draw_foot("br", len(shown), TERMS_PAGE)
+    if edit:
+        _draft_rules(m, goal)
+
+
+def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
+    rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
+    used = f"Used in {uses} place{'' if uses == 1 else 's'}" if uses else "Not used yet"
+    kind = ui.RULE_TYPE.get(str(r["rule_type"]), str(r["rule_type"])).split(" (")[0]
+    with st.container(
+        key=f"prow_rule_{rid}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
+            + (mono(r["expression_sql"]) if r.get("expression_sql") else "")
+            + f"</div><div>{e(kind)}<br>{used}"
+            "</div></div>",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if st.container(key=f"small_rule_{rid}", width="content").button("Open", key=f"br_open_row_{rid}"):
+            _rule_dialog(m, r)
+
+
+@st.dialog("Business rule", width="large")
+def _rule_dialog(m: AppModel, r: dict[str, Any]) -> None:
+    ui._rule_card(m, r)
+
+
+@st.dialog("Write a rule", width="large")
+def _write_rule_dialog(m: AppModel) -> None:
+    ui._write_business_rule(m)
+
+
+def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
+    with st.container(key="panel_draftrules"):
+        st.markdown(
+            '<div class="panel-title">Draft rules from code or notes</div><div class="panel-sub">Paste old SQL, a '
+            "stored procedure or workshop notes. Gaia drafts the rules it finds, and people approve every one.</div>",
+            unsafe_allow_html=True,
+        )
+        text = st.text_area(
+            "Paste it here",
+            height=130,
+            key="br_text",
+            placeholder="Paste it here",
+            label_visibility="collapsed",
+        )
+        with st.container(horizontal=True, vertical_alignment="center"):
+            go = st.button("Draft rules", type="primary", key="br_draft", disabled=not text.strip())
+            kind = st.radio(
+                "What is it?",
+                ["existing_code", "workshop_notes"],
+                format_func=lambda k: {"existing_code": "Code", "workshop_notes": "Notes or a transcript"}[k],
+                horizontal=True,
+                key="br_kind",
+                label_visibility="collapsed",
+            )
+        if go:
+            same = text.strip() == str(goal.get("text") or "")[:2000].strip()
+            with st.spinner("Reading it…"):
+                res = ui._guard(m.draft_business_rules, kind, text, goal.get("origin_ref") if same else None)
+            if res is not None:
+                ui._draft_result(res)

@@ -18,7 +18,7 @@ from gaia.services.container import Gaia
 from gaia.services.review import ReviewService
 
 TABLE = "gaia_pipeline_requests"
-KINDS = {"promote", "full_refresh", "restore", "keep", "unpause"}
+KINDS = {"promote", "full_refresh", "restore", "keep", "unpause", "run"}
 ENGINEERS = {Role.ENGINEER, Role.ADMIN}
 
 
@@ -51,6 +51,11 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if dev is None or dev.code_hash != art["code_hash"]:
             raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
+    if kind == "run":
+        if "prod" not in deployed(g, pid):
+            raise ReleaseError("Gaia hasn't deployed this pipeline to production, so it can't start it.")
+        if any(r["kind"] == "run" for r in pending(g, pid)):
+            raise ValueError("Somebody already asked for a run. It starts in a minute.")
     if kind == "full_refresh" and not params.get("datasets"):
         raise ValueError("Pick at least one table to refresh.")
     if kind in ("restore", "keep") and not p_drift(params):
@@ -97,6 +102,83 @@ def request(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any] |
     return rid
 
 
+ASK = "ask_release"
+
+
+def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
+    """The code's approver asks another engineer to deploy it (D-179). The ask only shows and notifies: it is
+    never carried out, and the second engineer's own approval is what deploys. Returns whether it was sent out."""
+    from gaia.services.notify import release_ask
+    from gaia.services.pipelines.release import ReleaseError, _approved, deployed
+
+    if not ReviewService(g.store).roles_for(actor, None) & ENGINEERS:
+        from gaia.services import access
+
+        raise access.deny(
+            g.store,
+            actor,
+            action="pipeline_ask_release",
+            required="engineer or admin",
+            message="Only an engineer or admin can do this.",
+            entity_type="pipeline",
+            entity_id=pid,
+        )
+    art = _approved(g, pid)
+    dev = deployed(g, pid).get("dev")
+    if dev is None or dev.code_hash != art["code_hash"]:
+        raise ReleaseError("Deploy this version to dev and let it run first.")
+    if open_ask(g, pid):
+        raise ValueError("Somebody already asked. It shows on every engineer's Home.")
+    rid = items.new_id()
+    params = {"code_hash": art["code_hash"], "note": note.strip()}
+    g.store.insert(
+        TABLE,
+        [
+            {
+                "request_id": rid,
+                "pipeline_id": pid,
+                "kind": ASK,
+                "params_json": items.dumps(params),
+                "requested_by": actor.name,
+                "groups_json": items.dumps(actor.groups),
+                "requested_at": items.now(),
+                "status": "asked",  # never "pending": the job must not pick it up
+                "result": None,
+                "done_at": None,
+            }
+        ],
+    )
+    items.audit(
+        g.store,
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type="pipeline_request",
+        entity_id=rid,
+        action=f"request:{ASK}",
+        after={"pipeline_id": pid, **params},
+    )
+    row = items.get_current(g.store, "pipeline", pid) or {}
+    return release_ask(g, str(row.get("subject_area") or row.get("name") or pid), actor.name, note.strip())
+
+
+def open_ask(g: Gaia, pid: str) -> dict[str, Any] | None:
+    """The latest ask, while the same code is still approved and nobody has promoted it since."""
+    if not g.store.table_exists(TABLE):
+        return None
+    rows = g.store.select(TABLE, {"pipeline_id": pid}, order_by="requested_at DESC", limit=50)
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code") or {}
+    for r in rows:
+        if r["kind"] == "promote" and r["status"] != "failed":
+            return None
+        if r["kind"] == ASK:
+            asked = items.loads(r.get("params_json"), {}) or {}
+            same = art.get("status") in ("approved", "published") and asked.get("code_hash") == art.get(
+                "code_hash"
+            )
+            return {**r, "note": asked.get("note") or ""} if same else None
+    return None
+
+
 def pending(g: Gaia, pid: str | None = None) -> list[dict[str, Any]]:
     where: dict[str, Any] = {"status": "pending"}
     if pid:
@@ -118,6 +200,11 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     if kind == "promote":
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
         return out.pr_url or "; ".join(out.messages) or out.action
+    if kind == "run":
+        out = release.run_now(g, pid, actor)
+        if not out.ok:
+            raise RuntimeError("; ".join(out.messages))
+        return "; ".join(out.messages)
     if kind == "full_refresh":
         out = release.full_refresh(
             g, pid, list(p["datasets"]), actor, env=str(p.get("env") or "dev"), note=str(p.get("note") or "")

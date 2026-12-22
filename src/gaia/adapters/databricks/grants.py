@@ -166,7 +166,7 @@ def grant_script(
         "-- 6. Not SQL: give the service principal CAN QUERY on the model serving endpoints",
         f"--    ({cfg.llm.chat_endpoint or '<chat endpoint>'}, {cfg.llm.embed_endpoint or '<embedding endpoint>'})",
         "--    and CAN USE on the SQL warehouse; the bundle gives the app CAN MANAGE RUN on GAIA's jobs.",
-        "--    The app calls the models too (Settings → AI & privacy → Test connection, the goal box): give the app's service",
+        "--    The app calls the models too (Settings → Models and budget → Test the connection, the goal box): give the app's service",
         "--    principal CAN QUERY on both endpoints as well (tools/install.py writes these commands for you).",
     ]
     if cfg.publish.governed_mode:
@@ -205,7 +205,7 @@ def phi_store_section(
     if not grants:
         out += [
             f"-- Check with SHOW GRANTS ON SCHEMA {state}; and revoke SELECT from any other principal",
-            "-- (Settings → Advanced → Grants in the app can read the current grants and write those statements for you).",
+            "-- (Settings → Grants in the app can read the current grants and write those statements for you).",
         ]
         return out
     for who, privilege in sorted(set(grants)):
@@ -230,7 +230,7 @@ def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[st
         out.append("--    WARNING: privacy.data_viewer_group is not set; replace <data viewer group> below.")
     if not tables:
         out.append(
-            "--    No quarantine tables listed: download the script from Settings → Advanced → Grants in the app."
+            "--    No quarantine tables listed: download the script from Settings → Grants in the app."
         )
         return out
     for t in tables:

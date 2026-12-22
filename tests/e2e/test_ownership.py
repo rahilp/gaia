@@ -72,7 +72,7 @@ def test_changing_stewards_moves_waiting_decisions_and_grants_review(g) -> None:
 
 def test_domains_are_validated_in_plain_english(g) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
-    with pytest.raises(ValueError, match="needs an accountable owner and stewards"):
+    with pytest.raises(ValueError, match="Finance needs an owner and a helper"):
         admin.save_ownership([{"name": "Finance", "tables": "gaia_demo.pos.*", "owner": "", "stewards": ""}])
     with pytest.raises(ValueError, match="its own name"):
         row = {"name": "A", "tables": "x.*", "owner": "o", "stewards": "s"}

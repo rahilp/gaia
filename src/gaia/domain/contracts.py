@@ -50,6 +50,13 @@ class DQRulesResponse(BaseModel):
     rules: list[DraftedRule]
 
 
+class RuleFromWordsResponse(BaseModel):
+    """Output of ``dq_rule_draft.v1``: a person's sentence as one quality rule."""
+
+    rule: DraftedRule | None = None  # None when the table can't answer it
+    question: str | None = None
+
+
 TransformTypeV1 = Literal[
     "direct", "cast", "rename", "concat", "split", "lookup", "derive", "constant", "default", "unmapped"
 ]
@@ -119,6 +126,15 @@ class KPIFormulaResponse(BaseModel):
     filters: list[str] = Field(default_factory=list)
     tables: list[str] = Field(default_factory=list)
     note: str | None = None
+
+
+class KPIDraftResponse(BaseModel):
+    """Output of ``kpi_draft.v1``: a person's words as one KPI on one table, or a question."""
+
+    expression_sql: str | None = None  # None when the table can't answer it
+    definition: str = ""
+    dimensions: list[str] = Field(default_factory=list)
+    question: str | None = None
 
 
 class KPIFixResponse(BaseModel):

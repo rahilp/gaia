@@ -5,12 +5,14 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, keys
 from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import access, business_rules, items, separation
 from gaia.services.access import PermissionDenied
@@ -23,6 +25,19 @@ NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table",
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
 SECURITY_ITEMS = {"gov_control"}
+# An approval of these only records a decision and, for meanings and descriptions, writes a comment that can be
+# taken back; so whoever just approved one can undo it (D-177). Everything else is retired instead.
+UNDOABLE = {
+    "column_meaning",
+    "table_meaning",
+    "table_description",
+    "dq_rule",
+    "mapping",
+    "map_join",
+    "map_branch",
+    "map_filter",
+}
+UNDO_MINUTES = 60
 
 
 @dataclass
@@ -501,6 +516,52 @@ class ReviewService:
                 "proposed_at": items.now(),
             },
             "reopen",
+        )
+
+    def undo(self, item_type: str, item_id: str, actor: Actor, *, version: int) -> Row:
+        """Take back your own decision of the last hour: the draft you decided on (``version``) waits again, as
+        Gaia wrote it. What the approval had published is withdrawn by the publisher (D-177)."""
+        self._not_a_control(item_type, "undone")
+        row = self.get(item_type, item_id)
+        status = Status(row["status"])
+        gone = ValueError("This has changed since, so it can't be undone here. Open it to change it.")
+        if status not in (Status.APPROVED, Status.PUBLISHED, Status.REJECTED):
+            raise gone
+        if status != Status.REJECTED and item_type not in UNDOABLE:
+            raise ValueError("This approval can't be undone. Retire the item instead.")
+        self._require(actor, row, item_type, action="approve")
+        if str(row.get("reviewer") or "") != actor.name:
+            raise ValueError("Only the person who decided can undo it.")
+        since = canonical_time(items.now() - timedelta(minutes=UNDO_MINUTES)) or ""
+        if (canonical_time(row.get("reviewed_at")) or "") < since:
+            raise ValueError("This was decided a while ago. Open it to change it.")
+        now = int(row["version"])
+        draft = row
+        if now != version:  # approved with edits: the draft is the version before
+            hist = {int(h["version"]): h for h in items.history(self.store, item_type, item_id)}
+            before = hist.get(version)
+            waiting = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+            if now != version + 1 or before is None or before["status"] not in waiting:
+                raise gone
+            draft = before
+        back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        return items.add_version(
+            self.store,
+            item_type,
+            row,
+            {
+                **draft,
+                "status": back.value,
+                "reviewer": None,
+                "reviewed_at": None,
+                "review_note": None if status == Status.REJECTED else items.UNDONE,
+                "published_at": None,
+                "published_hash": None,
+                "publish_error": None,
+            },
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action="undo",
         )
 
     def reject(

@@ -6,6 +6,7 @@ attributed to the signed-in user; module screens exist only for modules register
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -18,7 +19,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
 from gaia.domain import audit_context
@@ -97,6 +98,14 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
 REVIEW_STEP = {"semantics": "choose"}
+MODULE_SCREEN = {
+    "core": "Column meanings",
+    "quality": "Quality",
+    "mapping": "Mapping workbench",
+    "pipelines": "Pipelines",
+    "semantics": "KPI library",
+    "governance": "Governance",
+}
 # Steps only a person can take when nothing waits for review. The others are Gaia's own jobs.
 PERSON_STEPS = {
     "core": ("scope", "sync"),
@@ -114,10 +123,10 @@ MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")
 
 # What a module needs set before it's turned on: (setting path, where it is in Settings).
 TARGET_SETTING = {
-    "mapping": ("mapping.target_schema", "Modules → Mapping and KPIs → Write mapped tables to"),
-    "semantics": ("semantics.metric_view_schema", "Modules → Mapping and KPIs → Publish metric views to"),
+    "mapping": ("mapping.target_schema", "Modules → Mapping → Write mapped tables to"),
+    "semantics": ("semantics.metric_view_schema", "Modules → KPIs → Publish metric views to"),
     "pipelines": ("pipelines.prod_schema", "Modules → Pipelines → Production tables go to"),
-    "governance": ("governance.policy_schema", "Modules → Governance → Keep mask functions in"),
+    "governance": ("governance.policy_schema", "Modules → Governance → Where mask functions live"),
 }
 
 
@@ -259,7 +268,7 @@ def publish_reason(error: str) -> str:
     if measure:
         return f"Databricks couldn't read the calculation for “{measure.group(1).replace('_', ' ')}” ({text}). Fix it below."
     if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
-        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Advanced → Grants."
+        return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
     if error.startswith("metric view returns"):
         return f"The published view gives a different number than the certified calculation: {error}."
     return text[:300]
@@ -449,6 +458,11 @@ class PublishTrigger:
             self._last = time.monotonic()
         self._start(PUBLISH_JOB, item_type, row)
 
+    def withdraw(self, item_type: str, row: Row) -> None:
+        """Never skipped: the run an approval started a moment ago may already have read what is undone now."""
+        if self.g.cfg.publish.mode == "auto_on_approve":
+            self._start(PUBLISH_JOB, item_type, row)
+
     def _start(self, job: str, item_type: str, row: Row) -> None:
         from gaia.domain import audit_context
         from gaia.services.items import ITEM_TYPES
@@ -549,11 +563,37 @@ def _split(v: Any) -> list[str]:
 C = TypeVar("C")
 
 # Every public AppModel method that changes something: refused for auditors, who are read-only (D-144).
+# Things in the audit log that aren't reviewed, so items.ITEM_TYPES doesn't have them: their table and id
+_NAMED_BY = {
+    "map_project": ("gaia_map_projects", "project_id"),
+    "dq_incident": ("gaia_dq_incidents", "incident_id"),
+}
+
+
+def _audit_name(kind: str, r: Row) -> str:
+    """The table, column or name an audit row is about, without the catalog."""
+
+    def short(x: Any) -> str:
+        parts = str(x or "").split(".")
+        return ".".join(parts[-2:])
+
+    if r.get("target_entity"):
+        return ".".join(str(x) for x in (r["target_entity"], r.get("target_column")) if x)
+    if kind in ("kpi", "business_rule", "ref_table", "pipeline", "map_project"):
+        return str(r.get("name") or "")
+    if kind == "kpi_candidate":
+        return str(r.get("kpi_name") or "")
+    if kind == "table_key" and r.get("ref_asset"):
+        return f"{short(r.get('asset_id'))} to {short(r['ref_asset'])}"
+    return ".".join(str(x) for x in (short(r.get("asset_id")), r.get("column_name")) if x)
+
+
 WRITE_ACTIONS = frozenset(
     {
         "start_due_drafts",
         "approve",
         "reject",
+        "undo_decisions",
         "change_item",
         "retire_item",
         "reopen_item",
@@ -571,6 +611,7 @@ WRITE_ACTIONS = frozenset(
         "assign_incident",
         "import_rules",
         "write_rule",
+        "draft_rule",
         "run_for_table",
         "run_for_tables",
         "draft_target",
@@ -589,8 +630,12 @@ WRITE_ACTIONS = frozenset(
         "accept_kpi_fix",
         "withdraw_kpi",
         "define_kpi",
+        "draft_kpi",
+        "ask_to_release",
         "certify",
         "save_settings",
+        "save_settings_all",
+        "send_test_message",
         "reset_settings",
         "revert_settings",
         "save_scope",
@@ -626,8 +671,13 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "decides",
+        "audit_item_names",
+        "my_tables",
         "due_drafts",
         "needs_you",
+        "waiting_counts",
+        "search_index",
         "next_waiting",
         "access_approvers",
         "can_approve_access",
@@ -645,6 +695,7 @@ READ_ACTIONS = frozenset(
         "secret_scope",
         "updates",
         "last_setup_run",
+        "last_module_action",
         "verify_archive",
         "asset",
         "assets",
@@ -673,6 +724,7 @@ READ_ACTIONS = frozenset(
         "download_pipeline_bundle",
         "download_rules",
         "download_text",
+        "download_mapping_code",
         "drift_for",
         "evidence_pack",
         "glossary",
@@ -692,11 +744,19 @@ READ_ACTIONS = frozenset(
         "kpi_publishing",
         "kpi_tables",
         "last_run",
+        "last_stats",
+        "release_ask",
+        "in_catalog",
+        "outside_changes",
         "legal_hold",
         "mapping_projects",
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "mapping_waiting_elsewhere",
+        "table_scores",
+        "table_results",
+        "job_times",
         "masking_state",
         "masking_windows",
         "options",
@@ -730,6 +790,8 @@ READ_ACTIONS = frozenset(
         "screens",
         "settings",
         "settings_history",
+        "settings_changes",
+        "month_tokens",
         "setup_done",
         "steps",
         "table_columns",
@@ -887,10 +949,19 @@ class AppModel:
         queue = s.select(items.QUEUE_VIEW) if s.table_exists(items.QUEUE_VIEW) else []
         out: dict[str, Any] = {
             "assets_in_scope": len(assets),
+            "catalogs": sorted({str(a["asset_id"]).split(".")[0] for a in assets}),
             "columns": len(meanings),
             "columns_approved": approved,
             "pct_columns_approved": round(100.0 * approved / len(meanings), 1) if meanings else 0.0,
             "pending_by_module": dict(Counter(r["module"] for r in queue)),
+            "one_click": sum(
+                1
+                for r in queue
+                if r["item_type"] not in NO_BULK
+                and float(r.get("confidence") or 0) >= self.g.cfg.review.bulk_approve_min_confidence
+            )
+            if self.can_bulk()
+            else 0,
             "assigned_to_me": sum(1 for r in queue if str(r.get("assigned_to") or "").lower() in self._me()),
         }
         month = _month_start()
@@ -906,6 +977,39 @@ class AppModel:
             out["quality_trend"] = self.quality_trend()
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
         return out
+
+    def my_tables(self) -> list[dict[str, Any]]:
+        """The tables this person owns: name, latest quality score, open problems and columns approved."""
+        s = self.g.store
+        mine = [
+            str(a["asset_id"])
+            for a in s.select("gaia_assets", {"in_scope": True})
+            if Role.OWNER in self.roles(str(a["asset_id"]))
+        ]
+        if not mine:
+            return []
+        columns: Counter[str] = Counter()
+        approved: Counter[str] = Counter()
+        for r in s.select("gaia_column_meanings", {"is_current": True, "asset_id": mine}):
+            columns[str(r["asset_id"])] += 1
+            approved[str(r["asset_id"])] += r["status"] in ("approved", "published")
+        problems: Counter[str] = Counter()
+        if "quality" in self.installed():
+            for r in s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"], "asset_id": mine}):
+                problems[str(r["asset_id"])] += 1
+        scores, names = self.table_scores(), self.table_names(set(mine))
+        out = [
+            {
+                "asset_id": a,
+                "name": names.get(a) or ".".join(a.split(".")[-2:]),
+                "score": scores.get(a),
+                "problems": problems[a],
+                "approved": approved[a],
+                "columns": columns[a],
+            }
+            for a in mine
+        ]
+        return sorted(out, key=lambda t: (-t["problems"], t["name"].lower()))
 
     def command(self) -> dict[str, Any]:
         """Home's at-a-glance view: health, coverage, budget, each module's state and the next move."""
@@ -959,7 +1063,7 @@ class AppModel:
             )
             modules.append(
                 {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
-                 "failed_job": broken}
+                 "steps": [s.done for s in steps], "failed_job": broken}
             )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
@@ -991,6 +1095,7 @@ class AppModel:
                     "detail": detail,
                     "screen": screen,
                     "button": button,
+                    "icon": "bad" if rank == 0 else ctx.get("module") or "queue",
                     "ctx": ctx,
                 }
             )
@@ -1008,7 +1113,7 @@ class AppModel:
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
-                add(2, "Review " + _n(n, "access change"), "Governance · Each one is decided on its own.", "Governance",
+                add(2, "Review " + _n(n, "access change"), "Governance. Each one is decided on its own.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         if not self.can_run_jobs():
             return out
@@ -1029,6 +1134,14 @@ class AppModel:
                     add(1, f"{_n(len(failed), 'KPI')} couldn't be published",
                         "Gaia tested a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
                         screen, "Look", module=key, step="publish")  # fmt: skip
+            if key == "pipelines" and self.can_run_jobs():
+                for p in self.pipelines():
+                    ask = self.release_ask(str(p["pipeline_id"]))
+                    if ask and str(ask["requested_by"]).lower() not in self._me():
+                        name_ = str(p.get("subject_area") or p["name"])
+                        add(1, f"Release {name_} to production",
+                            f"{ask['requested_by']} approved the code and asks a second engineer to deploy it.",
+                            screen, "Look", module=key, step="release", pipeline=p["pipeline_id"])  # fmt: skip
             if key == "governance" and step is not None and step.key == "who" and not self.is_admin():
                 continue  # only an admin sets this up
             counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
@@ -1040,16 +1153,16 @@ class AppModel:
                 add(
                     2,
                     title,
-                    f"{name} · Gaia is sure about {sure:,} of them, so those take one click."
+                    f"{name}. Gaia is sure about {sure:,}, so those take one click."
                     if sure
-                    else f"{name} · These need a closer look.",
+                    else f"{name}. These need a closer look.",
                     screen,
                     "Review",
                     module=key,
                     step=REVIEW_STEP.get(key, "review"),
                 )
             elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
-                add(3, step.title, f"{name} · {step.status}", screen, "Open", module=key, step=step.key)
+                add(3, step.title, f"{name}. {step.status}", screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
@@ -1153,9 +1266,31 @@ class AppModel:
         if assets is not None:
             rows = [r for r in rows if str(r.get("asset") or "") in assets]
         if mine:
-            me = self._me()
-            rows = [r for r in rows if str(r.get("assigned_to") or "").lower() in me]
+            rows = self._asking_me(rows)
         return rows
+
+    def _asking_me(self, rows: list[Row]) -> list[Row]:
+        """The waiting items meant for this person: sent to them by name, and, for someone who isn't an
+        engineer or admin, the ones their own role decides on their own tables (D-176)."""
+        me, builder = self._me(), self.can_run_jobs()
+        held: dict[str, set[str]] = {}
+
+        def mine(r: Row) -> bool:
+            if str(r.get("assigned_to") or "").lower() in me:
+                return True
+            role = str(r.get("assigned_role") or "")
+            if builder or role not in (Role.OWNER.value, Role.SECURITY.value):
+                return False
+            asset = str(r.get("asset") or "")
+            if asset not in held:
+                held[asset] = {x.value for x in self.roles(asset)}
+            return role in held[asset]
+
+        return [r for r in rows if mine(r)]
+
+    def decides(self) -> bool:
+        """Not an engineer or admin, but asked to decide some things: a business owner or access approver."""
+        return not self.can_run_jobs() and bool(self.roles() & {Role.OWNER, Role.SECURITY})
 
     def bulk_approve(self, item_type: str, item_ids: list[str], progress: Any = None) -> Any:
         if item_type in NO_BULK:
@@ -1187,6 +1322,17 @@ class AppModel:
                 "fail_rate": row.get("dryrun_fail_rate"),
                 "samples": _loads(row.get("dryrun_samples_json"), []) or [],
             }
+            last = self.table_results(str(row["asset_id"])).get(item_id)
+            if last:
+                got = _loads(last.get("samples_json"), []) or []
+                detail["latest"] = {
+                    "rows_checked": last.get("rows_checked"),
+                    "rows_failed": last.get("rows_failed"),
+                    "passed": bool(last.get("passed")),
+                    "when": last.get("evaluated_at"),
+                    "error": got.get("error") if isinstance(got, dict) else None,
+                    "samples": got if isinstance(got, list) else [],
+                }
         elif item_type == "mapping":
             detail["sources"] = _loads(row.get("source_refs_json"), []) or []
             detail["validation"] = _loads(row.get("validation_json"), {}) or {}
@@ -1327,8 +1473,10 @@ class AppModel:
                 )
             )
         if item_type == "dq_rule":
-            dr = detail.get("dry_run") or {}
-            if dr.get("samples"):
+            for which in ("dry_run", "latest"):
+                dr = detail.get(which) or {}
+                if not dr.get("samples"):
+                    continue
                 cols = sorted({str(k) for r in dr["samples"] for k in r})
                 verdicts = {c.lower(): self._display_verdict(sens, asset, c) for c in cols}
                 dr["samples"] = mask_rows(dr["samples"], verdicts, privacy)
@@ -1345,7 +1493,7 @@ class AppModel:
                             for c in cols
                         ],
                         len(dr["samples"]),
-                        clear("dry_run", "samples"),
+                        clear(which, "samples"),
                     )
                 )
             params = _loads(row.get("params_json"), {}) or {}
@@ -1654,15 +1802,42 @@ class AppModel:
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
+        self._withdraw(item_type, row)
+        return row
+
+    def _withdraw(self, item_type: str, row: Row) -> None:
+        """Take what an item had published off the platform: the publish job on Databricks, in place locally."""
         hook = self.review.on_approved
         if self.g.cfg.adapter == "databricks":
-            if hook is not None:
+            if isinstance(hook, PublishTrigger):
+                hook.withdraw(item_type, row)
+            elif hook is not None:
                 hook(item_type, row)  # starts the publish job, which withdraws it
         else:
             from gaia.services.publish import withdraw_retired
 
             withdraw_retired(self.g)
-        return row
+
+    def undo_decisions(self, decided: list[tuple[str, str, int]]) -> dict[str, Any]:
+        """Undo this person's own decisions: (item type, id, the version they decided on). Each is checked on
+        its own; the ones that changed since are left alone and said (D-177)."""
+        undone, kept = 0, []
+        last: tuple[str, Row] | None = None
+        for item_type, item_id, version in decided:
+            try:
+                row = self.review.undo(item_type, item_id, self.actor, version=version)
+            except (ValueError, KeyError, access.PermissionDenied) as e:
+                kept.append(str(e.args[0] if e.args else e))
+                continue
+            undone += 1
+            if row.get("review_note") == items.UNDONE and item_type in (
+                "column_meaning",
+                "table_description",
+            ):
+                last = (item_type, row)
+        if last is not None:
+            self._withdraw(*last)
+        return {"undone": undone, "kept": kept}
 
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
         return self.review.reopen(item_type, item_id, self.actor, note=note)
@@ -2012,6 +2187,18 @@ class AppModel:
         request(self.g, pid, kind, self.actor, params)
         return self.start_pipeline_job("gaia-pipe-act", pid)
 
+    def ask_to_release(self, pid: str, note: str = "") -> bool:
+        """Ask a second engineer to deploy it (D-179). Returns whether a message went out too."""
+        from gaia.services.pipelines.requests import ask_release
+
+        return ask_release(self.g, pid, self.actor, note)
+
+    def release_ask(self, pid: str) -> Row | None:
+        """The open request for a second engineer on the code that is approved now, or None."""
+        from gaia.services.pipelines.requests import open_ask
+
+        return open_ask(self.g, pid)
+
     def approve_refresh_history(self, pid: str, datasets: list[str], note: str = "") -> None:
         """The business owner's half of a full refresh that loses history."""
         from gaia.services.pipelines.release import approve_full_refresh
@@ -2027,6 +2214,35 @@ class AppModel:
         for r in self.g.store.select("gaia_dq_scores", order_by="scored_at"):
             series[r["asset_id"]].append((str(r["scored_at"]), r.get("overall")))
         return dict(series)
+
+    def table_scores(self) -> dict[str, float]:
+        """The latest quality score (0 to 1) of each table that has one."""
+        s = self.g.store
+        if "quality" not in self.installed() or not s.table_exists("gaia_dq_scores"):
+            return {}
+        out: dict[str, float] = {}
+        for r in s.select("gaia_dq_scores", order_by="scored_at DESC"):
+            if r.get("overall") is not None:
+                out.setdefault(str(r["asset_id"]), float(r["overall"]))
+        return out
+
+    def table_results(self, asset_id: str) -> dict[str, Row]:
+        """Rule id -> its latest result on one table."""
+        s = self.g.store
+        if not s.table_exists("gaia_dq_results"):
+            return {}
+        out: dict[str, Row] = {}
+        for r in s.select(
+            "gaia_dq_results", {"asset_id": asset_id}, order_by="evaluated_at DESC", limit=2000
+        ):
+            out.setdefault(str(r["rule_id"]), r)
+        return out
+
+    def job_times(self) -> dict[str, str]:
+        """When each scheduled job runs, in words; a job that isn't here runs only by hand."""
+        from gaia.services import schedules
+
+        return schedules.times(self.g)
 
     def quality(self) -> dict[str, Any]:
         s = self.g.store
@@ -2117,6 +2333,22 @@ class AppModel:
         if description.strip():
             rule["description"] = description.strip()
         return self.import_rules(yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False))
+
+    def draft_rule(self, asset: str, words: str) -> Row:
+        """A quality rule from a person's sentence: the model writes it, it is test-run, then proposed (D-178)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.quality.drafting import rule_from_words
+
+        self._quality_guard("draft_rule")
+        if not words.strip():
+            raise ValueError("Say what must be true.")
+        gateway = self.g.gateway(run_id=None, module="quality")
+        try:
+            return rule_from_words(self.g, gateway, asset, words.strip()[:500])
+        except BudgetExceeded as e:
+            raise ValueError("The AI budget for this month is used up. Fill in the rule yourself.") from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or fill in the rule yourself.") from e
 
     def table_columns(self, asset: str) -> list[str]:
         rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
@@ -2274,6 +2506,19 @@ class AppModel:
         """A file built from what the user typed (target YAML): logged, carries no customer values."""
         return self._export(
             what=what, fmt=fmt, file_name=file_name, content=text, items_=[], includes_values=False
+        )
+
+    def download_mapping_code(self, artifact_id: str) -> bytes:
+        """The generated code as this person may see it: values in it stay hidden without the right to see them."""
+        d = self.item("map_artifact", artifact_id)
+        code = str(d["row"].get("code") or "")
+        return self._export(
+            what="mapping_code",
+            fmt="py",
+            file_name=f"{d['row'].get('target_entity')}.py",
+            content=code,
+            items_=[{"type": "map_artifact", "id": artifact_id, "version": d["row"].get("version")}],
+            includes_values=not d.get("code_withheld") and has_code_literals(code),
         )
 
     def download_rules(self, asset: str, include_proposed: bool = False) -> bytes:
@@ -2492,7 +2737,7 @@ class AppModel:
         if not schema:
             raise ValueError(
                 "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
-                "Settings → Modules → Mapping and KPIs → Write mapped tables to (catalog.schema, for example "
+                "Settings → Modules → Mapping → Write mapped tables to (catalog.schema, for example "
                 "main.gaia_targets)."
             )
         return f"{schema}.{target}" if target else f"{schema}.<target name>"
@@ -2653,7 +2898,7 @@ class AppModel:
                 {},
                 (
                     "Gaia doesn't know where to publish KPIs yet. An admin sets the metric view schema in "
-                    "Settings → Modules → Mapping and KPIs → Publish metric views to (catalog.schema, for example "
+                    "Settings → Modules → KPIs → Publish metric views to (catalog.schema, for example "
                     "main.gaia_metrics)."
                 ),
             )
@@ -2763,6 +3008,34 @@ class AppModel:
         """Tables this person may add a KPI to."""
         return [a for a in self.assets() if self.can_define_kpi(a)]
 
+    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
+        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""
+        from gaia.llm.gateway import AIFailed, BudgetExceeded
+        from gaia.services.semantics.draft import kpi_from_words
+
+        if not self.can_define_kpi(asset):
+            raise self._deny(
+                "draft_kpi",
+                "engineer or owner",
+                f"you need the engineer or owner role on {asset} to add a KPI to it",
+            )
+        if not words.strip():
+            raise ValueError("Say how it is calculated.")
+        try:
+            return kpi_from_words(
+                self.g,
+                self.g.gateway(run_id=None, module="semantics"),
+                asset,
+                name.strip(),
+                words.strip()[:500],
+            )
+        except BudgetExceeded as e:
+            raise ValueError(
+                "The AI budget for this month is used up. Write the calculation yourself."
+            ) from e
+        except AIFailed as e:
+            raise ValueError("Gaia's AI didn't answer. Try again, or write the calculation yourself.") from e
+
     def define_kpi(
         self, name: str, source_asset: str, expression_sql: str, definition: str, dimensions: list[str]
     ) -> Row:
@@ -2811,6 +3084,49 @@ class AppModel:
         rows = self.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
         return rows[0] if rows else None
 
+    def last_stats(self, job: str) -> dict[str, Any]:
+        """What the job's last finished run counted; empty when it never finished one."""
+        rows = self.g.store.select(
+            "gaia_runs", {"job": job, "status": "succeeded"}, order_by="started_at DESC", limit=1
+        )
+        got = _loads(rows[0].get("stats_json"), {}) if rows else {}
+        return got if isinstance(got, dict) else {}
+
+    def in_catalog(self, item_type: str = "column_meaning") -> dict[str, list[Row]]:
+        """Approved items on their way to the catalog, the ones in it (newest first), and the ones refused."""
+        t = ITEM_TYPES[item_type]
+        rows = self.g.store.select(t.table, {"is_current": True, "status": ["approved", "published"]})
+        done = [r for r in rows if r["status"] == "published"]
+        return {
+            "published": sorted(done, key=lambda r: str(r.get("published_at") or ""), reverse=True),
+            "waiting": [r for r in rows if r["status"] == "approved" and not r.get("publish_error")],
+            "failed": [r for r in rows if r["status"] == "approved" and r.get("publish_error")],
+        }
+
+    def outside_changes(self) -> list[Row]:
+        """Descriptions, keys and KPIs somebody changed outside Gaia that still wait for an answer."""
+        s = self.g.store
+        if not s.table_exists("gaia_drift_events"):
+            return []
+        out = []
+        for ev in s.select("gaia_drift_events", {"status": "open"}, order_by="detected_at DESC"):
+            t = ITEM_TYPES.get(str(ev["entity_type"]))
+            row = items.get_current(s, str(ev["entity_type"]), str(ev["entity_id"])) if t else None
+            if row is not None and row["status"] in WAITING:
+                out.append({**ev, "row": row})
+        return out
+
+    def _checked_when(self, job: str) -> str:
+        """ "Checked today", or the day of the last run (UTC)."""
+        run = self.last_run(job) or {}
+        day = str(run.get("ended_at") or run.get("started_at") or "")[:10]
+        if day == items.now().strftime("%Y-%m-%d"):
+            return "Checked today"
+        try:
+            return f"Checked {datetime.fromisoformat(day):%b} {int(day[8:])}"
+        except ValueError:
+            return "Checked"
+
     def item_counts(self, item_type: str) -> dict[str, int]:
         """Current items of one type by stage: waiting for a person, approved, published, rejected."""
         t = ITEM_TYPES[item_type]
@@ -2834,6 +3150,26 @@ class AppModel:
             "rejected": by["rejected"],
             "high": high,
         }
+
+    def waiting_counts(self) -> dict[str, int]:
+        """How many items wait for a person, by the screen that shows them; "Review queue" has them all."""
+        s = self.g.store
+        if not s.table_exists(items.QUEUE_VIEW):
+            return {}
+        rows = s.select(items.QUEUE_VIEW)
+        if not self.can_run_jobs():
+            rows = self._asking_me(rows)
+        by = Counter(
+            "Business rules" if r["item_type"] == "business_rule" else MODULE_SCREEN[r["module"]]
+            for r in rows
+        )
+        return {"Review queue": len(rows), **by}
+
+    def search_index(self) -> list[Any]:
+        """Names the search in the top bar can find. An auditor sees the audit log only."""
+        from gaia.services.search import build
+
+        return [] if self.read_only() else build(self.g.store)
 
     def waiting(
         self,
@@ -2919,7 +3255,38 @@ class AppModel:
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
 
-    def steps(self, module: str) -> list[Step]:
+    def _mapping_counts(self, project: str) -> list[dict[str, int]]:
+        """``item_counts`` of mappings, joins and code for one mapping project."""
+        out = []
+        for t in ("mapping", "map_join", "map_artifact"):
+            rows = self.g.store.select(ITEM_TYPES[t].table, {"project_id": project, "is_current": True})
+            n = Counter(str(r["status"]) for r in rows)
+            out.append(
+                {
+                    "total": len(rows),
+                    "waiting": n["proposed"] + n["needs_owner"],
+                    "approved": n["approved"],
+                    "published": n["published"],
+                }
+            )
+        return out
+
+    def mapping_waiting_elsewhere(self, project: str) -> int:
+        """Mappings and joins waiting in the other open projects."""
+        ids = {
+            str(p["project_id"])
+            for p in self.mapping_projects()
+            if p["project_id"] != project and p.get("status") != "archived"
+        }
+        return sum(
+            str(r["project_id"]) in ids
+            for t in ("mapping", "map_join")
+            for r in self.g.store.select(
+                ITEM_TYPES[t].table, {"is_current": True, "status": ["proposed", "needs_owner"]}
+            )
+        )
+
+    def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
 
         def ran(job: str) -> bool:
@@ -2935,7 +3302,7 @@ class AppModel:
                 else 0
             )
             return [
-                Step("scope", "Choose tables", assets > 0, f"{assets} tables in scope"),
+                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} in scope"),
                 Step(
                     "find",
                     "Find and describe",
@@ -2955,7 +3322,10 @@ class AppModel:
                     f"{c['published']} published, {c['approved']} ready",
                 ),
                 Step(
-                    "sync", "Keep in sync", c["published"] > 0 and drift == 0, f"{drift} changed outside Gaia"
+                    "sync",
+                    "Keep in sync",
+                    c["published"] > 0 and drift == 0,
+                    f"{drift} changed outside Gaia" if drift else "",
                 ),
             ]
         if module == "quality":
@@ -2979,30 +3349,47 @@ class AppModel:
                     c["total"] > 0 and c["waiting"] == 0,
                     f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
                 ),
-                Step("run", "Run checks", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "run",
+                    "Run checks",
+                    checked,
+                    self._checked_when("gaia-dq-run") if checked else "Not run yet",
+                ),
                 Step(
                     "fix",
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
-                    f"{_n(failing, 'rule')} failing, {_n(open_inc, 'open problem')}",
+                    f"{failing} failing, {_n(open_inc, 'problem')}" if checked else "Nothing checked yet",
                 ),
             ]
         if module == "mapping":
             projects = len(self.mapping_projects())
-            mp, jn, art = (self.item_counts(t) for t in ("mapping", "map_join", "map_artifact"))
+            mp, jn, art = (
+                self._mapping_counts(project)
+                if project
+                else [self.item_counts(t) for t in ("mapping", "map_join", "map_artifact")]
+            )
+            cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"]
             built = art["approved"] + art["published"]
             return [
-                Step("project", "Describe the target", projects > 0, f"{projects} projects"),
+                Step(
+                    "project",
+                    "Describe the target",
+                    projects > 0,
+                    _n(cols, "column") if project else _n(projects, "project"),
+                ),
                 Step(
                     "propose",
                     "Propose mappings",
                     mp["total"] > 0,
-                    f"{mp['total']} mappings, {jn['total']} joins" if mp["total"] else "Not run yet",
+                    f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
+                    if mp["total"]
+                    else "Not run yet",
                 ),
                 Step(
                     "review",
-                    "Review mappings and joins",
+                    "Review mappings",
                     mp["total"] > 0 and waiting == 0,
                     f"{waiting} waiting",
                 ),
@@ -3010,7 +3397,7 @@ class AppModel:
                     "code",
                     "Generate code",
                     art["total"] > 0,
-                    f"{art['total']} tables" if art["total"] else "Not run yet",
+                    _n(art["total"], "table") if art["total"] else "Not run yet",
                 ),
                 Step(
                     "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
@@ -3034,11 +3421,14 @@ class AppModel:
             runs = len(s.select("gaia_pipeline_runs", limit=1)) if s.table_exists("gaia_pipeline_runs") else 0
             return [
                 Step(
-                    "build", "Draft pipelines", bool(pls), f"{len(pls)} pipelines" if pls else "Not run yet"
+                    "build",
+                    "Draft pipelines",
+                    bool(pls),
+                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}" if pls else "Not run yet",
                 ),
                 Step(
                     "review",
-                    "Review code and checks",
+                    "Review code",
                     bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
                     f"{waiting} waiting",
                 ),
@@ -3047,7 +3437,7 @@ class AppModel:
                 ),
                 Step(
                     "release",
-                    "Release to production",
+                    "Release",
                     bool(pls) and released == len(pls),
                     f"{released} released",
                 ),
@@ -3062,7 +3452,7 @@ class AppModel:
                 Step("find", "Find KPIs", found, f"{cand['total']} KPIs found" if found else "Not run yet"),
                 Step(
                     "choose",
-                    "Choose official versions",
+                    "Choose versions",
                     found and cand["waiting"] == 0,
                     f"{cand['waiting']} waiting",
                 ),
@@ -3090,7 +3480,12 @@ class AppModel:
             )
             return [
                 Step("who", "Choose who decides", ready, "Ready" if ready else "Not set yet"),
-                Step("find", "Find what's exposed", checked, "Checked" if checked else "Not run yet"),
+                Step(
+                    "find",
+                    "Find what's exposed",
+                    checked,
+                    self._checked_when("gaia-gov-scan") if checked else "Not run yet",
+                ),
                 Step(
                     "review",
                     "Review changes",
@@ -3101,7 +3496,7 @@ class AppModel:
                     "watch",
                     "Keep in place",
                     c["published"] > 0 and c["approved"] == 0 and changed == 0,
-                    f"{c['published']} in place, {changed} changed outside Gaia",
+                    f"{c['published']} in place" + (f", {changed} changed outside Gaia" if changed else ""),
                 ),
             ]
         raise ValueError(f"unknown module {module}")
@@ -3137,11 +3532,16 @@ class AppModel:
             "sees_values": self._clear_groups(),
             "approvers": self.access_approvers(),
             "scan": _loads(last[0].get("stats_json"), {}) if last else None,
+            "waiting": [r for r in rows if r["status"] in WAITING],
             "applying": [r for r in rows if r["status"] == "approved"],
             "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
             "removed": [r for r in rows if r["status"] == "published" and r["operation"] == "remove"],
             "rejected": [r for r in rows if r["status"] == "rejected"],
             "drifted": [r for r in rows if r["status"] == "drifted"],
+            # changed outside Gaia, with a proposal to put it back
+            "changed": [
+                r for r in rows if r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:")
+            ],
         }
 
     def _clear_groups(self) -> list[str]:
@@ -3150,9 +3550,16 @@ class AppModel:
         return governance.clear_groups(self.g)
 
     def _control_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.domain.governance import who_sees
+        from gaia.domain.sensitivity import name_category
         from gaia.services import governance
 
         return {
+            "sees": who_sees(
+                governance.control_of(row),
+                _loads(row.get("before_json"), {}) or {},
+                name_category(str(row.get("column_name") or "")),
+            ),
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": _loads(row.get("impact_json"), {}) or {},
             "unchecked": governance.unchecked(row),
@@ -3257,6 +3664,83 @@ class AppModel:
             sender: Any = self.g.extras.get("sender")
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
         return True
+
+    def save_settings_all(self, changes: dict[str, dict[str, Any]], note: str = "") -> list[str]:
+        """One Save of a Settings page (D-176): every section is checked first, then each is saved."""
+        self._admin("save_settings")
+        settings_svc.check_all(self.g.store, self.base_cfg, changes, note)
+        for section, values in changes.items():
+            self.save_settings(section, values, note)
+        return sorted(changes)
+
+    def send_test_message(self, webhook: str) -> bool:
+        """Send one test message to ``webhook``: a saved secret's reference, or an address just typed."""
+        self._admin("send_test_message")
+        from gaia.services import notify
+
+        url = settings_svc.resolve_secret(self.g.runtime, webhook)
+        if not str(url or "").startswith("https://"):
+            raise ValueError("Enter the webhook's address first. It starts with https.")
+        ok, sender = True, cast(Any, self.g.extras.get("sender"))
+        try:
+            notify.test_message(self.g, url, self.actor.name, sender=sender)
+        except Exception as e:  # the address is a secret: only the kind of failure is shown or logged
+            ok, why = False, type(e).__name__ + (f" {e.code}" if hasattr(e, "code") else "")
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="settings",
+            entity_id="webhook",
+            action="test_message",
+            after={"sent": ok},
+        )
+        if not ok:
+            raise ValueError(f"The test message didn't get through ({why}). Check the address.")
+        return True
+
+    def month_tokens(self) -> int:
+        """AI tokens used since the start of this month (UTC), the number the monthly budget counts."""
+        self._admin("month_tokens")
+        from gaia.llm.gateway import month_tokens_used
+
+        return int(month_tokens_used(self.g.store))
+
+    def settings_changes(self) -> list[dict[str, Any]]:
+        """One row per changed setting and per module turned on or off, newest first."""
+        self._admin("settings_history")
+        base = self.base_cfg
+        out: list[dict[str, Any]] = []
+        for r in settings_svc.history(self.g.store):
+            default = _dump(getattr(base, r["section"], None))
+            for c in r["changes"]:
+                out.append(
+                    {
+                        "at": str(r.get("updated_at") or ""),
+                        "who": r.get("updated_by"),
+                        "section": r["section"],
+                        "field": c["field"],
+                        "before": default.get(c["field"]) if c["before"] is None else c["before"],
+                        "after": default.get(c["field"]) if c["after"] is None else c["after"],
+                        "note": r.get("note") or "",
+                    }
+                )
+        for r in self.g.store.select("gaia_audit_log", {"entity_type": "module"}):
+            act = str(r.get("action") or "").split(" ")[0]
+            if act in ("install", "uninstall"):
+                on = act == "install"
+                out.append(
+                    {
+                        "at": str(r.get("event_at") or ""),
+                        "who": r.get("actor"),
+                        "section": "module",
+                        "field": r.get("entity_id"),
+                        "before": not on,
+                        "after": on,
+                        "note": r.get("reason") or "",
+                    }
+                )
+        return sorted(out, key=lambda x: x["at"], reverse=True)
 
     # -- Get started (D-157): what the installer no longer asks, an admin settles here -------------------
     def get_started(self) -> list[dict[str, Any]]:
@@ -3599,7 +4083,7 @@ class AppModel:
         if module not in MODULES:
             raise ValueError(
                 "only Quality, Mapping, Pipelines, KPIs and Governance are turned on or off here; Core updates "
-                "are in Settings → Advanced → Updates"
+                "are in Settings → Updates"
             )
         installed = items.installed_modules(self.g.store)
         if action == "install" and module == "pipelines" and "mapping" not in installed:
@@ -3666,7 +4150,7 @@ class AppModel:
         if not self._setup_admin():
             raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
         if self.setup_done():
-            raise ValueError("Gaia is already set up; updates are in Settings → Advanced → Updates")
+            raise ValueError("Gaia is already set up; updates are in Settings → Updates")
         run_id = self.g.runtime.trigger_job(CORE_SETUP_JOB)
         if not run_id:
             raise ValueError("The setup job isn't deployed. Whoever installed Gaia runs the installer again.")
@@ -3754,6 +4238,26 @@ class AppModel:
         status = getattr(self.g.runtime, "run_status", None)
         state = status(run_id) if callable(status) else None
         return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
+
+    def last_module_action(self, module: str) -> dict[str, Any] | None:
+        """The latest time ``module`` was turned on or off here, with its job's state when readable."""
+        self._admin("settings")
+        if not self.g.store.table_exists("gaia_audit_log"):
+            return None
+        for r in self.g.store.select(
+            "gaia_audit_log",
+            {"entity_type": "module", "entity_id": module},
+            order_by="event_at DESC",
+            limit=20,
+        ):
+            act = str(r.get("action") or "").split(" ")[0]
+            if act not in ("install", "uninstall"):
+                continue
+            run_id = str(json.loads(r.get("after_json") or "{}").get("run_id") or "")
+            status = getattr(self.g.runtime, "run_status", None)
+            state = status(run_id) if run_id and callable(status) else None
+            return {"action": act, "at": r.get("event_at"), "state": (state or {}).get("state", "started")}
+        return None
 
     def apply_update(self, module: str = "core", force: bool = False) -> str | None:
         """Run a module's setup job to apply the deployed code's migrations (core first)."""
@@ -4096,6 +4600,28 @@ class AppModel:
             "last_at": pg.last_at,
         }
 
+    def audit_item_names(self, rows: list[Row]) -> dict[tuple[str, str], str]:
+        """(item type, id) -> what the item is about, for the ids people can't read. Tables, columns and names
+        only: a description or a rule's text can quote a value, so those are never used."""
+        if not self.can_audit():
+            return {}
+        want: dict[str, set[str]] = {}
+        for r in rows:
+            kind, id_ = str(r.get("entity_type") or ""), str(r.get("entity_id") or "")
+            if id_ and kind in (*items.ITEM_TYPES, *_NAMED_BY):
+                want.setdefault(kind, set()).add(id_)
+        out: dict[tuple[str, str], str] = {}
+        for kind, ids in want.items():
+            t = items.ITEM_TYPES.get(kind)
+            table, col = _NAMED_BY[kind] if t is None else (t.table, t.id_col)
+            with contextlib.suppress(Exception):  # a module that was never set up: its ids stay as they are
+                for r in sorted(
+                    self.g.store.select(table, {col: sorted(ids)}), key=lambda r: int(r.get("version") or 0)
+                ):
+                    if name := _audit_name(kind, r):
+                        out[(kind, str(r[col]))] = name
+        return out
+
     def audit_integrity(self) -> dict[str, Any]:
         """Verify and seal status, findings, unconfirmed changes, archive and masking (logged as a view)."""
         from gaia.services import audit_view
@@ -4257,18 +4783,18 @@ class AppModel:
             if any(str(v or "").strip() for v in d.values())
         ]
         need = {
-            "name": "a domain name",
-            "tables": "table patterns",
-            "owner": "an accountable owner",
-            "stewards": "stewards",
+            "name": "a name",
+            "tables": "its tables",
+            "owner": "an owner",
+            "stewards": "a helper",
         }
         for i, d in enumerate(clean, 1):
             missing = [label for k, label in need.items() if not d[k]]
             if missing:
-                raise ValueError(f"Row {i} ({d['name'] or 'unnamed'}) needs {' and '.join(missing)}.")
+                raise ValueError(f"{d['name'] or f'Area {i}'} needs {' and '.join(missing)}.")
         names = [str(d["name"]).lower() for d in clean]
         if len(names) != len(set(names)):
-            raise ValueError("Each domain needs its own name.")
+            raise ValueError("Each area needs its own name.")
         self.save_settings("ownership", {"domains": clean}, note)
         return self.route_to_stewards()
 

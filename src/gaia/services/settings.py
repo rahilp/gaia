@@ -210,6 +210,14 @@ def save(
     return _masked(new_cfg, store)
 
 
+def check_all(store: StateStore, cfg: GaiaConfig, changes: dict[str, dict[str, Any]], note: str) -> None:
+    """Every section of one Save must be valid before the first is written, so a Save is all or nothing."""
+    now = with_overrides(cfg, saved(store))
+    for section, values in changes.items():
+        _need_note(section, note, values, getattr(now, section, None))
+        check(cfg, store, section, values)
+
+
 def sensitive_changes(section: str, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     """Audit keys that clear findings and changed in this save (D-155)."""
     from gaia.domain.config import SENSITIVE_AUDIT_KEYS
