@@ -94,6 +94,16 @@ class DatabricksEngine:
             )
         return self._result(name, asked, existed, before)
 
+    def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
+        """ALTER VIEW rather than CREATE OR REPLACE, which would drop the grants people were given on it."""
+        name = self.table_name(target)
+        if self.table_exists(target):
+            self.runner.execute(f"ALTER VIEW {name} AS {select_sql}")
+            return False
+        note = f" COMMENT {string_literal(comment)}" if comment else ""
+        self.runner.execute(f"CREATE VIEW {name}{note} AS {select_sql}")
+        return True
+
     def _last_commit(self, name: str) -> dict[str, Any] | None:
         """The table's latest Delta commit (version, operation, metrics); None when it can't be read."""
         try:

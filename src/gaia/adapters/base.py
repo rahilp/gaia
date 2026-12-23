@@ -112,8 +112,14 @@ class Engine(Protocol):
         append). ``columns`` names the columns written, so an existing table may have more; ``create_columns``
         are column definitions for a table that must be created before it's loaded (an identity column).
 
-        The only write GAIA makes to customer data, and only for an approved mapping artifact (spec 10.4).
+        GAIA writes customer data only here, for an approved mapping artifact (spec 10.4), and in
+        ``write_view``, for approved corrections.
         """
+        ...
+
+    def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
+        """Create the view ``target``, or change what it selects and keep who may read it. True when it was
+        created. Used for the corrected copy of a table (D-209); the caller checks the name is GAIA's to use."""
         ...
 
 

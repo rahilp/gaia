@@ -402,6 +402,11 @@ def test_engine_write_modes_on_delta(delta_runner) -> None:
     view = AssetRef(catalog="spark_catalog", schema_=schema, table="member_v")
     eng.write_target(view, f"SELECT * FROM {eng.table_name(tgt)}", "view", [])
     assert eng.table_exists(view)
+    # a corrected copy is altered in place: replacing it would drop who may read it (D-209)
+    copy = AssetRef(catalog="spark_catalog", schema_=schema, table="member_c")
+    assert eng.write_view(copy, f"SELECT id FROM {eng.table_name(tgt)}", comment="it's Gaia's") is True
+    assert eng.write_view(copy, f"SELECT id, name FROM {eng.table_name(tgt)}") is False
+    assert eng.sql(f"SELECT * FROM {eng.table_name(copy)}") == [{"id": 9, "name": "z"}]
 
 
 @pytest.mark.spark

@@ -20,6 +20,7 @@ e = html.escape
 DRAFTS: dict[str, tuple[str, ...]] = {
     "gaia-core-discover": tuple(t for t, _ in REVIEW_WORDS["core"]),
     "gaia-dq-draft": ("dq_rule",),
+    "gaia-dq-run": ("dq_correction",),
     "gaia-map-propose": tuple(t for t, _ in REVIEW_WORDS["mapping"] if t != "map_artifact"),
     "gaia-map-codegen": ("map_artifact",),
     "gaia-pipe-draft": tuple(t for t, _ in REVIEW_WORDS["pipelines"]),

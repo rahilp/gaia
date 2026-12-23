@@ -1,0 +1,1215 @@
+"""Corrections for bad data (D-209): Gaia drafts one, a person approves it, and it can always be taken back.
+
+After a check, each failing rule whose bad values have an evident right value gets a drafted correction, tried
+together with every approved rule of the table. When the right value isn't evident Gaia says why and drafts
+nothing: a person can still say what it should be (``propose_own``).
+
+Nothing is written to the loaded table, or to the system it came from. An approved correction goes into a view
+beside the table, in the schema an admin picked (``quality.corrected_schema``), which keeps every row's loaded
+values in ``_gaia_original``. ``sync`` builds that view from what is approved now, so undoing or retiring a
+correction builds it again without it.
+
+Nothing here names a column, a code or a format of a particular company: what a value should be comes from the
+rule, the other values, the other rows, or a person.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from gaia.adapters.base import Row
+from gaia.domain import ai_lineage
+from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
+from gaia.domain.contracts import CrosswalkResponse, RuleSpec
+from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.scrub import scrub_error
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.masking import Sensitivity, mask_value
+from gaia.services.platform_writes import platform_write
+from gaia.services.profiling import _lit, _q
+from gaia.services.quality import origin
+from gaia.services.quality.compiler import RuleCompileError, compile_rule
+from gaia.services.quality.correct_sql import (
+    GUARDS,
+    NEW,
+    STEP_WORDS,
+    Correction,
+    NotCorrectable,
+    comparable,
+    fails,
+    is_scalar,
+    is_text,
+    layer,
+    preview_sql,
+    problem_with,
+    select_sql,
+    step_words,
+    tidy_sql,
+)
+from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
+from gaia.services.quality.fix import _n, _plain, _quoted
+
+if TYPE_CHECKING:
+    from gaia.llm.gateway import Gateway
+
+log = logging.getLogger(__name__)
+
+ITEM = "dq_correction"
+TABLE = "gaia_dq_corrections"
+CORRECTED = "gaia_dq_corrected"
+GAIA = "gaia:dq-run"
+PUBLISHER = "gaia:publisher"
+MAX_VALUES = 200  # more different bad values than this and they can't be looked at one by one
+MAX_ASKED = 60
+MAX_FILL_COLUMNS = 8
+PREVIEW = 8
+SURE_CHANCE = 10.0  # how many agreements beyond chance prove that one column decides another
+APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
+OFF = (Status.REJECTED.value, Status.RETIRED.value)
+
+NO_SCHEMA = (
+    "Pick where corrected tables go first: Settings → Modules → Data quality. Gaia never changes the loaded "
+    "table, so it needs a place for the corrected one."
+)
+
+
+@dataclass
+class Draft:
+    fix: Correction
+    title: str
+    summary: str
+    rationale: str
+    confidence: float
+    left: str = ""  # what it leaves, and why
+
+
+@dataclass
+class Unsure:
+    why: str
+    leftover: list[dict[str, Any]] = field(default_factory=list)  # values a model may be asked about
+
+
+Found = tuple[Draft | None, Unsure | None]
+
+
+def ready(g: Gaia) -> bool:
+    return bool(g.cfg.quality.draft_corrections) and installed(g)
+
+
+def installed(g: Gaia) -> bool:
+    return bool(g.store.table_exists(TABLE)) and bool(g.store.table_exists(CORRECTED))
+
+
+def fix_hash(rule_id: str, c: Correction) -> str:
+    text = items.dumps([rule_id, c.kind, (c.column or "").lower(), c.params])
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def from_row(r: Row) -> Correction:
+    return Correction(r["kind"], r.get("column_name"), items.loads(r["params_json"], {}), r.get("data_type"))
+
+
+def active(g: Gaia, asset_id: str) -> list[Row]:
+    """The approved corrections of a table, in the order they were approved."""
+    rows = g.store.select(TABLE, {"asset_id": asset_id, "is_current": True, "status": list(APPROVED)})
+    return sorted(rows, key=lambda r: (str(r.get("reviewed_at") or ""), str(r["correction_id"])))
+
+
+def usable(schema: TableSchema, rows: Sequence[Row]) -> tuple[list[Row], dict[str, str]]:
+    """The corrections that still fit the table, and why the others don't."""
+    good: list[Row] = []
+    bad: dict[str, str] = {}
+    for r in rows:
+        try:
+            select_sql(schema, "x", [from_row(r)])
+            good.append(r)
+        except (NotCorrectable, RuleCompileError, ValueError) as e:
+            bad[str(r["correction_id"])] = str(e)
+    return good, bad
+
+
+# Drafting: one function per kind of rule --------------------------------------------------------------------
+_JOINER = re.compile(r"(?<=[^\W\d_])[\s\-_./]+(?=\w)|(?<=\d)[\s\-_./]+(?=[^\W\d_])")
+_WHOLE = re.compile(r"\d+(\.0+)?")
+NOTHING = {"", "n/a", "#n/a", "null", "(null)", "<null>", "nan", "-", "--", "?", "."}
+
+
+def _keys(v: str) -> tuple[str, str, str]:
+    """``v`` as people write the same thing: case and spaces aside; joiners between words aside; and a whole
+    number without its leading zeros. Signs, and dots between digits, always count."""
+    a = " ".join(v.split()).casefold()
+    b = _JOINER.sub("", a)
+    c = str(int(a.split(".")[0])) if _WHOLE.fullmatch(a) and a.isascii() else b
+    return a, b, c
+
+
+def match(value: str, allowed: Sequence[str]) -> str | None:
+    """The one allowed value ``value`` is another spelling of. None when there is none, or more than one."""
+    mine = _keys(value)
+    for i in range(3):
+        hits = {x for x in allowed if mine[i] and _keys(x)[i] == mine[i]}
+        if hits:
+            return hits.pop() if len(hits) == 1 else None
+    return None
+
+
+def _bad_values(g: Gaia, source: str, col: str, fail: str) -> list[tuple[str, int]] | None:
+    rows = g.engine.sql(
+        f"SELECT CAST({_q(col)} AS STRING) AS v, COUNT(*) AS n FROM {source} WHERE {fail} "
+        f"GROUP BY 1 ORDER BY n DESC, v LIMIT {MAX_VALUES + 1}"
+    )
+    if len(rows) > MAX_VALUES:
+        return None
+    return [(str(r["v"]), int(r["n"])) for r in rows if r["v"] is not None]
+
+
+PERSONAL_WHY = "The column holds personal data, so Gaia doesn't look at its values one by one."
+UNCHECKED_WHY = (  # D-210: nothing shows that the column isn't personal, so a person has to say
+    "Gaia can't tell whether this column holds personal data, so it doesn't look at its values one by one. If it "
+    "isn't personal, approve the column's meaning with personal data set to No."
+)
+
+
+@dataclass
+class _Case:
+    """One failing rule on one table, as the drafting functions see it. ``source`` already has the approved
+    corrections applied, so a draft is only about what is still wrong."""
+
+    g: Gaia
+    asset: AssetRef
+    schema: TableSchema
+    source: str
+    res: RuleResult
+    stats: dict[str, float]
+    sens: Sensitivity
+    new_codes: frozenset[str] = frozenset()  # values Gaia also suggests the rule should accept
+
+    @property
+    def spec(self) -> RuleSpec:
+        return self.res.spec
+
+    @property
+    def col(self) -> ColumnSchema:
+        c = self.schema.column(str(self.spec.column))
+        if c is None:
+            raise NotCorrectable("The rule's column isn't in the table any more.")
+        return c
+
+    def sensitive(self, c: ColumnSchema | None = None) -> bool:
+        return bool(self.sens.verdict(self.asset.asset_id, c or self.col).sensitive)
+
+    def hidden(self) -> str:
+        """Why Gaia doesn't work with this column's values, or "" when it does."""
+        v = self.sens.verdict(self.asset.asset_id, self.col)
+        return (UNCHECKED_WHY if v.unchecked else PERSONAL_WHY) if v.sensitive else ""
+
+    def fix(self, kind: str, params: dict[str, Any]) -> Correction:
+        return Correction(kind, self.col.name, params, self.col.data_type)
+
+    def guard(self) -> dict[str, Any]:
+        return self.spec.model_dump(exclude={"description", "severity"})
+
+
+def _pairs(m: dict[str, str | None]) -> list[list[str | None]]:
+    return [[a, m[a]] for a in sorted(m)]
+
+
+def _replace(
+    case: _Case, pairs: dict[str, str | None], counts: dict[str, int], why: str, sure: float
+) -> Draft:
+    col = case.col.name
+    n = sum(counts[v] for v in pairs)
+    # The values themselves are only in the preview, which not everyone may see
+    blanks = sum(1 for b in pairs.values() if b is None)
+    said = []
+    if named := len(pairs) - blanks:
+        said.append(f"Write {_n(named, 'value')} the way the rule expects")
+    if blanks:
+        said.append(
+            f"{'leave' if said else 'Leave'} {_n(blanks, 'value that means', 'values that mean')} nothing blank"
+        )
+    return Draft(
+        case.fix("replace", {"map": _pairs(pairs)}),
+        f"Correct {col} in {case.asset.table}",
+        f"{', and '.join(said)}. {_n(n, 'row')}.",
+        why,
+        sure,
+    )
+
+
+def _spellings(case: _Case, allowed: Sequence[str]) -> Found:
+    """Bad values that are one allowed value written differently, or a word for nothing."""
+    if hidden := case.hidden():
+        return None, Unsure(hidden)
+    vals = _bad_values(case.g, case.source, case.col.name, fails(case.spec, case.schema, case.col.name))
+    return _match_all(case, vals, {v: match(v, allowed) for v, _ in vals or []})
+
+
+def _match_all(case: _Case, vals: list[tuple[str, int]] | None, to: dict[str, str | None]) -> Found:
+    if vals is None:
+        return None, Unsure(
+            f"More than {MAX_VALUES} different values fail, so this looks like a problem in how the column is "
+            "loaded and not like single mistakes."
+        )
+    if not _plain(case.g, [v for v, _ in vals]):
+        return None, Unsure("Some of the values look like personal data, so Gaia doesn't work with them.")
+    counts = dict(vals)
+    pairs: dict[str, str | None] = {v: t for v, t in to.items() if t is not None}
+    pairs |= {v: None for v in counts if v not in pairs and v.strip().casefold() in NOTHING}
+    rest: list[dict[str, Any]] = [{"value": v, "rows": n} for v, n in vals if v not in pairs]
+    why = None
+    if rest:
+        names = _quoted([str(r["value"]) for r in rest])
+        one = len(rest) == 1
+        why = (
+            f"Gaia can't tell what {names} should be: {'it isn' if one else 'they aren'}'t another way to write "
+            "a value the rule accepts."
+        )
+        if case.new_codes & {str(r["value"]) for r in rest}:
+            why += " Common ones may be new codes, which is Gaia's other suggestion for this rule."
+    left = Unsure(why, rest) if why else None
+    if not pairs:
+        return None, left
+    reason = (
+        "Each of these is the same as exactly one accepted value once capitals, spaces, dashes and leading zeros "
+        "are set aside."
+        if any(t for t in pairs.values())
+        else "These are ways to write that nothing is known."
+    )
+    return _replace(case, pairs, counts, reason, 0.95), left
+
+
+def _accepted_values(case: _Case) -> Found:
+    return _spellings(case, [str(v) for v in case.spec.params.get("values") or []])
+
+
+def _referential(case: _Case) -> Found:
+    if hidden := case.hidden():
+        return None, Unsure(hidden)
+    p, g = case.spec.params, case.g
+    ref = AssetRef.parse(str(p["ref_asset"]))
+    there, key, col = g.engine.table_name(ref), _q(str(p["ref_column"])), _q(case.col.name)
+
+    def norm(x: str) -> str:  # the same idea as ``_keys``, where a table too big to read can be matched
+        t = f"lower(trim({x}))"
+        whole = f"regexp_replace(regexp_replace({t}, '[.]0+$', ''), '^0+(?=[0-9])', '')"
+        return f"(CASE WHEN {t} RLIKE '^[0-9]+([.]0+)?$' THEN {whole} ELSE {t} END)"
+
+    rows = g.engine.sql(
+        f"SELECT f.v, MAX(f.n) AS n, COUNT(DISTINCT r.k) AS hits, MIN(r.k) AS k FROM ("
+        f"SELECT CAST(t.{col} AS STRING) AS v, COUNT(*) AS n FROM {case.source} t LEFT ANTI JOIN "
+        f"(SELECT DISTINCT {key} AS k FROM {there}) x ON t.{col} = x.k WHERE t.{col} IS NOT NULL "
+        f"GROUP BY 1 ORDER BY n DESC LIMIT {MAX_VALUES + 1}) f LEFT JOIN "
+        f"(SELECT DISTINCT CAST({key} AS STRING) AS k FROM {there}) r ON {norm('f.v')} = {norm('r.k')} "
+        "GROUP BY f.v ORDER BY n DESC, f.v"
+    )
+    vals = None if len(rows) > MAX_VALUES else [(str(r["v"]), int(r["n"])) for r in rows]
+    to = {str(r["v"]): (str(r["k"]) if int(r["hits"]) == 1 else None) for r in rows}
+    if vals and not any(to.values()) and not any(v.strip().casefold() in NOTHING for v, _ in vals):
+        return None, Unsure(
+            f"{_n(len(vals), 'value')} in {case.col.name} {'is' if len(vals) == 1 else 'are'} missing from "
+            f"{ref.table}. Either the rows there are missing or these values are wrong, and the data doesn't say which."
+        )
+    return _match_all(case, vals, to)
+
+
+_PIPES: tuple[tuple[str, ...], ...] = (
+    ("trim",),
+    ("trim", "single_spaces"),
+    ("trim", "upper"),
+    ("trim", "lower"),
+    ("trim", "single_spaces", "upper"),
+    ("trim", "single_spaces", "lower"),
+    ("trim", "strip_separators"),
+    ("trim", "strip_separators", "upper"),
+    ("trim", "strip_separators", "lower"),
+)
+
+
+def _tidy_words(steps: Sequence[str]) -> str:
+    said = [step_words(s) for s in steps]
+    if len(said) > 1 and steps[0] == "trim" and steps[1] == "strip_separators":
+        said = said[1:]
+    out = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
+    return out[:1].upper() + out[1:]
+
+
+def _date_shape(rule: str) -> str | None:
+    """How a pattern wants a date, when it takes one that starts with the year."""
+    try:
+        rx = re.compile(rule)
+    except re.error:
+        return None
+    if rx.search("2024-03-25") and not rx.search("20240325") and not rx.search("25/03/2024"):
+        return "iso"
+    if rx.search("20240325") and not rx.search("2024-03-25") and not rx.search("98765432x"):
+        return "compact" if not rx.search("99999999") or _whole_date(rule) else None
+    return None
+
+
+def _whole_date(rule: str) -> bool:
+    return bool(re.search(r"\(\?:?19\|20|20\\d", rule))
+
+
+def _pattern(case: _Case) -> Found:
+    if not is_text(case.col.data_type):
+        return None, Unsure(
+            f"{case.col.name} isn't a text column, so there is no other way to write the values."
+        )
+    g, text = case.g, f"CAST({_q(case.col.name)} AS STRING)"
+    bad = fails(case.spec, case.schema, case.col.name)
+    pipes = [list(p) for p in _PIPES]
+    orders: list[str] = []
+    shape = _date_shape(str(case.spec.params.get("regex") or "")) if case.spec.type == "pattern" else None
+    if shape:
+        pipes += [["trim", f"date:{o}:{shape}"] for o in ("ymd", "mdy", "dmy")]
+    made = [f"{tidy_sql(text, p)} AS `{NEW}{i}`" for i, p in enumerate(pipes)]
+    fixed = [
+        f"SUM(CASE WHEN `{NEW}{i}` IS NOT NULL AND NOT {fails(case.spec, case.schema, f'{NEW}{i}')} THEN 1 ELSE 0 END) AS f{i}"
+        for i in range(len(pipes))
+    ]
+    # Which part of 03/04/2024 is the month shows only in values where one part is over 12, anywhere in the column
+    two = r"^\s*(\d{1,2})[-/.](\d{1,2})[-/.]\d{4}"
+    first, second = (f"try_cast(regexp_extract({text}, {_lit(two)}, {i}) AS INT)" for i in (1, 2))
+    got = g.engine.sql(
+        f"SELECT {', '.join(fixed)} FROM (SELECT {', '.join(made)} FROM {case.source} WHERE {bad})"
+    )[0]
+    done = [int(got[f"f{i}"] or 0) for i in range(len(pipes))]
+    if shape:
+        r = g.engine.sql(
+            f"SELECT MAX(CASE WHEN {first} > 12 THEN 1 ELSE 0 END) AS a, MAX(CASE WHEN {second} > 12 THEN 1 ELSE 0 END) AS b "
+            f"FROM {case.source}"
+        )[0]
+        day_first, month_first = bool(r["a"]), bool(r["b"])
+        orders = (
+            ["ymd"]
+            + (["dmy"] if day_first and not month_first else [])
+            + (["mdy"] if month_first and not day_first else [])
+        )
+    allowed = [
+        i for i, p in enumerate(pipes) if not p[-1].startswith("date:") or p[-1].split(":")[1] in orders
+    ]
+    best = sorted(allowed, key=lambda k: -done[k])[0]  # the simplest of the best
+    total = case.res.rows_failed
+    why = _pattern_why(case, pipes, done, orders, total - done[best])
+    if not done[best]:
+        return None, Unsure(why)
+    steps, words = pipes[best], _tidy_words(pipes[best])
+    draft = Draft(
+        case.fix("tidy", {"steps": steps, "guard": case.guard()}),
+        f"Correct {case.col.name} in {case.asset.table}",
+        f"{words} in values that break the rule. {_n(done[best], 'row')}.",
+        "Only the way the value is written changes. Gaia keeps the change where the result obeys the rule, and "
+        "leaves every other value as it was loaded.",
+        0.95 if not steps[-1].startswith("date:") or steps[-1].startswith("date:ymd") else 0.85,
+    )
+    return draft, Unsure(why) if total > done[best] else None
+
+
+def _pattern_why(case: _Case, pipes: list[list[str]], done: list[int], orders: list[str], left: int) -> str:
+    dates = [n for p, n in zip(pipes, done, strict=True) if p[-1].startswith(("date:mdy", "date:dmy"))]
+    if any(dates) and len(orders) < 2:
+        return (
+            "Some values are dates like 03/04/2024, and nothing in the column shows whether the day or the month "
+            "comes first."
+        )
+    width = fixed_width(case.spec)
+    if width:  # a count, which shows no value
+        short = case.g.engine.sql(
+            f"SELECT COUNT(*) AS n FROM {case.source} WHERE {fails(case.spec, case.schema, case.col.name)} AND "
+            f"trim(CAST({_q(case.col.name)} AS STRING)) RLIKE '^[0-9]{{1,{width - 1}}}$'"
+        )[0]["n"]
+        if short:
+            return (
+                f"{_n(int(short), 'row has', 'rows have')} fewer than {width} digits. Zeros in front may have been "
+                "lost when the data was loaded, or digits may be missing. If it is the zeros, use Correct it yourself."
+            )
+    return f"{_n(left, 'row holds a value', 'rows hold values')} that writing differently doesn't make right."
+
+
+def fixed_width(spec: RuleSpec) -> int | None:
+    """N when the pattern takes N digits and no other number of digits."""
+    if spec.type != "pattern":
+        return None
+    try:
+        rx = re.compile(str(spec.params.get("regex") or ""))
+    except re.error:
+        return None
+    takes = [n for n in range(1, 25) if rx.search("0" + "1" * (n - 1))]
+    return takes[0] if len(takes) == 1 and takes[0] > 1 else None
+
+
+def _max_length(case: _Case) -> Found:
+    found, _ = _pattern(case) if is_text(case.col.data_type) else (None, None)
+    if found is not None and set(found.fix.params["steps"]) <= {"trim", "single_spaces"}:
+        return found, None
+    return None, Unsure("The values are too long, and cutting them off would lose what they say.")
+
+
+def _not_null(case: _Case) -> Found:
+    """A blank is filled only from a column that always goes with the same value, beyond what chance explains."""
+    g, col = case.g, case.col
+    nothing = Unsure(
+        f"Nothing else in the table shows what {col.name} should be in these rows. Whoever loads the table can "
+        "say whether the value was lost on the way or never entered."
+    )
+    if not is_scalar(col.data_type) or col.data_type.lower().startswith(("float", "double")):
+        return None, nothing
+    blank = bool(case.spec.params.get("treat_blank_as_null"))
+    text = f"trim(CAST({_q(col.name)} AS STRING))"
+    v = f"(CASE WHEN {text} = '' THEN NULL ELSE {_q(col.name)} END)" if blank else _q(col.name)
+    s = g.engine.sql(
+        f"SELECT SUM(n) AS n, SUM(CAST(n AS DOUBLE) * n) AS nn, COUNT(*) AS d FROM (SELECT COUNT(*) AS n "
+        f"FROM {case.source} WHERE {v} IS NOT NULL GROUP BY {v})"
+    )[0]
+    if not s["n"] or int(s["d"]) < 2:
+        return None, nothing
+    same_by_chance = float(s["nn"]) / float(s["n"]) ** 2
+    rows = max(case.stats.get("row_count", 0.0), 1.0)
+
+    def distinct(c: ColumnSchema) -> float:
+        return case.stats.get(f"distinct:{c.name}", 0.0)
+
+    others = [
+        c
+        for c in case.schema.columns
+        if c.name != col.name
+        and is_scalar(c.data_type)
+        and not c.data_type.lower().startswith(("float", "double", "boolean", "timestamp"))
+        and 2 <= distinct(c) <= rows / 2
+    ]
+    best: tuple[int, ColumnSchema, int] | None = None
+    for c in sorted(others, key=distinct, reverse=True)[:MAX_FILL_COLUMNS]:
+        r = g.engine.sql(
+            f"SELECT MAX(d) AS most, SUM(CASE WHEN k >= 2 THEN k - 1 ELSE 0 END) AS repeats, "
+            f"SUM(CASE WHEN k >= 2 THEN blanks ELSE 0 END) AS fills FROM (SELECT COUNT(DISTINCT {v}) AS d, "
+            f"COUNT({v}) AS k, SUM(CASE WHEN {v} IS NULL THEN 1 ELSE 0 END) AS blanks FROM {case.source} "
+            f"WHERE {_q(c.name)} IS NOT NULL GROUP BY {_q(c.name)})"
+        )[0]
+        fills = int(r["fills"] or 0)
+        agree = int(r["repeats"] or 0)
+        proven = int(r["most"] or 0) == 1 and agree * (1 - same_by_chance) >= SURE_CHANCE
+        if proven and fills > (best[0] if best else 0):
+            best = (fills, c, agree)
+    if best is None:
+        return None, nothing
+    fills, c, agree = best
+    left = case.res.rows_failed - fills
+    return Draft(
+        case.fix("fill", {"from": c.name, "blank_text": blank}),
+        f"Fill in {col.name} in {case.asset.table}",
+        f"Fill blanks in {col.name} from other rows with the same {c.name}. {_n(fills, 'row')}.",
+        f"Rows with the same {c.name} always have the same {col.name}, with no exception in the table "
+        f"({_n(agree, 'repeat')}). A blank whose {c.name} has no such row, or more than one answer, stays blank.",
+        0.85,
+    ), (
+        Unsure(f"{_n(left, 'more blank')} in {col.name} can't be worked out from the other rows.")
+        if left > 0
+        else None
+    )
+
+
+def _unique(case: _Case) -> Found:
+    p = case.spec.params
+    keys = [str(case.spec.column)] if case.spec.type == "unique" else [str(c) for c in p.get("columns") or []]
+    named = ", ".join(keys)
+    if not comparable(case.schema):
+        return None, Unsure(f"Rows share the same {named}, and the table has columns that can't be compared.")
+    cols = ", ".join(_q(c.name) for c in case.schema.columns)
+    there = " AND ".join(f"{_q(k)} IS NOT NULL" for k in keys)
+    copies = int(
+        case.g.engine.sql(
+            f"SELECT COALESCE(SUM(n - 1), 0) AS copies FROM (SELECT COUNT(*) AS n FROM {case.source} "
+            f"WHERE {there} GROUP BY {cols})"
+        )[0]["copies"]
+    )
+    left = case.res.rows_failed - copies
+    why = (
+        Unsure(
+            f"{_n(left, 'row repeats', 'rows repeat')} a {named} with different values in other columns, and "
+            "nothing in the table shows which one is right."
+        )
+        if left > 0
+        else None
+    )
+    if copies <= 0:
+        return None, why
+    return Draft(
+        Correction("drop_copies", None, {"key": keys}),
+        f"Drop exact copies in {case.asset.table}",
+        f"Keep one of rows that are the same in every column. {_n(copies, 'copy', 'copies')} dropped.",
+        f"These rows share the same {named} and nothing in them differs, so no information is lost.",
+        0.95,
+    ), why
+
+
+_BY_TYPE: dict[str, Callable[[_Case], Found]] = {
+    "accepted_values": _accepted_values,
+    "referential": _referential,
+    "pattern": _pattern,
+    "max_length": _max_length,
+    "not_null": _not_null,
+    "unique": _unique,
+    "unique_combination": _unique,
+}
+_CANT = {
+    "range": "The values are outside the range, and the data doesn't show what they should have been.",
+    "not_future": "The dates are in the future, and the data doesn't show what they should have been.",
+    "column_comparison": "Two columns contradict each other, and the data doesn't show which one is wrong.",
+    "freshness": "The table hasn't been loaded recently enough. That is fixed where it is loaded, not in its values.",
+    "row_count_change": "The number of rows changed a lot. That is fixed where the table is loaded, not in its values.",
+    "custom_sql": "This rule has its own SQL, so Gaia can't tell which value is wrong.",
+}
+
+
+# Trying a draft ---------------------------------------------------------------------------------------------
+def _to_run(results: Sequence[RuleResult]) -> list[RuleToRun]:
+    return [RuleToRun(r.rule_id, r.version, r.spec) for r in results]
+
+
+def corrected_from(schema: TableSchema, table: str, fixes: Sequence[Correction]) -> str:
+    return f"({select_sql(schema, table, fixes)})" if fixes else table
+
+
+@dataclass
+class Trial:
+    before: int
+    after: int
+    preview: list[dict[str, Any]]
+    changed: int
+    not_tried: int
+
+
+def try_out(
+    g: Gaia,
+    asset: AssetRef,
+    schema: TableSchema,
+    table: str,
+    done: Sequence[Correction],
+    fix: Correction,
+    now: Sequence[RuleResult],
+    rule_id: str,
+) -> Trial:
+    """The table with the approved corrections and this one, held against every approved rule. Raises
+    ``NotCorrectable`` when it helps nothing or makes another rule worse."""
+    source = corrected_from(schema, table, [*done, fix])
+    ev = evaluate_asset(
+        g, asset, _to_run(now), schema=schema, table=source, with_stats=False, with_samples=False
+    )
+    was, new = {r.rule_id: r for r in now}, {r.rule_id: r for r in ev.results}
+    compared = [r for r in was if not was[r].error and not new[r].error]
+    if rule_id not in compared:
+        raise NotCorrectable("Gaia couldn't check the rule on the corrected table.")
+    a, b = was[rule_id].rows_failed, new[rule_id].rows_failed
+    for r in compared:
+        if (
+            r != rule_id
+            and new[r].rows_failed > was[r].rows_failed
+            and was[r].spec.type != "row_count_change"
+        ):
+            what = was[r].spec.description or r.split(":", 1)[-1].replace("_", " ")
+            raise NotCorrectable(f"It would break another rule: {what}")
+    if b >= a:
+        raise NotCorrectable("It wouldn't make any failing row right.")
+    preview: list[dict[str, Any]] = []
+    changed = a - b
+    if fix.column:
+        rows = g.engine.sql(preview_sql(schema, corrected_from(schema, table, done), fix, PREVIEW))
+        changed = int(rows[0]["total"]) if rows else 0
+        hide = Sensitivity(g).verdict(asset.asset_id, schema.column(fix.column) or fix.column).sensitive
+
+        def show(v: Any) -> str | None:
+            return mask_value(None if v is None else str(v), sensitive_column=hide, privacy=g.cfg.privacy)
+
+        preview = [{"was": show(r["was"]), "now": show(r["now"]), "rows": int(r["n"])} for r in rows]
+    return Trial(a, b, preview, changed, sum(1 for r in was if new[r].error and not was[r].error))
+
+
+def _row(case_asset: AssetRef, res: RuleResult, d: Draft, t: Trial, *, by: str) -> Row:
+    left = "The rule passes with it." if not t.after else f"{_n(t.after, 'row')} would still fail."
+    ev = [
+        f"{t.before:,} rows failed the rule and {t.after:,} would",
+        "Every other rule still does as well as before",
+    ]
+    if t.not_tried:
+        ev.append(f"{_n(t.not_tried, 'rule')} with its own SQL couldn't be tried on the corrected table")
+    return {
+        "asset_id": case_asset.asset_id,
+        "column_name": d.fix.column,
+        "data_type": d.fix.data_type,
+        "rule_id": res.rule_id,
+        "rule_version": res.version,
+        "kind": d.fix.kind,
+        "title": d.title,
+        "summary": f"{d.summary} {left}",
+        "params_json": items.dumps(d.fix.params),
+        "preview_json": items.dumps(t.preview),
+        "rows_checked": res.rows_checked,
+        "before_failed": t.before,
+        "after_failed": t.after,
+        "fix_hash": fix_hash(res.rule_id, d.fix),
+        "status": Status.PROPOSED.value,
+        "confidence": d.confidence,
+        "evidence_json": items.dumps(ev),
+        "rationale": d.rationale,
+        "proposed_by": by,
+        "proposed_at": items.now(),
+        "assigned_role": Role.ENGINEER.value,
+        "assigned_to": None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+
+
+def _for_rule(g: Gaia, rule_id: str, status: Sequence[str]) -> list[Row]:
+    return g.store.select(TABLE, {"rule_id": rule_id, "is_current": True, "status": list(status)})
+
+
+def _by_person(r: Row) -> bool:
+    return str(r.get("proposed_by") or "").startswith("user:")
+
+
+def _propose(g: Gaia, row: Row, *, actor: str, actor_type: ActorType) -> bool:
+    """Queue it. The same correction isn't drafted twice, one a person turned down isn't drafted again, and a
+    waiting one a person wrote is never replaced."""
+    waiting = _for_rule(g, row["rule_id"], items.WAITING)
+    if any(_by_person(r) for r in waiting) and not _by_person(row):
+        return False
+    if same := next((r for r in waiting if r["fix_hash"] == row["fix_hash"]), None):
+        keep = ("before_failed", "after_failed", "rows_checked", "summary", "preview_json", "evidence_json")
+        g.store.update(  # today's numbers for the same draft: no decision changes
+            TABLE,
+            {k: row[k] for k in keep},
+            {"correction_id": same["correction_id"], "version": same["version"]},
+        )
+        return False
+    if not _by_person(row) and any(
+        r["fix_hash"] == row["fix_hash"] for r in _for_rule(g, row["rule_id"], OFF)
+    ):
+        return False
+    prev = waiting[0] if waiting else None
+    items.add_version(
+        g.store, ITEM, prev, row, actor=actor, actor_type=actor_type, action="propose:correction"
+    )
+    return True
+
+
+def _drop_stale(g: Gaia, rule_ids: Sequence[str]) -> None:
+    """Gaia's own waiting drafts for rules that don't need them any more."""
+    for rid in rule_ids:
+        for r in _for_rule(g, rid, items.WAITING):
+            if not _by_person(r):
+                items.set_status(
+                    g.store,
+                    ITEM,
+                    r,
+                    Status.SUPERSEDED,
+                    actor=GAIA,
+                    actor_type=ActorType.SERVICE,
+                    check=False,
+                    extra={"review_note": "Not needed any more"},
+                )
+
+
+# After a check run ------------------------------------------------------------------------------------------
+def _current(
+    g: Gaia, asset: AssetRef, results: Sequence[RuleResult]
+) -> tuple[TableSchema, str, list[Correction], list[RuleResult]]:
+    """The table as its approved corrections leave it: what is still wrong there."""
+    schema = g.collector.describe(asset)
+    table = g.engine.table_name(asset)
+    good, _ = usable(schema, active(g, asset.asset_id))
+    done = [from_row(r) for r in good]
+    if not done:
+        return schema, table, done, list(results)
+    ev = evaluate_asset(
+        g,
+        asset,
+        _to_run(results),
+        schema=schema,
+        table=corrected_from(schema, table, done),
+        with_stats=False,
+        with_samples=False,
+    )
+    return schema, table, done, ev.results
+
+
+def record(
+    g: Gaia, asset: AssetRef, results: Sequence[RuleResult], run_id: str, *, stats: dict[str, float]
+) -> int:
+    """Drafts and origins for what fails on ``asset`` now. Never fails the check run."""
+    if not ready(g) or not results:
+        return 0
+    try:
+        return _record(g, asset, results, run_id, stats)
+    except Exception as e:
+        log.warning("corrections skipped for %s: %s", asset.asset_id, scrub_error(e, 300))
+        return 0
+
+
+def _record(
+    g: Gaia, asset: AssetRef, results: Sequence[RuleResult], run_id: str, stats: dict[str, float]
+) -> int:
+    ids = [r.rule_id for r in results]
+    failing = [r for r in results if not r.passed and not r.error]
+    old = origin.latest(g, ids)
+    if not failing:
+        _drop_stale(g, ids)
+        origin.forget(g, [i for i in ids if i in old])
+        return 0
+    schema, table, done, now = _current(g, asset, results)
+    source = corrected_from(schema, table, done)
+    after = {r.rule_id: r for r in now}
+    sens = Sensitivity(g)
+    cant = problem_with(schema)
+    made, unneeded = 0, [r.rule_id for r in results if r.passed]
+    from gaia.services.quality import fix as rule_fix
+
+    suggested = rule_fix.open_for(g, [r.rule_id for r in failing])
+    codes = {
+        rid: frozenset(str(d["value"]) for f in fs for d in items.loads(f["detail_json"], []) if "value" in d)
+        for rid, fs in suggested.items()
+    }
+    for res in failing:
+        left = after[res.rule_id]
+        # The same rule failing on as many rows, with the same corrections approved, needs the same answer
+        # and as long as the column's values may be used, or not, as before
+        c = schema.column(str(res.spec.column)) if res.spec.column else None
+        shown = str(c is None or not sens.verdict(asset.asset_id, c).sensitive)
+        sign = origin.signature(res, [shown, *(fix_hash("", x) for x in done)], stats)
+        if (o := old.get(res.rule_id)) and o["signature"] == sign:
+            continue
+        case = _Case(g, asset, schema, source, left, stats, sens, codes.get(res.rule_id, frozenset()))
+        why, leftover = "", []
+        if left.passed:
+            unneeded.append(res.rule_id)
+        elif cant:
+            why = cant
+        else:
+            try:
+                draft, unsure = draft_for(case)
+                if draft is not None:
+                    trial = _tried_or_less(case, table, done, draft, now)
+                    row = _row(asset, left, draft, trial, by=GAIA)
+                    made += _propose(g, row, actor=GAIA, actor_type=ActorType.SERVICE)
+                else:
+                    unneeded.append(res.rule_id)
+                if unsure is not None:
+                    why, leftover = unsure.why, unsure.leftover
+            except (NotCorrectable, RuleCompileError) as e:
+                why = str(e)
+                unneeded.append(res.rule_id)
+            except Exception as e:
+                log.warning("no correction for %s: %s", res.rule_id, scrub_error(e, 300))
+                why = "Gaia couldn't work out a correction this time. It tries again with the next check."
+                sign = ""
+        origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+    _drop_stale(g, unneeded)
+    origin.forget(
+        g, [i for i in ids if i in old and after[i].passed and i not in {r.rule_id for r in failing}]
+    )
+    return made
+
+
+def draft_for(case: _Case) -> Found:
+    how = _BY_TYPE.get(case.spec.type)
+    if how is None:
+        return None, Unsure(_CANT.get(case.spec.type, "Gaia can't tell what the values should be."))
+    return how(case)
+
+
+def _tried_or_less(
+    case: _Case, table: str, done: Sequence[Correction], d: Draft, now: Sequence[RuleResult]
+) -> Trial:
+    """Try the draft; when leaving values blank breaks another rule, try it without those."""
+    args = (case.g, case.asset, case.schema, table, done)
+    try:
+        return try_out(*args, d.fix, now, case.res.rule_id)
+    except NotCorrectable:
+        pairs = {a: b for a, b in d.fix.params.get("map") or [] if b is not None}
+        if d.fix.kind != "replace" or not pairs or len(pairs) == len(d.fix.params["map"]):
+            raise
+    counts = dict(_bad_values(case.g, case.source, case.col.name, _fail_of(case)) or [])
+    less = _replace(case, pairs, {v: counts.get(v, 0) for v in pairs}, d.rationale, d.confidence)
+    d.fix, d.summary = less.fix, less.summary
+    return try_out(*args, d.fix, now, case.res.rule_id)
+
+
+def _fail_of(case: _Case) -> str:
+    return "true" if case.spec.type == "referential" else fails(case.spec, case.schema, case.col.name)
+
+
+# With a model, for what the values alone don't show ---------------------------------------------------------
+@ai_lineage.scoped
+def ask_about(g: Gaia, gateway: Gateway, run_id: str | None = None) -> int:
+    """For accepted-value rules with values Gaia couldn't match, ask the model which accepted value each one
+    means. It may only pick from the accepted values, or say it doesn't know. A person approves it either way."""
+    from gaia.llm.templates import render, versioned
+
+    if not ready(g) or not g.cfg.privacy.send_samples:
+        return 0
+    made = 0
+    for o in origin.unasked(g):
+        rid, asset = str(o["rule_id"]), AssetRef.parse(str(o["asset_id"]))
+        detail = items.loads(o["detail_json"], {})
+        try:
+            rows = g.store.select(
+                "gaia_dq_rules", {"rule_id": rid, "is_current": True, "status": list(APPROVED)}
+            )
+            waiting = _for_rule(g, rid, items.WAITING)
+            if not rows or rows[0]["rule_type"] != "accepted_values" or any(_by_person(w) for w in waiting):
+                origin.asked(g, o, detail)
+                continue
+            from gaia.services.quality.rules import runnable_rules, spec_from_row
+
+            specs = [
+                RuleResult(str(r["rule_id"]), int(r["version"]), spec_from_row(r))
+                for r in runnable_rules(g.store, asset.asset_id)
+            ]
+            schema = g.collector.describe(asset)
+            table = g.engine.table_name(asset)
+            good, _ = usable(schema, active(g, asset.asset_id))
+            done = [from_row(r) for r in good]
+            source = corrected_from(schema, table, done)
+            now = evaluate_asset(
+                g, asset, _to_run(specs), schema=schema, table=source, with_stats=False, with_samples=False
+            ).results
+            res = next(r for r in now if r.rule_id == rid)
+            case = _Case(g, asset, schema, source, res, {}, Sensitivity(g))
+            if case.sensitive():
+                origin.asked(g, o, detail)
+                continue
+            accepted = [str(v) for v in res.spec.params.get("values") or []]
+            left = detail["leftover"][:MAX_ASKED]
+            ctx = {
+                "reference_table": f"accepted values of {case.col.name}",
+                "source": f"{asset.asset_id}.{case.col.name}",
+                "observed": [{"code": v["value"], "rows": v["rows"]} for v in left],
+                "target_column": {
+                    "name": case.col.name,
+                    "description": ", ".join(accepted),
+                    "accepted_values": accepted,  # a value may hold a comma itself
+                    "rule": res.spec.description,
+                },
+                "existing": [],
+            }
+            sent = {
+                "tables": [asset.asset_id],
+                "columns": [f"{asset.asset_id}.{case.col.name}"],
+                "sample_values_sent": len(left) + len(accepted),
+            }
+            resp = gateway.complete_json(
+                "crosswalks", render("crosswalks", ctx, manifest_extra=sent), CrosswalkResponse
+            )
+            call = getattr(gateway, "last_call", None)
+            origin.asked(g, o, detail)
+            counts = {str(v["value"]): int(v["rows"]) for v in left}
+            picked = {
+                v.source_code: v.target_value
+                for v in resp.values
+                if v.source_code in counts and v.target_value in accepted and v.confidence >= 0.6
+            }
+            if not picked:
+                continue
+            sure = min(v.confidence for v in resp.values if v.source_code in picked)
+            pairs: dict[str, str | None] = dict(picked)
+            for w in waiting:  # one correction for the rule: what was matched, and what the model read
+                if w["kind"] == "replace":
+                    pairs |= {a: b for a, b in items.loads(w["params_json"], {}).get("map") or []}
+            vals = dict(_bad_values(g, source, case.col.name, _fail_of(case)) or [])
+            pairs = {a: b for a, b in pairs.items() if a in vals}
+            words = "A model read these values and picked from the accepted ones."
+            d = _replace(case, pairs, vals, words, sure)
+            trial = try_out(g, asset, schema, table, done, d.fix, now, rid)
+            by = f"ai:{g.llm_backend.name}:{versioned('crosswalks')}"
+            row = _row(asset, res, d, trial, by=by)
+            reasons = [f"'{v.source_code}': {v.rationale}" for v in resp.values if v.source_code in picked]
+            row["evidence_json"] = items.dumps([*items.loads(row["evidence_json"], []), *reasons[:20]])
+            with ai_lineage.drafted_by(call):
+                made += _propose(g, row, actor=by, actor_type=ActorType.AI)
+            rest = [v for v in detail["leftover"] if v["value"] not in picked]
+            origin.answered(g, o, rest)
+        except NotCorrectable as e:
+            log.info("the model's correction for %s wasn't used: %s", rid, e)
+        except Exception as e:
+            log.warning("couldn't ask about the values of %s: %s", rid, scrub_error(e, 300))
+    return made
+
+
+# A person's own correction ----------------------------------------------------------------------------------
+def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
+    """What a person can do about a failing rule by hand: the bad values with their rows (never for personal
+    data), the steps that fit, and the columns a blank could be filled from."""
+    from gaia.services.quality.rules import spec_from_row
+
+    rows = g.store.select("gaia_dq_rules", {"rule_id": rule_id, "is_current": True})
+    if not rows:
+        raise KeyError(f"no rule {rule_id}")
+    spec, asset = spec_from_row(rows[0]), AssetRef.parse(str(rows[0]["asset_id"]))
+    out: dict[str, Any] = {
+        "asset": asset.asset_id,
+        "column": spec.column,
+        "kinds": [],
+        "values": [],
+        "why": "",
+    }
+    schema = g.collector.describe(asset)
+    if why := problem_with(schema):
+        return {**out, "why": why}
+    col = schema.column(str(spec.column)) if spec.column else None
+    if col is None or spec.type not in (*GUARDS, "referential", "not_null"):
+        why = _CANT.get(spec.type) or "Which row is right can only be said where the table is loaded."
+        return {**out, "why": why}
+    good, _ = usable(schema, active(g, asset.asset_id))
+    source = corrected_from(schema, g.engine.table_name(asset), [from_row(r) for r in good])
+    if spec.type == "not_null":
+        plain = [c.name for c in schema.columns if c.name != col.name and is_scalar(c.data_type)]
+        return {**out, "kinds": ["fill"], "columns": plain}
+    hidden = Sensitivity(g).verdict(asset.asset_id, col).sensitive
+    kinds = ["blank"] if spec.type in GUARDS else []
+    if is_text(col.data_type) and spec.type in GUARDS:
+        kinds.insert(0, "tidy")
+    if not hidden:
+        if spec.type == "referential":
+            c = compile_rule(
+                spec,
+                schema,
+                source,
+                ref_table=g.engine.table_name(AssetRef.parse(str(spec.params["ref_asset"]))),
+            )
+            got = g.engine.sql(str(c.sample_sql).format(limit=5000))
+            seen: dict[str, int] = {}
+            for r in got:
+                v = str(next(iter(r.values())))
+                seen[v] = seen.get(v, 0) + 1
+            vals: list[tuple[str, int]] | None = sorted(seen.items(), key=lambda p: -p[1])[:MAX_VALUES]
+        else:
+            vals = _bad_values(g, source, col.name, fails(spec, schema, col.name))
+        if vals and _plain(g, [v for v, _ in vals]):
+            out["values"] = [{"value": v, "rows": n} for v, n in vals]
+            kinds.insert(0, "replace")
+    width = fixed_width(spec)
+    steps = {s: STEP_WORDS[s] for s in STEP_WORDS}
+    if width:
+        steps[f"pad_zeros:{width}"] = step_words(f"pad_zeros:{width}")
+    if spec.type == "pattern" and (shape := _date_shape(str(spec.params.get("regex") or ""))):
+        steps |= {f"date:{o}:{shape}": step_words(f"date:{o}:{shape}") for o in ("ymd", "mdy", "dmy")}
+    accepted = [str(v) for v in spec.params.get("values") or []] if spec.type == "accepted_values" else []
+    return {**out, "kinds": kinds, "steps": steps, "accepted": accepted}
+
+
+def propose_own(g: Gaia, rule_id: str, kind: str, params: dict[str, Any], actor: str) -> Row:
+    """A correction a person wrote, tried like Gaia's own. It waits for approval like any other."""
+    from gaia.services.quality.rules import runnable_rules, spec_from_row
+
+    rows = g.store.select("gaia_dq_rules", {"rule_id": rule_id, "is_current": True, "status": list(APPROVED)})
+    if not rows:
+        raise ValueError("The rule isn't approved any more.")
+    asset = AssetRef.parse(str(rows[0]["asset_id"]))
+    specs = [
+        RuleResult(str(r["rule_id"]), int(r["version"]), spec_from_row(r))
+        for r in runnable_rules(g.store, asset.asset_id)
+    ]
+    schema, table, done, now = _current(g, asset, specs)
+    if not done:
+        now = evaluate_asset(
+            g, asset, _to_run(specs), schema=schema, with_stats=False, with_samples=False
+        ).results
+    res = next(r for r in now if r.rule_id == rule_id)
+    case = _Case(g, asset, schema, corrected_from(schema, table, done), res, {}, Sensitivity(g))
+    col = case.col
+    if kind == "replace":
+        pairs = {str(a): (None if b is None else str(b)) for a, b in (params.get("map") or {}).items()}
+        if case.sensitive() or not _plain(g, [*pairs, *(b for b in pairs.values() if b)]):
+            raise ValueError("These look like personal data, so Gaia doesn't keep them in a correction.")
+        fix = case.fix("replace", {"map": _pairs(pairs)})
+        what = f"Replace {_n(len(pairs), 'value')} in {col.name}."
+    elif kind == "tidy":
+        steps = [str(s) for s in params.get("steps") or []]
+        fix = case.fix("tidy", {"steps": steps, "guard": case.guard()})
+        what = f"{_tidy_words(steps)} in values that break the rule." if steps else ""
+    elif kind == "blank":
+        fix, what = (
+            case.fix("blank", {"guard": case.guard()}),
+            f"Leave {col.name} blank where it breaks the rule.",
+        )
+    elif kind == "fill":
+        other = str(params.get("from") or "")
+        blank = bool(case.spec.params.get("treat_blank_as_null"))
+        fix = case.fix("fill", {"from": other, "blank_text": blank})
+        what = f"Fill blanks in {col.name} from other rows with the same {other}, where they all agree."
+    else:
+        raise ValueError(f"unknown correction {kind}")
+    layer(schema, "x", fix)  # says what is missing before anything runs
+    try:
+        t = try_out(g, asset, schema, table, done, fix, now, rule_id)
+    except (NotCorrectable, RuleCompileError):
+        raise
+    except Exception as e:
+        raise NotCorrectable(f"The table can't be corrected this way: {scrub_error(e, 200)}") from e
+    d = Draft(fix, f"Correct {col.name} in {asset.table}", f"{what} {_n(t.changed, 'row')}.", "", 1.0)
+    row = _row(asset, res, d, t, by=f"user:{actor}")
+    row["rationale"] = f"Written by {actor}."
+    _propose(g, row, actor=actor, actor_type=ActorType.USER)
+    return next(r for r in _for_rule(g, rule_id, items.WAITING) if r["fix_hash"] == row["fix_hash"])
+
+
+# The corrected view -----------------------------------------------------------------------------------------
+def corrected_row(g: Gaia, asset_id: str) -> Row | None:
+    rows = g.store.select(CORRECTED, {"asset_id": asset_id}) if installed(g) else []
+    return rows[0] if rows else None
+
+
+def made_views(g: Gaia) -> set[str]:
+    """The views Gaia keeps for corrected tables (lower case): never tables to work on themselves."""
+    return {str(r["target_object"]).lower() for r in g.store.select(CORRECTED)} if installed(g) else set()
+
+
+def _safe_name(*parts: str) -> str:
+    return re.sub(r"\W+", "_", "_".join(parts), flags=re.ASCII).strip("_").lower()[:200] or "corrected"
+
+
+def target_for(g: Gaia, asset: AssetRef) -> AssetRef:
+    """The view's name: the one it has, else the first free one. Gaia never takes over an object it didn't make."""
+    if row := corrected_row(g, asset.asset_id):
+        return AssetRef.parse(str(row["target_object"]))
+    if not g.cfg.quality.corrected_schema:
+        raise NotCorrectable(NO_SCHEMA)
+    cat, sch = g.cfg.quality.corrected_schema.split(".")
+    taken = made_views(g)
+    base = _safe_name(asset.schema_, asset.table)
+    for name in (base, _safe_name(asset.catalog, base), f"{base}_corrected"):
+        t = AssetRef(catalog=cat, schema_=sch, table=name)
+        if t.asset_id.lower() not in taken and not g.engine.table_exists(t):
+            return t
+    raise NotCorrectable(f"{cat}.{sch} already has a table named {base} that Gaia didn't make.")
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def _set_error(g: Gaia, rows: Sequence[Row], why: str) -> None:
+    for r in rows:
+        items.set_fields(g.store, ITEM, r, {"publish_error": why}, actor=PUBLISHER, action="publish_error")
+
+
+def sync(g: Gaia, asset_id: str) -> bool:
+    """Make the corrected view what the approved corrections say. True when it was written. With none left the
+    view shows the table as it was loaded, so whatever reads it keeps working. Raises when it can't be written."""
+    rows = active(g, asset_id)
+    have = corrected_row(g, asset_id)
+    if not rows and have is None:
+        return False
+    asset = AssetRef.parse(asset_id)
+    schema = g.collector.describe(asset)
+    good, bad = usable(schema, rows)
+    for r in rows:
+        if why := bad.get(str(r["correction_id"])):
+            _set_error(g, [r], why)
+    if not good and have is None:
+        return False
+    target = target_for(g, asset)
+    sql = select_sql(schema, g.engine.table_name(asset), [from_row(r) for r in good])
+    ids = [f"{r['correction_id']}:{r['version']}" for r in good]
+    wrote = False
+    if have is None or have["definition_hash"] != _hash(sql) or not g.engine.table_exists(target):
+        with platform_write(
+            g.store,
+            actor=PUBLISHER,
+            entity_type="asset",
+            entity_id=asset_id,
+            op="write_corrected_view",
+            target={"object": target.asset_id, "kind": "view"},
+            before={"definition_hash": have["definition_hash"]} if have else None,
+            intended={"corrections": ids},
+        ) as w:
+            note = (
+                f"{asset_id} with the corrections people approved in Gaia. {len(schema.columns)} columns as loaded, "
+                "and _gaia_original with the loaded value of each one that was corrected."
+            )
+            w.note(created=g.engine.write_view(target, sql, comment=note), definition_hash=_hash(sql))
+        wrote = True
+    values = {
+        "target_object": target.asset_id,
+        "definition_sql": sql,
+        "definition_hash": _hash(sql),
+        "schema_hash": schema.schema_hash(),
+        "corrections_json": items.dumps(ids),
+    }
+    if have is None:
+        g.store.insert(CORRECTED, [{"asset_id": asset_id, **values, "written_at": items.now()}])
+    elif wrote or any(have.get(k) != v for k, v in values.items()):
+        g.store.update(
+            CORRECTED, {**values, **({"written_at": items.now()} if wrote else {})}, {"asset_id": asset_id}
+        )
+    for r in good:
+        if r["status"] == Status.APPROVED.value:
+            items.set_status(
+                g.store,
+                ITEM,
+                r,
+                Status.PUBLISHED,
+                actor=PUBLISHER,
+                actor_type=ActorType.SERVICE,
+                extra={"published_at": items.now(), "published_hash": r["fix_hash"], "publish_error": None},
+            )
+        elif r.get("publish_error"):
+            _set_error(g, [r], "")
+    return wrote
+
+
+def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:
+    """An approved correction goes into the table's corrected view."""
+    try:
+        sync(g, str(row["asset_id"]))
+    except Exception as e:
+        why = str(e) if isinstance(e, NotCorrectable) else scrub_error(e, 1000)
+        _set_error(g, [row], why)
+        if stats is not None:
+            stats.failed += 1
+            stats.errors.append(f"{row['title']}: {why}")
+        return items.get_current(g.store, ITEM, str(row["correction_id"])) or row
+    now = items.get_current(g.store, ITEM, str(row["correction_id"])) or row
+    if stats is not None:
+        done = now["status"] == Status.PUBLISHED.value
+        stats.published += done
+        stats.failed += not done
+    return now
+
+
+def sync_changed(g: Gaia, stats: Any) -> None:
+    """The sweep: views whose corrections were undone or retired, or whose table has changed columns."""
+    if not installed(g):
+        return
+    seen = {str(a["asset_id"]): a.get("schema_hash") for a in g.store.select("gaia_assets")}
+    for row in g.store.select(CORRECTED):
+        aid = str(row["asset_id"])
+        now = [f"{r['correction_id']}:{r['version']}" for r in active(g, aid)]
+        # a correction that no longer fits its table is left out, and says so on itself
+        was = set(items.loads(row["corrections_json"], []))
+        gone, moved = was - set(now), seen.get(aid) not in (None, row["schema_hash"])
+        if not gone and not moved:
+            continue
+        try:
+            stats.withdrawn += bool(sync(g, aid)) and bool(gone)
+        except Exception as e:
+            stats.failed += 1
+            stats.errors.append(f"{aid} corrected table: {scrub_error(e)}")
+
+
+def approval_problem(g: Gaia, row: Row) -> str | None:
+    """Why it can't be approved now. Asked before the decision, so no approval waits for a setting."""
+    if corrected_row(g, str(row["asset_id"])) is None and not g.cfg.quality.corrected_schema:
+        return NO_SCHEMA
+    return None

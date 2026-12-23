@@ -149,6 +149,18 @@ class QualityConfig(BaseModel):
     sample_rows: int = Field(default=5, le=5)
     # After a check, work out a tested suggestion for each failing rule (D-189). No model call.
     suggest_fixes: bool = True
+    # Draft corrections for the bad values and trace where they started (D-209). Nothing changes until a person
+    # approves one; then the corrected data is a view in ``corrected_schema`` ("catalog.schema", empty = not set).
+    draft_corrections: bool = True
+    corrected_schema: str = ""
+
+    @field_validator("corrected_schema")
+    @classmethod
+    def _corrected_schema(cls, v: str) -> str:
+        v = v.strip()
+        if v and (v.count(".") != 1 or not all(p.strip() for p in v.split("."))):
+            raise ValueError("write it as catalog.schema")
+        return v
 
 
 class MappingConfig(BaseModel):
@@ -666,6 +678,8 @@ EDITABLE: dict[str, set[str] | None] = {
         "monitor_min_history",
         "score_weights",
         "suggest_fixes",
+        "draft_corrections",
+        "corrected_schema",
     },
     "pipelines": {
         "prod_deploy",

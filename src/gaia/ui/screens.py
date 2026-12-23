@@ -1004,6 +1004,7 @@ KIND_LABEL = {
     "table_description": "Table description",
     "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
+    "dq_correction": "Correction",
     "map_join": "Join",
     "mapping": "Column mapping",
     "map_artifact": "Generated code",
@@ -1207,6 +1208,7 @@ QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
     "tables": ("Table names and keys", ["table_meaning", "table_description", "table_key"]),
     "business_rules": ("Business rules", ["business_rule"]),
     "quality": ("Quality rules", ["dq_rule"]),
+    "corrections": ("Corrections", ["dq_correction"]),
     "mapping": (
         "Mappings and joins",
         [
@@ -1305,6 +1307,7 @@ ITEM_LABELS = {
     "table_description": "Table description",
     "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
+    "dq_correction": "Correction",
     "mapping": "Mapping",
     "map_join": "Join",
     "map_artifact": "Generated code",
@@ -1543,6 +1546,7 @@ RETIRE_EFFECT = {
     "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
     "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
+    "dq_correction": "The corrected table shows these values as they were loaded again. Gaia doesn't draft this correction again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
@@ -1709,6 +1713,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "kpi": row.get("name"),
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
+        "dq_correction": row.get("title"),
         "source_system": row.get("name"),
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
@@ -1854,6 +1859,14 @@ def _item_details(
         )
         if dr["samples"]:
             _table(_df(dr["samples"]), hide_index=True)
+    if item_type == "dq_correction":
+        from gaia.ui.steps import correction_values
+
+        _part("What changes")
+        correction_values(d["preview"])
+        st.caption(m.correction_effect(str(row["asset_id"])))
+        if row.get("publish_error"):
+            st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
         _part("Variants side by side")
         shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
@@ -2065,7 +2078,7 @@ def _decide(
     ):
         _after_decision(m, item_type, item_id, _approved_words(res, bool(inline)))
     a = d2 = foot.container(horizontal=True, key="decide_more")
-    if not in_place:
+    if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
             edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
             if item_type == "kpi":
@@ -2798,6 +2811,7 @@ PLURAL = {
     "table_description": "table descriptions",
     "table_key": "keys and relationships",
     "dq_rule": "quality rules",
+    "dq_correction": "corrections",
     "mapping": "mappings",
     "map_join": "joins",
     "map_artifact": "generated code",
@@ -2822,6 +2836,7 @@ SINGULAR = {
     "table_description": "table description",
     "table_key": "key or relationship",
     "dq_rule": "quality rule",
+    "dq_correction": "correction",
     "mapping": "mapping",
     "map_join": "join",
     "kpi": "KPI",
@@ -3067,6 +3082,10 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
         if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
             meta.append("Breaking change: the business owner approves first, then an engineer")
+    elif t == "dq_correction":
+        title = e(str(r.get("title") or ""))
+        sub = [f"{e(tlabel)} {_raw(table)}" if tlabel else e(table)]
+        body = e(str(r.get("summary") or ""))
     elif t == "source_system":
         title = e(str(r.get("name") or ""))
         sub = [e(str(r.get("system") or "")), "Lands in " + _raw(r.get("lands_in"))]
