@@ -5,11 +5,12 @@ from __future__ import annotations
 import pytest
 
 from evaluate import _norm_expr
+from gaia.domain.assets import ColumnSchema
 from gaia.domain.mapping import load_target_model
 from gaia.services.mapping.candidates import dice, tokens, type_fit
 from gaia.services.mapping.codegen import Plan, notebook, write_statements
 from gaia.services.mapping.project import Project
-from gaia.services.mapping.sqlbuild import ExprError, join_path, qualify_expr
+from gaia.services.mapping.sqlbuild import ExprError, join_path, one_row_per_key, qualify_expr, tie_break
 
 MODEL = """
 target: customer
@@ -152,3 +153,42 @@ def test_direct_mapping_without_expression_gets_alias_column() -> None:
     )
     assert fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.OTHER"]), [src]).transform_expr is None
     assert fill_direct_expr(d(source_refs=["a.b.c.D", "a.b.c.E"]), [src]).transform_expr is None
+
+
+ADDRESS = [
+    ColumnSchema(name="CUST_NO", data_type="STRING"),
+    ColumnSchema(name="CHG_TS", data_type="timestamp"),
+    ColumnSchema(name="CITY", data_type="varchar(40)"),
+    ColumnSchema(name="AMT", data_type="DECIMAL(12,2)"),
+    ColumnSchema(name="TAGS", data_type="array<string>"),
+    ColumnSchema(name="ATTRS", data_type="MAP<STRING,INT>"),
+    ColumnSchema(name="GAP", data_type="interval day to second"),
+    ColumnSchema(name="odd`name", data_type="int"),
+]
+
+
+def test_one_row_per_key_ends_its_order_with_every_other_column() -> None:
+    """Two rows for a key with the same change time: without the rest of the columns in the ORDER BY, Spark
+    keeps whichever it meets first, and that can be another row on the next run (D-196)."""
+    assert one_row_per_key("t", ["CUST_NO"], "CHG_TS", ADDRESS) == (
+        "(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY `CUST_NO` "
+        "ORDER BY `CHG_TS` DESC NULLS LAST, `CUST_NO`, `CITY`, `AMT`, CAST(`TAGS` AS STRING), "
+        "CAST(`ATTRS` AS STRING), `odd``name`) AS _gaia_rn FROM t) WHERE _gaia_rn = 1)"
+    )
+    # no column to tell the newest by: the first by every column, the time among them
+    assert "ORDER BY `CUST_NO`, `CHG_TS`, `CITY`, `AMT`," in one_row_per_key("t", ["CUST_NO"], None, ADDRESS)
+    # a key or a newest column in another case is still not named twice
+    assert one_row_per_key("t", ["cust_no"], "chg_ts", ADDRESS[:3]).count("`CITY`") == 1
+    assert "`CUST_NO`" not in one_row_per_key("t", ["cust_no"], "chg_ts", ADDRESS[:3])
+
+
+def test_a_tie_break_names_what_spark_can_sort_and_casts_what_it_can_only_sort_as_text() -> None:
+    # a map can't be sorted, nor an array or a struct that may hold one; an interval is left out
+    assert tie_break(ADDRESS[4:7]) == ", CAST(`TAGS` AS STRING), CAST(`ATTRS` AS STRING)"
+    assert tie_break([ColumnSchema(name="S", data_type="struct<a:int,m:map<string,int>>")]) == (
+        ", CAST(`S` AS STRING)"
+    )
+    assert tie_break(
+        [ColumnSchema(name="T", data_type="TIMESTAMP_NTZ"), ColumnSchema(name="B", data_type="binary")]
+    ) == (", `T`, `B`")
+    assert tie_break([]) == ""

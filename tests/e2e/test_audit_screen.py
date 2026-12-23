@@ -164,3 +164,29 @@ def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> No
     row = app_env.store.select("gaia_audit_log", {"action": "archive_verify"})[-1]
     assert row["outcome"] == "ok" and row["actor"] == AUDITOR
     assert any(b.label == "Download everything" for b in at.get("download_button"))
+
+
+def test_an_item_changed_behind_the_log_is_listed_with_the_last_check(app_env) -> None:
+    """The check reports it as a notice (D-196). The screen showed findings and never notices."""
+    from datetime import timedelta
+
+    from gaia.jobs.core import job_audit_verify
+
+    row = {
+        "asset_id": "gaia_demo.crm.mbr_mstr", "column_name": "ZIP", "business_name": "Postal code",
+        "description": "Where the member lives", "semantic_type": "other", "pii": "none", "status": "proposed",
+        "confidence": 0.9, "proposed_by": "ai:test", "proposed_at": items.now(), "assigned_role": "engineer",
+    }  # fmt: skip
+    made = items.add_version(
+        app_env.store, "column_meaning", None, row, actor="gaia-job", actor_type="service", action="propose"
+    )
+    app_env.store.update("gaia_column_meanings", {"status": "approved"}, {"meaning_id": made["meaning_id"]})
+    # three hours on: within an hour of an item's last audit row a change may still be landing
+    out = job_audit_verify(app_env, seal=False, now=items.now() + timedelta(hours=3))
+    assert [n["kind"] for n in out["notices"]] == ["item_changed"] and out["checks"]["item_values"] == "ok"
+    at = _integrity(AUDITOR)
+    assert not at.error, [e.value for e in at.error]
+    page = " ".join(str(m.value) for m in at.markdown)
+    assert "Notices from the last check" in page and "Item changed" in page
+    assert "column_meaning:" in page  # the id after it is shown scrubbed, like every finding's
+    assert "no longer holds what the audit log recorded for status" in page

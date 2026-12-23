@@ -16,9 +16,9 @@ import bisect
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
@@ -554,8 +554,10 @@ def verify(
     findings += property_findings(store)
     findings += archive_findings(store)
     status: dict[str, str] = {}
+    logs: list[ItemLog] | None = None
     try:
-        findings += reconcile_items(store, now=now, since=reconcile_since)
+        logs = item_logs(store)
+        findings += reconcile_items(store, now=now, since=reconcile_since, logs=logs)
         findings += unresolved_attempts(store, now=now)
         findings += protection_findings(store)
         status["reconcile"] = "ok"
@@ -579,6 +581,12 @@ def verify(
         notices += sensitive_setting_notices(store)
     except Exception as ex:  # a notice that can't be built never fails the check
         log.warning("settings notices failed: %s", ex)
+    try:
+        notices += item_changes(store, now=now, since=reconcile_since, logs=logs)
+        status["item_values"] = "ok"
+    except Exception as ex:
+        log.warning("comparing items with the audit log failed: %s", ex)
+        status["item_values"] = f"error: {str(ex)[:200]}"
     for check in checks:
         try:
             out = check()
@@ -615,8 +623,36 @@ def _ts(v: Any) -> str:
     return canonical_time(v) or ""
 
 
+ItemLog = tuple[items.ItemType, list[Row], list[Row]]  # an item type, its versions and its audit rows
+
+
+def item_logs(store: StateStore) -> list[ItemLog]:
+    """Every installed item type with all its versions and all its audit rows, read once for both checks."""
+    if not store.table_exists("gaia_audit_log"):
+        return []
+    return [
+        (t, store.select(t.table), store.select("gaia_audit_log", {"entity_type": t.name}))
+        for t in items.ITEM_TYPES.values()
+        if store.table_exists(t.table)
+    ]
+
+
+def _attempts(rows: list[Row], outcome: str) -> set[str]:
+    """The attempts that rows with this ``outcome`` (``done`` or ``failed``) name."""
+    return {
+        str((items.loads(r.get("after_json"), {}) or {}).get("attempt"))
+        for r in rows
+        if r.get("outcome") == outcome
+    }
+
+
 def reconcile_items(
-    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1), since: str = ""
+    store: StateStore,
+    *,
+    now: datetime,
+    grace: timedelta = timedelta(hours=1),
+    since: str = "",
+    logs: list[ItemLog] | None = None,
 ) -> list[Finding]:
     """Every item version has its creation audit row, and every creation row its item version (D-116).
 
@@ -633,16 +669,9 @@ def reconcile_items(
     cutoff = _ts(now - grace)
     since_t = _ts(since) if since else ""
     out: list[Finding] = []
-    for t in items.ITEM_TYPES.values():
-        if not store.table_exists(t.table):
-            continue
-        versions = {(str(r[t.id_col]), str(r["version"])) for r in store.select(t.table)}
-        rows = store.select("gaia_audit_log", {"entity_type": t.name})
-        failed = {
-            str(items.loads(r.get("after_json"), {}).get("attempt"))
-            for r in rows
-            if r.get("outcome") == "failed"
-        }
+    for t, versions_rows, rows in item_logs(store) if logs is None else logs:
+        versions = {(str(r[t.id_col]), str(r["version"])) for r in versions_rows}
+        failed = _attempts(rows, "failed")
         created: dict[tuple[str, str], Row] = {}
         for r in rows:
             if r.get("outcome") == "attempt" and str(r.get("event_id")) in failed:
@@ -681,6 +710,205 @@ def reconcile_items(
                     "removed.",
                 )
             )
+    return out
+
+
+# Columns Gaia itself rewrites on an item version without an audit row that holds the new value: a note is
+# logged as the words added, a pipeline's deployed ids under another key, and a pipeline's check results in
+# the row of the check. Nothing is decided by them, so they aren't compared.
+_NOT_REPLAYED = frozenset({"review_note", "deployed_json", "validation_report_json", "cost_estimate_json"})
+MAX_ITEM_CHANGES = 50
+
+
+def _truth(v: Any) -> Any:
+    if isinstance(v, bool):
+        return v
+    return {"1": True, "0": False, "true": True, "false": False}.get(str(v).strip().lower(), v)
+
+
+def _number(v: Any) -> float | None:
+    if isinstance(v, bool):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _instant(v: Any) -> datetime | None:
+    try:
+        t = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _same_value(logged: Any, stored: Any) -> bool:
+    """Whether a value read from an item table is the one an audit row recorded. A store hands back a flag
+    as 0/1 or true/false, a number as an int, a float or text, and a time in its own spelling (a rule's
+    ``effective_from`` typed as 2026-01-01 comes back from a TIMESTAMP column as 2026-01-01T00:00:00Z).
+    Anything else is compared as text."""
+    if logged is None or stored is None:
+        return logged is None and stored is None
+    if isinstance(logged, bool) or isinstance(stored, bool):
+        return bool(_truth(logged) == _truth(stored))
+    if str(logged) == str(stored):
+        return True
+    if isinstance(logged, int | float) or isinstance(stored, int | float):
+        a, b = _number(logged), _number(stored)
+        return a is not None and a == b
+    x, y = _instant(logged), _instant(stored)
+    return x is not None and x == y
+
+
+def _compared(column: str, logged: Any) -> bool:
+    """Times Gaia stamps and scores are left out (stores round them their own way), and so is a value the log
+    holds as a list or an object, which a table holds as text."""
+    return not (column in _NOT_REPLAYED or column.endswith("_at") or isinstance(logged, float | list | dict))
+
+
+@dataclass
+class _Played:
+    values: dict[str, Any]  # what the audit rows leave in the version, by column
+    last: Row  # the last audit row that changed it
+    made_at: str  # when the row of its creation was written
+    newest: str = ""  # when the last audit row of the item was written
+    unsure: set[str] = field(default_factory=set)  # columns last written by an attempt with no outcome
+
+
+# Besides the version it names, a row that changes a version holds only columns of the item's table, and
+# these: the rule versions a formula was written out with (``business_rules.expand``).
+_BESIDE_COLUMNS = frozenset({"version", "rule_versions"})
+
+
+def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, str], _Played]:
+    """What the audit rows of one item type leave in each item version, by ``(item id, version)``.
+    ``columns`` are the columns of the item's table.
+
+    Three kinds of row change a version, and they are the rows the writers in ``items`` leave:
+
+    - the row of its creation, which holds ``is_current`` and every audited column (``add_version``). It also
+      takes ``is_current`` from every earlier version;
+    - a row that names the version and, besides it, only columns of the table (``set_status``, ``set_fields``,
+      a formula written out with its business rules);
+    - a ``reassign``, which names no version and changes the one that was current when it was written.
+
+    Every other row records something else that happened to the item: a promotion, a refusal, a note, a
+    check, a suggestion that was dismissed. It changes nothing here, whatever its keys are called (a
+    promotion names the pipeline's version and the code's hash, a dismissed suggestion a ``status``). Neither
+    do rows of a write on the platform, outcomes (``done``, ``failed``) and failed attempts. An attempt with
+    no outcome may or may not have landed (``unresolved_attempts`` reports it), so the columns it wrote are
+    ``unsure`` until a later row writes them."""
+    failed, done = _attempts(audit_rows, "failed"), _attempts(audit_rows, "done")
+    change_keys = _BESIDE_COLUMNS | set(columns)
+    by_item: dict[str, list[tuple[str, int, Row, dict[str, Any]]]] = {}
+    newest: dict[str, str] = {}
+    for n, r in enumerate(audit_rows):
+        iid, at = str(r.get("entity_id")), _ts(r.get("event_at"))
+        newest[iid] = max(newest.get(iid, ""), at)  # any row at all: something may still be landing
+        if r.get("outcome") in ("done", "failed") or str(r.get("action") or "").startswith("platform:"):
+            continue
+        if r.get("outcome") == "attempt" and str(r.get("event_id")) in failed:
+            continue
+        a = items.loads(r.get("after_json"), None)
+        if isinstance(a, dict):
+            by_item.setdefault(iid, []).append((at, n, r, a))
+    out: dict[tuple[str, str], _Played] = {}
+    for iid, events in by_item.items():
+        events.sort(key=lambda e: e[:2])
+        state: dict[str, _Played] = {}
+        current: str | None = None
+        v: str | None
+        for at, _, r, a in events:
+            landed = r.get("outcome") != "attempt" or str(r.get("event_id")) in done
+            if "is_current" in a and "version" in a:
+                for earlier in state.values():
+                    earlier.values["is_current"] = False
+                    earlier.unsure = (
+                        (earlier.unsure - {"is_current"}) if landed else (earlier.unsure | {"is_current"})
+                    )
+                current = str(a["version"])
+                state[current] = _Played(dict(a), r, at)
+                continue
+            if a.get("version") is not None and set(a) <= change_keys:
+                v = str(a["version"])
+            elif a.get("version") is None and r.get("action") == "reassign":
+                v = current
+            else:
+                continue
+            if v is None or v not in state:
+                continue
+            wrote = {k: x for k, x in a.items() if k not in _BESIDE_COLUMNS}
+            state[v].values.update(wrote)
+            state[v].unsure = (state[v].unsure - set(wrote)) if landed else (state[v].unsure | set(wrote))
+            state[v].last = r
+        for version, p in state.items():
+            p.newest = newest[iid]
+            out[(iid, version)] = p
+    return out
+
+
+def item_changes(
+    store: StateStore,
+    *,
+    now: datetime,
+    grace: timedelta = timedelta(hours=1),
+    since: str = "",
+    logs: list[ItemLog] | None = None,
+) -> list[Finding]:
+    """Every item version still holds what its audit rows say it was given (D-196).
+
+    ``reconcile_items`` finds a version without an audit row. This finds a version whose audit rows are all
+    there and whose row was changed without one: a status set to approved, or an approved formula rewritten,
+    by a statement on the item table. The version's audit rows are played in the order they were written
+    (``played``) and what they leave is compared with the row, column by column (``_compared``). A column no
+    audit row ever wrote isn't compared: a later migration may have added and filled it. An item with an audit
+    row newer than ``now - grace`` (a change may still be landing) and a version made before ``since`` aren't
+    compared. Reported as notices, which never fail the check: two changes written in the same instant by two
+    processes can be played in the other order."""
+    cutoff = _ts(now - grace)
+    since_t = _ts(since) if since else ""
+    out: list[Finding] = []
+    for t, versions, rows in item_logs(store) if logs is None else logs:
+        expected = played(rows, versions[0].keys() if versions else ())
+        for row in versions:
+            key = (str(row[t.id_col]), str(row["version"]))
+            p = expected.get(key)
+            if p is None:  # no row of its creation: reconcile_items reports it
+                continue
+            if p.newest > cutoff or (since_t and p.made_at < since_t):
+                continue
+            differ = sorted(
+                k
+                for k, v in p.values.items()
+                if k in row and k not in p.unsure and _compared(k, v) and not _same_value(v, row[k])
+            )
+            if not differ:
+                continue
+            out.append(
+                _finding(
+                    "item_changed",
+                    t.table,
+                    f"{t.name}:{key[0]}:v{key[1]}",
+                    ",".join(differ),
+                    f"{t.name} {key[0]} version {key[1]} no longer holds what the audit log recorded for "
+                    f"{', '.join(differ)}. The last recorded change is {p.last.get('action')} by "
+                    f"{p.last.get('actor')} at {_ts(p.last.get('event_at'))}. The row was changed outside Gaia, "
+                    "or a change didn't leave its audit row.",
+                )
+            )
+    if len(out) > MAX_ITEM_CHANGES:
+        more = len(out) - MAX_ITEM_CHANGES
+        out = out[:MAX_ITEM_CHANGES]
+        out.append(
+            _finding(
+                "item_changed",
+                "gaia_audit_log",
+                "more",
+                str(more),
+                f"{more} more item versions differ from the audit log and aren't listed.",
+            )
+        )
     return out
 
 

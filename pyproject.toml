@@ -11,7 +11,9 @@ requires-python = ">=3.11"
 license = { text = "Proprietary - Insight Global" }
 dependencies = [
   "pydantic>=2.7,<3",
-  "sqlglot>=25",
+  # One version: services/sqlread.py builds on this parser's own methods and refuses all SQL if a probe fails.
+  # To raise it, run tests/unit/test_sql_as_typed.py and tests/e2e/test_sql_check_e2e.py against the new one.
+  "sqlglot==30.41.0",
   "pyyaml>=6",
 ]
 

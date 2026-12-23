@@ -1,13 +1,15 @@
-"""The SQL check agrees with Spark's own parser (D-194).
+"""The SQL check agrees with Spark's own parser (D-194, D-196).
 
 The check reads SQL with sqlglot; what runs is what Spark reads. Wherever the two read a text differently the
 check has to refuse it, or a model's draft could call a function or read a table the check never saw. These
 tests put everything that passes in front of Spark's parser, inside the statements GAIA builds, and look at
-what Spark sees there: which functions, which tables and which steps.
+what Spark sees there: which functions, which tables, which steps and which columns. They also run what GAIA
+would run next to what was typed, and compare the values.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import itertools
 import json
 import os
@@ -15,13 +17,14 @@ import re
 from typing import Any
 
 import pytest
+from sqlglot import exp
 from sqlglot.dialects.spark import Spark
 
 from gaia.adapters.databricks.sql import SparkRunner, SubstitutionRefused, string_literal
 from gaia.adapters.local.engine import get_spark
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.contracts import RuleSpec
-from gaia.services import sqlsafe
+from gaia.services import sqlread, sqlsafe
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.sql_builtins import BUILTINS
@@ -74,6 +77,129 @@ EXPRESSIONS = [
     "sum(a) OVER ({w} BY b)",
     "first(a) {w} NULLS",
     "transform(a, x -> {w}(x))",
+]
+# The forms the reader has rules of its own for, with a word in every place, and the words that matter there.
+TYPED_WORDS = (  # noqa: SIM905
+    "a b x day days year month hour minute second week quarter dayofyear millisecond microsecond int string "
+    "text date timestamp timestamp_ntz interval array map struct void variant decimal numeric double varchar "
+    "char binary boolean unknown null true false first last nulls rows range unbounded preceding following "
+    "current row from for in is not and or like rlike between distinct both leading trailing placing to as "
+    "all any some user current_date current_timestamp current_user session_user over within filter ignore "
+    "respect lateral table select case when then else end cast try_cast extract position trim substring "
+    "overlay"
+).split()
+TYPED_EXPRESSIONS = [
+    "INTERVAL 1 {w}",
+    "INTERVAL '1' {w}",
+    "INTERVAL 1 DAY {w}",
+    "INTERVAL 1 {w} TO DAY",
+    "INTERVAL - 1 {w}",
+    "c + INTERVAL 1 DAY - 2 {w}",
+    "INTERVAL {w} 1 DAY",
+    "INTERVAL '1-2' YEAR TO {w}",
+    "c - INTERVAL 1 DAY {w} 2",
+    "{w} '2024-01-05'",
+    "{w} 'x' 'y'",
+    "DATE {w}",
+    "DATE '2024-01-05' {w}",
+    "extract({w} FROM a)",
+    "extract(YEAR {w} a)",
+    "extract(YEAR FROM {w})",
+    "substring(a {w} 2)",
+    "substring(a FROM 2 {w} 3)",
+    "substring({w} FROM 2)",
+    "trim({w} 'x' FROM a)",
+    "trim({w} FROM a)",
+    "trim(a {w} b)",
+    "trim({w})",
+    "overlay(a {w} b FROM 1)",
+    "overlay(a PLACING {w} FROM 1)",
+    "position(a {w} b)",
+    "position({w} IN b)",
+    "position({w}, b)",
+    "timestampadd({w}, 1, a)",
+    "dateadd({w}, 1, a)",
+    "date_add({w}, 1, a)",
+    "datediff({w}, a, b)",
+    "dateadd(`{w}`, 1, a)",
+    "dateadd(t.{w}, 1, a)",
+    "date_add(a, {w})",
+    "dateadd(day, 1, {w})",
+    "x.dateadd({w}, 1, a)",
+    "transform(a, {w} -> {w} + 1)",
+    "transform(a, x -> {w})",
+    "transform(a, X -> x + {w})",
+    "transform(a, {w} -> upper({w}))",
+    "transform(a, (x, {w}) -> x + {w})",
+    "transform(a, x -> transform(b, {w} -> x + {w}))",
+    "filter(a, x -> x.{w} > 1)",
+    "transform(a, x -> {w}.x)",
+    "transform(a, `{w}` -> {w})",
+    "transform(a, x -> x {w} 1)",
+    "aggregate(a, 0, (acc, x) -> acc + x, acc -> acc * {w})",
+    "CAST(a AS {w})",
+    "CAST(a AS {w}(10))",
+    "CAST(a AS {w}(10, 2))",
+    "CAST(a AS ARRAY<{w}>)",
+    "CAST(a AS MAP<STRING, {w}>)",
+    "CAST(a AS STRUCT<{w}: INT>)",
+    "CAST(a AS STRUCT<f {w}>)",
+    "CAST(a AS INTERVAL {w})",
+    "CAST(a AS INT {w})",
+    "TRY_CAST(a AS {w})",
+    "{w}<a> - 1",
+    "CAST({w} AS INT)",
+    "CAST(a AS DECIMAL({w}, 2))",
+    "1{w}",
+    "1.5{w}",
+    "1e{w}",
+    "1 {w}",
+    "a IS {w}",
+    "a IS NOT {w}",
+    "a IS {w} FROM b",
+    "a {w} IN (1)",
+    "a NOT {w} (1, 2)",
+    "a NOT {w} 1 AND 2",
+    "a BETWEEN 1 {w} 2",
+    "NOT {w}",
+    "{w} NOT NULL",
+    "a <=> {w}",
+    "a {w} NULL",
+    "a IS NULL {w} b",
+    "a NOT IN ({w})",
+    "a LIKE 'x' ESCAPE {w}",
+    "a LIKE {w} 'x'",
+    "a RLIKE {w}",
+    "sum(a) OVER (ORDER BY b {w})",
+    "sum(a) OVER (ORDER BY b NULLS {w})",
+    "sum(a) OVER (ORDER BY b ROWS {w} PRECEDING)",
+    "sum(a) OVER (PARTITION BY {w} ORDER BY b)",
+    "sum(a) OVER ({w})",
+    "sum(a) OVER (ORDER BY b RANGE BETWEEN {w} AND CURRENT ROW)",
+    "sum(a) OVER (ORDER BY b ROWS BETWEEN 1 PRECEDING AND 1 {w})",
+    "{w}.{w}",
+    "a.{w}.b",
+    "a[{w}]",
+    "({w}).f",
+    "CASE WHEN a THEN {w} END",
+    "CASE a WHEN {w} THEN 1 ELSE {w} END",
+    "a COLLATE {w}",
+    "upper({w} => a)",
+    "struct(a AS {w})",
+    "struct({w} AS a)",
+    "struct({w} a)",
+    "named_struct('x', {w})",
+    "count(DISTINCT {w})",
+    "count({w} a)",
+    "first(a {w} NULLS)",
+    "-{w}",
+    "a + {w} b",
+    "a << {w}",
+    "a || {w}",
+    "({w})",
+    "({w}, a)",
+    "a = ({w})",
+    "{w} = {w}",
 ]
 QUERIES = [
     "SELECT {w}(AMT) > 0 AS passed FROM c.pos.txn_hdr",
@@ -214,6 +340,209 @@ def test_what_passes_as_a_rule_query_reads_only_its_table_to_spark(parser: Any) 
     assert not wrong, wrong[:5]
 
 
+def _kind(node: Any) -> str:
+    return str(node.get("class", "")).rsplit(".", 1)[-1] if isinstance(node, dict) else ""
+
+
+def _expression(parser: Any, text: str) -> tuple[Any, list[dict[str, Any]]] | None:
+    """Spark's parse of ``text`` as one expression: (node, children) from the top, and its nodes in a row.
+    None when Spark does not read it."""
+    try:
+        nodes = json.loads(parser.parseExpression(text).toJSON())
+    except Exception:
+        return None
+
+    def build(i: int) -> tuple[Any, int]:
+        kids, j = [], i + 1
+        for _ in range(int(nodes[i].get("num-children", 0))):
+            kid, j = build(j)
+            kids.append(kid)
+        return (nodes[i], kids), j
+
+    return build(0)[0], nodes
+
+
+def _alike(o: Any) -> Any:
+    """Spark's parse without what differs between two texts it reads the same way: the ids it gives out anew
+    for every parse, and the case of a function's name and of EXTRACT's field."""
+    if isinstance(o, dict):
+        out = {k: _alike(v) for k, v in o.items() if k not in ("exprId", "resultId")}
+        if _kind(out) in CALLS:
+            out.update(
+                {k: v.lower() for k, v in out.items() if k in ("nameParts", "name") and isinstance(v, str)}
+            )
+        return out
+    if isinstance(o, list):
+        row = [_alike(v) for v in o]
+        for call, field in itertools.pairwise(row):
+            if _kind(call) in CALLS and call.get("nameParts") == "[extract]" and isinstance(field, dict):
+                field["value"] = str(field.get("value")).lower()
+        return row
+    return re.sub(r"\[B@[0-9a-f]+", "[B@", o) if isinstance(o, str) else o
+
+
+def _names(v: Any) -> list[str]:
+    return [p for p in str(v).strip("[]").split(", ") if p]
+
+
+def _spark_reads(top: Any) -> tuple[set[str], set[str]]:
+    """The columns and the functions in Spark's parse. A lambda's own variable is not a column."""
+    columns: set[str] = set()
+    functions: set[str] = set()
+
+    def visit(tree: Any, variables: frozenset[str]) -> None:
+        node, kids = tree
+        kind = _kind(node)
+        if kind == "LambdaFunction":  # its body, then its variables
+            own = {_names(k[0]["nameParts"])[0].lower() for k in kids[1:]}
+            visit(kids[0], variables | own)
+            return
+        if kind in ("UnresolvedAttribute", "UnresolvedNamedLambdaVariable"):
+            parts = _names(node["nameParts"])
+            if kind == "UnresolvedAttribute" or parts[0].lower() not in variables:
+                columns.add(".".join(parts).lower())
+        elif kind in ("UnresolvedStar", "UnresolvedRegex"):
+            columns.add("*")
+        elif kind in CALLS:
+            functions.add(_name(node.get("nameParts") or node.get("name") or node.get("multipartIdentifier")))
+        for kid in kids:
+            visit(kid, variables)
+
+    visit(top, frozenset())
+    return columns, functions
+
+
+def _check_reads(tree: exp.Expr) -> tuple[set[str], set[str]]:
+    """The columns and the functions in the check's tree, named the way Spark names them."""
+    columns: set[str] = set()
+    functions: set[str] = set()
+    for col in tree.find_all(exp.Column):
+        if isinstance(col.this, exp.Star):
+            columns.add("*")
+            continue
+        parts = [p.name for p in col.parts]
+        node: exp.Expr = col
+        while (
+            isinstance(node.parent, exp.Dot)
+            and node.arg_key == "this"
+            and isinstance(node.parent.expression, exp.Identifier)
+        ):
+            node = node.parent
+            parts.append(node.expression.name)  # a field inside the column
+        columns.add(".".join(parts).lower())
+    for call in tree.find_all(exp.Anonymous):
+        parts = [call.name]
+        left = call.parent.this if isinstance(call.parent, exp.Dot) and call.arg_key == "expression" else None
+        while left is not None:  # catalog.schema.function(...)
+            parts.insert(0, left.expression.name if isinstance(left, exp.Dot) else left.name)
+            left = left.this if isinstance(left, exp.Dot) else None
+        functions.add(".".join(parts).lower())
+    return columns, functions
+
+
+def test_spark_reads_the_columns_and_functions_the_check_sees(parser: Any) -> None:
+    """What the check passes, Spark reads as the check does: the text that is written back means what the
+    typed text means, every column Spark reads is a column in the check's tree and the other way round, and
+    so is every function. Who may see a mapped column is worked out from those columns."""
+    texts = [shape.format(w=word) for word, shape in itertools.product(WORDS, EXPRESSIONS)]
+    texts += [shape.format(w=word) for word, shape in itertools.product(TYPED_WORDS, TYPED_EXPRESSIONS)]
+    compared = 0
+    wrong: list[tuple[Any, ...]] = []
+    for text in texts:
+        try:
+            tree = sqlsafe.parse_one(text)
+            sqlsafe.check_expression(tree)
+            written = sqlsafe.render(tree)
+        except sqlsafe.UnsafeSQL:
+            continue
+        typed, run = _expression(parser, text), _expression(parser, written)
+        if run is None:  # syntax only Databricks has, such as a::INT: this Spark reads neither text
+            if typed is not None:
+                wrong.append((text, written, "Spark reads only what was typed"))
+            continue
+        compared += 1
+        if typed is None:
+            wrong.append((text, written, "Spark reads only what is written"))
+        elif _alike(typed[1]) != _alike(run[1]) and not sqlread.bare_words(tree):
+            wrong.append((text, written, "Spark reads the two another way"))
+        columns, functions = _spark_reads(run[0])
+        seen, called = _check_reads(tree)
+        if columns != seen or functions - called or functions - BUILTINS:
+            wrong.append((text, written, sorted(columns ^ seen), sorted(functions - called)))
+    assert compared > 5000  # the comparison is not empty
+    assert not wrong, wrong[:5]
+
+
+# What a person may type over the table below. Each used to be stored and run as other text.
+VALUES = [
+    "ORD_DT - INTERVAL 1 YEAR 2 MONTHS",
+    "ORD_DT + INTERVAL '3' DAY",
+    "TS - INTERVAL 1 DAY 2 HOURS",
+    "AMT * 1.5BD",
+    "QTY + 2L",
+    "STS <=> 'ab'",
+    "SUBSTRING(STS FROM 2 FOR 3)",
+    "position('b' IN STS)",
+    "trim(BOTH 'x' FROM STS)",
+    "nvl(STS, 'n/a')",
+    "date_trunc('month', TS)",
+    "dateadd(DAY, 1, ORD_DT)",
+    "timestampadd(HOUR, 1, TS)",
+    "timestampdiff(HOUR, TS, TS + INTERVAL 5 HOURS)",
+    "regexp_extract(STS, '([a-z]+)', 1)",
+    "instr(STS, 'b')",
+    "mod(QTY, 3)",
+    "int(AMT)",
+    "string(AMT)",
+    "STS NOT IN ('ab', 'b')",
+    "STS IS NOT NULL",
+    "named_struct('x', STS)",
+    "+AMT",
+    ".5 * AMT",
+    "ORD_DT < DATE '2024-01-05'",
+    "TS > TIMESTAMP '2024-01-05 10:00:00'",
+    "transform(TAGS, X -> x + QTY)",
+    "aggregate(TAGS, 0, (acc, x) -> ACC + x)",
+    "filter(TAGS, x -> x > 1)",
+    "CAST(AMT AS DECIMAL(10, 2))",
+    "CASE WHEN AMT > 0 THEN 'pos' ELSE 'neg' END",
+    "STS LIKE 'a%' OR NOT STS RLIKE '^x'",
+    "date_format(ORD_DT, 'yyyyMMdd')",
+    "extract(YEAR FROM ORD_DT)",
+    "ORD_DT < CURRENT_DATE",
+    "from_utc_timestamp(TS, 'Europe/Berlin')",
+    "first_value(STS) IGNORE NULLS OVER (ORDER BY ID)",
+    "rank() OVER (ORDER BY AMT DESC NULLS LAST)",
+    "sum(AMT) OVER (ORDER BY ID ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+]
+
+
+def test_what_runs_gives_the_values_of_what_was_typed() -> None:
+    spark = get_spark()
+    spark.createDataFrame(
+        [
+            (1, "ab", 12.5, dt.date(2024, 3, 15), dt.datetime(2024, 3, 15, 10, 30), [1, 2, 3], 4),
+            (2, "xbx", -3.0, dt.date(2023, 12, 31), dt.datetime(2023, 12, 31, 23, 59, 59), [], 7),
+            (3, None, None, None, None, None, None),
+            (4, "", 0.0, dt.date(2024, 2, 29), dt.datetime(2024, 2, 29, 0, 0), [5, None], 0),
+        ],
+        "ID INT, STS STRING, AMT DOUBLE, ORD_DT DATE, TS TIMESTAMP, TAGS ARRAY<INT>, QTY INT",
+    ).createOrReplaceTempView("gaia_as_typed")
+    columns = {"m": {"ID", "STS", "AMT", "ORD_DT", "TS", "TAGS", "QTY"}}
+
+    def values(sql: str) -> list[Any]:
+        return [r.v for r in spark.sql(f"SELECT {sql} AS v FROM gaia_as_typed AS m ORDER BY m.ID").collect()]
+
+    for typed in VALUES:
+        run = qualify_expr(typed, columns)[0]
+        assert values(run) == values(typed), (typed, run)
+        assert values(sqlsafe.checked_expression(typed)) == values(typed), typed
+    # What this is for: the writer GAIA had took the 2 months off the length of time and added them.
+    run = qualify_expr("ORD_DT - INTERVAL 1 YEAR 2 MONTHS", columns)[0]
+    assert values(run)[0] == dt.date(2023, 1, 15)
+    assert values("m.ORD_DT - INTERVAL '1' YEAR + INTERVAL '2' MONTHS")[0] == dt.date(2023, 5, 15)
+
+
 def test_a_script_transform_runs_a_command_on_spark_and_is_refused_everywhere() -> None:
     spark = get_spark()
     # What the check is for: to Spark this "expression" is a script to pipe the rows through.
@@ -228,7 +557,7 @@ def test_a_script_transform_runs_a_command_on_spark_and_is_refused_everywhere() 
             ColumnSchema(name="AMT", data_type="double"),
         ],
     )
-    with pytest.raises(ExprError, match="script"):
+    with pytest.raises(ExprError, match="does not parse"):
         qualify_expr("TRANSFORM(AMT) USING 'cat'", {"m": {"AMT"}})
     for params in (
         {"row_condition": "TRANSFORM(AMT) USING 'cat'"},

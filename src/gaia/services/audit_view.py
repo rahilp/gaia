@@ -625,7 +625,7 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
             {k: _finding_text(k, x.get(k)) for k in keep} for x in findings if x.get("acknowledged")
         ]
         out["notices"] = [
-            {k: _finding_text(k, x.get(k)) for k in ("finding_id", "kind", "detail")}
+            {k: _finding_text(k, x.get(k)) for k in ("finding_id", "kind", "subject", "detail")}
             for x in a.get("notices") or []
         ]
     else:

@@ -129,6 +129,8 @@ def _check_custom(schema: TableSchema, sql: str) -> exp.Expr:
     for c in tree.find_all(exp.Column):
         if c.name.lower() not in names:
             raise RuleCompileError(f"custom SQL references unknown column {c.name!r}")
+    if clash := sqlsafe.same_named_column(tree, names):
+        raise RuleCompileError(f"custom row SQL: {clash}")
     return tree
 
 

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlglot import exp
-
 from gaia.domain.assets import AssetRef
 from gaia.services import sqlsafe
 from gaia.services.container import Gaia
@@ -48,7 +46,7 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
         tree = sqlsafe.parse_one(sql)
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
-    if not any(True for _ in tree.find_all(exp.AggFunc)):
+    if not sqlsafe.has_aggregate(tree):
         raise SQLCheckError("a KPI must be an aggregate (SUM, COUNT, AVG ...)")
     try:
         qualified, _ = qualify_expr(sql, {"source": measure_columns(g, asset)})

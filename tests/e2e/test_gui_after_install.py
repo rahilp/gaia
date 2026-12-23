@@ -12,6 +12,8 @@ from datetime import timedelta
 import pytest
 
 from gaia.domain import Actor
+from gaia.domain.config import RoleGrant
+from gaia.factory import build_local
 from gaia.jobs.core import job_audit_archive, job_audit_verify, job_setup
 from gaia.services import access, items, roles
 from gaia.services import settings as svc
@@ -60,6 +62,18 @@ def test_finish_setup_before_any_table_exists(gaia_local) -> None:
     job_setup(g, "core")
     with pytest.raises(ValueError, match="already set up"):
         admin.finish_setup()
+
+
+def test_an_admin_of_some_tables_cannot_finish_setup(cfg, demo_data) -> None:
+    # Before the roles table exists gaia.yaml is all there is to go by, and setup reaches every table.
+    some = RoleGrant(principal="crm-admins@crunchyfit.example", role="admin", scope="gaia_demo.crm.*")
+    g = build_local(cfg.model_copy(update={"roles": [*cfg.roles, some]}), demo_data)
+    part = AppModel(g, Actor(name="pat@crunchyfit.example", groups=[some.principal]))
+    assert not part.setup_done() and not part.can_finish_setup()
+    with pytest.raises(PermissionError):
+        part.finish_setup()
+    assert not g.runtime.triggered
+    assert AppModel(g, Actor(name=g.admin_principal())).can_finish_setup()
 
 
 # -- Updates -----------------------------------------------------------------------------------------------

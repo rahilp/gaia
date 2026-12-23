@@ -118,3 +118,32 @@ _NAMES = """
 """
 
 BUILTINS = frozenset(_NAMES.split())
+
+# The built-ins that make one value of many rows, which is what a KPI's formula must do. They are the ones
+# local Spark's function registry puts in its group of aggregates, and of those only Databricks has, the
+# ones the warehouse describes as an aggregate (``DESCRIBE FUNCTION EXTENDED``, 2026-12-23). GROUPING and
+# GROUPING_ID say which rows are totals and the ranking functions number rows: neither makes a KPI.
+_AGGREGATES = """
+    agg any any_value approx_count_distinct approx_percentile approx_top_k approx_top_k_accumulate
+    approx_top_k_combine array_agg avg bit_and bit_or bit_xor bitmap_and_agg bitmap_construct_agg
+    bitmap_or_agg bitmap_xor_agg bool_and bool_or collect_list collect_set collect_union corr count
+    count_if count_min_sketch covar_pop covar_samp every first first_value histogram_numeric
+    hll_sketch_agg hll_union_agg kll_merge_agg_bigint kll_merge_agg_double kll_merge_agg_float
+    kll_sketch_agg_bigint kll_sketch_agg_double kll_sketch_agg_float kurtosis last last_value listagg
+    max max_by mean measure median min min_by mode percentile percentile_approx percentile_cont
+    percentile_disc regr_avgx regr_avgy regr_count regr_intercept regr_r2 regr_slope regr_sxx regr_sxy
+    regr_syy schema_of_json_agg schema_of_variant_agg skewness some st_collect_agg st_envelope_agg
+    st_union_agg std stddev stddev_pop stddev_samp string_agg sum theta_intersection_agg
+    theta_sketch_agg theta_union_agg try_avg try_sum tuple_intersection_agg_double
+    tuple_intersection_agg_integer tuple_sketch_agg_double tuple_sketch_agg_integer
+    tuple_union_agg_double tuple_union_agg_integer var_pop var_samp variance vector_avg vector_sum
+"""
+
+AGGREGATES = frozenset(_AGGREGATES.split())
+
+# The built-ins that make several rows of one (Spark's group of generators, JSON_TUPLE and the two only
+# Databricks has), and the time windows, which do the same or need a GROUP BY.
+MANY_ROWS = frozenset(
+    "explode explode_outer inline inline_outer json_tuple posexplode posexplode_outer session_window stack "  # noqa: SIM905
+    "variant_explode variant_explode_outer window window_time".split()
+)
