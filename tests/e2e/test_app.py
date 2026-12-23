@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -354,6 +355,18 @@ def test_finish_setup_in_the_app(demo, tmp_path, monkeypatch, cfg) -> None:
     assert not at.exception, at.exception
     assert screens._gaia().runtime.triggered[-1][0] == "gaia-core-setup"
     assert any("Setup is running" in i.value for i in at.info)
+    assert not [b for b in at.button if b.key == "finish_setup"]  # nothing to press while it runs
+    # a reload, or someone else, sees the same run; when it fails they see why and can try again
+    runtime = screens._gaia().runtime
+    runtime.runs["gaia-core-setup"] = {"run_id": "7", "state": "running", "started_at": datetime.now(UTC)}
+    again = AppTest.from_function(_main, default_timeout=180)
+    again.session_state["act_as"] = admin
+    again.run()
+    assert any("Setup is running" in i.value for i in again.info) and not again.button
+    runtime.runs["gaia-core-setup"] = {"run_id": "7", "state": "failed", "detail": "no compute"}
+    again.run()
+    assert any("no compute" in x.value for x in again.error)
+    assert [b.label for b in again.button if b.key == "finish_setup"] == ["Try again"]
     other = AppTest.from_function(_main, default_timeout=180)
     other.session_state["act_as"] = "(other)"
     other.run()

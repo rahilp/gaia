@@ -5191,8 +5191,7 @@ def _page(m: AppModel) -> None:
 
     try:
         if not m.setup_done():
-            waiting = m.demo_reset_unfinished()
-            _alone(lambda: entry.finish_setup(m) if waiting is None else entry.resetting(m, waiting))
+            _alone(lambda: entry.not_ready(m))
             return
         if not m.roles():
             _alone(lambda: entry.no_role(m))
