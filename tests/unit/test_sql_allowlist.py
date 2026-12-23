@@ -310,15 +310,18 @@ def test_the_warehouse_runner_refuses_only_where_the_warehouse_replaces() -> Non
 @pytest.mark.parametrize(
     ("sql", "why"),
     [
-        (
-            "TRANSFORM(AMT) USING 'cat'",
-            "runs a script",
-        ),  # one "expression" to the parser, a shell command to Spark
-        ("TRANSFORM(AMT, STS) USING 'sh -c \"id\"' AS (x STRING)", "script"),
+        ("TRANSFORM(AMT) USING 'cat'", "parse"),  # a shell command to Spark
+        ("TRANSFORM(AMT, STS) USING 'sh -c \"id\"' AS (x STRING)", "parse"),
         ("INTERVAL limit DAY", "INTERVAL"),  # Spark: a column named interval, then LIMIT day
         ("INTERVAL a DAY", "INTERVAL"),
-        ("json_parse(DISTINCT a)", "one Spark SQL expression"),  # would be written DISTINCT a
-        ("parse_json(a ORDER BY b)", "one Spark SQL expression"),  # would be written a ORDER BY b
+        (
+            "array<date> > 1",
+            "type where a value",
+        ),  # a type to the parser, the columns array and date to Spark
+        ("CAST(a AS DECIMAL(b, 2))", "isn't a type"),
+        ("json_parse(DISTINCT a)", "built"),
+        ("parse_json(a ORDER BY b)", "ORDER BY"),  # nothing Spark can read
+        ("parse_json(a LIMIT 1)", "LIMIT"),
         ("a b", "without AS"),
         ("a AS b", "without AS"),
         ("distinct(a)", "parse"),
@@ -368,13 +371,14 @@ def test_ordinary_rule_queries_pass(sql: str) -> None:
         ),
         ("SELECT COUNT(*) > 0 AS passed FROM select", "own table"),  # Spark: a table named select
         ("SELECT COUNT(*) > 0 AS passed FROM lateral.txn_hdr", "own table"),
-        ("SELECT TRANSFORM(AMT) USING 'cat' AS passed FROM c.pos.txn_hdr", "script"),
+        ("SELECT TRANSFORM(AMT) USING 'cat' AS passed FROM c.pos.txn_hdr", "parse"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr WHERE AMT > :p", "parameter"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr TABLESAMPLE (10 PERCENT)", "TABLESAMPLE"),
         ("SELECT /*+ BROADCAST(t) */ COUNT(*) > 0 AS passed FROM c.pos.txn_hdr t", "hint"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr PIVOT (sum(AMT) FOR x IN ('a'))", "PIVOT"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr a, LATERAL (SELECT a.AMT) b", "own table"),
-        ("SELECT COUNT(*) > 0 AS passed FROM (VALUES (1), (2)) AS t(a)", "own table"),
+        ("SELECT COUNT(*) > 0 AS passed FROM (VALUES (1), (2)) AS t(a)", "can't be kept"),
+        ("SELECT COUNT(*) > 0 AS passed FROM VALUES (1), (2) AS t(a)", "own table"),
         ("SELECT COUNT(*) > 0 AS passed FROM range(10)", "table function"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr DISTRIBUTE BY AMT", "DISTRIBUTE BY"),
         ("SELECT COUNT(*) > 0 AS passed FROM c.pos.txn_hdr FOR UPDATE", "FOR UPDATE"),

@@ -6,6 +6,10 @@ that only compute on their arguments (``sql_builtins``), and, for a whole query,
 is about. A function someone created in the workspace can run any code, so it is refused unless ``gaia.yaml``
 names it (``sql.extra_functions``). Callers run the SQL that ``render`` returns, never the text they were
 given: comments are gone and what runs is exactly what was checked.
+
+The text is read without translating it (``sqlread``), so what ``render`` writes is what was typed, word for
+word. Text that can't be written back that way is refused in ``parse_one``, with how it was read: GAIA
+doesn't run something else in its place.
 """
 
 from __future__ import annotations
@@ -17,7 +21,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
-from gaia.services.sql_builtins import BUILTINS
+from gaia.services import sqlread
+from gaia.services.sql_builtins import AGGREGATES, BUILTINS
 
 # Built-in functions that do more than compute on their arguments: they read secrets, call a model or a URL,
 # run JVM code, read or write files, streams, logs or another system, resolve a name at run time, or stop the
@@ -34,10 +39,9 @@ _DENIED = """
 """
 DENIED_FUNCTIONS = frozenset(_DENIED.split())
 DENIED_PREFIXES = ("ai_",)  # ai_query, ai_gen, ai_classify ...: they spend the model budget and send data out
-# What Spark's parser reads as syntax when it is written in full, so no function is looked up by these names.
-_UNITS = "YEAR|QUARTER|MONTH|WEEK|DAY|DAYOFYEAR|HOUR|MINUTE|SECOND|MILLISECOND|MICROSECOND"
-_TIMESTAMP_MATH = re.compile(rf"^TIMESTAMP(?:ADD|DIFF)\((?:{_UNITS})\s*,", re.IGNORECASE)
-_UNIT = re.compile(rf"(?:{_UNITS})\Z", re.IGNORECASE)
+# What Spark's parser reads as syntax when it is written in full, with a unit of time first: no function is
+# looked up by these names then, and Spark 3.5 has none.
+_UNIT_SYNTAX = ("timestampadd", "timestampdiff")
 _WORD = re.compile(r"[A-Za-z_]\w*\Z")
 _NAMES = frozenset({TokenType.VAR, TokenType.IDENTIFIER})
 _TEXT = frozenset(
@@ -155,52 +159,78 @@ _STATEMENTS = _classes(
 # In a single expression a query or a table reference is never needed.
 _QUERIES = _classes("Query", "Table", "Values")
 _EMPTY = _classes("Semicolon")  # what a trailing "; -- note" parses to
-_CALL = re.compile(r"^([A-Za-z_]\w*)\s*\(")
 # What one value expression is made of. The parser can build far more (a clause, a parameter, a script to
 # run), and text that is one expression to it is put inside a SELECT, where it must still be one value:
 # TRANSFORM(a) USING 'command' parses as one expression and makes Spark run the command. So every part of
 # the tree must be one of these, whatever the text looked like.
-_VALUE = _classes(
-    "Func",
-    "Binary",
-    "Unary",
-    "Predicate",
-    "Column",
-    "Identifier",
-    "Literal",
-    "Null",
-    "Boolean",
-    "Var",
-    "Star",
-    "HexString",
-    "RawString",
-    "BitString",
-    "ByteString",
-    "National",
-    "Bracket",
-    "Tuple",
-    "Interval",
-    "IntervalSpan",
-    "DataType",
-    "DataTypeParam",
-    "ColumnDef",
-    "Window",
-    "WindowSpec",
-    "Order",
-    "Ordered",
-    "Filter",
-    "Where",
-    "Distinct",
-    "IgnoreNulls",
-    "RespectNulls",
-    "WithinGroup",
-    "Lambda",
-    "Alias",
-    "AtTimeZone",
-    "FromTimeZone",
-    "JSONPath",
-    "JSONPathPart",
+_VALUE = (
+    *_classes(
+        "Anonymous",
+        "Cast",
+        "TryCast",
+        "Case",
+        "If",
+        "Binary",
+        "Unary",
+        "Predicate",
+        "Column",
+        "Identifier",
+        "Literal",
+        "Null",
+        "Boolean",
+        "Var",
+        "Star",
+        "HexString",
+        "Bracket",
+        "Tuple",
+        "DataType",
+        "DataTypeParam",
+        "ColumnDef",
+        "Window",
+        "WindowSpec",
+        "Order",
+        "Ordered",
+        "Filter",
+        "Where",
+        "Distinct",
+        "IgnoreNulls",
+        "RespectNulls",
+        "WithinGroup",
+        "Lambda",
+        "Alias",
+        "Interval",
+        "IntervalSpan",
+    ),
+    sqlread.Kept,
 )
+# Parts of a value that only belong inside certain others. The parser also reads them elsewhere, where
+# Spark reads something else: ``array<date> > 1`` is a type to the parser and two columns to Spark, and
+# ``parse_json(a ORDER BY b)`` is a call to the parser and nothing Spark can read.
+_UNDER: dict[type, tuple[tuple[type, ...], str]] = {
+    exp.DataType: ((exp.Cast, exp.DataType, exp.ColumnDef), "has a type where a value belongs"),
+    exp.DataTypeParam: ((exp.DataType,), "has a type where a value belongs"),
+    exp.ColumnDef: ((exp.DataType,), "has a type where a value belongs"),
+    exp.Interval: ((exp.DataType,), "has a type where a value belongs"),
+    exp.IntervalSpan: ((exp.Interval,), "has a type where a value belongs"),
+    exp.Order: ((exp.Window, exp.WithinGroup, exp.Select), "can't use ORDER BY inside a function's brackets"),
+    exp.Limit: ((exp.Select,), "can't use LIMIT inside a function's brackets"),
+    exp.Offset: ((exp.Select,), "can't use OFFSET inside a function's brackets"),
+    exp.Lambda: ((exp.Anonymous,), "can only use x -> ... as an argument of a function"),
+    exp.Kwarg: ((exp.Anonymous,), "can only use name => value as an argument of a function"),
+}
+# Where a name names something (a column, a table, a field, a new name) instead of standing for a value.
+_NAME_PLACES: dict[type, frozenset[str]] = {
+    exp.Column: frozenset({"this", "table", "db", "catalog"}),
+    exp.Table: frozenset({"this", "db", "catalog"}),
+    exp.Alias: frozenset({"alias"}),
+    exp.TableAlias: frozenset({"this", "columns"}),
+    exp.Lambda: frozenset({"expressions"}),
+    exp.ColumnDef: frozenset({"this"}),
+    exp.Dot: frozenset({"expression"}),
+    exp.Join: frozenset({"using"}),
+    exp.Window: frozenset({"alias"}),
+    exp.Anonymous: frozenset({"this"}),
+}
 # Parts of a value that are not a value alone.
 _NOT_ALONE = _classes(
     "Alias",
@@ -215,11 +245,8 @@ _NOT_ALONE = _classes(
     "ColumnDef",
     "Var",
     "Identifier",
-    "IntervalSpan",
     "Kwarg",
     "PropertyEQ",
-    "JSONPath",
-    "JSONPathPart",
 )
 # What a rule's query is made of besides values, and for each the only parts that may be filled in. A
 # hint, a sample, a pivot, another table's version or anything the parser adds later is not on the list.
@@ -281,9 +308,12 @@ class UnsafeSQL(ValueError):
     """SQL GAIA won't run: more than one statement, or something that reaches outside the data."""
 
 
-def parse_one(sql: str, *, dialect: str = "spark") -> exp.Expr:
-    """The one statement in ``sql``. ``sqlglot.parse_one`` returns the first of several and drops the rest,
-    which would then be checked but not what runs."""
+def parse_one(sql: str) -> exp.Expr:
+    """The one statement in ``sql``, read so that ``render`` writes it back word for word; text that can't
+    be kept that way is refused. ``sqlglot.parse_one`` returns the first of several statements and drops the
+    rest, which would then be checked but not what runs."""
+    if sqlread.BROKEN:
+        raise UnsafeSQL(sqlread.BROKEN)
     if "${" in sql:
         # Spark replaces ${env:NAME}, ${system:name} and ${a.setting} in the text of a statement with the
         # value, before it reads the SQL and also inside a string.
@@ -291,50 +321,46 @@ def parse_one(sql: str, *, dialect: str = "spark") -> exp.Expr:
             "can't hold ${ : Spark would put a setting's value there. Write '$' || '{' for the text"
         )
     try:
-        trees = [t for t in sqlglot.parse(sql, read=dialect) if t is not None and not isinstance(t, _EMPTY)]
+        trees = [t for t in sqlread.parse(sql) if not isinstance(t, _EMPTY)]
     except Exception as e:  # the parser's own errors, and the few inputs it trips over instead
         raise UnsafeSQL(f"does not parse: {(str(e).splitlines() or [type(e).__name__])[0]}") from e
     if len(trees) != 1:
         raise UnsafeSQL("must be exactly one statement" if trees else "is empty")
     if isinstance(trees[0], exp.Command) and _WORD.match(sql.strip()):
         return exp.column(sql.strip())  # one bare word is a column's name, also COMMENT or SHOW
+    written = render(trees[0])
+    if not sqlread.same_words(sql, written):
+        # The parser grouped, completed or translated something. What it wrote may not be what was meant,
+        # so it is shown instead of run.
+        shown = written if len(written) <= 200 else written[:200] + " ..."
+        raise UnsafeSQL(
+            f"can't be kept as it is written. Gaia reads it as: {shown} . Write it that way if that is "
+            "what you mean"
+        )
     return trees[0]
 
 
-def is_plain(sql: str, *, dialect: str = "spark") -> bool:
+def is_plain(sql: str) -> bool:
     """Whether ``sql`` holds no comment and no semicolon, so its text can stand inside a larger statement.
     A line comment would cut off whatever is written after it."""
     try:
-        tokens = sqlglot.tokenize(sql, read=dialect)
+        tokens = sqlread.tokenize(sql)
     except sqlglot.errors.SqlglotError:
         return False
     return not any(t.comments or t.token_type == TokenType.SEMICOLON for t in tokens)
 
 
-def embeddable(sql: str, *, dialect: str = "spark") -> str:
-    """``sql`` as it can stand inside a larger statement and run as it is written: unchanged when it is, word
-    for word, what ``render`` writes for it (case and spacing aside), else as ``render`` writes it. So a
-    comment or a semicolon is gone, and a function the parser knows from another SQL dialect is stored under
-    the name Spark runs it by, not the name it was typed with. Text that doesn't parse comes back as it is;
-    the check that follows says why it can't be used."""
+def embeddable(sql: str) -> str:
+    """``sql`` as it can stand inside a larger statement and run as it is written: unchanged, or as
+    ``render`` writes it when it holds a comment, a semicolon or CURRENT_DATE without brackets. The two say
+    the same word for word (``parse_one``). Text that doesn't parse, or can't be kept as written, comes back
+    as it is; the check that follows says why it can't be used."""
     try:
-        written = render(parse_one(sql, dialect=dialect))
+        tree = parse_one(sql)
+        written = render(tree)
     except UnsafeSQL:
         return sql
-    return sql if is_plain(sql, dialect=dialect) and _same_words(sql, written, dialect) else written
-
-
-def _same_words(a: str, b: str, dialect: str) -> bool:
-    def words(sql: str) -> list[tuple[TokenType, str]]:
-        return [
-            (t.token_type, t.text if t.token_type in _TEXT else t.text.lower())
-            for t in sqlglot.tokenize(sql, read=dialect)
-        ]
-
-    try:
-        return words(a) == words(b)
-    except sqlglot.errors.SqlglotError:
-        return False
+    return sql if is_plain(sql) and not sqlread.bare_words(tree) else written
 
 
 def checked_expression(sql: str, refs: Collection[str] = ()) -> str:
@@ -352,17 +378,18 @@ def checked_expression(sql: str, refs: Collection[str] = ()) -> str:
 
 def check_as_written(sql: str, refs: Collection[str] = ()) -> None:
     """``sql`` is one safe value expression (``check_expression``) and may run as it is written, not only as
-    ``render`` writes it. The parser knows functions of other SQL dialects and writes them the Spark way, so
-    a name can pass as what it becomes; here the names in the text itself must be allowed as well."""
-    check_expression(parse_one(sql), refs)
-    _check_names(sql, refs=refs)
+    ``render`` writes it: the names in the text itself must be allowed as well. For text that is put into a
+    statement as it is stored."""
+    tree = parse_one(sql)
+    check_expression(tree, refs)
+    _check_names(sql, types=sqlread.sized_types(tree), refs=refs)
 
 
 def check_loose(sql: str) -> None:
     """For text that may be an expression or only a name with a note, the way people and models write a KPI
     dimension ("Order date", "C_O_D (order date)"). Raises ``UnsafeSQL`` when it reads as one expression that
-    isn't safe. Text that doesn't parse is not SQL anyone runs: whoever uses it resolves it to a column or
-    leaves it out."""
+    isn't safe. Text that doesn't parse, or can't be kept as it is written, is not SQL anyone runs: whoever
+    uses it resolves it to a column or leaves it out (``decide._dimension``)."""
     try:
         tree = parse_one(sql)
     except UnsafeSQL:
@@ -382,12 +409,7 @@ def standalone(sql: str) -> str:
     return render(tree)
 
 
-def text_literal(value: object) -> str:
-    """``value`` as a Spark SQL string constant. Backslash and quote are escaped the way Spark reads them, so
-    a name with a quote in it stays text instead of ending the string. ``${`` is written ``$\\{``, which reads
-    back as the same two characters: Spark replaces ``${name}`` in a statement's text with a setting's value."""
-    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
-    return "'" + text.replace("${", "$\\{") + "'"
+text_literal = sqlread.text_literal
 
 
 def comment_text(note: object) -> str:
@@ -441,7 +463,7 @@ def check_functions(tree: exp.Expr, refs: Collection[str] = ()) -> None:
     a built-in could be anyone's function. ``refs``: GAIA's own references the caller replaces."""
     by_full_name: set[int] = set()
     for node in tree.walk():  # parents first
-        if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
+        if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Anonymous):
             # catalog.schema.fn(...): a function someone created, which can run anything
             full = _full_name(node)
             if (
@@ -456,28 +478,43 @@ def check_functions(tree: exp.Expr, refs: Collection[str] = ()) -> None:
                 )
             by_full_name.add(id(node.expression))
             continue
-        if not isinstance(node, exp.Func) or id(node) in by_full_name or _is_ref(node, refs):
+        if not isinstance(node, exp.Anonymous) or id(node) in by_full_name or _is_ref(node, refs):
+            continue  # a call is a name and its arguments (``sqlread``); CAST and CASE are syntax
+        name = node.name.lower()
+        if _denied(name):
+            raise UnsafeSQL(f"the function {name}() isn't allowed here")
+        if _allowed(name):
             continue
-        sql = render(node)
-        name: str | None
-        if isinstance(node, exp.Anonymous):
-            name = node.name.lower()
-            names = {name}
-        else:  # the parser's own name for it, and the name it is written under for Spark
-            m = _CALL.match(sql)
-            name = m.group(1).lower() if m else None
-            if name in refs:  # RULE('id') AND ...: the text starts with a reference, which is checked itself
-                name = None
-            names = {node.sql_name().lower()} | ({name} if name else set())
-        for n in sorted(names):
-            if _denied(n):
-                raise UnsafeSQL(f"the function {n}() isn't allowed here")
-        if name is None or _allowed(name):
-            continue
-        if isinstance(node, exp.TryCast) or _TIMESTAMP_MATH.match(sql):
-            continue  # TRY_CAST(x AS type), TIMESTAMPDIFF(DAY, a, b): the parser's own, not looked up by name
+        args = node.expressions
+        if name in _UNIT_SYNTAX and len(args) == 3 and isinstance(args[0], exp.Var):
+            continue  # TIMESTAMPDIFF(DAY, a, b): Spark's parser reads it itself, not looked up by name
         raise UnsafeSQL(f"the function {name}() isn't one of the built-in functions Gaia allows here")
-    _check_names(render(tree), _column_lists(tree), query=isinstance(tree, exp.Query), refs=refs)
+    _check_names(
+        render(tree),
+        _column_lists(tree),
+        types=sqlread.sized_types(tree),
+        query=isinstance(tree, exp.Query),
+        refs=refs,
+    )
+
+
+def same_named_column(tree: exp.Expr, columns: Iterable[str]) -> str | None:
+    """Why ``tree`` can't be used over ``columns``, when it calls a function without brackets and a column has
+    that name: Spark reads the column on some engines and the function on others. ``render`` writes the
+    function, so the text is refused where the two differ."""
+    names = {c.lower() for c in columns}
+    for word in sqlread.bare_words(tree):
+        if word.lower() in names:
+            return (
+                f"{word} is both a function and a column here. Write {word}() for the function, "
+                f"or `{word.lower()}` for the column"
+            )
+    return None
+
+
+def has_aggregate(tree: exp.Expr) -> bool:
+    """Whether ``tree`` calls a built-in that makes one value of many rows (SUM, COUNT, AVG ...)."""
+    return any(call.name.lower() in AGGREGATES for call in tree.find_all(exp.Anonymous))
 
 
 def _column_lists(tree: exp.Expr) -> frozenset[str]:
@@ -489,14 +526,17 @@ def _check_names(
     sql: str,
     not_calls: frozenset[str] = frozenset(),
     *,
+    types: frozenset[str] = frozenset(),
     query: bool = False,
     refs: Collection[str] = (),
 ) -> None:
     """Every word written right before ``(`` in ``sql``, where Spark would read a call, is an allowed
     function. This reads the text that runs, so it also holds for a call the checks above did not see as one:
-    the parser reads ``over(a)`` as a name and ``interval(a)`` as a length of time, Spark reads both as calls."""
+    the parser reads ``over(a)`` as a name and ``interval(a)`` as a length of time, Spark reads both as calls.
+    ``types``: the words the tree has as a type with a size (``sqlread.sized_types``), which pass when a size
+    follows them."""
     try:
-        tokens: list[Token] = sqlglot.tokenize(sql, read="spark")
+        tokens: list[Token] = sqlread.tokenize(sql)
     except sqlglot.errors.SqlglotError as e:
         raise UnsafeSQL(f"does not parse: {str(e).splitlines()[0]}") from e
     for i, tok in enumerate(tokens[:-1]):
@@ -526,14 +566,14 @@ def _check_names(
             raise UnsafeSQL(f"{name.upper()} is written {REFERENCES[name]}, with the name in quotes")
         if _allowed(name) or before == TokenType.ALIAS:  # after AS: a type such as VARCHAR(10), or a name
             continue
+        if name in types and _size_follows(tokens, i + 2):
+            continue  # a type inside ARRAY<...>, MAP<...> or STRUCT<...>: VARCHAR(5), NUMERIC(10, 2)
         if tok.token_type in _NAMES:
             if name in not_calls or (name == "placing" and before in _ENDS_A_VALUE):
                 continue
             if name == "group" and _within_group(tokens, i):
                 continue  # PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY a)
-            if name == "try_cast" or (
-                name in ("timestampadd", "timestampdiff") and _UNIT.match(tokens[i + 2].text)
-            ):
+            if name == "try_cast" or (name in _UNIT_SYNTAX and tokens[i + 2].text.upper() in sqlread.UNITS):
                 continue  # TRY_CAST(x AS type), TIMESTAMPDIFF(DAY, a, b): Spark's parser reads these itself
         elif before in _ENDS_A_VALUE or before in _SYNTAX.get(name, ()):
             continue
@@ -542,6 +582,13 @@ def _check_names(
         elif query and before in _QUERY_SYNTAX.get(name, ()):
             continue
         raise UnsafeSQL(f"the function {name}() isn't one of the built-in functions Gaia allows here")
+
+
+def _size_follows(tokens: list[Token], i: int) -> bool:
+    """``tokens[i:]`` starts with one or two whole numbers and the closing bracket: ``5)``, ``10, 2)``."""
+    kinds = [tok.token_type for tok in tokens[i : i + 4]]
+    number, comma, close = TokenType.NUMBER, TokenType.COMMA, TokenType.R_PAREN
+    return kinds[:2] == [number, close] or kinds == [number, comma, number, close]
 
 
 def _ref_tokens(tokens: list[Token], i: int, name: str) -> bool:
@@ -590,12 +637,22 @@ def _check_value(tree: exp.Expr, refs: Collection[str]) -> None:
     if isinstance(tree, banned) or any(tree.find_all(*banned)):
         raise UnsafeSQL("must be a single expression without subqueries or statements")
     for star in tree.find_all(exp.Star):
-        if not isinstance(star.parent, exp.Count):  # COUNT(*) reads no column
+        if not _is_count(star.parent):  # COUNT(*) reads no column
             raise UnsafeSQL("* isn't allowed: name the columns")
     if isinstance(tree, _NOT_ALONE):
         raise UnsafeSQL("must be a single expression")
     check_functions(tree, refs)
     _check_parts(tree, query=False)
+
+
+def _is_count(node: exp.Expr | None) -> bool:
+    """``node`` is COUNT(*): the built-in count with the star as its one argument."""
+    return (
+        isinstance(node, exp.Anonymous)
+        and not isinstance(node.this, exp.Identifier)
+        and node.name.lower() == "count"
+        and len(node.expressions) == 1
+    )
 
 
 def check_query(tree: exp.Expr, table: str) -> None:
@@ -632,7 +689,7 @@ def _check_select(tree: exp.Expr, table: str) -> None:
         known = named[: named.index(str(inside.alias).lower())] if inside is not None else named
         if not t.db and not t.catalog and t.name.lower() in known:
             continue
-        raise UnsafeSQL(f"may only read its own table, not {t.sql(dialect='spark')[:80]}")
+        raise UnsafeSQL(f"may only read its own table, not {render(t)[:80]}")
     check_functions(tree)
 
 
@@ -646,6 +703,13 @@ def _plain(name: str) -> str:
     return _PLAIN.get(name) or words.upper().replace("_", " ")
 
 
+# A condition that follows a value: a IS NULL, a BETWEEN 1 AND 2, a IN (1, 2), a LIKE 'x%'.
+_FIRST_CONDITION = _classes("Is", "Between", "In", "Like", "ILike", "RLike", "Escape")
+_CONDITIONS = _classes("Is", "Between", "In", "Like", "ILike", "RLike", "NullSafeEQ", "NullSafeNEQ")
+_NULLS_INSIDE = frozenset({"first", "last", "any_value"})  # FIRST(a IGNORE NULLS)
+_NO_ARGUMENTS = frozenset({"current_date", "current_timestamp", "current_user", "session_user", "user"})
+
+
 def _check_parts(tree: exp.Expr, *, query: bool) -> None:
     """``tree`` is made only of values and, in a rule's query, the listed parts of a query, each with only
     its listed parts filled in. The parser reads more than Gaia needs, and some of it Spark reads another
@@ -655,9 +719,11 @@ def _check_parts(tree: exp.Expr, *, query: bool) -> None:
         parts = _PARTS.get(type(node))
         if not isinstance(node, _VALUE) and (parts is None or not query):
             raise UnsafeSQL(f"can't use {_plain(type(node).__name__)} in {where}")
-        if isinstance(node, exp.Interval) and not isinstance(node.this, exp.Literal):
-            # Spark reads INTERVAL limit DAY as a column named interval and then a LIMIT clause
-            raise UnsafeSQL("an INTERVAL takes a number or text in quotes, such as INTERVAL 3 DAY")
+        under, why = _UNDER.get(type(node), ((), ""))
+        if under and not isinstance(node.parent, under):
+            raise UnsafeSQL(why)
+        if (reason := _misplaced(node)) is not None:
+            raise UnsafeSQL(reason)
         if parts is None:
             continue
         for key, value in node.args.items():
@@ -673,10 +739,126 @@ def _check_parts(tree: exp.Expr, *, query: bool) -> None:
             raise UnsafeSQL("can only go back to a version or time given as a number or text in quotes")
 
 
+def _misplaced(node: exp.Expr) -> str | None:
+    """Why ``node`` can't stand where it does, for the parts whose meaning depends on their place: the tree
+    must show every column Spark will read as a column, and nothing else as one."""
+    parent = node.parent
+    if isinstance(node, exp.Identifier):
+        if not (_is_name(node) or _lambda_variable(node)):
+            return f"has the name {node.name} where a value belongs"
+    elif isinstance(node, exp.Var):
+        if not _syntax_word(node):
+            return f"can't use the word {node.name} there"
+    elif isinstance(node, exp.DataType):
+        if isinstance(parent, exp.Cast) and node.arg_key != "to":
+            return "has a type where a value belongs"
+        return sqlread.type_error(node)
+    elif isinstance(node, exp.DataTypeParam):
+        size = node.this
+        if node.args.get("expression") is not None or not (
+            isinstance(size, exp.Literal) and not size.is_string and size.name.isdigit()
+        ):
+            return "has a type whose size isn't a whole number"
+    elif isinstance(node, exp.ColumnDef):
+        if any(v not in (None, False, "", [], ()) for k, v in node.args.items() if k not in ("this", "kind")):
+            return "has a STRUCT type with more than a name and a type for a field"
+    elif isinstance(node, exp.In) and node.args.get("field") is not None:
+        return "IN takes a list in brackets, such as a IN (1, 2)"
+    return _read_another_way(node)
+
+
+def _read_another_way(node: exp.Expr) -> str | None:
+    """Why ``node`` can't be used, for the forms Spark reads another way than the tree shows. It stops at
+    some of them, and in the others it reads a column the tree doesn't have."""
+    parent = node.parent
+    if isinstance(node, exp.Dot):
+        if sqlread.is_bare(node.this):
+            word = node.this.name
+            return f"reads {word} as the function, which has no fields. A column of that name is `{word.lower()}`"
+        if isinstance(node.this, exp.Paren) and isinstance(node.this.unnest(), exp.Column):
+            # Spark reads (a).f as a.f, which is column f of a table a where there is one.
+            return "has a name in brackets before a dot. Write a.f, not (a).f"
+    elif isinstance(node, _CONDITIONS):
+        if isinstance(node.this, _FIRST_CONDITION):  # Spark's grammar has one such condition after a value
+            return "has one condition right after another. Put the first one in brackets"
+    elif isinstance(node, exp.Tuple):
+        if not node.expressions:
+            return "has empty brackets where a value belongs"
+    elif isinstance(node, exp.Distinct):
+        # Spark reads a column named distinct in both: f(distinct), and STRUCT(distinct a) with a as its name.
+        if isinstance(parent, exp.Anonymous) and not node.expressions:
+            return "has DISTINCT with nothing after it"
+        if isinstance(parent, exp.Anonymous) and parent.name.lower() == "struct":
+            return "can't use DISTINCT in STRUCT(...)"
+    elif isinstance(node, exp.IgnoreNulls | exp.RespectNulls):
+        if isinstance(parent, exp.Anonymous) and not (
+            isinstance(node, exp.IgnoreNulls)
+            and parent.name.lower() in _NULLS_INSIDE
+            and len(parent.expressions) == 1
+        ):
+            return "has IGNORE NULLS or RESPECT NULLS inside a function's brackets. Write it after them"
+    elif isinstance(node, exp.Anonymous):
+        full_name = isinstance(parent, exp.Dot) and node.arg_key == "expression"
+        if node.expressions and node.name.lower() in _NO_ARGUMENTS and not full_name:
+            # Spark reads CURRENT_DATE (a) as CURRENT_DATE with the new name a, where a name can follow.
+            return f"{node.name.upper()} takes nothing in its brackets"
+    return None
+
+
+def _is_name(node: exp.Identifier) -> bool:
+    """``node`` names something where it stands: a column, a table, a field, a function, a new name."""
+    parent = node.parent
+    if node.arg_key in _NAME_PLACES.get(type(parent), ()):
+        return True
+    if isinstance(parent, exp.Window) and node.arg_key == "this":
+        return parent.arg_key == "windows"  # WINDOW w AS (...)
+    top: exp.Expr = node
+    while isinstance(top.parent, exp.Dot) and top.arg_key == "this":
+        top = top.parent
+    # catalog.schema.function(...): ``check_functions`` decides about the function
+    return top is not node and isinstance(top.expression, exp.Anonymous)
+
+
+def _lambda_variable(node: exp.Identifier) -> bool:
+    """``node`` is the variable of a lambda it stands in: the x of ``x -> x + 1``."""
+    name = node.name.lower()
+    scope = node.find_ancestor(exp.Lambda)
+    while scope is not None:
+        if any(v.name.lower() == name for v in scope.expressions):
+            return True
+        scope = scope.find_ancestor(exp.Lambda)
+    return False
+
+
+def _syntax_word(node: exp.Var) -> bool:
+    """``node`` is a word of the syntax where it stands, as Spark reads it too, and not a column."""
+    parent, word = node.parent, node.name.upper()
+    if isinstance(parent, exp.Anonymous) and node.arg_key == "expressions":
+        if parent.meta.get(sqlread.KEYED):
+            return True  # SUBSTRING(a FROM 2 FOR 3), EXTRACT(YEAR FROM d)
+        args = parent.expressions
+        return (  # TIMESTAMPADD(DAY, 1, d)
+            len(args) == 3
+            and args[0] is node
+            and word in sqlread.UNITS
+            and parent.name.lower() in sqlread.UNIT_FIRST
+            and not isinstance(parent.this, exp.Identifier)
+        )
+    if isinstance(parent, exp.Is):
+        return node.arg_key == "expression" and word == "UNKNOWN"
+    if isinstance(parent, exp.Kwarg):
+        return node.arg_key == "this"  # name => value
+    if isinstance(parent, exp.Collate):
+        return node.arg_key == "expression"
+    if isinstance(parent, exp.Interval | exp.IntervalSpan):
+        return word in sqlread.SPAN_UNITS  # CAST(a AS INTERVAL DAY TO HOUR)
+    return False
+
+
 def render(tree: exp.Expr) -> str:
-    """The checked SQL as it runs: Spark SQL, comments removed."""
+    """The checked SQL as it runs: Spark SQL on one line, comments removed, each word as it was typed."""
     try:
-        out = tree.sql(dialect="spark", comments=False)
+        out = sqlread.write(tree)
     except Exception as e:  # a tree the parser built and can't write again
         raise UnsafeSQL(
             f"can't be written as Spark SQL: {(str(e).splitlines() or [type(e).__name__])[0]}"

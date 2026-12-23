@@ -341,8 +341,8 @@ def test_text_literal_stays_one_string(value: str) -> None:
         ("0", "0"),
         ("-1.5", "-1.5"),
         ("TRUE", "TRUE"),
-        ("DATE '2024-01-01'", "CAST('2024-01-01' AS DATE)"),
-        ("current_date()", "CURRENT_DATE"),
+        ("DATE '2024-01-01'", "DATE '2024-01-01'"),
+        ("current_date()", "CURRENT_DATE()"),
         ("'n/a' -- agreed with the owner", "'n/a'"),
     ],
 )

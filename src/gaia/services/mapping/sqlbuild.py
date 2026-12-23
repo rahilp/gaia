@@ -36,10 +36,17 @@ def qualify_expr(
     except sqlsafe.UnsafeSQL as e:
         raise ExprError(str(e)) from e
     lower = {a.lower(): {c.lower(): c for c in cols} for a, cols in columns_by_alias.items()}
+    if clash := sqlsafe.same_named_column(tree, [c for cols in lower.values() for c in cols]):
+        raise ExprError(clash)
     used: set[str] = set()
     for col in list(tree.find_all(exp.Column)):
         name = col.name.lower()
         table = col.table.lower() if col.table else ""
+        if col.args.get("db") or col.args.get("catalog"):
+            # Every source has a short name in the FROM, so Spark doesn't read a.b.c as column c of b: it
+            # reads column b of a, or a column a, and a field inside it.
+            written = ".".join(p.name for p in col.parts)
+            raise ExprError(f"unknown column {written}: a column is written source.column")
         if table:
             if table not in lower or name not in lower[table]:
                 raise ExprError(f"unknown column {col.table}.{col.name}")
