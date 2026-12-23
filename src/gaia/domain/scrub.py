@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from pydantic import ValidationError
+
 from gaia.domain.sensitivity import SENSITIVE_VALUE_PATTERNS
 
 _TRACE = re.compile(r'File "[^"\n]*", line \d+')
@@ -40,6 +42,22 @@ def scrub_error(e: BaseException | str | None, limit: int | None = None) -> str:
     text = _LONG_NUMBER.sub("<n>", text)
     text = re.sub("\x00(\\d+)\x00", lambda m: kept[int(m.group(1))], text)
     return text[:limit] if limit is not None else text
+
+
+def plain_error(e: BaseException | str | None) -> str:
+    """``scrub_error`` for people: a pydantic error reads as what is wrong with each field, without the model's
+    name, error codes or a link to pydantic's website."""
+    if not isinstance(e, ValidationError):
+        return scrub_error(e)
+    out = []
+    for err in e.errors(include_url=False, include_input=False):
+        if err["type"] == "value_error":  # our own validators already say it in words
+            msg = err["msg"].removeprefix("Value error, ")
+        else:
+            where = " ".join(str(p) for p in err["loc"] if not isinstance(p, int)).replace("_", " ")
+            msg = f"{where}: {err['msg']}" if where else err["msg"]
+        out.append(msg[:1].upper() + msg[1:].rstrip(".") + ".")
+    return scrub_error(" ".join(dict.fromkeys(out)))
 
 
 _CODE_LITERAL = re.compile(r"'(?:[^'\\\n]|\\.|'')*'|\"(?:[^\"\\\n]|\\.)*\"")
