@@ -5,6 +5,7 @@ Gaia says so. The tables here are made up per test: nothing in this feature may 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,14 @@ from gaia.ui.model import AppModel
 DEMO_CONFIG = Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"
 CAT = "acme"
 VIEWER = Actor(name="viewer@acme.example")
+
+
+# A clock time, a uuid or a hash can hold any four digits by chance ("49:59.678914" holds "6789")
+BY_CHANCE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?"
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
+    r"|\b[0-9a-f]{64}\b"
+)
 
 
 class World:
@@ -336,6 +345,7 @@ def test_personal_data_never_gets_into_a_correction(world) -> None:
     job_run(m.g)
     (d,) = drafts(m, rid)
     kept = json.dumps([d, m.g.store.select(origin.TABLE), m.g.store.select("gaia_audit_log")], default=str)
+    kept = BY_CHANCE.sub("", kept)
     assert "6789" not in kept and "4321" not in kept
     assert drafts(m, lst) == [] and "personal data" in why(m, lst)
     assert m.correction_options(lst)["values"] == []

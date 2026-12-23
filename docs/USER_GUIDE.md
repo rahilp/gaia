@@ -267,7 +267,8 @@ relationships**.
 - **The evidence**: why Gaia thinks so, for example the column's values, how queries use it, or its lineage.
 - **Masked samples**: personal data is masked before you or the model see it. When Gaia can't tell whether a column is
   personal, for example because its name is in another language or it holds nested data, it hides the values and asks.
-  If it isn't personal, approve it with personal data set to No: Gaia uses its values after it next reads the table.
+  Answer **Personal** and the values stay hidden. Answer **Not personal** and Gaia can show and use them after it next
+  reads the table. You can't approve the draft without an answer.
 - **Couldn't read**: Gaia doesn't draft a meaning for a column or table it couldn't read. It says so on the table's page.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
@@ -325,8 +326,8 @@ fail. Nothing changes until someone approves.
 - **Take back** removes a correction, and the loaded values show again.
 - **No correction** means the data doesn't show what the value should be, for example a date that can be read
   two ways or an amount outside its range. Gaia says why and doesn't guess.
-  You also see it while Gaia can't tell whether the column is personal: approve its meaning with personal data set
-  to No, and Gaia drafts a correction once it has read the table again.
+  You also see it while Gaia can't tell whether the column is personal: approve its meaning with the answer Not
+  personal, and Gaia drafts a correction once it has read the table again.
 - **Correct it yourself** is for when you know the answer: say what each value should be, write the values
   differently, fill blanks from another column, or leave bad values blank. Gaia tests it on the table, and it
   is approved like any other.
@@ -658,7 +659,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | Section | What it controls |
 |---|---|
 | **Tables** | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
-| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping; Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
+| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
 | **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |
 | **Roles** | Who is an admin, engineer, business owner, security approver, auditor or viewer, and for which tables. |

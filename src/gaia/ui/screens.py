@@ -29,7 +29,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
-from gaia.services.review import PermissionDenied
+from gaia.services.review import PermissionDenied, asks_if_personal
 from gaia.ui import brand, desk, first_reads, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
@@ -423,8 +423,8 @@ def _download(
     )
 
 
-def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Run an action under a spinner and report the outcome."""
+def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwargs: Any) -> Any:
+    """Run an action under a spinner and report the outcome. ``_said``: the outcome in words, from the result."""
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             out = fn(*args, **kwargs)
@@ -434,7 +434,7 @@ def _guard(fn: Any, *args: Any, **kwargs: Any) -> Any:
     except (ValueError, KeyError) as e:
         st.error(_err(e))
         return None
-    st.success("Done.")
+    st.success(_said(out) if _said else "Done.")
     return out
 
 
@@ -597,7 +597,7 @@ def _home(m: AppModel, started: list[str]) -> None:
         _home_totals(c)
     left, right = st.columns([7, 4.8], gap="medium")
     with left:
-        _needs_you(todo, m.waiting_counts().get("Review queue", 0))
+        _needs_you(todo, m.waiting_counts().get("Review queue", 0), read=bool(c["assets_in_scope"]))
     with right:
         if owns:
             _your_tables(owns)
@@ -746,12 +746,17 @@ NEED_ICON = {
 }
 
 
+NOTHING_READ = "Gaia hasn't read any tables yet"
+
+
 def _home_head(
     todo: list[dict[str, Any]], c: dict[str, Any], started: list[str], *, owner: bool = False
 ) -> None:
     """The first line on Home: how much needs this person, and what Gaia is doing meanwhile."""
     head = (
-        "You're all caught up"
+        NOTHING_READ
+        if not todo and not c["assets_in_scope"]
+        else "You're all caught up"
         if not todo
         else "One thing needs you"
         if len(todo) == 1
@@ -765,6 +770,8 @@ def _home_head(
     sub = (
         f'<span class="cc-spin"></span> Gaia is working on: {html.escape(", ".join(names[:3]).lower())}.'
         if names
+        else "Your questions show up here once an admin has chosen tables and Gaia has read them."
+        if not todo and not c["assets_in_scope"]
         else "Gaia only asks about your own tables."
         if owner
         else "Gaia does the drafting and checking. You decide what's right."
@@ -813,7 +820,7 @@ def _home_totals(c: dict[str, Any]) -> None:
     )
 
 
-def _needs_you(todo: list[dict[str, Any]], waiting: int) -> None:
+def _needs_you(todo: list[dict[str, Any]], waiting: int, *, read: bool = True) -> None:
     """What needs this person, one line and one button each."""
     with st.container(key="panel_rows_needs"):
         head = st.container(
@@ -831,9 +838,12 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int) -> None:
             st.switch_page(_pages()["Review queue"])
         if not todo:
             with st.container(key="prow_none"):
-                st.markdown(
-                    '<div class="gaia-meta">Nothing is waiting for you.</div>', unsafe_allow_html=True
+                none = (
+                    "Nothing is waiting for you."
+                    if read
+                    else "Nothing to decide until Gaia has read a table."
                 )
+                st.markdown(f'<div class="gaia-meta">{none}</div>', unsafe_allow_html=True)
         for i, t in enumerate(todo[:HOME_LIMIT]):
             _need_row(t, i)
         if len(todo) > HOME_LIMIT:
@@ -921,7 +931,7 @@ def _home_numbers(c: dict[str, Any]) -> None:
     {_gauge(c["coverage"], "Meanings approved", f"{c['coverage'] * 100:.0f}%", f"{c['columns_approved']} of {c['columns']} columns", _tone(c["coverage"], 0.8, 0.4))}
     <div class="cc-inst cc-queue">
       <div class="cc-big">{c["pending"]:,}</div>
-      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} assigned to you or your groups</b></div>
+      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} of them for you</b></div>
       <div class="cc-bars">{bars or '<div class="cc-unit2">Nothing waiting</div>'}</div>
       <div class="cc-label">Decisions</div>
     </div>
@@ -1747,7 +1757,9 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         who = WAITING_FOR["security"]
     word, cls = _conf_word(row.get("confidence"), m.g.cfg.review.bulk_approve_min_confidence)
     chips = (
-        f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
+        _sure_chip({**row, "item_type": item_type})
+        if asks_if_personal(item_type, row)
+        else f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
         if word and row.get("confidence") is not None
         else ""
     )
@@ -1783,7 +1795,10 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                     unsafe_allow_html=True,
                     width="content",
                 )
-                edits = _inline_editor(row, _editable(d), f"edit_{item_id}_{row['version']}")
+                fields = _editable(d)
+                if asks_if_personal(item_type, row):  # answered beside the Approve button
+                    fields = [f for f in fields if f != "pii"]
+                edits = _inline_editor(row, fields, f"edit_{item_id}_{row['version']}")
             else:
                 _show_fields({k: row.get(k) for k in d["editable"]})
             _item_details(m, ro, item_type, item_id, row, d)
@@ -2021,7 +2036,7 @@ def _decide(
 ) -> None:
     """``inline``: what was changed in the proposal's own fields, None when a change isn't valid.
     ``in_place``: the fields are open on the page, so there is no separate edit form."""
-    from gaia.ui.workbench import PERSONAL, _note
+    from gaia.ui.workbench import PERSONAL, _note, personal_answer
 
     if owner_call:
         who = own.owner or own.reviewer
@@ -2052,17 +2067,23 @@ def _decide(
             ),
             unsafe_allow_html=True,
         )
+    changed, unanswered = bool(inline), False
+    if asks_if_personal(item_type, row):
+        pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
+        unanswered = pii is None
+        if inline is not None and pii is not None:
+            inline = {**inline, "pii": pii}
     note = st.text_input("Note (optional)")
     foot = st.container(key="decide_buttons")
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
     if (
         foot.button(
-            "Save and approve" if inline else "Approve",
+            "Save and approve" if changed else "Approve",
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=on_behalf is False or inline is None,
+            disabled=on_behalf is False or inline is None or unanswered,
         )
         and (
             res := _guard(
@@ -2076,7 +2097,7 @@ def _decide(
         )
         is not None
     ):
-        _after_decision(m, item_type, item_id, _approved_words(res, bool(inline)))
+        _after_decision(m, item_type, item_id, _approved_words(res, changed))
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
@@ -2866,6 +2887,13 @@ def _conf_word(conf: Any, sure: float = 0.9) -> tuple[str, str]:
     return ("Sure", "hi") if c >= sure else ("Fairly sure", "mid") if c >= 0.6 else ("Not sure", "lo")
 
 
+def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
+    """How sure Gaia is of a draft. One that asks whether its column is personal isn't "Sure" (D-216)."""
+    if asks_if_personal(str(r["item_type"]), r):
+        return '<span class="gaia-chip mid">Needs your answer</span>'
+    return _conf_chip(r.get("confidence"), sure)
+
+
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
     word, cls = _conf_word(conf, sure)
     return f'<span class="gaia-chip {cls}" title="{float(conf or 0):.0%} confident">{word}</span>'
@@ -3134,7 +3162,7 @@ def _card(r: dict[str, Any], sure: float = 0.9) -> str:
         f"<div class='gaia-card-title'>{title}</div>"
         + (f"<div class='gaia-card-sub'>{dot.join(sub)}</div>" if sub else "")
         + (f"<div class='gaia-card-main'>{body}</div>" if body else "")
-        + f"<div class='gaia-card-meta'>{_conf_chip(r.get('confidence'), sure)}"
+        + f"<div class='gaia-card-meta'>{_sure_chip(r, sure)}"
         + "".join(f"<span>{x}</span>" for x in meta)
         + "</div></div>"
     )
@@ -3451,7 +3479,7 @@ def _review_list(
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
-            if t in INLINE_APPROVE:
+            if t in INLINE_APPROVE and not asks_if_personal(t, r):
                 if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
                     if m.can_run_jobs() and act.button(
                         "Fix it for me",
