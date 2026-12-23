@@ -242,6 +242,9 @@ def draft_table(
         try:
             resp = gateway.complete_json(PURPOSE, prompt, DQRulesResponse)
             stats.llm_calls += 1
+            if dropped := getattr(gateway, "last_dropped", 0):
+                stats.invalid += dropped
+                stats.errors.append(f"{asset.asset_id}: dropped {dropped} AI rules that were incomplete")
             for r in resp.rules:
                 r.id = slug(r.id) if r.id and r.id != "x" else default_rule_slug(r)
                 err = _valid(r, schema, g)

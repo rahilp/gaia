@@ -18,7 +18,7 @@ from typing import Any, cast
 import streamlit as st
 
 from gaia.domain import audit_context
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import plain_error, scrub_error
 from gaia.ui.model import AppModel
 
 log = logging.getLogger(__name__)
@@ -98,12 +98,12 @@ def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float],
             with audit_context.bind(ctx):
                 w.result = fn(report)
         except PermissionError as x:
-            w.error = f"Not allowed: {scrub_error(x)}"
+            w.error = f"Not allowed: {plain_error(x)}"
         except (ValueError, KeyError) as x:
-            w.error = scrub_error(x)
+            w.error = plain_error(x)
         except Exception as x:
             log.warning("%s failed: %s", key, scrub_error(x, 300))
-            w.error = f"That didn't work: {scrub_error(x, 300)}"
+            w.error = f"That didn't work: {plain_error(x)}"
         finally:
             w.ended = time.time()
 

@@ -14,11 +14,15 @@ def _card(fix: dict) -> None:
 
     calls = st.session_state.setdefault("calls", [])
     m = SimpleNamespace(
+        actor=SimpleNamespace(name="cfo@x.example"),
         accept_kpi_fix=lambda kid: calls.append(("accept", kid)) or {},
         find_kpi_fix=lambda kid: calls.append(("find", kid)) or {},
         kpi_columns=lambda asset: {"D": "Order Date (D)"},
         can_run_jobs=lambda: False,
-        g=SimpleNamespace(cfg=SimpleNamespace(publish=SimpleNamespace(mode="auto_on_approve"))),
+        g=SimpleNamespace(
+            extras=st.session_state.setdefault("extras", {}),
+            cfg=SimpleNamespace(publish=SimpleNamespace(mode="auto_on_approve")),
+        ),
     )
     screens._kpi_repair(m, {"kpi_id": "k1", "source_asset": "a.b.c", "fix": fix, "repairable": True})
 

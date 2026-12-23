@@ -100,7 +100,7 @@ def test_local_app_picker_rows_unverified(store) -> None:
     job_setup(g, "core")
     AppModel(g, Actor(name="eng@x", groups=[ENGINEER_GROUP])).start_job("gaia-core-discover")
     AppModel(g, Actor(name="eng2@x", groups=[ENGINEER_GROUP]), auth_method=ac.AUTH_HEADERS).start_job(
-        "gaia-core-discover"
+        "gaia-core-drift"  # not the same job: it is queued, so a second start is refused (D-202)
     )
     rows = {r["actor"]: r for r in store.select("gaia_audit_log", {"action": "start"})}
     assert rows["eng@x"]["auth_method"] == ac.AUTH_LOCAL

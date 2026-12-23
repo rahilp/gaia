@@ -87,7 +87,9 @@ def _screen(name: str) -> None:
 def _page(name: str) -> Any:
     from streamlit.testing.v1 import AppTest
 
-    at = AppTest.from_function(_screen, args=(name,), default_timeout=180).run()
+    at = AppTest.from_function(_screen, args=(name,), default_timeout=180)
+    at.session_state["act_as"] = "gaia-admin@insightglobal.example"
+    at.run()
     assert not at.exception, at.exception
     return at
 
