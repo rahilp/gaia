@@ -470,21 +470,24 @@ def build_union_plan(
     keys = [_q(c.name) for c in model.business_keys]
     part = ", ".join(keys)
     default = _order_sql(systems)
+    # One system can hold a key twice. Its newer row comes first, and rows that tie there are told apart by
+    # every column they hold, so the same value wins on every run and a row's values stay together.
+    tie = "".join(f", {_q(c.name)}" for c in model.columns if not c.business_key)
     sel: list[tuple[str, str]] = [(k, "") for k in keys]
     for c in model.columns:
         if c.business_key:
             continue
         r = rules.get(c.name.lower())
-        order = default
+        order = f"{default}, _gaia_ts DESC NULLS LAST"
         if r is not None:
             order = (
                 f"_gaia_ts DESC NULLS LAST, {default}"
                 if r["strategy"] == "most_recent"
-                else _order_sql(items.loads(r["system_order_json"], systems))
+                else f"{_order_sql(items.loads(r['system_order_json'], systems))}, _gaia_ts DESC NULLS LAST"
             )
         sel.append(
             (
-                f"first_value({_q(c.name)}, true) OVER (PARTITION BY {part} ORDER BY {order} "
+                f"first_value({_q(c.name)}, true) OVER (PARTITION BY {part} ORDER BY {order}{tie} "
                 f"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS {_q(c.name)}",
                 str(r["strategy"]).replace("_", " ") if r is not None else "",
             )
@@ -497,6 +500,7 @@ def build_union_plan(
     )
     sel.append(
         (
+            # every row of a key holds the same values by now, so which one is kept makes no difference
             f"ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {default}, _gaia_ts DESC NULLS LAST) AS _gaia_rn",
             "",
         )

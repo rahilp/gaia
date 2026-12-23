@@ -261,3 +261,31 @@ def test_an_aggregate_is_known_by_its_name() -> None:
         assert sqlsafe.has_aggregate(sqlsafe.parse_one(sql)), sql
     for sql in ("upper(STS)", "AMT + 1", "row_number() OVER (ORDER BY AMT)", "`sum`", "summary(AMT)"):
         assert not sqlsafe.has_aggregate(sqlsafe.parse_one(sql)), sql
+
+
+@pytest.mark.parametrize(
+    ("text", "row_wise"),
+    [
+        ("a.v", True),
+        ("CAST(a.v AS STRING)", True),
+        ("(CASE CAST(a.s AS STRING) WHEN 'x' THEN 'ex' ELSE NULL END)", True),
+        ("transform(a.arr, x -> x + a.v)", True),
+        ("concat(a.s, uuid())", True),
+        ("a.window", True),  # a column of that name, not the time window
+        ("a.first", True),
+        ("max(a.v)", False),
+        ("`max`(a.v)", False),
+        ("first_value(a.v)", False),
+        ("sum(a.v) OVER (PARTITION BY a.k)", False),
+        ("lag(a.v) OVER (PARTITION BY a.k ORDER BY a.ts)", False),
+        ("row_number() OVER (ORDER BY a.v)", False),
+        ("explode(a.arr)", False),
+        ("upper(json_tuple(a.s, 'a'))", False),
+        ("stack(2, a.v, a.k)", False),
+        ("window(a.ts, '5 minutes')", False),
+    ],
+)
+def test_only_a_value_of_one_row_can_stand_in_another_order(text: str, row_wise: bool) -> None:
+    """The ORDER BY that picks one row for a key names the target row's own expressions (D-196). One that
+    counts over rows, has its own OVER, or makes several rows of one would stop the statement there."""
+    assert sqlsafe.row_wise(sqlsafe.parse_one(text)) is row_wise

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from gaia.domain import Actor, load_config
+from gaia.adapters.local.engine import get_spark
+from gaia.domain import Actor, AssetRef, load_config
+from gaia.domain.assets import ColumnSchema
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.services import items
 from gaia.services.mapping.joins import plan, revise_join, write_joins
 from gaia.services.mapping.project import create_project, load_project
-from gaia.services.mapping.sqlbuild import from_clause
+from gaia.services.mapping.sqlbuild import from_clause, one_row_per_key
 from gaia.services.review import ReviewService
 
 pytestmark = pytest.mark.spark
@@ -116,8 +119,47 @@ def test_dedupe_fix_and_inner_join(jg):
     sql = from_clause(g, project, HDR, [deduped])
     assert "INNER JOIN" in sql and "_gaia_rn = 1" in sql
     assert g.engine.sql(f"SELECT COUNT(*) AS n {sql}")[0]["n"] == 800
+    # the address kept for a customer is the first by every column, so it is the same on every run (D-196)
+    order = sql.split("ORDER BY ", 1)[1].split(") AS _gaia_rn", 1)[0]
+    names = [c.name for c in g.collector.describe(AssetRef.parse(ADDR)).columns]
+    assert len(names) > 3 and all(f"`{n}`" in order for n in names), order
     hist = items.history(g.store, "map_join", jid)
     assert len(hist) >= 3
+
+
+def test_the_row_kept_for_a_key_does_not_depend_on_the_order_rows_arrive_in():
+    """Two address rows for one customer that changed at the same moment: Spark kept whichever it met first,
+    so the city a customer was joined to could be another one on the next run (D-196)."""
+    spark = get_spark()
+    t = dt.datetime(2026, 1, 5, 9, 30)
+    rows = [
+        ("C1", t, "Boston", 2, ["b"], {"k": 1}),
+        ("C1", t, "Austin", 9, ["a"], {"k": 2}),  # same customer and time: the first by CITY is kept
+        ("C1", t - dt.timedelta(days=1), "Aaa", 0, [], {}),  # older, so never kept
+        ("C2", t, "Denver", 1, ["x"], {"k": 1}),
+        ("C2", t, "Denver", 1, ["x"], {"k": 0}),  # only the map differs, which Spark sorts as text
+        ("C3", None, "Erie", 5, None, None),
+        ("C3", None, None, 7, None, None),  # no time on either: a missing city comes first
+    ]
+    ddl = "CUST_NO STRING, CHG_TS TIMESTAMP, CITY STRING, N INT, TAGS ARRAY<STRING>, ATTRS MAP<STRING,INT>"
+    kept = {}
+    try:
+        for view, ordered in (("gaia_tie_a", rows), ("gaia_tie_b", rows[::-1])):
+            df = spark.createDataFrame(ordered, ddl).coalesce(1)
+            df.createOrReplaceTempView(view)
+            cols = [ColumnSchema(name=f.name, data_type=f.dataType.simpleString()) for f in df.schema]
+            one = one_row_per_key(view, ["CUST_NO"], "CHG_TS", cols)
+            got = spark.sql(f"SELECT * FROM {one} AS a ORDER BY CUST_NO").collect()
+            kept[view] = [(r.CUST_NO, r.CITY, r.N, r.ATTRS) for r in got]
+    finally:
+        for view in ("gaia_tie_a", "gaia_tie_b"):
+            spark.catalog.dropTempView(view)
+    assert kept["gaia_tie_a"] == kept["gaia_tie_b"]
+    assert kept["gaia_tie_a"] == [
+        ("C1", "Austin", 9, {"k": 2}),
+        ("C2", "Denver", 1, {"k": 0}),
+        ("C3", None, 7, None),
+    ]
 
 
 def test_bad_filter_is_explained(jg):

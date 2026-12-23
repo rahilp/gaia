@@ -21,7 +21,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetModel, sql_type
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
-from gaia.services import business_rules, items
+from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping import reconcile, refdata
@@ -111,6 +111,14 @@ def is_code_fix(mapping: dict[str, Any]) -> bool:
     )
 
 
+def _row_wise(sql: str) -> bool:
+    """Whether a checked expression can also stand in the ORDER BY that picks one row for a key."""
+    try:
+        return sqlsafe.row_wise(sqlsafe.parse_one(sql))
+    except sqlsafe.UnsafeSQL:
+        return False
+
+
 def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
     """Current rows of this branch: its own branch id, or none for a one-branch project."""
     branch = project.item_prefix if project.branch else None
@@ -165,6 +173,7 @@ def branch_plan(
     warnings: list[str] = []
     driving = None
     raw: dict[str, str] = {}
+    reads: list[str] = []  # the target columns built from a source row's own columns, in the model's order
     for c in model.columns:
         m = maps.get(c.name.lower())
         if c.name.lower() in agg_exprs:
@@ -199,6 +208,8 @@ def branch_plan(
         rtype = str(val.get("result_type") or "")
         exprs[c.name] = q if rtype == c.type else f"CAST({q} AS {sql_type(c.type)})"
         raw[c.name] = q
+        if aliases_used and _row_wise(q):
+            reads.append(c.name)
         used |= {alias_asset[a] for a in aliases_used}
         if c.business_key and driving is None:
             refs = items.loads(m["source_refs_json"], [])
@@ -293,11 +304,16 @@ def branch_plan(
         )
     order: str | None = None
     if dedupe:
+        # The newest row for a key, then the first by everything the target row holds: two source rows that
+        # tie on the first part would otherwise be kept in turn, a different one on another run.
         order = f"{colref(aliases[driving], ts)} DESC" if ts else ", ".join(exprs[k] for k in keys)
+        order += "".join(f", {exprs[c]}" for c in reads if c not in keys)
         sel.append(
             (
                 f"ROW_NUMBER() OVER (PARTITION BY {', '.join(exprs[k] for k in keys)} ORDER BY {order}) AS {RN}",
-                "one row per business key",
+                "one row per business key: "
+                + ("the newest, then " if ts else "")
+                + "the first by every column",
             )
         )
     for i, (expr_sql, note) in enumerate(sel):

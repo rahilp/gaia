@@ -140,3 +140,10 @@ _AGGREGATES = """
 """
 
 AGGREGATES = frozenset(_AGGREGATES.split())
+
+# The built-ins that make several rows of one (Spark's group of generators, JSON_TUPLE and the two only
+# Databricks has), and the time windows, which do the same or need a GROUP BY.
+MANY_ROWS = frozenset(
+    "explode explode_outer inline inline_outer json_tuple posexplode posexplode_outer session_window stack "  # noqa: SIM905
+    "variant_explode variant_explode_outer window window_time".split()
+)

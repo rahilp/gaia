@@ -22,7 +22,7 @@ from sqlglot import exp
 from sqlglot.tokens import Token, TokenType
 
 from gaia.services import sqlread
-from gaia.services.sql_builtins import AGGREGATES, BUILTINS
+from gaia.services.sql_builtins import AGGREGATES, BUILTINS, MANY_ROWS
 
 # Built-in functions that do more than compute on their arguments: they read secrets, call a model or a URL,
 # run JVM code, read or write files, streams, logs or another system, resolve a name at run time, or stop the
@@ -515,6 +515,14 @@ def same_named_column(tree: exp.Expr, columns: Iterable[str]) -> str | None:
 def has_aggregate(tree: exp.Expr) -> bool:
     """Whether ``tree`` calls a built-in that makes one value of many rows (SUM, COUNT, AVG ...)."""
     return any(call.name.lower() in AGGREGATES for call in tree.find_all(exp.Anonymous))
+
+
+def row_wise(tree: exp.Expr) -> bool:
+    """Whether ``tree`` gives each row one value from that row alone: no aggregate, no OVER and no function
+    that makes several rows of one. Only such an expression can also stand in another ORDER BY."""
+    if tree.find(exp.Window) is not None:
+        return False
+    return not any(call.name.lower() in AGGREGATES | MANY_ROWS for call in tree.find_all(exp.Anonymous))
 
 
 def _column_lists(tree: exp.Expr) -> frozenset[str]:

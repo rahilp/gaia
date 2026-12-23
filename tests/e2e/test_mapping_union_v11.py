@@ -135,6 +135,43 @@ def test_union_has_no_duplicate_keys_and_reconciles(ug):
     assert got[0]["customer_name"] == clash["CUST_NM"]
 
 
+def test_a_customer_one_system_holds_twice_gets_the_same_values_on_every_run(ug):
+    """Two erp rows for one customer number, changed at the same moment, with two names: the system order
+    alone left Spark to take whichever it met first (D-196)."""
+    from pyspark.sql import functions as F
+
+    from gaia.adapters.local.engine import get_spark
+
+    g, _, project = ug
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list)
+    picks = [ln for ln in plan.select_sql.splitlines() if "first_value(" in ln]
+    # within a system the newer row, then the first by every column of the target
+    assert len(picks) == 3 and all(
+        "_gaia_ts DESC NULLS LAST, `customer_name`, `region`, `email` ROWS" in ln for ln in picks
+    )
+    spark = get_spark()
+    cust = "`erp`.`cust`"
+    assert f"{cust} AS " in plan.select_sql
+    rows = spark.sql(f"SELECT * FROM {cust}")
+    twins = spark.sql(f"SELECT * FROM {cust} ORDER BY CUST_NO LIMIT 20").withColumn(
+        "CUST_NM", F.concat(F.lit("!"), F.col("CUST_NM"))
+    )
+    got = {}
+    try:
+        for view, df in (("gaia_tie_a", rows.unionByName(twins)), ("gaia_tie_b", twins.unionByName(rows))):
+            df.coalesce(1).createOrReplaceTempView(view)
+            sql = plan.select_sql.replace(f"{cust} AS ", f"{view} AS ")
+            got[view] = [
+                tuple(r) for r in spark.sql(f"SELECT * FROM ({sql}) t ORDER BY customer_key").collect()
+            ]
+    finally:
+        for view in ("gaia_tie_a", "gaia_tie_b"):
+            spark.catalog.dropTempView(view)
+    assert got["gaia_tie_a"] == got["gaia_tie_b"]
+    assert sum(str(r[1]).startswith("!") for r in got["gaia_tie_a"]) == 20  # "!" sorts before any letter
+
+
 def test_most_recent_strategy_orders_by_change_time(ug):
     g, rs, project = ug
     pid = f"{project.project_id}:region"

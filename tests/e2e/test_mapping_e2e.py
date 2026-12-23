@@ -143,6 +143,45 @@ def test_validation_report_checks_rows_keys_and_types(mg) -> None:
     assert order["row_count"]["target_rows"] == 8000  # the 40 duplicate transactions collapse
 
 
+def test_the_order_kept_for_a_transaction_does_not_depend_on_the_order_rows_arrive_in(mg) -> None:
+    """A transaction loaded twice at the same moment with two amounts: Spark kept whichever row it met first,
+    so the target, and the check that compares it with the source, could differ from run to run (D-196)."""
+    from pyspark.sql import functions as F
+
+    from gaia.adapters.local.engine import get_spark
+    from gaia.services.mapping.codegen import build_plan
+    from gaia.services.mapping.project import load_project
+
+    plan = build_plan(mg, load_project(mg, "crunchy_order"))
+    assert not isinstance(plan, list), plan
+    rank = next(ln for ln in plan.select_sql.splitlines() if "ROW_NUMBER()" in ln)
+    order = rank.split("ORDER BY ", 1)[1].split(") AS _gaia_rn", 1)[0]
+    # the newest load, then every other column of the target row in the model's order
+    assert order == (
+        "txn_hdr.LOAD_TS DESC, txn_hdr.MBR_ID, txn_hdr.C_O_D, txn_hdr.SHP_DT, txn_hdr.AMT, "
+        "COALESCE(txn_hdr.RFND_AMT, 0), loc.LOC_NM, loc.REGION"
+    )
+    assert "the newest, then the first by every column" in rank
+    assert order in plan.reconcile["source_sql"]  # the source side of the comparison keeps the same row
+
+    spark = get_spark()
+    hdr = mg.engine.table_name(AssetRef.parse("gaia_demo.pos.txn_hdr"))
+    assert f"{hdr} AS " in plan.select_sql
+    rows = spark.sql(f"SELECT * FROM {hdr}")
+    twins = spark.sql(f"SELECT * FROM {hdr} ORDER BY TXN_ID LIMIT 25").withColumn("AMT", F.col("AMT") + 1)
+    kept = {}
+    try:
+        for view, df in (("gaia_tie_a", rows.unionByName(twins)), ("gaia_tie_b", twins.unionByName(rows))):
+            df.coalesce(1).createOrReplaceTempView(view)
+            sql = plan.select_sql.replace(f"{hdr} AS ", f"{view} AS ")
+            got = spark.sql(f"SELECT * FROM ({sql}) t ORDER BY order_id").collect()
+            kept[view] = [tuple(r) for r in got]
+    finally:
+        for view in ("gaia_tie_a", "gaia_tie_b"):
+            spark.catalog.dropTempView(view)
+    assert len(kept["gaia_tie_a"]) == 8000 and kept["gaia_tie_a"] == kept["gaia_tie_b"]
+
+
 def test_approval_writes_target_flows_meanings_and_target_rules_pass(mg) -> None:
     rv = review(mg)
     for a in current(mg, "gaia_map_artifacts"):

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from sqlglot import exp
 
-from gaia.domain.assets import AssetRef
+from gaia.domain.assets import AssetRef, ColumnSchema
 from gaia.services import sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
@@ -74,6 +75,42 @@ def checked(sql: str, what: str) -> str:
     return sqlsafe.render(tree)
 
 
+# Types Spark can sort by as they are, and types it can only sort by as text (a map, and what may hold one).
+_SORTS = frozenset(
+    "string char varchar tinyint byte smallint short int integer bigint long float real double decimal dec "  # noqa: SIM905
+    "numeric date timestamp timestamp_ntz timestamp_ltz boolean binary".split()
+)
+_SORTS_AS_TEXT = frozenset({"array", "struct", "map", "variant"})
+
+
+def tie_break(columns: Iterable[ColumnSchema]) -> str:
+    """The end of an ORDER BY that picks one row among several: every column of the table, so two rows that
+    tie on what comes before are told apart by what they hold, and the same row is picked on every run. Rows
+    that still tie are the same row twice. Starts with a comma, or is empty for no columns."""
+    by = []
+    for c in columns:
+        kind = re.split(r"[^a-z_]", c.data_type.strip().lower(), maxsplit=1)[0]
+        if kind in _SORTS:
+            by.append(_q(c.name))
+        elif kind in _SORTS_AS_TEXT:
+            by.append(f"CAST({_q(c.name)} AS STRING)")
+    return "".join(f", {x}" for x in by)
+
+
+def one_row_per_key(table: str, keys: list[str], newest: str | None, columns: Iterable[ColumnSchema]) -> str:
+    """``table`` with one row for each value of its key columns: the one with the greatest ``newest`` if a
+    column is named, and among rows that tie the first by every column (``tie_break``). Without that last
+    part Spark may keep another row each time the join runs."""
+    part = ", ".join(_q(k) for k in keys) or "1"
+    first = f"{_q(newest)} DESC NULLS LAST, " if newest else ""
+    named = {k.lower() for k in [*keys, newest or ""]}
+    rest = tie_break(c for c in columns if c.name.lower() not in named)
+    return (
+        f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} "
+        f"ORDER BY {first}{part}{rest}) AS _gaia_rn FROM {table}) WHERE _gaia_rn = 1)"
+    )
+
+
 def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> list[dict[str, Any]]:
     """The joins needed to reach every asset in ``needed`` from ``driving``, in a valid order."""
     by_right = {str(j["right_asset"]).lower(): j for j in joins}
@@ -113,13 +150,10 @@ def from_clause(
         t = g.engine.table_name(AssetRef.parse(str(j["right_asset"])))
         jt = "LEFT JOIN" if j["join_type"] == "left" else "INNER JOIN"
         if applied_fix(j) == "dedupe":
-            part = ", ".join(_q(str(rc)) for _, rc in json.loads(j.get("keys_json") or "[]")) or "1"
+            keys = [str(rc) for _, rc in json.loads(j.get("keys_json") or "[]")]
             by = _fix(j).get("order_by")
-            newest = f"{_q(str(by))} DESC NULLS LAST, " if by else ""
-            t = (
-                f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {newest}{part}) AS _gaia_rn "
-                f"FROM {t}) WHERE _gaia_rn = 1)"
-            )
+            schema = g.collector.describe(AssetRef.parse(str(j["right_asset"])))
+            t = one_row_per_key(t, keys, str(by) if by else None, schema.columns)
         on = checked(str(j["condition_sql"]), "join condition")
         if j.get("join_filter_sql"):
             on += f" AND ({checked(str(j['join_filter_sql']), 'join filter')})"
