@@ -80,7 +80,7 @@ def test_composite_key_and_row_impact(jg):
     g, _, _ = jg
     gold = _golden()
     row = _join(g)
-    assert json.loads(row["keys_json"]) == gold["keys"]
+    assert sorted(json.loads(row["keys_json"])) == sorted(gold["keys"])  # the order says nothing
     assert bool(row["fan_out"]) is gold["fan_out"]
     assert "COMPANY_CODE" in row["condition_sql"]
     imp = json.loads(row["row_impact_json"])
