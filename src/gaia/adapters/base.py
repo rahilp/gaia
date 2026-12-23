@@ -211,6 +211,11 @@ class Runtime(Protocol):
 
     def current_principal(self) -> str: ...
 
+    def last_run(self, job_name: str) -> dict[str, Any] | None:
+        """The job's run that is going, or else its newest: run_id, state (queued, running, done or failed),
+        started_at and detail. None when unknown."""
+        ...
+
     def trigger_job(
         self, job_name: str, params: dict[str, str] | None = None, *, strict: bool = False
     ) -> str | None: ...

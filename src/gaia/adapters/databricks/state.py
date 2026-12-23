@@ -250,6 +250,11 @@ class DeltaStateStore:
                 self._exists.add(key)
         return found
 
+    def forget_tables(self) -> None:
+        """Look again at which tables exist: a demo reset replaced them while this process was running."""
+        with self._lock:
+            self._exists.clear()
+
     def ensure_schema(self) -> None:
         self.runner.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(self.catalog, self.schema)}")
 
