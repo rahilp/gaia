@@ -15,7 +15,7 @@ from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
 from gaia.ui.layout import button_row
 from gaia.ui.model import DONE, MATCH_JOB, WAITING, AppModel
-from gaia.ui.steps import job_panel, lines, meta, nothing, text, title, totals
+from gaia.ui.steps import job_panel, meta, nothing, text, title, totals
 
 e = html.escape
 
@@ -65,9 +65,12 @@ def page() -> None:
         "tracks, and drafts rules to match them. It tries every rule on your data first.",
         "Look now",
         "Nothing is written until someone approves the rules.",
+        params={"force": "true"},  # someone who asks wants another look, also when no table changed
     )
     _sets(m, seen["sets"])
     _rest(m, seen)
+    if not m.read_only() and m.can_run_jobs() and len(tables := m.match_tables()) > 1:
+        _missed(m, tables)
 
 
 def detail(m: AppModel, set_id: str) -> None:
@@ -102,10 +105,11 @@ def _sets(m: AppModel, sets: list[dict[str, Any]]) -> None:
         if not sets:
             nothing("matchsets", "Nothing yet. What Gaia finds shows here with the rules it suggests.")
             return
-        st.markdown(
-            '<div class="rowk"><div>What</div><div>Systems</div><div>Found</div><div>Status</div></div>',
-            unsafe_allow_html=True,
-        )
+        with st.container(key="thead_matchsets"):
+            st.markdown(
+                '<div class="rowk"><div>What</div><div>Systems</div><div>Found</div><div>Status</div></div>',
+                unsafe_allow_html=True,
+            )
         for s in sets:
             row, sid = s["row"], str(s["row"]["set_id"])
             ask = f"<br>{s['open']:,} for a person to decide" if s["open"] else ""
@@ -143,6 +147,18 @@ def _rest(m: AppModel, seen: dict[str, Any]) -> None:
                     _run_for(m, str(t["thing_id"]), f"Draft rules for {t['name']}")
 
 
+def _missed(m: AppModel, tables: list[str]) -> None:
+    with st.expander("Did Gaia miss something?"):
+        text("Say what it is and which tables have it. Gaia drafts the rules and tries them on your data.")
+        name = st.text_input("What is it?", key="madd_name", placeholder="What your business calls them")
+        about = st.text_input("In one sentence (optional)", key="madd_about")
+        picked = st.multiselect("Tables that have it", tables, format_func=ui._short, key="madd_tables")
+        if st.button("Draft rules", key="madd_go", disabled=not name.strip() or len(picked) < 2):
+            tid = ui._guard(m.add_match, name, about, picked)
+            if tid is not None:
+                _run_for(m, tid, f"Draft rules for {name.strip()}")
+
+
 def _run_for(m: AppModel, target: str, label: str) -> None:
     run = ui._guard(lambda: (m.start_job(MATCH_JOB, {"project": target}, again=True),))
     if run is not None:
@@ -163,12 +179,12 @@ def _detail(m: AppModel, s: dict[str, Any]) -> None:
     if g := checks.get("groups"):
         totals(
             [
-                ("In more than one system", g["across"], "match"),
+                ("In more than one system", g["across"], "thing"),
                 ("For a person to decide", s["open"], "pair"),
                 ("Most records in one match", g["largest"], "record"),
             ]
         )
-    left, side = st.columns([2.35, 1], gap="medium")
+    left, side = st.columns([2, 1], gap="medium")
     with side.container(key="panel_side"):
         _decision(m, s, ro)
     with left:
@@ -237,7 +253,9 @@ def _decision(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         job_status.busy_note(job)
         return
     if s["in_use"] is not None and target:
-        text(f"The matches are in {mono(target)}.")
+        text(
+            f"{'The matches are in' if row.get('written_at') else 'Gaia writes the matches to'} {mono(target)}."
+        )
         if row.get("written_at"):
             meta(f"Updated {e(ui._near(row['written_at']))}. {e(job_status.by_itself(m, MATCH_JOB))}")
         if s["undelivered"]:
@@ -408,7 +426,7 @@ def _pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         at_key = f"mat_{sid}_{which}"
         at = min(int(st.session_state.get(at_key, 0)), len(rows) - 1)
         p = rows[at] if which != "joined" else rows[::-1][at]
-        _pair(m, sid, p)
+        _pair(m, s, p)
         bar, end = button_row(f"mpair_{sid}", right=True)
         pid = str(p["pair_id"])
         if not ro and s["may"]:
@@ -436,13 +454,15 @@ def _answer(m: AppModel, pid: str, answer: str) -> None:
         st.rerun()
 
 
-def _pair(m: AppModel, sid: str, p: dict[str, Any]) -> None:
+def _pair(m: AppModel, s: dict[str, Any], p: dict[str, Any]) -> None:
     try:
-        d = m.match_pair_values(sid, str(p["pair_id"]))
+        d = m.match_pair_values(str(s["row"]["set_id"]), str(p["pair_id"]))
     except (KeyError, ValueError) as err:
         st.info(ui._err(err))
         return
-    lines([("Why Gaia asks" if p["kind"] == "ask" else "Joined by", str(p["reason"]))])
+    words = {r.label(): rule_words(r) for r in s["plan"].rules}
+    why = words.get(str(p["reason"]), str(p["reason"]))
+    text(f"{'Gaia asks because' if p['kind'] == 'ask' else 'Joined because'} {e(why)}.")
     withheld = d.get("withheld")
 
     def cell(f: dict[str, Any], side: str) -> str:
@@ -452,9 +472,9 @@ def _pair(m: AppModel, sid: str, p: dict[str, Any]) -> None:
     if not withheld:
         body.append(["Key", mono(d["keys"][0]), mono(d["keys"][1]), ""])
     for f in d["fields"]:
-        seen = ["", ""] if withheld else [cell(f, "left"), cell(f, "right")]
+        seen = [] if withheld else [cell(f, "left"), cell(f, "right")]
         body.append([e(f["name"]), *seen, chip(*VERDICT[f["verdict"]])])
     heads = [x or ui._short(a) for x, a in zip(d["systems"], d["assets"], strict=True)]
-    st.markdown(html_table(["", *heads, "They are"], body), unsafe_allow_html=True)
+    st.markdown(html_table(["", *([] if withheld else heads), "They are"], body), unsafe_allow_html=True)
     if withheld:
         meta(e(str(withheld)))

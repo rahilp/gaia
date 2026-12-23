@@ -1485,26 +1485,28 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
-        change, retire = st.tabs(["Change it", "Retire it"])
-        with change:
-            st.caption(
-                "Saving makes a new approved version and publishes it again. The old one stays in History."
-                + (
-                    " If you change the formula, someone else approves it first, and this one stays in use "
-                    "until then."
-                    if item_type == "kpi"
-                    else ""
+        # what has no fields to edit here is changed in its own place, so only retiring is left
+        change, retire = st.tabs(["Change it", "Retire it"]) if editable else (None, st.container())
+        if change is not None:
+            with change:
+                st.caption(
+                    "Saving makes a new approved version and publishes it again. The old one stays in History."
+                    + (
+                        " If you change the formula, someone else approves it first, and this one stays in use "
+                        "until then."
+                        if item_type == "kpi"
+                        else ""
+                    )
                 )
-            )
-            edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
-            note = st.text_input("Why the change", key=f"chg_note_{item_id}")
-            if (
-                st.button("Save change", type="primary", disabled=not edits)
-                and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
-            ):
-                _formula_waits(saved)
-                _run().clear()
-                st.rerun()
+                edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
+                note = st.text_input("Why the change", key=f"chg_note_{item_id}")
+                if (
+                    st.button("Save change", type="primary", disabled=not edits)
+                    and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
+                ):
+                    _formula_waits(saved)
+                    _run().clear()
+                    st.rerun()
         with retire:
             st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
             reason = st.text_input("Why", key=f"ret_{item_id}")
@@ -2697,12 +2699,12 @@ def run_screen() -> None:
     page()
 
 
-def _start(m: Any, job: str, label: str) -> None:
+def _start(m: Any, job: str, label: str, params: dict[str, str] | None = None) -> None:
     from gaia.ui import job_status
 
     try:
         with st.spinner(f"Starting {label}…"):
-            run_id = m.start_job(job)
+            run_id = m.start_job(job, params) if params else m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
         st.error(_err(e))
         return

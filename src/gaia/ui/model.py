@@ -795,6 +795,7 @@ WRITE_ACTIONS = frozenset(
         "apply_dq_fix",
         "dismiss_dq_fix",
         "decide_match",
+        "add_match",
         "save_match_plan",
     }
 )
@@ -1381,7 +1382,7 @@ class AppModel:
                 "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
-                add(3, f"Decide {_n(s['open'], 'unclear match')} for {s['row']['name']}",
+                add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
                     "Gaia can't tell whether these are the same. Someone who knows them can.",
                     "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"])  # fmt: skip
 
@@ -1427,6 +1428,17 @@ class AppModel:
         from gaia.services.matching.paths import leaves
 
         return [p for p, _ in leaves(SchemaCache(self.g).columns(asset) or {})]
+
+    def match_tables(self) -> list[str]:
+        """The tables something Gaia missed may be in."""
+        from gaia.services.matching import draft
+
+        return [a for a in draft.tables_in_scope(self.g) if self.may_decide_match([a])]
+
+    def add_match(self, name: str, description: str, tables: list[str]) -> str:
+        from gaia.services.matching import draft
+
+        return draft.add_thing(self.g, self.review, self.actor, name, description, tables)
 
     def match_pairs(self, set_id: str, status: str | list[str]) -> list[Row]:
         from gaia.services.matching import sets

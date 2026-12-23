@@ -62,6 +62,8 @@
           "items": {
             "type": "string"
           },
+          "maxItems": 4,
+          "minItems": 1,
           "title": "Key Columns",
           "type": "array"
         },

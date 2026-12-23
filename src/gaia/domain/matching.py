@@ -11,7 +11,7 @@ import hashlib
 import json
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 Kind = Literal["id", "name", "email", "phone", "date", "number", "text"]
 Compare = Literal["exact", "similar"]
@@ -103,26 +103,31 @@ class MatchPlan(BaseModel):
 
 
 # --- what the model answers -------------------------------------------------------------------------------
-class ThingTable(BaseModel):
+class Tracks(BaseModel):
+    """The columns of a table that say which one of some thing a row is about, and what that thing is."""
+
+    columns: list[str] = Field(default_factory=list)  # asked first: the column leads to the thing
+    thing: str
+    one_row_each: bool = False  # the table is that system's own list of them
+
+
+class TableTracks(BaseModel):
     table: str
     system: str = ""
+    tracks: list[Tracks] = Field(default_factory=list)
 
 
 class Thing(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = ""
-    tables: list[ThingTable]
-
-    @field_validator("name")
-    @classmethod
-    def _tidy(cls, v: str) -> str:
-        return " ".join(v.split())
 
 
 class MatchThingsResponse(BaseModel):
-    """Output of prompt ``match_things.v1``."""
+    """Output of prompt ``match_things.v1``. The tables come first: each is looked at on its own, and Gaia
+    puts together the ones that track the same thing."""
 
-    KEEP_VALID: ClassVar[str] = "things"
+    KEEP_VALID: ClassVar[str] = "tables"
+    tables: list[TableTracks] = Field(default_factory=list)
     things: list[Thing] = Field(default_factory=list)
 
 
@@ -140,7 +145,7 @@ class DraftField(BaseModel):
 class DraftSource(BaseModel):
     table: str
     system: str = ""
-    key_columns: list[str]
+    key_columns: list[str] = Field(min_length=1, max_length=4)
 
 
 class MatchPlanResponse(BaseModel):

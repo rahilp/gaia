@@ -56,15 +56,17 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
                 sensitive(asset, x.row[0]) or bool(name_category([*x.row, *x.item][-1])) for x in steps
             )
 
-        def text(v: Any, cols: list[str], hide: Callable[[list[str]], bool] = hidden) -> str:
-            return str(mask_value(str(v), sensitive_column=hide(cols), privacy=g.cfg.privacy) or "")
+        def text(v: Any, hide: bool) -> str:
+            return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
 
         shown[side] = [(c, hidden([c])) for c in s.key]
-        keys.append(" / ".join(text(got[f"k{j}"], [k]) for j, k in enumerate(s.key)))
+        keys.append(" / ".join(text(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
         for j, f in enumerate(plan.fields):
             cols = f.columns.get(s.asset) or []
-            found = [text(v, cols) for v in got[f"f{j}"] or [] if v not in (None, "")]
+            # what the rules call an email or a phone number is one, whatever its column is named
+            contact = f.kind in ("email", "phone")
+            found = [text(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")]
             out["fields"][j][side] = found
-            shown[side] += [(c, hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
+            shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
         out[f"{side}_rows"] = n
     return {**out, "keys": keys, "shown": shown}

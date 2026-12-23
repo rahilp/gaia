@@ -531,7 +531,7 @@ Given messy sources and a target model (for example a clean `customer` or `order
 
 ### 10.6 Out of scope for v1 (planned v2)
 
-Entity resolution (matching duplicate customers or products across sources, with key crosswalks) and dbt model output. Survivorship moved into v1.1 as precedence rules (10.8 #6). Incremental loads, SCD history and deletes are built by the planned Pipelines module from what the mapping records (10.8 #10).
+dbt model output. Entity resolution (matching the same thing across sources, with key crosswalks) was planned here and is built (D-207, 10.9). Survivorship moved into v1.1 as precedence rules (10.8 #6). Incremental loads, SCD history and deletes are built by the planned Pipelines module from what the mapping records (10.8 #10).
 
 ### 10.7 Acceptance criteria (Mapping)
 
@@ -606,6 +606,15 @@ In v1, transformation logic lives inside each column mapping (`transform_expr` p
 6. **One rule, many uses:** changing the "active member" rule lists every mapping, KPI and quality check that uses it and regenerates them only after re-approval.
 7. **Export:** the mapping document export opens in Excel with one row per target column and sheets for joins, filters, precedence and business rules.
 8. **Reconciliation:** the validation report shows row counts, amount sums by month and a sample row comparison, and blocks approval when out of tolerance.
+
+### 10.9 Match records across systems (D-207)
+
+- **Any data.** No entity, column name, industry or language is assumed. A record is one distinct key in one table, so a thing can live in a master list, in transactions, or inside a struct or an array.
+- **Flow (`gaia-map-match`).** Prompt `match_things.v1` says, table by table, which columns identify what. Gaia groups the tables. For each thing in more than one table it counts shared values, and `match_plan.v1` drafts keys, shared fields and rules. Gaia checks the draft against the real schema, counts it on the data, and drops a rule whose pairs disagree on everything else.
+- **Rules.** `same` joins and must be exact. `ask` proposes a pair to a person. A person's answer wins over every rule.
+- **Review contract.** `gaia_match_sets` holds the rules (item type `match_set`). It takes a role on every source table, is never bulk-approved, and can't be approved before it is counted. Nothing is written before approval.
+- **Output.** One table per set: `match_id`, `source_system`, `source_table`, `source_key`, `records_matched`, `matched_by`, `record_id`, `updated_at`.
+- **Tables.** `gaia_match_things`, `gaia_match_sets`, `gaia_match_pairs`. No customer value is stored in them or sent to the model.
 
 ## 11. Module: Semantic Definitions (KPI library and column definitions)
 

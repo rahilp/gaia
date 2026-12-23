@@ -1,5 +1,30 @@
 {
   "$defs": {
+    "TableTracks": {
+      "properties": {
+        "system": {
+          "default": "",
+          "title": "System",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "tracks": {
+          "items": {
+            "$ref": "#/$defs/Tracks"
+          },
+          "title": "Tracks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "title": "TableTracks",
+      "type": "object"
+    },
     "Thing": {
       "properties": {
         "description": {
@@ -12,43 +37,50 @@
           "minLength": 1,
           "title": "Name",
           "type": "string"
-        },
-        "tables": {
-          "items": {
-            "$ref": "#/$defs/ThingTable"
-          },
-          "title": "Tables",
-          "type": "array"
         }
       },
       "required": [
-        "name",
-        "tables"
+        "name"
       ],
       "title": "Thing",
       "type": "object"
     },
-    "ThingTable": {
+    "Tracks": {
+      "description": "The columns of a table that say which one of some thing a row is about, and what that thing is.",
       "properties": {
-        "system": {
-          "default": "",
-          "title": "System",
-          "type": "string"
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
         },
-        "table": {
-          "title": "Table",
+        "one_row_each": {
+          "default": false,
+          "title": "One Row Each",
+          "type": "boolean"
+        },
+        "thing": {
+          "title": "Thing",
           "type": "string"
         }
       },
       "required": [
-        "table"
+        "thing"
       ],
-      "title": "ThingTable",
+      "title": "Tracks",
       "type": "object"
     }
   },
-  "description": "Output of prompt ``match_things.v1``.",
+  "description": "Output of prompt ``match_things.v1``. The tables come first: each is looked at on its own, and Gaia\nputs together the ones that track the same thing.",
   "properties": {
+    "tables": {
+      "items": {
+        "$ref": "#/$defs/TableTracks"
+      },
+      "title": "Tables",
+      "type": "array"
+    },
     "things": {
       "items": {
         "$ref": "#/$defs/Thing"

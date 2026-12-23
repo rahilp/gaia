@@ -18,14 +18,19 @@ def _noun(t: dict[str, Any]) -> str:
 
 def match_things(ctx: dict[str, Any]) -> dict[str, Any]:
     known = {_singular(str(n)): str(n) for n in ctx.get("things_so_far") or []}
-    by: dict[str, list[dict[str, str]]] = {}
-    for t in ctx["tables"]:
-        by.setdefault(_noun(t), []).append({"table": t["table"], "system": t["table"].split(".")[1]})
+    names = {t["table"]: known.get(_noun(t), f"{_noun(t)}s") for t in ctx["tables"]}
     return {
+        "tables": [
+            {
+                "table": t["table"],
+                "system": t["table"].split(".")[1],
+                "tracks": [{"thing": names[t["table"]], "columns": [], "one_row_each": True}],
+            }
+            for t in ctx["tables"]
+        ],
         "things": [
-            {"name": known.get(n, f"{n}s"), "description": f"Every {n} the company knows.", "tables": tables}
-            for n, tables in by.items()
-        ]
+            {"name": n, "description": f"Every {n} the company knows."} for n in sorted(set(names.values()))
+        ],
     }
 
 
@@ -38,7 +43,7 @@ def match_plan(ctx: dict[str, Any]) -> dict[str, Any]:
     for aid, t in tables.items():
         ids = [c for c in t["columns"] if c.get("kind") == "identifier"]
         best = max(ids or t["columns"], key=lambda c: float(c.get("own_value_share") or 0))
-        key = list(t.get("key") or []) or [best["column"]]
+        key = list(t.get("declared_key") or []) or [best["column"]]
         sources.append({"table": aid, "system": t.get("system") or "", "key_columns": key[:4]})
     fields: list[dict[str, Any]] = []
     used: set[tuple[str, str]] = set()

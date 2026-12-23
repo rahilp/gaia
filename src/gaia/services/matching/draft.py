@@ -28,11 +28,11 @@ from gaia.domain.matching import (
     MatchThingsResponse,
     RulePart,
 )
-from gaia.domain.review import route_proposal
+from gaia.domain.review import Actor, route_proposal
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
-from gaia.services import items
+from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache
 from gaia.services.history import profile_evidence
@@ -43,6 +43,7 @@ from gaia.services.matching.check import AGREE_SAMPLE, ENOUGH, NotMatchable, agr
 from gaia.services.matching.paths import BadPath, dotted, leaves, resolve
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
+from gaia.services.review import ReviewService
 
 log = logging.getLogger(__name__)
 
@@ -129,25 +130,40 @@ def inputs_hash(schemas: SchemaCache, aids: list[str]) -> str:
 
 
 def find_things(g: Gaia, gateway: Gateway, aids: list[str], schemas: SchemaCache) -> list[dict[str, Any]]:
-    """[{name, description, tables: [{table, system}]}] over every table, asked in chunks. Tables of one
+    """[{name, description, tables: [{table, system, by, list}]}] over every table, asked in chunks. Tables of one
     schema stay together; names found so far are offered again so that chunks agree."""
     found: dict[str, dict[str, Any]] = {}
     real = {a.lower(): a for a in aids}
     for i in range(0, len(aids), CHUNK):
         chunk = aids[i : i + CHUNK]
         prompt = render(THINGS, things_context(g, schemas, chunk, [t["name"] for t in found.values()]))
-        for t in gateway.complete_json(THINGS, prompt, MatchThingsResponse).things:
-            entry = found.setdefault(
-                t.name.casefold(), {"name": t.name, "description": t.description, "tables": []}
-            )
-            have = {x["table"] for x in entry["tables"]}
-            for x in t.tables:
-                aid = real.get(x.table.replace("`", "").strip().lower())
-                if aid and aid not in have:
-                    have.add(aid)
-                    system = " ".join(x.system.split()) or AssetRef.parse(aid).schema_
-                    entry["tables"].append({"table": aid, "system": system[:60]})
-    return [t for t in found.values() if t["tables"]]
+        resp = gateway.complete_json(THINGS, prompt, MatchThingsResponse)
+        says = {" ".join(t.name.split()).casefold(): t.description for t in resp.things}
+        for t in resp.tables:
+            aid = real.get(t.table.replace("`", "").strip().lower())
+            for x in t.tracks if aid else []:
+                name = " ".join(x.thing.split())[:80]
+                if not name:
+                    continue
+                entry = found.setdefault(name.casefold(), {"name": name, "description": "", "tables": []})
+                entry["description"] = entry["description"] or says.get(name.casefold(), "")
+                if aid in {y["table"] for y in entry["tables"]}:
+                    continue
+                system = " ".join(t.system.split()) or AssetRef.parse(str(aid)).schema_
+                entry["tables"].append(
+                    {"table": aid, "system": system[:60], "by": x.columns[:4], "list": x.one_row_each}
+                )
+    for entry in found.values():
+        entry["tables"] = _lists_first(entry["tables"])
+    return list(found.values())
+
+
+def _lists_first(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A system's own list of a thing is enough: its orders and events use the same ids. The rest of its
+    tables only count when it has no such list."""
+    lists = {t["system"].casefold() for t in tables if t["list"]}
+    kept = [t for t in tables if t["list"] or t["system"].casefold() not in lists]
+    return sorted(kept, key=lambda t: not t["list"])
 
 
 # --- which columns hold the same values -------------------------------------------------------------------
@@ -213,7 +229,17 @@ def shared_values(g: Gaia, aids: list[str], schemas: SchemaCache) -> list[dict[s
         for r in found
         if int(r["shared"]) / min(int(r["ln"]), int(r["rn"])) >= 0.02
     ]
-    out.sort(key=lambda r: (-r["shared"] / min(r["values_a"], r["values_b"]), -r["shared"]))
+    # Values in common say most where they tell records apart: a flag or a time zone is in every table.
+    most: dict[str, int] = {}
+    for r in out:
+        for s in "ab":
+            most[r[f"table_{s}"]] = max(most.get(r[f"table_{s}"], 1), r[f"values_{s}"])
+
+    def telling(r: dict[str, Any]) -> float:
+        own = (r["values_a"] / most[r["table_a"]]) * (r["values_b"] / most[r["table_b"]])
+        return float(r["shared"] / min(r["values_a"], r["values_b"]) * own**0.5)
+
+    out.sort(key=lambda r: (-telling(r), -r["shared"]))
     return out[:60]
 
 
@@ -245,7 +271,12 @@ def plan_context(g: Gaia, thing: dict[str, Any], schemas: SchemaCache) -> dict[s
             keys = list(g.collector.primary_key(AssetRef.parse(aid)))
         except Exception:  # a hint only
             keys = []
-        tables.append({**_table_facts(g, aid), "system": t["system"], "key": keys, "columns": cols})
+        facts = {**_table_facts(g, aid), "system": t["system"]}
+        if t.get("by"):
+            facts["identified_by"] = t["by"]
+        if keys:
+            facts["declared_key"] = keys
+        tables.append({**facts, "columns": cols})
     return {
         "thing": thing["name"],
         "about": thing["description"],
@@ -277,7 +308,7 @@ def build_plan(resp: MatchPlanResponse, thing: dict[str, Any], schemas: SchemaCa
         if aid is None or any(x.asset == aid for x in sources):
             continue
         key = [real(aid, k) for k in s.key_columns]
-        if key and len(key) <= 4 and all(key):
+        if all(key):
             said = " ".join(s.system.split())[:60] or systems[aid.lower()][1]
             sources.append(MatchSource(asset=aid, system=said, key=[str(k) for k in key]))
     have = {s.asset for s in sources}
@@ -428,8 +459,8 @@ def draft_set(
 ) -> tuple[str, str, Row | None]:
     """Draft, trim and count the rules for one thing. Returns (outcome, reason in plain words, the set)."""
     if len(thing["tables"]) < 2:
-        only = thing["tables"][0]["table"]
-        return ONE_TABLE, f"Only {only} lists them, so there is nothing to match.", None
+        only = thing["tables"][0]
+        return ONE_TABLE, f"Only one system has them ({only['table']}), so there is nothing to match.", None
     more = len(thing["tables"]) - MAX_TABLES
     use = {**thing, "tables": thing["tables"][:MAX_TABLES]}
     aids = [t["table"] for t in use["tables"]]
@@ -538,13 +569,16 @@ def _settle(
 
 
 # --- the run ----------------------------------------------------------------------------------------------
-def _known(rows: list[Row], thing: dict[str, Any]) -> Row | None:
-    """The row this thing had before: the same name, or mostly the same tables under another name."""
+def _known(rows: list[Row], thing: dict[str, Any], names: set[str]) -> Row | None:
+    """The row this thing had before: the same name, or mostly the same tables under a name that is gone now.
+    One table can list several things, so the same tables alone don't make two things one."""
     now = {t["table"].lower() for t in thing["tables"]}
     by_name = next((r for r in rows if str(r["name"]).casefold() == thing["name"].casefold()), None)
     if by_name:
         return by_name
     for r in rows:
+        if r.get("added_by") or str(r["name"]).casefold() in names:
+            continue
         was = {t["table"].lower() for t in items.loads(r["tables_json"], [])}
         if len(now) > 1 and len(now & was) / len(now | was) > 0.5:
             return r
@@ -577,8 +611,9 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
         _keep(g, None, _nothing(stamp))
     seen: set[str] = set()
     fresh: list[Row] = []
+    names = {t["name"].casefold() for t in found}
     for t in found:
-        old = _known([r for r in before if r["thing_id"] not in seen], t)
+        old = _known([r for r in before if r["thing_id"] not in seen], t, names)
         row: Row = {
             "thing_id": old["thing_id"] if old else items.new_id(),
             "name": old["name"] if old and old.get("set_id") else t["name"],
@@ -588,8 +623,13 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
             "reason": old["reason"] if old else "",
             "set_id": old["set_id"] if old else None,
             "inputs_hash": stamp,
+            "added_by": old["added_by"] if old else None,
             "updated_at": items.now(),
         }
+        if old and old["added_by"]:  # a person said what this is and where it is
+            seen.add(str(old["thing_id"]))
+            g.store.update(sets.THINGS, {"inputs_hash": stamp}, {"thing_id": old["thing_id"]})
+            continue
         seen.add(str(row["thing_id"]))
         was = {x["table"].lower() for x in items.loads(old["tables_json"], [])} if old else set()
         new = {x["table"].lower() for x in t["tables"]} - was
@@ -604,15 +644,15 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
         _keep(g, old, row)
     for r in before:  # what the tables no longer show; its rules stay, because people may have approved them
         if r["thing_id"] not in seen:
-            if r.get("set_id"):
+            if r.get("set_id") or r.get("added_by"):
                 g.store.update(sets.THINGS, {"inputs_hash": stamp}, {"thing_id": r["thing_id"]})
             else:
                 g.store.delete(sets.THINGS, {"thing_id": r["thing_id"]})
     if not found:
         return
     stats.things = len(found)
-    # the ones most tables share first; one-table things cost nothing to settle
-    fresh.sort(key=lambda r: -len(items.loads(r["tables_json"], [])))
+    # the ones most systems share first; one-table things cost nothing to settle
+    fresh.sort(key=_spread, reverse=True)
     drafted = 0
     for r in fresh:
         several = len(items.loads(r["tables_json"], [])) > 1
@@ -621,6 +661,11 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
             continue
         drafted += several
         draft_thing(g, gateway, r, stats, schemas)
+
+
+def _spread(row: Row) -> tuple[int, int]:
+    tables = items.loads(row["tables_json"], [])
+    return len({t["system"].casefold() for t in tables}), len(tables)
 
 
 def _nothing(stamp: str) -> Row:
@@ -633,8 +678,63 @@ def _nothing(stamp: str) -> Row:
         "reason": "",
         "set_id": None,
         "inputs_hash": stamp,
+        "added_by": None,
         "updated_at": items.now(),
     }
+
+
+def add_thing(
+    g: Gaia, review: ReviewService, actor: Actor, name: str, description: str, tables: list[str]
+) -> str:
+    """Something Gaia missed: a person names it and says where it is. Gaia drafts its rules next. Returns its id."""
+    name = " ".join(name.split())[:80]
+    known = {a.lower(): a for a in tables_in_scope(g)}
+    aids = [known[t.lower()] for t in dict.fromkeys(tables) if t.lower() in known]
+    if not name:
+        raise ValueError("Give it a name, such as what one row in your list of them is.")
+    if len(aids) < 2:
+        raise ValueError("Choose at least two tables that have it.")
+    if len(aids) > MAX_TABLES:
+        raise ValueError(f"Choose at most {MAX_TABLES} tables.")
+    if not sets.may_decide(review, actor, aids):
+        raise access.deny(
+            g.store,
+            actor,
+            action="add_match_thing",
+            required="owner or engineer",
+            message="Adding something to match takes the owner or engineer role on every table in it.",
+            entity_type=sets.ITEM,
+            entity_id=name,
+        )
+    before = g.store.select(sets.THINGS)
+    old = next((r for r in before if str(r["name"]).casefold() == name.casefold()), None)
+    if old and old.get("set_id"):
+        raise ValueError(f"Gaia matches {old['name']} already. Open it to change its tables or rules.")
+    row: Row = {
+        "thing_id": old["thing_id"] if old else items.new_id(),
+        "name": name,
+        "description": " ".join(description.split())[:500],
+        "tables_json": items.dumps([{"table": a, "system": AssetRef.parse(a).schema_} for a in aids]),
+        "outcome": LATER,
+        "reason": "Gaia drafts these rules next.",
+        "set_id": None,
+        "inputs_hash": before[0]["inputs_hash"] if before else "",
+        "added_by": actor.name,
+        "updated_at": items.now(),
+    }
+    items.logged_change(
+        g.store,
+        lambda: _keep(g, old, row),
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        entity_type=sets.ITEM,
+        entity_id=str(row["thing_id"]),
+        action="add_match_thing",
+        before=None,
+        after={"name": name, "tables": aids},
+        undo=lambda: g.store.delete(sets.THINGS, {"thing_id": row["thing_id"]}),
+    )
+    return str(row["thing_id"])
 
 
 def _keep(g: Gaia, old: Row | None, row: Row) -> None:

@@ -2,7 +2,7 @@
 -- Matching the same thing across systems (D-207). Additive only.
 CREATE TABLE IF NOT EXISTS gaia_match_things (
   thing_id TEXT, name TEXT, description TEXT, tables_json TEXT, outcome TEXT, reason TEXT,
-  set_id TEXT, inputs_hash TEXT, updated_at TEXT);
+  set_id TEXT, inputs_hash TEXT, added_by TEXT, updated_at TEXT);
 
 CREATE TABLE IF NOT EXISTS gaia_match_sets (
   set_id TEXT, thing_id TEXT, asset_id TEXT, name TEXT, description TEXT,

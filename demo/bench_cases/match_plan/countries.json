@@ -1,0 +1,1115 @@
+{
+ "purpose": "match_plan",
+ "source": "public data Gaia was not built around (nycflights13, OpenFlights, mledoze/countries, Our World in Data, Johns Hopkins)",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "iso_code",
+   "cca3",
+   "Country/Region"
+  ],
+  "grounded": [
+   "table",
+   "key_columns"
+  ],
+  "note": "The ISO code joins two tables; the third only has a name. A country is keyed by its code or name, never by year."
+ },
+ "context": {
+  "thing": "countries",
+  "about": "",
+  "tables": [
+   {
+    "table": "unseen.world.countries",
+    "called": null,
+    "about": null,
+    "rows": null,
+    "system": "world",
+    "identified_by": [
+     "cca3"
+    ],
+    "columns": [
+     {
+      "column": "altSpellings",
+      "type": "array<string>"
+     },
+     {
+      "column": "area",
+      "type": "double"
+     },
+     {
+      "column": "borders",
+      "type": "array<string>"
+     },
+     {
+      "column": "capital",
+      "type": "array<string>"
+     },
+     {
+      "column": "cca2",
+      "type": "string"
+     },
+     {
+      "column": "cca3",
+      "type": "string"
+     },
+     {
+      "column": "ccn3",
+      "type": "string"
+     },
+     {
+      "column": "cioc",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AED.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AED.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AFN.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AFN.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.ALL.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.ALL.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AMD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AMD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AOA.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AOA.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.ARS.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.ARS.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AUD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AUD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AWG.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AWG.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AZN.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.AZN.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BAM.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BAM.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BBD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BBD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BDT.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BDT.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BHD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BHD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BIF.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BIF.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BMD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BMD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BND.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BND.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BOB.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BOB.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BRL.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BRL.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BSD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BSD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BTN.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BTN.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BWP.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BWP.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BYN.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BYN.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BZD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.BZD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CAD.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CAD.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CDF.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CDF.symbol",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CHF.name",
+      "type": "string"
+     },
+     {
+      "column": "currencies.CHF.symbol",
+      "type": "string"
+     }
+    ]
+   },
+   {
+    "table": "unseen.energy.owid_energy",
+    "called": null,
+    "about": null,
+    "rows": null,
+    "system": "energy",
+    "identified_by": [
+     "country",
+     "iso_code"
+    ],
+    "columns": [
+     {
+      "column": "country",
+      "type": "string"
+     },
+     {
+      "column": "year",
+      "type": "int"
+     },
+     {
+      "column": "iso_code",
+      "type": "string"
+     },
+     {
+      "column": "population",
+      "type": "bigint"
+     },
+     {
+      "column": "gdp",
+      "type": "bigint"
+     },
+     {
+      "column": "biofuel_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_cons_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_consumption",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_elec_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_electricity",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_share_elec",
+      "type": "double"
+     },
+     {
+      "column": "biofuel_share_energy",
+      "type": "double"
+     },
+     {
+      "column": "carbon_intensity_elec",
+      "type": "double"
+     },
+     {
+      "column": "coal_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "coal_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "coal_cons_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "coal_consumption",
+      "type": "double"
+     },
+     {
+      "column": "coal_elec_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "coal_electricity",
+      "type": "double"
+     },
+     {
+      "column": "coal_prod_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "coal_prod_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "coal_prod_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "coal_production",
+      "type": "double"
+     },
+     {
+      "column": "coal_share_elec",
+      "type": "double"
+     },
+     {
+      "column": "coal_share_energy",
+      "type": "double"
+     },
+     {
+      "column": "electricity_demand",
+      "type": "double"
+     },
+     {
+      "column": "electricity_demand_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "electricity_generation",
+      "type": "double"
+     },
+     {
+      "column": "electricity_share_energy",
+      "type": "double"
+     },
+     {
+      "column": "energy_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "energy_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "energy_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "energy_per_gdp",
+      "type": "double"
+     },
+     {
+      "column": "fossil_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "fossil_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "fossil_elec_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "fossil_electricity",
+      "type": "double"
+     },
+     {
+      "column": "fossil_energy_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "fossil_fuel_consumption",
+      "type": "double"
+     },
+     {
+      "column": "fossil_share_elec",
+      "type": "double"
+     },
+     {
+      "column": "fossil_share_energy",
+      "type": "double"
+     },
+     {
+      "column": "gas_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "gas_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "gas_consumption",
+      "type": "double"
+     },
+     {
+      "column": "gas_elec_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "gas_electricity",
+      "type": "double"
+     },
+     {
+      "column": "gas_energy_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "gas_prod_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "gas_prod_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "gas_prod_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "gas_production",
+      "type": "double"
+     },
+     {
+      "column": "gas_share_elec",
+      "type": "double"
+     },
+     {
+      "column": "gas_share_energy",
+      "type": "double"
+     },
+     {
+      "column": "greenhouse_gas_emissions",
+      "type": "double"
+     },
+     {
+      "column": "hydro_cons_change_pct",
+      "type": "double"
+     },
+     {
+      "column": "hydro_cons_change_twh",
+      "type": "double"
+     },
+     {
+      "column": "hydro_consumption",
+      "type": "double"
+     },
+     {
+      "column": "hydro_elec_per_capita",
+      "type": "double"
+     },
+     {
+      "column": "hydro_electricity",
+      "type": "double"
+     }
+    ]
+   },
+   {
+    "table": "unseen.epidemic.confirmed_global",
+    "called": null,
+    "about": null,
+    "rows": null,
+    "system": "epidemic",
+    "identified_by": [
+     "Country/Region"
+    ],
+    "columns": [
+     {
+      "column": "Province/State",
+      "type": "string"
+     },
+     {
+      "column": "Country/Region",
+      "type": "string"
+     },
+     {
+      "column": "Lat",
+      "type": "double"
+     },
+     {
+      "column": "Long",
+      "type": "double"
+     },
+     {
+      "column": "1/22/20",
+      "type": "int"
+     },
+     {
+      "column": "1/23/20",
+      "type": "int"
+     },
+     {
+      "column": "1/24/20",
+      "type": "int"
+     },
+     {
+      "column": "1/25/20",
+      "type": "int"
+     },
+     {
+      "column": "1/26/20",
+      "type": "int"
+     },
+     {
+      "column": "1/27/20",
+      "type": "int"
+     },
+     {
+      "column": "1/28/20",
+      "type": "int"
+     },
+     {
+      "column": "1/29/20",
+      "type": "int"
+     },
+     {
+      "column": "1/30/20",
+      "type": "int"
+     },
+     {
+      "column": "1/31/20",
+      "type": "int"
+     },
+     {
+      "column": "2/1/20",
+      "type": "int"
+     },
+     {
+      "column": "2/2/20",
+      "type": "int"
+     },
+     {
+      "column": "2/3/20",
+      "type": "int"
+     },
+     {
+      "column": "2/4/20",
+      "type": "int"
+     },
+     {
+      "column": "2/5/20",
+      "type": "int"
+     },
+     {
+      "column": "2/6/20",
+      "type": "int"
+     },
+     {
+      "column": "2/7/20",
+      "type": "int"
+     },
+     {
+      "column": "2/8/20",
+      "type": "int"
+     },
+     {
+      "column": "2/9/20",
+      "type": "int"
+     },
+     {
+      "column": "2/10/20",
+      "type": "int"
+     },
+     {
+      "column": "2/11/20",
+      "type": "int"
+     },
+     {
+      "column": "2/12/20",
+      "type": "int"
+     },
+     {
+      "column": "2/13/20",
+      "type": "int"
+     },
+     {
+      "column": "2/14/20",
+      "type": "int"
+     },
+     {
+      "column": "2/15/20",
+      "type": "int"
+     },
+     {
+      "column": "2/16/20",
+      "type": "int"
+     },
+     {
+      "column": "2/17/20",
+      "type": "int"
+     },
+     {
+      "column": "2/18/20",
+      "type": "int"
+     },
+     {
+      "column": "2/19/20",
+      "type": "int"
+     },
+     {
+      "column": "2/20/20",
+      "type": "int"
+     },
+     {
+      "column": "2/21/20",
+      "type": "int"
+     },
+     {
+      "column": "2/22/20",
+      "type": "int"
+     },
+     {
+      "column": "2/23/20",
+      "type": "int"
+     },
+     {
+      "column": "2/24/20",
+      "type": "int"
+     },
+     {
+      "column": "2/25/20",
+      "type": "int"
+     },
+     {
+      "column": "2/26/20",
+      "type": "int"
+     },
+     {
+      "column": "2/27/20",
+      "type": "int"
+     },
+     {
+      "column": "2/28/20",
+      "type": "int"
+     },
+     {
+      "column": "2/29/20",
+      "type": "int"
+     },
+     {
+      "column": "3/1/20",
+      "type": "int"
+     },
+     {
+      "column": "3/2/20",
+      "type": "int"
+     },
+     {
+      "column": "3/3/20",
+      "type": "int"
+     },
+     {
+      "column": "3/4/20",
+      "type": "int"
+     },
+     {
+      "column": "3/5/20",
+      "type": "int"
+     },
+     {
+      "column": "3/6/20",
+      "type": "int"
+     },
+     {
+      "column": "3/7/20",
+      "type": "int"
+     },
+     {
+      "column": "3/8/20",
+      "type": "int"
+     },
+     {
+      "column": "3/9/20",
+      "type": "int"
+     },
+     {
+      "column": "3/10/20",
+      "type": "int"
+     },
+     {
+      "column": "3/11/20",
+      "type": "int"
+     },
+     {
+      "column": "3/12/20",
+      "type": "int"
+     },
+     {
+      "column": "3/13/20",
+      "type": "int"
+     },
+     {
+      "column": "3/14/20",
+      "type": "int"
+     },
+     {
+      "column": "3/15/20",
+      "type": "int"
+     },
+     {
+      "column": "3/16/20",
+      "type": "int"
+     },
+     {
+      "column": "3/17/20",
+      "type": "int"
+     }
+    ]
+   }
+  ],
+  "shared_values": [
+   {
+    "table_a": "unseen.energy.owid_energy",
+    "column_a": "country",
+    "values_a": 314,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "Country/Region",
+    "values_b": 201,
+    "shared": 180
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "cca3",
+    "values_a": 250,
+    "table_b": "unseen.energy.owid_energy",
+    "column_b": "iso_code",
+    "values_b": 220,
+    "shared": 219
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "borders",
+    "values_a": 164,
+    "table_b": "unseen.energy.owid_energy",
+    "column_b": "iso_code",
+    "values_b": 220,
+    "shared": 156
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "cioc",
+    "values_a": 205,
+    "table_b": "unseen.energy.owid_energy",
+    "column_b": "iso_code",
+    "values_b": 220,
+    "shared": 117
+   },
+   {
+    "table_a": "unseen.energy.owid_energy",
+    "column_a": "country",
+    "values_a": 314,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "Province/State",
+    "values_b": 91,
+    "shared": 20
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/3/20",
+    "values_b": 43,
+    "shared": 16
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/2/20",
+    "values_b": 43,
+    "shared": 15
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/15/20",
+    "values_b": 46,
+    "shared": 15
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/29/20",
+    "values_b": 38,
+    "shared": 13
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/14/20",
+    "values_b": 46,
+    "shared": 14
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/16/20",
+    "values_b": 48,
+    "shared": 14
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/1/20",
+    "values_b": 44,
+    "shared": 13
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/11/20",
+    "values_b": 48,
+    "shared": 13
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/31/20",
+    "values_b": 41,
+    "shared": 12
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/7/20",
+    "values_b": 45,
+    "shared": 12
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/12/20",
+    "values_b": 46,
+    "shared": 12
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/13/20",
+    "values_b": 47,
+    "shared": 12
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/30/20",
+    "values_b": 40,
+    "shared": 11
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/26/20",
+    "values_b": 29,
+    "shared": 9
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/28/20",
+    "values_b": 37,
+    "shared": 10
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/6/20",
+    "values_b": 46,
+    "shared": 11
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/8/20",
+    "values_b": 47,
+    "shared": 11
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/9/20",
+    "values_b": 47,
+    "shared": 10
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/18/20",
+    "values_b": 49,
+    "shared": 10
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/17/20",
+    "values_b": 49,
+    "shared": 10
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "altSpellings",
+    "values_a": 792,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "Country/Region",
+    "values_b": 201,
+    "shared": 11
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/24/20",
+    "values_b": 19,
+    "shared": 6
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/4/20",
+    "values_b": 45,
+    "shared": 9
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/5/20",
+    "values_b": 46,
+    "shared": 9
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "2/10/20",
+    "values_b": 46,
+    "shared": 9
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "altSpellings",
+    "values_a": 792,
+    "table_b": "unseen.energy.owid_energy",
+    "column_b": "country",
+    "values_b": 314,
+    "shared": 15
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/23/20",
+    "values_b": 15,
+    "shared": 4
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/25/20",
+    "values_b": 28,
+    "shared": 5
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "altSpellings",
+    "values_a": 792,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "Province/State",
+    "values_b": 91,
+    "shared": 5
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/27/20",
+    "values_b": 33,
+    "shared": 5
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "ccn3",
+    "values_a": 249,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "1/22/20",
+    "values_b": 11,
+    "shared": 2
+   },
+   {
+    "table_a": "unseen.world.countries",
+    "column_a": "capital",
+    "values_a": 245,
+    "table_b": "unseen.epidemic.confirmed_global",
+    "column_b": "Province/State",
+    "values_b": 91,
+    "shared": 3
+   }
+  ]
+ }
+}
