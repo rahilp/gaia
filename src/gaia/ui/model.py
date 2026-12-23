@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar, cast
@@ -6016,6 +6016,13 @@ class AppModel:
         from gaia.services import questions as qs
 
         return qs.dont_know(self.review, self.actor, ids)
+
+    def can_hand_on(self, rows: Iterable[Mapping[str, Any]]) -> bool:
+        """Sending a question to someone else is reassigning it: engineers and admins, on every table."""
+        return all(
+            self.review.roles_for(self.actor, a) & {Role.ADMIN, Role.ENGINEER}
+            for a in {str(r["asset_id"]) for r in rows}
+        )
 
     def pass_on(self, ids: list[str], to: str) -> Any:
         from gaia.services import questions as qs

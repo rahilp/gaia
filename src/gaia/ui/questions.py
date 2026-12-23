@@ -182,7 +182,14 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
             if st.button("I don’t know", key=f"{k}_dk", type="tertiary"):
                 out = ui._guard(m.dont_know, rest)
                 if out is not None:
-                    _said(key, "Noted. The question stays open for someone who knows.", [], False)
+                    _said(
+                        key,
+                        "Noted. It stays open, and an engineer can send it to someone who knows.",
+                        [],
+                        False,
+                    )
+            if not m.can_hand_on(f.rows):
+                return
             with st.popover("Ask someone else", type="tertiary"):
                 people = m.reviewers()
                 who = st.selectbox(

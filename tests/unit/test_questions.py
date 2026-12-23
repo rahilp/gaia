@@ -18,6 +18,7 @@ from gaia.services.review import PermissionDenied, ReviewService
 ENG = Actor(name="eng@x", groups=["engineers@x"])
 OWNER = Actor(name="steward@x")
 OTHER = Actor(name="second@x")
+ENGINEER = Actor(name="eng@x", groups=["engineers@x"])
 NOBODY = Actor(name="viewer@x")
 T = "cat.crm.t"
 
@@ -436,13 +437,13 @@ def test_not_knowing_decides_nothing_and_the_question_can_be_handed_on(store, rv
         and qs.didnt_know(got, "steward@x")
         and not qs.didnt_know(got, "second@x")
     )
-    out = qs.pass_on(rv, OWNER, ids, "second@x")  # an owner hands on their own question
+    refused = qs.pass_on(rv, OWNER, ids, "second@x")  # reassigning stays with engineers and admins
+    assert not refused.done and len(refused.kept) == 2 and _now(store, b)["assigned_to"] != "second@x"
+    out = qs.pass_on(rv, ENGINEER, ids, "second@x")
     assert len(out.done) == 2 and _now(store, b)["assigned_to"] == "second@x"
-    assert _audit(store, a)[-2:] == ["note", "reassign"]
+    assert _audit(store, a)[-3:] == ["note", "denied:reassign", "reassign"]
     with pytest.raises(ValueError, match="Pick who"):
         qs.pass_on(rv, OWNER, ids, " ")
-    plain = _meaning(store, "c")  # an engineer's draft isn't the owner's to hand on
-    assert qs.pass_on(rv, OWNER, [plain["meaning_id"]], "second@x").kept
 
 
 # -- the same column in several tables ---------------------------------------------------------------------------

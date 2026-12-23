@@ -63,8 +63,8 @@ about once too, with the tables listed ("Is playerID personal data? It is in 3 t
 name says nothing (`id`, `name`, `_c0`). Each question says why Gaia asks and what your answer is for, and shows
 every column with Gaia's guess and the values it saw, never the values of a column it hides. Pick the columns or
 tables your answer is for and answer. The others stay open, so you can answer some now and the rest later, or
-hand them on with **Ask someone else**. **I don't know** decides nothing and moves the question to the end of
-your list. For names, mark the guesses that are right, or paste a list of what the names mean, one column a line
+leave them with **I don't know**, which decides nothing and moves the question to the end of your list. Engineers
+and admins can also send a question on with **Ask someone else**. For names, mark the guesses that are right, or paste a list of what the names mean, one column a line
 (`mdvis: visits to a doctor`). Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
 can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show

@@ -937,15 +937,7 @@ class ReviewService:
             raise ValueError("Access changes stay with the security role.")
         t = ITEM_TYPES[item_type]
         roles = self.roles_for(actor, row.get(t.asset_sql) if t.asset_sql in row else None)
-        # Whoever a question waits for may hand it to someone who knows (D-217). That gives nobody a role:
-        # the person named still needs the owner role for the table to answer.
-        hands_on = (
-            item_type == "column_meaning"
-            and role == Role.OWNER
-            and row.get("status") == Status.NEEDS_OWNER.value
-            and self.may(actor, row, item_type, "approve")
-        )
-        if not roles & {Role.ADMIN, Role.ENGINEER} and not hands_on:
+        if not roles & {Role.ADMIN, Role.ENGINEER}:
             raise self._deny(
                 actor,
                 "reassign",
