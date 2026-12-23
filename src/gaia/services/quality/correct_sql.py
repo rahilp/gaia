@@ -1,4 +1,4 @@
-"""What a correction does, as SQL (D-207). No reads or writes here.
+"""What a correction does, as SQL (D-209). No reads or writes here.
 
 A corrected table is one SELECT over the loaded table: a layer per approved correction, in the order they were
 approved, each able to change one column. The last column, ``_gaia_original``, maps each corrected column of a

@@ -63,7 +63,7 @@ class MonitorStats:
     explained: int = 0
     explain_failed: int = 0
     rules_proposed: int = 0
-    corrections: int = 0  # drafted from what a model read in values the rules alone don't settle (D-207)
+    corrections: int = 0  # drafted from what a model read in values the rules alone don't settle (D-209)
     notified: int = 0
     llm_calls: int = 0
     errors: list[str] = field(default_factory=list)

@@ -149,7 +149,7 @@ class QualityConfig(BaseModel):
     sample_rows: int = Field(default=5, le=5)
     # After a check, work out a tested suggestion for each failing rule (D-189). No model call.
     suggest_fixes: bool = True
-    # Draft corrections for the bad values and trace where they started (D-207). Nothing changes until a person
+    # Draft corrections for the bad values and trace where they started (D-209). Nothing changes until a person
     # approves one; then the corrected data is a view in ``corrected_schema`` ("catalog.schema", empty = not set).
     draft_corrections: bool = True
     corrected_schema: str = ""

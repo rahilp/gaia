@@ -1,4 +1,4 @@
-"""Corrections for bad data (D-207): Gaia drafts one, a person approves it, and it can always be taken back.
+"""Corrections for bad data (D-209): Gaia drafts one, a person approves it, and it can always be taken back.
 
 After a check, each failing rule whose bad values have an evident right value gets a drafted correction, tried
 together with every approved rule of the table. When the right value isn't evident Gaia says why and drafts
@@ -169,6 +169,13 @@ def _bad_values(g: Gaia, source: str, col: str, fail: str) -> list[tuple[str, in
     return [(str(r["v"]), int(r["n"])) for r in rows if r["v"] is not None]
 
 
+PERSONAL_WHY = "The column holds personal data, so Gaia doesn't look at its values one by one."
+UNCHECKED_WHY = (  # D-210: nothing shows that the column isn't personal, so a person has to say
+    "Gaia can't tell whether this column holds personal data, so it doesn't look at its values one by one. If it "
+    "isn't personal, approve the column's meaning with personal data set to No."
+)
+
+
 @dataclass
 class _Case:
     """One failing rule on one table, as the drafting functions see it. ``source`` already has the approved
@@ -196,6 +203,11 @@ class _Case:
 
     def sensitive(self, c: ColumnSchema | None = None) -> bool:
         return bool(self.sens.verdict(self.asset.asset_id, c or self.col).sensitive)
+
+    def hidden(self) -> str:
+        """Why Gaia doesn't work with this column's values, or "" when it does."""
+        v = self.sens.verdict(self.asset.asset_id, self.col)
+        return (UNCHECKED_WHY if v.unchecked else PERSONAL_WHY) if v.sensitive else ""
 
     def fix(self, kind: str, params: dict[str, Any]) -> Correction:
         return Correction(kind, self.col.name, params, self.col.data_type)
@@ -233,8 +245,8 @@ def _replace(
 
 def _spellings(case: _Case, allowed: Sequence[str]) -> Found:
     """Bad values that are one allowed value written differently, or a word for nothing."""
-    if case.sensitive():
-        return None, Unsure("The column holds personal data, so Gaia doesn't look at its values one by one.")
+    if hidden := case.hidden():
+        return None, Unsure(hidden)
     vals = _bad_values(case.g, case.source, case.col.name, fails(case.spec, case.schema, case.col.name))
     return _match_all(case, vals, {v: match(v, allowed) for v, _ in vals or []})
 
@@ -278,8 +290,8 @@ def _accepted_values(case: _Case) -> Found:
 
 
 def _referential(case: _Case) -> Found:
-    if case.sensitive():
-        return None, Unsure("The column holds personal data, so Gaia doesn't look at its values one by one.")
+    if hidden := case.hidden():
+        return None, Unsure(hidden)
     p, g = case.spec.params, case.g
     ref = AssetRef.parse(str(p["ref_asset"]))
     there, key, col = g.engine.table_name(ref), _q(str(p["ref_column"])), _q(case.col.name)
@@ -408,7 +420,7 @@ def _pattern_why(case: _Case, pipes: list[list[str]], done: list[int], orders: l
             "comes first."
         )
     width = fixed_width(case.spec)
-    if width and not case.sensitive():
+    if width:  # a count, which shows no value
         short = case.g.engine.sql(
             f"SELECT COUNT(*) AS n FROM {case.source} WHERE {fails(case.spec, case.schema, case.col.name)} AND "
             f"trim(CAST({_q(case.col.name)} AS STRING)) RLIKE '^[0-9]{{1,{width - 1}}}$'"
@@ -771,7 +783,10 @@ def _record(
     for res in failing:
         left = after[res.rule_id]
         # The same rule failing on as many rows, with the same corrections approved, needs the same answer
-        sign = origin.signature(res, [fix_hash("", c) for c in done], stats)
+        # and as long as the column's values may be used, or not, as before
+        c = schema.column(str(res.spec.column)) if res.spec.column else None
+        shown = str(c is None or not sens.verdict(asset.asset_id, c).sensitive)
+        sign = origin.signature(res, [shown, *(fix_hash("", x) for x in done)], stats)
         if (o := old.get(res.rule_id)) and o["signature"] == sign:
             continue
         case = _Case(g, asset, schema, source, left, stats, sens, codes.get(res.rule_id, frozenset()))

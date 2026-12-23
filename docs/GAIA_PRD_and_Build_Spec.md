@@ -83,7 +83,7 @@ Our 2027 vision is "Data Solutions turns every data investment into the trusted 
 - A standalone multi-cloud SaaS. GAIA runs **inside the customer's Databricks workspace** (decision made Dec 16, 2026). A standalone app in the customer's cloud may come later.
 - Snowflake, BigQuery or other platforms.
 - Code conversion for platform migration (for example, legacy SQL or ETL to Databricks). That's a separate offer.
-- Changing data without a person, or changing source data at all. GAIA drafts corrections; a person approves each one, and it shows in a corrected view, never in the source or the loaded table (D-207).
+- Changing data without a person, or changing source data at all. GAIA drafts corrections; a person approves each one, and it shows in a corrected view, never in the source or the loaded table (D-209).
 - Entity resolution or master data matching at scale. That's a v2 extension of the Mapping module.
 - Replacing a full data catalog product. GAIA writes into the platform's catalog; it isn't one.
 
@@ -496,7 +496,7 @@ Job `gaia-dq-monitor` (after each run):
 4. Injecting a new issue into the demo data (raise ZIP blanks from 1% to 20%) produces one incident with a correct plain-English summary within the next monitor run.
 5. `gaia.quality.check(..., fail_on="error")` stops a demo pipeline when an error rule fails.
 6. Scores are written per asset per run and render in the UI trend chart.
-7. A correction never changes the source or the loaded table, needs a person's approval, keeps the loaded value beside the corrected one and can be taken back. When the data doesn't show the right value, GAIA says so and drafts nothing (D-207).
+7. A correction never changes the source or the loaded table, needs a person's approval, keeps the loaded value beside the corrected one and can be taken back. When the data doesn't show the right value, GAIA says so and drafts nothing (D-209).
 
 ## 10. Module: Data Mapping
 

@@ -8,15 +8,22 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 
 from gaia.adapters.base import Engine
-from gaia.domain.assets import AssetRef, ColumnProfile, TableProfile, TableSchema, ValueCount
+from gaia.domain.assets import AssetRef, ColumnProfile, ColumnSchema, TableProfile, TableSchema, ValueCount
 from gaia.domain.config import ProfileConfig
+from gaia.domain.scrub import scrub_error
 from gaia.services.sqlsafe import text_literal as _lit
 
 STRING_TYPES = ("string", "varchar", "char")
+MAX_FAILED_READS = 40  # enough to single out a few bad columns in a wide table, then the table is given up
+SLOW_FAILURE = (
+    60.0  # seconds: a read that ran this long before failing is out of time or memory, not one bad column
+)
 NUMERIC_TYPES = ("int", "bigint", "smallint", "tinyint", "double", "float", "decimal")
 
 # Share-of-values checks for string columns (spec 8.5: date, email, phone, ZIP, currency).
@@ -30,12 +37,20 @@ TYPE_PATTERNS: dict[str, str] = {
 
 
 def pattern_shape(value: str | None, max_len: int = 30) -> str | None:
-    """``AB-1234`` -> ``AA-9999``; ``ab@x.io`` -> ``aa@a.aa``. Same rule as the SQL version below."""
+    """``AB-1234`` -> ``AA-9999``; ``ab@x.io`` -> ``aa@a.aa``. Same rule as the SQL version below. Letters and
+    digits of every script are replaced: only A-Z were, so a masked ``山田`` or ``Åse`` could still be read (D-210)."""
     if value is None:
         return None
-    s = re.sub(r"[A-Z]", "A", value[:max_len])
-    s = re.sub(r"[a-z]", "a", s)
-    return re.sub(r"[0-9]", "9", s)
+    return "".join(_shape_char(c) for c in value[:max_len])
+
+
+def _shape_char(c: str) -> str:
+    kind = unicodedata.category(c)
+    if kind in ("Lu", "Lt"):
+        return "A"
+    if kind[0] in "LM":
+        return "a"
+    return "9" if kind[0] == "N" else c
 
 
 def _q(name: str) -> str:
@@ -44,19 +59,21 @@ def _q(name: str) -> str:
 
 def _shape_sql(expr: str) -> str:
     return (
-        f"regexp_replace(regexp_replace(regexp_replace(substring({expr}, 1, 30), '[A-Z]', 'A'), "
-        f"'[a-z]', 'a'), '[0-9]', '9')"
+        f"regexp_replace(regexp_replace(regexp_replace(substring({expr}, 1, 30), '[\\\\p{{Lu}}\\\\p{{Lt}}]', 'A'), "
+        f"'[\\\\p{{L}}\\\\p{{M}}&&[^A]]', 'a'), '\\\\p{{N}}', '9')"
     )
 
 
 def _is(t: str, kinds: tuple[str, ...]) -> bool:
     t = t.lower()
-    return any(t.startswith(k) for k in kinds)
+    return any(t.startswith(k) for k in kinds) and not (kinds is NUMERIC_TYPES and t.startswith("interval"))
 
 
 def profile_table(
     engine: Engine, schema: TableSchema, cfg: ProfileConfig | None = None, *, row_limit_sample: bool = True
 ) -> TableProfile:
+    """A column that can't be read is kept with its ``read_error``; it doesn't cost the others their statistics
+    (D-210). Raises when nothing in the table could be read."""
     cfg = cfg or ProfileConfig()
     asset: AssetRef = schema.asset
     table = engine.table_name(asset)
@@ -66,18 +83,55 @@ def profile_table(
     if sampled:
         pct = max(0.01, min(100.0, 100.0 * cfg.max_rows / total))
         source = f"(SELECT * FROM {table} TABLESAMPLE ({pct:.4f} PERCENT)) s"
-
     exact = (cfg.max_rows if sampled else total) <= cfg.exact_distinct_max_rows
 
+    left = MAX_FAILED_READS
+
+    def read(cols: list[ColumnSchema]) -> list[ColumnProfile]:
+        """All at once; when that fails, by halves, until the columns that can't be read stand alone."""
+        nonlocal left
+        began = time.monotonic()
+        try:
+            return _read_columns(engine, cols, source, cfg, exact)
+        except Exception as e:
+            left -= 1
+            if left <= 0 or time.monotonic() - began > SLOW_FAILURE:
+                raise
+            if len(cols) == 1:
+                c = cols[0]
+                return [
+                    ColumnProfile(
+                        column_name=c.name,
+                        data_type=c.data_type,
+                        row_count=total,
+                        read_error=scrub_error(e, 300) or type(e).__name__,
+                    )
+                ]
+        mid = len(cols) // 2
+        return read(cols[:mid]) + read(cols[mid:])
+
+    columns = read(schema.columns) if schema.columns else []
+    if columns and all(c.read_error for c in columns):
+        raise RuntimeError(columns[0].read_error)
+    return TableProfile(
+        asset=asset, row_count=total, sampled=sampled, columns=columns, profiled_at=datetime.now(UTC)
+    )
+
+
+def _read_columns(
+    engine: Engine, cols: list[ColumnSchema], source: str, cfg: ProfileConfig, exact: bool
+) -> list[ColumnProfile]:
     # --- pass 1: scalar stats -------------------------------------------------------------------
     exprs = ["COUNT(*) AS __rows"]
-    for i, col in enumerate(schema.columns):
+    for i, col in enumerate(cols):
         c, t = _q(col.name), col.data_type
+        # a map or a variant can't be compared, at any depth; its text can
+        k = f"CAST({c} AS STRING)" if re.search(r"\b(?:map|variant)\b", t, re.IGNORECASE) else c
         exprs += [
             f"SUM(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END) AS n{i}",
-            (f"COUNT(DISTINCT {c}) AS d{i}" if exact else f"approx_count_distinct({c}) AS d{i}"),
+            (f"COUNT(DISTINCT {k}) AS d{i}" if exact else f"approx_count_distinct({k}) AS d{i}"),
         ]
-        if not _is(t, ("array", "map", "struct", "binary", "boolean")):
+        if not _is(t, ("array", "map", "struct", "variant", "binary", "boolean")):
             exprs += [f"CAST(MIN({c}) AS STRING) AS mn{i}", f"CAST(MAX({c}) AS STRING) AS mx{i}"]
         if _is(t, STRING_TYPES):
             exprs += [
@@ -85,9 +139,9 @@ def profile_table(
                 f"MAX(length({c})) AS lx{i}",
                 f"AVG(length({c})) AS la{i}",
             ]
-            for k, rx in TYPE_PATTERNS.items():
+            for kind, rx in TYPE_PATTERNS.items():
                 exprs.append(
-                    f"AVG(CASE WHEN {c} IS NULL THEN NULL WHEN {c} RLIKE {_lit(rx)} THEN 1.0 ELSE 0.0 END) AS t{i}_{k}"
+                    f"AVG(CASE WHEN {c} IS NULL THEN NULL WHEN {c} RLIKE {_lit(rx)} THEN 1.0 ELSE 0.0 END) AS t{i}_{kind}"
                 )
         if _is(t, NUMERIC_TYPES):
             exprs.append(f"percentile_approx({c}, array(0.001, 0.5, 0.999)) AS q{i}")
@@ -96,8 +150,8 @@ def profile_table(
 
     # --- pass 2: top-k values and shapes over all columns at once -------------------------------
     top_k = cfg.top_k_values
-    stack_args = ", ".join(f"{_lit(c.name)}, CAST({_q(c.name)} AS STRING)" for c in schema.columns)
-    stacked = f"SELECT stack({len(schema.columns)}, {stack_args}) AS (col, v) FROM {source}"
+    stack_args = ", ".join(f"{_lit(c.name)}, CAST({_q(c.name)} AS STRING)" for c in cols)
+    stacked = f"SELECT stack({len(cols)}, {stack_args}) AS (col, v) FROM {source}"
     top_sql = (
         f"SELECT col, v, n FROM (SELECT col, v, n, row_number() OVER (PARTITION BY col ORDER BY n DESC, v) AS rk "
         f"FROM (SELECT col, v, COUNT(*) AS n FROM ({stacked}) x WHERE v IS NOT NULL GROUP BY col, v) g) r "
@@ -116,7 +170,7 @@ def profile_table(
         shapes.setdefault(r["col"], []).append(ValueCount(value=r["v"], count=int(r["n"])))
 
     columns = []
-    for i, col in enumerate(schema.columns):
+    for i, col in enumerate(cols):
         nulls = int(stats.get(f"n{i}") or 0)
         cp = ColumnProfile(
             column_name=col.name,
@@ -143,9 +197,7 @@ def profile_table(
         if q:
             cp.quantiles = {"p001": float(q[0]), "p50": float(q[1]), "p999": float(q[2])}
         columns.append(cp)
-    return TableProfile(
-        asset=asset, row_count=total, sampled=sampled, columns=columns, profiled_at=datetime.now(UTC)
-    )
+    return columns
 
 
 def _int(v: Any) -> int | None:

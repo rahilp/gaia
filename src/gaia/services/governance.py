@@ -239,6 +239,10 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
     if col.lower() in st.masks:
         return "The column is masked, and Databricks doesn't allow a filter to use a masked column."
     v = Sensitivity(g, describe=False).verdict(c.asset_id, col, tags=st.tags.get(col.lower(), {}))
+    if v.unchecked:
+        return (
+            f"Gaia can't tell whether {col} holds personal data. Approve its meaning first, or choose a code."
+        )
     if v.sensitive:
         return f"{col} holds personal data, and its values would be written into the filter. Choose a code."
     return None
@@ -653,7 +657,9 @@ def _scan_table(
     for name, dtype in st.columns.items():
         tags = st.tags.get(name.lower(), {})
         v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
-        if not v.sensitive:
+        if (
+            not v.sensitive or v.unchecked
+        ):  # "can't tell" hides values in Gaia; it's no reason to mask a table
             continue
         n_sensitive += 1
         live = st.masks.get(name.lower())
@@ -697,6 +703,7 @@ def _reason(r: str) -> str:
         "tag": f"Tagged {what} in the catalog",
         "meaning": f"Its meaning says so ({what})",
         "name": f"Its name matches {what.replace('_', ' ')}",
+        "field": f"A field inside it matches {what.replace('_', ' ')}",
     }.get(kind, "Its profile was marked sensitive")
 
 

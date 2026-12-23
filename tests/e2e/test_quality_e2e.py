@@ -94,7 +94,7 @@ def test_dq_run_is_deterministic_and_one_pass(qg) -> None:
     dq_runs = [r["run_id"] for r in qg.store.select("gaia_runs", {"job": "gaia-dq-run"})]
     assert len(dq_runs) == RUNS_BEFORE_INJECTION
     assert qg.store.select("gaia_llm_calls", {"run_id": dq_runs}) == []
-    # The monitor asks once about a failing value Gaia can't match to an accepted one, never again on later runs (D-207)
+    # The monitor asks once about a failing value Gaia can't match to an accepted one, never again on later runs (D-209)
     mon = [r["run_id"] for r in qg.store.select("gaia_runs", {"job": "gaia-dq-monitor"})]
     asked = qg.store.select("gaia_llm_calls", {"run_id": mon})
     assert [c["purpose"] for c in asked] == ["crosswalks"]

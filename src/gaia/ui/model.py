@@ -2683,7 +2683,7 @@ class AppModel:
 
     def dq_corrections(self, rule_ids: list[str]) -> dict[str, dict[str, Any]]:
         """For each failing rule: where it started, a note for whoever can fix it there, the corrections that wait
-        or are in use, and why there is none (D-207). Values a person may not see are left out."""
+        or are in use, and why there is none (D-209). Values a person may not see are left out."""
         from gaia.services.quality import correct, origin
 
         out: dict[str, dict[str, Any]] = {}
@@ -2756,7 +2756,7 @@ class AppModel:
         return not self.read_only() and self.review.may(self.actor, row, "dq_correction", "approve")
 
     def corrected_tables(self) -> list[dict[str, Any]]:
-        """The tables Gaia keeps a corrected copy of, each with the corrections in it (D-207)."""
+        """The tables Gaia keeps a corrected copy of, each with the corrections in it (D-209)."""
         from gaia.services.quality import correct
 
         if not correct.installed(self.g):
@@ -2799,7 +2799,7 @@ class AppModel:
         )
 
     def correction_options(self, rule_id: str) -> dict[str, Any]:
-        """What this person can do about a failing rule's values by hand (D-207)."""
+        """What this person can do about a failing rule's values by hand (D-209)."""
         from gaia.services.quality import correct
 
         rule = self.review.get("dq_rule", rule_id)
@@ -2814,7 +2814,7 @@ class AppModel:
         return out
 
     def propose_correction(self, rule_id: str, kind: str, params: dict[str, Any]) -> Row:
-        """A correction in this person's words: tried on the table now, then approved like any other (D-207)."""
+        """A correction in this person's words: tried on the table now, then approved like any other (D-209)."""
         from gaia.services.quality import correct
 
         rule = self.review.get("dq_rule", rule_id)

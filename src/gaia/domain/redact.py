@@ -40,7 +40,7 @@ VALUE_KEYS = frozenset(
         "gaia_value",
         "profile_json",
         "sample",
-        # corrections (D-207): loaded and corrected values
+        # corrections (D-209): loaded and corrected values
         "preview",
         "preview_json",
         "leftover",

@@ -794,7 +794,7 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
 def _suggested(m: AppModel, f: dict[str, Any]) -> None:
     """A tested suggestion under a failing rule: the corrected rule, to apply with one click (D-189)."""
     fid = str(f["fix_id"])
-    if f["kind"] != "correct_rule":  # one from before corrections (D-207); the next check removes it
+    if f["kind"] != "correct_rule":  # one from before corrections (D-209); the next check removes it
         return
     with st.container(key=f"notestrip_fix_{fid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
@@ -818,7 +818,7 @@ def _suggested(m: AppModel, f: dict[str, Any]) -> None:
             st.rerun()
 
 
-# Corrections (D-207) ----------------------------------------------------------------------------------------
+# Corrections (D-209) ----------------------------------------------------------------------------------------
 def correction_values(preview: list[dict[str, Any]]) -> None:
     """The loaded value beside what it becomes."""
     if not preview:

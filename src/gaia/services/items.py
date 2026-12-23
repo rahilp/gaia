@@ -96,7 +96,7 @@ ITEM_TYPES: dict[str, ItemType] = {
             "asset_id",
             "title",
             "COALESCE(summary, '')",
-            (),  # what was tested is what is approved; a different correction is a new proposal (D-207)
+            (),  # what was tested is what is approved; a different correction is a new proposal (D-209)
         ),
         ItemType(
             "map_join",

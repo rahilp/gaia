@@ -1,4 +1,4 @@
-"""D-207: Gaia drafts corrections for bad values, a person approves them, and a corrected copy of the table shows
+"""D-209: Gaia drafts corrections for bad values, a person approves them, and a corrected copy of the table shows
 them. The loaded table never changes, every correction can be taken back, and when the right value isn't evident
 Gaia says so. The tables here are made up per test: nothing in this feature may lean on one company's data."""
 
@@ -73,7 +73,21 @@ def world(tmp_path: Path) -> Any:
             spark.sql(f"DROP DATABASE IF EXISTS `{db.name}` CASCADE")
 
 
-def rule(m: AppModel, asset: str, kind: str, column: str, params: dict[str, Any]) -> str:
+def not_personal(m: AppModel, asset: str) -> None:
+    """A person said of every column that it isn't personal. Until then Gaia hides what it can't judge (D-210)."""
+    have = {r["column_name"] for r in m.g.store.select("gaia_column_meanings", {"asset_id": asset})}
+    for c in m.g.collector.describe(AssetRef.parse(asset)).columns:
+        if c.name not in have:
+            row = {"asset_id": asset, "column_name": c.name, "business_name": c.name, "description": c.name}
+            row |= {"pii": "none", "status": "approved", "version": 1, "is_current": True}
+            m.g.store.insert("gaia_column_meanings", [row])
+
+
+def rule(
+    m: AppModel, asset: str, kind: str, column: str, params: dict[str, Any], *, judged: bool = True
+) -> str:
+    if judged:
+        not_personal(m, asset)
     old = {r["rule_id"] for r in m.g.store.select("gaia_dq_rules")}
     out = m.write_rule(asset, kind, column, params, "error", f"{column} {kind}")
     assert out["proposed"] == 1, out
@@ -317,8 +331,8 @@ def test_a_correction_that_breaks_another_rule_isnt_offered(world) -> None:
 def test_personal_data_never_gets_into_a_correction(world) -> None:
     t = world.table("t_s.t", "SELECT v AS ssn, v AS email FROM VALUES ('123-45-6789'), ('987654321') AS x(v)")
     m = world.start()
-    rid = rule(m, t, "pattern", "ssn", {"regex": r"^\d{9}$"})
-    lst = rule(m, t, "accepted_values", "email", {"values": ["x"]})
+    rid = rule(m, t, "pattern", "ssn", {"regex": r"^\d{9}$"}, judged=False)
+    lst = rule(m, t, "accepted_values", "email", {"values": ["x"]}, judged=False)
     job_run(m.g)
     (d,) = drafts(m, rid)
     kept = json.dumps([d, m.g.store.select(origin.TABLE), m.g.store.select("gaia_audit_log")], default=str)
@@ -327,6 +341,26 @@ def test_personal_data_never_gets_into_a_correction(world) -> None:
     assert m.correction_options(lst)["values"] == []
     approve(m, rid)
     assert {r["ssn"] for r in world.rows("SELECT ssn FROM fixed.t_s_t")} == {"123456789", "987654321"}
+
+
+def test_a_column_gaia_cant_judge_waits_for_a_person_and_is_then_corrected(world) -> None:
+    from gaia.services.discovery import profile_assets
+
+    t = world.table("t_h.t", "SELECT v AS wohnort FROM VALUES ('Köln'), ('köln '), ('Bonn') AS x(v)")
+    m = world.start()
+    profile_assets(m.g, [t])
+    rid = rule(m, t, "accepted_values", "wohnort", {"values": ["Köln", "Bonn"]}, judged=False)
+    job_run(m.g)
+    assert drafts(m, rid) == [] and "can't tell whether this column holds personal data" in why(m, rid)
+    assert m.correction_options(rid)["values"] == []
+    kept = json.dumps(m.g.store.select(origin.TABLE), default=str)
+    assert "köln" not in kept
+    not_personal(m, t)
+    m.g.store.update("gaia_assets", {"profile_signature": None}, {"asset_id": t})
+    profile_assets(m.g, [t])
+    job_run(m.g)  # the data is the same, the answer isn't
+    (d,) = drafts(m, rid)
+    assert dict(json.loads(d["params_json"])["map"]) == {"köln ": "Köln"}
 
 
 def test_the_next_load_can_bring_anything(world) -> None:

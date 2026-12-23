@@ -4,7 +4,7 @@ When an approved rule fails, one of two things is true: the data is wrong, or th
 the second case, worked out by the check run with no model call: a new code as common as the ones already
 accepted, values longer than the limit, numbers outside the range for a real share of rows. The suggestion is
 the corrected rule, run against the data so it says how many rows would still fail. A person applies it with
-one click; that is a new approved version like any change. Wrong data is ``correct``'s job (D-207).
+one click; that is a new approved version like any change. Wrong data is ``correct``'s job (D-209).
 
 Values of a sensitive column are never read into a suggestion.
 """

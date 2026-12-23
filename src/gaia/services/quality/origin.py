@@ -1,4 +1,4 @@
-"""Where bad data started (D-207), so the person who can fix it there knows.
+"""Where bad data started (D-209), so the person who can fix it there knows.
 
 For each failing rule Gaia follows the column back through the platform's lineage and looks, table by table, for
 the same bad values. Found upstream: the problem was already there. Not found: it appeared between the two.

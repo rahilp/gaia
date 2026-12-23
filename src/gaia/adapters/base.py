@@ -118,7 +118,7 @@ class Engine(Protocol):
 
     def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
         """Create the view ``target``, or change what it selects and keep who may read it. True when it was
-        created. Used for the corrected copy of a table (D-207); the caller checks the name is GAIA's to use."""
+        created. Used for the corrected copy of a table (D-209); the caller checks the name is GAIA's to use."""
         ...
 
 

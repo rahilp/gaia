@@ -33,7 +33,7 @@ class RunStats:
     queries: int = 0
     row_pass_queries: int = 0
     suggested: int = 0  # tested suggestions for failing rules (D-189)
-    corrections: int = 0  # corrections drafted for the bad values (D-207)
+    corrections: int = 0  # corrections drafted for the bad values (D-209)
     errors: list[str] = field(default_factory=list)
 
 

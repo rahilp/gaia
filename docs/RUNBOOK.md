@@ -336,7 +336,7 @@ model call. Nothing is applied without a person. To turn it off: Settings → Mo
 fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
 `SELECT rule_id, kind, status, decided_by, decided_at, summary FROM gaia_dq_fixes ORDER BY created_at DESC`.
 
-## Upgrading to corrections for bad data (D-207)
+## Upgrading to corrections for bad data (D-209)
 
 1. Deploy the new code and run `gaia-quality-setup` (quality migration 0004 adds `gaia_dq_corrections`,
    `gaia_dq_corrected` and `gaia_dq_origins`). Until it has run, checks work as before and draft nothing.

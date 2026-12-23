@@ -265,7 +265,10 @@ relationships**.
 
 - **The proposal**: for a column, its proposed meaning, the kind of value and whether it's personal data.
 - **The evidence**: why Gaia thinks so, for example the column's values, how queries use it, or its lineage.
-- **Masked samples**: personal data is masked before you or the model see it.
+- **Masked samples**: personal data is masked before you or the model see it. When Gaia can't tell whether a column is
+  personal, for example because its name is in another language or it holds nested data, it hides the values and asks.
+  If it isn't personal, approve it with personal data set to No: Gaia uses its values after it next reads the table.
+- **Couldn't read**: Gaia doesn't draft a meaning for a column or table it couldn't read. It says so on the table's page.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
 use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a
@@ -322,6 +325,8 @@ fail. Nothing changes until someone approves.
 - **Take back** removes a correction, and the loaded values show again.
 - **No correction** means the data doesn't show what the value should be, for example a date that can be read
   two ways or an amount outside its range. Gaia says why and doesn't guess.
+  You also see it while Gaia can't tell whether the column is personal: approve its meaning with personal data set
+  to No, and Gaia drafts a correction once it has read the table again.
 - **Correct it yourself** is for when you know the answer: say what each value should be, write the values
   differently, fill blanks from another column, or leave bad values blank. Gaia tests it on the table, and it
   is approved like any other.

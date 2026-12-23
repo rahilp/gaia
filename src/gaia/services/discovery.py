@@ -14,7 +14,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.migrations import apply_migrations
 from gaia.services import history, items
 from gaia.services.container import Gaia
-from gaia.services.masking import Sensitivity, mask_profile
+from gaia.services.masking import Sensitivity, judge_profile, mask_profile
 from gaia.services.profiling import profile_rows, profile_table
 
 log = logging.getLogger(__name__)
@@ -142,7 +142,7 @@ def discover(g: Gaia) -> DiscoverStats:
     existing = {r["asset_id"].lower(): r for r in g.store.select("gaia_assets")}
     from gaia.services.quality.correct import made_views
 
-    ours = made_views(g)  # corrected copies of tables that are already here (D-207)
+    ours = made_views(g)  # corrected copies of tables that are already here (D-209)
     for asset in g.collector.list_assets(g.cfg.scope):
         if asset.asset_id.lower() in ours:
             continue
@@ -240,7 +240,9 @@ def profile_assets(
             schema = g.collector.describe(asset)
             prof = profile_table(g.engine, schema, g.cfg.profile)
             # The stored copy is masked (D-119): GAIA's tables are a PHI store, not a second copy of the data.
-            prof = mask_profile(prof, Sensitivity(g).for_schema(schema), g.cfg.privacy)
+            sens = Sensitivity(g, fresh=True)
+            verdicts = judge_profile(sens, asset.asset_id, prof, sens.for_schema(schema))
+            prof = mask_profile(prof, verdicts, g.cfg.privacy)
         except Exception as e:
             log.warning("profiling failed for %s: %s", row["asset_id"], scrub_error(e))
             stats.errors.append(f"{row['asset_id']}: {scrub_error(e)}")
@@ -267,4 +269,9 @@ def profile_assets(
             {"asset_id": row["asset_id"]},
         )
         stats.profiled.append(row["asset_id"])
+        stats.errors += [
+            f"{row['asset_id']}.{c.column_name}: couldn't read this column: {c.read_error}"
+            for c in prof.columns
+            if c.read_error
+        ]
     return stats

@@ -1,5 +1,5 @@
 -- GENERATED from databricks/quality/0004_corrections.sql by tools/gen_sqlite_migrations.py
--- Corrections (D-207): a drafted fix for bad values, reviewed like any proposal. Approved ones are applied in a
+-- Corrections (D-209): a drafted fix for bad values, reviewed like any proposal. Approved ones are applied in a
 -- view beside the loaded table; the loaded table and the system it came from are never changed.
 -- `params_json` says what to correct (never values of a sensitive column); `preview_json` shows a few values
 -- before and after, masked, and is kept out of the audit log.

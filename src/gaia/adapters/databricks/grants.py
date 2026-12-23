@@ -170,7 +170,7 @@ def grant_script(
         cat, sch = cfg.quality.corrected_schema.split(".")
         lines += [
             "",
-            "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-207).",
+            "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-209).",
             "--     GAIA owns these views, so whoever may read this schema reads the corrected data even without",
             "--     access to the table itself. Row filters and column masks on the table still apply to them.",
             f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
