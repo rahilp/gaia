@@ -223,6 +223,20 @@ model call. Nothing is applied without a person. To turn it off: Settings → Mo
 fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
 `SELECT rule_id, kind, status, decided_by, decided_at, summary FROM gaia_dq_fixes ORDER BY created_at DESC`.
 
+## How much compute Gaia's background job uses (D-197)
+
+`gaia-core-publish` runs when someone approves something and, unasked, every `sweep_minutes` (Core bundle
+variable, default 15). Each run starts serverless job compute for a minute or two even when there is nothing to
+do, so the default is 96 runs a day. On a workspace with a small allowance (Databricks Free Edition stops all
+compute for the day once its allowance is used) deploy Core with `--var=sweep_minutes=60`, or
+`BUNDLE_VAR_sweep_minutes=60`. Approvals still publish at once; autopilot, retries of failed jobs and the Genie
+space wait up to that long. The app is told the same number and words its messages to match.
+
+Signs the allowance is gone: the SQL warehouse won't start ("you have hit your free daily limit"), the app
+can't load data, and creating a job is refused with "Organization ... has been cancelled or is not active yet".
+Nothing is lost; it works again when the allowance resets. To see what used it:
+`databricks api get "/api/2.2/jobs/runs/list?limit=25&start_time_from=<ms>"` and count by `run_name`.
+
 ## Upgrading to the Genie space (D-188)
 
 Deploy the new code and run `gaia-core-setup` (core migration 0016 adds `gaia_genie_spaces`). Until it has run,

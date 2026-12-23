@@ -17,6 +17,9 @@ _UNRECORDED = {
 }  # jobs that write no gaia_runs record (gaia-demo-prep records every run, refusals too)
 
 
+WAITING_STATES = {"QUEUED", "PENDING", "BLOCKED", "WAITING_FOR_RETRY"}  # a run that hasn't started its task
+
+
 class DatabricksRuntime:
     def __init__(self, workspace: Any) -> None:
         self.w = workspace
@@ -152,6 +155,18 @@ class DatabricksRuntime:
         if run_id is None and getattr(waiter, "response", None) is not None:
             run_id = waiter.response.run_id
         return str(run_id) if run_id is not None else None
+
+    def job_waiting(self, job_name: str) -> bool:
+        """A run of the job is waiting to start. It has read nothing yet, so it will see whatever is approved
+        or undone now, and another run would only repeat its work on compute the customer pays for."""
+        job_id = self._job_id(job_name)
+        if job_id is None:
+            return False
+        for run in self.w.jobs.list_runs(job_id=job_id, active_only=True):
+            state = getattr(getattr(run, "state", None), "life_cycle_state", None)
+            if str(getattr(state, "value", state) or "").upper() in WAITING_STATES:
+                return True
+        return False
 
     def cancel_job(self, job_name: str) -> int | None:
         """Cancel every active run of a job, scheduled or started from the app. Returns how many, or None
