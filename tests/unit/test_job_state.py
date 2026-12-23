@@ -179,3 +179,24 @@ def test_work_outlives_its_page(monkeypatch) -> None:
     desk.show(m, "rules", got.append)
     assert got == ["three rules"]  # given to the page once
     assert desk.result(m, "rules") == "three rules"
+
+
+def test_background_work_reads_past_the_page_that_asked(store, monkeypatch) -> None:
+    """The page answers its own reads from memory (D-204); work that outlives it must not."""
+    from gaia.services import snapshot
+    from gaia.ui import desk
+
+    monkeypatch.setattr(desk, "st", SimpleNamespace(session_state={}, rerun=lambda: None))
+    front = snapshot.SnapshotStore(store)
+    g = SimpleNamespace(extras={}, store=front)
+    m = SimpleNamespace(g=g, actor=SimpleNamespace(name="a@x.example"))
+    with front.page("Jobs"):
+        assert front.select("gaia_runs") == []
+        record(SimpleNamespace(store=store), "gaia-dq-run", "succeeded", items.now())
+        assert front.select("gaia_runs") == []
+        desk.start(m, "k", "Working", lambda _: len(front.select("gaia_runs")))
+    for _ in range(200):
+        if not desk.going(m, "k"):
+            break
+        time.sleep(0.01)
+    assert desk.result(m, "k") == 1
