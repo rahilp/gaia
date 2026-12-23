@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from gaia.domain.assets import AssetRef, Lineage, Scope, TableSchema
+from gaia.domain.connect import IngestRef
 from gaia.domain.governance import Control, Grant, TableState
 from gaia.domain.pipelines import (
     DeployedRef,
@@ -249,6 +250,18 @@ class PipelineOps(Protocol):
     ) -> DeployedRef | None: ...  # one deployed by someone else's CI
 
     def set_paused(self, ref: DeployedRef, paused: bool) -> None: ...  # the scheduled job, not the pipeline
+
+    def connection_type(self, name: str) -> str | None:
+        """The type of a Unity Catalog connection, None when Gaia can't see one. Nothing else of it is read."""
+        ...
+
+    def deploy_ingestion(self, system_id: str, resources: dict[str, Any]) -> IngestRef:
+        """Create or update the ingestion pipelines and the job of an approved system (D-208)."""
+        ...
+
+    def remove_ingestion(self, ref: IngestRef, catalog: str) -> str:
+        """Demo reset: like ``remove``, for what ``deploy_ingestion`` made."""
+        ...
 
 
 @runtime_checkable

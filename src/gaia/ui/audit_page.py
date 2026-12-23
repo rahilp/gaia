@@ -92,6 +92,7 @@ NOUN = {
     "pipeline_source": "a pipeline source",
     "pipeline_expectation": "a pipeline check",
     "pipeline_artifact": "pipeline code",
+    "source_system": "a system to connect",
     "pipeline_deployment": "a pipeline release",
     "gov_control": "an access change",
     "job": "a job",

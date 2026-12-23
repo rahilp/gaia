@@ -241,6 +241,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             (),
         ),
         ItemType(
+            "source_system",
+            Module.PIPELINES,
+            "gaia_source_systems",
+            "system_id",
+            "lands_in",
+            "name",
+            "COALESCE(rationale, '')",
+            (),  # a different setup is a new draft from the same form (D-208)
+        ),
+        ItemType(
             "gov_control",
             Module.GOVERNANCE,
             "gaia_gov_controls",

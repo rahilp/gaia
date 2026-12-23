@@ -449,6 +449,7 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
 1. **Draft pipelines**: Gaia writes the pipeline code from the approved mappings and lists where each source's
    data comes from: already in Unity Catalog, a file drop (loaded with Auto Loader), or not landed yet (with
    the landing table it expects). Engineers approve the sources. Nothing is deployed.
+   **Systems to connect** is for data that isn't in Databricks yet; see below.
 2. **Review code**: **What changed** shows the difference from the approved version; **Code** shows
    every file and **Download the bundle** gives the whole Databricks Asset Bundle as a zip; **Checks** lists
    the rules applied on every load and what happens to a failing row (kept aside in a quarantine table by
@@ -469,6 +470,28 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
    outside Gaia (**Restore the approved code** or **Keep the edit**). If a source column the pipeline reads
    disappears, Gaia pauses the schedule before the next run and Mapping proposes a remap; once you've approved
    it, press **Resume the schedule**.
+
+### Connect a system
+
+On **Draft pipelines**, press **Connect a system**. Say what kind of system it is, where its tables should land and
+which tables to copy (you can paste them from a spreadsheet). **Never type a password or key**: Gaia has no field for
+one and refuses text that looks like one.
+
+- **Databricks has a ready-made connector** (Salesforce, ServiceNow, SQL Server, Oracle and others): Gaia drafts the
+  setup. If the name is only a likely match, Gaia asks you to choose.
+- **Databricks has one, but Gaia doesn't draft it**, or **there is none**: Gaia writes a handoff for your data team with
+  the tables, their keys and the names they should land under.
+
+Then:
+
+1. An engineer opens the setup, reads the steps and the warnings, and approves it.
+2. A Databricks admin adds the connection in Databricks, signs in there, and runs the grants listed in the setup.
+3. A different engineer presses **Create it in Databricks** (or **Open the pull request**, if your team releases through
+   Git). Gaia first checks that the connection exists and is of the right type.
+
+The list then shows how many of the tables have arrived. Once they have, add their schema to the tables Gaia reads.
+Gaia doesn't watch the runs of these loads yet: see them in Databricks under Jobs. To change what is copied, open the
+setup and press **Change it**; it's reviewed again. The connection of a load that already runs can't be changed.
 
 **Full refresh** (on Run and watch) rebuilds tables from scratch. Gaia never does this on its own. An engineer
 picks the tables and says why; tables that keep history (SCD type 2) lose anything the sources no longer hold,

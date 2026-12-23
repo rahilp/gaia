@@ -98,6 +98,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("pipeline_expectation", "pipeline check"),
         ("pipeline_source", "pipeline source"),
         ("pipeline", "pipeline setup"),
+        ("source_system", "system to connect"),
     ),
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
@@ -719,6 +720,7 @@ WRITE_ACTIONS = frozenset(
         "cancel_queued",
         "start_pipeline_job",
         "request_pipeline_action",
+        "draft_system",
         "approve_refresh_history",
         "set_incident",
         "assign_incident",
@@ -788,6 +790,12 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "can_connect",
+        "connector_name",
+        "connectors",
+        "download_system",
+        "match_system",
+        "systems",
         "demo_selected",
         "demo_reset",
         "demo_reset_unfinished",
@@ -1532,6 +1540,8 @@ class AppModel:
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
             }
+        elif item_type == "source_system":
+            detail["system"] = self._system_detail(row)
         elif item_type == "table_key":
             detail["key"] = {
                 "kind": row.get("kind"),
@@ -2452,6 +2462,111 @@ class AppModel:
             "requests": requests.recent(self.g, pid) if s.table_exists(requests.TABLE) else [],
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
+
+    # -- systems to connect (D-208) ----------------------------------------------------------------
+    def can_connect(self) -> bool:
+        return bool(self.roles() & {Role.ENGINEER, Role.ADMIN})
+
+    def connectors(self) -> dict[str, Any]:
+        from gaia.services.pipelines.connect import connectors
+
+        return connectors()
+
+    def connector_name(self, cid: str) -> str:
+        c = self.connectors().get(cid)
+        return str(c.name) if c else cid
+
+    def match_system(self, text: str) -> Any:
+        from gaia.services.pipelines.connect import match
+
+        return match(text)
+
+    def draft_system(self, raw: dict[str, Any]) -> Row:
+        from gaia.services.pipelines import connect
+
+        return connect.draft(self.g, connect.parse(raw), self.actor)
+
+    def systems(self) -> list[Row]:
+        """The systems people are connecting, each with where it stands: (words, chip color)."""
+        from gaia.services.pipelines import connect, requests
+
+        out = []
+        for r in connect.systems(self.g):
+            made = _loads(r.get("created_json"), {}) or {}
+            if r["status"] in ("rejected", "retired") and not made:
+                continue
+            asked = [x for x in requests.recent(self.g, str(r["system_id"])) if x["kind"] == "connect"]
+            last = asked[0] if asked else {}
+            r["pr_url"] = made.get("pr_url")
+            same = made.get("code_hash") == r["code_hash"]
+            if r["status"] in ("proposed", "needs_owner"):
+                r["state"] = ("Waiting", "mid")
+            elif r["status"] in ("rejected", "retired"):
+                r["state"] = (str(r["status"]).capitalize(), "lo")
+            elif r["connector"] == connect.TEAM:
+                r["state"] = ("With the team", "mid")
+            elif last.get("status") == "pending":
+                r["state"] = ("Being created", "mid")
+            elif same:
+                r["state"] = ("Sent to Git", "mid") if r["pr_url"] else ("Set up", "hi")
+            else:
+                r["state"] = ("Ready to create", "mid")
+                if last.get("status") == "failed":
+                    r["problem"] = last.get("result")
+            if r["state"][0] in ("Set up", "Sent to Git", "With the team"):
+                got = connect.arrived(self.g, r)
+                r["arrived"] = got if got[1] else None
+            out.append(r)
+        return out
+
+    def _system_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.domain.connect import SystemRequest
+        from gaia.services.pipelines import connect
+
+        req = SystemRequest.model_validate_json(str(row["request_json"]))
+        c = connect.connectors().get(str(row["connector"]))
+        keep = {"latest": "Latest rows", "history": "Every version", "add": "Only new rows"}
+        return {
+            "files": dict(_loads(row.get("files_json"), {}) or {}),
+            "steps": _loads(row.get("steps_json"), []) or [],
+            "warnings": _loads(row.get("warnings_json"), []) or [],
+            "tables": [
+                {
+                    "In the source": connect._label(t),
+                    "In Databricks": connect.landing_name(t, c.kind if c else "database") or "Same names",
+                    "Key columns": ", ".join(t.keys),
+                    "Changed-at column": t.changed_by,
+                    "Keep": keep[t.keep],
+                }
+                for t in req.tables
+            ],
+        }
+
+    def download_system(self, sid: str) -> bytes:
+        """The drafted files. They hold names a person typed, no data and no login."""
+        import io
+        import zipfile
+
+        row = self.item("source_system", sid)["row"]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, body in (_loads(row.get("files_json"), {}) or {}).items():
+                z.writestr(name, body)
+        return self._export(
+            what="source_system",
+            fmt="zip",
+            file_name=f"{sid.split(':')[-1]}.zip",
+            content=buf.getvalue(),
+            items_=[
+                {
+                    "type": "source_system",
+                    "id": sid,
+                    "version": row["version"],
+                    "code_hash": row["code_hash"],
+                }
+            ],
+            includes_values=False,
+        )
 
     def pipeline_code(self, pid: str) -> dict[str, Any]:
         """The pipeline's files and diff through the same gate and access log as the review item (D-125):
