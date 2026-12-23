@@ -237,8 +237,86 @@ def test_changed_rules_wait_for_approval_and_the_table_stays(g):
     assert s["row"]["status"] == "proposed" and s["in_use"]["version"] < s["row"]["version"]
     assert _table(g, target) == before
     m.approve("match_set", sid)
-    job_publish(g)
+    job_publish(g)  # the publish job leaves matching to its own job, so that two runs never write one table
+    assert _table(g, target) == before
+    job_match(g)
     assert items.get_current(g.store, "match_set", sid)["status"] == "published"
+
+
+def _published(g):
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    (s,) = m.matches()["sets"]
+    sid, target = s["row"]["set_id"], s["row"]["target_object"]
+    m.approve("match_set", sid)
+    job_match(g, target=sid)
+    return m, sid, target
+
+
+def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
+    m, sid, target = _published(g)
+    x = m.match_pairs(sid, "joined")[0]
+    real = sets.check
+
+    def while_someone_answers(*a, **kw):
+        out = real(*a, **kw)
+        m.decide_match(x["pair_id"], "different")
+        return out
+
+    monkeypatch.setattr(sets, "check", while_someone_answers)
+    job_match(g, target=sid)
+    monkeypatch.setattr(sets, "check", real)
+    assert m.matches()["sets"][0]["undelivered"] == 1  # it came too late for this run
+    n = len(set(_table(g, target).values()))
+    job_match(g, target=sid)
+    assert len(set(_table(g, target).values())) == n + 1
+    assert m.matches()["sets"][0]["undelivered"] == 0
+    m.decide_match(x["pair_id"], "open")  # taking it back isn't in the table either
+    assert m.matches()["sets"][0]["undelivered"] == 1
+    job_match(g, target=sid)
+    assert len(set(_table(g, target).values())) == n
+    assert m.matches()["sets"][0]["undelivered"] == 0
+
+
+def test_a_rejected_change_leaves_the_approved_rules_working(g):
+    m, sid, _target = _published(g)
+    (s,) = m.matches()["sets"]
+    plan = json.loads(s["plan"].model_dump_json())
+    plan["rules"] = [{"parts": [{"field": "Contact email", "how": "exact"}], "outcome": "same"}]
+    m.save_match_plan(sid, plan)
+    job_match(g, target=sid)
+    waiting = m.matches()["sets"][0]["open"]
+    job_match(g)  # the daily run updates the table and keeps the pairs of the rules people are looking at
+    assert m.matches()["sets"][0]["open"] == waiting == 0
+    m.reject("match_set", sid, "not this way")
+    (s,) = m.matches()["sets"]
+    assert s["row"]["status"] == "approved" and s["plan"].rules[0].parts[0].field == "Part number"
+    got = job_match(g)
+    assert got.errors == [] and got.published == 1
+    assert items.get_current(g.store, "match_set", sid)["status"] == "published"
+
+
+def test_a_run_that_stops_after_writing_is_finished_by_the_next(g, monkeypatch):
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    (s,) = m.matches()["sets"]
+    sid, target = s["row"]["set_id"], s["row"]["target_object"]
+    m.approve("match_set", sid)
+    real = items.set_fields
+
+    def stops(store, item_type, row, fields, **kw):
+        if "written_at" in fields:
+            raise RuntimeError("the warehouse went away")
+        return real(store, item_type, row, fields, **kw)
+
+    monkeypatch.setattr(items, "set_fields", stops)
+    assert job_match(g, target=sid).failed == 1
+    monkeypatch.setattr(items, "set_fields", real)
+    assert g.engine.table_exists(AssetRef.parse(target))
+    assert job_match(g, target=sid).errors == []
+    row = items.get_current(g.store, "match_set", sid)
+    assert row["status"] == "published" and row["publish_error"] is None
+    assert len(g.store.select("gaia_column_meanings", {"asset_id": target, "is_current": True})) == 8
 
 
 def test_who_may_decide_and_who_may_look(g):

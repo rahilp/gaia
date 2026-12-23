@@ -314,6 +314,16 @@ def due(g: Gaia) -> list[Due]:
                 any_described,
                 "tables are described and nobody had looked for shared records",
             )
+        if s.table_exists("gaia_match_sets"):
+            for r in s.select("gaia_match_sets", {"is_current": True, "status": "approved"}):
+                out.append(
+                    Due(
+                        f"gaia-map-match {r['set_id']} v{r['version']}",
+                        "gaia-map-match",
+                        {"project": str(r["set_id"])},
+                        f"the rules to match {r['name']} were approved",
+                    )
+                )
         for p in s.select("gaia_map_projects"):
             if p.get("status") == "archived":
                 continue

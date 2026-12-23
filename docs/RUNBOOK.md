@@ -641,5 +641,8 @@ then only to the table named on the page, in `mapping.target_schema`.
 - **Too many or too few matches.** `mapping.match_max_shared` (50) is how many records may share a value before it
   says nothing. `match_max_repeated` (5) is the same inside one table. `match_max_group` (200) stops the update when one
   match grows larger, because a wrong rule chains records together.
+- **Who writes the tables.** Only `gaia-map-match`, one run at a time. `gaia-core-publish` leaves them alone.
+- **Keys and personal data.** The table holds each record's own key. `record_id` is a hash of the table and that key,
+  so someone who can guess keys can check a guess. Both are marked as personal when the key is.
 - **What people decided:** `SELECT * FROM gaia_match_pairs WHERE decided_by IS NOT NULL ORDER BY decided_at DESC`.
 - **To stop:** retire the rules on the page. The table stays as it is and isn't updated.

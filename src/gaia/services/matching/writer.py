@@ -4,14 +4,12 @@ that matching made itself (D-211)."""
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.evidence import canonical_time
 from gaia.domain.matching import approval_problem
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
@@ -31,12 +29,9 @@ COLUMNS = {
     "source_key": ("Source Key", "foreign_key", "The record's own key in its table. Join on it."),
     "records_matched": ("Records Matched", "quantity", "How many records have this match ID. 1 means no match."),
     "matched_by": ("Matched By", "category", "The approved rules that joined the record to others."),
-    "record_id": ("Record ID", "identifier", "Gaia's own ID for the record. It holds nothing about it."),
+    "record_id": ("Record ID", "identifier", "Gaia's own ID for the record: a hash of its table and key."),
     "updated_at": ("Updated At", "timestamp", "When Gaia last worked out the matches."),
 }  # fmt: skip
-
-
-RETRY_AFTER = timedelta(hours=6)
 
 
 class NotApproved(RuntimeError):
@@ -52,16 +47,19 @@ def write(g: Gaia, row: Row) -> Row:
         raise NotApproved("no table is named for the matches")
     sid, target = str(row["set_id"]), AssetRef.parse(str(row["target_object"]))
     sets.check_target(g, target.asset_id, sid)
-    row, got = sets.check(g, row)
+    # Taken before the answers are read, and they are read once: what is counted is what is written, and an
+    # answer given meanwhile counts as not in the table yet.
+    started = items.now()
+    same, apart = answers = sets.decided(g, sid)
+    row, got = sets.check(g, row, answers)
     if problem := approval_problem(row):
         raise ValueError(problem)
-    same, apart = sets.decided(g, sid)
+    if not sets.still_in_use(g, row):
+        raise NotApproved("the rules were changed or retired while Gaia was counting")
     plan = sets.plan_of(row)
     m = matcher(g, sid, plan, same, apart)
     exists = g.engine.table_exists(target)
     batch = str(uuid.uuid4())
-    # taken before the table is built, so an answer given meanwhile still counts as not in it
-    started = items.now()
     sql = m.result(got.rounds, got.overrides, batch, g.engine.table_name(target) if exists else None)
     with platform_write(
         g.store,
@@ -85,8 +83,8 @@ def write(g: Gaia, row: Row) -> Row:
         actor=sets.MATCHER,
         action="write",
     )
-    if not exists:
-        _describe(g, row, target)
+    if not g.store.select("gaia_column_meanings", {"asset_id": target.asset_id}, limit=1):
+        _describe(g, row, target)  # the first time, and again when that failed
     return row
 
 
@@ -129,7 +127,7 @@ def _describe(g: Gaia, row: Row, target: AssetRef) -> None:
                 "description": says.format(thing=row["name"]),
                 "semantic_type": kind,
                 "unit": None,
-                "pii": pii if name == "source_key" else "none",
+                "pii": pii if name in ("source_key", "record_id") else "none",
                 "alternatives_json": "[]",
                 "question_for_owner": None,
                 "status": Status.APPROVED.value,
@@ -169,15 +167,11 @@ def key_sensitive(sens: Sensitivity, asset: str, path: str) -> bool:
     return any(sens.verdict(asset, p).sensitive for p in {path, path.split(".")[0], path.split(".")[-1]})
 
 
-def tried_lately(row: Row) -> bool:
-    """Rules today's data doesn't fit fail the same way a few minutes later, and each try reads every record.
-    The publish job, which runs all day, waits; a person's "Update now" and the daily run don't."""
-    checked = canonical_time((items.loads(row.get("checks_json"), {}) or {}).get("checked_at")) or ""
-    return bool(row.get("publish_error")) and checked > (canonical_time(items.now() - RETRY_AFTER) or "")
-
-
 def publish_match_set(g: Gaia, row: Row, stats: Any = None) -> Row:
-    """Approved rules become a table. A failure is recorded on the item and tried again by the next run."""
+    """Approved rules become a table. A failure is recorded on the item and tried again by the next run. Only
+    ``gaia-map-match`` calls this, one run at a time, so two runs never write the same table."""
+    if not sets.still_in_use(g, row):  # changed or retired since this run read its list
+        return row
     try:
         row = write(g, row)
     except Exception as e:

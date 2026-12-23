@@ -71,12 +71,14 @@ class Matcher:
         return out
 
     def record_id(self, s: MatchSource, parts: Sequence[str]) -> str:
-        """A record's id says nothing about the record: it is a hash of the set, the table and the key."""
+        """A hash of the set, the table and the key. It doesn't show the key, but someone who knows the set and
+        can guess keys can check a guess, so it is a stand-in for the key and not anonymous."""
         sized = ", ".join(f"length({p}), ':', {p}" for p in parts)
         return f"sha2(concat({lit(f'{self.set_id}|{s.asset.lower()}|')}, {sized}), 256)"
 
-    def values_sql(self, s: MatchSource, f: MatchField, *, raw: bool = False) -> str:
-        """The field's values in one row, as a list of text (``raw``: as they are, for a person to read)."""
+    def values_sql(self, s: MatchSource, f: MatchField, *, raw: bool = False, both: bool = False) -> str:
+        """The field's values in one row, as a list of text (``raw``: as they are, for a person to read;
+        ``both``: the comparable form, then the exact spelling)."""
         cols, at = f.columns.get(s.asset) or [], self._items(s)
         if not cols:
             return "CAST(array() AS ARRAY<STRING>)"
@@ -100,12 +102,18 @@ class Matcher:
         if self.plan.ignore and not own_key:
             words = {w for p in self.plan.ignore for w in _spellings(p)}
             blank += f" AND v NOT IN ({', '.join(lit(w) for w in sorted(words))})" if words else ""
+        if both:
+            found = f"transform({found}, w -> named_struct('v', {normal.normal('w', f.kind)}, 'x', {normal.exact('w')}))"
+            blank = blank.replace("v ", "b.v ")
+            return f"transform(filter({found}, b -> {blank}), b -> concat(b.v, {normal.BOTH}, b.x))"
         return f"filter(transform({found}, v -> {normal.normal('v', f.kind)}), v -> {blank})"
 
     def _source(self, i: int, s: MatchSource) -> str:
         keys = self.key_sql(s)
         cols = [f"{k} AS k{j}" for j, k in enumerate(keys)]
-        cols += [f"{self.values_sql(s, f)} AS f{j}" for j, f in enumerate(self.plan.fields)]
+        cols += [
+            f"{self.values_sql(s, f, both=f.kind == 'id')} AS f{j}" for j, f in enumerate(self.plan.fields)
+        ]
         names = [f"k{j}" for j in range(len(keys))]
         shown = (
             names[0]
@@ -113,7 +121,13 @@ class Matcher:
             else f"to_json(struct({', '.join(f'k{j} AS {_q(k)}' for j, k in enumerate(s.key))}))"
         )
         several = "slice(array_sort(array_distinct(flatten(collect_set({c})))), 1, {n})"
-        fields = [f"{several.format(c=f'f{j}', n=MAX_VALUES)} AS f{j}" for j in range(len(self.plan.fields))]
+        fields = []
+        for j, f in enumerate(self.plan.fields):
+            got = several.format(c=f"f{j}", n=MAX_VALUES)
+            if f.kind == "id":
+                fields.append(f"{got} AS e{j}")
+                got = f"array_distinct(transform({got}, v -> {_loose('v')}))"
+            fields.append(f"{got} AS f{j}")
         return (
             f"SELECT {i} AS src, {self.record_id(s, names)} AS rid, {shown} AS source_key, {', '.join(fields)} "
             f"FROM (SELECT {', '.join(cols)} FROM {self.rows_from(s)}) "
@@ -125,19 +139,29 @@ class Matcher:
 
     # -- who shares what ---------------------------------------------------------------------------------
     def _tokens(self, rule: MatchRule) -> str:
-        """A list with one text per combination of the rule's values."""
+        """A list with one entry per combination of the rule's values: ``t`` what is compared, and ``r`` the same
+        with identifiers as they are spelled."""
         parts = sorted(rule.parts, key=lambda p: p.how == "similar")  # the similar one, if any, goes last
         names = [f.name for f in self.plan.fields]
-        lists, seen_similar = [], False
+        ids = [f.kind == "id" for f in self.plan.fields]
+        lists: list[str] = []
+        compared: list[str] = []
+        spelled: list[str] = []
+        seen_similar = False
         for p in parts:
-            col = f"f{names.index(p.field)}"
+            j = names.index(p.field)
+            col, v = f"f{j}", f"v{len(lists)}"
             if p.how == "exact":
-                lists.append(col)
+                lists.append(f"e{j}" if ids[j] else col)
+                compared.append(_loose(v) if ids[j] else v)
+                spelled.append(v)
             elif not seen_similar:
+                compared.append(v)
+                spelled.append(v)
                 seen_similar = True
                 lists.append(f"flatten(transform({col}, v -> {normal.blocks('v')}))")
-        value = ", '|', ".join(f"length(v{i}), ':', v{i}" for i in range(len(lists)))
-        out = f"concat({value})"
+        t, r = (", '|', ".join(f"length({x}), ':', {x}" for x in xs) for xs in (compared, spelled))
+        out = f"named_struct('t', concat({t}), 'r', concat({r}))"
         for i in reversed(range(len(lists))):
             out = f"transform({lists[i]}, v{i} -> {out})"
             if i < len(lists) - 1:
@@ -145,21 +169,37 @@ class Matcher:
         return out
 
     def shares(self, outcome: str) -> str:
-        """(src, rid, rule, tok, n, most): every value a rule looks at, with how many records share it in all
-        and in the table that repeats it most."""
+        """(src, rid, rule, tok, n, most, spelled): every value a rule looks at, with how many records share it
+        in all and in the table that repeats it most.
+
+        Identifiers are compared without case, punctuation and leading zeros. Where one table itself tells two
+        records apart by just that (1.5 and 15, or ids whose case matters), a rule that joins without asking
+        compares the exact spelling instead (``spelled``)."""
         wanted = [(i, r) for i, r in enumerate(self.plan.rules) if r.outcome == outcome]
         if not wanted:
-            return "SELECT 0 AS src, '' AS rid, 0 AS rule, '' AS tok, 0 AS n, 0 AS most WHERE false"
+            return "SELECT 0 AS src, '' AS rid, 0 AS rule, '' AS tok, 0 AS n, 0 AS most, false AS spelled WHERE false"
         arrays = ", ".join(
-            f"transform({self._tokens(r)}, x -> named_struct('rule', {i}, 'tok', x))" for i, r in wanted
+            f"transform({self._tokens(r)}, x -> named_struct('rule', {i}, 't', x.t, 'r', x.r))"
+            for i, r in wanted
         )
         per = ", ".join(
             f"sum(CASE WHEN src = {i} THEN 1 ELSE 0 END) OVER w" for i in range(len(self.plan.sources))
         )
+        used = {p.field for _, r in wanted for p in r.parts if p.how == "exact"}
+        seen = f"SELECT src, rid, explode(concat({arrays})) AS x FROM recs"
+        if outcome == "same" and any(f.kind == "id" and f.name in used for f in self.plan.fields):
+            rows = (
+                "SELECT DISTINCT src, rid, rule, CASE WHEN spelled THEN concat(t, '=', r) ELSE t END AS tok, spelled "
+                "FROM (SELECT *, max(two) OVER (PARTITION BY rule, t) AS spelled FROM ("
+                "SELECT *, min(rid) OVER v <> max(rid) OVER v AND min(r) OVER v <> max(r) OVER v AS two FROM ("
+                f"SELECT DISTINCT src, rid, x.rule AS rule, x.t AS t, x.r AS r FROM ({seen})) "
+                "WINDOW v AS (PARTITION BY rule, t, src)))"
+            )
+        else:
+            rows = f"SELECT DISTINCT src, rid, x.rule AS rule, x.t AS tok, false AS spelled FROM ({seen})"
         return (
-            f"SELECT src, rid, rule, tok, count(*) OVER w AS n, greatest({per}) AS most FROM ("
-            f"SELECT DISTINCT src, rid, x.rule AS rule, x.tok AS tok FROM ("
-            f"SELECT src, rid, explode(concat({arrays})) AS x FROM recs)) WINDOW w AS (PARTITION BY rule, tok)"
+            f"SELECT src, rid, rule, tok, count(*) OVER w AS n, greatest({per}) AS most, spelled FROM ({rows}) "
+            "WINDOW w AS (PARTITION BY rule, tok)"
         )
 
     def _links(self) -> str:
@@ -238,7 +278,8 @@ class Matcher:
         return (
             f"WITH recs AS ({self.records()}) SELECT rule, "
             f"count(DISTINCT CASE WHEN {ok} AND n > most THEN rid END) AS records, "
-            f"count(DISTINCT CASE WHEN NOT ({ok}) AND n > 1 THEN tok END) AS too_common "
+            f"count(DISTINCT CASE WHEN NOT ({ok}) AND n > 1 THEN tok END) AS too_common, "
+            "count(DISTINCT CASE WHEN spelled THEN tok END) AS spelled "
             f"FROM ({self.shares('same')}) GROUP BY rule"
         )
 
@@ -277,6 +318,23 @@ class Matcher:
             f"{self.base(rounds)}, bad AS (SELECT DISTINCT a.lbl FROM VALUES {vals} AS d(l, r) "
             "JOIN lab a ON a.rid = d.l JOIN lab b ON b.rid = d.r WHERE a.lbl = b.lbl) "
             "SELECT DISTINCT s.lbl, s.rid, s.tok, s.rule FROM spread s JOIN bad ON bad.lbl = s.lbl"
+        )
+
+    def loose(self, rounds: int) -> str:
+        """The links of every group that ``rounds`` didn't settle: a long chain of records."""
+        return (
+            f"{self.base(rounds)}, far AS (SELECT tok FROM spread GROUP BY tok HAVING min(lbl) <> max(lbl)), "
+            "bad AS (SELECT DISTINCT s.lbl FROM spread s JOIN far ON far.tok = s.tok) "
+            "SELECT DISTINCT s.lbl, s.rid, s.tok, s.rule FROM spread s JOIN bad ON bad.lbl = s.lbl"
+        )
+
+    def lost(self) -> str:
+        """How many answers are about records that aren't there any more."""
+        pairs = ", ".join(f"({lit(a)}, {lit(b)})" for a, b in (*self.same, *self.apart))
+        return (
+            f"WITH recs AS ({self.records()}) SELECT count(*) AS n FROM VALUES {pairs} AS p(l, r) "
+            "LEFT JOIN (SELECT rid FROM recs) a ON a.rid = p.l LEFT JOIN (SELECT rid FROM recs) b ON b.rid = p.r "
+            "WHERE a.rid IS NULL OR b.rid IS NULL"
         )
 
     def unclear(self, rounds: int, overrides: Mapping[str, str] | None, keep: int) -> str:
@@ -394,6 +452,10 @@ class Matcher:
         )
 
 
+def _loose(v: str) -> str:
+    return f"substring_index({v}, {normal.BOTH}, 1)"
+
+
 def _q(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
@@ -401,4 +463,4 @@ def _q(name: str) -> str:
 def _spellings(word: str) -> set[str]:
     """How a placeholder may read once it is an identifier or a name."""
     plain = "".join(c if c.isalnum() else " " for c in word.lower()).split()
-    return {"".join(plain), " ".join(plain), " ".join(sorted(plain))} - {""}
+    return {word.strip().lower(), "".join(plain), " ".join(plain), " ".join(sorted(plain))} - {""}

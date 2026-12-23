@@ -16,7 +16,7 @@ from gaia.services.context import SchemaCache
 from gaia.services.matching.paths import BadPath
 from gaia.services.matching.sql import STRONG, Limits, Matcher
 
-ROUNDS = (3, 6, 12, 24)
+ROUNDS = (3, 6, 12)  # what is longer than this is rare, and is finished outside the database
 AGREE_SAMPLE = 5000
 EXAMPLES = 20  # joined pairs kept for people to look at
 ENOUGH = 5  # comparable pairs below this say little
@@ -84,30 +84,43 @@ def keep_apart(links: Iterable[dict[str, Any]], apart: Iterable[Pair]) -> dict[s
         parent.setdefault(rid, rid)
         members.setdefault(rid, {rid})
     for (_, _), rids in sorted(by.items(), key=lambda kv: (kv[0][0], len(kv[1]), kv[0][1])):
-        first, *rest = sorted(rids)
-        for other in rest:
-            a, b = root(first), root(other)
-            if a == b or any(foes[x] & members[b] for x in members[a] if x in foes):
-                continue
-            a, b = min(a, b), max(a, b)
-            parent[b] = a
-            members[a] |= members.pop(b)
+        made: list[str] = []  # the groups this value has formed: one, unless people keep some of them apart
+        for other in sorted(rids):
+            for one in made:
+                a, b = root(one), root(other)
+                if a == b:
+                    break
+                small, big = sorted((a, b), key=lambda x: len(members[x]))
+                if any(foes[x] & members[big] for x in members[small] if x in foes):
+                    continue
+                a, b = min(a, b), max(a, b)
+                parent[b] = a
+                members[a] |= members.pop(b)
+                break
+            else:
+                made.append(other)
     return {x: root(x) for x in parent}
 
 
 def _groups(g: Gaia, m: Matcher) -> tuple[int, dict[str, str], str | None]:
     """How many rounds settle the groups, and the regrouping that people's "different" asks for."""
-    rounds = ROUNDS[0]
+    rounds, links = ROUNDS[0], []
     for rounds in ROUNDS:
         if not int(g.engine.sql(m.unsettled(rounds))[0]["n"] or 0):
             break
-    else:
-        return rounds, {}, "These rules chain too many records together. Use a stricter rule."
-    if not m.apart:
-        return rounds, {}, None
-    links = g.engine.sql(m.torn(rounds) + f" LIMIT {MAX_TORN + 1}")
-    if len(links) > MAX_TORN:
-        return rounds, {}, "Records people called different sit in a very large group. Use a stricter rule."
+    else:  # a few long chains are finished here
+        links = g.engine.sql(m.loose(rounds) + f" LIMIT {MAX_TORN + 1}")
+        if len(links) > MAX_TORN:
+            return rounds, {}, "These rules chain too many records together. Use a stricter rule."
+    if m.apart:
+        torn = g.engine.sql(m.torn(rounds) + f" LIMIT {MAX_TORN + 1}")
+        if len(torn) > MAX_TORN:
+            return (
+                rounds,
+                {},
+                "Records people called different sit in a very large group. Use a stricter rule.",
+            )
+        links = [*links, *torn]
     return rounds, keep_apart(links, m.apart), None
 
 
@@ -209,6 +222,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 notes.append(
                     f"{off:,} of {comparable:,} pairs with the same {r.label()} differ in everything else."
                 )
+            if n := int(f.get("spelled") or 0):
+                notes.append(
+                    f"{n:,} values of {r.label()} differ only in case, punctuation or leading zeros inside one "
+                    "table, so Gaia joins those only when they are spelled exactly the same."
+                )
             if row["too_common"]:
                 notes.append(
                     f"{row['too_common']:,} values of {r.label()} are shared by too many records to say "
@@ -216,6 +234,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 )
         rules.append(row)
     checks["rules"] = rules
+    if (m.same or m.apart) and (n := int(g.engine.sql(m.lost())[0]["n"] or 0)):
+        notes.append(
+            f"{n:,} answer{'' if n == 1 else 's'} people gave no longer count, because a record isn't in its table "
+            "any more or is told apart by other columns now."
+        )
     rounds, overrides, trouble = _groups(g, m)
     if trouble:
         problems.append(trouble)

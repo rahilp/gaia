@@ -378,21 +378,11 @@ def publish_table_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> R
     return publish_key(g, row, stats)
 
 
-def publish_match_set(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
-    from gaia.services.matching.writer import publish_match_set as write_matches
-    from gaia.services.matching.writer import tried_lately
-
-    if tried_lately(row):
-        return row
-    return write_matches(g, row, stats)
-
-
 PUBLISHERS = {
     "column_meaning": publish_column_meaning,
     "table_description": publish_table_description,
     "table_key": publish_table_key,
     "map_artifact": publish_map_artifact,
-    "match_set": publish_match_set,
     "kpi": publish_kpi,
 }
 

@@ -451,6 +451,8 @@ What the things are depends on your business. Gaia reads it from your tables, in
    same". **Same** joins records without asking. **Ask a person** only suggests them: similar names never join records
    by themselves. Gaia shows how many records a rule joins and how many of those agree on something else too, and
    leaves out a rule whose records differ in everything else. That catches two systems that both count from 1.
+   Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
+   that to tell two records apart. Then they have to be spelled the same.
    **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can
    approve it. An owner or engineer of every table in the rules approves.
 3. **People decide the unclear ones.** Gaia shows two records side by side and you answer **Same** or **Different**.
@@ -460,7 +462,8 @@ What the things are depends on your business. Gaia reads it from your tables, in
    `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
    on `source_key` to use it. Your own tables never change.
 
-After that, Gaia updates the table every day, and when you press **Update now**.
+After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
+keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.
 
 **Did Gaia miss something?** Name it, choose the tables that have it, and Gaia drafts the rules.
 

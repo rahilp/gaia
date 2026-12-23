@@ -48,6 +48,12 @@ def in_use(g: Gaia, row: Row) -> Row | None:
     return row if row["status"] in APPROVED else items.standing_version(g.store, ITEM, row)
 
 
+def still_in_use(g: Gaia, row: Row) -> bool:
+    now = items.get_current(g.store, ITEM, str(row["set_id"]))
+    use = in_use(g, now) if now else None
+    return use is not None and int(use["version"]) == int(row["version"])
+
+
 def output_tables(g: Gaia) -> set[str]:
     """Every table matching has written or will write, in lower case."""
     rows = g.store.select(TABLE) if installed(g) else []
@@ -136,7 +142,7 @@ def decide(
     values: Row = {
         "status": answer if done else back,
         "decided_by": actor.name if done else None,
-        "decided_at": items.now() if done else None,
+        "decided_at": items.now(),  # also when it is taken back: the table shows the old answer until then
         "note": (note or "").strip()[:500] or None,
     }
     before = {k: row.get(k) for k in values}
@@ -156,22 +162,22 @@ def decide(
 
 
 def undelivered(g: Gaia, row: Row) -> int:
-    """Answers the table doesn't show yet."""
+    """Answers given or taken back that the table doesn't show yet."""
     use = in_use(g, row)
     if use is None or not use.get("written_at"):
         return 0
     from gaia.domain.evidence import canonical_time
 
     since = canonical_time(use["written_at"]) or ""
-    rows = g.store.select(PAIRS, {"set_id": row["set_id"], "status": list(DECIDED)})
+    rows = g.store.select(PAIRS, {"set_id": row["set_id"]})
     return sum((canonical_time(r.get("decided_at")) or "") > since for r in rows)
 
 
 # --- counting ---------------------------------------------------------------------------------------------
-def check(g: Gaia, row: Row) -> tuple[Row, Measured]:
+def check(g: Gaia, row: Row, answers: tuple[list[Pair], list[Pair]] | None = None) -> tuple[Row, Measured]:
     """Count what this version's rules do now, with the answers so far, and keep the pairs they leave open."""
     sid = str(row["set_id"])
-    same, apart = decided(g, sid)
+    same, apart = answers or decided(g, sid)
     got = measure(g, sid, plan_of(row), same=same, apart=apart)
     keep_pairs(g, sid, got.unclear)
     row = items.set_fields(
@@ -262,5 +268,24 @@ def check_target(g: Gaia, target: str, set_id: str) -> None:
         str(r.get("target_object") or "").lower() == target.lower() and r.get("written_at")
         for r in items.history(g.store, ITEM, set_id)
     )
+    # A run that stopped right after writing left the table and this record of it, but no date on the rules.
+    mine = mine or _wrote(g, set_id, target)
     if target.lower() in others or (not mine and g.engine.table_exists(ref)):
         raise ValueError(f"{target} exists already. Choose a name that isn't used.")
+
+
+def _wrote(g: Gaia, set_id: str, target: str) -> bool:
+    """Whether the audit log says this set wrote the table: a write that is done, or one that has no outcome."""
+    log = [
+        (r, items.loads(r.get("after_json"), {}) or {})
+        for r in g.store.select(
+            "gaia_audit_log", {"entity_type": ITEM, "entity_id": set_id, "action": "platform:write_target"}
+        )
+    ]
+    failed = {after.get("attempt") for r, after in log if r.get("outcome") == "failed"}
+    return any(
+        r.get("outcome") != "failed"
+        and r.get("event_id") not in failed
+        and str((after.get("target") or {}).get("object") or "").lower() == target.lower()
+        for r, after in log
+    )

@@ -51,6 +51,10 @@ def fold(x: str) -> str:
     return x
 
 
+# The country calling codes (ITU-T E.164). No code is the start of another, so what follows is the national number.
+_COUNTRY = "^(1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|[0-9]{3})"
+BOTH = "char(31)"  # between an identifier's comparable form and its exact spelling
+
 _WORDS = r"[^\\p{L}\\p{N}\\p{M}]+"
 
 
@@ -60,7 +64,9 @@ def as_text(x: str, data_type: str, kind: str) -> str:
     if t.startswith(("float", "double", "real", "decimal", "numeric")):
         return (
             f"CASE WHEN {x} = floor({x}) AND abs({x}) < 1e18 THEN CAST(CAST({x} AS DECIMAL(38,0)) AS STRING) "
-            f"ELSE CAST({x} AS STRING) END"
+            # 42.10 and 42.1 are one number; a tiny double's exponent is left alone
+            f"WHEN CAST({x} AS STRING) RLIKE '^-?[0-9]+[.][0-9]+$' "
+            f"THEN regexp_replace(CAST({x} AS STRING), '0+$', '') ELSE CAST({x} AS STRING) END"
         )
     if t.startswith("timestamp") and kind == "date":
         return f"CAST(CAST({x} AS DATE) AS STRING)"
@@ -72,25 +78,35 @@ def normal(x: str, kind: str) -> str:
     if kind == "email":
         v = f"trim({fold(x)})"
         return f"CASE WHEN {v} LIKE '%_@_%' THEN {v} END"
-    if (
-        kind == "phone"
-    ):  # the last nine digits: 0049 30 1234567, +49 30 1234567 and 030 1234567 are one number
-        v = f"regexp_replace(regexp_replace({fold(x)}, '[^0-9]', ''), '^0+', '')"
-        return f"CASE WHEN length({v}) >= 6 THEN right({v}, 9) END"
+    if kind == "phone":  # the national number: 0049 30 1234567, +49 30 1234567 and 030 1234567 are one number
+        digits = f"regexp_replace({fold(x)}, '[^0-9]', '')"
+        abroad = f"regexp_replace(regexp_replace({digits}, '^00', ''), '{_COUNTRY}', '')"
+        v = f"CASE WHEN {fold(x)} RLIKE '^[^0-9a-z]*([+]|00)' THEN {abroad} ELSE {digits} END"
+        v = f"regexp_replace({v}, '^0+', '')"
+        # 1 212 555 0100: the 1 in front is dialled, or is the country code without its plus sign
+        return f"CASE WHEN length({v}) >= 6 THEN regexp_replace({v}, '^1(?=[0-9]{{10}}$)', '') END"
     if kind == "date":
+        day = f"CASE WHEN {x} RLIKE '^\\\\s*[0-9]{{4}}-[0-9]{{1,2}}-[0-9]{{1,2}}' THEN {x} END"  # a year isn't a day
         return (
-            f"coalesce(date_format(try_cast(trim({x}) AS DATE), 'yyyyMMdd'), "
+            f"coalesce(date_format(try_cast(trim({day}) AS DATE), 'yyyyMMdd'), "
             f"regexp_replace({fold(x)}, '[^\\\\p{{L}}\\\\p{{N}}]', ''))"
         )
     if kind == "number":
-        return f"coalesce(CAST(try_cast({x} AS DOUBLE) AS STRING), trim({fold(x)}))"
+        n = f"try_cast({x} AS DOUBLE)"
+        return f"CASE WHEN isnan({n}) THEN NULL ELSE coalesce(CAST({n} AS STRING), trim({fold(x)})) END"
     if kind == "id":
-        v = f"regexp_replace({fold(x)}, '^\\\\s*([0-9]+)[.]0+\\\\s*$', '$1')"
+        v = f"regexp_replace({fold(x)}, '^\\\\s*(-?[0-9]+)[.]0+\\\\s*$', '$1')"
+        v = f"regexp_replace({v}, '^\\\\s*-(?=[0-9]+([.][0-9]+)?\\\\s*$)', 'minus')"  # -7 isn't 7
         v = f"regexp_replace({v}, '{_WORDS}', '')"
         return f"regexp_replace({v}, '^0+(?=.)', '')"
     spaced = f"trim(regexp_replace({fold(x)}, '{_WORDS}', ' '))"
     words = f"array_join(array_sort(split({spaced}, ' ')), ' ')" if kind == "name" else spaced
     return f"CASE WHEN {x} RLIKE '{_NO_SPACES}' THEN replace({spaced}, ' ', '') ELSE {words} END"
+
+
+def exact(x: str) -> str:
+    """An identifier as it is spelled, for the ones that only differ in case, punctuation or leading zeros."""
+    return f"regexp_replace(trim({x}), '^(-?[0-9]+)[.]0+$', '$1')"
 
 
 def similarity(a: str, b: str) -> str:

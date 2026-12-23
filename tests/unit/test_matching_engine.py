@@ -63,6 +63,30 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # two systems that both count from 1 and mean different things
     put("m_a.asset", "SELECT id, concat('pump ', id * 7) AS label FROM range(1, 60)")
     put("m_b.asset", "SELECT id, concat('valve number ', id * 13) AS label FROM range(1, 60)")
+    # values that look alike and aren't
+    put(
+        "n_crm.acct",
+        """SELECT * FROM VALUES
+        ('c1', '(212) 555-0100', '001A000001abcDE', '1.5', '-7', CAST(42.10 AS DECIMAL(10,2))),
+        ('c2', '138 1234 5678', '001A000001ABCde', '15', '8', CAST(7.00 AS DECIMAL(10,2))),
+        ('c3', '030 1234567', '001C', 'AB-12-3', 'x', CAST(9 AS DECIMAL(10,2)))
+        AS t(id, phone, sfid, code, num, amt)""",
+    )
+    put(
+        "n_erp.cust",
+        """SELECT * FROM VALUES
+        ('e1', '+1 312 555 0100', '001A000001ABCde', '15', '7', CAST(42.1 AS DOUBLE)),
+        ('e2', '158 1234 5678', '001a000001abcde', '1.5', '08', CAST(421 AS DOUBLE)),
+        ('e3', '+49 30 1234567', '001c', 'ab123', '9', CAST(9.5 AS DOUBLE))
+        AS t(id, phone, sfid, code, num, amt)""",
+    )
+    # every record shares its email with one and its phone with the next: a chain of 60
+    for name, step in (("c_a.p", 100), ("c_b.p", 101)):
+        put(
+            name,
+            f"SELECT concat('{name[2]}', id) AS id, concat('e', id, '@x.example') AS email, "
+            f"concat('0301234', {step} + id) AS phone FROM range(30)",
+        )
     return out
 
 
@@ -212,6 +236,51 @@ def test_keep_apart_uses_the_strongest_links():
     ]
     got = keep_apart(links, [("a", "c")])
     assert got["a"] == got["b"] and got["c"] == got["d"] and got["a"] != got["c"]
+
+
+def test_keep_apart_splits_only_who_people_named():
+    links = [{"rid": r, "tok": "x", "rule": 0} for r in "abc"]
+    got = keep_apart(links, [("a", "b"), ("a", "c")])
+    assert got["b"] == got["c"] != got["a"]
+
+
+@pytest.mark.parametrize(
+    ("column", "kind", "joined"),
+    [
+        ("phone", "phone", [["c3", "e3"]]),  # the same last nine digits aren't the same number
+        ("sfid", "id", [["c2", "e1"], ["c3", "e3"]]),  # ids that only differ in case, in one table
+        ("code", "id", [["c1", "e2"], ["c2", "e1"], ["c3", "e3"]]),  # 1.5 isn't 15
+        ("num", "id", [["c2", "e2"]]),  # -7 isn't 7
+        ("amt", "id", [["c1", "e1"]]),  # 42.10 is 42.1
+    ],
+)
+def test_values_that_look_alike(g, column, kind, joined):
+    p = plan(
+        [("n_crm.acct", ["id"]), ("n_erp.cust", ["id"])],
+        [("v", kind, {"n_crm.acct": [column], "n_erp.cust": [column]})],
+        [(["v"], "same")],
+    )
+    r = measure(g, "n", p)
+    rows = g.engine.sql(
+        f"{matcher(g, 'n', p).base(r.rounds, r.overrides)} SELECT array_sort(collect_list(source_key)) AS k "
+        "FROM lab GROUP BY lbl HAVING count(*) > 1"
+    )
+    assert sorted(list(x["k"]) for x in rows) == joined
+
+
+def test_a_long_chain_of_records(g):
+    p = plan(
+        [("c_a.p", ["id"]), ("c_b.p", ["id"])],
+        [
+            ("email", "email", {"c_a.p": ["email"], "c_b.p": ["email"]}),
+            ("phone", "phone", {"c_a.p": ["phone"], "c_b.p": ["phone"]}),
+        ],
+        [(["email"], "same"), (["phone"], "same")],
+    )
+    r = measure(g, "c", p)
+    # one group of 60 is over the size limit, and that is the only thing wrong with it
+    assert not any("chain" in x for x in r.checks["problems"])
+    assert r.checks["groups"]["records_across"] == 60
 
 
 def test_paths():

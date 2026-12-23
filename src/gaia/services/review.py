@@ -709,7 +709,7 @@ class ReviewService:
         row = self.get(item_type, item_id)
         if row["status"] not in (Status.REJECTED.value, Status.RETIRED.value):
             raise ValueError("Only rejected or retired items can be reopened.")
-        roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+        roles = self._roles_ok(actor, row, item_type, "reopen")[2]
         if not roles & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
             raise self._deny(
                 actor,
@@ -836,6 +836,9 @@ class ReviewService:
                 and (outside or hist[v].get("proposed_by") == by)
             ):
                 v -= 1
+        if item_type == "match_set":  # the table goes on with the rules it had
+            while v in hist and hist[v]["status"] in (*items.WAITING, Status.REJECTED.value):
+                v -= 1
         base = hist.get(v)
         if base is None:
             return None
@@ -855,6 +858,8 @@ class ReviewService:
             )
         elif waits_again:
             note = f"back for review: {actor.name} rejected the change made on top of it"
+        elif item_type == "match_set" and base["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
+            note = "kept the approved rules: the change was rejected"
         else:
             return None
         restore = dict(base)

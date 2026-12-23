@@ -51,8 +51,8 @@ def _one(g: Gaia, row: dict[str, object], stats: MatchStats, *, asked: bool) -> 
     if row["status"] not in sets.WAITING:
         return
     checks = items.loads(row.get("checks_json"), {}) or {}
-    if asked or checks.get("plan_hash") != sets.plan_of(row).plan_hash() or use is None:
-        # Last, so that the pairs people see belong to the rules they are looking at.
+    if asked or checks.get("plan_hash") != sets.plan_of(row).plan_hash() or use is not None:
+        # After the table in use, whose count replaced the pairs: people see the pairs of the rules they look at.
         sets.check(g, row)
         stats.checked += 1
 
