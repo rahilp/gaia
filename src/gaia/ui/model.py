@@ -98,6 +98,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("pipeline_expectation", "pipeline check"),
         ("pipeline_source", "pipeline source"),
         ("pipeline", "pipeline setup"),
+        ("source_system", "system to connect"),
     ),
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
@@ -719,6 +720,7 @@ WRITE_ACTIONS = frozenset(
         "cancel_queued",
         "start_pipeline_job",
         "request_pipeline_action",
+        "draft_system",
         "approve_refresh_history",
         "set_incident",
         "assign_incident",
@@ -789,6 +791,12 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "can_connect",
+        "connector_name",
+        "connectors",
+        "download_system",
+        "match_system",
+        "systems",
         "demo_selected",
         "demo_reset",
         "demo_reset_unfinished",
@@ -872,6 +880,9 @@ READ_ACTIONS = frozenset(
         "code_fixes",
         "job_principal",
         "join_advice",
+        "kpi_brief",
+        "kpi_numbers",
+        "download_kpi_brief",
         "kpi_columns",
         "kpi_dims",
         "kpi_library",
@@ -1536,6 +1547,8 @@ class AppModel:
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
             }
+        elif item_type == "source_system":
+            detail["system"] = self._system_detail(row)
         elif item_type == "table_key":
             detail["key"] = {
                 "kind": row.get("kind"),
@@ -1722,11 +1735,14 @@ class AppModel:
                         drop_examples,
                     )
                 )
-        if item_type == "kpi_candidate" and any(v.get("examples") for v in detail.get("variants") or []):
+        if item_type == "kpi_candidate" and any(
+            v.get("examples") or v.get("used_by") for v in detail.get("variants") or []
+        ):
 
-            def drop_kpi_examples() -> None:
+            def drop_kpi_examples() -> None:  # the queries, and the names of who ran them
                 detail["variants"] = [
-                    {k: x for k, x in v.items() if k != "examples"} for v in detail["variants"]
+                    {k: x for k, x in v.items() if k not in ("examples", "used_by")}
+                    for v in detail["variants"]
                 ]
 
             n = sum(len(v.get("examples") or []) for v in detail["variants"])
@@ -2478,6 +2494,111 @@ class AppModel:
             "requests": requests.recent(self.g, pid) if s.table_exists(requests.TABLE) else [],
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
+
+    # -- systems to connect (D-208) ----------------------------------------------------------------
+    def can_connect(self) -> bool:
+        return bool(self.roles() & {Role.ENGINEER, Role.ADMIN})
+
+    def connectors(self) -> dict[str, Any]:
+        from gaia.services.pipelines.connect import connectors
+
+        return connectors()
+
+    def connector_name(self, cid: str) -> str:
+        c = self.connectors().get(cid)
+        return str(c.name) if c else cid
+
+    def match_system(self, text: str) -> Any:
+        from gaia.services.pipelines.connect import match
+
+        return match(text)
+
+    def draft_system(self, raw: dict[str, Any]) -> Row:
+        from gaia.services.pipelines import connect
+
+        return connect.draft(self.g, connect.parse(raw), self.actor)
+
+    def systems(self) -> list[Row]:
+        """The systems people are connecting, each with where it stands: (words, chip color)."""
+        from gaia.services.pipelines import connect, requests
+
+        out = []
+        for r in connect.systems(self.g):
+            made = _loads(r.get("created_json"), {}) or {}
+            if r["status"] in ("rejected", "retired") and not made:
+                continue
+            asked = [x for x in requests.recent(self.g, str(r["system_id"])) if x["kind"] == "connect"]
+            last = asked[0] if asked else {}
+            r["pr_url"] = made.get("pr_url")
+            same = made.get("code_hash") == r["code_hash"]
+            if r["status"] in ("proposed", "needs_owner"):
+                r["state"] = ("Waiting", "mid")
+            elif r["status"] in ("rejected", "retired"):
+                r["state"] = (str(r["status"]).capitalize(), "lo")
+            elif r["connector"] == connect.TEAM:
+                r["state"] = ("With the team", "mid")
+            elif last.get("status") == "pending":
+                r["state"] = ("Being created", "mid")
+            elif same:
+                r["state"] = ("Sent to Git", "mid") if r["pr_url"] else ("Set up", "hi")
+            else:
+                r["state"] = ("Ready to create", "mid")
+                if last.get("status") == "failed":
+                    r["problem"] = last.get("result")
+            if r["state"][0] in ("Set up", "Sent to Git", "With the team"):
+                got = connect.arrived(self.g, r)
+                r["arrived"] = got if got[1] else None
+            out.append(r)
+        return out
+
+    def _system_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.domain.connect import SystemRequest
+        from gaia.services.pipelines import connect
+
+        req = SystemRequest.model_validate_json(str(row["request_json"]))
+        c = connect.connectors().get(str(row["connector"]))
+        keep = {"latest": "Latest rows", "history": "Every version", "add": "Only new rows"}
+        return {
+            "files": dict(_loads(row.get("files_json"), {}) or {}),
+            "steps": _loads(row.get("steps_json"), []) or [],
+            "warnings": _loads(row.get("warnings_json"), []) or [],
+            "tables": [
+                {
+                    "In the source": connect._label(t),
+                    "In Databricks": connect.landing_name(t, c.kind if c else "database") or "Same names",
+                    "Key columns": ", ".join(t.keys),
+                    "Changed-at column": t.changed_by,
+                    "Keep": keep[t.keep],
+                }
+                for t in req.tables
+            ],
+        }
+
+    def download_system(self, sid: str) -> bytes:
+        """The drafted files. They hold names a person typed, no data and no login."""
+        import io
+        import zipfile
+
+        row = self.item("source_system", sid)["row"]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, body in (_loads(row.get("files_json"), {}) or {}).items():
+                z.writestr(name, body)
+        return self._export(
+            what="source_system",
+            fmt="zip",
+            file_name=f"{sid.split(':')[-1]}.zip",
+            content=buf.getvalue(),
+            items_=[
+                {
+                    "type": "source_system",
+                    "id": sid,
+                    "version": row["version"],
+                    "code_hash": row["code_hash"],
+                }
+            ],
+            includes_values=False,
+        )
 
     def pipeline_code(self, pid: str) -> dict[str, Any]:
         """The pipeline's files and diff through the same gate and access log as the review item (D-125):
@@ -3667,6 +3788,108 @@ class AppModel:
 
         return certify(
             self.g, self.review, candidate_id, self.actor, choices, note=note, on_behalf=_on_behalf(on_behalf)
+        )
+
+    # -- the one-page brief for a KPI with several versions (D-207) -----------------------------------
+    def _candidate(self, candidate_id: str) -> Row:
+        cand = items.get_current(self.g.store, "kpi_candidate", candidate_id)
+        if cand is None:
+            raise KeyError(f"no KPI candidate {candidate_id}")
+        return cand
+
+    def kpi_numbers(self, candidate_id: str) -> dict[str, Any]:
+        """Every version's result, worked out now on the whole table. For ``kpi_brief``, which decides what of it
+        this person is shown."""
+        from gaia.services.semantics import brief
+
+        cand = self._candidate(candidate_id)
+        self._require_kpi_values(cand)
+        return brief.work_out(self.g, cand)
+
+    def _require_kpi_values(self, cand: Row) -> None:
+        asset = str(cand["source_asset"])
+        if not self.can_view_values(asset):
+            raise self._deny(
+                "view_values",
+                access.VALUES_REQUIRED,
+                f"Seeing the results needs the {access.VALUES_REQUIRED} role on {asset}.",
+                entity_type="kpi_candidate",
+                entity_id=str(cand["candidate_id"]),
+            )
+
+    def kpi_brief(self, candidate_id: str, numbers: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What the brief says to this person. ``numbers``: from ``kpi_numbers``; left out when the versions have
+        changed since, or when this person may not see values. A result that shows a private column's values is
+        said as a percentage only. Seeing results is logged like any view of values."""
+        from gaia.services import masking_window
+        from gaia.services.semantics import brief
+
+        cand = self._candidate(candidate_id)
+        asset = str(cand["source_asset"])
+        variants = [
+            v for v in self.item("kpi_candidate", candidate_id).get("variants") or [] if v.get("variant_id")
+        ]
+        names = {
+            str(r["column_name"]).lower(): str(r["business_name"])
+            for r in self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+            if r.get("business_name")
+        }
+        if numbers is not None and (
+            numbers.get("candidate_id") != candidate_id or numbers.get("version") != cand.get("version")
+        ):
+            numbers = None
+        hidden: list[str] = []
+        why_none = None
+        if not self.can_view_values(asset):
+            numbers = None
+            why_none = f"The results are hidden: seeing them needs the {access.VALUES_REQUIRED} role."
+        if numbers is not None:
+            mask = masking_window.refresh(self.g)
+            sens = Sensitivity(self.g, describe=False)
+            shown: dict[str, Shown] = {}
+            for v in brief.shown_versions(variants, cand.get("recommended_variant")):
+                if str(v["variant_id"]) not in numbers["all"]:
+                    continue
+                cols = brief.value_columns(str(v.get("expression") or ""))
+                if cols is None:  # can't tell what it reads: treated as private
+                    shown["(formula)"] = Shown("(formula)", masked=mask.on, sensitive=True)
+                for c in cols or ():
+                    private = self._display_verdict(sens, asset, c).sensitive
+                    shown[c] = Shown(c, masked=private and mask.on, sensitive=private)
+            hidden = sorted(names.get(c.lower(), c) for c, x in shown.items() if x.masked)
+            try:
+                access_log.record_view(
+                    self.g.store,
+                    self.actor,
+                    purpose="kpi_results",
+                    entity_type="kpi_candidate",
+                    entity_id=candidate_id,
+                    entity_version=int(cand["version"]),
+                    asset_id=asset,
+                    shown=list(shown.values()),
+                    row_count=len(numbers["all"]),
+                    masking_on=mask.on,
+                    masking_off_id=None if mask.on else mask.masking_off_id,
+                )
+            except AccessLogUnavailable:
+                numbers, hidden, why_none = None, [], VALUES_UNLOGGED
+        return brief.build(cand, variants, names, numbers, hidden_columns=hidden, no_numbers=why_none)
+
+    def download_kpi_brief(
+        self, candidate_id: str, numbers: dict[str, Any] | None = None, when: str = ""
+    ) -> bytes:
+        """The brief as one page to send or print, with what this person may see in it."""
+        from gaia.services.semantics import brief
+
+        b = self.kpi_brief(candidate_id, numbers)
+        cand = self._candidate(candidate_id)
+        return self._export(
+            what="kpi_brief",
+            fmt="html",
+            file_name=brief.file_name(b),
+            content=brief.to_html(b, when if b["has_values"] else ""),
+            items_=[{"type": "kpi_candidate", "id": candidate_id, "version": cand.get("version")}],
+            includes_values=bool(b["has_values"]),
         )
 
     def approval_exceptions(self, limit: int = 500) -> list[dict[str, Any]]:

@@ -1020,6 +1020,7 @@ KIND_LABEL = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "source_system": "System to connect",
     "gov_control": "Access change",
 }
 
@@ -1223,7 +1224,7 @@ QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
     ),
     "pipelines": (
         "Pipelines",
-        ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact"],
+        ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact", "source_system"],
     ),
     "kpis": ("KPIs", ["kpi", "kpi_candidate"]),
     "access": ("Access changes", ["gov_control"]),
@@ -1322,6 +1323,7 @@ ITEM_LABELS = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "source_system": "System to connect",
     "gov_control": "Access change",
 }
 
@@ -1485,6 +1487,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
+        if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
+            _retire(m, item_type, item_id)
+            return
         change, retire = st.tabs(["Change it", "Retire it"])
         with change:
             st.caption(
@@ -1506,14 +1511,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 _run().clear()
                 st.rerun()
         with retire:
-            st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
-            reason = st.text_input("Why", key=f"ret_{item_id}")
-            if (
-                st.button("Retire", disabled=not reason.strip())
-                and _guard(m.retire_item, item_type, item_id, reason) is not None
-            ):
-                _run().clear()
-                st.rerun()
+            _retire(m, item_type, item_id)
     elif status in ("rejected", "retired"):
         st.caption("Reopen it to put it back in the review queue for a fresh decision.")
         note = st.text_input("Why reopen", key=f"reo_{item_id}")
@@ -1529,7 +1527,20 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         st.caption("A newer version replaced this one. Open the item again to see the current version.")
 
 
+def _retire(m: Any, item_type: str, item_id: str) -> None:
+    st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
+    reason = st.text_input("Why", key=f"ret_{item_id}")
+    if (
+        st.button("Retire", disabled=not reason.strip())
+        and _guard(m.retire_item, item_type, item_id, reason) is not None
+    ):
+        _run().clear()
+        st.rerun()
+
+
 RETIRE_EFFECT = {
+    "source_system": "It leaves the list. If Gaia already created the load, it keeps running until an engineer "
+    "deletes it in Databricks.",
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
@@ -1703,6 +1714,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
         "dq_correction": row.get("title"),
+        "source_system": row.get("name"),
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
     if item_type == "column_meaning":
@@ -1736,7 +1748,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     word, cls = _conf_word(row.get("confidence"), m.g.cfg.review.bulk_approve_min_confidence)
     chips = (
         f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
-        if word
+        if word and row.get("confidence") is not None
         else ""
     )
     state = (
@@ -1857,7 +1869,8 @@ def _item_details(
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
         _part("Variants side by side")
-        _table(_df(d["variants"]), hide_index=True)
+        shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
+        _table(_df(shown), hide_index=True)
     if d.get("validation"):
         _part("Validation")
         _validation(d["validation"])
@@ -1877,6 +1890,10 @@ def _item_details(
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
+    if d.get("system"):
+        from gaia.ui import connect
+
+        connect.details(m, ro, item_id, d)
     if d.get("key"):
         k = d["key"]
         if k["problem"]:
@@ -2809,6 +2826,7 @@ PLURAL = {
     "pipeline": "pipeline settings",
     "pipeline_source": "pipeline sources",
     "pipeline_expectation": "pipeline checks",
+    "source_system": "systems to connect",
     "pipeline_artifact": "pipeline code",
     "gov_control": "access changes",
 }
@@ -2832,6 +2850,7 @@ SINGULAR = {
     "pipeline_source": "pipeline source",
     "pipeline_expectation": "pipeline check",
     "pipeline_artifact": "pipeline code",
+    "source_system": "system to connect",
     "gov_control": "access change",
 }
 
@@ -3067,6 +3086,10 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         title = e(str(r.get("title") or ""))
         sub = [f"{e(tlabel)} {_raw(table)}" if tlabel else e(table)]
         body = e(str(r.get("summary") or ""))
+    elif t == "source_system":
+        title = e(str(r.get("name") or ""))
+        sub = [e(str(r.get("system") or "")), "Lands in " + _raw(r.get("lands_in"))]
+        body = e(str(r.get("rationale") or ""))
     elif t == "gov_control":
         title = e(str(r.get("title") or ""))
         sub = [
@@ -4932,7 +4955,7 @@ PIPE_ACTION = {
 INGEST_LABEL = {
     "unity_catalog": "Already in Unity Catalog",
     "auto_loader": "File drop (Auto Loader)",
-    "lakeflow_connect": "Managed connector (later release)",
+    "lakeflow_connect": "Managed connector (Lakeflow Connect)",
     "flag": "Not landed yet",
 }
 CHANGE_LABEL = {
