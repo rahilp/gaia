@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys, questions
+from gaia.domain import audit_context, keys, matching, questions
 from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
@@ -32,6 +32,7 @@ NO_BULK = {
     "gov_control",
     "dq_correction",
     "source_system",
+    "match_set",
 }
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
@@ -222,6 +223,9 @@ class ReviewService:
         t = ITEM_TYPES[item_type]
         asset = row.get(t.asset_sql) if t.asset_sql in row else None
         roles = self.roles_for(actor, asset)
+        if item_type == "match_set":  # the rules read several tables, so the role has to hold on every one
+            for s in (items.loads(row.get("plan_json"), {}) or {}).get("sources") or []:
+                roles &= self.roles_for(actor, str(s.get("asset")))
         assigned = Role(row.get("assigned_role") or Role.ENGINEER.value)
         status = Status(row["status"])
         if item_type in SECURITY_ITEMS:
@@ -397,6 +401,8 @@ class ReviewService:
 
             if problem := code_problem(merged):
                 raise ValueError(problem)
+        if item_type == "match_set" and (problem := matching.approval_problem(merged)):
+            raise ValueError(problem)
         if rewrites:
             if by.startswith("drift:"):
                 raise ValueError(
@@ -740,7 +746,7 @@ class ReviewService:
         row = self.get(item_type, item_id)
         if row["status"] not in (Status.REJECTED.value, Status.RETIRED.value):
             raise ValueError("Only rejected or retired items can be reopened.")
-        roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+        roles = self._roles_ok(actor, row, item_type, "reopen")[2]
         if not roles & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
             raise self._deny(
                 actor,
@@ -867,6 +873,9 @@ class ReviewService:
                 and (outside or hist[v].get("proposed_by") == by)
             ):
                 v -= 1
+        if item_type == "match_set":  # the table goes on with the rules it had
+            while v in hist and hist[v]["status"] in (*items.WAITING, Status.REJECTED.value):
+                v -= 1
         base = hist.get(v)
         if base is None:
             return None
@@ -886,6 +895,8 @@ class ReviewService:
             )
         elif waits_again:
             note = f"back for review: {actor.name} rejected the change made on top of it"
+        elif item_type == "match_set" and base["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
+            note = "kept the approved rules: the change was rejected"
         else:
             return None
         restore = dict(base)

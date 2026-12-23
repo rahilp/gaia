@@ -38,7 +38,7 @@ from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.job_state import JobState
-from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_value
+from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService
@@ -58,6 +58,7 @@ SCREENS = [
     "Column meanings",
     "Quality",
     "Mapping workbench",
+    "Match records",
     "Pipelines",
     "KPI library",
     "Governance",
@@ -69,12 +70,14 @@ AUDITOR_SCREENS = ["Audit", "Review item", "Help"]
 MODULE_SCREENS = {
     "Quality": "quality",
     "Mapping workbench": "mapping",
+    "Match records": "mapping",
     "Pipelines": "pipelines",
     "KPI library": "semantics",
     "Governance": "governance",
     "Glossary": "semantics",
 }
 PUBLISH_JOB = "gaia-core-publish"
+MATCH_JOB = "gaia-map-match"
 # Home's to-do list (D-175): what each module puts in front of a person, and the step that opens it.
 REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     "core": (
@@ -106,6 +109,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
 OTHER_WORDS = {
     "business_rule": "business rule",
     "map_artifact": "table's code",
+    "match_set": "set of matching rules",
     "gov_control": "access change",
 }
 # Drafts that ask their owner something when they wait for the owner; ``question`` has the words.
@@ -442,6 +446,13 @@ RUNNABLE_JOBS = [
         "mapping",
         "Generate code",
         "Writes and checks the transform code once mappings and joins are approved.",
+    ),
+    RunnableJob(
+        MATCH_JOB,
+        "mapping",
+        "Match records",
+        "Finds the same thing recorded in different systems, drafts how to match it, and updates the tables "
+        "whose rules are approved.",
     ),
     RunnableJob(
         "gaia-pipe-draft",
@@ -794,6 +805,10 @@ WRITE_ACTIONS = frozenset(
         "genie_share",
         "apply_dq_fix",
         "dismiss_dq_fix",
+        "decide_match",
+        "add_match",
+        "start_match_by_hand",
+        "save_match_plan",
         "propose_correction",
     }
 )
@@ -840,6 +855,12 @@ READ_ACTIONS = frozenset(
         "can_propose_access",
         "column_types",
         "governance",
+        "matches",
+        "match_columns",
+        "match_tables",
+        "match_pairs",
+        "match_pair_values",
+        "may_decide_match",
         "approval_exceptions",
         "approved_names",
         "archive_manifests",
@@ -1323,6 +1344,8 @@ class AppModel:
             if n:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
+        if states.get("mapping", "off") != "off":
+            self._matching_to_do(add, mine["by_type"].get("match_set", 0))
         if not self.can_run_jobs():
             return out
         for mod in command["modules"]:
@@ -1390,6 +1413,167 @@ class AppModel:
                 title, detail = STEP_WORDS.get((key, step.key), (step.title, f"{name}. {step.status}"))
                 add(3, title, detail, screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
+
+    def _matching_to_do(self, add: Callable[..., None], said: int) -> None:
+        """Home's lines for matching records: rules to approve, and pairs only this person's kind can decide."""
+        seen = self.matches()
+        waiting = [s for s in seen["sets"] if s["row"]["status"] in WAITING and s["may"]]
+        if n := max(0, len(waiting) - said):
+            what = str(waiting[0]["row"]["name"]) if n == 1 else f"{n} kinds of records"
+            add(2, f"Review how to match {what}", "Gaia tried the rules on your data and shows what they would join.",
+                "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None)  # fmt: skip
+        for s in seen["sets"]:
+            if s["open"] and s["may"] and s["in_use"]:
+                add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
+                    "Gaia can't tell whether these are the same. Someone who knows them can.",
+                    "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"])  # fmt: skip
+
+    # -- Matching records across systems (D-211) -----------------------------------------------------
+    def matches(self) -> dict[str, Any]:
+        """Every set of rules with what was counted, and what Gaia found nothing to match for."""
+        from gaia.services.matching import draft, sets
+
+        if not sets.installed(self.g):
+            return {"sets": [], "things": [], "silent": [], "looked": False}
+        counts = Counter((str(r["set_id"]), str(r["status"])) for r in self.g.store.select(sets.PAIRS))
+        out = []
+        things = self.g.store.select(sets.THINGS, order_by="name")
+        news = {
+            str(t["set_id"]): t["reason"] for t in things if t["set_id"] and t["outcome"] == draft.DRAFTED
+        }
+        for row in sets.current(self.g):
+            sid, plan = str(row["set_id"]), sets.plan_of(row)
+            use = sets.in_use(self.g, row)
+            out.append(
+                {
+                    "row": row,
+                    "plan": plan,
+                    "checks": _loads(row.get("checks_json"), {}) or {},
+                    "in_use": use,
+                    "news": news.get(sid) or "",
+                    "written": _loads((use or {}).get("written_json"), {}) or {},
+                    "undelivered": sets.undelivered(self.g, row),
+                    "open": counts[sid, sets.OPEN],
+                    "decided": counts[sid, sets.SAME] + counts[sid, sets.DIFFERENT],
+                    "may": sets.may_decide(self.review, self.actor, [s.asset for s in plan.sources]),
+                }
+            )
+        silent = [x for t in things if not t["name"] for x in _loads(t["tables_json"], [])]
+        return {
+            "sets": out,
+            "silent": [str(x["table"]) for x in silent],
+            "things": [
+                {**t, "tables": _loads(t["tables_json"], [])}
+                for t in things
+                if t["name"] and t["outcome"] != draft.DRAFTED
+            ],
+            "looked": bool(things),
+        }
+
+    def match_columns(self, asset: str) -> list[str]:
+        """What a rule may read in a table: its columns, and the fields inside them."""
+        from gaia.services.context import SchemaCache
+        from gaia.services.matching.paths import leaves
+
+        return [p for p, _ in leaves(SchemaCache(self.g).columns(asset) or {})]
+
+    def match_tables(self) -> list[str]:
+        """The tables something Gaia missed may be in."""
+        from gaia.services.matching import draft
+
+        return [a for a in draft.tables_in_scope(self.g) if self.may_decide_match([a])]
+
+    def add_match(self, name: str, description: str, tables: list[str]) -> str:
+        from gaia.services.matching import draft
+
+        return draft.add_thing(self.g, self.review, self.actor, name, description, tables)
+
+    def start_match_by_hand(self, thing_id: str) -> str:
+        """Rules a person writes themselves. Returns the set to open."""
+        from gaia.services.matching import draft
+
+        return draft.start_by_hand(self.g, self.review, self.actor, thing_id)
+
+    def match_pairs(self, set_id: str, status: str | list[str]) -> list[Row]:
+        from gaia.services.matching import sets
+
+        return sets.pairs(self.g, set_id, status)
+
+    def may_decide_match(self, assets: list[str]) -> bool:
+        from gaia.services.matching import sets
+
+        return sets.may_decide(self.review, self.actor, assets)
+
+    def match_pair_values(self, set_id: str, pair_id: str) -> dict[str, Any]:
+        """Two records side by side as their tables have them now. Personal data stays masked, and the view is
+        logged; the comparison itself ("same", "different") was made where the data is."""
+        from gaia.services import masking_window
+        from gaia.services.matching import show
+
+        pair = next(iter(self.g.store.select("gaia_match_pairs", {"pair_id": pair_id})), None)
+        if pair is None:
+            raise KeyError("This pair isn't there any more. The data or the rules have changed.")
+        mask = masking_window.refresh(self.g)
+        row = self.review.get("match_set", set_id)
+        sens = Sensitivity(self.g, describe=False)
+        sides = ("left", "right")
+        assets = [str(pair[f"{s}_asset"]) for s in sides]
+        if not all(self.can_view_values(a) for a in assets):
+            access_log.record_denial(
+                self.g.store, self.actor, entity_type="match_pair", entity_id=pair_id, purpose="match_pair"
+            )
+            return {**show.verdicts(row, pair), "withheld": VALUES_WITHHELD}
+        unsure: dict[tuple[str, str], None] = {}
+
+        def hide(asset: str, column: str) -> bool:
+            v = self._display_verdict(sens, asset, column)
+            if not v.sensitive or live_values_cleared(sens, asset, column):
+                return False
+            if v.unchecked and mask.on:
+                unsure[asset, column] = None
+            return True
+
+        got = show.values(self.g, row, pair, hide)
+        got["unsure"] = [
+            {
+                "column": f"{asset.split('.', 1)[-1]}.{column}",
+                "meaning_id": (sens._meaning(asset, column) or {}).get("meaning_id"),
+            }
+            for asset, column in unsure
+        ]
+        for side, asset in zip(sides, assets, strict=True):
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="match_pair",
+                entity_type="match_pair",
+                entity_id=pair_id,
+                asset_id=asset,
+                shown=[
+                    Shown(c, masked=hidden and mask.on, sensitive=hidden) for c, hidden in got["shown"][side]
+                ],
+                row_count=got[f"{side}_rows"],
+                masking_on=mask.on,
+                masking_off_id=None if mask.on else mask.masking_off_id,
+                dedupe_extra=side,
+            )
+        return got
+
+    def decide_match(self, pair_id: str, answer: str, note: str | None = None) -> Row:
+        from gaia.services.matching import sets
+
+        return sets.decide(self.g, self.review, self.actor, pair_id, answer, note=note)
+
+    def save_match_plan(
+        self, set_id: str, plan: dict[str, Any], *, target: str | None = None, note: str | None = None
+    ) -> Row:
+        """A person's change to the rules. Gaia counts them again before anyone can approve them."""
+        from gaia.domain.matching import MatchPlan
+        from gaia.services.matching import sets
+
+        return sets.save_plan(
+            self.g, self.review, self.actor, set_id, MatchPlan.model_validate(plan), target=target, note=note
+        )
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
         """Drafting and checking jobs whose inputs are ready: (key, job, params). Nothing here approves,
@@ -4012,10 +4196,8 @@ class AppModel:
         rows = s.select(items.QUEUE_VIEW)
         if not self.can_run_jobs():
             rows = self._asking_me(rows)
-        by = Counter(
-            "Business rules" if r["item_type"] == "business_rule" else MODULE_SCREEN[r["module"]]
-            for r in rows
-        )
+        own = {"business_rule": "Business rules", "match_set": "Match records"}
+        by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
         return {"Review queue": len(rows), **by}
 
     def search_index(self) -> list[Any]:

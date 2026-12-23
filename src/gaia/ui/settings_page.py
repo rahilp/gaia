@@ -974,6 +974,22 @@ def _mapping_fields(d: Draft) -> None:
             "What counts when picking a source column", dict(mp.candidate_weights), "mw"
         ),
     )
+    st.markdown("**Match records**")
+    a, b = st.columns(2)
+    d.put(
+        "mapping",
+        match_max_shared=whole(
+            a, "Ignore a value more records share than", mp.match_max_shared, "mp_ms", 2, 1000
+        ),
+        match_max_repeated=whole(
+            b, "Ignore a value one table repeats more than", mp.match_max_repeated, "mp_mr", 1, 100
+        ),
+        match_max_group=whole(
+            a, "Stop when one match has more records than", mp.match_max_group, "mp_mg", 2, 10000
+        ),
+        match_max_unclear=whole(b, "Unclear pairs to keep", mp.match_max_unclear, "mp_mu", 1, 5000),
+        match_max_drafts=whole(a, "Rules to draft in one run", mp.match_max_drafts, "mp_md", 0, 100),
+    )
 
 
 def _secret_parts(ref: str) -> dict[str, str]:

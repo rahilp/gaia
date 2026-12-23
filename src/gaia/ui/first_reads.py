@@ -69,6 +69,9 @@ def home(installed: Iterable[str]) -> list[Read]:
         out += [
             read("gaia_map_projects", order_by="created_at DESC"),
             read("gaia_map_projects", order_by="name"),
+            read("gaia_match_sets", NOW, order_by="name"),
+            read("gaia_match_things", order_by="name"),
+            read("gaia_match_pairs"),
         ]
     if "pipelines" in on:
         out += [

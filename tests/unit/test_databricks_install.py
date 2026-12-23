@@ -399,6 +399,7 @@ def test_core_app_can_run_setup_audit_and_schedule_jobs() -> None:
         ("core", ["gaia_core_discover", "gaia_core_publish", "gaia_core_drift", "gaia_core_audit_verify",
                   "gaia_core_audit_archive"]),
         ("quality", ["gaia_dq_run"]),
+        ("mapping", ["gaia_map_match"]),
         ("semantics", ["gaia_kpi_discover"]),
         ("pipelines", ["gaia_pipe_harvest", "gaia_pipe_drift"]),
     ],

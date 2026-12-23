@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "TableTracks": {
+      "properties": {
+        "system": {
+          "default": "",
+          "title": "System",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "tracks": {
+          "items": {
+            "$ref": "#/$defs/Tracks"
+          },
+          "title": "Tracks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "title": "TableTracks",
+      "type": "object"
+    },
+    "Thing": {
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "title": "Thing",
+      "type": "object"
+    },
+    "Tracks": {
+      "description": "The columns of a table that say which one of some thing a row is about, and what that thing is.",
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "one_row_each": {
+          "default": false,
+          "title": "One Row Each",
+          "type": "boolean"
+        },
+        "thing": {
+          "title": "Thing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "thing"
+      ],
+      "title": "Tracks",
+      "type": "object"
+    }
+  },
+  "description": "Output of prompt ``match_things.v1``. The tables come first: each is looked at on its own, and Gaia\nputs together the ones that track the same thing.",
+  "properties": {
+    "tables": {
+      "items": {
+        "$ref": "#/$defs/TableTracks"
+      },
+      "title": "Tables",
+      "type": "array"
+    },
+    "things": {
+      "items": {
+        "$ref": "#/$defs/Thing"
+      },
+      "title": "Things",
+      "type": "array"
+    }
+  },
+  "required": [
+    "tables"
+  ],
+  "title": "MatchThingsResponse",
+  "type": "object"
+}

@@ -586,6 +586,8 @@ def auto_publish_hook(g: Gaia) -> Any:
                 log.warning(
                     "couldn't re-mask the profile of %s.%s: %s", row["asset_id"], row["column_name"], e
                 )
+        if item_type == "match_set":
+            return  # matching reads every record, so the publish job does it, not the person's click
         if g.cfg.publish.mode == "auto_on_approve":
             publish_item(g, item_type, row)
 

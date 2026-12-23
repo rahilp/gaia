@@ -316,7 +316,7 @@ def test_navigation_groups_follow_the_engagement_order() -> None:
     names = [n for pages in NAV.values() for n, _ in pages]
     assert sorted(names) == sorted(SCREEN_FNS) and len(names) == len(set(names))
     assert [n for n, _ in NAV["Build"]] == [
-        "Column meanings", "Mapping workbench", "Quality", "Pipelines", "KPI library",
+        "Column meanings", "Mapping workbench", "Match records", "Quality", "Pipelines", "KPI library",
         "Governance",
     ]  # fmt: skip
     assert {"Review item", "Glossary"} == OFF_MENU

@@ -704,7 +704,7 @@ def _your_tables(tables: list[dict[str, Any]]) -> None:
 
 def _off_menu_note(m: AppModel) -> None:
     hidden = [TITLES.get(s, s) for s in SCREEN_FNS if s in BUILDER_SCREENS and s in m.screens()]
-    order = ["Meanings", "Mapping", "Pipelines", "Jobs"]
+    order = ["Meanings", "Mapping", "Match records", "Pipelines", "Jobs"]
     hidden.sort(key=order.index)
     if len(hidden) < 2:
         return
@@ -869,6 +869,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
         ):
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
+            if t["ctx"].get("match_set"):
+                st.session_state["match_set"] = str(t["ctx"]["match_set"])
             _open_step(t["screen"], t["ctx"].get("module"), t["ctx"].get("step"))
 
 
@@ -1018,6 +1020,7 @@ KIND_LABEL = {
     "map_join": "Join",
     "mapping": "Column mapping",
     "map_artifact": "Generated code",
+    "match_set": "Matching rules",
     "kpi_candidate": "KPI found",
     "kpi": "Certified KPI",
     "map_branch": "Source rows",
@@ -1503,26 +1506,28 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
             _retire(m, item_type, item_id)
             return
-        change, retire = st.tabs(["Change it", "Retire it"])
-        with change:
-            st.caption(
-                "Saving makes a new approved version and publishes it again. The old one stays in History."
-                + (
-                    " If you change the formula, someone else approves it first, and this one stays in use "
-                    "until then."
-                    if item_type == "kpi"
-                    else ""
+        # what has no fields to edit here is changed in its own place, so only retiring is left
+        change, retire = st.tabs(["Change it", "Retire it"]) if editable else (None, st.container())
+        if change is not None:
+            with change:
+                st.caption(
+                    "Saving makes a new approved version and publishes it again. The old one stays in History."
+                    + (
+                        " If you change the formula, someone else approves it first, and this one stays in use "
+                        "until then."
+                        if item_type == "kpi"
+                        else ""
+                    )
                 )
-            )
-            edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
-            note = st.text_input("Why the change", key=f"chg_note_{item_id}")
-            if (
-                st.button("Save change", type="primary", disabled=not edits)
-                and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
-            ):
-                _formula_waits(saved)
-                _run().clear()
-                st.rerun()
+                edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
+                note = st.text_input("Why the change", key=f"chg_note_{item_id}")
+                if (
+                    st.button("Save change", type="primary", disabled=not edits)
+                    and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
+                ):
+                    _formula_waits(saved)
+                    _run().clear()
+                    st.rerun()
         with retire:
             _retire(m, item_type, item_id)
     elif status in ("rejected", "retired"):
@@ -1561,6 +1566,7 @@ RETIRE_EFFECT = {
     "dq_rule": "The rule stops running and isn't drafted again.",
     "dq_correction": "The corrected table shows these values as they were loaded again. Gaia doesn't draft this correction again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
+    "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
 
@@ -1726,6 +1732,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "kpi": row.get("name"),
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
+        "match_set": f"Match {row.get('name')}",
         "dq_correction": row.get("title"),
         "source_system": row.get("name"),
     }.get(item_type)
@@ -1782,6 +1789,11 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     if item_type == "gov_control":
         with st.container(key="panel_control"):
             _control_page(m, item_id, row, d)
+        return
+    if item_type == "match_set":
+        from gaia.ui import matches
+
+        matches.detail(m, item_id)
         return
     edits: dict[str, Any] | None = {}
     left, side = st.columns([2.35, 1], gap="medium")
@@ -2741,12 +2753,12 @@ def run_screen() -> None:
     page()
 
 
-def _start(m: Any, job: str, label: str) -> None:
+def _start(m: Any, job: str, label: str, params: dict[str, str] | None = None) -> None:
     from gaia.ui import job_status
 
     try:
         with st.spinner(f"Starting {label}…"):
-            run_id = m.start_job(job)
+            run_id = m.start_job(job, params) if params else m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
         st.error(_err(e))
         return
@@ -5138,6 +5150,12 @@ def audit_screen() -> None:
     audit_page.page()
 
 
+def match_records() -> None:
+    from gaia.ui import matches
+
+    matches.page()
+
+
 SCREEN_FNS = {
     "Home": home,
     "Run": run_screen,
@@ -5149,6 +5167,7 @@ SCREEN_FNS = {
     "Column meanings": column_meanings,
     "Quality": quality,
     "Mapping workbench": mapping_workbench,
+    "Match records": match_records,
     "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
     "Governance": governance_screen,
@@ -5184,6 +5203,7 @@ NAV = {
     "Build": [
         ("Column meanings", ":material/description:"),
         ("Mapping workbench", ":material/account_tree:"),
+        ("Match records", ":material/join_inner:"),
         ("Quality", ":material/check_circle:"),
         ("Pipelines", ":material/route:"),
         ("KPI library", ":material/bar_chart:"),
@@ -5209,7 +5229,7 @@ TITLES = {
 # Reached from another screen, never from the menu
 OFF_MENU = {"Review item", "Glossary"}
 # Only engineers and admins act on these; for everyone else they stay reachable by link, off the menu
-BUILDER_SCREENS = {"Column meanings", "Mapping workbench", "Pipelines", "Run"}
+BUILDER_SCREENS = {"Column meanings", "Mapping workbench", "Match records", "Pipelines", "Run"}
 
 
 def _menu(m: AppModel) -> set[str]:

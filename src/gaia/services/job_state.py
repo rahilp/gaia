@@ -27,6 +27,7 @@ RECENT = 20  # recorded runs looked through for one project's or pipeline's
 SCOPE = {
     "gaia-map-propose": "project",
     "gaia-map-codegen": "project",
+    "gaia-map-match": "project",
     "gaia-pipe-validate": "pipeline",
     "gaia-pipe-deploy": "pipeline",
     "gaia-pipe-release": "pipeline",
