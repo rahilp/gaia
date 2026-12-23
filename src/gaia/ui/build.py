@@ -404,8 +404,6 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         row.markdown(
             f'<div class="gaia-meta">Last run {chip(word, cls)} {e(ui._near(state.get("requested_at")))}</div>'
             if word
-            else '<div class="gaia-meta">Not run yet</div>'
-            if not maps
             else "",
             unsafe_allow_html=True,
             width="content",
@@ -418,8 +416,7 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         if live:
             _watch(lambda: m.propose_status(pid)["state"], state["state"])
         st.markdown(
-            '<div class="panel-foot"><span>Anything you already approved stays as it is.</span>'
-            "<span>Runs when you press the button</span></div>",
+            '<div class="panel-foot"><span>Anything you already approved stays as it is.</span></div>',
             unsafe_allow_html=True,
         )
     every = [*maps, *joins]
@@ -747,7 +744,7 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
             "Gaia reads how people already calculate numbers in their queries and dashboards. It groups the "
             "versions of each KPI so you can pick one.",
             "Find KPIs now",
-            "New finds land in Choose versions.",
+            "You'll find new KPIs under Choose versions.",
         )
     did = m.last_stats("gaia-kpi-discover")
     found = m.g.store.select("gaia_kpi_candidates", {"is_current": True})
@@ -974,7 +971,7 @@ def _official(
                 send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
                 if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
                     ui._run().clear()
-                    ui._done(f"Sent to {who}.")
+                    ui._done(f"Assigned to {who}.")
     rest = len(found) - len(chosen)
     if rest and chosen:
         meta(

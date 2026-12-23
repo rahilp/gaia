@@ -762,9 +762,9 @@ def _home_totals(c: dict[str, Any]) -> None:
     problems = int(c.get("open_incidents") or 0)
     cells = [
         (
-            "Decisions waiting",
+            "Waiting for review",
             f"{c['pending']:,}",
-            f"{c['one_click']:,} take one click" if c["one_click"] else "none take one click",
+            f"Gaia is sure about {c['one_click']:,}" if c["one_click"] else "to read one by one",
             "",
         ),
         (
@@ -774,7 +774,7 @@ def _home_totals(c: dict[str, Any]) -> None:
             f'<div class="home-bar"><i style="width:{100 * c["coverage"]:.1f}%"></i></div>',
         ),
         (
-            "Tables in scope",
+            "Tables Gaia reads",
             f"{c['assets_in_scope']:,}",
             f"in {html.escape(c['catalogs'][0])}"
             if len(c["catalogs"]) == 1
@@ -805,7 +805,7 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int) -> None:
             vertical_alignment="center",
             key="panelhead_needs",
         )
-        head.markdown('<div class="panel-title">Needs you</div>', unsafe_allow_html=True)
+        head.markdown('<div class="panel-title">Waiting for you</div>', unsafe_allow_html=True)
         if (
             waiting > 1
             and "Review queue" in _pages()
@@ -814,7 +814,9 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int) -> None:
             st.switch_page(_pages()["Review queue"])
         if not todo:
             with st.container(key="prow_none"):
-                st.markdown('<div class="gaia-meta">Nothing waits for you.</div>', unsafe_allow_html=True)
+                st.markdown(
+                    '<div class="gaia-meta">Nothing is waiting for you.</div>', unsafe_allow_html=True
+                )
         for i, t in enumerate(todo[:HOME_LIMIT]):
             _need_row(t, i)
         if len(todo) > HOME_LIMIT:
@@ -839,6 +841,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
             and t["screen"] in _pages()
         ):
             ctx = t["ctx"]
+            if ctx.get("mine"):  # opens on just the items the line counted
+                st.session_state["queue_mine"] = True
             if ctx.get("module"):
                 keys = [s.key for s in _model().steps(ctx["module"])]
                 if ctx["step"] in keys:
@@ -890,13 +894,13 @@ def _home_numbers(c: dict[str, Any]) -> None:
     )
     st.html(
         f"""
-  <div class="cc-subhead">{c["assets_in_scope"]} tables in scope · {c["columns"]:,} columns described</div>
+  <div class="cc-subhead">{c["assets_in_scope"]} tables read · {c["columns"]:,} columns described</div>
   <div class="cc-grid">
     {_gauge(health, "Data health", f"{health * 100:.0f}" if health is not None else "–", trend or "quality score", _tone(health, 0.9, 0.75))}
     {_gauge(c["coverage"], "Meanings approved", f"{c['coverage'] * 100:.0f}%", f"{c['columns_approved']} of {c['columns']} columns", _tone(c["coverage"], 0.8, 0.4))}
     <div class="cc-inst cc-queue">
       <div class="cc-big">{c["pending"]:,}</div>
-      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]} for you</b></div>
+      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} assigned to you</b></div>
       <div class="cc-bars">{bars or '<div class="cc-unit2">Nothing waiting</div>'}</div>
       <div class="cc-label">Decisions</div>
     </div>
@@ -1207,7 +1211,7 @@ def review_queue() -> None:
     from gaia.ui.workbench import access_review, review
 
     m = _model()
-    head = _header("To review", "What Gaia drafted that needs a yes or no from a person.")
+    head = _header("To review", "Gaia wrote these drafts. Approve what's right, and fix or reject the rest.")
     goal = _from_goal("Review queue")
     who = head.selectbox(
         "Waiting for",
@@ -1217,13 +1221,14 @@ def review_queue() -> None:
         width=170,
     )
     conf = head.selectbox(
-        "At least this sure",
+        "Gaia's confidence",
         [0, 50, 70, 80, 90],
-        format_func=lambda v: f"{v}%" if v else "Any",
+        format_func=lambda v: f"{v}% or more" if v else "Any",
         key="queue_conf",
         width=140,
     )
-    mine = head.toggle("Only mine", value=m.decides(), key="queue_mine")
+    st.session_state.setdefault("queue_mine", m.decides())
+    mine = head.toggle("Assigned to me", key="queue_mine")
     role, min_conf = who or None, (conf / 100 if conf else None)
     counts = Counter(r["item_type"] for r in m.queue(mine=mine, role=role, min_confidence=min_conf))
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
@@ -1611,9 +1616,9 @@ def review_item() -> None:
     if not current:
         _header(
             "Review item",
-            "An item's proposal, evidence and history. Read only."
+            "What Gaia drafted, why, and what happened to it since. Read only."
             if ro
-            else "Check the proposal and its evidence, then decide.",
+            else "See what Gaia drafted and why, then approve or reject it.",
         )
     if ro:
         st.caption("Read only: auditors can't change items.")
@@ -1622,7 +1627,7 @@ def review_item() -> None:
         with st.container(border=True):
             if nxt:
                 st.markdown(
-                    f"**{len(nxt)} items are waiting.** Start with the most confident one, or pick one in the queue."
+                    f"**{len(nxt)} items are waiting.** Start with the one Gaia is most sure about, or pick one from the list."
                 )
                 if st.button("Review the next item", type="primary", icon=":material/arrow_forward:"):
                     st.session_state["item"] = (nxt[0]["item_type"], nxt[0]["item_id"])
@@ -1808,9 +1813,9 @@ def _item_details(
         dr = d["dry_run"]
         rate = dr["fail_rate"]
         st.markdown(
-            f"**Dry run:** would fail {rate:.1%} of rows today ({dr['rows_failed']} of {dr['rows_checked']})"
+            f"**Tried on today's data:** {rate:.1%} of rows would fail ({dr['rows_failed']} of {dr['rows_checked']})"
             if rate is not None
-            else "**Dry run:** not run"
+            else "**Tried on today's data:** not yet"
         )
         if dr["samples"]:
             _table(_df(dr["samples"]), hide_index=True)
@@ -2343,7 +2348,7 @@ def glossary() -> None:
 
 RULE_TYPE = {
     "classification": "Classification (puts rows in a group)",
-    "filter": "Filter (which rows are in scope)",
+    "filter": "Filter (which rows count)",
     "derivation": "Derivation (computes a value)",
     "validation": "Validation (what the data must satisfy)",
     "code_map": "Code map",
@@ -3326,7 +3331,7 @@ def _sure_banner(
             '<div class="gaia-lead"><span class="gaia-tile ok"><span class="gmi" aria-hidden="true">'
             'check_circle</span></span><div><div class="need-title">'
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
-            f'<div class="gaia-meta">{thr:.0%} confident or more.{second} You can change any of them '
+            f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} You can change any of them '
             "later.</div>"
             "</div></div>",
             unsafe_allow_html=True,
@@ -3403,7 +3408,7 @@ def _review_list(
     _undo_strip(m, key)
     if closer:
         st.markdown(
-            f'<div class="gaia-section">{len(rows):,} need{"s" if len(rows) == 1 else ""} a closer look</div>',
+            f'<div class="gaia-section">{len(rows):,} to check one by one</div>',
             unsafe_allow_html=True,
         )
     pages = max(1, -(-len(rows) // page_size))
@@ -3573,7 +3578,6 @@ def _why(text: str) -> None:
 def _last_run_line(m: AppModel, job: str) -> None:
     r = m.last_run(job)
     if not r:
-        st.caption("Not run yet.")
         return
     label, cls = {
         "succeeded": ("Finished", "hi"),
@@ -3597,7 +3601,7 @@ def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: boo
     or admin may start this one."""
     _last_run_line(m, job)
     if not (allowed or m.can_run_jobs()):
-        st.info("An engineer or admin starts this. It also runs on its own schedule.")
+        st.info("An engineer or admin starts this.")
         return
     row = st.container(horizontal=True, gap="small", vertical_alignment="center")
     if row.button(label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:"):
@@ -3613,7 +3617,7 @@ def column_meanings() -> None:
     from gaia.ui.workbench import meanings_review
 
     m = _model()
-    head = _header("Meanings", "Give every column a plain business meaning, approved by people.")
+    head = _header("Meanings", "Gaia drafts what each table and column means. You correct and approve.")
     goal = _from_goal("Column meanings", "core")
 
     def scope() -> None:
@@ -3657,11 +3661,21 @@ def column_meanings() -> None:
 
 
 # Data quality ---------------------------------------------------------------------------------------------
+def _quality_sub(m: AppModel) -> str:
+    """Says when the checks really run: an admin can change or pause their schedule."""
+    from gaia.ui.steps import runs_when
+
+    when = runs_when(m, "gaia-dq-run").replace("on its own schedule", "on a schedule")
+    return "Set the rules your data should follow" + (
+        f", and Gaia checks them {when}." if when else ", then run the checks when you want."
+    )
+
+
 def quality() -> None:
     from gaia.ui import steps
 
     m = _model()
-    head = _header("Data quality", "Agree on how good data looks, then check it every day.")
+    head = _header("Data quality", _quality_sub(m))
     goal = _from_goal("Quality", "quality")
 
     def draft() -> None:
@@ -3865,7 +3879,9 @@ def mapping_workbench() -> None:
     from gaia.ui import build
 
     m = _model()
-    head = _header("Mapping", "Describe the table you need. Gaia works out how to fill it from your sources.")
+    head = _header(
+        "Mapping", "Describe the table you need, and Gaia works out how to fill it from the data you have."
+    )
     every = m.mapping_projects()
     projects = [p for p in every if p.get("status") != "archived"]
     names_by_id = {p["project_id"]: p["name"] for p in projects}
@@ -3934,7 +3950,9 @@ def kpi_library() -> None:
     from gaia.ui import build
 
     m = _model()
-    head = _header("KPIs", "One agreed definition for every KPI.")
+    head = _header(
+        "KPIs", "Pick one official way to calculate each KPI, so every report shows the same number."
+    )
     _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
     _wizard(
@@ -4202,7 +4220,10 @@ def governance_screen() -> None:
     from gaia.ui import control
 
     m = _model()
-    head = _header("Governance", "Who can see which data. Gaia proposes, your security people decide.")
+    head = _header(
+        "Governance",
+        "Control who can see sensitive data. Gaia suggests changes, and your security team approves them.",
+    )
     _from_goal("Governance", "governance")
     gov = m.governance()
 
@@ -4324,7 +4345,9 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
             st.caption("A calculation you change is approved by someone else before it publishes.")
             _kpi_form(m, k, "fix", "Save")
         with remove:
-            st.caption("It leaves the KPI library and stops blocking anything. Its candidate history stays.")
+            st.caption(
+                "It leaves the KPI library and stops blocking anything. The versions Gaia found stay on record."
+            )
             reason = st.text_input("Why", key=f"wd_{kid}")
             if (
                 st.button("Remove KPI", key=f"wdb_{kid}", disabled=not reason.strip())
@@ -4544,7 +4567,7 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
     names = {k.lower(): v for k, v in m.table_names().items()}
 
     with st.container(key="panel_rows_scope"):
-        tools = panel_head("scope", f"{tables_in(tree, inc, exc)} of {total} tables in scope")
+        tools = panel_head("scope", f"{tables_in(tree, inc, exc)} of {total} tables chosen")
         q = str(
             tools.text_input(
                 "Find a table",
@@ -4858,7 +4881,7 @@ HOW_IT_WORKS = (
 
 
 def help_screen() -> None:
-    _header("Help", "How Gaia works in three steps, and the guide for the rest.")
+    _header("Help", "How Gaia works in three steps, with the full guide below.")
     for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
         with col, st.container(key=f"panel_how_{i}", height="stretch"):
             st.markdown(
@@ -4982,7 +5005,7 @@ def pipelines_screen() -> None:
     m = _model()
     head = _header(
         "Pipelines",
-        "Turn approved mappings into pipelines that run in production.",
+        "Turn approved mappings into pipelines that keep your new tables up to date.",
     )
     goal = _from_goal("Pipelines", "pipelines")
     pls = m.pipelines()

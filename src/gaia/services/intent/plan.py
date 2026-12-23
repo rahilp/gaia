@@ -286,7 +286,7 @@ class _Planner:
                 "You",
                 (ENGINEER, OWNER, ADMIN, "viewer"),
             )
-        return PlanStep("scope", "Tables in scope", "done", f"{self.n} tables in scope", "Admins", (ADMIN,))
+        return PlanStep("scope", "Choose tables", "done", f"{self.n} tables chosen", "Admins", (ADMIN,))
 
     def module(self, m: str) -> PlanStep | None:
         if m in self.f.installed or m == "core":
@@ -450,7 +450,7 @@ class _Planner:
             return [
                 PlanStep(
                     "project",
-                    "Describe the target table",
+                    "Describe the table you need",
                     "ready" if self.t else "needs",
                     "No mapping project uses these tables yet. Gaia can draft the target table for you.",
                     "Engineers",
@@ -473,7 +473,7 @@ class _Planner:
         built = sum(code[s] for s in APPROVED) > 0
         open_project = {"project": pid}
         return [
-            PlanStep("project", "Describe the target table", "done", f"Project “{p.get('name')}”", "Engineers"),
+            PlanStep("project", "Describe the table you need", "done", f"Project “{p.get('name')}”", "Engineers"),
             PlanStep(
                 "propose",
                 "Propose the mappings",

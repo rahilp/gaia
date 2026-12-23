@@ -99,6 +99,12 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
+# Types that can be assigned to someone but aren't in a module line on Home.
+OTHER_WORDS = {
+    "business_rule": "business rule",
+    "map_artifact": "table's code",
+    "gov_control": "access change",
+}
 REVIEW_STEP = {"semantics": "choose"}
 MODULE_SCREEN = {
     "core": "Column meanings",
@@ -117,6 +123,33 @@ PERSON_STEPS = {
     "semantics": ("choose",),
     "governance": ("who",),
 }
+# How Home says each of them: what to do, and why it matters now.
+STEP_WORDS = {
+    ("core", "scope"): ("Choose the tables Gaia should read", "Gaia starts drafting once you pick some."),
+    ("core", "sync"): (
+        "Check changes made outside Gaia",
+        "Someone changed approved text in the catalog. Keep their change or put yours back.",
+    ),
+    ("quality", "fix"): ("Look at the rules that fail", "Some of your data breaks an approved rule."),
+    ("mapping", "project"): (
+        "Describe a table you want to build",
+        "Gaia then works out how to fill it from the data you have.",
+    ),
+    ("mapping", "build"): (
+        "Read the code for your new tables",
+        "Gaia builds each table after its code is approved.",
+    ),
+    ("pipelines", "dev"): ("Test your pipelines in dev", "A test in dev never touches production tables."),
+    ("pipelines", "release"): ("Release your pipelines", "They run in dev but aren't in production yet."),
+    ("semantics", "choose"): (
+        "Pick the official version of your KPIs",
+        "Some were approved, but nobody picked the version to use.",
+    ),
+    ("governance", "who"): (
+        "Choose who approves access changes",
+        "Gaia needs this before it can change who sees your data.",
+    ),
+}
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
 CORE_SETUP_JOB = "gaia-core-setup"
 GOV_APPLY_JOB = "gaia-gov-apply"
@@ -134,6 +167,29 @@ TARGET_SETTING = {
 
 def _n(n: int, one: str) -> str:
     return f"{n:,} {one}{'' if n == 1 else 's'}"
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _assigned_words(by_type: dict[str, int], groups: list[str]) -> tuple[str, str]:
+    """Home's line for what is assigned to this person: what the items are, and whose they are."""
+    one = dict(w for words in REVIEW_WORDS.values() for w in words)
+    kinds: Counter[str] = Counter()
+    for t, n in by_type.items():
+        kinds[one.get(t) or OTHER_WORDS.get(t, "draft")] += n
+    said = _and([_n(n, w) for w, n in kinds.most_common()])
+    total = sum(by_type.values())
+    short = len(kinds) <= 2
+    title = f"{said if short else _n(total, 'draft')} need{'s' if total == 1 else ''} your answer"
+    to = (
+        f"Assigned to {_and(groups)}, a group you're in."
+        if len(groups) == 1
+        else "Assigned to groups you're in."
+    )
+    whose = to if groups else "Assigned to you."
+    return title, whose + ("" if short else f" {said[0].upper() + said[1:]}.")
 
 
 _WILD = re.compile(r"[*?\[\]]")
@@ -288,7 +344,7 @@ RUNNABLE_JOBS = [
         "gaia-core-discover",
         "core",
         "Find and describe tables",
-        "Discovers in-scope tables, profiles them and proposes column meanings.",
+        "Finds the tables you chose, reads a sample and drafts what each column means.",
     ),
     RunnableJob(
         "gaia-core-infer-meanings",
@@ -326,7 +382,7 @@ RUNNABLE_JOBS = [
         "gaia-dq-draft",
         "quality",
         "Draft quality rules",
-        "Proposes rules for in-scope tables, each with a test run on today's data.",
+        "Drafts rules for the tables you chose and tries each one on today's data.",
     ),
     RunnableJob(
         "gaia-dq-run",
@@ -973,6 +1029,20 @@ class AppModel:
         table, so the admin role given for some tables only doesn't open them."""
         return Role.ADMIN in self.review.global_roles(self.actor)
 
+    def _assigned(self, queue: list[Row]) -> dict[str, Any]:
+        """The waiting items assigned to this person or to a group they are in: how many of each type, how
+        many of those Gaia is sure about, and the groups' names (empty when all are theirs alone)."""
+        me, thr = self._me(), self.g.cfg.review.bulk_approve_min_confidence
+        mine = [r for r in queue if str(r.get("assigned_to") or "").lower() in me]
+        own = self.actor.name.lower()
+        sure = [r for r in mine if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
+        return {
+            "total": len(mine),
+            "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
+            "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
+            "groups": sorted({str(r["assigned_to"]) for r in mine if str(r["assigned_to"]).lower() != own}),
+        }
+
     def can_bulk(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
 
@@ -998,7 +1068,7 @@ class AppModel:
             )
             if self.can_bulk()
             else 0,
-            "assigned_to_me": sum(1 for r in queue if str(r.get("assigned_to") or "").lower() in self._me()),
+            "assigned_to_me": self._assigned(queue),
         }
         month = _month_start()
         calls = [c for c in s.select("gaia_llm_calls") if str(c.get("called_at") or "") >= month]
@@ -1141,20 +1211,15 @@ class AppModel:
                 }
             )
 
-        mine = int(command.get("assigned_to_me") or 0)
-        if mine:
-            add(
-                1,
-                f"{_n(mine, 'decision')} only you can make",
-                "Sent to you by name.",
-                "Review queue",
-                "Decide",
-            )
+        # Said once: what is assigned to this person is left out of the module lines below (D-203)
+        mine = command["assigned_to_me"]
+        if mine["total"]:
+            add(1, *_assigned_words(mine["by_type"], mine["groups"]), "Review queue", "Answer", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
-                add(2, "Review " + _n(n, "access change"), "Governance. Each one is decided on its own.", "Governance",
+                add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         if not self.can_run_jobs():
             return out
@@ -1164,7 +1229,7 @@ class AppModel:
                 continue
             if key == "quality" and command.get("open_incidents"):
                 n = int(command["open_incidents"])
-                add(0, f"{_n(n, 'data quality problem')} to look at", "Gaia noted a likely cause and what to do about it.", screen,
+                add(0, f"{_n(n, 'data quality problem')} to look at", "Each one comes with a likely cause and what to do next.", screen,
                     "Look", module=key, step="fix")  # fmt: skip
             for job in (mod.get("failed_jobs") or [])[:1]:
                 # Gaia has already run it again, or knows running it again won't help (D-182)
@@ -1189,25 +1254,39 @@ class AppModel:
                             screen, "Look", module=key, step="release", pipeline=p["pipeline_id"])  # fmt: skip
             if key == "governance" and step is not None and step.key == "who" and not self.is_admin():
                 continue  # only an admin sets this up
-            counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
-            waiting = [(c["waiting"], c["high"], one) for c, one in counts if c["waiting"]]
+            counts = [(self.item_counts(t), t, one) for t, one in REVIEW_WORDS.get(key, ())]
+            rest = [
+                (c["waiting"] - mine["by_type"].get(t, 0), c["high"] - mine["sure_by_type"].get(t, 0), one)
+                for c, t, one in counts
+            ]
+            waiting = [x for x in rest if x[0] > 0]
             if waiting:
                 total = sum(n for n, _, _ in waiting)
                 sure = sum(h for _, h, _ in waiting)
-                title = "Review " + _n(total, waiting[0][2] if len(waiting) == 1 else "draft")
+                kinds = {one for _, _, one in waiting}
+                title = "Review " + (
+                    _n(total, waiting[0][2]) if len(kinds) == 1 else f"{_n(total, 'draft')} in {name}"
+                )
                 add(
                     2,
                     title,
-                    f"{name}. Gaia is sure about {sure:,}, so those take one click."
-                    if sure
-                    else f"{name}. These need a closer look.",
+                    ("Read it, then approve or reject it." if total == 1 else "Read and approve each one.")
+                    if sure <= 0
+                    else "Gaia is sure about it."
+                    if total == 1
+                    else f"Gaia is sure about all {total:,}, so you can approve them together."
+                    if sure >= total
+                    else f"Gaia is sure about {sure:,}. Look at the other {total - sure:,} yourself.",
                     screen,
                     "Review",
                     module=key,
                     step=REVIEW_STEP.get(key, "review"),
                 )
+            elif any(c["waiting"] for c, _, _ in counts):
+                continue  # all of it is assigned to this person, and said above
             elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
-                add(3, step.title, f"{name}. {step.status}", screen, "Open", module=key, step=step.key)
+                title, detail = STEP_WORDS.get((key, step.key), (step.title, f"{name}. {step.status}"))
+                add(3, title, detail, screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
@@ -3511,7 +3590,7 @@ class AppModel:
                 else 0
             )
             return [
-                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} in scope"),
+                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} chosen"),
                 Step(
                     "find",
                     "Find and describe",
@@ -3522,7 +3601,9 @@ class AppModel:
                     "review",
                     "Review meanings",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    if c["total"]
+                    else "Nothing to review yet",
                 ),
                 Step(
                     "publish",
@@ -3556,7 +3637,9 @@ class AppModel:
                     "review",
                     "Review rules",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    if c["total"]
+                    else "Nothing to review yet",
                 ),
                 Step(
                     "run",
@@ -3584,9 +3667,9 @@ class AppModel:
             return [
                 Step(
                     "project",
-                    "Describe the target",
+                    "Describe the table",
                     projects > 0,
-                    _n(cols, "column") if project else _n(projects, "project"),
+                    _n(cols, "column") if project else _n(projects, "project") if projects else "Not started",
                 ),
                 Step(
                     "propose",
@@ -3600,7 +3683,7 @@ class AppModel:
                     "review",
                     "Review mappings",
                     mp["total"] > 0 and waiting == 0,
-                    f"{waiting} waiting",
+                    f"{waiting} waiting" if mp["total"] else "Nothing to review yet",
                 ),
                 Step(
                     "code",
@@ -3639,7 +3722,7 @@ class AppModel:
                     "review",
                     "Review code",
                     bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
-                    f"{waiting} waiting",
+                    f"{waiting} waiting" if pls else "Nothing to review yet",
                 ),
                 Step(
                     "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} in dev"
@@ -3703,7 +3786,7 @@ class AppModel:
                 ),
                 Step(
                     "watch",
-                    "Keep in place",
+                    "Watch for changes",
                     c["published"] > 0 and c["approved"] == 0 and changed == 0,
                     f"{c['published']} in place" + (f", {changed} changed outside Gaia" if changed else ""),
                 ),

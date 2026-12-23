@@ -162,7 +162,7 @@ def _list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bo
         if words := (text or "").lower().split():
             shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]
         n = len(shown)
-        what = f"need{'s' if n == 1 else ''} a closer look" if closer else "waiting"
+        what = "to check one by one" if closer else "waiting"
         title.markdown(
             f'<div class="panel-title">{n:,} {what}</div>', unsafe_allow_html=True, width="content"
         )
@@ -343,7 +343,7 @@ def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -
             return
         if q.strip():
             ui._guard(m.ask, t, iid, q.strip())
-        _decided(r, key, at, lambda: ui._remember(key, f"Sent to {who}: {_name(d)}.", []))
+        _decided(r, key, at, lambda: ui._remember(key, f"Assigned to {who}: {_name(d)}.", []))
 
 
 def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None]) -> None:
@@ -549,7 +549,7 @@ def _join_cards(r: dict[str, Any], d: dict[str, Any]) -> str:
             + (
                 '<ul class="gaia-list">' + "".join(f"<li>{e(str(o['summary']))}</li>" for o in ok) + "</ul>"
                 if ok
-                else "Gaia tries when you press the button."
+                else "Gaia hasn't looked for a fix yet."
             )
             + "</div></div>"
         )
@@ -973,7 +973,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                 now = (m.review.get("gov_control", cid) or {}).get("status")
                 decided(
                     {
-                        "published": f"In place: {title}. To take it back, open it under Keep in place.",
+                        "published": f"In place: {title}. To take it back, open it under Watch for changes.",
                         "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
                     }.get(str(now), f"The table changed since, so this came back to you: {title}.")
                 )

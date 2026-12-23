@@ -197,7 +197,7 @@ COMMENT ON TABLE gaia_demo.erp.loc IS 'Club locations. Maintained by Operations.
 
 ### 2.4 Mapping projects to prepare
 
-Create each one with **Mapping → Describe the target → New mapping project**. Use the **Paste or upload
+Create each one with **Mapping → Describe the table → New mapping project**. Use the **Paste or upload
 YAML** tab for the YAML in Appendix C, then **Load into the builder** and **Create project and propose
 mappings**.
 
@@ -356,7 +356,7 @@ backup and start job 1 for next time.
 **They see**
 - "Build a clean customer table from crm.mbr_mstr and erp.cust" under **How Gaia read your goal**.
 - **The plan · 1 of 2 steps done**, with *Approve column meanings* (Optional, waiting for the stewards)
-  and *Describe the target table · AI drafts*, Ready, for Engineers.
+  and *Describe the table you need · AI drafts*, Ready, for Engineers.
 - The Mapping form: "Pre-filled from your goal", then a drafted target and the note
   "Gaia drafted *N* columns. Check each one before you create the project."
 
@@ -424,7 +424,7 @@ approve a table description that becomes the Unity Catalog table comment.
 
 **Clicks**
 1. **Meanings → Review meanings**. Press **Approve all *N*** beside **Gaia is sure about …**. Point at
-   "90% confident or more", and at **… need a closer look** underneath: GAIA sorted the pile first.
+   "Its confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
 2. Find **Line Order Date** (`DT1 · pos.txn_dtl`). Press **Details**.
 3. On **Review item**, walk down: **Proposal**, **Why**, then open **Evidence** for the masked samples.
    Press **Approve**. The next item opens by itself.

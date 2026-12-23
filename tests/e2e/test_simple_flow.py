@@ -58,7 +58,45 @@ def test_home_lists_what_needs_this_person(core) -> None:
     assert review["ctx"] == {"module": "core", "step": "review"}
     owner = AppModel(core, OWNER)
     mine = owner.needs_you(owner.command())
-    assert [t["screen"] for t in mine] == (["Review queue"] if owner.home()["assigned_to_me"] else [])
+    assert [t["screen"] for t in mine] == (
+        ["Review queue"] if owner.home()["assigned_to_me"]["total"] else []
+    )
+
+
+def test_home_says_what_is_assigned_and_counts_it_once(core) -> None:
+    """D-203: the assigned line names the items and whose they are, and the module lines leave them out."""
+    types = ("column_meaning", "table_meaning", "table_description", "table_key")
+    total = sum(AppModel(core, ENGINEER).item_counts(t)["waiting"] for t in types)
+    rows = core.store.select("gaia_column_meanings", {"is_current": True, "status": "proposed"})[:2]
+    keys = [{"meaning_id": r["meaning_id"], "is_current": True} for r in rows]
+
+    def lines(assigned: str, who: Actor) -> list[dict[str, Any]]:
+        for k in keys:
+            core.store.update("gaia_column_meanings", {"assigned_to": assigned}, k)
+        m = AppModel(core, who)
+        return m.needs_you(m.command())
+
+    before = AppModel(core, ENGINEER).home()["assigned_to_me"]["total"]
+    todo = lines(ENGINEER.name, ENGINEER)
+    n = before + 2
+    assert todo[0]["title"] == f"{n} column meanings need your answer"
+    assert todo[0]["detail"] == "Assigned to you." and todo[0]["ctx"]["mine"]
+    assert next(t for t in todo if t["title"].startswith("Review"))["title"].startswith(
+        f"Review {total - n:,} "
+    )
+
+    in_group = Actor(name="sam@crunchyfit.example", groups=[ENGINEER.name])
+    assert lines(ENGINEER.name, in_group)[0]["detail"] == f"Assigned to {ENGINEER.name}, a group you're in."
+
+
+def test_a_step_says_when_a_job_runs_only_if_it_runs_by_itself(core) -> None:
+    from gaia.ui.steps import schedule
+
+    m = AppModel(core, ENGINEER)
+    core.cfg.autopilot.enabled = True
+    assert "by itself" in schedule(m, "gaia-dq-draft")
+    core.cfg.autopilot.enabled = False
+    assert schedule(m, "gaia-dq-draft") == ""
 
 
 def test_access_changes_are_put_in_front_of_security_only(core) -> None:

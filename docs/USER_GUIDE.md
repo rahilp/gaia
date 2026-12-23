@@ -11,7 +11,7 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
-Start on **Home**. **Needs you** lists what waits for you, most urgent first, with one button for each. When it says
+Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. Drafts assigned to you, or to a group you're in, come on a line of their own. When it says
 "You're all caught up", there's nothing to do. Next to it you see where each module stands, and **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
@@ -276,7 +276,7 @@ until a steward decides. After a decision, Gaia opens the next item of the same 
 the AI call behind the draft.
 
 **Filters** on To review: narrow the list by who it's waiting for (engineers or business owners), a minimum
-confidence, or **Only mine**.
+confidence, or **Assigned to me**.
 
 ### Changing a decision later
 
@@ -322,7 +322,7 @@ Under **More options** on each step of Data quality:
 
 ## Mapping
 
-1. **Describe the target**: name the project, pick the source tables, and list the target columns (name, type,
+1. **Describe the table**: name the project, pick the source tables, and list the target columns (name, type,
    required, business key).
 2. **Propose mappings**: Gaia proposes which source column feeds each target column and how to join the sources.
 3. **Review mappings**: approve each one, or open **Details** to change a transform. When a
@@ -525,7 +525,7 @@ groups that see real values. Then give a security group the **security** role in
 3. **Review changes**: one card per change. **Review** opens it with who read the table lately, what may stop
    working, and the exact SQL. **Approve and apply** runs it. Only the security role can approve, never the person
    who proposed it, and a Gaia admin without that role can't either.
-4. **Keep in place**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
+4. **Watch for changes**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
    whether to put it back.
 
 | Change | What it does |
