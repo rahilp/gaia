@@ -8,12 +8,12 @@ Locally (the demo) there is no sign-in, so the sidebar picks who to act as; thos
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 from collections.abc import Mapping
 from typing import Any
 
+from gaia.adapters.base import StateStore
 from gaia.domain.config import GaiaConfig, load_config
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
@@ -64,14 +64,14 @@ def build_app_gaia(cfg: GaiaConfig) -> Gaia:
         return g
     from gaia.factory import build_databricks
     from gaia.services.snapshot import SnapshotStore
+    from gaia.ui import first_reads
 
-    g = build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
-    with contextlib.suppress(
-        Exception
-    ):  # before setup, or no permission: each table is looked up when needed
-        g.store.look_up_tables()  # type: ignore[attr-defined]
-    g.store = SnapshotStore(g.store)  # a page reads each thing once, side by side (D-204)
-    return g
+    def wrap(store: StateStore) -> StateStore:  # a page reads each thing once, side by side (D-204)
+        snap = SnapshotStore(store)
+        snap.start(first_reads.start)
+        return snap
+
+    return build_databricks(cfg, wrap=wrap)  # no Spark in the app: a SQL warehouse as its service principal
 
 
 def behind_apps_proxy() -> bool:

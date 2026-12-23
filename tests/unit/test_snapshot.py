@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -270,3 +271,74 @@ def test_tables_are_looked_up_with_one_statement_per_schema() -> None:
     assert len(asked) == 2
     s.table_exists("gaia_goals")  # not there yet: asked each time, so setup is noticed
     assert len(asked) == 3
+
+
+class Slow:
+    """A warehouse where every statement takes a moment, and what ran while something else did."""
+
+    max_connections = 8
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.now = self.most = 0
+        self.lock = threading.Lock()
+
+    def query(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        with self.lock:
+            self.asked.append(sql)
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(0.05)
+        with self.lock:
+            self.now -= 1
+        if sql.startswith("SHOW TABLES"):
+            names = ("gaia_settings", "gaia_masking_windows", "gaia_roles", "gaia_install")
+            return [{"tableName": t} for t in names]
+        return [{"col_name": "status", "data_type": "string"}] if sql.startswith("DESCRIBE") else []
+
+    execute = query
+
+
+def test_starting_the_app_asks_side_by_side_and_its_page_does_not_ask_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gaia import factory
+    from gaia.domain.config import load_config
+    from gaia.llm.backends.fake import FakeBackend
+    from gaia.ui import first_reads, session
+
+    cfg = load_config("demo/gaia.local.yaml")
+    cfg.adapter = "databricks"
+    me = SimpleNamespace(me=lambda: SimpleNamespace(user_name="gaia-sp", groups=()))
+    w = SimpleNamespace(config=SimpleNamespace(host="https://x.example"), current_user=me)
+    runner, real = Slow(), factory.build_databricks
+    monkeypatch.setattr(
+        factory,
+        "build_databricks",
+        lambda c, **k: real(c, workspace=w, runner=runner, backend=FakeBackend(), **k),
+    )
+    with snapshot.drawing():
+        g = session.build_app_gaia(cfg)
+        snapshot.ahead(g.store, "frame", usual=first_reads.frame)
+        g.store.select("gaia_roles")
+        asked = len(runner.asked)
+        snapshot.ahead(g.store, "Home", "ann", usual=lambda: first_reads.home(["core", "quality"]))
+        assert len(runner.asked) == asked  # Home came with the start
+    assert runner.most >= 6
+    for t in ("gaia_settings", "gaia_masking_windows", "gaia_roles", "gaia_v_review_queue"):
+        assert sum(q.startswith("SELECT") and f"`{t}`" in q for q in runner.asked) == 1, t
+    assert sum(q.startswith("SHOW TABLES") for q in runner.asked) == 1
+    asked = len(runner.asked)
+    with g.store.page("frame", usual=first_reads.frame):  # the next page asks for itself
+        assert len(runner.asked) > asked
+
+
+def test_what_a_page_just_learned_it_needs_is_fetched_side_by_side(inner: Counting) -> None:
+    s = SnapshotStore(inner, workers=2)
+    s.together([read("a")])
+    assert not inner.asked  # no page, nothing to keep it for
+    with s.page("Meanings", "ann"):
+        s.together([read("a", {"id": "x"}), read("b")])
+        assert {n.startswith("gaia-read") for _, n in inner.asked} == {True} and len(inner.asked) == 2
+        assert s.select("a", {"id": "x"}) and s.select("b") == []
+        assert len(inner.asked) == 2

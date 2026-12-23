@@ -22,6 +22,13 @@ def month_start() -> str:
     return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
 
 
+def start() -> list[Read]:
+    """What starting the app reads, with the page that waits for it, which is most often Home. What is installed
+    isn't known yet: a read of a table that isn't there fails, and is left out."""
+    every = {t.module.value for t in ITEM_TYPES.values()}
+    return [read("gaia_settings"), read("gaia_masking_windows"), *frame(), *home(every)]
+
+
 def frame() -> list[Read]:
     """The menu and the account card, on every page."""
     return [
@@ -80,6 +87,54 @@ def home(installed: Iterable[str]) -> list[Read]:
             read("gaia_runs", {"job": "gaia-gov-scan"}, order_by=NEWEST, limit=1),
         ]
     return out
+
+
+def screen(title: str, installed: Iterable[str]) -> list[Read]:
+    """A page by its title in the menu. What depends on what is open there is read by the page itself."""
+
+    def last_run(**where: str) -> Read:
+        return read("gaia_runs", dict(where), order_by=NEWEST, limit=1)
+
+    lists: dict[str, list[Read]] = {
+        "Meanings": [
+            read("gaia_assets", {"in_scope": True}),
+            read("gaia_column_meanings", NOW),
+            read("gaia_drift_events", {"status": "open"}),
+        ],
+        "Data quality": [
+            read("gaia_dq_rules", NOW),
+            read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
+            read("gaia_dq_scores", order_by="scored_at"),
+            read("gaia_dq_incidents", order_by="opened_at DESC"),
+            last_run(job="gaia-dq-run"),
+        ],
+        "KPIs": [
+            read("gaia_kpis", NOW, order_by="name"),
+            read("gaia_kpis", NOW),
+            read("gaia_kpis", {"is_current": False}),
+            *(
+                read("gaia_kpi_candidates", {"is_current": True, "status": s})
+                for s in ("rejected", "approved", ["proposed", "needs_owner"])
+            ),
+            read("gaia_kpi_candidates", NOW),
+            read("gaia_kpi_publications", order_by="published_at DESC"),
+            read("gaia_assets", {"in_scope": True}),
+        ],
+        "Pipelines": [
+            read("gaia_pipelines", NOW, order_by="subject_area"),
+            *(read(f"gaia_pipeline_{t}", NOW) for t in ("artifacts", "expectations", "sources")),
+            read("gaia_pipeline_runs", limit=1),
+            last_run(job="gaia-pipe-draft"),
+            last_run(job="gaia-pipe-draft", status="succeeded"),
+        ],
+        "Governance": [
+            read("gaia_gov_controls", NOW, order_by="asset_id"),
+            read("gaia_gov_controls", NOW),
+            last_run(job="gaia-gov-scan"),
+            last_run(job="gaia-gov-scan", status="succeeded"),
+        ],
+    }
+    return home(installed) if title == "Home" else lists.get(title, [])
 
 
 def autopilot(installed: Iterable[str]) -> list[Read]:

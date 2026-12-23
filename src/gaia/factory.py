@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from gaia.adapters.base import StateStore
 from gaia.domain.config import GaiaConfig, load_config
 from gaia.domain.evidence import APPEND_ONLY_TABLES
 from gaia.llm.backends.base import ChatBackend
@@ -58,11 +60,12 @@ def build_databricks(
     user_token: str | None = None,
     runner: Any = None,
     backend: ChatBackend | None = None,
+    wrap: Callable[[StateStore], StateStore] | None = None,
 ) -> Gaia:
     """Adapters for a Databricks job (its Spark session) or the app / CLI (a SQL warehouse).
 
     ``user_token`` is the signed-in user's token in the app: their Unity Catalog permissions then apply
-    to what the app reads (spec 12)."""
+    to what the app reads (spec 12). ``wrap``: what the app puts in front of the state store before the first read."""
     from gaia.adapters.databricks import (
         DatabricksContextCollector,
         DatabricksEngine,
@@ -92,7 +95,7 @@ def build_databricks(
     principal = runtime.current_principal()
     state = f"{cfg.state.catalog}.{cfg.state.schema_}"
     audit = cfg.audit.audit_schema
-    store = DeltaStateStore(
+    store: StateStore = DeltaStateStore(
         runner,
         cfg.state.catalog,
         cfg.state.schema_,
@@ -100,6 +103,8 @@ def build_databricks(
         routed=APPEND_ONLY_TABLES,
         audit_owner=cfg.audit.admin_group,
     )
+    if wrap is not None:
+        store = wrap(store)
     file_cfg, cfg = cfg, settings.effective(cfg, store)  # settings changed in the app win (D-059, D-071)
     return Gaia(
         cfg=cfg,

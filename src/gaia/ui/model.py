@@ -3611,16 +3611,30 @@ class AppModel:
             if r["item_type"] in item_types
         ]
         out: list[Row] = []
+        wanted: dict[str, tuple[str, Row]] = {}  # item type -> its table, and which rows
         for item_type in item_types:
-            ids = [r["item_id"] for r in q if r["item_type"] == item_type]
-            if not ids:
-                continue
-            t = ITEM_TYPES[item_type]
-            full = {r[t.id_col]: r for r in self.g.store.select(t.table, {t.id_col: ids, "is_current": True})}
+            if ids := [r["item_id"] for r in q if r["item_type"] == item_type]:
+                t = ITEM_TYPES[item_type]
+                wanted[item_type] = t.table, {t.id_col: ids, "is_current": True}
+        snapshot.together(self.g.store, [snapshot.read(*w) for w in wanted.values()])
+        for item_type, (table, where) in wanted.items():
+            id_col = ITEM_TYPES[item_type].id_col
+            full = {r[id_col]: r for r in self.g.store.select(table, where)}
             for r in q:
                 if r["item_type"] == item_type and r["item_id"] in full:
                     out.append({**full[r["item_id"]], **r})
         assets = {str(r.get("asset_id")) for r in out if r.get("asset_id")}
+        if assets:
+            approved = {
+                "asset_id": sorted(assets),
+                "is_current": True,
+                "status": ["approved", "published"],
+            }
+            also = [snapshot.read(t, approved) for t in ("gaia_column_meanings", "gaia_table_meanings")]
+            if checked := sorted({str(r["asset_id"]) for r in out if r["item_type"] == "column_meaning"}):
+                where = {"item_type": "column_meaning", "asset_id": checked}
+                also.append(snapshot.read("gaia_second_opinions", where, order_by="checked_at"))
+            snapshot.together(self.g.store, also)
         names = self.approved_names(assets)
         tables = self.table_names(assets)
         for r in out:

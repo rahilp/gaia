@@ -41,6 +41,7 @@ class _Page:
         self.answers: dict[tuple[str, str], Any] = {}  # (table, the whole question) -> answer
         self.part: tuple[str, ...] | None = None
         self.asked: OrderedDict[tuple[str, str], Read] = OrderedDict()
+        self.store: SnapshotStore | None = None
 
 
 _PAGE: ContextVar[_Page | None] = ContextVar("gaia_page_reads", default=None)
@@ -69,6 +70,23 @@ def _key(method: str, table: str, where: Row | None, more: dict[str, Any]) -> tu
 def _copy(answer: Any) -> Any:
     """Callers change the rows they get, so each gets its own."""
     return [dict(r) for r in answer] if isinstance(answer, list) else answer
+
+
+@contextlib.contextmanager
+def drawing() -> Iterator[None]:
+    """One drawing, or one pass, on its own snapshot. Inside another one this is part of that one. It can start
+    before there is a store, so what starting the app reads isn't read again by the page that waits for it."""
+    if _PAGE.get() is not None:
+        yield
+        return
+    page = _Page()
+    token = _PAGE.set(page)
+    try:
+        yield
+        if page.store is not None:  # not after an error or a rerun halfway: that list would be short
+            page.store._remember(page)
+    finally:
+        _PAGE.reset(token)
 
 
 @contextlib.contextmanager
@@ -112,14 +130,9 @@ class SnapshotStore:
         if _PAGE.get() is not None:
             yield
             return
-        page = _Page()
-        token = _PAGE.set(page)
-        try:
+        with drawing():
             self.ahead(*part, usual=usual)
             yield
-            self._remember(page)  # not after an error or a rerun halfway: that list would be short
-        finally:
-            _PAGE.reset(token)
 
     def ahead(self, *part: str, usual: Usual = tuple) -> None:
         """This part of the page starts here: fetch together what it read last time, or for the same part and
@@ -128,7 +141,7 @@ class SnapshotStore:
         if page is None:
             return
         self._remember(page)
-        page.part, page.asked = part, OrderedDict()
+        page.store, page.part, page.asked = self, part, OrderedDict()
         if self._pool is None:
             return
         with self._lock:
@@ -136,11 +149,27 @@ class SnapshotStore:
             if reads is None and len(part) > 1:
                 same = (v for k, v in reversed(self._usual.items()) if len(k) > 1 and k[:-1] == part[:-1])
                 reads = next(same, None)
-        todo = {
-            k: r
-            for r in (reads if reads is not None else list(usual()))[:MOST_AHEAD]
-            if (k := _key(*r)) not in page.answers
-        }
+        self._fetch(page, reads if reads is not None else usual())
+
+    def start(self, usual: Usual) -> None:
+        """The app is starting: learn which tables exist and fetch ``usual``, all at the same time."""
+        look = getattr(self.inner, "look_up_tables", None)
+        looking = self._pool.submit(look) if self._pool is not None and callable(look) else None
+        self.ahead("start", usual=usual)
+        if looking is not None:
+            with contextlib.suppress(Exception):  # before setup: each table is looked up when it is needed
+                looking.result()
+
+    def together(self, reads: Iterable[Read]) -> None:
+        """Fetch these now, side by side: for a page that has just learned what it reads next."""
+        page = _PAGE.get()
+        if page is not None and not items.in_transaction():
+            self._fetch(page, reads)
+
+    def _fetch(self, page: _Page, reads: Iterable[Read]) -> None:
+        if self._pool is None:
+            return
+        todo = {k: r for r in list(reads)[:MOST_AHEAD] if (k := _key(*r)) not in page.answers}
         # A failed read isn't kept: the page asks again itself and handles the error where it always did.
         for k, got in zip(todo, self._pool.map(self._try, todo.values()), strict=True):
             if got is not None:
@@ -255,3 +284,8 @@ def page(store: Any, *part: str, usual: Usual = tuple) -> Any:
 def ahead(store: Any, *part: str, usual: Usual = tuple) -> None:
     if isinstance(store, SnapshotStore):
         store.ahead(*part, usual=usual)
+
+
+def together(store: Any, reads: Iterable[Read]) -> None:
+    if isinstance(store, SnapshotStore):
+        store.together(reads)

@@ -3516,8 +3516,7 @@ def _wizard(
 ) -> None:
     """The steps in one slim bar, each a button, and the open one below it. ``right``: where "Next" goes, the
     end of the page's title. ``open_``: steps that draw their own panels; the others get one (D-176)."""
-    with contextlib.suppress(Exception):  # never breaks a module page
-        _start_due(_model())
+    _just_started()
     key = f"wizard_{module}"
     first_open = next((i for i, s in enumerate(steps) if not s.done), len(steps) - 1)
     idx = min(int(st.session_state.get(key, first_open)), len(steps) - 1)
@@ -3551,10 +3550,17 @@ def _wizard(
         right.button(f"Next: {steps[idx + 1].title}", key=f"{key}_fwd", on_click=go, args=(idx + 1,))
     if step.key in open_:
         panels[step.key]()
-        return
-    with st.container(border=True, key=f"wizstep_{module}"):
-        st.markdown(f'<div class="gaia-steptitle">{html.escape(step.title)}</div>', unsafe_allow_html=True)
-        panels[step.key]()
+    else:
+        with st.container(border=True, key=f"wizstep_{module}"):
+            st.markdown(
+                f'<div class="gaia-steptitle">{html.escape(step.title)}</div>', unsafe_allow_html=True
+            )
+            panels[step.key]()
+    # After the page is drawn, as on Home: the look for the next job empties what the page has read (D-204)
+    with contextlib.suppress(Exception):  # never breaks a module page
+        st.session_state["_due_started"] = _start_due(_model())
+    if st.session_state.get("_due_started"):
+        st.rerun()  # so the page shows what was started
 
 
 def _more() -> Any:
@@ -5181,7 +5187,8 @@ def main() -> None:
     st.set_page_config(**page_config())
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
-    with snapshot.page(_gaia().store, "frame", usual=first_reads.frame):  # D-204
+    with snapshot.drawing():  # D-204; around the start of the app too, so its reads count for this page
+        snapshot.ahead(_gaia().store, "frame", usual=first_reads.frame)
         _main()
 
 
@@ -5259,8 +5266,8 @@ def _page(m: AppModel) -> None:
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)
     desk.tell(m, page.title)
-    usual = (lambda: first_reads.home(m.installed())) if page.title == "Home" else tuple
-    snapshot.ahead(m.g.store, page.title, m.actor.name, usual=usual)
+    title = page.title
+    snapshot.ahead(m.g.store, title, m.actor.name, usual=lambda: first_reads.screen(title, m.installed()))
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
 
