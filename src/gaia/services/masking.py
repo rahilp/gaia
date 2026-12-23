@@ -7,11 +7,13 @@ needs (platform tags, the column's current meaning, the flag stored with its pro
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, ColumnSchema, TableProfile, TableSchema, ValueCount
 from gaia.domain.config import PrivacyConfig
+from gaia.domain.nested import is_position, parts_of, table_and_column
 from gaia.domain.sensitivity import (
     NOT_SENSITIVE,
     SENSITIVE_SEMANTIC_TYPES,
@@ -29,17 +31,21 @@ if TYPE_CHECKING:
     from gaia.services.container import Gaia
 
 __all__ = [
+    "HIDDEN_VALUES",
     "SENSITIVE_SEMANTIC_TYPES",
     "SENSITIVE_VALUE_PATTERNS",
     "Sensitivity",
     "Verdict",
     "column_is_sensitive",
+    "describe_shape",
     "is_sensitive_value",
     "judge_profile",
     "mask_profile",
     "mask_rows",
     "mask_top_values",
     "mask_value",
+    "prompt_top_values",
+    "prompt_value",
     "remask_all_profiles",
     "remask_profile_column",
 ]
@@ -58,7 +64,7 @@ def column_is_sensitive(
 
 
 def _split_ref(ref: str) -> tuple[str | None, str]:
-    parts = str(ref).split(".")
+    parts = parts_of(ref)
     if len(parts) >= 4:
         return ".".join(parts[:3]), parts[-1]
     return None, parts[-1]
@@ -81,6 +87,7 @@ class Sensitivity:
         self._meanings: dict[str, dict[str, dict[str, Any]]] = {}
         self._stored: dict[str, dict[str, bool]] = {}
         self._unchecked: dict[str, dict[str, str]] = {}  # stored flags that only say "can't tell", and why
+        self._types: dict[str, dict[str, str]] = {}
         self._schemas: dict[str, TableSchema | None] = {}
 
     def _rows(self, table: str, where: dict[str, Any]) -> list[dict[str, Any]]:
@@ -113,8 +120,10 @@ class Sensitivity:
         if key not in self._stored:
             flags: dict[str, bool] = {}
             unsure: dict[str, str] = {}
+            types: dict[str, str] = {}
             rows = self._rows("gaia_profiles", {"asset_id": asset_id})
             for r in rows:
+                types[str(r.get("column_name") or "").lower()] = str(r.get("data_type") or "")
                 try:
                     data = json.loads(r.get("profile_json") or "{}")
                 except ValueError:
@@ -127,7 +136,7 @@ class Sensitivity:
                         unsure[c] = was.reasons[0]
                         if self.fresh:
                             del flags[c]
-            self._stored[key], self._unchecked[key] = flags, unsure
+            self._stored[key], self._unchecked[key], self._types[key] = flags, unsure, types
         return self._stored[key].get(column.lower())
 
     def _cant_tell(self, asset_id: str, column: str, data_type: str | None) -> str | None:
@@ -197,16 +206,37 @@ class Sensitivity:
         c = s.column(column) if s else None
         return c.data_type if c else None
 
+    def _stored_type(self, asset_id: str, column: str) -> str | None:
+        self.stored(asset_id, column)
+        return self._types[asset_id.lower()].get(column.lower())
+
     def for_schema(self, schema: TableSchema) -> dict[str, Verdict]:
         aid = schema.asset.asset_id
         return {c.name.lower(): self.verdict(aid, c) for c in schema.columns}
 
+    def is_position(self, ref: str) -> bool:
+        """The place of an item in its list, which Gaia counts itself: never personal."""
+        asset, col = table_and_column(ref)
+        return bool(asset) and is_position(ref, self._type_of(asset, col) or self._stored_type(asset, col))
+
     def for_ref(self, ref: str) -> Verdict:
         asset, col = _split_ref(ref)
-        return self.verdict(asset, col)
+        parts = parts_of(ref)
+        if len(parts) <= 4:
+            return self.verdict(asset, col)
+        if self.is_position(ref):
+            return Verdict(False, ())
+        v = self.verdict(asset, col)
+        # a field inside a column: what is known about the column holds for everything in it (D-215)
+        whole = self.verdict(asset, parts[3])
+        own = () if v.unchecked else v.reasons
+        return Verdict(bool(own) or whole.sensitive, tuple(dict.fromkeys((*whole.reasons, *own))))
 
     def target(self, project: Any, column: str) -> Verdict:
-        """A target column: its own name, plus every source column its current mappings read."""
+        """A target column: its own name, plus every source column its current mappings read, by what they say and
+        by their SQL."""
+        from gaia.services.mapping.reads import row_refs
+
         reasons = list(classify(column, privacy=self.privacy).reasons)
         mine = {"project_id": project.project_id, "is_current": True}
         rows = self._rows("gaia_mappings", {**mine, "target_column": column})
@@ -217,12 +247,8 @@ class Sensitivity:
                 if str(r.get("target_column") or "").lower() == column.lower()
             ]
         for r in rows:
-            try:
-                refs = json.loads(r.get("source_refs_json") or "[]") or []
-            except ValueError:
-                refs = []
-            for ref in refs:
-                v = self.for_ref(str(ref))
+            for ref in row_refs(r, project):
+                v = self.for_ref(ref)
                 reasons.extend(f"source:{x}" for x in v.reasons)
         return Verdict(bool(reasons), tuple(dict.fromkeys(reasons)))
 
@@ -289,7 +315,7 @@ def mask_rule_params(
         and sens.verdict(asset_id, column).sensitive
     ):
         out["values"] = [
-            mask_value(str(v), sensitive_column=True, privacy=sens.privacy) if v is not None else None
+            prompt_value(str(v), sensitive_column=True, privacy=sens.privacy) if v is not None else None
             for v in out["values"]
         ]
     return out
@@ -309,6 +335,66 @@ def mask_top_values(
         seen[key] = len(out)
         out.append({"value": masked, "count": item.get("count", 0)})
     return out
+
+
+HIDDEN_VALUES = (
+    "Text in square brackets such as [4 digits] describes a value Gaia hides. It isn't a value in the data: don't "
+    "read it as a code or a missing value, and don't use it in SQL or a rule."
+)
+_RUN = re.compile(r"A+a+|A+|a+|9+|[^Aa9]+")
+MAX_RUNS = 12  # a full timestamp has 11
+
+
+def describe_shape(shape: str | None) -> str | None:
+    """A masked value in words a reader can't take for the value itself (D-212): ``AB-9999`` becomes
+    ``[2 capitals]-[4 digits]``. A hidden birth year used to reach the model as 9999, which it read as a code for
+    "unknown". Only for prompts: what Gaia keeps and shows people stays a shape."""
+    if shape is None:
+        return None
+    out = []
+    runs = _RUN.findall(pattern_shape(shape, max_len=len(shape)) or "")
+    for r in runs[:MAX_RUNS]:
+        n, first = len(r), r[0]
+        if first == "9":
+            out.append(f"[{n} digit{'s' * (n > 1)}]")
+        elif first == "a" or (first == "A" and r[-1] == "a"):
+            what = "letters, capitalized" if first == "A" else f"letter{'s' * (n > 1)}"
+            out.append(f"[{n} {what}]")
+        elif first == "A":
+            out.append(f"[{n} capital{'s' * (n > 1)}]")
+        else:
+            out.append(r)
+    return "".join(out) + ("[...]" if len(runs) > MAX_RUNS else "")
+
+
+def prompt_value(value: str | None, *, sensitive_column: bool, privacy: PrivacyConfig) -> str | None:
+    """``mask_value`` for a model: what is hidden is described, not shown as a value that looks real."""
+    masked = mask_value(value, sensitive_column=sensitive_column, privacy=privacy)
+    if value is None or not privacy.mask_pii:
+        return masked
+    hidden = sensitive_column or is_sensitive_value(value[: privacy.max_value_chars])
+    return describe_shape(masked) if hidden else masked
+
+
+def prompt_top_values(
+    values: list[dict[str, Any]],
+    *,
+    sensitive_column: bool,
+    privacy: PrivacyConfig,
+    stored_masked: bool = False,
+) -> list[dict[str, Any]]:
+    """``mask_top_values`` for a model. ``stored_masked``: a sensitive column's values were masked when they were
+    kept, so they are shapes even while masking is turned off."""
+    shapes = sensitive_column and stored_masked and not privacy.mask_pii
+    out: dict[str | None, dict[str, Any]] = {}
+    for item in values[: privacy.max_sample_values]:
+        v = prompt_value(item.get("value"), sensitive_column=sensitive_column, privacy=privacy)
+        v = describe_shape(v) if shapes else v
+        if v in out:
+            out[v]["count"] += item.get("count", 0)
+        else:
+            out[v] = {"value": v, "count": item.get("count", 0)}
+    return list(out.values())
 
 
 def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConfig) -> ColumnProfile:

@@ -140,6 +140,10 @@ def create_project(
         resolved.append(known[s.lower()])
     if not resolved:
         raise ValueError("a mapping project needs at least one source")
+    if model.one_row_per:
+        from gaia.services.mapping.listrows import list_rows
+
+        list_rows(g, Project("", name, model, resolved, actor))  # refused here, not when it is proposed
     existing = g.store.select("gaia_map_projects", {"name": name})
     prev = existing[0] if existing else None
     pid = str(prev["project_id"]) if prev else items.new_id()

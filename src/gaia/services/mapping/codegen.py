@@ -28,9 +28,18 @@ from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
+from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
-from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, join_type, qualify_expr
+from gaia.services.mapping.reads import as_sql
+from gaia.services.mapping.sqlbuild import (
+    ExprError,
+    from_clause,
+    join_path,
+    join_type,
+    main_table,
+    qualify_expr,
+)
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
@@ -171,10 +180,11 @@ def branch_plan(
         return waiting
     aliases = project.aliases()
     alias_asset = {v: k for k, v in aliases.items()}
-    by_alias: dict[str, set[str]] = {}
-    for aid in project.sources:
-        schema = g.collector.describe(AssetRef.parse(aid))
-        by_alias[aliases[aid]] = {c.name for c in schema.columns}
+    try:
+        rows_of = list_rows(g, project)
+        by_alias = source_columns(g, project)
+    except ExprError as e:
+        return [str(e)]
     exprs: dict[str, str] = {}
     notes: dict[str, str] = {}
     used: set[str] = set()
@@ -228,7 +238,14 @@ def branch_plan(
             for r in items.loads(m["source_refs_json"], []) if m["status"] in APPROVED else []:
                 counts[mapped_asset(r)] = counts.get(mapped_asset(r), 0) + 1
         driving = max(project.sources, key=lambda a: counts.get(a, 0))
-    driving = next(a for a in project.sources if a.lower() == driving.lower())
+    driving = (
+        rows_of.asset_id if rows_of else next(a for a in project.sources if a.lower() == driving.lower())
+    )
+    if rows_of and (n := without_items(g, rows_of)):
+        warnings.append(
+            f"{n:,} rows of {AssetRef.parse(driving).table} have nothing in {'.'.join(rows_of.path)}, so they give no "
+            f"row: {project.entity} has one row for each item"
+        )
     where: list[str] = []  # the SELECT's WHERE: filters on the main table, and any that read several tables
     drv_where: list[str] = []  # those that read only the main table: the rows the target starts from
     narrowed: dict[str, list[str]] = {}  # joined table -> its own row filters, applied before it is joined
@@ -311,11 +328,23 @@ def branch_plan(
     conds = ([] if project.keep_null_keys else [f"{exprs[k]} IS NOT NULL" for k in keys]) + where
     if keys and not agg:
         key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
+        # COUNT(DISTINCT a, b) leaves out rows where one is empty, so those aren't repeats either
+        whole = " AND ".join(f"({raw.get(k, exprs[k])}) IS NOT NULL" for k in keys)
         rep = g.engine.sql(
-            f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key_list}) AS d {frm}"
+            f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key_list}) AS d, "
+            f"SUM(CASE WHEN {whole} THEN 1 ELSE 0 END) AS keyed {frm}"
             + (f" WHERE {' AND '.join(conds)}" if conds else "")
         )[0]
         n, d = int(rep["n"] or 0), int(rep["d"] or 0)
+        # with the item's place in the key, what repeats is the row the list is in, delivered again
+        placed = rows_of is not None and any(rows_of.position in exprs[k] for k in keys)
+        if rows_of and not placed and (extra := int(rep["keyed"] or 0) - d) > 0:
+            # not duplicates to collapse: the target was asked for a row per item, and items would be lost
+            return [
+                f"grain: {extra:,} items of {'.'.join(rows_of.path)} have the same {project.entity} key as another "
+                f"one, so they would be left out. Add the item's place in the list ({rows_of.position}), or a "
+                "field that tells the items apart, to the business key"
+            ]
         if coarser(n, d):
             return [
                 f"grain: {n:,} source rows for {d:,} {project.entity} keys, so the target is coarser than "
@@ -377,7 +406,7 @@ def branch_plan(
     apart = "".join(f"\n   OR {cond}" for _, cond in project.no_key)
     lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1{apart}" if dedupe else ""))
     drv_alias = aliases[driving]
-    main = f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}" + (
+    main = f"SELECT COUNT(*) AS n FROM {main_table(g, project, driving)} AS {drv_alias}" + (
         f" WHERE {' AND '.join(drv_where)}" if drv_where else ""
     )
     main_rows = ""
@@ -405,7 +434,16 @@ def branch_plan(
     checks, tz = column_checks(g, model, raw, frm, conds, maps)
     rec = (
         reconcile.spec(
-            model, maps, aliases, by_alias, frm, conds, {k: exprs[k] for k in keys}, order, agg_exprs
+            model,
+            maps,
+            aliases,
+            by_alias,
+            frm,
+            conds,
+            {k: exprs[k] for k in keys},
+            order,
+            agg_exprs,
+            rows_of,
         )
         if not union
         else {}
@@ -488,13 +526,12 @@ def expand_rules(g: Gaia, project: Project, sql: str, used_by_type: str, used_by
     """``RULE('id')`` -> the rule's SQL over this project's aliases, at the version the use was approved with."""
     if not business_rules.refs(sql):
         return sql
-    aliases = {a.lower(): v for a, v in project.aliases().items()}
 
     def bind(ref: str) -> str:
-        asset, col = ".".join(ref.split(".")[:3]).lower(), ref.split(".")[-1]
-        if asset not in aliases:
+        sql = as_sql(ref, project.aliases())
+        if sql is None:
             raise ExprError(f"business rule input {ref} isn't in this project's sources")
-        return colref(aliases[asset], col)
+        return sql
 
     pins = business_rules.pins(g.store, used_by_type, used_by_id) if used_by_id else None
     return business_rules.expand_refs(g.store, sql, bind, pins)

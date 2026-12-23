@@ -12,10 +12,17 @@ from gaia.domain.assets import AssetRef, ContextPacket, KnownMeaning, QueryUsage
 from gaia.domain.config import PrivacyConfig
 from gaia.domain.enums import Status
 from gaia.domain.sensitivity import Verdict
+from gaia.domain.unfamiliar import nameless
 from gaia.readers.query_history import analyze_statements
 from gaia.readers.sql_mask import mask_sql_literals
 from gaia.services.container import Gaia
-from gaia.services.masking import Sensitivity, column_is_sensitive, mask_top_values
+from gaia.services.masking import (
+    HIDDEN_VALUES,
+    Sensitivity,
+    column_is_sensitive,
+    describe_shape,
+    prompt_top_values,
+)
 from gaia.services.profiling import profile_from_rows
 
 APPROVED = [Status.APPROVED.value, Status.PUBLISHED.value]
@@ -78,7 +85,9 @@ def known_meanings_for(
             up = by_ref.get(f"{e.source_asset}.{e.source_column}".lower())
             if up:
                 facts.append(_km(up, "upstream"))
-        for m in by_col.get(col.name.lower(), []):
+        for m in (
+            [] if nameless(col.name) else by_col.get(col.name.lower(), [])
+        ):  # _c0 is something else there
             if str(m["asset_id"]).lower() != packet_asset.asset_id.lower():
                 facts.append(_km(m, "same_column_name"))
         if facts:
@@ -173,11 +182,21 @@ def prompt_context(
                 stats["length"] = {"min": prof.min_length, "max": prof.max_length, "avg": prof.avg_length}
             if prof.quantiles and not sensitive:
                 stats["quantiles"] = prof.quantiles
+            if prof.blank_text_count:
+                stats["text_that_may_mean_no_value"] = {
+                    "written_as": prof.blank_texts[:5],
+                    "rows": prof.blank_text_count,
+                }
             entry["stats"] = stats
-            entry["pattern_shapes"] = [s.model_dump() for s in prof.pattern_shapes]
+            entry["pattern_shapes"] = [
+                {"value": describe_shape(s.value), "count": s.count} for s in prof.pattern_shapes
+            ]
             if privacy.send_samples:
-                entry["top_values"] = mask_top_values(
-                    [v.model_dump() for v in prof.top_values], sensitive_column=sensitive, privacy=privacy
+                entry["top_values"] = prompt_top_values(
+                    [v.model_dump() for v in prof.top_values],
+                    sensitive_column=sensitive,
+                    privacy=privacy,
+                    stored_masked=bool(prof.sensitive and prof.values_masked),
                 )
             entry["values_masked"] = sensitive and privacy.mask_pii
         u = packet.usage.for_column(col.name)
@@ -201,6 +220,7 @@ def prompt_context(
         "upstream_tables": packet.lineage.upstream_tables,
         "downstream_tables": packet.lineage.downstream_tables,
         "joins_seen": [j.model_dump() for j in packet.usage.joins[:10]],
+        **({"hidden_values": HIDDEN_VALUES} if cols_out else {}),
         "columns": cols_out,
     }
 

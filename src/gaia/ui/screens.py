@@ -1270,6 +1270,9 @@ def review_queue() -> None:
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
     order = [k for k in QUEUE_GROUPS if size[k]]
     if not order:
+        from gaia.ui import questions
+
+        questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
         _nothing_waiting(None)
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
@@ -2780,6 +2783,7 @@ NP_KEYS = (
     "np_ai_call",
     "np_existing",
     "np_audit",
+    "np_list",
 )
 
 
@@ -2807,6 +2811,7 @@ def _load_project_form(m: AppModel, project_id: str) -> None:
     ss["np_desc"] = model.description or ""
     ss["np_goal"] = model.purpose or ""
     ss["np_existing"], ss["np_audit"] = model.existing_table, model.audit_columns
+    ss["np_list"] = model.one_row_per
 
 
 def _archived_projects(m: AppModel) -> None:
@@ -2907,8 +2912,8 @@ SECOND_OPINION = {
 
 
 def _doubted(r: dict[str, Any]) -> bool:
-    """A second model looked at this draft and disagreed: a person reads it before it is approved (D-187)."""
-    return (r.get("second_opinion") or {}).get("verdict") == "disagree"
+    """A second model looked at this draft and didn't agree: a person reads it before it is approved (D-187, D-212)."""
+    return (r.get("second_opinion") or {}).get("verdict") in ("disagree", "unsure")
 
 
 SEVERITY = {"error": "Counts as an error", "warn": "Warning only", "info": "For information"}
@@ -2984,7 +2989,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
             ref = _short(r.get("ref_asset"))
             title = f"{name} points to {e(ref)}"
             sub = ["Relationship", _raw(f"{table}.{cols}"), _raw(ref)]
-            body = e(orphan_note(checks))
+            body = e(key_problem(r) or orphan_note(checks))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(

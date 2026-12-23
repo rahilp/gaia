@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 from typing import Any
 
+from gaia.domain.nested import parts_of
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import load_project
@@ -38,7 +39,7 @@ PRECEDENCE = {
 
 
 def _plain(m: dict[str, Any], refs: list[str]) -> str:
-    src = ", ".join(r.split(".")[-2] + "." + r.split(".")[-1] for r in refs) or "no source"
+    src = ", ".join(".".join(parts_of(r)[2:]) for r in refs) or "no source"
     t = str(m.get("transform_type") or "")
     if t == "unmapped":
         return "Not mapped: no source column fits."
@@ -85,7 +86,7 @@ def document(g: Gaia, project_name: str) -> dict[str, list[dict[str, Any]]]:
             "Business key": "yes" if c.business_key else "",
             "Description": c.description or "",
             "Source tables": ", ".join(sorted({".".join(r.split(".")[:3]) for r in refs})),
-            "Source columns": ", ".join(r.split(".")[-1] for r in refs),
+            "Source columns": ", ".join(".".join(parts_of(r)[3:]) for r in refs),
             "Transform": (m or {}).get("transform_type") or "not proposed",
             "In plain English": _plain(m, refs) if m else "",
             "SQL": (m or {}).get("transform_expr") or "",

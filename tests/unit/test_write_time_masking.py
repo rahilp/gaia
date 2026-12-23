@@ -203,7 +203,7 @@ def test_filter_example_masked(store, monkeypatch: pytest.MonkeyPatch) -> None:
         sources: list[str]
 
     obs = {o["column"]: o for o in filters.observations(g, _P([ASSET]))}  # type: ignore[arg-type]
-    assert obs["FST_NM"]["example"] == "AAAA Aaaa Aaaaa"
+    assert obs["FST_NM"]["example"] == "[4 capitals] [4 letters, capitalized] [5 letters, capitalized]"
     assert obs["STATUS_CD"]["example"] == "TEST Jane Smith"  # not sensitive, no identifying pattern
 
 

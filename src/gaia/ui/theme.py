@@ -570,6 +570,15 @@ def command_css() -> str:
   .st-key-panel_rows_needs [data-testid="stExpander"] summary p {{ font-weight: 600; }}
   .st-key-panel_rows_needs [data-testid="stExpanderDetails"] {{ padding: 0; }}
   .st-key-panel_rows_needs [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"] {{ gap: 0; }}
+  /* Gaia's questions about several columns (D-217): a panel of folds, each with its columns and the answer */
+  [class*="st-key-panel_rows_asked_"] [data-testid="stExpander"] details {{ border: 0; border-top: 1px solid {BORDER}; border-radius: 0; }}
+  [class*="st-key-panel_rows_asked_"] [data-testid="stExpander"] summary {{ padding: 15px 20px; }}
+  [class*="st-key-panel_rows_asked_"] [data-testid="stExpander"] summary p {{ font-weight: 600; color: {INK}; }}
+  [class*="st-key-panel_rows_asked_"] [data-testid="stExpanderDetails"] {{ padding: 4px 20px 18px; }}
+  [class*="st-key-panel_rows_asked_"] [data-testid="stProgress"] {{ padding: 0 20px 14px; }}
+  .row3.qhead {{ color: {MUTED}; font-size: 12px; font-weight: 500; padding: 12px 0 6px; grid-template-columns: 20% 1fr 26%; }}
+  .row3.qrow {{ padding: 10px 0; border-top: 1px solid {BORDER}; grid-template-columns: 20% 1fr 26%; align-items: start; }}
+  .qrow .txt {{ display: block; }}
   .stand {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; }}
   .stand > .panel-title {{ padding: 16px 20px; }}
   .stand a {{ display: block; padding: 11px 20px 12px; border-top: 1px solid {BORDER}; text-decoration: none !important; }}
@@ -647,6 +656,7 @@ def review_css() -> str:
   [class*="st-key-tfoot_"] {{ padding: 10px 16px 10px 20px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-small_"] .stButton button, [class*="st-key-small_"] [data-testid="stPopoverButton"] {{ min-height: 36px; font-size: 13px; }}
   .side-title {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }}
+  .qrow .gaia-chip {{ white-space: normal; overflow-wrap: anywhere; }}
   .side-title .gaia-chip {{ flex: none; }}
   .side-title b {{ min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
   .side-title.big b {{ font-size: 20px; }}

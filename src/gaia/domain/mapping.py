@@ -102,6 +102,8 @@ class TargetModel(BaseModel):
     dedupe_business_key: bool = True
     # v1.1 (spec 10.8)
     grain: str | None = None  # "one row per customer"; defaults to one row per business key
+    # A row for each item of this list, as table.column or table.column.field: order lines inside an order (D-215)
+    one_row_per: str | None = None
     existing_table: str | None = None  # catalog.schema.table imported as the target (#1)
     surrogate_key: SurrogateKey | None = None
     audit_columns: list[str] = Field(default_factory=list)

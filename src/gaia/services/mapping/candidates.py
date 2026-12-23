@@ -10,6 +10,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, TableSchema
 from gaia.domain.mapping import TargetColumn
+from gaia.domain.nested import Path, fields, leaves, ref_of, written
 from gaia.llm.gateway import LLMGateway, embed_logged
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, source_meanings
@@ -152,19 +153,26 @@ class SourceColumn:
     data_type: str
     meaning: dict[str, Any] | None
     profile: ColumnProfile | None
+    path: Path = ()  # the fields inside the column, down to this one
+    expr: str | None = None  # how it is read when that isn't alias.column: an item of a list (D-215)
 
     @property
     def ref(self) -> str:
-        return f"{self.asset_id}.{self.column}"
+        return ref_of(*self.asset_id.split("."), self.column, *self.path)
 
     @property
     def alias_ref(self) -> str:
-        return f"{self.alias}.{self.column}"
+        return self.expr or f"{self.alias}.{written((self.column, *self.path))}"
+
+    @property
+    def label(self) -> str:
+        m = self.meaning or {}
+        return " ".join((str(m.get("business_name") or self.column), *self.path))
 
     @property
     def text(self) -> str:
         m = self.meaning or {}
-        return f"{m.get('business_name') or self.column}: {m.get('description') or ''}"
+        return f"{self.label}: {m.get('description') or ''}"
 
 
 @dataclass
@@ -196,7 +204,38 @@ def load_sources(
                     prof.column(c.name) if prof else None,
                 )
             )
-    return out
+            # the fields inside it, with its meaning; they have no statistics of their own
+            out += [
+                SourceColumn(aid, aliases[aid], c.name, kind, meanings.get(c.name.lower()), None, path)
+                for path, kind in leaves(c.data_type)
+            ]
+    return out + _items(g, project, out)
+
+
+def _items(g: Gaia, project: Project, sources: list[SourceColumn]) -> list[SourceColumn]:
+    """The item, its fields and its place, when the target has a row for each item of a list."""
+    from gaia.services.mapping.listrows import list_rows
+
+    rows = list_rows(g, project)
+    if rows is None:
+        return []
+    alias = project.aliases()[rows.asset_id]
+    meaning = next(s.meaning for s in sources if (s.asset_id, s.column) == (rows.asset_id, rows.path[0]))
+    inside = [((), rows.type)] if not fields(rows.type) else list(leaves(rows.type))
+    out = [
+        SourceColumn(
+            rows.asset_id, alias, rows.path[0], kind, meaning, None, (*rows.path[1:], "item", *path),
+            f"{alias}.{written((rows.item, *path))}",
+        )
+        for path, kind in inside
+    ]  # fmt: skip
+    place = f"{alias}.{written((rows.position,))}"
+    return [
+        *out,
+        SourceColumn(
+            rows.asset_id, alias, rows.path[0], "int", meaning, None, (*rows.path[1:], "position"), place
+        ),
+    ]
 
 
 def retrieve(
@@ -232,7 +271,7 @@ def retrieve(
         cands = []
         for si, s in enumerate(sources):
             m = s.meaning or {}
-            bn = str(m.get("business_name") or s.column)
+            bn = s.label
             s_name = tokens(bn)
             parts: dict[str, float] = {
                 "embedding": max(0.0, cosine(t_vecs[ti], s_vecs[si])),

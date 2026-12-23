@@ -28,6 +28,7 @@ from gaia.services.mapping import refdata
 from gaia.services.mapping.candidates import SourceColumn, load_sources
 from gaia.services.mapping.joins import current_joins
 from gaia.services.mapping.project import Project
+from gaia.services.mapping.reads import canonical
 
 if TYPE_CHECKING:
     from gaia.services.mapping.codegen import CodegenStats, Plan
@@ -190,7 +191,9 @@ def _context(project: Project, todo: dict[str, _Broken]) -> tuple[dict[str, Any]
     targets = {c.name.lower(): c for c in project.model.columns}
     cols: list[dict[str, Any]] = []
     for u in units:
-        near = {str(r).rsplit(".", 1)[0] for b in todo.values() for r in _refs(b.mapping)} | {u.driving}
+        near = {".".join(str(r).split(".")[:3]) for b in todo.values() for r in _refs(b.mapping)} | {
+            u.driving
+        }
         for s in u.sources:
             if s.asset_id not in near:
                 continue
@@ -230,7 +233,7 @@ def _context(project: Project, todo: dict[str, _Broken]) -> tuple[dict[str, Any]
         "failed": failed,
     }
     sent = {
-        "tables": sorted({str(c["ref"]).rsplit(".", 1)[0] for c in cols}),
+        "tables": sorted({".".join(str(c["ref"]).split(".")[:3]) for c in cols}),
         "columns": [c["ref"] for c in cols],
     }
     return ctx, sent
@@ -242,11 +245,11 @@ def _refs(mapping: dict[str, Any]) -> list[str]:
 
 def _try(g: Gaia, b: _Broken, d: MappingDecisionV2) -> tuple[dict[str, Any] | None, str | None]:
     """The fields the answer would change on the mapping, or why it can't be used."""
-    from gaia.services.mapping.propose import validate_sample
+    from gaia.services.mapping.propose import settled, validate_sample
 
     expr = d.transform_expr or ""
-    known = {s.ref.lower() for s in b.unit.sources}
-    unknown = [r for r in d.source_refs if r.lower() not in known]
+    refs, unknown = canonical(d.source_refs, {s.ref for s in b.unit.sources})
+    d = d.model_copy(update={"source_refs": refs}) if not unknown else d
     if unknown or not d.source_refs:
         return None, f"unknown source columns {unknown}"
     if reason := hides(str(b.mapping["transform_expr"]), expr):
@@ -258,6 +261,9 @@ def _try(g: Gaia, b: _Broken, d: MappingDecisionV2) -> tuple[dict[str, Any] | No
         return None, str(val.get("error") or "it doesn't run")
     if str(val.get("expr") or expr) in {t["transform_expr"] for t in b.tried if "rejected it" in t["error"]}:
         return None, "a reviewer already rejected this expression"
+    d = settled(d, val, u.sources)
+    if off := val.get("not_read"):
+        return None, f"it names {off['named']} as its source and reads {off['read']}"
     return {
         "transform_expr": val.get("expr") or expr,
         "transform_type": d.transform_type,

@@ -22,7 +22,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.history import profile_evidence
-from gaia.services.masking import column_is_sensitive, mask_value
+from gaia.services.masking import column_is_sensitive, prompt_value
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
 
@@ -56,7 +56,7 @@ def current(g: Gaia, asset_id: str) -> Row | None:
 def _mask(g: Gaia, text: Any) -> str | None:
     if text in (None, ""):
         return None
-    return mask_value(str(text), sensitive_column=False, privacy=g.cfg.privacy)
+    return prompt_value(str(text), sensitive_column=False, privacy=g.cfg.privacy)
 
 
 def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:

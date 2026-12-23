@@ -96,6 +96,9 @@ class ColumnProfile(BaseModel):
     sensitive: bool | None = None
     sensitivity: list[str] = Field(default_factory=list)
     values_masked: bool | None = None
+    # Rows whose text stands for "no value" (NA, \\N, an empty text), and how it is written (D-214).
+    blank_text_count: int = 0
+    blank_texts: list[str] = Field(default_factory=list)
     read_error: str | None = None  # why this column couldn't be read, when the rest of its table could
 
     @property

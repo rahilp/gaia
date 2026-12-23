@@ -11,9 +11,10 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain.keys import columns_of
+from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
-from gaia.ui import desk
+from gaia.ui import desk, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -69,7 +70,8 @@ def _tag(r: dict[str, Any]) -> str:
     if r["item_type"] == "map_join" and r.get("fan_out"):
         return '<span class="gaia-chip lo">Repeats rows</span>'
     if r["item_type"] == "column_meaning":
-        doubt = '<span class="gaia-chip lo">Second model disagrees</span>' if ui._doubted(r) else ""
+        word = "disagrees" if (r.get("second_opinion") or {}).get("verdict") == "disagree" else "wasn't sure"
+        doubt = f'<span class="gaia-chip lo">Second model {word}</span>' if ui._doubted(r) else ""
         return doubt + _personal(r)
     return ""
 
@@ -125,15 +127,22 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
     """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
     (``ui._waiting_rows``)."""
     rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
-    if "column_meaning" in types:
+    asks = "column_meaning" in types
+    if asks:
         ui._gaia_approved_strip(m, key)
     if not rows:
         ui._undo_strip(m, key)
+        if asks:
+            questions.panel(m, [], key, in_focus)
         ui._nothing_waiting(in_focus)
         return
     rows, closer = ui._sure_banner(m, rows, key, in_focus)
     if not _from_side(key):
         ui._undo_strip(m, key)
+    if asks:  # one question for the columns asked the same thing; the list keeps the rest (D-217)
+        rows = questions.panel(m, rows, key, in_focus)
+        if not rows:
+            return
     _list_and_side(m, rows, key, closer)
 
 
@@ -515,7 +524,7 @@ def _join_picture(r: dict[str, Any], d: dict[str, Any], mappings: list[dict[str,
     used: dict[str, list[str]] = {lt: [], rt: []}
     for x in mappings:
         for ref in _loads(x.get("source_refs_json")):
-            asset, _, col = str(ref).rpartition(".")
+            asset, col = ".".join(parts_of(ref)[:3]), ".".join(parts_of(ref)[3:])
             if asset in used and col not in used[asset]:
                 used[asset].append(col)
     flt = str(r.get("join_filter_sql") or "")
@@ -722,7 +731,7 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
 
 def _how(x: dict[str, Any], main: str) -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
-    refs = [str(r).rpartition(".")[0] for r in _loads(x.get("source_refs_json"))]
+    refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
     if t in HOW and t not in ("conditional", "concat"):
@@ -785,7 +794,7 @@ def _target_row(
 ) -> None:
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
-    refs = [".".join(str(r).split(".")[-2:]) for r in _loads(x.get("source_refs_json"))]
+    refs = [".".join(parts_of(r)[2:]) for r in _loads(x.get("source_refs_json"))]
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'

@@ -221,4 +221,7 @@ def test_prompt_context_gaia_pii_tag_masks_top_values() -> None:
         top_values=[ValueCount(value="Jane Doe", count=2)],
     )
     entry = prompt_context(_packet(col, prof), P)["columns"][0]
-    assert entry["top_values"] == [{"value": "Aaaa Aaa", "count": 2}] and entry["values_masked"]
+    assert (
+        entry["top_values"] == [{"value": "[4 letters, capitalized] [3 letters, capitalized]", "count": 2}]
+        and entry["values_masked"]
+    )
