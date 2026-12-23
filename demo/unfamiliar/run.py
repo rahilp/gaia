@@ -271,7 +271,8 @@ def main() -> int:
     out.mkdir(exist_ok=True)
     truth = yaml.safe_load((HERE / "truth.yaml").read_text())
     state = out / f"{args.stage}.db"
-    state.unlink(missing_ok=True)
+    for old in out.glob(f"{args.stage}.db*"):  # SQLite's own -wal and -shm of a stopped run too
+        old.unlink()
     if args.stage != "read":
         shutil.copy(out / "read.db", state)
     backend: Any = ceiling_backend(truth) if args.stage in ("ceiling", "queries") else FakeBackend()
@@ -293,9 +294,7 @@ def main() -> int:
         ]
     if args.stage == "real":
         g.store.delete("gaia_assets", {"asset_id": HUGE})
-        exact, g.cfg.profile.exact_distinct_max_rows = g.cfg.profile.exact_distinct_max_rows, 0
         res["errors"]["read_wide"] = profile_assets(g, [WIDE]).errors
-        g.cfg.profile.exact_distinct_max_rows = exact
     if args.stage == "read":
         read(g, data, res, args.limit)
     else:

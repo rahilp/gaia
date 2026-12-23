@@ -46,10 +46,33 @@ can turn either behaviour off in Settings → Schedules.
 
 **A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
 together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
-banner over the list says so. When it disagrees, the draft is left out of *Approve all*, carries a "Second model
-disagrees" flag and says why when you open it. To make the check more independent, an admin can pick a different
+banner over the list says so. When it disagrees or can't tell, the draft is left out of *Approve all*, carries a
+"Second model disagrees" or "Second model wasn't sure" flag, and says why when you open it. To make the check more independent, an admin can pick a different
 model for it in Settings → Models and budget. The check stops when the AI budget is nearly used, and the drafts
 wait for you as they always did.
+
+**Gaia asks when it can only guess.** A name such as `mdeoff` or `_c0` says nothing by itself. When no comment,
+query, approved meaning or readable value explains it, the draft goes to the owner as a question and never into
+*Approve all*. A comment on the column, or a table comment with a line such as `mdeoff: medical deductible`, answers
+all of these at once: add it and draft again. Gaia also asks whether a text such as `NA` or `-` means there is no value.
+
+**One question for the columns it is about.** When Gaia asks the same thing about several columns of a table, it
+asks once, above the list on To review and Meanings: "What do 23 column names in pitching mean?", "Are 7 columns
+personal data?", "Does NA mean no value in 3 columns?". A column that is in several tables of a schema is asked
+about once too, with the tables listed ("Is playerID personal data? It is in 3 tables of baseball"), unless its
+name says nothing (`id`, `name`, `_c0`). Each question says why Gaia asks and what your answer is for, and shows
+every column with Gaia's guess and the values it saw, never the values of a column it hides. Pick the columns or
+tables your answer is for and answer. The others stay open, so you can answer some now and the rest later, or
+leave them with **I don't know**, which decides nothing and moves the question to the end of your list. Engineers
+and admins can also send a question on with **Ask someone else**. For names, mark the guesses that are right, or paste a list of what the names mean, one column a line
+(`mdvis: visits to a doctor`). Nothing is picked for you where a wrong answer would matter: no guess is marked
+right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
+can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
+the values. Every answer is saved as you give it and written to the audit log for each column. The line at the
+top says how far along everyone is ("Answered for 12 of 40 columns"), and the page opens on the next open
+question. Questions about columns that a key, a link or a mapping uses come first, and say so. **Answers given**
+lists the answers on drafts that still wait, each with **Ask again**. An approved meaning is changed on Meanings
+as before. Gaia no longer asks about `NA` in a column where every other value is a number.
 
 **Gaia can approve column meanings by itself, if you let it.** This is off unless an admin turns it on in
 Settings → Schedules and says why. With it on, Gaia approves a column meaning when it is sure, the second model
@@ -242,13 +265,17 @@ published description puts back the comment that was there before.
 
 With the column meanings, Gaia works out each table's **primary key** (the column or columns that identify one
 row) and its **relationships** (a column that points to another table's key). It uses the meanings, joins in query
-history and approved mapping joins, then counts the rows. No AI model is asked and only counts are kept.
+history and approved mapping joins, then counts the rows. When the names say nothing, it looks for columns that are
+different in every row, and for columns whose values are all in another table's key. Those cards say "Found from the
+values", and need a closer look. No AI model is asked and only counts are kept.
 
 They wait in **To review** and in **Review meanings**, one at a time. Each card shows what the data says:
 
 - A primary key with blank or repeated values, or on an empty table, can't be approved. Fix the data, then run
   the draft again.
 - A relationship shows how many rows point to nothing. You can still approve it: Unity Catalog doesn't check it.
+- A relationship that can't be used is shown with the reason: too many rows without a match, or a number on one side
+  and a text on the other. You can't approve it until that is fixed.
 - A relationship can only be written once the other table has its primary key, so approve that one too.
 
 Once approved, Gaia adds the key in Unity Catalog, where Catalog Explorer and Genie can use it.
@@ -413,6 +440,18 @@ Because one reference table can serve many mappings, fixing a translation fixes 
 reference table is approved and Quality is installed, Gaia adds a quality check on the source column that
 warns when a code with no translation shows up.
 
+**Columns inside columns.** A source column can hold fields (`name.common`) or a list (the lines of an order).
+Gaia offers each field as a source of its own, also several levels down, and you can type one as
+`table.column.field`. Put backticks around a name with spaces or signs in it. A field counts as personal when its
+column does. Gaia has no counts for a single field, so it can't translate codes held in one and asks instead.
+
+For a row for each item of a list, choose the list under **One row for each item in** when you describe the target
+(`one_row_per: orders.lines` in YAML). The table with the list becomes the main table. For a list named `lines` you
+can then map `lines_item`, or a field such as `lines_item.sku`, and `lines_position`, which counts from 1. Use the
+position in the business key when nothing else tells the items apart: Gaia doesn't build a table that would lose items. A row with an empty list gives no rows, and
+Gaia says how many there are. Only one list per target can become rows. If the load merges into the table, an item
+that is later removed from its list stays there.
+
 **Loading an existing table.** On the **Load an existing table** tab, type `catalog.schema.table` and press
 **Import its columns**. Gaia reads the table's columns, types and comments, and makes its primary key the
 business key. Edit the columns in **Build it** if you need to: drop any Gaia shouldn't fill, and they're left as
@@ -487,7 +526,7 @@ What the things are depends on your business. Gaia reads it from your tables, in
    Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Joined by
    the rules** shows the least convincing matches first, so you can take a wrong one apart. Personal
    data stays masked. When Gaia only can't tell whether a column is personal, it hides the values and links to the
-   column's meaning: approve that with personal data set to none and they show.
+   column's meaning: choose **Not personal** there and approve it, and they show.
 4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
    `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
    on `source_key` to use it. Your own tables never change.

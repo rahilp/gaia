@@ -23,12 +23,14 @@ from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import Role
 from gaia.domain.mapping import load_target_model
+from gaia.domain.sensitivity import NOT_SENSITIVE, Verdict
 from gaia.jobs.core import job_setup
 from gaia.readers.formulas import translate_dax
 from gaia.services import items, publish, roles, sqlsafe
 from gaia.services.business_rules import RuleNotUsable, approve_half, pending_half, rule_at
 from gaia.services.mapping.codegen import Plan, notebook, write_statements
 from gaia.services.mapping.project import Project
+from gaia.services.mapping.reads import row_refs
 from gaia.services.mapping.sqlbuild import ExprError, checked, from_clause
 from gaia.services.mapping.target import BATCH, finish
 from gaia.services.mapping.writer import CHECK_FAILED, _strongest_pii, publish_artifact
@@ -390,14 +392,16 @@ def test_generated_code_takes_a_checked_default_or_stops(store: Any) -> None:
 
 # --- the sensitive flag of a mapped column -------------------------------------------------------------
 def test_a_target_column_is_as_sensitive_as_anything_it_is_built_from() -> None:
-    known = {
-        "c.s.m": {"ssn": {"pii": "likely"}, "nick": {"pii": "none"}, "first_nm": {"pii": "possible"}},
-        "c.s.a": {"email": {"pii": "likely"}},
-    }
-    aliases = {"c.s.m": "m", "c.s.a": "a"}
+    known = {"ssn": "likely", "nick": "none", "first_nm": "possible", "email": "likely", "note": "none"}
+    target = SimpleNamespace(one_row_per=None)
+    project = SimpleNamespace(
+        sources=["c.s.m", "c.s.a"], aliases=lambda: {"c.s.m": "m", "c.s.a": "a"}, model=target
+    )
 
-    def pii(refs: list[str], expr: str | None) -> str:
-        return _strongest_pii(refs, expr, aliases, lambda asset: known.get(asset, {}))
+    def pii(refs: list[str], expr: str | None, hidden: Verdict = NOT_SENSITIVE) -> str:
+        sens: Any = SimpleNamespace(is_position=lambda r: False, for_ref=lambda r: hidden)
+        read = row_refs({"source_refs_json": json.dumps(refs), "transform_expr": expr}, project)  # type: ignore[arg-type]
+        return _strongest_pii(read, lambda r: {"pii": known.get(r.split(".")[-1].lower())}, sens)
 
     assert pii(["c.s.m.NICK"], "upper(m.NICK)") == "none"
     assert pii(["c.s.m.NICK"], "COALESCE(m.NICK, m.SSN)") == "likely"  # the first source alone said none
@@ -405,6 +409,9 @@ def test_a_target_column_is_as_sensitive_as_anything_it_is_built_from() -> None:
     assert pii([], "a.EMAIL") == "likely"  # read by the expression though not declared
     assert pii(["c.s.m.NICK"], "concat(FIRST_NM, ' ', NICK)") == "possible"  # no alias: any source's column
     assert pii(["c.s.m.NICK"], "not sql (") == "none"  # falls back to what the mapping declares
+    # the model's "none" doesn't stand while Gaia hides the source, or can't tell
+    assert pii(["c.s.m.NOTE"], "m.NOTE", Verdict(True, ("name:person_name",))) == "likely"
+    assert pii(["c.s.m.NOTE"], "m.NOTE", Verdict(True, ("unchecked:nested",))) == "possible"
 
 
 # --- formulas read from BI tools -----------------------------------------------------------------------

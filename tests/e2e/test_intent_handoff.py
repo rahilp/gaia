@@ -94,3 +94,24 @@ def test_handoff_for_another_screen_is_left_alone(app_env) -> None:
     at.run()
     assert not at.exception
     assert at.session_state["_handoff"]["screen"] == "Pipelines"
+
+
+@pytest.mark.spark
+def test_a_list_in_a_source_can_be_chosen_for_the_rows(app_env) -> None:
+    """D-215: the choice shows only when a chosen table has a list, and reaches the saved target."""
+    from datetime import UTC, datetime
+
+    payload = {"new_project": True, "sources": [TABLE], "name": "Lines", "goal": "lines"}
+    at = _open("Mapping workbench", payload, actor="data-engineers@crunchyfit.example")
+    assert not [s for s in at.selectbox if s.key == "np_list"]
+    app_env.store.insert(
+        "gaia_profiles",
+        [{"asset_id": TABLE, "column_name": "calls", "data_type": "array<struct<at:string>>",
+          "run_id": "r", "profiled_at": datetime.now(UTC)}],
+    )  # fmt: skip
+    at = _open("Mapping workbench", payload, actor="data-engineers@crunchyfit.example")
+    box = next(s for s in at.selectbox if s.key == "np_list")
+    assert list(box.options) == ["mbr_mstr.calls"]
+    box.select_index(0).run()
+    assert not at.exception, at.exception
+    assert at.session_state["np_list"] == f"{TABLE}.calls"

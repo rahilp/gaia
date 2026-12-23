@@ -43,8 +43,8 @@ PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 # purpose -> (current version, output model)
 REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
-    "column_meanings": (2, ColumnMeaningsResponse),
-    "second_opinion": (2, SecondOpinionResponse),
+    "column_meanings": (3, ColumnMeaningsResponse),
+    "second_opinion": (3, SecondOpinionResponse),
     "table_description": (1, TableDescriptionResponse),
     "dq_rules": (2, DQRulesResponse),
     "dq_rule_draft": (2, RuleFromWordsResponse),

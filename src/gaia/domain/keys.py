@@ -11,6 +11,20 @@ KEY_NAME = re.compile(r"(^|_)(ID|NO|NUM|NBR|KEY|CODE|CD)$", re.I)
 GROUPING_NAME = re.compile(r"(COMPANY|CO|ORG|TENANT|REGION|COUNTRY|SITE|BRANCH)_?(CODE|CD|ID|NO)$", re.I)
 
 
+def _snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|\s+|(?<=[A-Z])(?=[A-Z][a-z])", "_", str(name or "").strip())
+
+
+def key_name(name: str) -> bool:
+    """Named like a key, however the words are joined: ``MBR_ID``, ``artistId``, ``Order No``."""
+    return bool(KEY_NAME.search(_snake(name)))
+
+
+def generic_key(name: str) -> bool:
+    """``id`` or ``key`` alone: every table can have one, so two tables having it links nothing (D-213)."""
+    return bool(re.fullmatch(r"_*(ID|NO|NUM|NBR|KEY|CODE|CD|UUID|GUID|ROW_?ID)_*\d*", str(name or ""), re.I))
+
+
 def _loads(v: Any, default: Any) -> Any:
     return json.loads(v) if isinstance(v, str) and v else (v or default)
 
@@ -36,7 +50,11 @@ def approval_problem(row: dict[str, Any]) -> str | None:
         return "A column is listed twice."
     if row.get("kind") == "foreign":
         n = len(_loads(row.get("ref_columns_json"), []))
-        return None if n == len(cols) else f"The other table's key has {n} columns; list the same number."
+        if n != len(cols):
+            return f"The other table's key has {n} columns; list the same number."
+        c = checks_of(row)
+        same = [x.lower() for x in c.get("columns") or []] == [x.lower() for x in cols]
+        return str(c["problem"]) if same and c.get("problem") else None
     c = checks_of(row)
     if [x.lower() for x in c.get("columns") or []] != [x.lower() for x in cols]:
         return None

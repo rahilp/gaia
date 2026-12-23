@@ -7,7 +7,7 @@ wheel, and **nothing in Gaia should be tuned to these tables**. When one shows a
 ```bash
 D=/tmp/unseen
 python demo/unfamiliar/fetch.py $D            # downloads about 100 MB; no data is committed
-python demo/unfamiliar/run.py $D read         # every table, profiled one at a time (about 12 minutes)
+python demo/unfamiliar/run.py $D read         # every table, profiled one at a time (about 2 minutes)
 python demo/unfamiliar/run.py $D floor        # drafts with the test suite's fake model
 python demo/unfamiliar/run.py $D ceiling      # the same, told which columns are keys
 python demo/unfamiliar/run.py $D queries      # the same, plus one saved query for each true link
@@ -17,7 +17,8 @@ python demo/unfamiliar/run.py $D real         # PAID: a real model, needs DATABR
 
 Only `real` calls an AI service. It sends the public data to a model endpoint, creates nothing in the workspace, and
 stops at `--max-calls` (100) or `--max-tokens` (1,000,000). On 2026-12-23 it reached the token limit after 73 calls
-(about $0.22), with quality rules drafted for 8 of 21 tables. These datasets are public, so a model may have seen
+(about $0.22), with quality rules drafted for 8 of 21 tables. After the fixes (D-212 to D-217) it finished in 87 calls
+(about $0.25), run with `--max-calls 140 --max-tokens 2000000`. These datasets are public, so a model may have seen
 them in training: a good answer here is not proof for a customer's own columns.
 
 `floor` and `ceiling` bracket what a real model could do:

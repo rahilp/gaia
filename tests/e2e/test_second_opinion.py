@@ -64,7 +64,7 @@ def test_the_meanings_job_checks_what_gaia_is_sure_about_and_nothing_else(g) -> 
     # one call per table that had a sure draft, logged like any other call
     calls = g.store.select("gaia_llm_calls", {"purpose": "second_opinion"})
     assert len(calls) == len({str(r["asset_id"]) for r in sure})
-    assert all(c["status"] == "ok" and c["prompt_template"] == "second_opinion.v2" for c in calls)
+    assert all(c["status"] == "ok" and c["prompt_template"] == "second_opinion.v3" for c in calls)
     one = next(iter(seen.values()))
     assert one["verdict"] in ("agree", "disagree", "unsure") and one["call_id"] and one["draft_hash"]
 

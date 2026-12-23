@@ -9,11 +9,11 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys, matching
+from gaia.domain import audit_context, keys, matching, questions
 from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
-from gaia.domain.review import Actor, Approval, OnBehalf
+from gaia.domain.review import Actor, Approval, OnBehalf, route_proposal
 from gaia.services import access, business_rules, items, separation, sqlread, sqlsafe
 from gaia.services import roles as role_grants
 from gaia.services.access import PermissionDenied
@@ -78,26 +78,22 @@ PERSONAL_UNANSWERED = (
 
 def asks_if_personal(item_type: str, row: Row) -> bool:
     """The draft still asks whether its column is personal, and approving it as it stands would say it isn't
-    and show the values (D-216)."""
-    from gaia.services.meanings import HIDDEN_QUESTION
-
+    and show the values (D-216). Also when it was asked in older words."""
     return (
         item_type == "column_meaning"
         and str(row.get("pii") or "none").lower() == "none"
-        and HIDDEN_QUESTION in str(row.get("question_for_owner") or "")
+        and questions.asks_if_hidden(row.get("question_for_owner"))
     )
 
 
 def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
-    """What approving with an answer changes: the question is gone and the evidence says who answered it."""
-    from gaia.services.meanings import HIDDEN_QUESTION
-
-    left = str(row.get("question_for_owner") or "").replace(HIDDEN_QUESTION, "").strip()
-    said = "isn't" if str(edits["pii"]).lower() == "none" else "is"
-    evidence = items.loads(row.get("evidence_json"), []) or []
+    """What approving with an answer changes: the question is gone and the evidence says who answered it, in the
+    words ``answer`` uses."""
+    choice = questions.NOT_PERSONAL if str(edits["pii"]).lower() == "none" else questions.PERSONAL
+    said = questions.ANSWERS[questions.HIDDEN][choice].format(who=actor.name, values="")
     return {
-        "question_for_owner": left or None,
-        "evidence_json": items.dumps([*evidence, f"{actor.name} said this {said} personal data"]),
+        "question_for_owner": questions.without(row, questions.HIDDEN),
+        "evidence_json": items.dumps([*(items.loads(row.get("evidence_json"), []) or []), said]),
     }
 
 
@@ -997,6 +993,101 @@ class ReviewService:
         )
         return self.get(item_type, item_id)
 
+    def answer(
+        self,
+        item_id: str,
+        actor: Actor,
+        *,
+        cause: str,
+        choice: str,
+        thresholds: dict[str, float] | None = None,
+    ) -> Row:
+        """A person answers one of the questions a column meaning asks (D-217): whether a text such as NA
+        stands for no value, or whether hidden values are personal. The answer is a new version of the draft
+        with that question gone and what was said in its evidence. It isn't an approval: the draft goes on as
+        it would have without the question, and stays with its owner while another question is open."""
+        item_type = "column_meaning"
+        row = self.get(item_type, item_id)
+        if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
+            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        said = questions.ANSWERS.get(cause, {}).get(choice)
+        part = next((p for p in questions.parts(row) if p.cause == cause), None)
+        if said is None or part is None:
+            raise ValueError("This column doesn't ask that question any more.")
+        self._require(actor, row, item_type, action="approve")
+        left = questions.without(row, cause)
+        values: Row = {
+            "question_for_owner": left,
+            "evidence_json": items.dumps(
+                [*items.loads(row.get("evidence_json"), []), said.format(who=actor.name, values=part.detail)]
+            ),
+            "proposed_at": items.now(),
+        }
+        if choice == questions.PERSONAL:
+            values["pii"] = PII.LIKELY.value
+        routing = route_proposal(
+            float(row["confidence"] or 0),
+            [float(a.get("confidence") or 0) for a in items.loads(row.get("alternatives_json"), [])],
+            left,
+            **{"bulk_approve_min_confidence": self.bulk_min_confidence, **(thresholds or {})},
+        )
+        values["status"] = routing.status.value
+        if routing.status == Status.PROPOSED:
+            values |= {"assigned_role": routing.assigned_role.value, "assigned_to": None}
+        return items.add_version(
+            self.store,
+            item_type,
+            row,
+            {**row, **values},
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action=f"answer:{cause}:{choice}",
+            approval=self._approval(actor, row, item_type, "answer", None),
+        )
+
+    def ask_again(self, item_id: str, actor: Actor, *, cause: str) -> Row:
+        """Take back an answer given with ``answer``: the question is open again as it was asked, and what the
+        answer changed is put back. For anyone who may decide on the draft as it is now, or could answer the
+        question when it was asked: the answer may have moved the draft on to an engineer."""
+        item_type = "column_meaning"
+        row = self.get(item_type, item_id)
+        if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
+            raise ValueError("This is decided. Open it to change it.")
+        given = questions.answered(row).get(cause)
+        hist = sorted(items.history(self.store, item_type, item_id), key=lambda h: -int(h["version"]))
+        asked = next((h for h in hist if any(p.cause == cause for p in questions.parts(h))), None)
+        if not self.may(actor, row, item_type, "approve"):
+            self._require(actor, asked or row, item_type, action="approve")
+        if given is None or asked is None or any(p.cause == cause for p in questions.parts(row)):
+            raise ValueError("There is no answer to take back here.")
+        both = [*questions.parts(row), *(p for p in questions.parts(asked) if p.cause == cause)]
+        values: Row = {
+            "question_for_owner": questions.compose(
+                next((p.text for p in both if p.cause == questions.OWN), None),
+                unclear=next((p.text for p in both if p.cause == questions.UNCLEAR), None),
+                blank=next((p.text for p in both if p.cause == questions.BLANK), None),
+                hidden=any(p.cause == questions.HIDDEN for p in both),
+            ),
+            "evidence_json": items.dumps(
+                [x for x in items.loads(row.get("evidence_json"), []) if x != given]
+            ),
+            # only this question's own answer is taken back: another one may have said it is personal
+            "pii": asked.get("pii") if cause == questions.HIDDEN else row.get("pii"),
+            "status": Status.NEEDS_OWNER.value,
+            "assigned_role": Role.OWNER.value,
+            "assigned_to": row.get("assigned_to") or asked.get("assigned_to"),
+            "proposed_at": items.now(),
+        }
+        return items.add_version(
+            self.store,
+            item_type,
+            row,
+            {**row, **values},
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action=f"ask_again:{cause}",
+        )
+
     def bulk_approve(
         self,
         item_type: str,
@@ -1064,8 +1155,9 @@ class ReviewService:
             from gaia.services import second_opinion as so
 
             op = (opinions or {}).get((str(iid), so.draft_hash(row)))
-            if op and op.get("verdict") == so.DISAGREE:
-                res.skipped[iid] = f"a second model disagreed: {op.get('reason') or 'no reason given'}"
+            if op and op.get("verdict") in (so.DISAGREE, so.UNSURE):
+                said = "disagreed" if op["verdict"] == so.DISAGREE else "couldn't tell"
+                res.skipped[iid] = f"a second model {said}: {op.get('reason') or 'no reason given'}"
                 return
         self.approve(item_type, iid, actor, note="bulk approve")
         res.approved.append(iid)

@@ -91,8 +91,15 @@ MAPPINGS: dict[str, tuple[list[str], dict[str, str], dict[str, tuple[str, str]]]
         {"code": "string key", "neighbour": "string key"},
         {"code": ("cca3", "countries.cca3"), "neighbour": ("borders", "explode(countries.borders)")},
     ),
+    "one_row_per_chosen_list": (
+        ["world.countries"],
+        {"code": "string key", "place": "int key", "neighbour": "string"},
+        {"code": ("cca3", "countries.cca3"), "place": ("borders", "countries.borders_position"), "neighbour": ("borders", "countries.borders_item")},
+    ),
 }  # fmt: skip
 
+
+ONE_ROW_PER = {"one_row_per_chosen_list": "countries.borders"}
 
 # (parent key, child column): the same 50 people and 200 visits under each naming style
 STYLES = [
@@ -155,7 +162,8 @@ def mappings(g: Any, answers: dict[str, Any]) -> dict[str, Any]:
             f"  - {{ name: {c}, type: {t.split()[0]}, {'required: true, business_key: true, ' if ' key' in t else ''}description: '{c}' }}"
             for c, t in columns.items()
         ]
-        text = "\n".join([f"target: {name}", "description: probe", "columns:", *lines])
+        rows = [f"one_row_per: {ONE_ROW_PER[name]}"] if name in ONE_ROW_PER else []
+        text = "\n".join([f"target: {name}", "description: probe", *rows, "columns:", *lines])
         ids = [f"unseen.{s}" for s in sources]
         answers[name] = {c: (f"{ids[0]}.{col}", e) for c, (col, e) in exprs.items()}
         p = create_project(g, name, text, ids, "probe")

@@ -8,10 +8,13 @@ import contextlib
 import re
 from typing import Any
 
+from sqlglot import exp
+
 from gaia.domain.mapping import TargetColumn, TargetModel, sql_type
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
-from gaia.services.mapping.joins import colref
+from gaia.services.mapping.listrows import ListRows
+from gaia.services.mapping.reads import as_sql, reads
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 from gaia.services.profiling import _q
 
@@ -20,15 +23,27 @@ SIMPLE = {"direct", "cast", "rename", "default"}  # one source column, value car
 _SUM = re.compile(r"^\s*SUM\s*\((.+)\)\s*$", re.I | re.S)
 
 
-def _source_col(m: dict[str, Any] | None, aliases: dict[str, str]) -> str | None:
+def _source_col(
+    m: dict[str, Any] | None, aliases: dict[str, str], rows: ListRows | None = None
+) -> str | None:
+    """How the source side reads a column that is only copied: from the source the mapping names, not from its
+    SQL, so SQL that reads something else shows up as a difference."""
     if not m or m["transform_type"] not in SIMPLE or m["status"] not in ("approved", "published"):
         return None
     refs = items.loads(m["source_refs_json"], []) or []
     if len(refs) != 1:
         return None
-    asset = ".".join(refs[0].split(".")[:3]).lower()
-    al = {a.lower(): v for a, v in aliases.items()}
-    return colref(al[asset], refs[0].split(".")[-1]) if asset in al else None
+    if any(not r.copied and _through_an_item(str(m["transform_expr"])) for r in reads(m["transform_expr"])):
+        return None  # lines[0].sku: the item has no name to compare by
+    return as_sql(refs[0], aliases, rows)
+
+
+def _through_an_item(expr: str) -> bool:
+    """The whole expression is a column followed down through an index or a key."""
+    node: Any = sqlsafe.parse_one(expr)
+    while isinstance(node, exp.Dot | exp.Bracket):
+        node = node.this
+    return isinstance(node, exp.Column)
 
 
 def _default(c: TargetColumn) -> str | bool | None:
@@ -51,6 +66,7 @@ def spec(
     keys: dict[str, str],
     order: str | None,
     agg_exprs: dict[str, str],
+    rows: ListRows | None = None,
 ) -> dict[str, Any]:
     """SQL for the source side, built from the same FROM and filters as the code. ``keys`` maps business
     key columns to their expressions; ``order`` is the dedupe order (None when keys aren't deduped)."""
@@ -62,7 +78,7 @@ def spec(
                 with contextlib.suppress(ExprError):
                     src[c.name] = qualify_expr(m.group(1), by_alias)[0]
             continue
-        s = _source_col(maps.get(c.name.lower()), aliases)
+        s = _source_col(maps.get(c.name.lower()), aliases, rows)
         if s:
             src[c.name] = s
     period = next(

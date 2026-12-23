@@ -11,13 +11,15 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.keys import KEY_NAME
+from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
-from gaia.services.mapping.joins import KEY_NAME, colref
+from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.profiling import _q, profile_from_rows
 
@@ -96,7 +98,7 @@ def _mappings(g: Gaia, project: Project) -> dict[str, dict[str, Any]]:
 
 def _driving_cols(m: dict[str, Any] | None, driving: str) -> list[str]:
     refs = items.loads(m.get("source_refs_json"), []) if m else []
-    return [str(r).split(".")[-1] for r in refs if ".".join(str(r).split(".")[:3]).lower() == driving.lower()]
+    return [col for asset, col in map(table_and_column, refs) if asset.lower() == driving.lower()]
 
 
 def target_key_columns(g: Gaia, project: Project, driving: str) -> list[str]:
@@ -191,6 +193,15 @@ def propose_grain(
     """Write the branch's grain and, when the target is coarser than the driving source, an aggregation."""
     from gaia.services.mapping.filters import current as current_filters
 
+    nested = [
+        r
+        for c in project.model.business_keys
+        for r in items.loads((_mappings(g, project).get(c.name.lower()) or {}).get("source_refs_json"), [])
+        or []
+        if inside_a_column(r)
+    ]
+    if project.model.one_row_per or nested:
+        return None  # not columns the table can be counted by; the code's own check compares its rows (D-215)
     keys = target_key_columns(g, project, driving)
     sources: list[dict[str, Any]] = [
         {
