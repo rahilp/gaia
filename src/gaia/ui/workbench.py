@@ -12,7 +12,7 @@ import streamlit as st
 
 from gaia.domain.keys import columns_of
 from gaia.services import snapshot
-from gaia.ui import desk
+from gaia.ui import desk, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -103,15 +103,22 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
     """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
     (``ui._waiting_rows``)."""
     rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
-    if "column_meaning" in types:
+    asks = "column_meaning" in types
+    if asks:
         ui._gaia_approved_strip(m, key)
     if not rows:
         ui._undo_strip(m, key)
+        if asks:
+            questions.panel(m, [], key, in_focus)
         ui._nothing_waiting(in_focus)
         return
     rows, closer = ui._sure_banner(m, rows, key, in_focus)
     if not _from_side(key):
         ui._undo_strip(m, key)
+    if asks:  # one question for the columns asked the same thing; the list keeps the rest (D-217)
+        rows = questions.panel(m, rows, key, in_focus)
+        if not rows:
+            return
     _list_and_side(m, rows, key, closer)
 
 

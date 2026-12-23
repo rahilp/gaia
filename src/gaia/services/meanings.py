@@ -13,6 +13,15 @@ from gaia.domain.assets import AssetRef, ColumnProfile, ContextPacket, TableSche
 from gaia.domain.blanks import shown, surely_blank
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
+from gaia.domain.questions import (
+    BLANK_QUESTION,
+    HIDDEN_NOTE,
+    HIDDEN_QUESTION,  # noqa: F401  (used by callers that read a draft's question)
+    UNCLEAR_NOTE,
+    UNCLEAR_QUESTION,
+    compose,
+    only_numbers_otherwise,
+)
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
 from gaia.domain.unfamiliar import nameless, readable, unclear_name, words
@@ -29,20 +38,6 @@ log = logging.getLogger(__name__)
 
 PURPOSE = "column_meanings"
 NOT_READ = "Gaia couldn't read this column, so it didn't draft a meaning."
-HIDDEN_NOTE = (
-    "Gaia hid this column's values: it can't tell from the name or the data whether they are personal"
-)
-HIDDEN_QUESTION = (
-    "Is this column personal data? Gaia can't tell, so it keeps the values hidden. If it isn't, approve this with "
-    "personal data set to No."
-)
-UNCLEAR_NOTE = (
-    "Nothing but the name and the numbers says what this column holds, and Gaia can't read the name"
-)
-UNCLEAR_QUESTION = (
-    "What does {column} hold? Gaia can't tell from its name, and no comment, query or approved meaning says. "
-    "The draft is a guess."
-)
 UNIT_NOTE = "The unit is a guess: {unit} isn't in the name, a comment or a query"
 # The most a draft that rests on a guess may claim: below the line for "approve all" and a second opinion, and
 # above the one that makes every such draft a question.
@@ -548,12 +543,14 @@ ASK_BLANKS = 0.001  # one "-" in a million rows is noted, not worth a question
 
 def blank_note(p: ColumnProfile) -> tuple[str, str | None]:
     """(what to say, what to ask) about text that may stand for "no value" (D-214). Only spellings that can also
-    be a real value are asked about."""
+    be a real value are asked about, and not where every other value is a number (D-217)."""
     note = f"{p.blank_text_count:,} of {p.row_count:,} rows hold {shown(p.blank_texts[:5])}, not a real blank"
     maybe = [v for v in p.blank_texts if not surely_blank(v)]
     if not maybe or p.blank_text_count < ASK_BLANKS * p.row_count:
         return note, None
-    return note, f"Does {shown(maybe[:3])} in {p.column_name} mean there is no value, or is it a real one?"
+    if only_numbers_otherwise(p):
+        return f"{note}. Every other value is a number, so it stands for no value", None
+    return note, BLANK_QUESTION.format(values=shown(maybe[:3]), column=p.column_name)
 
 
 def _proposal_row(
@@ -568,28 +565,30 @@ def _proposal_row(
 ) -> dict[str, Any]:
     rv = g.cfg.review
     asset_id = packet.asset.asset_id
-    question, evidence, confidence = p.question_for_owner, list(p.evidence), p.confidence
+    evidence, confidence = list(p.evidence), p.confidence
+    unclear = ask = None
     # A model sounds as sure of a guess as of a fact, and a second one agrees with it, so this isn't left to
     # them (D-212).
     if unclear_name(col) and not backed(packet, col):
-        question = question or UNCLEAR_QUESTION.format(column=col)
+        unclear = UNCLEAR_QUESTION.format(column=col)
         evidence.append(UNCLEAR_NOTE)
         confidence = min(confidence, GUESS_CONFIDENCE)
     prof = packet.profile.column(col) if packet.profile else None
     if prof is not None and prof.blank_text_count:
         note, ask = blank_note(prof)
         evidence.append(note)
-        question = f"{question} {ask}" if question and ask else question or ask
     unit = p.unit or _unit_in(p.description)
     if not unit_shown(packet, col, unit):
         evidence.append(UNIT_NOTE.format(unit=unit))
         # below "approve all" wherever an admin has set it
         confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     v = verdicts.get(col.lower())
-    if v is not None and v.unchecked and p.pii == PII.NONE and g.cfg.privacy.mask_pii:
+    hidden = v is not None and v.unchecked and p.pii == PII.NONE and g.cfg.privacy.mask_pii
+    if hidden:
         # Approving this shows the values, so a person has to be asked: never approved in bulk or by two models.
-        question = f"{question} {HIDDEN_QUESTION}" if question else HIDDEN_QUESTION
         evidence.append(HIDDEN_NOTE)
+    # Put together in one place, so the questions of a table can be read back and asked once (D-217).
+    question = compose(p.question_for_owner, unclear=unclear, blank=ask, hidden=hidden)
     routing = route_proposal(
         confidence,
         [a.confidence - (p.confidence - confidence) for a in p.alternatives],  # the gap the model saw
