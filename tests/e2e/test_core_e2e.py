@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 import pytest
@@ -80,7 +81,7 @@ def test_pii_never_reaches_the_model(gaia_local) -> None:
     mstr = next(c["context"] for c in backend.calls if c["context"]["table"].endswith("mbr_mstr"))
     fst = next(c for c in mstr["columns"] if c["name"] == "FST_NM")
     assert fst["values_masked"] and all(
-        v["value"].startswith("A") and set(v["value"][1:]) <= {"a"} for v in fst["top_values"]
+        re.fullmatch(r"\[\d+ letters?, capitalized\]", v["value"]) for v in fst["top_values"]
     )
 
 

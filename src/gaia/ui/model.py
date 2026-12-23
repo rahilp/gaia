@@ -791,6 +791,7 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "lists_in",
         "can_connect",
         "connector_name",
         "connectors",

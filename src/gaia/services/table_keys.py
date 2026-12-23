@@ -199,6 +199,7 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
         for c in combos[:MAX_COMPOSITE_TRIALS]
     ]
     best: tuple[dict[str, Any], list[str]] | None = None
+    named = False
     seen: set[frozenset[str]] = set()
     for cols, why in trials:
         key = frozenset(c.lower() for c in cols)
@@ -211,6 +212,12 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
         own = 1 - (c["blank_rows"] + c["repeated_rows"]) / c["rows"] if c["rows"] else 0.0
         if own >= NEAR_KEY and best is None:
             best = c, [why.replace(" and is unique", "")]
+            if all(key_name(x) for x in cols):
+                # A column named like the key, with a few blanks or repeats, is still the key: people need to hear
+                # that the data has to be fixed, not that some other column (an email) happens to be unique.
+                named = True
+    if named:
+        return best
     # Nothing named like a key is one: ask the values (D-213).
     by_value = [
         ([x], f"{ONLY_VALUES}. {x} has a different value in every row")
@@ -426,6 +433,10 @@ def find_foreign(
     named = {x.column.lower() for x in links if x.named}
     for x in links:
         key = x.column.lower()
+        # Another table has this key too, even if its data doesn't allow it yet: which one is meant is a guess.
+        holders = sum(k == [key] for t, k in likely.items() if t != asset_id.lower())
+        if x.named and key == x.parent_column.lower() and holders > 1:
+            continue
         if x.named:
             add(
                 x.parent,
