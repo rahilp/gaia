@@ -202,6 +202,7 @@ class LocalRuntime:
         self.active: list[dict[str, Any]] | None = (
             None  # queued and running runs; None: can't tell (tests set it)
         )
+        self.runs: dict[str, dict[str, Any]] = {}  # job -> its newest run (tests set these)
         self.schedule_error: Exception | None = None  # tests: refuse schedule changes
 
     def current_principal(self) -> str:
@@ -248,6 +249,9 @@ class LocalRuntime:
     def active_runs(self) -> list[dict[str, Any]] | None:
         """Locally nothing runs a triggered job: GAIA's own run records give the state."""
         return None if self.active is None else [dict(r) for r in self.active]
+
+    def last_run(self, job_name: str) -> dict[str, Any] | None:
+        return self.runs.get(job_name)
 
     def cancel_job(self, job_name: str) -> int | None:
         """Locally jobs run in the caller's process; there is nothing to stop."""

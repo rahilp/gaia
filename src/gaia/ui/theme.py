@@ -115,6 +115,8 @@ CSS = f"""
   [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button {{ position: relative; }}
   [data-testid="stExpandSidebarButton"]::after, [data-testid="stSidebarCollapseButton"] button::after {{ content: "";
     position: absolute; inset: -10px; }}
+  /* no further right than the menu's own edge: 2px past it and the whole menu slides sideways under a finger */
+  [data-testid="stSidebarCollapseButton"] button::after {{ inset: -10px -8px -10px -12px; }}
   .gaia-crumbs {{ display: flex; align-items: center; gap: 9px; font-size: 13px; color: {MUTED}; white-space: nowrap; }}
   .gaia-crumbs b {{ color: {INK}; font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }}
   .gaia-crumbs i {{ font-style: normal; color: #A3A1AE; }}
@@ -200,7 +202,10 @@ CSS = f"""
   [data-testid="stSidebar"] {{ background: linear-gradient(180deg, #141414 0%, {NAVY} 55%, #231A3A 100%); }}
   @media (min-width: 769px) {{ .stApp:not(:has([data-testid="stExpandSidebarButton"])) [data-testid="stSidebar"] {{ width: 237px !important;
     min-width: 237px !important; max-width: 237px !important; }} }}
-  [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; padding: 0 2px; }}
+  [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; padding: 0 2px;
+    overflow-x: hidden; }}
+  /* a menu taller than the screen scrolls; without this it squeezes the header flat and the logo hits the top */
+  [data-testid="stSidebarContent"] > * {{ flex-shrink: 0; }}
   [data-testid="stSidebarHeader"] {{ padding: 0 4px 0 12px; height: 60px; }}
   [data-testid="stSidebarNav"] {{ padding-top: 14px; }}
   [data-testid="stSidebarNavSeparator"] {{ display: none; }}
@@ -406,6 +411,9 @@ CSS = f"""
   [data-testid="stButtonGroup"] button:is([data-testid$="Active"], [data-selected="true"]) {{ background: {SELECTED}; color: {PRIMARY};
     border-color: {FOCUS} !important; }}
   @media (max-width: 768px) {{
+    /* the menu over the page: up and down only, with the logo and the close button staying in place */
+    [data-testid="stSidebarContent"] {{ touch-action: pan-y pinch-zoom; overscroll-behavior: none; }}
+    [data-testid="stSidebarHeader"] {{ position: sticky; top: 0; z-index: 2; background: #141414; }}
     [data-testid="stMainBlockContainer"], .block-container {{ padding: 0 16px 32px; }}
     .st-key-topbar {{ gap: 8px; }}
     .gaia-crumbs > :not(b) {{ display: none; }}

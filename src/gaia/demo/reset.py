@@ -210,12 +210,23 @@ class Unfinished:
     old_last_seal: str | None
 
 
+def _installed(g: Gaia) -> bool:
+    """Whether GAIA's install record has rows, read now: the store remembers a table it once saw, and the app
+    outlives the tables a reset drops. The table exists, empty, for a while before setup writes to it."""
+    try:
+        return bool(g.store.select("gaia_install"))
+    except Exception as e:
+        if re.search(r"TABLE_OR_VIEW_NOT_FOUND|no such table|cannot be found", str(e), re.IGNORECASE):
+            return False
+        raise
+
+
 def unfinished(g: Gaia) -> Unfinished | None:
     """A reset that is replacing GAIA's own tables, or stopped while it was."""
     if "runner" not in g.extras:
         return None
     m = _PROPERTY_RE.search(_properties(g))
-    if not m or g.store.table_exists("gaia_install"):
+    if not m or _installed(g):
         return None
     return Unfinished(
         m.group(1),

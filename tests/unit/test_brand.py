@@ -58,3 +58,14 @@ def test_wheel_includes_assets(tmp_path: Path) -> None:
     names = set(zipfile.ZipFile(wheel).namelist())
     for a in brand.ASSETS:
         assert f"gaia/ui/assets/{a}" in names, a
+
+
+def test_phone_menu_only_moves_up_and_down_and_keeps_room_above_the_logo() -> None:
+    from gaia.ui.theme import CSS
+
+    # a menu taller than the screen must scroll, not squeeze its header until the logo touches the top
+    assert '[data-testid="stSidebarContent"] > * { flex-shrink: 0; }' in CSS
+    # the close button's tap area stays inside the menu, or the menu can be dragged sideways
+    assert '[data-testid="stSidebarCollapseButton"] button::after { inset: -10px -8px -10px -12px; }' in CSS
+    phone = CSS.split("@media (max-width: 768px)", 1)[1]
+    assert "touch-action: pan-y pinch-zoom" in phone and "position: sticky; top: 0" in phone
