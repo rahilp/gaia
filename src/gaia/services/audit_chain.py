@@ -997,44 +997,105 @@ def protection_findings(store: StateStore) -> list[Finding]:
     return out
 
 
+def _run_started(a: Row) -> str:
+    """The platform run an audit row says it started (``after.run_id``), or ''."""
+    after = items.loads(a.get("after_json"), {})
+    return str(after.get("run_id") or "") if isinstance(after, dict) else ""
+
+
 def confirm_run_requesters(
     store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
 ) -> list[Finding]:
     """A job run's requested_by and correlation_id come from job parameters, which anyone who may run the job
     can set. Each claim must match an app or CLI audit row with that correlation id by that person and, where
-    that row recorded the run it started, the same platform run (D-112)."""
+    that row recorded the run it started, the same platform run (D-112).
+
+    A run that one of Gaia's own jobs started (autopilot, a retry, the pipeline precheck) has no such row. Its
+    record is the starting job's own audit row, which names the platform run it started and carries the same
+    correlation id. Such a run only passes on the starting run's claim, so it is confirmed when that row names
+    this very platform run, it names the starting run's requester (or nobody), and the starting run is itself
+    confirmed (D-200). A rerun with copied parameters has a platform run no such row names."""
     if not store.table_exists("gaia_runs") or not store.table_exists("gaia_audit_log"):
         return []
     cutoff = _ts(now - grace)
-    out: list[Finding] = []
-    for r in store.select("gaia_runs", {"channel": "job"}):
-        who = str(r.get("requested_by") or "").strip().lower()
-        corr = str(r.get("correlation_id") or "")
-        if (not who and (not corr or corr == str(r["run_id"]))) or _ts(r.get("started_at")) > cutoff:
-            continue  # scheduled or plain run: nothing claimed
+    runs = store.select("gaia_runs", {"channel": "job"})
+    by_id = {str(r["run_id"]): r for r in runs}
+    logs: dict[str, list[Row]] = {}
+    verdicts: dict[str, str] = {}  # run id -> why its claim isn't confirmed; "" when it is
+
+    def claim(r: Row) -> tuple[str, str]:
+        return str(r.get("requested_by") or "").strip().lower(), str(r.get("correlation_id") or "")
+
+    def plain(r: Row) -> bool:  # scheduled or plain run: nothing claimed
+        who, corr = claim(r)
+        return not who and (not corr or corr == str(r["run_id"]))
+
+    def ran_as(run_id: str) -> set[str]:
+        """Who ran a run, from its own events: runs from before D-200 named that principal as the requester
+        of what they started."""
+        if not store.table_exists("gaia_run_events"):
+            return set()
+        events = store.select("gaia_run_events", {"run_id": run_id, "status": "running"})
+        return {str(e.get("actor") or "").lower() for e in events}
+
+    def why_not(r: Row, above: frozenset[str] = frozenset()) -> str:
+        rid = str(r["run_id"])
+        if rid in verdicts:
+            return verdicts[rid]
+        who, corr = claim(r)
+        pid = str(r.get("platform_run_id") or "")
+        if corr and corr not in logs:
+            logs[corr] = store.select("gaia_audit_log", {"correlation_id": corr})
+        log_rows = logs.get(corr, [])
         rows = [
             a
-            for a in (store.select("gaia_audit_log", {"correlation_id": corr}) if corr else [])
+            for a in log_rows
             if a.get("channel") in ("app", "cli") and (not who or str(a.get("actor") or "").lower() == who)
         ]
-        started = {
-            str((items.loads(a.get("after_json"), {}) or {}).get("run_id") or "")
-            for a in rows
-            if isinstance(items.loads(a.get("after_json"), {}), dict)
-        } - {""}
-        pid = str(r.get("platform_run_id") or "")
+        started = {_run_started(a) for a in rows} - {""}
         if rows and not (pid and started and pid not in started):
+            verdicts[rid] = ""
+            return ""
+        why = f"no app or CLI action{' by them' if who else ''} " + (
+            "started that platform run" if rows else "carries that correlation id"
+        )
+        via = ""
+        for a in log_rows:
+            if not pid or a.get("channel") != "job" or _run_started(a) != pid:
+                continue
+            sid = str(a.get("run_id") or "")
+            src = by_id.get(sid)
+            if src is None or sid == rid or sid in above:  # a run can't vouch for itself
+                continue
+            named = f"Gaia's {src.get('job')} run {sid} started it"
+            theirs = (claim(src)[0], str(a.get("actor") or "").lower())
+            if who and who not in theirs and who not in ran_as(sid):
+                via = via or f" {named}, but for someone else."
+            elif plain(src) or not why_not(src, above | {rid}):
+                verdicts[rid] = ""
+                return ""
+            else:
+                via = via or f" {named}, and that run's own request isn't confirmed."
+        verdicts[rid] = why + (f".{via}" if via else ", and no Gaia job recorded starting it.")
+        return verdicts[rid]
+
+    out: list[Finding] = []
+    for r in runs:
+        if plain(r) or _ts(r.get("started_at")) > cutoff:
             continue
+        why = why_not(r)
+        if not why:
+            continue
+        who, corr = claim(r)
         out.append(
             _finding(
                 "run_requester_unconfirmed",
                 "gaia_runs",
                 str(r["run_id"]),
-                f"{who}|{corr}|{pid}",
+                f"{who}|{corr}|{r.get('platform_run_id') or ''}",
                 f"{r.get('job')} run {r['run_id']} says it was asked for by {who or 'nobody named'} "
-                f"(correlation {corr or 'none'}), but no app or CLI action by them "
-                + ("started that platform run." if rows else "carries that correlation id.")
-                + " Someone may have started the job with copied parameters.",
+                f"(correlation {corr or 'none'}), but {why} Someone may have started the job with copied "
+                "parameters.",
             )
         )
     return out

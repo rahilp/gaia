@@ -107,7 +107,13 @@ def run_event_fields() -> dict[str, str | None]:
 
 
 def job_parameters() -> dict[str, str]:
-    """Lineage job parameters for a job this context starts: who asked and the correlation id."""
+    """Lineage job parameters for a job this context starts: who asked and the correlation id.
+
+    Who asked is the person the starting run names, or the person at the app or the CLI. A job that starts a
+    job with nobody behind it (autopilot, a scheduled precheck) names nobody: its own identity is the job
+    principal, not someone who asked, and on a workspace whose jobs run as a person it would put that person's
+    name on work they never asked for (D-200). The same rule as ``run_job`` uses for its own record."""
     c = _CTX.get()
-    out = {"requested_by": c.requested_by or c.principal, "correlation_id": c.correlation_id}
+    who = c.requested_by or (c.principal if c.channel in ("app", "cli") else None)
+    out = {"requested_by": who, "correlation_id": c.correlation_id}
     return {k: str(v) for k, v in out.items() if v}

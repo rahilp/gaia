@@ -128,6 +128,11 @@ def grant_script(
         f"GRANT USE CATALOG ON CATALOG system TO {sp};",
         f"GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO {sp};",
         f"GRANT USE SCHEMA, SELECT ON SCHEMA system.query TO {sp};",
+        "-- Optional, and left for you to run: Databricks' own table maintenance (predictive optimization) writes",
+        "-- to GAIA's tables as a service principal of its own. The nightly audit check tells those writes from",
+        "-- an unknown writer by Databricks' record of them, and reports them as problems while it can't read",
+        "-- that record (DECISIONS D-200). Run this line if the system.storage schema is enabled:",
+        f"-- GRANT USE SCHEMA, SELECT ON SCHEMA system.storage TO {sp};",
     ]
     if app_principal:
         lines += [

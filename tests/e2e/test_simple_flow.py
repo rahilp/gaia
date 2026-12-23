@@ -414,3 +414,48 @@ def test_what_autopilot_starts_isnt_put_down_to_whoever_approved_last(core) -> N
     assert "click-1" not in str(core.runtime.lineage)
     (run,) = core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})
     assert "approver" not in str(run) and "click-1" not in str(run)
+
+
+def test_what_autopilot_starts_passes_the_nightly_requester_check(core) -> None:
+    """D-200: the sweep runs as the job principal with nobody behind it. The run it starts names nobody, and
+    the sweep's own audit row is what confirms it; the same parameters on another platform run are reported."""
+    import json
+    from datetime import timedelta
+
+    from gaia.domain import audit_context
+    from gaia.jobs.core import AUTOPILOT_JOB, job_autopilot, run_job
+    from gaia.services import audit_chain, items
+
+    job_setup(core, "quality")
+    core.runtime.lineage.clear()
+    me = core.runtime.current_principal()
+
+    def as_a_job(platform_run: str, **claim: str | None) -> Any:
+        return audit_context.bind(channel="job", principal=me, platform_run_id=platform_run, **claim)
+
+    with as_a_job("700"):  # the 15-minute publish job, on its schedule
+        assert job_autopilot(core)["started"] == ["gaia-dq-draft"]
+    (sweep,) = core.store.select("gaia_runs", {"job": AUTOPILOT_JOB})
+    sent = core.runtime.lineage[-1]
+    assert sent == {"correlation_id": sweep["run_id"]}  # not the job principal's name
+    (start,) = core.store.select("gaia_audit_log", {"action": "auto_start"})
+    started = str(json.loads(start["after_json"])["run_id"])
+    assert (start["channel"], start["run_id"], start["correlation_id"]) == (
+        "job",
+        sweep["run_id"],
+        sweep["run_id"],
+    )
+
+    def draft(platform_run: str) -> str:
+        """Databricks runs gaia-dq-draft with the parameters the sweep passed."""
+        rid = items.new_id()
+        with as_a_job(platform_run, requested_by=None, correlation_id=sent["correlation_id"]):
+            run_job(core, "quality", "gaia-dq-draft", lambda _rid: {"ok": True}, run_id=rid)
+        return rid
+
+    draft(started)
+    later = items.now() + timedelta(hours=2)
+    assert not audit_chain.confirm_run_requesters(core.store, now=later)
+    copy = draft("999")  # someone starts the job again with the same parameters
+    (found,) = audit_chain.confirm_run_requesters(core.store, now=later)
+    assert (found.kind, found.subject) == ("run_requester_unconfirmed", copy)

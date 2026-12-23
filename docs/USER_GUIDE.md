@@ -636,9 +636,11 @@ channel and result. For an action you can also type its name, ending with `*` fo
 
 **Is the log intact?** shows the last check of the log and anything it found, the seals, the daily archive, whether
 masking was ever off, and whether a legal hold is on. **Notices from the last check** lists what the check
-reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, and an
+reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, an
 item whose row no longer holds what the log recorded for it (someone changed the table directly; the notice
-names the columns, never the values). **Check files** re-checks one day of the archive against its
+names the columns, never the values), and a write to one of Gaia's tables that looks like Databricks' own table
+maintenance but that Databricks hasn't listed yet (if Databricks still doesn't list it a day and a half later,
+it is reported as a problem). **Check files** re-checks one day of the archive against its
 manifest and seal. Admins also get **Check the log now**, **Archive now** and **Accept a finding** (with a reason;
 Gaia checks again first, and the acceptance goes to the review webhook).
 

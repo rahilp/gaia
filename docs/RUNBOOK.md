@@ -128,6 +128,40 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
   section 3); the check doesn't fail then. The first run is a baseline (D-117).
+- **Databricks' own table maintenance (D-200).** Predictive optimization keeps managed tables tidy by itself
+  (ANALYZE, OPTIMIZE, VACUUM) and runs as a service principal Databricks creates in each account ("Predictive
+  Optimization Service Principal"), so it shows in `system.access.audit` asking for write credentials on
+  GAIA's tables every few hours. The check doesn't take a principal's word for it. A
+  `generateTemporaryTableCredential` or `updateTables` by a principal that isn't a person is passed over only
+  when Databricks' own record, `system.storage.predictive_optimization_operations_history`, lists maintenance
+  that keeps every row (never DELETE or PURGE) on that table at that time, give or take 30 seconds. The check
+  output then says "N writes matched Databricks' own table maintenance". The record arrives hours after the
+  write. Until 36 hours have passed, a write it doesn't list waits in the notice `platform_writer_pending`
+  (Audit → Is the log intact? → Notices from the last check; one line per principal, naming the tables); after
+  that it is a `platform_unknown_writer` finding whose text says the record lists none. A person is never
+  passed over, nor is anyone who creates, drops or alters a table or changes its permissions. What to do:
+  - *"maintenance record not readable" in the check output:* GAIA's job principal can't read the record, so
+    every such write is a finding. Run the optional line in section 3 of the grant script (`GRANT USE SCHEMA,
+    SELECT ON SCHEMA system.storage`; an account or metastore admin enables the `system.storage` schema), or
+    add the maintenance principal's application id to "Principals allowed to write audit tables directly".
+  - *A finding that says the record lists none:* treat it as a real unknown writer. Look the principal up
+    among the workspace's and the account's service principals before you accept anything. One exception: on
+    a new workspace Databricks can take longer than a day to start delivering the record, and such a finding
+    then goes away by itself at the first check after the record lists the operation.
+  - *`audit.platform_lookback_days` under 3:* a write from the oldest day the check reads can't wait for the
+    record: if the record doesn't list it yet, it is reported at once. Keep the default (90) unless there is
+    a reason.
+  - *`unknown_writer` naming an OPTIMIZE or VACUUM commit by a service principal:* table history has no such
+    record to compare with, so a compaction or vacuum that predictive optimization commits under its own
+    principal is reported; the finding says so. Add that principal to the allowed principals. This was not
+    seen on the test workspace, where predictive optimization had only run ANALYZE, which leaves no commit.
+  - *Is this principal really Databricks' own?* Before you add a principal to the allowed list as Databricks'
+    maintenance, compare its id with the one Databricks itself names. Its billing records carry "the
+    Databricks-owned service principal that runs predictive optimization operations" (Databricks' words) in
+    `identity_metadata.run_as`: `SELECT DISTINCT identity_metadata.run_as FROM system.billing.usage WHERE
+    billing_origin_product = 'PREDICTIVE_OPTIMIZATION'`. A display name proves nothing: anyone can give a
+    service principal that name. (The query is from Databricks' documentation and was not run on the test
+    workspace.)
 - **Stuck runs.** A run still running after `audit.run_timeout_hours` is listed as a notice; cancel it on the
   Jobs screen (only that run is cancelled).
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
@@ -502,7 +536,10 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   job, and a job deployed before D-112 doesn't define them (the app then starts it without them).
 - Cancel on the Jobs screen stops only that run's Databricks run. A record without one (CLI runs, older records)
   is only marked cancelled: stop the run under Jobs & Pipelines. "Requested by" on a job run comes from job
-  parameters; the nightly check confirms it against the app or CLI action (`run_requester_unconfirmed`).
+  parameters; the nightly check confirms it against the app or CLI action (`run_requester_unconfirmed`). A run
+  that one of GAIA's own jobs started (autopilot, a retry, the pipeline precheck) is confirmed against that
+  job's audit row instead, which names the Databricks run it started. A job that starts a job with nobody
+  behind it passes no `requested_by`: the run shows as asked for by Gaia, not by the job principal (D-200).
 - The app trusts sign-in headers only as a Databricks App; `gaia app` runs the local demo only.
 - Approvals trigger `gaia-core-publish` after a 20-second pause, so several approvals publish together. If
   comments don't appear, look at that job's runs, then `publish_error` on the item. The 15-minute sweep
@@ -547,7 +584,9 @@ the app's service principal (core variable `app_principal`, or the app named exa
 principal can see it) and `audit.known_principals`. Set `app_principal` on core, or add the app's application
 id to `audit.known_principals`; otherwise every write by the app shows as `unknown_writer`. Module bundles
 deployed by someone else than core: add that deployer too. Once the check has read `system.access.audit`, losing
-that access is a `platform_check_unavailable` finding.
+that access is a `platform_check_unavailable` finding. Databricks' own table maintenance is not on this list
+and needs no entry: the check matches it against Databricks' record of that maintenance (D-200, under
+"Platform cross-check" above).
 
 ## Where to look
 
