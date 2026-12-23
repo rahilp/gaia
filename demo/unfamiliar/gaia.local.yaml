@@ -1,0 +1,9 @@
+# Gaia over the unfamiliar datasets: in-memory state, local Spark, no AI service.
+platform: databricks
+adapter: local
+state: { catalog: local, schema: gaia }
+scope: { include: ["unseen.*"] }
+llm: { backend: fake }
+quality: { }
+mapping: { target_schema: unseen.curated, write_mode: table }
+semantics: { metric_view_schema: unseen.metrics }

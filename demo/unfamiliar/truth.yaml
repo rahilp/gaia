@@ -1,0 +1,38 @@
+# What is true of the data, checked against the files with DuckDB (not with Gaia) on 2026-12-23.
+# keys: any one of the listed column sets identifies each row. []: no column set of up to 3 columns does.
+keys:
+  baseball.people: [[playerID], [retroID], [bbrefID]]
+  baseball.teams: [[yearID, teamID], [yearID, lgID, teamID]]
+  baseball.batting: [[playerID, yearID, stint]]
+  baseball.pitching: [[playerID, yearID, stint]]
+  flights.airlines: [[carrier], [name]]
+  flights.airports: [[faa]]
+  flights.planes: [[tailnum]]
+  flights.flights: []            # year, month, day, carrier, flight, origin, sched_dep_time: 7 columns
+  flights.weather: []            # origin and time_hour, but 3 rows repeat
+  museum.artist: [[id], [url]]
+  museum.artwork: [[id], [accession_number], [url]]
+  routes.airlines: [[_c0]]
+  routes.airports: [[_c0]]
+  routes.routes: []
+  italia.regioni: [[data, codice_regione], [data, denominazione_regione]]
+  energy.owid_energy: [[country, year]]
+  epidemic.confirmed_global: []  # province and country, but most provinces are blank
+  health.randhie: []
+  world.countries: [[cca2], [cca3], [ccn3], [flag]]
+  security.cve_records: []       # cveMetadata.cveId, inside a nested column
+  tokyo.contacts: [[日付], [date]]
+  tokyo.querents: [[日付], [date]]
+# child column -> parent column, with the share of filled child rows that have no parent
+links:
+  - [baseball.batting, playerID, baseball.people, playerID, 0.0]
+  - [baseball.pitching, playerID, baseball.people, playerID, 0.0]
+  - [flights.flights, carrier, flights.airlines, carrier, 0.0]
+  - [flights.flights, tailnum, flights.planes, tailnum, 0.1562]
+  - [flights.flights, dest, flights.airports, faa, 0.0226]
+  - [flights.flights, origin, flights.airports, faa, 0.0]
+  - [flights.weather, origin, flights.airports, faa, 0.0]
+  - [museum.artwork, artistId, museum.artist, id, 0.0001]
+  - [routes.routes, _c1, routes.airlines, _c0, 0.0071]
+  - [routes.routes, _c3, routes.airports, _c0, 0.0071]
+  - [routes.routes, _c5, routes.airports, _c0, 0.0072]
