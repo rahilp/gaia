@@ -421,7 +421,16 @@ def branch_plan(
     checks, tz = column_checks(g, model, raw, frm, conds, maps)
     rec = (
         reconcile.spec(
-            model, maps, aliases, by_alias, frm, conds, {k: exprs[k] for k in keys}, order, agg_exprs
+            model,
+            maps,
+            aliases,
+            by_alias,
+            frm,
+            conds,
+            {k: exprs[k] for k in keys},
+            order,
+            agg_exprs,
+            rows_of.added if rows_of else None,
         )
         if not union
         else {}

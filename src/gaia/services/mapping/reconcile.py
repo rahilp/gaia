@@ -8,6 +8,8 @@ import contextlib
 import re
 from typing import Any
 
+from sqlglot import exp
+
 from gaia.domain.mapping import TargetColumn, TargetModel, sql_type
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
@@ -21,14 +23,20 @@ _SUM = re.compile(r"^\s*SUM\s*\((.+)\)\s*$", re.I | re.S)
 
 
 def _source_col(
-    m: dict[str, Any] | None, aliases: dict[str, str], by_alias: dict[str, set[str]]
+    m: dict[str, Any] | None,
+    aliases: dict[str, str],
+    by_alias: dict[str, set[str]],
+    of_list: dict[str, str] | None = None,
 ) -> str | None:
+    """How the source side reads a column that is only copied. ``of_list``: the columns added for the items of a
+    list -> the list's own column."""
     if not m or m["transform_type"] not in SIMPLE or m["status"] not in ("approved", "published"):
         return None
     refs = items.loads(m["source_refs_json"], []) or []
     if len(refs) != 1:
         return None
-    if refs[0].count(".") != 3:  # a field inside a column, an item of a list, or a name with a dot (D-215)
+    if refs[0].count(".") != 3 or _part_of(refs[0], str(m["transform_expr"] or ""), of_list or {}):
+        # a field inside a column, an item of a list, or a name with a dot (D-215)
         if m["transform_type"] not in ("direct", "rename"):
             return None
         try:
@@ -38,6 +46,19 @@ def _source_col(
     asset = ".".join(refs[0].split(".")[:3]).lower()
     al = {a.lower(): v for a, v in aliases.items()}
     return colref(al[asset], refs[0].split(".")[-1]) if asset in al else None
+
+
+def _part_of(ref: str, expr: str, of_list: dict[str, str]) -> bool:
+    """The mapping names a column as its source and copies a field inside it, or an item of it."""
+    try:
+        tree = sqlsafe.parse_one(expr)
+    except sqlsafe.UnsafeSQL:
+        return False
+    if not isinstance(tree, exp.Column):
+        return False
+    column = ref.split(".")[-1].lower()
+    parts = [p.name.lower() for p in tree.parts]
+    return (len(parts) > 2 and parts[1] == column) or any(of_list.get(p) == column for p in parts[:2])
 
 
 def _default(c: TargetColumn) -> str | bool | None:
@@ -60,6 +81,7 @@ def spec(
     keys: dict[str, str],
     order: str | None,
     agg_exprs: dict[str, str],
+    of_list: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """SQL for the source side, built from the same FROM and filters as the code. ``keys`` maps business
     key columns to their expressions; ``order`` is the dedupe order (None when keys aren't deduped)."""
@@ -71,7 +93,7 @@ def spec(
                 with contextlib.suppress(ExprError):
                     src[c.name] = qualify_expr(m.group(1), by_alias)[0]
             continue
-        s = _source_col(maps.get(c.name.lower()), aliases, by_alias)
+        s = _source_col(maps.get(c.name.lower()), aliases, by_alias, of_list)
         if s:
             src[c.name] = s
     period = next(

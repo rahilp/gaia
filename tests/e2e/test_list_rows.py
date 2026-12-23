@@ -90,6 +90,24 @@ def test_one_row_for_each_line(g: Any) -> None:
     assert "5 rows of orders have nothing in lines" in json.dumps(report)  # said, not dropped in silence
 
 
+def test_the_source_side_reads_the_part_that_is_copied() -> None:
+    from gaia.services.mapping.reconcile import _source_col
+
+    def read(ref: str, expr: str) -> str | None:
+        m = {"transform_type": "direct", "status": "approved", "transform_expr": expr,
+             "source_refs_json": json.dumps([f"{T}.{ref}"])}  # fmt: skip
+        cols = {"orders": {"id", "ship", "lines", "lines_item"}}
+        return _source_col(m, {T: "orders"}, cols, {"lines_item": "lines"})
+
+    assert (
+        read("lines", "orders.lines_item.sku") == "orders.lines_item.sku"
+    )  # the model named only the column
+    assert read("ship", "orders.ship.city") == "orders.ship.city"
+    assert (
+        read("id", "orders.lines_item") == "orders.id"
+    )  # another column: the check has to see the difference
+
+
 def test_a_list_that_is_not_there_is_refused(g: Any) -> None:
     with pytest.raises(ValueError, match="there is no list"):
         create_project(g, "wrong", TARGET.format(rows=f"{T}.id"), [T], "u")

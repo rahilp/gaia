@@ -24,6 +24,11 @@ class ListRows:
     position: str
     type: str  # of one item
 
+    @property
+    def added(self) -> dict[str, str]:
+        """The two columns added -> the source column that holds the list, all in lower case."""
+        return {self.item.lower(): self.path[0].lower(), self.position.lower(): self.path[0].lower()}
+
 
 def lists_in(columns: dict[str, str]) -> list[Path]:
     """Every list in these columns (name -> type), also one inside a struct."""

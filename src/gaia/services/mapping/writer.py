@@ -137,7 +137,7 @@ def flow_back_meanings(
         return known[asset]
 
     rows = list_rows(g, project)
-    lists = {n.lower(): rows.path[0].lower() for n in (rows.item, rows.position)} if rows else {}
+    lists = rows.added if rows else {}
     for c in project.model.columns:
         m = maps.get(c.name.lower())
         refs = items.loads(m["source_refs_json"], []) if m else []
