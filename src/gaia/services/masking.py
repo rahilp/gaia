@@ -259,11 +259,19 @@ def _unsettled(sens: Sensitivity, asset_id: str, c: ColumnProfile) -> str | None
     return None if says_not_personal(sens._meaning(asset_id, c.column_name)) else unchecked_reason(c)
 
 
+def live_values_cleared(sens: Sensitivity, asset_id: str, column: str) -> bool:
+    """Whether a column Gaia couldn't judge was approved as not personal. What Gaia kept of it stays masked until
+    its table is read again, but values that are read from the table now can be shown."""
+    return bool(
+        sens.verdict(asset_id, column).unchecked and says_not_personal(sens._meaning(asset_id, column))
+    )
+
+
 def read_again(g: Gaia, asset_id: str, column: str) -> bool:
     """A person said a column Gaia couldn't judge isn't personal: have its table read again at the next read, so
     its values can be used. True if asked."""
     sens = Sensitivity(g, describe=False)
-    if not (sens.verdict(asset_id, column).unchecked and says_not_personal(sens._meaning(asset_id, column))):
+    if not live_values_cleared(sens, asset_id, column):
         return False
     g.store.update("gaia_assets", {"profile_signature": None}, {"asset_id": asset_id})
     return True

@@ -167,7 +167,7 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     (s,) = all_["sets"]
     why = {t["name"]: t["reason"] for t in all_["things"]}
     assert s["row"]["name"] == "Parts"
-    assert "already use the same ids" in why["Places"]
+    assert "already use the same IDs" in why["Places"]
     assert "Nothing these tables share" in why["Pumps"]  # the same numbers, but nothing else agrees
     assert why["Readings"] == f"Only one system has them ({READINGS}), so there is nothing to match."
     assert not any(x in " ".join(seen) for x in ("SKF-6204", "Schraube M8", "einkauf@", "BALL BEARING"))
@@ -187,7 +187,16 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
 
     # The pair the rules leave open, side by side, with the personal data masked
     (p,) = m.match_pairs(sid, "open")
-    side = {f["name"]: f for f in m.match_pair_values(sid, p["pair_id"])["fields"]}
+    shown = m.match_pair_values(sid, p["pair_id"])
+    # German column names say nothing to Gaia, so it hides them until a person says they aren't personal
+    assert "Schraube" not in json.dumps(shown, ensure_ascii=False)
+    unsure = {x["column"]: x["meaning_id"] for x in shown["unsure"]}
+    assert "w_werk.teile.bezeichnung" in unsure
+    for meaning in unsure.values():
+        m.approve("column_meaning", meaning, edits={"pii": "none"})
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert shown["unsure"] == []
+    side = {f["name"]: f for f in shown["fields"]}
     assert (
         side["Description"]["left"] == ["Schraube M8 verzinkt"] and side["Description"]["verdict"] == "same"
     )

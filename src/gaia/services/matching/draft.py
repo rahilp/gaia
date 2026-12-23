@@ -356,7 +356,7 @@ def _tidy(plan: MatchPlan) -> MatchPlan:
 
 
 def drop_lined_up(g: Gaia, plan: MatchPlan) -> tuple[MatchPlan, list[str]]:
-    """Tables that already use the same ids need no matching. Of each such group the fullest table stays, so
+    """Tables that already use the same IDs need no matching. Of each such group the fullest table stays, so
     that the group can still be matched with others. Returns what was left out and why."""
     if len(plan.sources) < 2:
         return plan, []
@@ -472,7 +472,7 @@ def draft_set(
         return NOTHING_SHARED, "Gaia found no column that identifies them in two of these tables.", None
     plan, notes = drop_lined_up(g, plan)
     if len(plan.sources) < 2:
-        return SAME_IDS, "These tables already use the same ids, so there is nothing to match.", None
+        return SAME_IDS, "These tables already use the same IDs, so there is nothing to match.", None
     if not plan.rules:
         return NOTHING_SHARED, "These tables have nothing in common that says two records are the same.", None
     set_id = items.new_id()

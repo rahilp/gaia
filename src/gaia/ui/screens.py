@@ -1538,7 +1538,7 @@ RETIRE_EFFECT = {
     "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
-    "match_set": "Gaia stops updating the table. It stays as it is, and your answers are kept.",
+    "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
 

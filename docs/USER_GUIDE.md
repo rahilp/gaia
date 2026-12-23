@@ -459,8 +459,10 @@ What the things are depends on your business. Gaia reads it from your tables, in
    **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can
    approve it. An owner or engineer of every table in the rules approves.
 3. **People decide the unclear ones.** Gaia shows two records side by side and you answer **Same** or **Different**.
-   Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Check what the
-   rules join** shows the least convincing matches first.
+   Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Joined by
+   the rules** shows the least convincing matches first, so you can take a wrong one apart. Personal
+   data stays masked. When Gaia only can't tell whether a column is personal, it hides the values and links to the
+   column's meaning: approve that with personal data set to none and they show.
 4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
    `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
    on `source_key` to use it. Your own tables never change.

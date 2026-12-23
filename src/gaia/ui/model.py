@@ -38,7 +38,7 @@ from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.job_state import JobState
-from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_value
+from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, ReviewService
@@ -1470,7 +1470,24 @@ class AppModel:
                 self.g.store, self.actor, entity_type="match_pair", entity_id=pair_id, purpose="match_pair"
             )
             return {**show.verdicts(row, pair), "withheld": VALUES_WITHHELD}
-        got = show.values(self.g, row, pair, lambda a, c: self._display_verdict(sens, a, c).sensitive)
+        unsure: dict[tuple[str, str], None] = {}
+
+        def hide(asset: str, column: str) -> bool:
+            v = self._display_verdict(sens, asset, column)
+            if not v.sensitive or live_values_cleared(sens, asset, column):
+                return False
+            if v.unchecked and mask.on:
+                unsure[asset, column] = None
+            return True
+
+        got = show.values(self.g, row, pair, hide)
+        got["unsure"] = [
+            {
+                "column": f"{asset.split('.', 1)[-1]}.{column}",
+                "meaning_id": (sens._meaning(asset, column) or {}).get("meaning_id"),
+            }
+            for asset, column in unsure
+        ]
         for side, asset in zip(sides, assets, strict=True):
             access_log.record_view(
                 self.g.store,

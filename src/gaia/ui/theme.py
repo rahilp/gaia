@@ -212,7 +212,7 @@ CSS = f"""
   [data-testid="stSidebarNavLinkContainer"] {{ margin: 0; }}
   [data-testid="stSidebarNavLink"] {{ height: 38px; margin: 0 0 2px; padding: 0 12px; gap: 11px; border-radius: 8px;
     color: #CFCBE0; }}
-  [data-testid="stSidebarNavLink"] p {{ font-size: 14px; color: inherit; }}
+  [data-testid="stSidebarNavLink"] p {{ font-size: 14px; color: #CFCBE0; }}
   [data-testid="stSidebarNavLink"] [data-testid="stIconMaterial"] {{ font-size: 19px; color: #CFCBE0; }}
   [data-testid="stSidebarNavLink"]::after {{ margin-left: auto; font-size: 12px; color: #B9B4D0;
     font-variant-numeric: tabular-nums; }}
