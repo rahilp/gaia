@@ -175,12 +175,19 @@ def join_type(j: dict[str, Any]) -> str:
     return jt
 
 
+def read_from(g: Gaia, project: Project, asset_id: str) -> AssetRef:
+    """The table the code reads for a source: its corrected copy when a person chose that (D-218)."""
+    from gaia.services.quality import corrected_use
+
+    return corrected_use.source(g, corrected_use.PROJECT, project.project_id, asset_id)
+
+
 def main_table(g: Gaia, project: Project, driving: str, sample_rows: int | None = None) -> str:
     """What the FROM starts with: the driving table, or a sample of it, with a row per item of its list when the
     target asks for that (D-215)."""
     from gaia.services.mapping.listrows import list_rows, read_as_rows
 
-    base = g.engine.table_name(AssetRef.parse(driving))
+    base = g.engine.table_name(read_from(g, project, driving))
     if sample_rows:
         base = f"(SELECT * FROM {base} LIMIT {int(sample_rows)})"
     rows = list_rows(g, project)
@@ -218,7 +225,7 @@ def from_clause(
     lines = [f"FROM {base} AS {aliases[driving]}"]
     for j in joins:
         right = str(j["right_asset"])
-        t = g.engine.table_name(AssetRef.parse(right))
+        t = g.engine.table_name(read_from(g, project, right))
         jt = JOIN_TYPES[join_type(j)]
         only = " AND ".join((narrowed or {}).get(right.lower(), []))
         dedupe = applied_fix(j) == "dedupe"

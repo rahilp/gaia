@@ -146,9 +146,10 @@ def test_join_condition_and_filter_are_checked_where_they_are_put_into_sql() -> 
     model = load_target_model("target: t\ncolumns:\n  - { name: id, type: string, business_key: true }\n")
     project = Project("p1", "proj", model, ["c.s.m", "c.s.a"], "eng")
     engine = SimpleNamespace(table_name=lambda ref: f"`{ref.schema_}`.`{ref.table}`")
+    g: Any = SimpleNamespace(engine=engine, store=SimpleNamespace(table_exists=lambda _t: False))
     join = {"left_asset": "c.s.m", "right_asset": "c.s.a", "join_type": "left"}
     ok = from_clause(
-        SimpleNamespace(engine=engine),  # type: ignore[arg-type]
+        g,
         project,
         "c.s.m",
         [{**join, "condition_sql": "m.MBR_ID = a.MBR_ID", "join_filter_sql": "a.STS = 'A' -- active"}],
@@ -156,7 +157,7 @@ def test_join_condition_and_filter_are_checked_where_they_are_put_into_sql() -> 
     assert ok == "FROM `s`.`m` AS m\nLEFT JOIN `s`.`a` AS a ON m.MBR_ID = a.MBR_ID AND (a.STS = 'A')"
     tampered = {**join, "condition_sql": "m.MBR_ID = a.MBR_ID) CROSS JOIN c.s.secrets x ON (1 = 1"}
     with pytest.raises(ExprError):  # a condition changed after it was approved never reaches the engine
-        from_clause(SimpleNamespace(engine=engine), project, "c.s.m", [tampered])  # type: ignore[arg-type]
+        from_clause(g, project, "c.s.m", [tampered])
 
 
 # --- generated code whose checks failed ----------------------------------------------------------------

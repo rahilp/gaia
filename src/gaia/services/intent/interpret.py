@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 MAX_TABLE_CANDIDATES = 40
 MAX_BUSINESS_NAMES = 8
-CLARIFY = "Tell Gaia a bit more: do you want to describe, check, build, publish or explain something?"
+CLARIFY = "Tell Gaia a bit more: do you want to connect, describe, check, fix, match, build, protect or explain something?"
 
 
 def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goal:

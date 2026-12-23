@@ -11,8 +11,12 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
+Until Gaia has read its first tables, an admin's **Home** shows one list, **Get started**. The steps marked as able to
+wait don't hold anything up. Once the tables are read, the list makes way for what is described here.
+
 Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
-"You're all caught up", there's nothing to do. Next to it you see where each module stands, and **Numbers and
+"You're all caught up", there's nothing to do. **Your way through** shows the whole path, from bringing data in to
+numbers people agree on, and which step you're on; press a step to open it. **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
 
@@ -111,7 +115,8 @@ The box on **Home** turns a goal into a plan. Type what you want in plain words 
   `/rule` or `/explain`. Without it, Gaia's AI reads the goal, or matches keywords if the AI isn't available.
 
 Examples: `Document what the tables in @crm mean`, `Check data quality on @crm.mbr_mstr`,
-`/build a clean customer table from @crm.mbr_mstr and @erp.cust`.
+`/build a clean customer table from @crm.mbr_mstr and @erp.cust`, `Connect our Salesforce`,
+`Fix the bad values in @crm.mbr_mstr`, `Find the same customers across systems`, `Hide personal data from analysts`.
 
 The plan opens as its own page. On the left is every step from where things stand today: what's done, the next one
 you can do, and who does the others. The button on a step opens the right page, already filled in (the tables, the
@@ -362,8 +367,20 @@ fail. Nothing changes until someone approves.
   **Message for the owner** has a text to copy, so it can be corrected at the source. Gaia doesn't send it.
 
 An admin first picks where corrected tables go: Settings → Modules → Data quality → **Put corrected tables in**.
-Everyone who can read that schema can read the corrected tables. Mappings, pipelines and KPIs still use the
-original tables; to use corrected data in a query or a report, read the corrected table.
+Everyone who can read that schema can read the corrected tables.
+
+### Using the corrected data
+
+A corrected table changes nothing by itself. Under **Use the corrected data**, on **Fix what fails**, Gaia lists the
+mappings and KPIs that read the table, and Home reminds you until you choose:
+
+- **A mapping** gets new code, which you approve like any other. Its pipeline follows from the approved mapping.
+- **The KPIs of a table** change together, so two numbers never disagree because one uses corrected rows. You see each
+  number now and after before you confirm, and you need the right to approve every one of them.
+- **A mapping that only adds new rows** keeps the loaded table. Rows it added earlier would not change, so the result
+  would be part corrected and part not.
+
+You can go back to the loaded table in the same place.
 
 Under **More options** on each step of Data quality:
 
@@ -530,6 +547,9 @@ What the things are depends on your business. Gaia reads it from your tables, in
 4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
    `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
    on `source_key` to use it. Your own tables never change.
+
+**Combine them into one table** starts a mapping with the matched tables and the table of matches already chosen, so
+one row per customer, supplier or product is a few steps away.
 
 After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
 keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.

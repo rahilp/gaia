@@ -139,6 +139,22 @@ PERSON_STEPS = {
     "semantics": ("choose",),
     "governance": ("who",),
 }
+# Home's path (D-218): each module in the words of what it is for, in the order the work builds up
+JOURNEY = (
+    ("core", "Agree what it means"),
+    ("quality", "Trust it"),
+    ("governance", "Decide who sees it"),
+    ("mapping", "Bring it together"),
+    ("semantics", "Agree on the numbers"),
+    ("pipelines", "Keep it running"),
+)
+MODULE_NAMES = {
+    "quality": "Data quality",
+    "mapping": "Mapping",
+    "pipelines": "Pipelines",
+    "semantics": "KPIs",
+    "governance": "Governance",
+}
 # How Home says each of them: what to do, and why it matters now.
 STEP_WORDS = {
     ("core", "scope"): ("Choose the tables Gaia should read", "Gaia starts drafting once you pick some."),
@@ -238,6 +254,10 @@ def question(item_type: str, row: Row) -> str:
 
 
 _WILD = re.compile(r"[*?\[\]]")
+
+
+def _few(names: list[str], show: int = 3) -> str:
+    return ", ".join(names[:show]) + (f" and {len(names) - show} more" if len(names) > show else "")
 
 
 def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
@@ -805,11 +825,13 @@ WRITE_ACTIONS = frozenset(
         "genie_share",
         "apply_dq_fix",
         "dismiss_dq_fix",
+        "propose_correction",
+        "use_corrected",
+        "use_corrected_kpis",
         "decide_match",
         "add_match",
         "start_match_by_hand",
         "save_match_plan",
-        "propose_correction",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -848,6 +870,9 @@ READ_ACTIONS = frozenset(
         "job_notes",
         "needs_you",
         "waiting_counts",
+        "journey",
+        "corrected_readers",
+        "kpis_on_corrected",
         "search_index",
         "next_waiting",
         "access_approvers",
@@ -1151,6 +1176,7 @@ class AppModel:
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
             "asks": dict(Counter(str(r["item_type"]) for r in asks)),
+            "ask_ids": [str(r["item_id"]) for r in asks if r["item_type"] == "column_meaning"],
             "asks_whose": _whose(asks, own, me),
             "others_whose": _whose([r for r in mine if r not in asks], own, me),
             "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
@@ -1327,7 +1353,10 @@ class AppModel:
         # Said once: what is assigned to this person is left out of the module lines below (D-203)
         mine = command["assigned_to_me"]
         if mine["asks"]:
-            title = f"Gaia has {'a question' if sum(mine['asks'].values()) == 1 else 'questions'} about "
+            # columns asked the same thing are one question, as on the page that asks them (D-217)
+            n = sum(k for t, k in mine["asks"].items() if t != "column_meaning")
+            n += self._questions(mine["ask_ids"])
+            title = f"Gaia has {_n(n, 'question')} about "
             add(
                 1,
                 title + _kinds(mine["asks"], asking=True),
@@ -1339,11 +1368,23 @@ class AppModel:
         if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
             add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
+        if self.is_admin() and command["assets_in_scope"] and not command["columns_approved"]:
+            # Said until the first meaning is approved: someone who works alone answers for themselves then
+            if not self.g.cfg.ownership.domains:
+                add(2, "Say who knows the data", "Gaia asks them what it can't work out. Until then it asks you.",
+                    "Settings", "Add people", section="owners")  # fmt: skip
+            if not any(s != "off" for k, s in states.items() if k != "core"):
+                add(3, "Pick what you want help with", "Data quality, combining tables, KPIs, pipelines or access.",
+                    "Settings", "Choose", section="modules")  # fmt: skip
+        if states.get("pipelines", "off") != "off" and self.can_run_jobs():
+            self._arrived_to_do(add)
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
+        if states.get("quality", "off") != "off" and self.can_run_jobs():
+            self._corrected_to_do(add)
         if states.get("mapping", "off") != "off":
             self._matching_to_do(add, mine["by_type"].get("match_set", 0))
         if not self.can_run_jobs():
@@ -1389,6 +1430,8 @@ class AppModel:
                 total = sum(n for n, _, _ in waiting)
                 sure = sum(h for _, h, _ in waiting)
                 kinds = {one for _, _, one in waiting}
+                n = self._questions(not_ids=mine["ask_ids"]) if key == "core" and sure < total else 0
+                asked = f" and has {_n(n, 'question')} for you" if n else ""
                 title = "Review " + (
                     _n(total, waiting[0][2]) if len(kinds) == 1 else f"{_n(total, 'draft')} in {name}"
                 )
@@ -1401,7 +1444,7 @@ class AppModel:
                     if total == 1
                     else f"Gaia is sure about all {total:,}, so you can approve them together."
                     if sure >= total
-                    else f"Gaia is sure about {sure:,}. Look at the other {total - sure:,} yourself.",
+                    else f"Gaia is sure about {sure:,}{asked}. Look at the other {total - sure:,} yourself.",
                     screen,
                     "Review",
                     module=key,
@@ -1413,6 +1456,64 @@ class AppModel:
                 title, detail = STEP_WORDS.get((key, step.key), (step.title, f"{name}. {step.status}"))
                 add(3, title, detail, screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
+
+    def _questions(self, ids: Iterable[str] | None = None, *, not_ids: Iterable[str] = ()) -> int:
+        """How many questions Gaia asks about these waiting columns, or about all waiting ones but ``not_ids``."""
+        from gaia.domain import questions as q
+
+        want, leave = None if ids is None else set(ids), set(not_ids)
+        id_col = ITEM_TYPES["column_meaning"].id_col
+        rows = [
+            {**r, "item_type": "column_meaning"}
+            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
+            if r["status"] in items.WAITING
+            and (want is None or str(r[id_col]) in want)
+            and str(r[id_col]) not in leave
+        ]
+        # a column sent to someone without a question still asks one thing: what it means
+        plain = sum(1 for r in rows if not q.parts(r)) if want is not None else 0
+        return self.questions_count(rows) + plain
+
+    def _arrived_to_do(self, add: Callable[..., None]) -> None:
+        """Home's line for a connected system whose tables are in Databricks and that Gaia doesn't read (D-218)."""
+        from gaia.services.pipelines import connect
+
+        try:
+            known = {a.lower() for a in self.assets()}
+            for r in connect.systems(self.g):
+                want = [str(a) for a in _loads(r.get("landing_json"), []) or []]
+                made = r.get("created_json") or r["connector"] == connect.TEAM
+                if r["status"] not in DONE or not made or not want or {a.lower() for a in want} <= known:
+                    continue
+                n = connect.arrived(self.g, r)[0]
+                new = n - sum(1 for a in want if a.lower() in known)
+                if new <= 0:
+                    continue
+                title = f"{_n(new, 'table')} arrived from {r['name']}"
+                if connect._in_scope(self.g, str(r["lands_in"])):
+                    add(2, title, "Gaia reads new tables every night. You can start it now.", "Column meanings",
+                        "Read them", module="core", step="find")  # fmt: skip
+                elif self.is_admin():
+                    add(2, title, "Gaia doesn't read them yet. Add them to its tables.", "Settings", "Add them",
+                        section="scope", include=[f"{r['lands_in']}.*"])  # fmt: skip
+        except Exception as e:  # never breaks Home
+            log.info("couldn't look for tables that arrived: %s", e)
+
+    def _corrected_to_do(self, add: Callable[..., None]) -> None:
+        """Home's line for corrected data nothing reads yet (D-218). Gone once someone chose, either way."""
+        try:
+            got = self.corrected_readers()
+        except Exception as e:  # never breaks Home
+            log.info("couldn't list what reads corrected data: %s", e)
+            return
+        maps = sum(1 for t in got for p in t["projects"] if not p["reads"] and not p["why_not"])
+        kpis = sum(len(t["kpis"]) for t in got if t["kpis_may"] and not t["kpis_read"])
+        if what := " and ".join(
+            x for x in (_n(maps, "mapping") if maps else "", _n(kpis, "KPI") if kpis else "") if x
+        ):
+            add(3, f"Use the corrected data in {what}",
+                "People approved corrections, but these still read the data as it was loaded.",
+                "Quality", "Look", module="quality", step="fix")  # fmt: skip
 
     def _matching_to_do(self, add: Callable[..., None], said: int) -> None:
         """Home's lines for matching records: rules to approve, and pairs only this person's kind can decide."""
@@ -3114,6 +3215,74 @@ class AppModel:
             )
         return out
 
+    # -- What reads a corrected copy (D-218) ---------------------------------------------------------
+    def corrected_readers(self) -> list[dict[str, Any]]:
+        """Corrected copies and the mappings and KPIs that could read them, with what was chosen for each."""
+        from gaia.services.quality import corrected_use
+
+        if "quality" not in self.installed():
+            return []
+        out = corrected_use.readers(self.g)
+        for t in out:
+            waiting = [k for k in t["kpis"] if k["status"] in WAITING]
+            t["kpis_may"] = (
+                bool(t["kpis"])
+                and not waiting
+                and not self.read_only()
+                and all(self.review.may(self.actor, k, "kpi", "approve") for k in t["kpis"])
+            )
+            t["kpis_wait"] = [str(k["name"]) for k in waiting]
+        return out
+
+    def use_corrected(self, project_id: str, asset: str, on: bool = True) -> str | None:
+        """What a mapping reads for one source. Its code is written again, and approved again like any code."""
+        from gaia.services.quality import corrected_use
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "use_corrected",
+                "engineer or admin",
+                "engineers and admins choose what a mapping reads",
+                "map_project",
+                project_id,
+            )
+        if not corrected_use.set_use(self.g, corrected_use.PROJECT, project_id, asset, on, self.actor.name):
+            return None
+        has_code = self.g.store.select("gaia_map_artifacts", {"project_id": project_id}, limit=1)
+        if not has_code:  # nothing is written yet, so the first code already reads the right table
+            return None
+        return self.start_job("gaia-map-codegen", {"project": project_id}, again=True)
+
+    def kpis_on_corrected(self, asset: str) -> list[dict[str, Any]]:
+        """Each of a table's KPIs now and on the other copy, so whoever decides sees what changes."""
+        from gaia.services.quality import correct
+        from gaia.services.semantics.sql import measure_value
+
+        home = correct.corrected_row(self.g, asset)
+        out = []
+        for k in self.g.store.select(
+            "gaia_kpis", {"source_asset": asset, "is_current": True}, order_by="name"
+        ):
+            if home is None or k["status"] in ("rejected", "retired", "superseded"):
+                continue
+            row: dict[str, Any] = {"name": str(k["name"])}
+            for label, table in (("loaded", asset), ("corrected", str(home["target_object"]))):
+                try:
+                    row[label] = measure_value(self.g, asset, str(k["expression_sql"]), table=table)
+                except Exception as e:  # one KPI that can't be calculated doesn't hide the others
+                    log.info("couldn't calculate %s on %s: %s", k["name"], table, e)
+                    row[label] = None
+            out.append(row)
+        return out
+
+    def use_corrected_kpis(self, asset: str, on: bool = True) -> int:
+        from gaia.services.semantics.decide import read_corrected
+
+        n = len(read_corrected(self.g, self.review, asset, on, self.actor))
+        if n and self.g.cfg.publish.mode != "auto_on_approve" and self.can_run_jobs():
+            self.start_job(PUBLISH_JOB, again=True)
+        return n
+
     def correction_effect(self, asset: str) -> str:
         """What approving a correction for this table does, and who will see it."""
         from gaia.services.quality import correct
@@ -4360,7 +4529,14 @@ class AppModel:
                 else 0
             )
             return [
-                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} chosen"),
+                Step(
+                    "scope",
+                    "Choose tables",
+                    assets > 0 or bool(self.g.cfg.scope.include),
+                    f"{_n(assets, 'table')} chosen"
+                    if assets or not self.g.cfg.scope.include
+                    else "Chosen, not read yet",
+                ),
                 Step(
                     "find",
                     "Find and describe",
@@ -4371,7 +4547,7 @@ class AppModel:
                     "review",
                     "Review meanings",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    f"{c['waiting']:,} waiting, {c['approved'] + c['published']:,} approved"
                     if c["total"]
                     else "Nothing to review yet",
                 ),
@@ -4401,13 +4577,13 @@ class AppModel:
                     "draft",
                     "Draft rules",
                     c["total"] > 0,
-                    f"{c['total']} rules drafted" if c["total"] else not_yet("gaia-dq-draft"),
+                    f"{_n(c['total'], 'rule')} drafted" if c["total"] else not_yet("gaia-dq-draft"),
                 ),
                 Step(
                     "review",
                     "Review rules",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    f"{c['waiting']:,} waiting, {c['approved'] + c['published']:,} approved"
                     if c["total"]
                     else "Nothing to review yet",
                 ),
@@ -4828,19 +5004,27 @@ class AppModel:
 
     # -- Get started (D-157): what the installer no longer asks, an admin settles here -------------------
     def get_started(self) -> list[dict[str, Any]]:
-        """The steps an admin finishes in the app after an install. Empty for everyone else, and once all done."""
+        """What an admin does before Gaia can work, in order: the whole of Home until Gaia has read a table.
+        Empty for everyone else, and once it has. ``later`` marks what doesn't hold anything up."""
         if not self.is_admin():
             return []
         cfg = self.g.cfg
-        endpoints = ", ".join(e for e in (cfg.llm.chat_endpoint, cfg.llm.embed_endpoint) if e)
+        read = len(self.assets())
+        must = cfg.llm.models_approved and cfg.privacy.phi_store_acknowledged and bool(cfg.scope.include)
+        if must and read:
+            return []
+        endpoints = ", ".join(x for x in (cfg.llm.chat_endpoint, cfg.llm.embed_endpoint) if x)
         try:
-            modules = [m for m in items.installed_modules(self.g.store) if m != "core"]
+            on = [m for m in items.installed_modules(self.g.store) if m != "core"]
         except Exception:
-            modules = []
-        steps = [
+            on = []
+        areas = len(cfg.ownership.domains)
+        locked: list[str] = settings_svc.waiting_for_grants(self.g.store) if must else []
+        return [
             {
                 "key": "models",
                 "title": "Approve the AI models",
+                "button": "Approve",
                 "done": cfg.llm.models_approved,
                 "detail": f"Gaia uses {endpoints or 'the model endpoints in Settings'} to draft descriptions "
                 "and rules. Nothing is sent to a model until you approve.",
@@ -4848,24 +5032,101 @@ class AppModel:
             {
                 "key": "sensitive",
                 "title": "Agree that Gaia keeps copies of sensitive data",
+                "button": "I agree",
                 "done": cfg.privacy.phi_store_acknowledged,
                 "detail": f"Gaia's schema ({cfg.state.catalog}.{cfg.state.schema_}) holds masked profiles and "
                 "failing-row samples, which can include sensitive data. Treat it like the source tables.",
             },
             {
                 "key": "scope",
-                "title": "Choose which tables Gaia looks at",
+                "title": "Choose the tables",
+                "button": "Choose tables",
                 "done": bool(cfg.scope.include),
-                "detail": "Settings → Tables. Gaia shows the grants your Databricks admin runs.",
+                "detail": f"Chosen: {_few(cfg.scope.include)}."
+                if cfg.scope.include
+                else "Start with one part of the business. You can add more at any time, and bring in data that "
+                "isn't in Databricks yet.",
+            },
+            {
+                "key": "owners",
+                "title": "Say who knows the data",
+                "button": "Add people",
+                "later": True,
+                "done": bool(areas),
+                "detail": f"{_n(areas, 'area')} with someone to ask."
+                if areas
+                else "Gaia asks them what it can't work out. Until you add someone, it asks you.",
             },
             {
                 "key": "modules",
-                "title": "Turn on the modules you want",
-                "done": bool(modules),
-                "detail": "Settings → Modules: Data quality, Mapping, KPIs, Pipelines and Governance.",
+                "title": "Pick what you want help with",
+                "button": "Choose",
+                "later": True,
+                "done": bool(on),
+                "detail": "Turned on: " + ", ".join(MODULE_NAMES.get(x, x) for x in on) + "."
+                if on
+                else "Data quality, combining tables, KPIs, pipelines or access. Gaia describes your data without any of them.",
+            },
+            {
+                "key": "start",
+                "title": "Gaia reads the tables and drafts what they mean",
+                "done": bool(must and read),
+                "detail": "This starts by itself once the first three steps are done, and takes a few minutes."
+                if not must
+                else f"Gaia can't read {_few(locked)} yet. A catalog admin runs the grants under Choose the tables."
+                if locked
+                else "This takes a few minutes. Your first questions show here when it's done.",
             },
         ]
-        return [] if all(x["done"] for x in steps) else steps
+
+    def journey(self, command: dict[str, Any]) -> list[dict[str, Any]]:
+        """Home's path from the first table to numbers people agree on (D-218). One stage is "now": the first one
+        that isn't done, among those this company uses."""
+        by = {x["key"]: x for x in command["modules"]}
+        read = int(command["assets_in_scope"] or 0)
+        areas = len(self.g.cfg.ownership.domains)
+        columns, approved = int(command["columns"] or 0), int(command["columns_approved"] or 0)
+        out: list[dict[str, Any]] = [
+            {
+                "key": "data",
+                "title": "Bring your data in",
+                "line": f"Gaia reads {_n(read, 'table')}" if read else "No tables read yet",
+                "screen": "Column meanings",
+                "state": "done" if read else "now",
+            },
+            {
+                "key": "people",
+                "title": "Say who knows it",
+                "line": f"{_n(areas, 'area')} with someone to ask"
+                if areas
+                else "Nobody yet, so Gaia asks you",
+                "screen": "Settings",
+                # once people are answering without anyone being named, this no longer holds the path up
+                "state": "done" if areas else "later" if approved else "todo",
+            },
+        ]
+        for key, title in JOURNEY:
+            x = by.get(key)
+            if x is None or (key == "governance" and x["state"] == "off"):
+                continue
+            line = x["line"]
+            if key == "core" and approved < columns and x["state"] != "alert":
+                line = f"{approved:,} of {columns:,} columns approved"
+            out.append(
+                {
+                    "key": key,
+                    "title": title,
+                    "line": "Not turned on" if x["state"] == "off" else line,
+                    "screen": x["screen"],
+                    "state": {"off": "off", "ok": "done", "alert": "bad"}.get(x["state"], "todo"),
+                }
+            )
+        if not any(s["state"] == "now" for s in out):
+            for s in out:
+                if s["state"] in ("todo", "bad"):
+                    s["state"] = "now" if s["state"] == "todo" else "bad"
+                    break
+        return out
 
     def approve_models(self, note: str = "") -> bool:
         return self.save_settings("llm", {"models_approved": True}, note or "Approved in Get started")
