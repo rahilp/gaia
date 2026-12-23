@@ -219,6 +219,28 @@ def test_runtime_triggers_job_by_name() -> None:
     assert rt.trigger_job("missing") is None
 
 
+def test_runtime_sees_a_run_that_is_waiting_to_start() -> None:
+    from enum import Enum
+
+    class Life(Enum):
+        QUEUED = "QUEUED"
+        RUNNING = "RUNNING"
+
+    active: list[Any] = []
+    jobs = SimpleNamespace(
+        list=lambda name=None: [SimpleNamespace(job_id=7)] if name == "gaia-core-publish" else [],
+        list_runs=lambda job_id, active_only: iter(active),
+    )
+    rt = DatabricksRuntime(SimpleNamespace(jobs=jobs))
+    assert rt.job_waiting("gaia-core-publish") is False and rt.job_waiting("missing") is False
+    active.append(SimpleNamespace(state=SimpleNamespace(life_cycle_state=Life.RUNNING)))
+    assert rt.job_waiting("gaia-core-publish") is False  # it may have read already
+    active.append(SimpleNamespace(state=SimpleNamespace(life_cycle_state=Life.QUEUED)))
+    assert rt.job_waiting("gaia-core-publish") is True
+    active[:] = [SimpleNamespace(state=SimpleNamespace(life_cycle_state="PENDING"))]
+    assert rt.job_waiting("gaia-core-publish") is True
+
+
 class FakeApi:
     def __init__(self, responses: list[Any]) -> None:
         self.responses = responses

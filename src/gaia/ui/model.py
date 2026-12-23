@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -457,12 +458,27 @@ class PublishTrigger:
             if time.monotonic() - self._last < self.min_interval_s:
                 return
             self._last = time.monotonic()
-        self._start(PUBLISH_JOB, item_type, row)
+        if not self._waiting():
+            self._start(PUBLISH_JOB, item_type, row)
 
     def withdraw(self, item_type: str, row: Row) -> None:
-        """Never skipped: the run an approval started a moment ago may already have read what is undone now."""
-        if self.g.cfg.publish.mode == "auto_on_approve":
+        """Not skipped for being soon after another: the run an approval started a moment ago may already have
+        read what is undone now. Skipped only when a run is still waiting to start, which reads it afresh."""
+        if self.g.cfg.publish.mode == "auto_on_approve" and not self._waiting():
             self._start(PUBLISH_JOB, item_type, row)
+
+    def _waiting(self) -> bool:
+        """A publish run is already waiting to start (D-197). Sixty approvals in a few minutes used to start
+        some twenty runs, each on its own compute, one after another; the one that is waiting publishes them
+        all. A run that has started doesn't count: it may have read before this approval."""
+        check = getattr(self.g.runtime, "job_waiting", None)
+        if not callable(check):
+            return False
+        try:
+            return bool(check(PUBLISH_JOB))
+        except Exception as e:  # can't tell: start one, as before
+            log.warning("couldn't see whether a publish run is waiting: %s", scrub_error(e, 200))
+            return False
 
     def _start(self, job: str, item_type: str, row: Row) -> None:
         from gaia.domain import audit_context
@@ -731,6 +747,7 @@ READ_ACTIONS = frozenset(
         "can_edit_rules",
         "can_run_jobs",
         "can_share_genie",
+        "publish_wait",
         "can_view_values",
         "command",
         "download_dqx",
@@ -2018,6 +2035,18 @@ class AppModel:
     # -- Run ---------------------------------------------------------------------------------------
     def can_run_jobs(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
+
+    def publish_wait(self) -> str:
+        """How soon the publish job next runs unasked, in words: "within 15 minutes". The Core bundle's
+        ``sweep_minutes`` sets the job's trigger and tells the app the same number (D-197)."""
+        try:
+            n = int(os.environ.get("GAIA_SWEEP_MINUTES") or 15)
+        except ValueError:
+            n = 15
+        if n < 60:
+            return f"within {max(n, 1)} minutes"
+        hours = -(-n // 60)
+        return "within an hour" if hours == 1 else f"within {hours} hours"
 
     def can_share_genie(self) -> bool:
         """The main space describes every schema, so sharing it takes an engineer or admin role on every

@@ -184,7 +184,7 @@ def genie_card(m: AppModel) -> None:
         if sp["pending"]:
             text(
                 "Gaia writes a Genie space from approved work, so people can ask the data questions in "
-                "plain words. There isn't one yet: the link shows up here, and on Home, within 15 minutes "
+                f"plain words. There isn't one yet: the link shows up here, and on Home, {m.publish_wait()} "
                 "of the first approved meaning or certified KPI."
             )
             return
@@ -201,7 +201,7 @@ def genie_card(m: AppModel) -> None:
                 and st.button("Make it again", key="genie_again", width="stretch")
                 and ui._guard(m.genie_again) is not None
             ):
-                ui._done("Gaia writes it on the next publish run, within 15 minutes.")
+                ui._done(f"Gaia writes it on the next publish run, {m.publish_wait()}.")
             return
         n, k = sp["tables"], sp["kpis"]
         text(
@@ -229,7 +229,7 @@ def genie_card(m: AppModel) -> None:
                 and st.button("Try again", key="genie_again", type="tertiary")
                 and ui._guard(m.genie_again) is not None
             ):
-                ui._done("Gaia tries again on the next publish run, within 15 minutes.")
+                ui._done(f"Gaia tries again on the next publish run, {m.publish_wait()}.")
         wrong = (ck or {}).get("wrong") or []
         if ck and ck["status"] == "done" and wrong:
             with st.expander(f"{len(wrong):,} Genie answered differently"):

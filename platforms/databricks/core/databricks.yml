@@ -26,6 +26,9 @@ variables:
   warehouse_id:   { description: "SQL warehouse for the app" }
   chat_endpoint:  { description: "Model serving endpoint for chat", default: "databricks-claude-sonnet-5-5" }
   embed_endpoint: { description: "Model serving endpoint for embeddings", default: "databricks-gte-large-en" }
+  sweep_minutes:
+    description: "How often the publish job runs unasked (publishing leftovers, autopilot, the Genie space). Each run starts compute, so a workspace with a small daily allowance wants 30 or 60"
+    default: 15
   notify_email:   { description: "Who gets job failure emails", default: "" }
   secret_scope:
     description: "Secret scope the app writes webhook and token values to (the installer creates it, D-155)"
@@ -136,11 +139,11 @@ resources:
       environments: *env
 
     gaia_core_publish:
-      name: gaia-core-publish                 # the app triggers it on approval; also a 15-minute sweep, which
+      name: gaia-core-publish                 # the app triggers it on approval; also a sweep (sweep_minutes), which
                                               # then starts any step that is ready and retries failed jobs (D-181)
       parameters: *jobparams
       max_concurrent_runs: 1
-      trigger: { periodic: { interval: 15, unit: MINUTES } }
+      trigger: { periodic: { interval: "${var.sweep_minutes}", unit: MINUTES } }
       tasks:
         - task_key: publish
           python_wheel_task: { package_name: gaia, entry_point: core_publish, parameters: *params }
@@ -201,6 +204,7 @@ resources:
           - { name: GAIA_SCHEMA, value: "${var.gaia_schema}" }
           - { name: GAIA_CHAT_ENDPOINT, value: "${var.chat_endpoint}" }
           - { name: GAIA_EMBED_ENDPOINT, value: "${var.embed_endpoint}" }
+          - { name: GAIA_SWEEP_MINUTES, value: "${var.sweep_minutes}" }   # so the app says "within N minutes" truthfully
           - { name: DATABRICKS_WAREHOUSE_ID, value_from: sql-warehouse }
           - { name: GAIA_JOB_GAIA_CORE_DISCOVER, value_from: discover-job }
           - { name: GAIA_JOB_GAIA_CORE_PUBLISH, value_from: publish-job }

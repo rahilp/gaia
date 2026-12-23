@@ -118,6 +118,42 @@ def test_databricks_hook_triggers_publish_job_once(demo) -> None:
     assert demo.runtime.triggered == [("gaia-core-publish", None)]
 
 
+def test_a_publish_run_waiting_to_start_is_enough(demo) -> None:
+    """Sixty approvals in a few minutes started some twenty runs, one after another, each on its own compute.
+    A run that hasn't started publishes them all; one that has started may have read too early."""
+    demo.cfg.adapter = "databricks"
+    hook = PublishTrigger(demo, min_interval_s=0)
+    waiting: list[bool] = [False]
+    demo.runtime.job_waiting = lambda job: waiting[0]
+    hook("column_meaning", {})  # nothing waiting: starts one
+    waiting[0] = True
+    hook("column_meaning", {})
+    hook.withdraw("column_meaning", {})
+    assert demo.runtime.triggered == [("gaia-core-publish", None)]
+    waiting[0] = False  # that run has started: the next approval needs its own
+    hook("column_meaning", {})
+    hook.withdraw("column_meaning", {})
+    assert len(demo.runtime.triggered) == 3
+
+    def broken(job: str) -> bool:
+        raise RuntimeError("jobs API unreachable")
+
+    demo.runtime.job_waiting = broken  # can't tell: starts one, as before
+    hook("column_meaning", {})
+    assert len(demo.runtime.triggered) == 4
+
+
+def test_the_app_says_how_soon_the_publish_job_runs_as_the_bundle_set_it(demo, monkeypatch) -> None:
+    m = AppModel(demo, Actor(name="data-engineers@crunchyfit.example"))
+    monkeypatch.delenv("GAIA_SWEEP_MINUTES", raising=False)
+    assert m.publish_wait() == "within 15 minutes"
+    for minutes, words in (("30", "within 30 minutes"), ("60", "within an hour"), ("90", "within 2 hours")):
+        monkeypatch.setenv("GAIA_SWEEP_MINUTES", minutes)
+        assert m.publish_wait() == words
+    monkeypatch.setenv("GAIA_SWEEP_MINUTES", "soon")
+    assert m.publish_wait() == "within 15 minutes"
+
+
 def test_identity_from_apps_headers() -> None:
     a = databricks_actor(
         {"x-forwarded-email": "ana@x.example", "x-forwarded-access-token": "tok"}, lambda tok: ["stewards"]
