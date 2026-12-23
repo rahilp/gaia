@@ -216,7 +216,9 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             "Gaia looks for personal data that everyone can read, groups that are too broad, and tables with the "
             "wrong owner. It proposes a fix for each and changes nothing itself.",
             "Check who can see data",
-            f"Proposals go to {who} in Review changes." if who else "Proposals land in Review changes.",
+            f"Proposals go to {who} in Review changes."
+            if who
+            else "You'll find the suggestions under Review changes.",
             allowed=m.can_approve_access(),
         )
     waiting = gov["waiting"]
@@ -428,7 +430,7 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             "Gaia turns approved mappings into pipeline code, one pipeline for each subject area. Approved quality "
             "rules become checks on every load.",
             "Draft pipelines now",
-            "Code lands in Review code. Nothing is deployed.",
+            "You'll find the code under Review code. Nothing is deployed yet.",
         )
     waiting = m.last_stats("gaia-pipe-draft").get("waiting") or {}
     if pls:

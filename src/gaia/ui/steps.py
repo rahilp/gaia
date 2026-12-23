@@ -78,11 +78,24 @@ def nothing(key: str, says: str) -> None:
 
 
 def schedule(m: AppModel, job: str) -> str:
-    """When the job runs without anyone pressing its button, or that it doesn't."""
+    """When the job runs without anyone starting it. Nothing to say for one that only its button starts."""
     said = job_status.by_itself(m, job)
-    return (
-        f"Also runs by itself: {said[0].lower()}{said[1:]}" if said else "Only runs when you press the button"
-    )
+    return f"Also runs by itself: {said[0].lower()}{said[1:]}" if said else ""
+
+
+def runs_when(m: AppModel, job: str) -> str:
+    """The job's schedule inside a sentence, like "every day at 06:00"; empty when it has none or it's paused."""
+    from gaia.services import schedules
+    from gaia.ui.browse import _plans
+
+    plans = _plans(m)
+    if job not in plans:
+        return ""
+    s = plans[job]
+    when = schedules.words(s) if s else "On its own schedule"
+    if when in ("By hand", "Paused"):
+        return ""
+    return f"{when[0].lower()}{when[1:]}"
 
 
 def start(
@@ -131,7 +144,8 @@ def job_panel(
         if extra is not None:
             extra()
         foot = "".join(f"<span>{e(x)}</span>" for x in (then, schedule(m, job)) if x)
-        st.markdown(f'<div class="panel-foot">{foot}</div>', unsafe_allow_html=True)
+        if foot:
+            st.markdown(f'<div class="panel-foot">{foot}</div>', unsafe_allow_html=True)
 
 
 def side_job(
@@ -311,7 +325,7 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
             "Gaia reads the structure, a small masked sample and how people query each table. Then it drafts a "
             "plain meaning for every table and column.",
             "Find and describe tables",
-            "Drafts land in Review meanings. Nothing is published yet.",
+            "You'll find the drafts under Review meanings. Nothing is published until it's approved.",
             extra=lambda: ui._goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe"),
         )
     did, c = m.last_stats("gaia-core-infer-meanings"), m.item_counts("column_meaning")
@@ -320,11 +334,11 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
             "core",
             "What Gaia has found",
             [
-                ("Tables in scope", len(m.assets())),
+                ("Tables Gaia reads", len(m.assets())),
                 ("Columns described", c["total"]),
                 ("Columns drafted by the last run", did.get("columns_proposed")),
-                ("Waiting, and Gaia is sure", c["high"]),
-                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Waiting for you, Gaia is sure", c["high"]),
+                ("Waiting for you, Gaia is less sure", c["waiting"] - c["high"]),
                 ("Already approved", c["approved"] + c["published"]),
             ]
             if c["total"]
@@ -396,7 +410,11 @@ def meanings_publish(m: AppModel) -> None:
             "gaia-core-publish",
             "Publishing is automatic" if auto else "Publish what's approved",
             "Approved meanings become comments in Unity Catalog, and approved keys are declared on the tables. "
-            + ("Use this when you don't want to wait." if auto else "Press the button when you're ready."),
+            + (
+                "Use this when you don't want to wait."
+                if auto
+                else "They stay in Gaia until someone publishes them."
+            ),
             "Publish now",
             primary=not auto and bool(got["waiting"]),
         )
@@ -467,10 +485,10 @@ def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
             m,
             "gaia-dq-draft",
             "Draft quality rules",
-            "Gaia profiles each table in scope and drafts rules a person can agree with, such as which columns "
-            "can never be blank. Every rule is tried on today's data first.",
+            "Gaia looks at each table you chose and drafts rules for you to approve, such as which columns "
+            "can never be blank. It tries every rule on today's data first.",
             "Draft quality rules",
-            "New rules land in Review rules.",
+            "You'll find the new rules under Review rules.",
             extra=lambda: ui._goal_tables_job(m, goal, "gaia-dq-draft", "Draft rules"),
         )
     did, c = m.last_stats("gaia-dq-draft"), m.item_counts("dq_rule")
@@ -481,8 +499,8 @@ def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
             [
                 ("Tables profiled by the last run", did.get("tables")),
                 ("Rules drafted", c["total"]),
-                ("Waiting, and Gaia is sure", c["high"]),
-                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Waiting for you, Gaia is sure", c["high"]),
+                ("Waiting for you, Gaia is less sure", c["waiting"] - c["high"]),
                 ("Approved", c["approved"] + c["published"]),
             ]
             if c["total"]

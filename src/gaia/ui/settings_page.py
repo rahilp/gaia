@@ -219,7 +219,7 @@ def page() -> None:
     try:
         s = m.settings()
     except PermissionError:
-        ui._header("Settings", "How Gaia works for everyone.")
+        ui._header("Settings", "These settings apply to everyone who uses Gaia.")
         st.info("Only Gaia admins see settings.")
         return
     goal = ui._from_goal("Settings")
@@ -313,32 +313,32 @@ def _reading(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 def _review(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     rv, pb, de, ks = d.cfg.review, d.cfg.publish, d.cfg.descriptions, d.cfg.keys
     with st.container(key="panel_set_sure"):
-        title("How sure is sure")
+        title("When Gaia counts as sure")
         a, b = st.columns(2)
         d.put(
             "review",
             bulk_approve_min_confidence=pct(
                 a,
-                "Call it sure from",
+                "Sure at or above",
                 rv.bulk_approve_min_confidence,
                 "rv_bulk",
-                help="Items this sure can be approved together.",
+                help="Drafts this sure can be approved together.",
             ),
-            high_confidence=pct(b, "Call it fairly sure from", rv.high_confidence, "rv_high"),
+            high_confidence=pct(b, "Fairly sure at or above", rv.high_confidence, "rv_high"),
             owner_threshold=pct(
                 a,
-                "Ask the business owner below",
+                "Ask the business owner when below",
                 rv.owner_threshold,
                 "rv_owner",
-                help="Less sure than this, the item goes to the table's business owner.",
+                help="When Gaia is less sure than this, the draft is assigned to the table's business owner.",
             ),
             close_alternative_gap=pct(
                 b,
-                "Call it a close race within",
+                "Two answers are too close to call within",
                 rv.close_alternative_gap,
                 "rv_gap",
                 points=True,
-                help="Two answers this close are both shown, and the item isn't called sure.",
+                help="When two answers are this close, Gaia asks the business owner to pick.",
             ),
         )
     with st.container(key="panel_set_publish"):
@@ -753,7 +753,7 @@ MODULES = {
     "quality": ("Data quality", "Rules, daily checks and problems"),
     "mapping": ("Mapping", "Build new tables from your sources"),
     "pipelines": ("Pipelines", "Production pipelines, tested and watched. Needs Mapping."),
-    "semantics": ("KPIs", "One agreed definition for every KPI"),
+    "semantics": ("KPIs", "One official way to calculate each KPI"),
     "governance": (
         "Governance",
         "Changes who can see tables, after security approves. Needs the Manage permission.",
@@ -1955,10 +1955,10 @@ SECTION = {
 FIELDS = {
     ("scope", "include"): "Tables included",
     ("scope", "exclude"): "Tables left out",
-    ("review", "bulk_approve_min_confidence"): "Call it sure from",
-    ("review", "high_confidence"): "Call it fairly sure from",
-    ("review", "owner_threshold"): "Ask the business owner below",
-    ("review", "close_alternative_gap"): "Call it a close race within",
+    ("review", "bulk_approve_min_confidence"): "Sure at or above",
+    ("review", "high_confidence"): "Fairly sure at or above",
+    ("review", "owner_threshold"): "Ask the business owner when below",
+    ("review", "close_alternative_gap"): "Two answers are too close to call within",
     ("publish", "mode"): "When approved work is published",
     ("llm", "chat_endpoint"): "Model that writes",
     ("llm", "embed_endpoint"): "Model that finds similar columns",
@@ -2147,13 +2147,21 @@ PAGES: dict[str, tuple[str, str, Drawer]] = {
     "tables": ("Tables", "The tables Gaia reads. It never changes the data in them.", _tables),
     "modules": ("Modules", "Turn off what you don't use. Meanings always stays on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
-    "alerts": ("Alerts", "Where Gaia tells people something needs them.", _alerts),
+    "alerts": ("Alerts", "Where Gaia sends a message when it needs someone.", _alerts),
     "roles": ("Roles", "Who can do what. Use groups, so people come and go without changes here.", _roles),
     "owners": ("Business owners", "Who Gaia asks about each part of the business.", _owners),
     "ai": ("Models and budget", "Which models Gaia uses and how much it may spend.", _ai),
     "privacy": ("Privacy", "What the AI is allowed to see.", _privacy),
-    "review": ("Review and publishing", "How sure Gaia has to be, and where approved work goes.", _review),
-    "reading": ("Reading data", "How much Gaia reads to work things out.", _reading),
+    "review": (
+        "Review and publishing",
+        "When Gaia counts as sure, and what it writes to the catalog.",
+        _review,
+    ),
+    "reading": (
+        "Reading data",
+        "How much of your data and query history Gaia reads before it drafts.",
+        _reading,
+    ),
     "audit": ("Audit and logs", "How long evidence is kept, and who can read it.", _audit),
     "grants": ("Grants", "The permissions Gaia needs, as a script for your admin.", _grants),
     "updates": ("Updates", "New versions of Gaia, applied when you choose.", _updates),

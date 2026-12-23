@@ -72,7 +72,7 @@ def tables() -> None:
     from gaia.ui.intent import lens, lens_banner
 
     m = ui._model()
-    ui._header("Tables", "What Gaia knows about each table.")
+    ui._header("Tables", "Pick a table to see what it means, how good its data is and where it comes from.")
     assets = m.assets()
     if not assets:
         st.info("No tables yet. Start **Find and describe tables** on the Meanings page.")
@@ -359,7 +359,7 @@ def _more(label: str, key: str, fn: Callable[[], None]) -> None:
 
 
 # Definitions: business rules and the glossary ---------------------------------------------------------------
-DEFINITIONS_SUB = "One definition of each business rule and term, used everywhere."
+DEFINITIONS_SUB = "What your business terms and rules mean, so everyone uses the same definition."
 FROM = {"All": None, "Columns": "column", "KPIs": "kpi", "Added": "glossary"}
 FROM_CHIP = {"column": "Column", "kpi": "KPI", "glossary": "Added"}
 TERMS_PAGE = 12

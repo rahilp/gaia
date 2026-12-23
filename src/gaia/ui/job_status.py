@@ -119,6 +119,8 @@ def why_off(s: JobState) -> str:
 
 def line(m: AppModel, job: str, where: Any = None, params: Params = None) -> JobState:
     s = state(m, job, params)
+    if s.state == NEVER:  # the step bar above says so (D-203)
+        return s
     says = sentence(m, s)
     (where or st).markdown(
         f'<div class="gaia-meta">{chip(s)} {e(says)}</div>', unsafe_allow_html=True, width="content"
