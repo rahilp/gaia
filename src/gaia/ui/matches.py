@@ -539,7 +539,11 @@ def _pair(m: AppModel, s: dict[str, Any], p: dict[str, Any]) -> None:
         body.append(["Key", mono(d["keys"][0]), mono(d["keys"][1]), ""])
     for f in d["fields"]:
         seen = [] if withheld else [cell(f, "left"), cell(f, "right")]
-        body.append([e(f["name"]), *seen, chip(*VERDICT[f["verdict"]])])
+        said = chip(*VERDICT[f["verdict"]])
+        # Two hidden values can look alike and still differ, so the table says where the difference is
+        if f.get("masked") and f["verdict"] != "same" and f.get("left") and f.get("left") == f.get("right"):
+            said += ' <span class="gaia-meta">The hidden parts differ</span>'
+        body.append([e(f["name"]), *seen, said])
     heads = [x or ui._short(a) for x, a in zip(d["systems"], d["assets"], strict=True)]
     st.markdown(html_table(["", *([] if withheld else heads), "They are"], body), unsafe_allow_html=True)
     if withheld:

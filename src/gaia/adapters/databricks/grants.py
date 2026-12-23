@@ -166,6 +166,17 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
+    if cfg.quality.corrected_schema:
+        cat, sch = cfg.quality.corrected_schema.split(".")
+        lines += [
+            "",
+            "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-209).",
+            "--     GAIA owns these views, so whoever may read this schema reads the corrected data even without",
+            "--     access to the table itself. Row filters and column masks on the table still apply to them.",
+            f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
+            f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
+            f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
+        ]
     lines += [
         "",
         "-- 6. Not SQL: give the service principal CAN QUERY on the model serving endpoints",

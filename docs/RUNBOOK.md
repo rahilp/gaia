@@ -199,7 +199,7 @@ setup jobs from the app.
    each installed module (`gaia-<module>-setup`). Core migration 0012 adds approval and lineage columns to
    `gaia_audit_log`, the manifest columns to `gaia_llm_calls`, attribution columns to `gaia_drift_events`,
    `gaia_profile_history`, and `published_tags_json` on meanings. Module migrations: mapping 0005 (project
-   versions), pipelines 0003 (update id, approval ref and attempt on deployments), quality 0002 (incident close
+   versions), pipelines 0003 (update id, approval ref and attempt on deployments) and 0004 (`gaia_source_systems`), quality 0002 (incident close
    reason), semantics 0003 (KPI-observation history with the translating AI call, `certified_by`). Audit tables in a separate audit schema
    must be migrated by a member of `audit.admin_group` (D-105). Until setup has run, the app and jobs write
    without the new columns.
@@ -336,6 +336,25 @@ failing accepted-values, max-length and numeric range rules: one or two small qu
 model call. Nothing is applied without a person. To turn it off: Settings → Modules → Data quality → "Suggest a
 fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
 `SELECT rule_id, kind, status, decided_by, decided_at, summary FROM gaia_dq_fixes ORDER BY created_at DESC`.
+
+## Upgrading to corrections for bad data (D-209)
+
+1. Deploy the new code and run `gaia-quality-setup` (quality migration 0004 adds `gaia_dq_corrections`,
+   `gaia_dq_corrected` and `gaia_dq_origins`). Until it has run, checks work as before and draft nothing.
+2. Settings → Modules → Data quality → "Put corrected tables in" (`quality.corrected_schema`). Use a schema of its
+   own: Gaia owns these views, so whoever may read the schema reads the corrected data without access to the
+   original table. Row filters and column masks on the original still apply to the person who asks. Until a
+   schema is set, Gaia drafts corrections and nobody can approve them.
+3. Have an admin run the new section 5b of `gaia grants`.
+
+What it costs: a few more queries per failing rule in `gaia-dq-run`, no model call. `gaia-dq-monitor` may ask the
+model about values that fit no accepted one, within the AI budget and only when sample values may be sent. To
+turn it off: "Draft corrections for bad data" (`quality.draft_corrections`). Corrections already approved stay in
+use until someone takes them back.
+
+When a table's columns change, Gaia writes its corrected view again on the next publish. If the view fails, the
+Fix step says so beside the correction. What is in use:
+`SELECT asset_id, target_object, written_at FROM gaia_dq_corrected`.
 
 ## How much compute Gaia's background job uses (D-197)
 

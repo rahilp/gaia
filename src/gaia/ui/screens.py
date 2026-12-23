@@ -1006,6 +1006,7 @@ KIND_LABEL = {
     "table_description": "Table description",
     "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
+    "dq_correction": "Correction",
     "map_join": "Join",
     "mapping": "Column mapping",
     "map_artifact": "Generated code",
@@ -1022,6 +1023,7 @@ KIND_LABEL = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "source_system": "System to connect",
     "gov_control": "Access change",
 }
 
@@ -1209,6 +1211,7 @@ QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
     "tables": ("Table names and keys", ["table_meaning", "table_description", "table_key"]),
     "business_rules": ("Business rules", ["business_rule"]),
     "quality": ("Quality rules", ["dq_rule"]),
+    "corrections": ("Corrections", ["dq_correction"]),
     "mapping": (
         "Mappings and joins",
         [
@@ -1224,7 +1227,7 @@ QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
     ),
     "pipelines": (
         "Pipelines",
-        ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact"],
+        ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact", "source_system"],
     ),
     "kpis": ("KPIs", ["kpi", "kpi_candidate"]),
     "access": ("Access changes", ["gov_control"]),
@@ -1307,6 +1310,7 @@ ITEM_LABELS = {
     "table_description": "Table description",
     "table_key": "Key or relationship",
     "dq_rule": "Quality rule",
+    "dq_correction": "Correction",
     "mapping": "Mapping",
     "map_join": "Join",
     "map_artifact": "Generated code",
@@ -1322,6 +1326,7 @@ ITEM_LABELS = {
     "pipeline_source": "Pipeline source",
     "pipeline_expectation": "Pipeline check",
     "pipeline_artifact": "Pipeline code",
+    "source_system": "System to connect",
     "gov_control": "Access change",
 }
 
@@ -1485,6 +1490,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
+        if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
+            _retire(m, item_type, item_id)
+            return
         # what has no fields to edit here is changed in its own place, so only retiring is left
         change, retire = st.tabs(["Change it", "Retire it"]) if editable else (None, st.container())
         if change is not None:
@@ -1508,14 +1516,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                     _run().clear()
                     st.rerun()
         with retire:
-            st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
-            reason = st.text_input("Why", key=f"ret_{item_id}")
-            if (
-                st.button("Retire", disabled=not reason.strip())
-                and _guard(m.retire_item, item_type, item_id, reason) is not None
-            ):
-                _run().clear()
-                st.rerun()
+            _retire(m, item_type, item_id)
     elif status in ("rejected", "retired"):
         st.caption("Reopen it to put it back in the review queue for a fresh decision.")
         note = st.text_input("Why reopen", key=f"reo_{item_id}")
@@ -1531,12 +1532,26 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         st.caption("A newer version replaced this one. Open the item again to see the current version.")
 
 
+def _retire(m: Any, item_type: str, item_id: str) -> None:
+    st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
+    reason = st.text_input("Why", key=f"ret_{item_id}")
+    if (
+        st.button("Retire", disabled=not reason.strip())
+        and _guard(m.retire_item, item_type, item_id, reason) is not None
+    ):
+        _run().clear()
+        st.rerun()
+
+
 RETIRE_EFFECT = {
+    "source_system": "It leaves the list. If Gaia already created the load, it keeps running until an engineer "
+    "deletes it in Databricks.",
     "column_meaning": "Gaia clears the catalog comment it wrote. The next meaning run proposes a new meaning.",
     "table_meaning": "Gaia shows the technical table name again until a new name is approved.",
     "table_description": "If the table comment is still Gaia's text, Gaia puts back the comment that was there before.",
     "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
+    "dq_correction": "The corrected table shows these values as they were loaded again. Gaia doesn't draft this correction again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
     "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
@@ -1705,6 +1720,8 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
         "match_set": f"Match {row.get('name')}",
+        "dq_correction": row.get("title"),
+        "source_system": row.get("name"),
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
     if item_type == "column_meaning":
@@ -1738,7 +1755,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     word, cls = _conf_word(row.get("confidence"), m.g.cfg.review.bulk_approve_min_confidence)
     chips = (
         f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
-        if word
+        if word and row.get("confidence") is not None
         else ""
     )
     state = (
@@ -1854,9 +1871,18 @@ def _item_details(
         )
         if dr["samples"]:
             _table(_df(dr["samples"]), hide_index=True)
+    if item_type == "dq_correction":
+        from gaia.ui.steps import correction_values
+
+        _part("What changes")
+        correction_values(d["preview"])
+        st.caption(m.correction_effect(str(row["asset_id"])))
+        if row.get("publish_error"):
+            st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
         _part("Variants side by side")
-        _table(_df(d["variants"]), hide_index=True)
+        shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
+        _table(_df(shown), hide_index=True)
     if d.get("validation"):
         _part("Validation")
         _validation(d["validation"])
@@ -1876,6 +1902,10 @@ def _item_details(
     if d.get("code"):
         c = d["code"]
         _code_tabs(m, c["pipeline_id"], c["files"], c["diff"], key=item_id)
+    if d.get("system"):
+        from gaia.ui import connect
+
+        connect.details(m, ro, item_id, d)
     if d.get("key"):
         k = d["key"]
         if k["problem"]:
@@ -2060,7 +2090,7 @@ def _decide(
     ):
         _after_decision(m, item_type, item_id, _approved_words(res, bool(inline)))
     a = d2 = foot.container(horizontal=True, key="decide_more")
-    if not in_place:
+    if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
             edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
             if item_type == "kpi":
@@ -2793,6 +2823,7 @@ PLURAL = {
     "table_description": "table descriptions",
     "table_key": "keys and relationships",
     "dq_rule": "quality rules",
+    "dq_correction": "corrections",
     "mapping": "mappings",
     "map_join": "joins",
     "map_artifact": "generated code",
@@ -2807,6 +2838,7 @@ PLURAL = {
     "pipeline": "pipeline settings",
     "pipeline_source": "pipeline sources",
     "pipeline_expectation": "pipeline checks",
+    "source_system": "systems to connect",
     "pipeline_artifact": "pipeline code",
     "gov_control": "access changes",
 }
@@ -2816,6 +2848,7 @@ SINGULAR = {
     "table_description": "table description",
     "table_key": "key or relationship",
     "dq_rule": "quality rule",
+    "dq_correction": "correction",
     "mapping": "mapping",
     "map_join": "join",
     "kpi": "KPI",
@@ -2829,6 +2862,7 @@ SINGULAR = {
     "pipeline_source": "pipeline source",
     "pipeline_expectation": "pipeline check",
     "pipeline_artifact": "pipeline code",
+    "source_system": "system to connect",
     "gov_control": "access change",
 }
 
@@ -3060,6 +3094,14 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
         if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
             meta.append("Breaking change: the business owner approves first, then an engineer")
+    elif t == "dq_correction":
+        title = e(str(r.get("title") or ""))
+        sub = [f"{e(tlabel)} {_raw(table)}" if tlabel else e(table)]
+        body = e(str(r.get("summary") or ""))
+    elif t == "source_system":
+        title = e(str(r.get("name") or ""))
+        sub = [e(str(r.get("system") or "")), "Lands in " + _raw(r.get("lands_in"))]
+        body = e(str(r.get("rationale") or ""))
     elif t == "gov_control":
         title = e(str(r.get("title") or ""))
         sub = [
@@ -4925,7 +4967,7 @@ PIPE_ACTION = {
 INGEST_LABEL = {
     "unity_catalog": "Already in Unity Catalog",
     "auto_loader": "File drop (Auto Loader)",
-    "lakeflow_connect": "Managed connector (later release)",
+    "lakeflow_connect": "Managed connector (Lakeflow Connect)",
     "flag": "Not landed yet",
 }
 CHANGE_LABEL = {

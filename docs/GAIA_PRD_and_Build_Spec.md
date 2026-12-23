@@ -83,7 +83,7 @@ Our 2027 vision is "Data Solutions turns every data investment into the trusted 
 - A standalone multi-cloud SaaS. GAIA runs **inside the customer's Databricks workspace** (decision made Dec 16, 2026). A standalone app in the customer's cloud may come later.
 - Snowflake, BigQuery or other platforms.
 - Code conversion for platform migration (for example, legacy SQL or ETL to Databricks). That's a separate offer.
-- Auto-fixing data. GAIA suggests fixes; people or pipelines apply them.
+- Changing data without a person, or changing source data at all. GAIA drafts corrections; a person approves each one, and it shows in a corrected view, never in the source or the loaded table (D-209).
 - Entity resolution or master data matching at scale. That's a v2 extension of the Mapping module.
 - Replacing a full data catalog product. GAIA writes into the platform's catalog; it isn't one.
 
@@ -486,7 +486,7 @@ Job `gaia-dq-monitor` (after each run):
 
 ### 9.8 Module tables
 
-`gaia_dq_rules` (review contract), `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`. DDL in Appendix B.
+`gaia_dq_rules` (review contract), `gaia_dq_results`, `gaia_dq_scores`, `gaia_dq_incidents`, `gaia_dq_fixes`, `gaia_dq_corrections` (review contract), `gaia_dq_corrected`, `gaia_dq_origins`. DDL for the first four in Appendix B; for the rest see `migrations/databricks/quality`.
 
 ### 9.9 Acceptance criteria (Quality)
 
@@ -496,6 +496,7 @@ Job `gaia-dq-monitor` (after each run):
 4. Injecting a new issue into the demo data (raise ZIP blanks from 1% to 20%) produces one incident with a correct plain-English summary within the next monitor run.
 5. `gaia.quality.check(..., fail_on="error")` stops a demo pipeline when an error rule fails.
 6. Scores are written per asset per run and render in the UI trend chart.
+7. A correction never changes the source or the loaded table, needs a person's approval, keeps the loaded value beside the corrected one and can be taken back. When the data doesn't show the right value, GAIA says so and drafts nothing (D-209).
 
 ## 10. Module: Data Mapping
 
@@ -702,6 +703,7 @@ Module screens appear only when that module is registered in `gaia_install`. An 
 - All privileges on the GAIA schema.
 - Permission to set comments (and tags, if enabled) on in-scope tables. Confirm the exact privilege needed (ownership or `MODIFY`) in the pilot; the installer outputs the grant script for an admin.
 - `CAN QUERY` on the model serving endpoints in config; `CAN USE` on the SQL warehouse; `CAN MANAGE RUN` on GAIA jobs (for the app).
+- For corrected tables: `USE SCHEMA`, `CREATE TABLE` and `SELECT` on `quality.corrected_schema`.
 - For metric views: `CREATE TABLE` and `USE SCHEMA` on the semantics target schema, `SELECT` on sources.
 
 The installer never grants permissions itself outside the GAIA schema. It generates a reviewed script for the customer's admin.
@@ -921,6 +923,8 @@ quality:
   anomaly_z: 4.0
   score_weights: { completeness: 0.25, validity: 0.25, uniqueness: 0.2, consistency: 0.15, timeliness: 0.15 }
   notify_webhook: ""
+  draft_corrections: true
+  corrected_schema: "sales_prod.corrected"   # views with approved corrections; empty = none can be approved
 semantics:
   metric_view_schema: "sales_prod.metrics"
   group_by: fact_table          # fact_table | subject_area

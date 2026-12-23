@@ -18,7 +18,7 @@ from gaia.services.container import Gaia
 from gaia.services.review import ReviewService
 
 TABLE = "gaia_pipeline_requests"
-KINDS = {"promote", "full_refresh", "restore", "keep", "unpause", "run"}
+KINDS = {"promote", "full_refresh", "restore", "keep", "unpause", "run", "connect"}
 ENGINEERS = {Role.ENGINEER, Role.ADMIN}
 
 
@@ -45,6 +45,12 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
             entity_type="pipeline",
             entity_id=pid,
         )
+    if kind == "connect":  # ``pid`` is a system's id
+        from gaia.services.pipelines.connect import check_create
+
+        check_create(g, pid, actor)
+        if any(r["kind"] == "connect" for r in pending(g, pid)):
+            raise ValueError("Somebody already asked for this. It starts in a minute.")
     if kind == "promote":
         art = _approved(g, pid)
         dev = deployed(g, pid).get("dev")
@@ -200,6 +206,10 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     if kind == "promote":
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
         return out.pr_url or "; ".join(out.messages) or out.action
+    if kind == "connect":
+        from gaia.services.pipelines.connect import create
+
+        return create(g, pid, actor)
     if kind == "run":
         out = release.run_now(g, pid, actor)
         if not out.ok:

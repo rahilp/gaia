@@ -1,10 +1,9 @@
 """Ingestion advisor (spec 12.5): one proposed path per source, with reasons. GAIA never writes connector
-code or handles credentials: v1 reads Unity Catalog tables directly, lands file drops with Auto Loader
-and flags everything else with the landing table it expects."""
+code or handles credentials: it reads Unity Catalog tables directly, lands file drops with Auto Loader, points
+other systems to ``connect`` (D-208) and flags the rest with the landing table it expects."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,12 +12,6 @@ from gaia.domain.config import ExternalSource, FileDrop
 from gaia.domain.pipelines import Dataset
 from gaia.services.container import Gaia
 
-# Sources Lakeflow Connect has managed connectors for (spec 12.5); v1.1 drafts them, v1 flags them.
-MANAGED = re.compile(
-    r"sql ?server|postgres|mysql|salesforce|workday|servicenow|netsuite|google analytics|sharepoint|"
-    r"dynamics|sap|oracle",
-    re.I,
-)
 UC, AUTO_LOADER, CONNECT, FLAG = "unity_catalog", "auto_loader", "lakeflow_connect", "flag"
 
 
@@ -142,13 +135,30 @@ def _auto_loader(d: FileDrop, aid: str, *, landed: bool = False) -> SourceAdvice
 
 
 def _flagged(g: Gaia, e: ExternalSource) -> SourceAdvice:
-    managed = bool(MANAGED.search(e.system or ""))
+    from gaia.services.pipelines import connect
+
+    found = connect.match(e.system)
+    drafted = connect.landed_by(g).get(e.landing_table.lower())
+    managed = found.connector is not None
+    if drafted:
+        managed = drafted["connector"] != connect.TEAM
     exists = g.engine.table_exists(AssetRef.parse(e.landing_table))
     reasons = [e.note] if e.note else []
-    if managed:
+    if drafted:
         reasons.append(
-            f"{e.system} has a Lakeflow Connect connector: a managed ingestion pipeline can land it "
-            "(GAIA drafts these in v1.1; the credentials stay in a connection your admin creates)."
+            f"{drafted['name']} is set up under Systems to connect, through Lakeflow Connect."
+            if managed
+            else f"{drafted['name']} is listed under Systems to connect: your data team brings it in."
+        )
+    elif found.connector:
+        reasons.append(
+            f"{e.system} {'has' if found.sure else 'may have'} a ready-made Lakeflow Connect connector "
+            f"({found.connector.name}). Draft its setup under Systems to connect; the login stays in Databricks."
+        )
+    elif found.by_hand:
+        reasons.append(
+            f"Databricks has a ready-made connector for {found.by_hand}, but Gaia doesn't draft it: an engineer "
+            "sets it up in Databricks."
         )
     else:
         reasons.append(

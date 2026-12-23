@@ -67,6 +67,8 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
             contact = f.kind in ("email", "phone")
             found = [text(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")]
             out["fields"][j][side] = found
+            if contact or hidden(cols):
+                out["fields"][j]["masked"] = True
             shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
         out[f"{side}_rows"] = n
     return {**out, "keys": keys, "shown": shown}

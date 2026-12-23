@@ -378,12 +378,19 @@ def publish_table_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> R
     return publish_key(g, row, stats)
 
 
+def publish_dq_correction(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
+    from gaia.services.quality.correct import publish_correction
+
+    return publish_correction(g, row, stats)
+
+
 PUBLISHERS = {
     "column_meaning": publish_column_meaning,
     "table_description": publish_table_description,
     "table_key": publish_table_key,
     "map_artifact": publish_map_artifact,
     "kpi": publish_kpi,
+    "dq_correction": publish_dq_correction,
 }
 
 
@@ -453,6 +460,9 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
         from gaia.services.semantics.metricview import withdraw_kpis
 
         withdraw_kpis(g, stats)
+    from gaia.services.quality.correct import sync_changed
+
+    sync_changed(g, stats)
     return stats
 
 

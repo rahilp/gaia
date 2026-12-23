@@ -31,6 +31,8 @@ NO_BULK = {
     "table_key",
     "gov_control",
     "match_set",
+    "dq_correction",
+    "source_system",
 }
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
@@ -42,6 +44,7 @@ UNDOABLE = {
     "table_meaning",
     "table_description",
     "dq_rule",
+    "dq_correction",  # its view is built again without it
     "mapping",
     "map_join",
     "map_branch",
