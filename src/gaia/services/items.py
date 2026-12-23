@@ -171,6 +171,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             ("name", "description", "default_value"),
         ),
         ItemType(
+            "match_set",
+            Module.MAPPING,
+            "gaia_match_sets",
+            "set_id",
+            "asset_id",
+            "'Match ' || name",
+            "COALESCE(description, '')",
+            (),  # rules are changed on the Match records page, which counts them again before anyone approves
+        ),
+        ItemType(
             "kpi_candidate",
             Module.SEMANTICS,
             "gaia_kpi_candidates",

@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys
+from gaia.domain import audit_context, keys, matching
 from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
@@ -22,7 +22,16 @@ from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table", "table_key", "gov_control"}
+NO_BULK = {
+    "map_artifact",
+    "kpi",
+    "kpi_candidate",
+    "business_rule",
+    "ref_table",
+    "table_key",
+    "gov_control",
+    "match_set",
+}
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
 SECURITY_ITEMS = {"gov_control"}
@@ -184,6 +193,9 @@ class ReviewService:
         t = ITEM_TYPES[item_type]
         asset = row.get(t.asset_sql) if t.asset_sql in row else None
         roles = self.roles_for(actor, asset)
+        if item_type == "match_set":  # the rules read several tables, so the role has to hold on every one
+            for s in (items.loads(row.get("plan_json"), {}) or {}).get("sources") or []:
+                roles &= self.roles_for(actor, str(s.get("asset")))
         assigned = Role(row.get("assigned_role") or Role.ENGINEER.value)
         status = Status(row["status"])
         if item_type in SECURITY_ITEMS:
@@ -356,6 +368,8 @@ class ReviewService:
 
             if problem := code_problem(merged):
                 raise ValueError(problem)
+        if item_type == "match_set" and (problem := matching.approval_problem(merged)):
+            raise ValueError(problem)
         if rewrites:
             if by.startswith("drift:"):
                 raise ValueError(

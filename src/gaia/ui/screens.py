@@ -859,6 +859,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
         ):
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
+            if t["ctx"].get("match_set"):
+                st.session_state["match_set"] = str(t["ctx"]["match_set"])
             _open_step(t["screen"], t["ctx"].get("module"), t["ctx"].get("step"))
 
 
@@ -1007,6 +1009,7 @@ KIND_LABEL = {
     "map_join": "Join",
     "mapping": "Column mapping",
     "map_artifact": "Generated code",
+    "match_set": "Matching rules",
     "kpi_candidate": "KPI found",
     "kpi": "Certified KPI",
     "map_branch": "Source rows",
@@ -1533,6 +1536,7 @@ RETIRE_EFFECT = {
     "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
+    "match_set": "Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
 
@@ -1698,6 +1702,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "kpi": row.get("name"),
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
+        "match_set": f"Match {row.get('name')}",
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
     if item_type == "column_meaning":
@@ -1750,6 +1755,11 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     if item_type == "gov_control":
         with st.container(key="panel_control"):
             _control_page(m, item_id, row, d)
+        return
+    if item_type == "match_set":
+        from gaia.ui import matches
+
+        matches.detail(m, item_id)
         return
     edits: dict[str, Any] | None = {}
     left, side = st.columns([2.35, 1], gap="medium")
@@ -5063,6 +5073,12 @@ def audit_screen() -> None:
     audit_page.page()
 
 
+def match_records() -> None:
+    from gaia.ui import matches
+
+    matches.page()
+
+
 SCREEN_FNS = {
     "Home": home,
     "Run": run_screen,
@@ -5074,6 +5090,7 @@ SCREEN_FNS = {
     "Column meanings": column_meanings,
     "Quality": quality,
     "Mapping workbench": mapping_workbench,
+    "Match records": match_records,
     "Pipelines": pipelines_screen,
     "KPI library": kpi_library,
     "Governance": governance_screen,
@@ -5109,6 +5126,7 @@ NAV = {
     "Build": [
         ("Column meanings", ":material/description:"),
         ("Mapping workbench", ":material/account_tree:"),
+        ("Match records", ":material/join_inner:"),
         ("Quality", ":material/check_circle:"),
         ("Pipelines", ":material/route:"),
         ("KPI library", ":material/bar_chart:"),

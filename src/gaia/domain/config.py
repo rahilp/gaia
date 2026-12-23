@@ -163,6 +163,15 @@ class MappingConfig(BaseModel):
     # Reconciliation (spec 10.8 #15): amount sums by month may differ by this share; rows compared by key.
     reconcile_tolerance: float = 0.001
     reconcile_sample: int = 25
+    # Matching records across systems (D-207). A value more records than this share (or that repeats this often
+    # inside one table) identifies nothing: a placeholder, a switchboard number.
+    match_max_shared: int = Field(50, ge=2, le=1000)
+    match_max_repeated: int = Field(5, ge=1, le=100)
+    match_max_group: int = Field(
+        200, ge=2
+    )  # rules that join more records than this into one can't be approved
+    match_max_unclear: int = Field(500, ge=1, le=5000)  # unclear pairs kept for people, the likeliest first
+    match_max_drafts: int = Field(10, ge=0)  # rules drafted in one run; the rest are drafted when asked
     candidate_weights: dict[str, float] = Field(
         default_factory=lambda: {
             "embedding": 0.3,
@@ -695,6 +704,11 @@ EDITABLE: dict[str, set[str] | None] = {
         "row_count_tolerance",
         "reconcile_tolerance",
         "reconcile_sample",
+        "match_max_shared",
+        "match_max_repeated",
+        "match_max_group",
+        "match_max_unclear",
+        "match_max_drafts",
         "candidate_weights",
     },
     "semantics": {

@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "Thing": {
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/$defs/ThingTable"
+          },
+          "title": "Tables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "tables"
+      ],
+      "title": "Thing",
+      "type": "object"
+    },
+    "ThingTable": {
+      "properties": {
+        "system": {
+          "default": "",
+          "title": "System",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "title": "ThingTable",
+      "type": "object"
+    }
+  },
+  "description": "Output of prompt ``match_things.v1``.",
+  "properties": {
+    "things": {
+      "items": {
+        "$ref": "#/$defs/Thing"
+      },
+      "title": "Things",
+      "type": "array"
+    }
+  },
+  "title": "MatchThingsResponse",
+  "type": "object"
+}

@@ -62,6 +62,7 @@ RETRYABLE: dict[str, tuple[str, str]] = {
     "gaia-kpi-discover": ("semantics", "looks for KPIs in past queries and dashboards"),
     "gaia-map-propose": ("mapping", "proposes which source columns fill a target table"),
     "gaia-map-codegen": ("mapping", "writes and checks the code that builds a target table"),
+    "gaia-map-match": ("mapping", "matches the same records across systems"),
     "gaia-pipe-draft": ("pipelines", "drafts pipelines from the approved code"),
     "gaia-pipe-harvest": ("pipelines", "collects the results of pipeline runs"),
     "gaia-pipe-drift": ("pipelines", "checks deployed pipeline code against what was approved"),
@@ -74,6 +75,7 @@ RETRY_PARAMS = {
     "gaia-dq-run": ("asset",),
     "gaia-map-propose": ("project",),
     "gaia-map-codegen": ("project",),
+    "gaia-map-match": ("project", "force"),
     "gaia-pipe-draft": ("project",),
 }
 
@@ -305,6 +307,13 @@ def due(g: Gaia) -> list[Due]:
     if "semantics" in mods:
         first("gaia-kpi-discover", not _count(g, "kpi_candidate"), "no KPIs had been looked for yet")
     if "mapping" in mods:
+        if s.table_exists("gaia_match_sets") and len(assets) > 1 and not describing:
+            any_described = bool(s.select("gaia_column_meanings", {"is_current": True}, limit=1))
+            first(
+                "gaia-map-match",
+                any_described,
+                "tables are described and nobody had looked for shared records",
+            )
         for p in s.select("gaia_map_projects"):
             if p.get("status") == "archived":
                 continue

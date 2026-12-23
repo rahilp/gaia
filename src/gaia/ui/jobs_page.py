@@ -22,6 +22,7 @@ DRAFTS: dict[str, tuple[str, ...]] = {
     "gaia-dq-draft": ("dq_rule",),
     "gaia-map-propose": tuple(t for t, _ in REVIEW_WORDS["mapping"] if t != "map_artifact"),
     "gaia-map-codegen": ("map_artifact",),
+    "gaia-map-match": ("match_set",),
     "gaia-pipe-draft": tuple(t for t, _ in REVIEW_WORDS["pipelines"]),
     "gaia-kpi-discover": ("kpi_candidate",),
     "gaia-gov-scan": ("gov_control",),

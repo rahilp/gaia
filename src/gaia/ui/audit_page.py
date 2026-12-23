@@ -74,6 +74,8 @@ NOUN = {
     "table_meaning": "a table name",
     "table_description": "a table description",
     "table_key": "a key",
+    "match_set": "rules to match records",
+    "match_pair": "a possible match",
     "dq_rule": "a quality rule",
     "dq_incident": "a data problem",
     "map_join": "a join",

@@ -138,6 +138,31 @@ resources:
           environment_key: default
       environments: *env
 
+    gaia_map_match:
+      name: gaia-map-match                  # daily: new things to match, and the tables of approved rules
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      schedule: { quartz_cron_expression: "0 0 4 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
+      max_concurrent_runs: 1
+      queue: { enabled: true }         # changed rules are counted after the run that is going
+      parameters:
+        - { name: project, default: "" }   # one set of rules or one thing to match, or empty for all
+        - { name: force, default: "false" }   # look at every table again
+        - { name: requested_by, default: "" }
+        - { name: correlation_id, default: "" }
+      tasks:
+        - task_key: match
+          python_wheel_task:
+            package_name: gaia
+            entry_point: mapping_match
+            parameters: ["--config", "${workspace.file_path}/config/gaia.yaml",
+                         "--catalog", "${var.catalog}", "--schema", "${var.gaia_schema}",
+                         "--chat-endpoint", "${var.chat_endpoint}", "--embed-endpoint", "${var.embed_endpoint}",
+                         "--project", "{{job.parameters.project}}", "--force-flag", "{{job.parameters.force}}",
+                         "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"]
+          environment_key: default
+      environments: *env
+
 targets:
   dev:
     default: true
@@ -155,5 +180,7 @@ targets:
           permissions: [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
         gaia_map_codegen:
           permissions: [{ level: CAN_MANAGE_RUN, service_principal_name: "${var.job_principal}" }]
+        gaia_map_match:                 # its schedule can be changed in the app (D-155)
+          permissions: [{ level: CAN_MANAGE, service_principal_name: "${var.job_principal}" }]
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

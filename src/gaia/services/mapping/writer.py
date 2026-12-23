@@ -44,7 +44,7 @@ def approval_problem(row: Row) -> str | None:
     return None if row.get("validation_status") == "passed" else CHECK_FAILED
 
 
-def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
+def register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
     schema = g.collector.describe(target)
     if g.store.select("gaia_assets", {"asset_id": target.asset_id}):
         g.store.update(
@@ -379,7 +379,7 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
         ),
         g.admin_principal(),
     )
-    _register_asset(g, target, owner)
+    register_asset(g, target, owner)
     from gaia.services.publish import publish_item
 
     for m in flow_back_meanings(g, str(row["project_id"]), target, str(row.get("reviewer") or WRITER), row):
