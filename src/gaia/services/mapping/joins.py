@@ -16,7 +16,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, query_usage
 from gaia.services.mapping.project import Project, source_meanings
-from gaia.services.mapping.sqlbuild import checked
+from gaia.services.mapping.sqlbuild import JOIN_TYPES, checked
 from gaia.services.masking import Sensitivity
 from gaia.services.profiling import _q, profile_from_rows
 from gaia.services.sqlsafe import text_literal
@@ -91,6 +91,120 @@ class JoinEdge:
 
 def join_id(project_id: str, left: str, right: str) -> str:
     return f"{project_id}:{left.lower()}->{right.lower()}"
+
+
+RECOMMENDED = "left"  # what Gaia drafts: nothing of the main table is lost without a person deciding it
+
+
+def other_table_first(left: str, right: str) -> str:
+    """Why there is no right or full join to pick, and what to do instead."""
+    return (
+        f"Gaia keeps the main table on the left, because the target's key comes from it. To keep every row of "
+        f"{right} instead, {right} has to be the main table, with {left} joined to it."
+    )
+
+
+def join_type_problem(row: dict[str, Any]) -> str | None:
+    """Why this join's type can't be used, or None. A type Gaia doesn't build was written as an inner join
+    until D-198, whatever its reviewer had picked."""
+    jt = str(row.get("join_type") or "").strip().lower()
+    if jt in JOIN_TYPES:
+        return None
+    lt, rt = (AssetRef.parse(str(row[k])).table for k in ("left_asset", "right_asset"))
+    return (
+        f"Gaia can't build a {jt or 'blank'} join. Choose left (keep every {lt} row) or inner (only {lt} rows "
+        f"with a match in {rt}). {other_table_first(lt, rt)}"
+    )
+
+
+def chosen_reason(row: dict[str, Any], jt: str) -> str:
+    """The stored reason for a join type a person picked, from the counts the join was last measured with."""
+    lt, rt = (AssetRef.parse(str(row[k])).table for k in ("left_asset", "right_asset"))
+    if jt == "left":
+        return (
+            f"Left join: keep every {lt} row and bring in {rt}. One with no match gets blanks in the columns "
+            f"from {rt}."
+        )
+    imp = items.loads(row.get("row_impact_json"), {}) or {}
+    n = int(imp.get("left_rows") or 0)
+    k = max(int(imp.get("dropped_by_inner") or 0), 0)
+    tail = (
+        f" {k:,} of {n:,} have none today and are left out."
+        if k
+        else " Every row has one today."
+        if imp.get("left_rows") is not None
+        else ""
+    )
+    return f"Inner join: keep only {lt} rows that have a match in {rt}.{tail}"
+
+
+def typed_edits(row: dict[str, Any], edits: dict[str, Any]) -> dict[str, Any]:
+    """A reviewer's edits to a join, with the type in lower case and, when it changed, the reason to match.
+    Raises ``ValueError`` for a type Gaia doesn't build."""
+    if "join_type" not in edits:
+        return edits
+    jt = str(edits["join_type"] or "").strip().lower()
+    if problem := join_type_problem({**row, "join_type": jt}):
+        raise ValueError(problem)
+    out = {**edits, "join_type": jt}
+    if jt != str(row.get("join_type") or "").strip().lower():
+        out["rationale"] = chosen_reason(row, jt)
+    return out
+
+
+def _choices(lt: str, rt: str, n: int, k: int, measured: bool) -> tuple[str, str, str]:
+    """(left, inner, why Gaia recommends left) in plain words. ``n``: main rows; ``k``: those with no match."""
+    if not measured:
+        return (
+            f"Left: keep every {lt} row. One with no match in {rt} gets blanks in the columns from {rt}.",
+            f"Inner: keep only {lt} rows that have a match in {rt}. The others are left out of the new table.",
+            f"Gaia recommends left, so no {lt} row is left out without anyone deciding it.",
+        )
+    if k:
+        return (
+            f"Left: keep all {n:,} {lt} rows. The {k:,} with no match in {rt} get blanks in the columns from {rt}.",
+            f"Inner: keep only the {n - k:,} {lt} rows that have a match in {rt}. The other {k:,} are left out "
+            "of the new table.",
+            f"Gaia recommends left, so no {lt} row is left out without anyone deciding it. Choose inner if a "
+            f"{lt} row with no match in {rt} doesn't belong in the new table.",
+        )
+    return (
+        f"Left: keep all {n:,} {lt} rows. Every one has a match in {rt} today.",
+        f"Inner: keep only {lt} rows that have a match in {rt}. Today that is all {n:,}, but a row that arrives "
+        "later without a match would be left out.",
+        "Gaia recommends left. Both keep the same rows today, and left also keeps a row that arrives later "
+        "without a match.",
+    )
+
+
+def advice(row: dict[str, Any], *, narrowed_by: list[str] | None = None) -> dict[str, Any]:
+    """The join's choices in plain words, with the rows each keeps as measured, and the one Gaia recommends
+    with its reason. The reviewer picks; the generated code follows the approved type.
+
+    ``narrowed_by``: what the row filters on the joined table say they do. Those rows are taken out of the
+    joined table before the join and were not part of the join's own count, so the note says so."""
+    lt, rt = (AssetRef.parse(str(row[k])).table for k in ("left_asset", "right_asset"))
+    imp = items.loads(row.get("row_impact_json"), {}) or {}
+    n = int(imp.get("left_rows") or 0)
+    k = max(int(imp.get("dropped_by_inner") or 0), 0)
+    left, inner, why = _choices(lt, rt, n, k, imp.get("left_rows") is not None)
+    note = ""
+    if narrowed_by:
+        what = "; ".join(x.rstrip(". ") for x in narrowed_by if x)
+        note = (
+            f"A row filter also narrows {rt} before this join"
+            + (f" ({what})" if what else "")
+            + f". The counts "
+            f"here were taken without it, so more {lt} rows can be without a match. The check on the generated "
+            "code counts them exactly."
+        )
+    return {
+        "recommended": RECOMMENDED,
+        "why": why,
+        "choices": {"left": left, "inner": inner},
+        "other_table": other_table_first(lt, rt),
+        "note": note,
+    }
 
 
 def _unique(g: Gaia, asset_id: str, column: str) -> bool | None:
@@ -458,7 +572,8 @@ def write_joins(
                 if e.fan_out
                 else e.fix.rationale
                 if e.fix
-                else f"Keep every {lt} row; bring in {rt} ({e.cardinality.replace('_', ' ')})."
+                else f"Left join: keep every {lt} row and bring in {rt} ({e.cardinality.replace('_', ' ')}). "
+                + _choices(lt, rt, e.left_rows, max(e.left_rows - e.matched_rows, 0), True)[2]
             ),
             "branch_id": project.item_prefix if project.branch else None,
             "keys_json": items.dumps([list(k) for k in e.keys]),
@@ -570,9 +685,9 @@ def revise_join(
             e.join_filter, applied, order_by = None, "dedupe", opt.get("order_by")
     elif join_filter_sql is not None:
         e.join_filter = join_filter_sql.strip() or None
-    jt = join_type or str(cur["join_type"])
-    if jt not in ("left", "inner"):
-        raise ValueError("Join type must be left or inner.")
+    jt = (join_type or str(cur["join_type"])).strip().lower()
+    if problem := join_type_problem({**cur, "join_type": jt}):
+        raise ValueError(problem)
     try:
         measure_edge(g, e, aliases, composite=False, dedupe=applied == "dedupe")
     except Exception as ex:
@@ -606,7 +721,7 @@ def revise_join(
         "rationale": (
             f"Blocked: each {lt} row still matches several {rt} rows."
             if e.fan_out
-            else f"{'Keep every' if jt == 'left' else 'Only keep matched'} {lt} row; bring in {rt}."
+            else chosen_reason({**cur, "row_impact_json": items.dumps(impact)}, jt)
         ),
         "status": Status.PROPOSED.value,
         "proposed_by": f"user:{actor}",
@@ -621,7 +736,9 @@ def revise_join(
 
 
 def approval_problem(row: dict[str, Any]) -> str | None:
-    """Why a join can't be approved yet (fan-out without a fix)."""
+    """Why a join can't be approved yet: a type Gaia doesn't build, or fan-out without a fix."""
+    if problem := join_type_problem(row):
+        return problem
     if not row.get("fan_out"):
         return None
     imp = json.loads(row.get("row_impact_json") or "{}")

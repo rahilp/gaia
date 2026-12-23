@@ -503,6 +503,27 @@ def history(store: StateStore, item_type: str, item_id: str) -> list[Row]:
     return store.select(t.table, {t.id_col: item_id}, order_by="version")
 
 
+WAITING = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+
+
+def standing_version(store: StateStore, item_type: str, row: Row) -> Row | None:
+    """The approved or published version a waiting ``row`` was put on top of, with nothing but waiting
+    versions in between; None when there is none. For a KPI it is the certified formula, which stays in use
+    until the waiting change is decided (D-198)."""
+    if row.get("status") not in WAITING:
+        return None
+    hist = {int(h["version"]): h for h in history(store, item_type, str(row[ITEM_TYPES[item_type].id_col]))}
+    v = int(row["version"]) - 1
+    while v in hist:
+        status = hist[v]["status"]
+        if status in (Status.APPROVED.value, Status.PUBLISHED.value):
+            return hist[v]
+        if status not in WAITING:
+            return None
+        v -= 1
+    return None
+
+
 def set_status(
     store: StateStore,
     item_type: str,

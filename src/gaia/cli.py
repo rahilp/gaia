@@ -125,7 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         required=True,
         metavar="NAME=VARIANT|SQL",
-        help="e.g. --kpi 'Gross revenue=v1' --kpi 'Net revenue=v2' (repeat to split)",
+        help="e.g. --kpi 'Gross revenue=v1' --kpi 'Net revenue=v2' (repeat to split). NAME=v1 certifies a "
+        "version Gaia found. NAME=SQL saves your own formula, which someone else then approves",
     )
     p.add_argument("--definition", action="append", default=[], metavar="NAME=TEXT")
     p.add_argument("--note")
@@ -782,6 +783,9 @@ def _semantics(g: Any, args: argparse.Namespace) -> int:
                 for r in rows
             ]
         )
+        for r in rows:
+            if r.get("status") in items.WAITING:
+                print(f"{r['name']}: your own formula, so someone else has to approve it (Review queue).")
     elif args.cmd == "kpi-list":
         for k in g.store.select("gaia_kpis", {"is_current": True}, order_by="kpi_id"):
             print(

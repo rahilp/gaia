@@ -572,6 +572,17 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
         a, b = int(rows["driving_rows"]), int(rows.get("target_rows") or 0)
         word = "Same" if a == b else f"{abs(a - b):,} {'fewer' if b < a else 'more'}"
         out.append(("Rows", f"{a:,}", f"{b:,}", chip(word, "hi" if rows.get("ok") else "lo")))
+        if left_out := int(rows.get("left_out_by_joins") or 0):
+            # an inner join someone approved leaves out the rows without a match: meant, so not a difference
+            by = " and ".join(str(x) for x in rows.get("left_out_by") or []) or "an approved join"
+            out.append(
+                (
+                    f"Left out by {e(by)}",
+                    f"{left_out:,} of {int(rows.get('main_rows') or 0):,}",
+                    "",
+                    chip("As approved", "hi"),
+                )
+            )
     rec = checks.get("reconciliation") or {}
     if k := rec.get("distinct_keys"):
         a, b = int(k["source"]), int(k["target"])
@@ -751,7 +762,8 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
                 ("Waiting for a choice", len(lib["candidates"])),
                 (
                     "Certified",
-                    sum(k["status"] in ("approved", "published", "drifted") for k in lib["kpis"]),
+                    sum(k["status"] in ("approved", "published", "drifted") for k in lib["kpis"])
+                    + len(lib.get("in_use") or []),
                 ),
             ]
             if found or did
@@ -972,7 +984,14 @@ def _official(
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     ss = st.session_state
-    live = [k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")]
+    # A KPI whose change is waiting keeps its certified version here: that one stays in use (D-198).
+    live = sorted(
+        [
+            *(k for k in lib["kpis"] if k["status"] in ("approved", "published", "drifted")),
+            *(lib.get("in_use") or []),
+        ],
+        key=lambda k: str(k["name"]).lower(),
+    )
     left, right = st.columns([2, 1], gap="medium")
     with left:
         if any(k["status"] in WAITING for k in lib["kpis"]):
@@ -1016,6 +1035,9 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
     word, cls = KPI_STATUS.get(str(k["status"]), (str(k["status"]).capitalize(), ""))
     if k.get("publish_error"):
         word, cls = "Couldn't publish", "lo"
+    waiting = bool(k.get("change_waiting"))
+    if waiting:
+        word, cls = "Change waiting", "mid"
     said = str(k.get("business_definition") or "").removeprefix(f"{k['name']}: ")
     with st.container(key=f"prow_kpi_{kid}"):
         row = st.container(
@@ -1033,9 +1055,15 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
             horizontal=True, vertical_alignment="center", width="content", key=f"small_kpi_{kid}"
         )
         bar.markdown(chip(word, cls), unsafe_allow_html=True, width="content")
-        if not m.read_only():
+        if waiting:
+            who = f" by {e(str(k['change_by']))}" if k.get("change_by") else ""
+            meta(f"A change{who} is waiting for review above. This version stays in use until it is decided.")
+        elif not m.read_only():
             with bar.popover("Edit"):
-                meta("Saving makes a new version and publishes it again.")
+                meta(
+                    "Saving makes a new version and publishes it again. If you change the calculation, "
+                    "someone else approves it first, and this one stays in use until then."
+                )
                 ui._kpi_form(m, k, "edit", "Save changes")
             with bar.popover("Retire"):
                 meta(e(ui.RETIRE_EFFECT["kpi"]))

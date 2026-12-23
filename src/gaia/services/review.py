@@ -14,7 +14,7 @@ from gaia.domain.config import Domain
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor, Approval, OnBehalf
-from gaia.services import access, business_rules, items, separation, sqlsafe
+from gaia.services import access, business_rules, items, separation, sqlread, sqlsafe
 from gaia.services import roles as role_grants
 from gaia.services.access import PermissionDenied
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
@@ -52,6 +52,33 @@ SQL_EDITS: dict[str, dict[str, str]] = {
 }
 # Where GAIA's own references may stand: the mapping code replaces them before the SQL runs.
 SQL_REFS: dict[str, tuple[str, ...]] = {"mapping": sqlsafe.MAPPING_REFS, "map_filter": sqlsafe.RULE_REFS}
+
+
+# What the app says after a save that was not an approval, because the person changed a KPI's formula (D-198).
+FORMULA_WAITS = "Saved. Because you changed the formula, someone else has to approve it."
+
+
+def same_formula(a: Any, b: Any) -> bool:
+    """Whether two KPI formulas read the same to Spark: spacing, comments and the case of names don't count."""
+    x, y = str(a or "").strip(), str(b or "").strip()
+    if x == y:
+        return True
+    try:
+        return bool(x and y) and sqlread.words(x) == sqlread.words(y)
+    except Exception:  # text that isn't SQL is only the same when it is the same text
+        return False
+
+
+def formula_author(store: StateStore, row: Row) -> str | None:
+    """The person who wrote the formula a KPI version holds: whoever proposed the first of the versions that
+    carry it, going back from this one. None when no person did (Gaia found it in use, a business rule
+    changed, someone edited the metric view). Reopening a KPI or editing its name doesn't make it yours."""
+    hist = {int(h["version"]): h for h in items.history(store, "kpi", str(row["kpi_id"]))}
+    first, v = row, int(row["version"]) - 1
+    while v in hist and same_formula(hist[v].get("expression_sql"), row.get("expression_sql")):
+        first, v = hist[v], v - 1
+    by = str(first.get("proposed_by") or "")
+    return by.removeprefix("user:") if by.startswith("user:") else None
 
 
 def checked_edits(item_type: str, edits: Row) -> Row:
@@ -274,15 +301,27 @@ class ReviewService:
                 entity_id=str(row["artifact_id"]),
                 what="this breaking change (you accepted its impact)",
             )
-        if item_type == "kpi" and not row.get("certified_at"):
+        # A KPI formula a person wrote is certified by someone else (D-135, D-198). Changing the formula here
+        # is not an approval: it is saved as that person's proposal, further down.
+        rewrites = (
+            item_type == "kpi"
+            and bool(edits)
+            and "expression_sql" in (edits or {})
+            and not same_formula((edits or {}).get("expression_sql"), row.get("expression_sql"))
+        )
+        by = str(row.get("proposed_by") or "")
+        if item_type == "kpi" and not rewrites and (not row.get("certified_at") or by.startswith("drift:")):
+            outside = by.startswith("drift:")  # the formula someone put in the metric view outside Gaia
             separation.second_person(
                 self.store,
                 actor,
-                {str(row.get("proposed_by") or "").removeprefix("user:")},
+                {by.removeprefix("drift:") if outside else formula_author(self.store, row)},
                 action="certify_kpi_same_person",
                 entity_type="kpi",
                 entity_id=str(row["kpi_id"]),
-                what="this KPI (you wrote it)",
+                what="this KPI (you changed it in the metric view)"
+                if outside
+                else "this KPI's formula (you wrote it)",
             )
         self._require(actor, row, item_type, action="approve")
         approval = self._approval(actor, row, item_type, "approve", on_behalf)
@@ -299,6 +338,10 @@ class ReviewService:
             if bad:
                 raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
             edits = checked_edits(item_type, edits)
+            if item_type == "map_join":
+                from gaia.services.mapping.joins import typed_edits
+
+                edits = typed_edits(row, edits)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
         if item_type == "map_join":
@@ -313,6 +356,13 @@ class ReviewService:
 
             if problem := code_problem(merged):
                 raise ValueError(problem)
+        if rewrites:
+            if by.startswith("drift:"):
+                raise ValueError(
+                    "This is a change someone made outside Gaia. Keep it or reject it as it is; after that "
+                    "the formula can be changed in the KPI library."
+                )
+            return self.propose_formula(row, actor, edits or {}, note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
@@ -355,6 +405,49 @@ class ReviewService:
         if self.on_approved:
             self.on_approved(item_type, result)
         return result
+
+    def propose_formula(self, row: Row, actor: Actor, values: Row, *, note: str | None = None) -> Row:
+        """Save a KPI formula a person wrote or changed as a version that waits for someone else (D-198).
+
+        Whoever may approve the KPI could rewrite its formula and certify it in the same step, from the review
+        page, the library or the command line: one person then signed off their own work on a number the
+        whole company uses. The version this one is put on stays the one in use (``items.standing_version``):
+        the metric view keeps it, and rejecting this one restores it."""
+        back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        owner = str(row.get("assigned_to") or row.get("owner") or "")
+        standing = items.standing_version(self.store, "kpi", row)
+        certified = row["status"] in (Status.APPROVED.value, Status.PUBLISHED.value) or standing is not None
+        # Someone who goes on changing their own waiting change still changes the certified formula, so that
+        # is the one their reviewer compares with, not their earlier try.
+        revising = standing is not None and str(row.get("proposed_by") or "") == f"user:{actor.name}"
+        was = str((standing if revising and standing is not None else row).get("expression_sql") or "")
+        new: Row = {
+            **row,
+            **values,
+            "status": back.value,
+            "proposed_by": f"user:{actor.name}",
+            "proposed_at": items.now(),
+            "certified_at": None,
+            "assigned_to": owner if owner and owner.lower() != actor.name.lower() else None,
+            "evidence_json": items.dumps(
+                [
+                    f"formula written by {actor.name}",
+                    f"formula before: {was}",
+                    *(["the certified formula stays in use until this one is approved"] if certified else []),
+                ]
+            ),
+            "rationale": "A person changed the formula, so someone else has to approve it.",
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": note,
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+            **items.existing(self.store, "gaia_kpis", {"certified_by": None, "publish_fix_json": None}),
+        }
+        return items.add_version(
+            self.store, "kpi", row, new, actor=actor.name, actor_type=ActorType.USER, action="propose_formula"
+        )
 
     def auto_approve(self, item_type: str, item_id: str, *, opinion: Row) -> Row:
         """Approve a draft without a person (D-187): Gaia is sure and a second model agrees. The caller checks
@@ -538,6 +631,17 @@ class ReviewService:
         edits = checked_edits(item_type, edits)
         if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
             raise ValueError(problem)
+        if item_type == "map_join":
+            from gaia.services.mapping.joins import approval_problem as join_problem
+            from gaia.services.mapping.joins import typed_edits
+
+            edits = typed_edits(row, edits)
+            if problem := join_problem({**row, **edits}):
+                raise ValueError(problem)
+        if item_type == "kpi" and not same_formula(
+            edits.get("expression_sql", row.get("expression_sql")), row.get("expression_sql")
+        ):
+            return self.propose_formula(row, actor, edits, note=note)  # someone else approves it (D-198)
         result = self._next_version(
             row,
             item_type,
@@ -630,6 +734,8 @@ class ReviewService:
         if status not in (Status.APPROVED, Status.PUBLISHED, Status.REJECTED):
             raise gone
         if status != Status.REJECTED and item_type not in UNDOABLE:
+            if int(row["version"]) != version:  # a rejection that put the approved version back
+                raise gone
             raise ValueError("This approval can't be undone. Retire the item instead.")
         self._require(actor, row, item_type, action="approve")
         from gaia.services.second_opinion import approved_by_gaia
@@ -696,35 +802,63 @@ class ReviewService:
 
     def _restore_after_reject(self, item_type: str, row: Row, actor: Actor) -> Row | None:
         """Rejecting a drift proposal, or a mapping Gaia changed to fix a failed check (D-165), means "keep the
-        approved value": re-approve the version before it."""
+        approved value": re-approve the version before it. Rejecting a KPI formula a person changed means the
+        same (D-198): the certified formula is approved again, or the proposal it was written over waits
+        again."""
         if int(row["version"]) < 2:
             return None
-        prev = [
-            h
-            for h in items.history(self.store, item_type, row[ITEM_TYPES[item_type].id_col])
-            if int(h["version"]) == int(row["version"]) - 1
-        ]
-        if not prev:
+        id_col = ITEM_TYPES[item_type].id_col
+        hist = {int(h["version"]): h for h in items.history(self.store, item_type, row[id_col])}
+        by = str(row.get("proposed_by") or "")
+        outside = by.startswith("drift:")
+        own_formula = item_type == "kpi" and by.startswith("user:") and not row.get("certified_at")
+        v = int(row["version"]) - 1
+        if item_type == "kpi" and (outside or own_formula):
+            # Waiting versions can stand between this one and the one it changes: the same person's earlier
+            # tries, and under an outside edit any change that was waiting when it was found.
+            while (
+                v in hist
+                and hist[v]["status"] in items.WAITING
+                and (outside or hist[v].get("proposed_by") == by)
+            ):
+                v -= 1
+        base = hist.get(v)
+        if base is None:
             return None
-        drift = prev[0]["status"] == Status.DRIFTED.value
-        code_fix = item_type == "mapping" and ":code_fix." in str(row.get("proposed_by") or "")
-        if not drift and not (code_fix and prev[0]["status"] == Status.APPROVED.value):
+        drift = base["status"] == Status.DRIFTED.value
+        code_fix = item_type == "mapping" and ":code_fix." in by
+        certified = item_type == "kpi" and base["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+        waits_again = own_formula and base["status"] in items.WAITING
+        if drift and not (own_formula and not outside):
+            note = "restored the approved value after drift"
+        elif code_fix and base["status"] == Status.APPROVED.value:
+            note = "kept the approved mapping: Gaia's change was rejected"
+        elif certified and (outside or own_formula):
+            note = (
+                "restored the approved value after drift"
+                if outside
+                else "kept the certified formula: the change was rejected"
+            )
+        elif waits_again:
+            note = f"back for review: {actor.name} rejected the change made on top of it"
+        else:
             return None
-        restore = dict(prev[0])
-        restore.update(
-            status=Status.APPROVED.value,
-            reviewer=actor.name,
-            reviewed_at=items.now(),
-            review_note="restored the approved value after drift"
-            if drift
-            else "kept the approved mapping: Gaia's change was rejected",
-            published_at=None,
-            published_hash=None,
-            publish_error=None,
-            proposed_by=f"user:{actor.name}",
-            proposed_at=items.now(),
-        )
-        current = items.get_current(self.store, item_type, row[ITEM_TYPES[item_type].id_col])
+        restore = dict(base)
+        if waits_again:
+            restore.update(reviewer=None, reviewed_at=None, review_note=note, publish_error=None)
+        else:
+            restore.update(
+                status=Status.APPROVED.value,
+                reviewer=actor.name,
+                reviewed_at=items.now(),
+                review_note=note,
+                published_at=None,
+                published_hash=None,
+                publish_error=None,
+            )
+            if not (own_formula and certified):  # a certified formula keeps who proposed it
+                restore.update(proposed_by=f"user:{actor.name}", proposed_at=items.now())
+        current = items.get_current(self.store, item_type, row[id_col])
         new = items.add_version(
             self.store,
             item_type,
@@ -732,9 +866,9 @@ class ReviewService:
             restore,
             actor=actor.name,
             actor_type=ActorType.USER,
-            action="restore_after_drift" if drift else "restore_after_reject",
+            action="restore_after_drift" if drift or outside else "restore_after_reject",
         )
-        if self.on_approved:
+        if self.on_approved and not waits_again:
             self.on_approved(item_type, new)
         return new
 

@@ -113,6 +113,7 @@ VERB = {
     "back_to_review": "Sent back to review:",
     "create": "Created",
     "define": "Wrote",
+    "propose_formula": "Changed the formula of",
     "update": "Changed",
     "edit": "Changed",
     "change": "Changed",

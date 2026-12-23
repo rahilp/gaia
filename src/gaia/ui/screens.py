@@ -1334,9 +1334,26 @@ FIELD_CHOICES: dict[str, list[str]] = {
     "pii": [p.value for p in PII],
     "rule_type": list(get_args(RuleType)),
     "severity": list(get_args(Severity)),
-    "join_type": ["left", "inner", "right", "full"],
+    "join_type": ["left", "inner"],  # what Gaia builds; "right" and "full" were written as inner until D-198
     "transform_type": list(get_args(TransformType)),
     "write_mode": ["view", "table", "merge"],
+}
+
+# A choice in plain words, where its name alone doesn't say what it does.
+CHOICE_WORDS: dict[str, dict[str, str]] = {
+    "join_type": {
+        "left": "Left: keep every row of the main table",
+        "inner": "Inner: only rows that have a match",
+    },
+}
+FIELD_HELP: dict[str, str] = {
+    "join_type": (
+        "Left keeps every row of the main table. A row with no match in the joined table gets blanks in the "
+        "columns from it. Inner keeps only rows that have a match, so the others are left out of the new "
+        "table. Gaia drafts left, so no row is left out without anyone deciding it. The main table is always "
+        "on the left because the target's key comes from it: to keep every row of the other table, make it "
+        "the main table."
+    ),
 }
 
 
@@ -1357,12 +1374,14 @@ def _field_editor(
         cur = "" if val is None else str(val)
         if k in FIELD_CHOICES:
             opts = FIELD_CHOICES[k] if cur in FIELD_CHOICES[k] or not cur else [cur, *FIELD_CHOICES[k]]
+            words = CHOICE_WORDS.get(k, {})
             new = st.selectbox(
                 label,
                 opts,
                 index=opts.index(cur) if cur in opts else 0,
                 key=f"{key}_{k}",
-                format_func=lambda v: v.replace("_", " ").capitalize(),
+                format_func=lambda v, words=words: words.get(v) or v.replace("_", " ").capitalize(),
+                help=FIELD_HELP.get(k),
             )
         elif k == "code" or k.endswith(("_sql", "_expr")):
             new = st.text_area(label, cur, key=f"{key}_{k}", height=160 if k == "code" else 80)
@@ -1439,13 +1458,20 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         with change:
             st.caption(
                 "Saving makes a new approved version and publishes it again. The old one stays in History."
+                + (
+                    " If you change the formula, someone else approves it first, and this one stays in use "
+                    "until then."
+                    if item_type == "kpi"
+                    else ""
+                )
             )
             edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
             note = st.text_input("Why the change", key=f"chg_note_{item_id}")
             if (
                 st.button("Save change", type="primary", disabled=not edits)
-                and _guard(m.change_item, item_type, item_id, edits, note or None) is not None
+                and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
             ):
+                _formula_waits(saved)
                 _run().clear()
                 st.rerun()
         with retire:
@@ -1888,6 +1914,27 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
                 _pack_button(m, item_type, item_id)
 
 
+def _waits(row: Any) -> bool:
+    """A save that wasn't an approval: the person changed a KPI's formula, so it waits for someone else."""
+    return isinstance(row, dict) and "kpi_id" in row and row.get("status") in WAITING
+
+
+def _formula_waits(row: Any) -> None:
+    """Say so after such a save, on the page that is drawn next (D-198)."""
+    from gaia.services.review import FORMULA_WAITS
+
+    if _waits(row):
+        st.toast(FORMULA_WAITS, icon=":material/hourglass_top:")
+
+
+def _approved_words(row: Any, changed: bool) -> str:
+    from gaia.services.review import FORMULA_WAITS
+
+    if _waits(row):
+        return FORMULA_WAITS
+    return "Approved with your changes." if changed else "Approved."
+
+
 def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None:
     """On to the next one: the next waiting item of this kind, or back to the list."""
     _recheck_due(item_type)
@@ -1959,29 +2006,40 @@ def _decide(
             width="stretch",
             disabled=on_behalf is False or inline is None,
         )
-        and _guard(
-            m.approve,
-            item_type,
-            item_id,
-            note=note or None,
-            edits=inline or None,
-            on_behalf=on_behalf or None,
+        and (
+            res := _guard(
+                m.approve,
+                item_type,
+                item_id,
+                note=note or None,
+                edits=inline or None,
+                on_behalf=on_behalf or None,
+            )
         )
         is not None
     ):
-        _after_decision(m, item_type, item_id, "Approved with your changes." if inline else "Approved.")
+        _after_decision(m, item_type, item_id, _approved_words(res, bool(inline)))
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place:
         with a.popover("Edit and approve"):
             edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+            if item_type == "kpi":
+                st.caption("If you change the formula, it is saved and someone else approves it.")
             if (
                 st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False)
-                and _guard(
-                    m.approve, item_type, item_id, note=note or None, edits=edits, on_behalf=on_behalf or None
+                and (
+                    res := _guard(
+                        m.approve,
+                        item_type,
+                        item_id,
+                        note=note or None,
+                        edits=edits,
+                        on_behalf=on_behalf or None,
+                    )
                 )
                 is not None
             ):
-                _after_decision(m, item_type, item_id, "Approved with your changes.")
+                _after_decision(m, item_type, item_id, _approved_words(res, True))
     with a.popover("Reject"):
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item") and _guard(m.reject, item_type, item_id, reason) is not None:
@@ -2128,6 +2186,43 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
                 st.error(_err(ex))
 
 
+def _join_choice_label(adv: dict[str, Any], t: str, imp: dict[str, Any]) -> str:
+    """One join type as a radio label: what it keeps, in plain words (labels render Markdown)."""
+    text = (adv.get("choices") or {}).get(t) or (
+        f"Left: keep all {int(imp.get('left_rows', 0)):,} rows"
+        if t == "left"
+        else f"Inner: keep the {int(imp.get('inner_join_rows', 0)):,} matched rows"
+    )
+    return shell._plain(text + (" (Gaia recommends this)" if adv.get("recommended") == t else ""))
+
+
+def _join_choices(adv: dict[str, Any], chosen: str) -> str:
+    """The join types a reviewer can pick, what each keeps, which one this join uses and which Gaia recommends."""
+    out = ["<div class='gaia-section'>Which rows stay</div><ul class='gaia-list'>"]
+    for t, text in (adv.get("choices") or {}).items():
+        name, _, rest = str(text).partition(": ")
+        tags = [
+            w
+            for w, on in (("this join", t == chosen), ("Gaia recommends it", t == adv.get("recommended")))
+            if on
+        ]
+        out.append(
+            f"<li><b>{html.escape(name)}</b>"
+            + (f" ({html.escape(', '.join(tags))})" if tags else "")
+            + f": {html.escape(rest)}</li>"
+        )
+    out.append("</ul>")
+    for k in ("why", "note", "other_table"):
+        if adv.get(k):
+            out.append(f"<div class='gaia-meta'>{html.escape(str(adv[k]))}</div>")
+    if chosen not in (adv.get("choices") or {}):
+        out.append(
+            f"<div class='gaia-meta'>This join is stored as a {html.escape(chosen or 'blank')} join, which Gaia "
+            "can't build. Choose left or inner.</div>"
+        )
+    return "".join(out)
+
+
 def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) -> None:
     """Row impact of a join, its fan-out fixes, and its type and filter."""
     imp = j["impact"]
@@ -2147,6 +2242,9 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
             )
             + "</div>"
         )
+    adv = j.get("advice") or {}
+    if adv and not j["fan_out"]:
+        st.html(_join_choices(adv, str(row.get("join_type") or "")))
     if len(j["keys"]) > 1:
         st.caption("Joined on " + " + ".join(str(k[0]) for k in j["keys"]) + " (a composite key).")
     if j["filter"]:
@@ -2196,16 +2294,14 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
             _guard(m.revise_join, join_id, fix=f.get("id", f["kind"]))
     with st.popover("Join type and filter"):
         jt = st.radio(
-            "Join type",
+            "Which rows stay",
             ["left", "inner"],
             index=0 if row.get("join_type") != "inner" else 1,
-            format_func=lambda t: (
-                f"Left: keep all {int(imp.get('left_rows', 0)):,} rows"
-                if t == "left"
-                else f"Inner: keep the {int(imp.get('inner_join_rows', 0)):,} matched rows"
-            ),
+            format_func=lambda t: _join_choice_label(adv, t, imp),
             key=f"jt_{join_id}",
         )
+        if adv:
+            st.caption(shell._plain(str(adv["why"])))
         flt = st.text_input(
             "Join filter (right-side rows to join)",
             j["filter"] or "",
@@ -4159,8 +4255,9 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
         note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
         saved = st.form_submit_button(button, type="primary")
-    if saved and _guard(m.fix_kpi, kid, sql, picked, definition, note) is not None:
-        if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+    if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note)) is not None:
+        _formula_waits(row)
+        if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB)
         _run().clear()
         st.rerun()
@@ -4224,7 +4321,8 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         _kpi_repair(m, k)
         fix, remove = st.tabs(["Change it yourself", "Remove from the library"])
         with fix:
-            _kpi_form(m, k, "fix", "Save and publish again")
+            st.caption("A calculation you change is approved by someone else before it publishes.")
+            _kpi_form(m, k, "fix", "Save")
         with remove:
             st.caption("It leaves the KPI library and stops blocking anything. Its candidate history stays.")
             reason = st.text_input("Why", key=f"wd_{kid}")

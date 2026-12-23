@@ -283,7 +283,8 @@ confidence, or **Only mine**.
 Nothing approved is final. Open an approved or published item:
 
 - **Change it**: edit the fields and save. Gaia keeps the old version as history, saves a new approved version
-  and publishes it again.
+  and publishes it again. A KPI's formula is the exception: a formula you change waits for someone else's
+  approval, and the old one stays in use until then.
 - **Retire it**: say why. Gaia stops using it: a retired meaning's column comment is cleared (unless someone
   changed it since), a retired rule stops running, and a retired KPI is removed from its metric view.
 - **Reopen**: a rejected or retired item goes back into the queue for a fresh decision.
@@ -341,6 +342,18 @@ and approve. **Details** has the other fixes, and the join type and filter, if y
 you reject isn't proposed again. If nothing works, the join stays blocked and says what Gaia tried. Joins that
 were already waiting when you updated have a **Fix it for me** button.
 
+**Which rows stay** is your choice on every join, and the generated code follows it:
+
+- **Left** keeps every row of the main table. A row with no match gets blanks in the columns that come from
+  the joined table.
+- **Inner** keeps only the main-table rows that have a match. The others are left out of the new table, and
+  the check on the generated code shows how many, marked **As approved**.
+
+Each join shows both with the rows they keep today and says which one Gaia recommends and why. Gaia drafts
+left, so that no row is left out without someone deciding it. There is no right or full join to pick: the main
+table is the one the target's key comes from, so to keep every row of the other table, make that table the main
+one.
+
 **Grain.** Gaia measures what one row of the main source table means ("one row per order number and line
 number") and compares it with the target ("one row per order"). If the target is coarser, code generation
 stops and Gaia proposes an **aggregation**: group by the target's key, keep columns that never change within a
@@ -350,7 +363,9 @@ key, sum amounts and quantities, count rows for counts. Approve it in **Review**
 with how many rows it leaves out. Add your own with **Add a row filter**: say which rows to leave out in
 plain words, and Gaia writes the condition, measures it and sends it for review. **Write the SQL myself** takes
 a condition for the rows to keep, or a business rule such as `RULE('active-member')`. Only
-approved filters go into the code.
+approved filters go into the code. A filter on a joined table narrows that table before the join. It doesn't
+take rows out of the main table: with a left join, a member whose claims the filter all leaves out stays in the
+list, with blanks. Choose an inner join if those rows should go.
 
 **Two or more systems.** When several source systems each hold the whole entity (two ERPs both hold
 customers), Gaia builds one branch per system, each with its own mappings, joins and filters, and stacks
@@ -488,7 +503,14 @@ fix yet, press **Fix it for me**; if Gaia can't find one, it says what it needs 
 
 To change a certified KPI, open the **Library** step and click **Edit** on its card. Saving makes a new version,
 publishes it again, and updates the metric view in the catalog. Don't edit metric views in Databricks: Gaia
-flags those changes for review.
+flags those changes for review, and the person who made the edit can't be the one who keeps it.
+
+**A formula you change is approved by someone else.** If you change a KPI's calculation, from Edit in the
+library, from Edit and approve or Change on its review page, or after a failed publish, Gaia saves it as your
+proposal and it waits in the review queue for another person who may approve on that table. Until they decide,
+the certified formula stays in the metric view and the library shows the KPI with **Change waiting**. If they
+reject your change, the certified formula simply stays. The meaning, the breakdown columns and Gaia's own fix
+for a failed publish are still saved in one step.
 
 ## Governance
 
