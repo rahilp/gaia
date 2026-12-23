@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import html
 from typing import TYPE_CHECKING, Any
 
@@ -142,62 +143,122 @@ def _log_once(m: AppModel) -> None:
 STEP_ICON = {True: "check", False: "schedule"}
 
 
-def finish_setup(m: Any) -> None:
-    """Gaia's own tables aren't there yet."""
+WATCH_SECONDS = 5
+STARTED_HERE = dt.timedelta(minutes=10)  # how long a run nobody can look up is taken to be going
+
+
+def not_ready(m: Any) -> None:
+    """Gaia's own tables aren't there: first setup, or a demo reset that is putting them back (D-195)."""
+    now = _under_way(m)
+    (resetting if now["what"] == "reset" else finish_setup)(m, now)
+
+
+def _under_way(m: Any) -> dict[str, Any]:
+    now = m.setup_state()
+    if now["state"] == "running" or "entry_run" not in st.session_state:
+        return now
+    job, run, at = st.session_state["entry_run"]
+    if job != now["job"] or run == now.get("run_id"):
+        return now
+    if dt.datetime.now(dt.UTC) - at > STARTED_HERE:
+        return now
+    # started here a moment ago: the platform's list of runs doesn't show it yet, or can't be read
+    return {"what": now["what"], "job": job, "state": "running", "started_at": at}
+
+
+def _watch(m: Any, now: dict[str, Any], text: str) -> None:
+    """Follow the job and open Gaia when it is over. While it runs only the job is asked, not the warehouse."""
+    began = now.get("started_at")
+
+    @st.fragment(run_every=WATCH_SECONDS)
+    def look() -> None:
+        if not m.job_busy(now["job"]) and (m.setup_done() or _under_way(m)["state"] != "running"):
+            ui._run().clear()
+            st.rerun()
+        so_far = ""
+        if began is not None:
+            minutes = int((dt.datetime.now(dt.UTC) - began).total_seconds() // 60)
+            so_far = f" Started {minutes} min ago." if minutes else " Started just now."
+        with st.container(key="entry_watch"):
+            st.info(f"{text}{so_far}", icon=":material/progress_activity:")
+            meta("You don't need to reload. Gaia opens here by itself when it's done.")
+
+    look()
+
+
+def _started(job: str, run: str) -> None:
+    st.session_state["entry_run"] = (job, run, dt.datetime.now(dt.UTC))
+
+
+def _steps(steps: list[tuple[bool, str, str]]) -> None:
+    st.markdown(
+        '<ul class="entry-steps">'
+        + "".join(
+            f'<li><span class="gmi {"ok" if ok else ""}" aria-hidden="true">{STEP_ICON[ok]}</span>'
+            f"<span>{e(name)}</span><small>{e(state)}</small></li>"
+            for ok, name, state in steps
+        )
+        + "</ul>",
+        unsafe_allow_html=True,
+    )
+
+
+def finish_setup(m: Any, now: dict[str, Any]) -> None:
+    """Gaia's own tables were never made."""
     with _card(
         "Finish setting up Gaia",
         "Gaia needs a few tables of its own to keep drafts and decisions. This takes a few minutes and does not "
         "touch your data.",
     ):
-        catalog = m.g.cfg.state.catalog
-        started = bool(st.session_state.get("setup_run"))
-        steps = [
-            (True, "Connected to the workspace" if m.g.cfg.adapter == "databricks" else "Connected", "Done"),
-            (bool(catalog), "Catalog chosen", catalog or "Not yet"),
-            (False, "Create Gaia's own tables", "Running" if started else "Next"),
-        ]
-        st.markdown(
-            '<ul class="entry-steps">'
-            + "".join(
-                f'<li><span class="gmi {"ok" if ok else ""}" aria-hidden="true">{STEP_ICON[ok]}</span>'
-                f"<span>{e(name)}</span><small>{e(state)}</small></li>"
-                for ok, name, state in steps
-            )
-            + "</ul>",
-            unsafe_allow_html=True,
+        catalog, state = m.g.cfg.state.catalog, now["state"]
+        _steps(
+            [
+                (
+                    True,
+                    "Connected to the workspace" if m.g.cfg.adapter == "databricks" else "Connected",
+                    "Done",
+                ),
+                (bool(catalog), "Catalog chosen", catalog or "Not yet"),
+                (
+                    False,
+                    "Create Gaia's own tables",
+                    {"running": "Running", "failed": "Didn't finish"}.get(state, "Next"),
+                ),
+            ]
         )
+        if state == "running":
+            _watch(m, now, "Setup is running. It usually takes 2 to 3 minutes.")
+            return
+        if state == "failed":
+            st.error(f"Setup didn't finish. {ui._err(str(now.get('detail') or ''))}")
         if not m.can_finish_setup():
             st.info("Ask your Gaia admin to finish setup.")
             return
-        if started:
-            st.info("Setup is running. This takes a few minutes; reload when it's done.")
         if st.button(
-            "Run it again" if started else "Finish setup",
-            type="secondary" if started else "primary",
+            "Try again" if state == "failed" else "Finish setup",
+            type="primary",
             key="finish_setup",
             width="stretch",
-        ):
-            run = ui._guard(m.finish_setup)
-            if run:
-                st.session_state["setup_run"] = run
-                st.rerun()
+        ) and (run := ui._guard(m.finish_setup)):
+            _started(now["job"], run)
+            st.rerun()
 
 
-RESET_SLOW = 20  # minutes after which a reset has most likely stopped
-
-
-def resetting(m: Any, minutes: float) -> None:
+def resetting(m: Any, now: dict[str, Any]) -> None:
     """The demo is being started over: Gaia's own tables are gone and not back yet (D-195)."""
-    with _card("The demo is being reset", "Gaia is making its own tables again. This takes a few minutes."):
-        if minutes < RESET_SLOW:
-            st.info("Reload this page in a few minutes.")
-        elif not m.can_finish_setup():
-            st.info("It's taking longer than it should. Ask your Gaia admin to continue the reset.")
-        else:
-            st.info("It's taking longer than it should, so it may have stopped halfway.")
-        if m.can_finish_setup() and minutes >= RESET_SLOW:
-            go = st.button("Continue the reset", type="primary", key="continue_reset", width="stretch")
-            if go and ui._guard(m.continue_demo_reset):
-                st.success("Started. Reload this page in a few minutes.")
-        elif st.button("Reload", key="reset_reload", width="stretch"):
+    with _card(
+        "The demo is being reset",
+        "The demo data is new. Now Gaia is making its own tables again, and then you set it up from the start.",
+    ):
+        if now["state"] == "running":
+            _watch(m, now, "The reset is running. It usually takes about 9 minutes in all.")
+            return
+        st.error(f"The reset stopped before it was done. {ui._err(str(now.get('detail') or ''))}")
+        if not m.can_finish_setup():
+            st.info("Ask your Gaia admin to continue it.")
+            return
+        if st.button("Continue the reset", type="primary", key="continue_reset", width="stretch") and (
+            run := ui._guard(m.continue_demo_reset)
+        ):
+            _started(now["job"], run)
             st.rerun()

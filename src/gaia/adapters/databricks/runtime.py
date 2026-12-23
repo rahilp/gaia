@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -167,6 +168,28 @@ class DatabricksRuntime:
             if str(getattr(state, "value", state) or "").upper() in WAITING_STATES:
                 return True
         return False
+
+    def last_run(self, job_name: str) -> dict[str, Any] | None:
+        """The job's run that is going now, or else its newest, whoever started it: ``run_status`` with its run id
+        and start time. None when it never ran, or can't be read for certain."""
+        try:
+            job_id = self._job_id(job_name, strict=True)
+            if job_id is None:
+                return None
+            # a run asked for while another was going is newer, but skipped
+            run = next(iter(self.w.jobs.list_runs(job_id=job_id, active_only=True)), None) or next(
+                iter(self.w.jobs.list_runs(job_id=job_id, limit=1)), None
+            )
+        except Exception as e:  # the caller falls back to what it can see itself
+            log.warning("couldn't read the runs of %s: %s", job_name, e)
+            return None
+        if run is None or run.run_id is None:
+            return None
+        status = self.run_status(str(run.run_id))
+        if status is None:
+            return None
+        began = datetime.fromtimestamp(run.start_time / 1000, UTC) if run.start_time else None
+        return {"run_id": str(run.run_id), "started_at": began, **status}
 
     def cancel_job(self, job_name: str) -> int | None:
         """Cancel every active run of a job, scheduled or started from the app. Returns how many, or None

@@ -64,6 +64,18 @@ def test_finish_setup_before_any_table_exists(gaia_local) -> None:
         admin.finish_setup()
 
 
+def test_setup_is_not_started_twice(gaia_local) -> None:
+    g = gaia_local
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    g.runtime.runs["gaia-core-setup"] = {"run_id": "7", "state": "running"}
+    assert admin.setup_state()["state"] == "running" and admin.job_busy("gaia-core-setup")
+    with pytest.raises(ValueError, match="already running"):
+        admin.finish_setup()
+    g.runtime.runs["gaia-core-setup"] = {"run_id": "7", "state": "failed", "detail": "no compute"}
+    assert admin.setup_state()["state"] == "failed"
+    assert admin.finish_setup()
+
+
 def test_an_admin_of_some_tables_cannot_finish_setup(cfg, demo_data) -> None:
     # Before the roles table exists gaia.yaml is all there is to go by, and setup reaches every table.
     some = RoleGrant(principal="crm-admins@crunchyfit.example", role="admin", scope="gaia_demo.crm.*")
