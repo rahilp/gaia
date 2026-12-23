@@ -8,6 +8,7 @@ Locally (the demo) there is no sign-in, so the sidebar picks who to act as; thos
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from collections.abc import Mapping
@@ -53,14 +54,24 @@ def config_from_env() -> GaiaConfig:
 def build_app_gaia(cfg: GaiaConfig) -> Gaia:
     if cfg.adapter == "local":
         from gaia.factory import build_local
+        from gaia.services.snapshot import SnapshotStore
 
         data = os.environ.get("GAIA_DATA_DIR")
         if not data:
             raise SystemExit("GAIA_DATA_DIR is required for the local adapter (gaia ... app sets it)")
-        return build_local(cfg, data, os.environ.get("GAIA_STATE", ".gaia/state.db"))
+        g = build_local(cfg, data, os.environ.get("GAIA_STATE", ".gaia/state.db"))
+        g.store = SnapshotStore(g.store)  # the same reads as on Databricks, so the demo shows what it shows
+        return g
     from gaia.factory import build_databricks
+    from gaia.services.snapshot import SnapshotStore
 
-    return build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
+    g = build_databricks(cfg)  # no Spark in the app: a SQL warehouse as the app's service principal
+    with contextlib.suppress(
+        Exception
+    ):  # before setup, or no permission: each table is looked up when needed
+        g.store.look_up_tables()  # type: ignore[attr-defined]
+    g.store = SnapshotStore(g.store)  # a page reads each thing once, side by side (D-204)
+    return g
 
 
 def behind_apps_proxy() -> bool:

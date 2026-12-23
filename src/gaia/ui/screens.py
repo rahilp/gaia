@@ -27,9 +27,10 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
 from gaia.domain.scrub import plain_error
+from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui import brand, redraw, shell
+from gaia.ui import brand, first_reads, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
 from gaia.ui.session import (
@@ -559,7 +560,7 @@ def _get_started(m: Any) -> None:
 
 
 def home() -> None:
-    from gaia.ui.intent import goal_page, intent_panel
+    from gaia.ui.intent import goal_page
 
     m = _model()
     if goal_page(m):
@@ -572,9 +573,18 @@ def home() -> None:
             )
     with contextlib.suppress(Exception):  # never breaks Home
         _get_started(m)
-    started: list[str] = []
+    started = _just_started()
+    _home(m, started)
+    # Looking for the next job to start asks as much as the page itself, so the page is drawn first (D-204)
     with contextlib.suppress(Exception):  # never breaks Home
-        started = _start_due(m)
+        st.session_state["_due_started"] = _start_due(m)
+    if st.session_state.get("_due_started"):
+        st.rerun()
+
+
+def _home(m: AppModel, started: list[str]) -> None:
+    from gaia.ui.intent import intent_panel
+
     c = m.command()
     todo = [t for t in m.needs_you(c) if not _pages() or t["screen"] in _pages()]
     if not todo and c["columns_approved"] and not started and not c["running"]:
@@ -712,7 +722,12 @@ def _start_due(m: AppModel) -> list[str]:
     if now - float(st.session_state.get("_due_at", -1e9)) < 60:
         return []
     st.session_state["_due_at"] = now
-    started = m.start_due_drafts()
+    return m.start_due_drafts()
+
+
+def _just_started() -> list[str]:
+    """The jobs Gaia started when Home was last drawn, said once."""
+    started: list[str] = st.session_state.pop("_due_started", None) or []
     for job in started:
         st.toast(f"Gaia started: {JOB_TITLES.get(job, job)}", icon=":material/auto_awesome:")
     return started
@@ -5164,12 +5179,18 @@ def page_config() -> dict[str, Any]:
 
 
 def main() -> None:
-    from gaia.ui import entry
     from gaia.ui.theme import CSS, brand_css, busy_css, command_css, review_css
 
     st.set_page_config(**page_config())
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
+    with snapshot.page(_gaia().store, "frame", usual=first_reads.frame):  # D-204
+        _main()
+
+
+def _main() -> None:
+    from gaia.ui import entry
+
     try:
         m = _model()
     except PermissionError as e:  # no signed-in user
@@ -5240,6 +5261,8 @@ def _page(m: AppModel) -> None:
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)
+    usual = (lambda: first_reads.home(m.installed())) if page.title == "Home" else tuple
+    snapshot.ahead(m.g.store, page.title, m.actor.name, usual=usual)
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
 

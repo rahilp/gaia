@@ -547,6 +547,17 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
 - Review digests go to `databricks.notify_webhook` after each proposing job. A failed send is logged and
   never fails the job.
 
+## When the app is slow to open (D-204)
+
+Home needs about 50 small reads of Gaia's own tables. They run side by side, so with the warehouse awake Home takes
+a few seconds. In this order:
+
+1. **The warehouse had stopped.** The first statement waits for it to start. **SQL Warehouses → Monitoring** shows
+   starts. A longer auto stop keeps it awake between visits and costs compute for as long as it is awake.
+2. **The app had stopped or was just deployed.** The first person to open it also waits for it to connect.
+3. **Statements queue.** In **Query History**, filter on the app's service principal. The app sends up to 8 at once
+   and the smallest warehouse runs 10, so a warehouse shared with heavy work needs a larger size or its own.
+
 ## Goal box browser check (after each app deploy)
 
 1. On Home, type `@` in the goal box: the list opens, grouped by kind. Type part of a table name: it filters.

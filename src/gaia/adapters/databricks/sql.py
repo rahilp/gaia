@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import re
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -171,8 +172,26 @@ class SparkRunner:
         return _affected(self.query(sql, params))
 
 
+# Statements the app runs side by side (D-204). The smallest warehouse takes ten before it queues them.
+MAX_CONNECTIONS = 8
+IDLE_S = 900.0  # a connection unused this long is replaced: Databricks may have ended its session
+_SESSION_GONE = re.compile(
+    r"session\s*(handle|id)?\b.{0,80}\b(invalid|closed|expired|not found)|"
+    r"invalid\s*session|INVALID_HANDLE|SESSION_(NOT_FOUND|CLOSED|EXPIRED)",
+    re.I,
+)
+
+
+def _close(conn: Any) -> None:
+    with contextlib.suppress(Exception):  # it may be gone already
+        conn.close()
+
+
 class WarehouseRunner:
-    """Runs SQL on a SQL warehouse. ``access_token`` is the signed-in user's token in the app, if set."""
+    """Runs SQL on a SQL warehouse. ``access_token`` is the signed-in user's token in the app, if set.
+
+    A connection runs one statement at a time, so there are up to ``max_connections``, opened when they are
+    needed. The one used last is used first: code that runs one statement after another stays on one session."""
 
     def __init__(
         self,
@@ -180,47 +199,79 @@ class WarehouseRunner:
         http_path: str,
         access_token: str | None = None,
         connect: Any | None = None,
+        max_connections: int = MAX_CONNECTIONS,
     ) -> None:
         self.server_hostname = server_hostname.removeprefix("https://").rstrip("/")
         self.http_path = http_path
         self.access_token = access_token
         self._connect = connect
-        self._conn: Any = None
-        self._lock = threading.RLock()
+        self.max_connections = max(1, max_connections)
+        self._idle: list[tuple[float, Any]] = []  # when it was last used, and the connection
+        self._room = threading.BoundedSemaphore(self.max_connections)
+        self._lock = threading.Lock()  # for _idle only: never held while a statement runs
         self._replaces: bool | None = None  # whether this warehouse replaces ${...}; asked when first needed
 
     def _connection(self) -> Any:
-        if self._conn is None:
-            connect = self._connect
-            if connect is None:
-                from databricks import sql as dbsql
+        """A new connection, its session in UTC, so stored and shown times are UTC (D-149)."""
+        connect = self._connect
+        if connect is None:
+            from databricks import sql as dbsql
 
-                connect = dbsql.connect
-            kwargs: dict[str, Any] = {"server_hostname": self.server_hostname, "http_path": self.http_path}
-            if self.access_token:
-                kwargs["access_token"] = self.access_token
-            else:
-                from databricks.sdk.core import Config
+            connect = dbsql.connect
+        kwargs: dict[str, Any] = {"server_hostname": self.server_hostname, "http_path": self.http_path}
+        if self.access_token:
+            kwargs["access_token"] = self.access_token
+        else:
+            from databricks.sdk.core import Config
 
-                cfg = Config()  # the app's or job's own identity (service principal)
-                kwargs["credentials_provider"] = lambda: cfg.authenticate
-            conn = connect(**kwargs)
-            with conn.cursor() as cur:  # every session in UTC, so stored and shown times are UTC (D-149)
-                cur.execute("SET TIME ZONE 'UTC'", None)
-            self._conn = conn
-        return self._conn
+            cfg = Config()  # the app's or job's own identity (service principal)
+            kwargs["credentials_provider"] = lambda: cfg.authenticate
+        conn = connect(**kwargs)
+        with conn.cursor() as cur:
+            cur.execute("SET TIME ZONE 'UTC'", None)
+        return conn
+
+    @contextlib.contextmanager
+    def _borrowed(self) -> Iterator[Any]:
+        """A connection nobody else uses meanwhile; waits when all are busy."""
+        with self._room:
+            with self._lock:
+                at, conn = self._idle.pop() if self._idle else (0.0, None)
+            if conn is not None and time.monotonic() - at > IDLE_S:
+                _close(conn)
+                conn = None
+            if conn is None:
+                conn = self._connection()
+            try:
+                yield conn
+            except Exception as e:
+                if _SESSION_GONE.search(str(e)):
+                    _close(conn)
+                    conn = None
+                raise
+            finally:
+                if conn is not None:
+                    with self._lock:
+                        self._idle.append((time.monotonic(), conn))
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
-        with self._lock:
-            if "${" in sql:  # a serverless warehouse leaves ${...} alone; another kind is asked once
-                if self._replaces is None:
-                    self._replaces = _replaced(self._run(_PROBE, None))
-                if self._replaces:
-                    raise SubstitutionRefused()
-            return self._run(sql, params)
+        if "${" in sql:  # a serverless warehouse leaves ${...} alone; another kind is asked once
+            if self._replaces is None:
+                self._replaces = _replaced(self._run(_PROBE, None))
+            if self._replaces:
+                raise SubstitutionRefused()
+        return self._run(sql, params)
 
     def _run(self, sql: str, params: Mapping[str, Any] | None) -> list[Row]:
-        with self._connection().cursor() as cur:
+        try:
+            return self._run_once(sql, params)
+        except Exception as e:
+            if not _SESSION_GONE.search(str(e)):
+                raise
+        return self._run_once(sql, params)  # the session had ended, so nothing ran: once more on another
+
+    def _run_once(self, sql: str, params: Mapping[str, Any] | None) -> list[Row]:
+        with self._borrowed() as conn, conn.cursor() as cur:
             cur.execute(sql, dict(params) if params else None)
             if cur.description is None:
                 return []
@@ -233,6 +284,7 @@ class WarehouseRunner:
         return _affected(self.query(sql, params))
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            conns, self._idle = self._idle, []
+        for _, conn in conns:
+            _close(conn)
