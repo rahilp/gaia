@@ -390,6 +390,16 @@ def test_a_long_list_of_changed_items_is_cut_short(g, monkeypatch) -> None:
         ("", None, False),
         ("2026-01-01", "2026-01-01", True),
         (5, "5", True),
+        (500, "500.0", True),  # a number typed into a DOUBLE column
+        ("500", 500.0, True),
+        ("500", 501.0, False),
+        ("abc", 5, False),
+        # a time typed as a date, or logged as Python prints it, comes back from a TIMESTAMP column as ISO
+        ("2026-01-01", "2026-01-01T00:00:00Z", True),
+        ("2026-01-01 00:00:00+00:00", "2026-01-01T00:00:00.000000Z", True),
+        ("2026-01-01 02:00:00+02:00", "2026-01-01T00:00:00Z", True),
+        ("2026-01-01", "2026-01-02T00:00:00Z", False),
+        ("SUM(a)", "SUM(b)", False),
     ],
 )
 def test_a_stored_value_is_the_logged_one_whatever_shape_the_store_gives_it(logged, stored, same) -> None:

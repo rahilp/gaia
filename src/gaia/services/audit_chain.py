@@ -18,7 +18,7 @@ import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
@@ -726,16 +726,39 @@ def _truth(v: Any) -> Any:
     return {"1": True, "0": False, "true": True, "false": False}.get(str(v).strip().lower(), v)
 
 
+def _number(v: Any) -> float | None:
+    if isinstance(v, bool):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _instant(v: Any) -> datetime | None:
+    try:
+        t = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
 def _same_value(logged: Any, stored: Any) -> bool:
-    """Whether a value read from an item table is the one an audit row recorded. Stores hand back flags as
-    0/1 or true/false and numbers as int or float; anything else is compared as text."""
+    """Whether a value read from an item table is the one an audit row recorded. A store hands back a flag
+    as 0/1 or true/false, a number as an int, a float or text, and a time in its own spelling (a rule's
+    ``effective_from`` typed as 2026-01-01 comes back from a TIMESTAMP column as 2026-01-01T00:00:00Z).
+    Anything else is compared as text."""
     if logged is None or stored is None:
         return logged is None and stored is None
     if isinstance(logged, bool) or isinstance(stored, bool):
         return bool(_truth(logged) == _truth(stored))
-    if isinstance(logged, int | float) and isinstance(stored, int | float):
-        return float(logged) == float(stored)
-    return str(logged) == str(stored)
+    if str(logged) == str(stored):
+        return True
+    if isinstance(logged, int | float) or isinstance(stored, int | float):
+        a, b = _number(logged), _number(stored)
+        return a is not None and a == b
+    x, y = _instant(logged), _instant(stored)
+    return x is not None and x == y
 
 
 def _compared(column: str, logged: Any) -> bool:
