@@ -13,7 +13,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from gaia.domain.enums import ActorType
 from gaia.domain.scrub import scrub_error
@@ -123,11 +125,47 @@ def words(s: dict[str, Any]) -> str:
     return f"{every}, {d['hh']:02d}:{d['mm']:02d} {s.get('timezone') or 'UTC'}"
 
 
+_DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+
+
+def next_run(s: dict[str, Any] | None, now: datetime | None = None) -> datetime | None:
+    """When a schedule next starts its job. None when it is paused, runs every few minutes (nobody waits for
+    those) or is a custom expression GAIA doesn't work out."""
+    if not s or s.get("paused") or not s.get("cron"):
+        return None
+    d = describe(s["cron"])
+    try:
+        zone = ZoneInfo(str(s.get("timezone") or "UTC"))
+    except (KeyError, ValueError, OSError):  # a zone this machine doesn't know
+        return None
+    here = (now or datetime.now(UTC)).astimezone(zone)
+    if d["kind"] == "hourly":  # Quartz counts */n from midnight
+        hours = range(0, 24, d["every"])
+    elif d["kind"] in ("daily", "weekly"):
+        hours = range(d["hh"], d["hh"] + 1)
+    else:
+        return None
+    for ahead in range(8):
+        day = here.date() + timedelta(days=ahead)
+        if d["kind"] == "weekly" and _DAYS[day.weekday()] != d["day"]:
+            continue
+        for hh in hours:
+            at = datetime(day.year, day.month, day.day, hh, d["mm"], tzinfo=zone)
+            if at > here:
+                return at.astimezone(UTC)
+    return None
+
+
 def times(g: Gaia) -> dict[str, str]:
     """Scheduled job -> when it runs, from what's deployed and saved. A job that can't be read says only that
     it has a schedule."""
+    return {job: words(s) if s else "On its own schedule" for job, s in plans(g).items()}
+
+
+def plans(g: Gaia) -> dict[str, dict[str, Any] | None]:
+    """Scheduled job of an installed module -> its schedule; None when it can't be read."""
     get = getattr(g.runtime, "job_schedule", None)
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, Any] | None] = {}
     installed = _installed(g)
     for job, (module, _kind) in SCHEDULED.items():
         if module not in installed:
@@ -138,7 +176,7 @@ def times(g: Gaia) -> dict[str, str]:
                 deployed = get(job)
             except Exception as e:  # the app may not be allowed to read the job
                 log.info("couldn't read the schedule of %s: %s", job, scrub_error(e, 200))
-        out[job] = words(wanted(g, job, deployed, installed)) if deployed else "On its own schedule"
+        out[job] = wanted(g, job, deployed, installed) if deployed else None
     return out
 
 

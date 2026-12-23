@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.ui import redraw
+from gaia.ui import desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -216,7 +216,9 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             "Gaia looks for personal data that everyone can read, groups that are too broad, and tables with the "
             "wrong owner. It proposes a fix for each and changes nothing itself.",
             "Check who can see data",
-            f"Proposals go to {who} in Review changes." if who else "Proposals land in Review changes.",
+            f"Proposals go to {who} in Review changes."
+            if who
+            else "You'll find the suggestions under Review changes.",
             allowed=m.can_approve_access(),
         )
     waiting = gov["waiting"]
@@ -281,8 +283,10 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
             f"{'it' if n == 1 else 'them'} in a few minutes.",
             "notestrip",
         )
-        if bar.button("Apply now", key="wiz_gaia-gov-apply"):
+        if job_status.button(m, "gaia-gov-apply", "Apply now", key="wiz_gaia-gov-apply", where=bar):
             ui._start(m, "gaia-gov-apply", "Apply approved changes")
+        job_status.busy_note(job_status.state(m, "gaia-gov-apply"))
+        job_status.watch(m, {"gaia-gov-apply": None})
     if outside:
         with st.container(key="panel_rows_outside"):
             panel_head("outside", "Changed outside Gaia")
@@ -426,7 +430,7 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             "Gaia turns approved mappings into pipeline code, one pipeline for each subject area. Approved quality "
             "rules become checks on every load.",
             "Draft pipelines now",
-            "Code lands in Review code. Nothing is deployed.",
+            "You'll find the code under Review code. Nothing is deployed yet.",
         )
     waiting = m.last_stats("gaia-pipe-draft").get("waiting") or {}
     if pls:
@@ -475,10 +479,12 @@ def _sources(m: AppModel, d: dict[str, Any], pid: str) -> None:
         if (
             len(sure) > 1
             and m.can_run_jobs()
-            and head.button(f"Approve the {len(sure)} sure ones", key="psrc_all")
-            and ui._bulk_with_progress(m, "pipeline_source", [str(r["source_id"]) for r in sure]) is not None
+            and head.button(
+                f"Approve the {len(sure)} sure ones", key="psrc_all", disabled=desk.going(m, "approve_psrc")
+            )
         ):
-            refresh()
+            ui._approve_many(m, "psrc", {"pipeline_source": [str(r["source_id"]) for r in sure]}, {})
+        desk.show(m, "approve_psrc", lambda _: refresh())
         with st.container(key="thead_psrc"):
             st.markdown(
                 '<div class="rowk"><div>Source</div><div>How it arrives</div><div>Lands in</div><div></div></div>',

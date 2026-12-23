@@ -134,7 +134,7 @@ export default function (component) {
     if (!hits.length) {
       const e = document.createElement("div");
       e.className = "gs-empty";
-      e.textContent = "Nothing in scope matches “" + typed() + "”.";
+      e.textContent = "Nothing matches “" + typed() + "” in the tables Gaia reads.";
       list.append(e);
     }
     box._active = Math.min(box._active, Math.max(hits.length - 1, 0));
@@ -238,7 +238,7 @@ def _plain(find: Any, key: str) -> str | None:
     hits: list[Hit] = find(query)
     with st.container(border=True, key=f"{key}_list"):
         if not hits:
-            st.caption("Nothing in scope matches.")
+            st.caption("Nothing matches in the tables Gaia reads.")
         for i, h in enumerate(hits):
             where = f" · {h.sub}" if h.sub else ""
             if st.button(

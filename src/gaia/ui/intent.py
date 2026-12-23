@@ -181,11 +181,14 @@ def _no_tables(m: AppModel) -> None:
     if not m.g.cfg.scope.include:
         st.caption("Nothing to plan yet. An admin chooses which schemas Gaia covers in Settings → Tables.")
         return
-    running = {str(r["job"]) for r in m.running_jobs()}
-    if running & {"gaia-core-discover", "gaia-core-profile"}:
+    from gaia.ui import job_status
+    from gaia.ui import screens as ui
+
+    if job_status.state(m, "gaia-core-discover").busy:
         st.caption(
-            "Gaia is finding your tables now. This takes a few minutes; refresh the page when it's done."
+            "Gaia is finding your tables now. This takes a few minutes, and the page updates by itself."
         )
+        job_status.watch(m, {"gaia-core-discover": None})
         return
     st.caption(
         "Gaia hasn't found your tables yet. Find and describe tables runs every night; "
@@ -195,15 +198,8 @@ def _no_tables(m: AppModel) -> None:
             else "an engineer or admin can start it now."
         )
     )
-    if m.can_run_jobs() and st.button(
-        "Find and describe tables", type="primary", icon=":material/play_arrow:"
-    ):
-        with st.spinner("Starting…"):
-            started = m.start_job("gaia-core-discover")
-        if started:
-            st.toast("Started. Refresh in a few minutes.")
-        else:
-            st.error("Couldn't start it: the job isn't deployed, or the app isn't allowed to run it.")
+    if m.can_run_jobs():
+        ui._job_step(m, "gaia-core-discover", "Find and describe tables")
 
 
 def _saved_goals(m: AppModel, cat: Catalog) -> None:
@@ -324,7 +320,7 @@ def _reading(goal: Goal) -> None:
             st.caption(f"Gaia ignored {n} thing{'s' if n != 1 else ''} it could not find.")
         if goal.out_of_scope:
             st.caption(
-                "Not in scope yet: "
+                "Gaia doesn't read these yet: "
                 + ", ".join(E(o.label) for o in goal.out_of_scope)
                 + ". The plan starts by adding them."
             )

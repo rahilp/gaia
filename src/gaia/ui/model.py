@@ -32,11 +32,12 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
-from gaia.services import access, access_log, items, snapshot
+from gaia.services import access, access_log, items, job_state, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
+from gaia.services.job_state import JobState
 from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
@@ -100,6 +101,21 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
+# Types that can be assigned to someone but aren't in a module line on Home.
+OTHER_WORDS = {
+    "business_rule": "business rule",
+    "map_artifact": "table's code",
+    "gov_control": "access change",
+}
+# Drafts that ask their owner something when they wait for the owner; ``question`` has the words.
+ASKS = (
+    "column_meaning",
+    "table_meaning",
+    "table_description",
+    "dq_rule",
+    "mapping",
+    "kpi_candidate",
+)
 REVIEW_STEP = {"semantics": "choose"}
 MODULE_SCREEN = {
     "core": "Column meanings",
@@ -117,6 +133,33 @@ PERSON_STEPS = {
     "pipelines": ("dev", "release"),
     "semantics": ("choose",),
     "governance": ("who",),
+}
+# How Home says each of them: what to do, and why it matters now.
+STEP_WORDS = {
+    ("core", "scope"): ("Choose the tables Gaia should read", "Gaia starts drafting once you pick some."),
+    ("core", "sync"): (
+        "Check changes made outside Gaia",
+        "Someone changed approved text in the catalog. Keep their change or put yours back.",
+    ),
+    ("quality", "fix"): ("Look at the rules that fail", "Some of your data breaks an approved rule."),
+    ("mapping", "project"): (
+        "Describe a table you want to build",
+        "Gaia then works out how to fill it from the data you have.",
+    ),
+    ("mapping", "build"): (
+        "Read the code for your new tables",
+        "Gaia builds each table after its code is approved.",
+    ),
+    ("pipelines", "dev"): ("Test your pipelines in dev", "A test in dev never touches production tables."),
+    ("pipelines", "release"): ("Release your pipelines", "They run in dev but aren't in production yet."),
+    ("semantics", "choose"): (
+        "Pick the official version of your KPIs",
+        "Some were approved, but nobody picked the version to use.",
+    ),
+    ("governance", "who"): (
+        "Choose who approves access changes",
+        "Gaia needs this before it can change who sees your data.",
+    ),
 }
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
 CORE_SETUP_JOB = "gaia-core-setup"
@@ -136,6 +179,53 @@ TARGET_SETTING = {
 
 def _n(n: int, one: str) -> str:
     return f"{n:,} {one}{'' if n == 1 else 's'}"
+
+
+def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
+    """ "5 column meanings and 2 KPIs"; more than two kinds are said as drafts."""
+    one = dict(w for words in REVIEW_WORDS.values() for w in words)
+    if asking:  # the question is about the column itself
+        one["column_meaning"] = "column"
+    kinds: Counter[str] = Counter()
+    for t, n in by_type.items():
+        kinds[one.get(t) or OTHER_WORDS.get(t, "draft")] += n
+    if len(kinds) > 2:
+        return _n(sum(kinds.values()), "draft")
+    return " and ".join(_n(n, w) for w, n in kinds.most_common())
+
+
+def _whose(groups: list[str]) -> str:
+    if not groups:
+        return "Assigned to you."
+    return (
+        f"Assigned to {groups[0]}, a group you're in."
+        if len(groups) == 1
+        else "Assigned to groups you're in."
+    )
+
+
+def question(item_type: str, row: Row) -> str:
+    """What a waiting draft asks its owner, in words. Empty for a draft that only needs a review: Home and the
+    review pages keep the two apart, "answer" for a question and "review" for the rest (D-203)."""
+    if asked := str(row.get("question_for_owner") or "").strip():
+        return asked
+    if row.get("status") != "needs_owner" or item_type not in ASKS:
+        return ""
+    if item_type == "kpi_candidate":
+        n = len(_loads(row.get("variants_json"), []) or [])
+        if n > 1:
+            return f"People calculate this in {n} ways. Which one is official?"
+        return "Is this the official way to calculate it?"
+    name = str(row.get("business_name") or "")
+    others = [
+        str(a.get("business_name") or "")
+        for a in _loads(row.get("alternatives_json"), []) or []
+        if isinstance(a, dict)
+    ]
+    other = next((x for x in others if x and x.lower() != name.lower()), "")
+    if name and other:
+        return f"Should this be called “{name}” or “{other}”?"
+    return "Is this draft right? It needs someone who knows the data."
 
 
 _WILD = re.compile(r"[*?\[\]]")
@@ -290,7 +380,7 @@ RUNNABLE_JOBS = [
         "gaia-core-discover",
         "core",
         "Find and describe tables",
-        "Discovers in-scope tables, profiles them and proposes column meanings.",
+        "Finds the tables you chose, reads a sample and drafts what each column means.",
     ),
     RunnableJob(
         "gaia-core-infer-meanings",
@@ -328,7 +418,7 @@ RUNNABLE_JOBS = [
         "gaia-dq-draft",
         "quality",
         "Draft quality rules",
-        "Proposes rules for in-scope tables, each with a test run on today's data.",
+        "Drafts rules for the tables you chose and tries each one on today's data.",
     ),
     RunnableJob(
         "gaia-dq-run",
@@ -625,6 +715,7 @@ WRITE_ACTIONS = frozenset(
         "approve_confident",
         "start_job",
         "cancel_job",
+        "cancel_queued",
         "start_pipeline_job",
         "request_pipeline_action",
         "approve_refresh_history",
@@ -795,6 +886,13 @@ READ_ACTIONS = frozenset(
         "table_scores",
         "table_results",
         "job_times",
+        "job_plans",
+        "job_state",
+        "job_states",
+        "job_signature",
+        "active_jobs",
+        "may_start",
+        "waiting_by_type",
         "masking_state",
         "masking_windows",
         "options",
@@ -979,6 +1077,27 @@ class AppModel:
         table, so the admin role given for some tables only doesn't open them."""
         return Role.ADMIN in self.review.global_roles(self.actor)
 
+    def _assigned(self, queue: list[Row]) -> dict[str, Any]:
+        """The waiting items assigned to this person or to a group they are in: how many of each type, how
+        many of those ask something and how many Gaia is sure about, and the groups' names (empty when all are theirs alone)."""
+        me, thr = self._me(), self.g.cfg.review.bulk_approve_min_confidence
+        mine = [r for r in queue if str(r.get("assigned_to") or "").lower() in me]
+        own = self.actor.name.lower()
+        sure = [r for r in mine if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
+        return {
+            "total": len(mine),
+            "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
+            "asks": dict(
+                Counter(
+                    str(r["item_type"])
+                    for r in mine
+                    if r["item_type"] in ASKS and r.get("status") == "needs_owner"
+                )
+            ),
+            "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
+            "groups": sorted({str(r["assigned_to"]) for r in mine if str(r["assigned_to"]).lower() != own}),
+        }
+
     def can_bulk(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
 
@@ -1004,7 +1123,7 @@ class AppModel:
             )
             if self.can_bulk()
             else 0,
-            "assigned_to_me": sum(1 for r in queue if str(r.get("assigned_to") or "").lower() in self._me()),
+            "assigned_to_me": self._assigned(queue),
         }
         month = _month_start()
         calls = evidence.select_window(s, "gaia_llm_calls", column="called_at", since=month)
@@ -1147,20 +1266,19 @@ class AppModel:
                 }
             )
 
-        mine = int(command.get("assigned_to_me") or 0)
-        if mine:
-            add(
-                1,
-                f"{_n(mine, 'decision')} only you can make",
-                "Sent to you by name.",
-                "Review queue",
-                "Decide",
-            )
+        # Said once: what is assigned to this person is left out of the module lines below (D-203)
+        mine = command["assigned_to_me"]
+        whose = _whose(mine["groups"])
+        if mine["asks"]:
+            title = f"Gaia has {'a question' if sum(mine['asks'].values()) == 1 else 'questions'} about "
+            add(1, title + _kinds(mine["asks"], asking=True), whose, "Review queue", "Answer", mine=True)
+        if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
+            add(1, "Review " + _kinds(plain), whose, "Review queue", "Review", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
-                add(2, "Review " + _n(n, "access change"), "Governance. Each one is decided on its own.", "Governance",
+                add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         if not self.can_run_jobs():
             return out
@@ -1170,7 +1288,7 @@ class AppModel:
                 continue
             if key == "quality" and command.get("open_incidents"):
                 n = int(command["open_incidents"])
-                add(0, f"{_n(n, 'data quality problem')} to look at", "Gaia noted a likely cause and what to do about it.", screen,
+                add(0, f"{_n(n, 'data quality problem')} to look at", "Each one comes with a likely cause and what to do next.", screen,
                     "Look", module=key, step="fix")  # fmt: skip
             for job in (mod.get("failed_jobs") or [])[:1]:
                 # Gaia has already run it again, or knows running it again won't help (D-182)
@@ -1195,25 +1313,39 @@ class AppModel:
                             screen, "Look", module=key, step="release", pipeline=p["pipeline_id"])  # fmt: skip
             if key == "governance" and step is not None and step.key == "who" and not self.is_admin():
                 continue  # only an admin sets this up
-            counts = [(self.item_counts(t), one) for t, one in REVIEW_WORDS.get(key, ())]
-            waiting = [(c["waiting"], c["high"], one) for c, one in counts if c["waiting"]]
+            counts = [(self.item_counts(t), t, one) for t, one in REVIEW_WORDS.get(key, ())]
+            rest = [
+                (c["waiting"] - mine["by_type"].get(t, 0), c["high"] - mine["sure_by_type"].get(t, 0), one)
+                for c, t, one in counts
+            ]
+            waiting = [x for x in rest if x[0] > 0]
             if waiting:
                 total = sum(n for n, _, _ in waiting)
                 sure = sum(h for _, h, _ in waiting)
-                title = "Review " + _n(total, waiting[0][2] if len(waiting) == 1 else "draft")
+                kinds = {one for _, _, one in waiting}
+                title = "Review " + (
+                    _n(total, waiting[0][2]) if len(kinds) == 1 else f"{_n(total, 'draft')} in {name}"
+                )
                 add(
                     2,
                     title,
-                    f"{name}. Gaia is sure about {sure:,}, so those take one click."
-                    if sure
-                    else f"{name}. These need a closer look.",
+                    ("Read it, then approve or reject it." if total == 1 else "Read and approve each one.")
+                    if sure <= 0
+                    else "Gaia is sure about it."
+                    if total == 1
+                    else f"Gaia is sure about all {total:,}, so you can approve them together."
+                    if sure >= total
+                    else f"Gaia is sure about {sure:,}. Look at the other {total - sure:,} yourself.",
                     screen,
                     "Review",
                     module=key,
                     step=REVIEW_STEP.get(key, "review"),
                 )
+            elif any(c["waiting"] for c, _, _ in counts):
+                continue  # all of it is assigned to this person, and said above
             elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
-                add(3, step.title, f"{name}. {step.status}", screen, "Open", module=key, step=step.key)
+                title, detail = STEP_WORDS.get((key, step.key), (step.title, f"{name}. {step.status}"))
+                add(3, title, detail, screen, "Open", module=key, step=step.key)
         return sorted(out, key=lambda x: x["rank"])
 
     def due_drafts(self) -> list[tuple[str, str, dict[str, str] | None]]:
@@ -1770,7 +1902,7 @@ class AppModel:
         if any(is_code_fix(r) for r in rows):
             return
         try:
-            self.generate_code(pid)
+            self.start_job("gaia-map-codegen", {"project": pid}, again=True)
         except Exception as e:  # the approval stands; "Generate code" does the same by hand
             log.warning("couldn't start code generation for %s: %s", pid, e)
 
@@ -1914,7 +2046,7 @@ class AppModel:
         # takes a minute, not fifteen; the local demo has no job, so it is done here.
         try:
             if self.g.cfg.adapter == "databricks":
-                self.start_job(PUBLISH_JOB)
+                self.start_job(PUBLISH_JOB, again=True)
             else:
                 genie.sync(self.g, actor=self.actor.name)
         except Exception as e:  # asked for either way; the next scheduled run does it
@@ -2051,8 +2183,9 @@ class AppModel:
     def publish_wait(self) -> str:
         """How soon the publish job next runs unasked, in words: "within 15 minutes". The Core bundle's
         ``sweep_minutes`` sets the job's trigger and tells the app the same number (D-197)."""
+        saved = self.g.cfg.schedules.get(PUBLISH_JOB)  # an admin's own choice in Settings comes first
         try:
-            n = int(os.environ.get("GAIA_SWEEP_MINUTES") or 15)
+            n = int((saved and saved.every_minutes) or os.environ.get("GAIA_SWEEP_MINUTES") or 15)
         except ValueError:
             n = 15
         if n < 60:
@@ -2073,11 +2206,35 @@ class AppModel:
             admin = False
         return [j for j in RUNNABLE_JOBS if j.module in mods and (admin or not j.admin_only)]
 
-    def start_job(self, job: str, params: dict[str, str] | None = None) -> str | None:
+    def may_start(self, job: str) -> bool:
+        """Whether this person may start the job: engineers and admins, and the security role for Governance."""
+        return self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())
+
+    def job_state(self, job: str, params: dict[str, str] | None = None) -> JobState:
+        """Where the job stands now: queued, running, finished, failed or not run yet (D-202)."""
+        return job_state.state(self.g, job, params)
+
+    def job_states(self, jobs: list[str]) -> dict[str, JobState]:
+        """``job_state`` of many jobs, read together."""
+        return job_state.states(self.g, jobs)
+
+    def job_signature(self, jobs: dict[str, dict[str, str] | None]) -> Any:
+        """What changes when one of these jobs starts or ends; cheap enough to ask every few seconds."""
+        return job_state.signature(self.g, jobs)
+
+    def active_jobs(self) -> list[Row] | None:
+        """Every queued or running Gaia run on the platform; None when it can't say."""
+        return job_state.active(self.g)
+
+    def start_job(self, job: str, params: dict[str, str] | None = None, *, again: bool = False) -> str | None:
         """Start a Gaia job now. Engineers and admins only; recorded in the audit log.
 
+        Refused while the job is queued or running (D-202). ``again`` is for work that was decided a moment ago
+        and that a run already going may have missed: a waiting run that covers it is used, else one more waits
+        its turn.
+
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
-        if not (self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())):
+        if not self.may_start(job):
             raise self._deny(
                 "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
             )
@@ -2085,7 +2242,20 @@ class AppModel:
             raise self._deny("start_job", "admin", "only admins can start this job", "job", job)
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a Gaia job for an installed module")
-        run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
+        with job_state.board(self.g).starting:
+            if again:
+                for r in job_state.active(self.g, fresh=True) or []:
+                    if (r["job"], r["state"]) == (job, "queued") and job_state.covers(r["params"], params):
+                        return str(r["run_id"])
+            elif (now := job_state.state(self.g, job, params, fresh=True)).busy:
+                raise job_state.AlreadyGoing(
+                    "It's already queued, so it wasn't started again."
+                    if now.state == job_state.QUEUED
+                    else "It's already running, so it wasn't started again."
+                )
+            run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
+            if run_id:
+                job_state.note_start(self.g, job, run_id, params, self.actor.name)
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -2190,6 +2360,29 @@ class AppModel:
         )
         return n
 
+    def cancel_queued(self, job: str, platform_run_id: str) -> bool:
+        """Take a run that hasn't started out of the queue. False when it has started or is gone by now."""
+        if not self.can_run_jobs():
+            raise self._deny(
+                "cancel_queued", "engineer or admin", "engineers and admins can cancel Gaia jobs", "job", job
+            )
+        waits = any(
+            (r["job"], r["run_id"], r["state"]) == (job, str(platform_run_id), "queued")
+            for r in job_state.active(self.g, fresh=True) or []
+        )
+        done = bool(waits and self.g.runtime.cancel_run(str(platform_run_id)))  # type: ignore[attr-defined]
+        job_state.forget(self.g)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=job,
+            action="cancel" if done else "cancel_noop",
+            after={"platform_run_id": str(platform_run_id), "queued": True, "platform_runs": int(done)},
+        )
+        return done
+
     def recent_runs(self, limit: int = 25) -> list[Row]:
         return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
 
@@ -2284,7 +2477,7 @@ class AppModel:
         from gaia.services.pipelines.requests import request
 
         request(self.g, pid, kind, self.actor, params)
-        return self.start_pipeline_job("gaia-pipe-act", pid)
+        return self.start_job("gaia-pipe-act", {"pipeline": pid}, again=True)
 
     def ask_to_release(self, pid: str, note: str = "") -> bool:
         """Ask a second engineer to deploy it (D-179). Returns whether a message went out too."""
@@ -2342,6 +2535,18 @@ class AppModel:
         from gaia.services import schedules
 
         return schedules.times(self.g)
+
+    def job_plans(self) -> dict[str, dict[str, Any] | None]:
+        """Scheduled job -> its schedule, or None when it can't be read."""
+        from gaia.services import schedules
+
+        return schedules.plans(self.g)
+
+    def waiting_by_type(self) -> dict[str, int]:
+        """How many items of each kind wait for a person."""
+        s = self.g.store
+        rows = s.select(items.QUEUE_VIEW) if s.table_exists(items.QUEUE_VIEW) else []
+        return dict(Counter(str(r["item_type"]) for r in rows))
 
     def quality(self) -> dict[str, Any]:
         s = self.g.store
@@ -2415,7 +2620,9 @@ class AppModel:
         run_id = None
         if self.can_run_jobs():
             try:
-                run_id = self.start_job("gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"})
+                run_id = self.start_job(
+                    "gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"}, again=True
+                )
             except Exception as e:  # applied either way; the next scheduled check uses it
                 log.warning("couldn't start the check after a fix: %s", scrub_error(e, 200))
         return {"rule": row, "run_id": run_id}
@@ -2981,12 +3188,12 @@ class AppModel:
                     "scope and run Find and describe tables first."
                 ) from e
             raise
-        run_id = self.propose_project(p.project_id)
+        run_id = self.propose_project(p.project_id, again=True)  # an earlier run may not know it
         return {"project_id": p.project_id, "name": p.name, "run_id": run_id}
 
-    def propose_project(self, project_id: str) -> str | None:
+    def propose_project(self, project_id: str, *, again: bool = False) -> str | None:
         """Start ``gaia-map-propose`` for one project and remember the run on the project's audit trail."""
-        run_id = self.start_job("gaia-map-propose", {"project": project_id})
+        run_id = self.start_job("gaia-map-propose", {"project": project_id}, again=again)
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -3521,6 +3728,11 @@ class AppModel:
     def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
 
+        def not_yet(job: str) -> str:
+            """Under a step whose job has no result: nothing asked for it, or it is on its way."""
+            going = {r["state"] for r in job_state.active(self.g) or [] if r["job"] == job}
+            return "Running" if "running" in going else "Queued" if going else "Not run yet"
+
         def ran(job: str) -> bool:
             r = self.last_run(job)
             return bool(r and r["status"] == "succeeded")
@@ -3534,18 +3746,20 @@ class AppModel:
                 else 0
             )
             return [
-                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} in scope"),
+                Step("scope", "Choose tables", assets > 0, f"{_n(assets, 'table')} chosen"),
                 Step(
                     "find",
                     "Find and describe",
                     c["total"] > 0,
-                    f"{c['total']} columns described" if c["total"] else "Not run yet",
+                    f"{c['total']} columns described" if c["total"] else not_yet("gaia-core-discover"),
                 ),
                 Step(
                     "review",
                     "Review meanings",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    if c["total"]
+                    else "Nothing to review yet",
                 ),
                 Step(
                     "publish",
@@ -3573,19 +3787,21 @@ class AppModel:
                     "draft",
                     "Draft rules",
                     c["total"] > 0,
-                    f"{c['total']} rules drafted" if c["total"] else "Not run yet",
+                    f"{c['total']} rules drafted" if c["total"] else not_yet("gaia-dq-draft"),
                 ),
                 Step(
                     "review",
                     "Review rules",
                     c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved",
+                    f"{c['waiting']} waiting, {c['approved'] + c['published']} approved"
+                    if c["total"]
+                    else "Nothing to review yet",
                 ),
                 Step(
                     "run",
                     "Run checks",
                     checked,
-                    self._checked_when("gaia-dq-run") if checked else "Not run yet",
+                    self._checked_when("gaia-dq-run") if checked else not_yet("gaia-dq-run"),
                 ),
                 Step(
                     "fix",
@@ -3607,9 +3823,9 @@ class AppModel:
             return [
                 Step(
                     "project",
-                    "Describe the target",
+                    "Describe the table",
                     projects > 0,
-                    _n(cols, "column") if project else _n(projects, "project"),
+                    _n(cols, "column") if project else _n(projects, "project") if projects else "Not started",
                 ),
                 Step(
                     "propose",
@@ -3617,19 +3833,19 @@ class AppModel:
                     mp["total"] > 0,
                     f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
                     if mp["total"]
-                    else "Not run yet",
+                    else not_yet("gaia-map-propose"),
                 ),
                 Step(
                     "review",
                     "Review mappings",
                     mp["total"] > 0 and waiting == 0,
-                    f"{waiting} waiting",
+                    f"{waiting} waiting" if mp["total"] else "Nothing to review yet",
                 ),
                 Step(
                     "code",
                     "Generate code",
                     art["total"] > 0,
-                    _n(art["total"], "table") if art["total"] else "Not run yet",
+                    _n(art["total"], "table") if art["total"] else not_yet("gaia-map-codegen"),
                 ),
                 Step(
                     "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
@@ -3656,13 +3872,15 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}" if pls else "Not run yet",
+                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}"
+                    if pls
+                    else not_yet("gaia-pipe-draft"),
                 ),
                 Step(
                     "review",
                     "Review code",
                     bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
-                    f"{waiting} waiting",
+                    f"{waiting} waiting" if pls else "Nothing to review yet",
                 ),
                 Step(
                     "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} in dev"
@@ -3681,7 +3899,12 @@ class AppModel:
             found = cand["total"] > 0 or ran("gaia-kpi-discover")
             certified = kpi["approved"] + kpi["published"]
             return [
-                Step("find", "Find KPIs", found, f"{cand['total']} KPIs found" if found else "Not run yet"),
+                Step(
+                    "find",
+                    "Find KPIs",
+                    found,
+                    f"{cand['total']} KPIs found" if found else not_yet("gaia-kpi-discover"),
+                ),
                 Step(
                     "choose",
                     "Choose versions",
@@ -3716,7 +3939,7 @@ class AppModel:
                     "find",
                     "Find what's exposed",
                     checked,
-                    self._checked_when("gaia-gov-scan") if checked else "Not run yet",
+                    self._checked_when("gaia-gov-scan") if checked else not_yet("gaia-gov-scan"),
                 ),
                 Step(
                     "review",
@@ -3726,7 +3949,7 @@ class AppModel:
                 ),
                 Step(
                     "watch",
-                    "Keep in place",
+                    "Watch for changes",
                     c["published"] > 0 and c["approved"] == 0 and changed == 0,
                     f"{c['published']} in place" + (f", {changed} changed outside Gaia" if changed else ""),
                 ),

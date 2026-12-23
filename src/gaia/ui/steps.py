@@ -10,12 +10,12 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.ui import desk, job_status
 from gaia.ui import screens as ui
-from gaia.ui.browse import _draw_foot, _page_foot, _times, chip, html_table, mono, panel_head
+from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
 
 e = html.escape
-WATCH_SECONDS = 8  # how often a step looks whether its job is done
 LOW_SCORE = 0.9
 
 
@@ -78,48 +78,41 @@ def nothing(key: str, says: str) -> None:
 
 
 def schedule(m: AppModel, job: str) -> str:
-    when = _times(m).get(job, "")
-    if not when or when == "By hand":
-        return "Runs when you press the button"
-    if when == "Paused":
-        return "Its schedule is paused"
-    return f"Also runs {when[0].lower()}{when[1:]}"
+    """When the job runs without anyone starting it. Nothing to say for one that only its button starts."""
+    said = job_status.by_itself(m, job)
+    return f"Also runs by itself: {said[0].lower()}{said[1:]}" if said else ""
 
 
-def _live(m: AppModel, job: str) -> None:
-    """Look again every few seconds while the job runs, then draw the page with what it did."""
-    run = m.last_run(job) or {}
-    was = (run.get("run_id"), run.get("status"))
-    ss, key = st.session_state, f"_started_{job}"
-    if was[1] != "running" and (key not in ss or ss[key] != was[0]):
-        ss.pop(key, None)
-        return
+def runs_when(m: AppModel, job: str) -> str:
+    """The job's schedule inside a sentence, like "every day at 06:00"; empty when it has none or it's paused."""
+    from gaia.services import schedules
+    from gaia.ui.browse import _plans
 
-    @st.fragment(run_every=WATCH_SECONDS)
-    def look() -> None:
-        now = m.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
-        if now and (now[0]["run_id"], now[0]["status"]) != was:
-            ui._run().clear()
-            st.rerun()
-        meta("Gaia is working on it. This page updates by itself.")
-
-    look()
+    plans = _plans(m)
+    if job not in plans:
+        return ""
+    s = plans[job]
+    when = schedules.words(s) if s else "On its own schedule"
+    if when in ("By hand", "Paused"):
+        return ""
+    return f"{when[0].lower()}{when[1:]}"
 
 
 def start(
     m: AppModel, job: str, label: str, where: Any = None, *, primary: bool = True, wide: bool = False
 ) -> None:
-    """The button that starts a job. The page then watches the run."""
-    if (where or st).button(
+    """The button that starts a job; off while it is queued or running."""
+    if job_status.button(
+        m,
+        job,
         label,
         key=f"wiz_{job}",
+        where=where,
         type="primary" if primary else "secondary",
         icon=":material/play_circle:" if primary else None,
         width="stretch" if wide else "content",
     ):
-        before = (m.last_run(job) or {}).get("run_id")
         ui._start(m, job, label)
-        st.session_state[f"_started_{job}"] = before
 
 
 def job_panel(
@@ -133,22 +126,26 @@ def job_panel(
     allowed: bool = False,
     extra: Any = None,
 ) -> None:
-    """A step whose action is a job: what it does, its button, how the last run went, and when it runs alone."""
+    """A step whose action is a job: what it does, its button, where it stands, and when it runs alone."""
     with st.container(key=f"panel_job_{job}"):
         title(head)
         text(says)
-        if allowed or m.can_run_jobs():
-            row = st.container(horizontal=True, vertical_alignment="center", key=f"jobrow_{job}")
+        may = allowed or m.can_run_jobs()
+        row = st.container(horizontal=True, vertical_alignment="center", key=f"jobrow_{job}")
+        if may:
             start(m, job, label, row)
-            last_run(m, job, row)
-        else:
-            last_run(m, job, st)
-            st.info("An engineer or admin starts this. It also runs on its own schedule.")
-        _live(m, job)
+        s = job_status.line(m, job, row)
+        job_status.went_wrong(m, s)
+        if s.busy:
+            job_status.busy_note(s)
+        elif not may:
+            st.info("An engineer or admin starts this.")
+        job_status.watch(m, {job: None})
         if extra is not None:
             extra()
         foot = "".join(f"<span>{e(x)}</span>" for x in (then, schedule(m, job)) if x)
-        st.markdown(f'<div class="panel-foot">{foot}</div>', unsafe_allow_html=True)
+        if foot:
+            st.markdown(f'<div class="panel-foot">{foot}</div>', unsafe_allow_html=True)
 
 
 def side_job(
@@ -160,13 +157,11 @@ def side_job(
         text(says)
         if allowed or m.can_run_jobs():
             start(m, job, label, primary=primary, wide=True)
-        _live(m, job)
-        run = m.last_run(job)
-        bits = [schedule(m, job)] if _times(m).get(job) else []
-        if run:
-            bits.append(f"Last run {ui._near(run.get('started_at'))}")
-        meta("<br>".join(e(x) for x in bits))
-        _went_wrong(run, m)
+        s = job_status.line(m, job)
+        job_status.busy_note(s)
+        job_status.watch(m, {job: None})
+        meta(e(schedule(m, job)))
+        job_status.went_wrong(m, s)
 
 
 def genie_card(m: AppModel) -> None:
@@ -314,29 +309,6 @@ def _genie_areas(sp: dict[str, Any]) -> None:
     meta("One space per schema:<br>" + "<br>".join(rows))
 
 
-def last_run(m: AppModel, job: str, where: Any) -> None:
-    run = m.last_run(job)
-    if not run:
-        where.markdown('<div class="gaia-meta">Not run yet</div>', unsafe_allow_html=True, width="content")
-        return
-    from gaia.ui.browse import RUN_CHIP
-
-    word, cls = RUN_CHIP.get(str(run["status"]).lower(), (str(run["status"]).capitalize(), ""))
-    where.markdown(
-        f'<div class="gaia-meta">Last run {chip(word, cls)} {e(ui._near(run.get("started_at")))}</div>',
-        unsafe_allow_html=True,
-        width="content",
-    )
-    _went_wrong(run, m)
-
-
-def _went_wrong(run: dict[str, Any] | None, m: AppModel | None = None) -> None:
-    if run and run["status"] == "failed" and run.get("error"):
-        meta(e(ui.why_failed(run, m)))
-        with st.expander("The full error"):
-            st.code(ui._err(str(run["error"]))[-1500:], language=None, wrap_lines=True)
-
-
 def job_and_numbers() -> tuple[Any, Any]:
     left, right = st.columns([3, 2], gap="medium")
     return left, right
@@ -353,7 +325,7 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
             "Gaia reads the structure, a small masked sample and how people query each table. Then it drafts a "
             "plain meaning for every table and column.",
             "Find and describe tables",
-            "Drafts land in Review meanings. Nothing is published yet.",
+            "You'll find the drafts under Review meanings. Nothing is published until it's approved.",
             extra=lambda: ui._goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe"),
         )
     did, c = m.last_stats("gaia-core-infer-meanings"), m.item_counts("column_meaning")
@@ -362,11 +334,11 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
             "core",
             "What Gaia has found",
             [
-                ("Tables in scope", len(m.assets())),
+                ("Tables Gaia reads", len(m.assets())),
                 ("Columns described", c["total"]),
                 ("Columns drafted by the last run", did.get("columns_proposed")),
-                ("Waiting, and Gaia is sure", c["high"]),
-                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Waiting for you, Gaia is sure", c["high"]),
+                ("Waiting for you, Gaia is less sure", c["waiting"] - c["high"]),
                 ("Already approved", c["approved"] + c["published"]),
             ]
             if c["total"]
@@ -438,7 +410,11 @@ def meanings_publish(m: AppModel) -> None:
             "gaia-core-publish",
             "Publishing is automatic" if auto else "Publish what's approved",
             "Approved meanings become comments in Unity Catalog, and approved keys are declared on the tables. "
-            + ("Use this when you don't want to wait." if auto else "Press the button when you're ready."),
+            + (
+                "Use this when you don't want to wait."
+                if auto
+                else "They stay in Gaia until someone publishes them."
+            ),
             "Publish now",
             primary=not auto and bool(got["waiting"]),
         )
@@ -509,10 +485,10 @@ def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
             m,
             "gaia-dq-draft",
             "Draft quality rules",
-            "Gaia profiles each table in scope and drafts rules a person can agree with, such as which columns "
-            "can never be blank. Every rule is tried on today's data first.",
+            "Gaia looks at each table you chose and drafts rules for you to approve, such as which columns "
+            "can never be blank. It tries every rule on today's data first.",
             "Draft quality rules",
-            "New rules land in Review rules.",
+            "You'll find the new rules under Review rules.",
             extra=lambda: ui._goal_tables_job(m, goal, "gaia-dq-draft", "Draft rules"),
         )
     did, c = m.last_stats("gaia-dq-draft"), m.item_counts("dq_rule")
@@ -523,8 +499,8 @@ def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
             [
                 ("Tables profiled by the last run", did.get("tables")),
                 ("Rules drafted", c["total"]),
-                ("Waiting, and Gaia is sure", c["high"]),
-                ("Waiting, need a closer look", c["waiting"] - c["high"]),
+                ("Waiting for you, Gaia is sure", c["high"]),
+                ("Waiting for you, Gaia is less sure", c["waiting"] - c["high"]),
                 ("Approved", c["approved"] + c["published"]),
             ]
             if c["total"]
@@ -547,17 +523,16 @@ def _own_rule(m: AppModel) -> None:
             "What must be true", key="own_words", placeholder="An order never ships before it was placed"
         )
         row = st.container(horizontal=True, vertical_alignment="center")
-        go = row.button("Draft it", key="own_go", disabled=not words.strip())
+        go = row.button("Draft it", key="own_go", disabled=not words.strip() or desk.going(m, "own_rule"))
         row.markdown(
             '<div class="gaia-meta">Gaia turns your sentence into a check for you to approve.</div>',
             unsafe_allow_html=True,
             width="content",
         )
         if go:
-            with st.spinner("Writing the rule and trying it on today's data…"):
-                got = ui._guard(m.draft_rule, asset, words)
-            if got is not None:
-                ss["own_made"] = str(got["rule_id"])
+            says = "Writing the rule and trying it on today's data…"
+            desk.start(m, "own_rule", says, lambda _: m.draft_rule(asset, words))
+        desk.show(m, "own_rule", lambda got: ss.update(own_made=str(got["rule_id"])))
         if made := ss.get("own_made"):
             try:
                 r = m.item("dq_rule", made)["row"]

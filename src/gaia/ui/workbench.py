@@ -12,8 +12,9 @@ import streamlit as st
 
 from gaia.domain.keys import columns_of
 from gaia.services import snapshot
+from gaia.ui import desk
 from gaia.ui import screens as ui
-from gaia.ui.model import AppModel
+from gaia.ui.model import AppModel, question
 
 MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
 PAGE = 8
@@ -168,7 +169,7 @@ def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, close
         if words := (text or "").lower().split():
             shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]
         n = len(shown)
-        what = f"need{'s' if n == 1 else ''} a closer look" if closer else "waiting"
+        what = "to check one by one" if closer else "waiting"
         title.markdown(
             f'<div class="panel-title">{n:,} {what}</div>', unsafe_allow_html=True, width="content"
         )
@@ -273,9 +274,10 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             f'<div class="gaia-label">{label}</div><div class="side-text">{e(text) if text else d["body"]}</div>',
             unsafe_allow_html=True,
         )
-    if d["facts"]:
+    # the question has its own box below
+    if facts := [x for x in d["facts"] if x and not x.startswith("Question:")]:
         st.markdown(
-            '<div class="gaia-meta">' + "<br>".join(x for x in d["facts"] if x) + "</div>",
+            '<div class="gaia-meta">' + "<br>".join(facts) + "</div>",
             unsafe_allow_html=True,
         )
     why = [
@@ -287,10 +289,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         st.markdown(
             _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
         )
-    if r.get("question_for_owner"):
-        st.markdown(
-            _note(f"<b>Question</b><br>{e(str(r['question_for_owner']))}", "help"), unsafe_allow_html=True
-        )
+    if asked := question(t, r):
+        st.markdown(_note(f"<b>Question</b><br>{e(asked)}", "help"), unsafe_allow_html=True)
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
         why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""
@@ -349,7 +349,7 @@ def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -
             return
         if q.strip():
             ui._guard(m.ask, t, iid, q.strip())
-        _decided(r, key, at, lambda: ui._remember(key, f"Sent to {who}: {_name(d)}.", []))
+        _decided(r, key, at, lambda: ui._remember(key, f"Assigned to {who}: {_name(d)}.", []))
 
 
 def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None]) -> None:
@@ -367,14 +367,18 @@ def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None])
 def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
+    if t == "map_join":
+        ui._join_fixed(m, iid)
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
-            if (
-                m.can_run_jobs()
-                and st.button("Fix it for me", key=f"{key}_fix", type="primary", width="stretch")
-                and ui._guard(m.fix_join, iid)
+            if m.can_run_jobs() and st.button(
+                "Fix it for me",
+                key=f"{key}_fix",
+                type="primary",
+                width="stretch",
+                disabled=desk.going(m, f"fix_join_{iid}"),
             ):
-                ui._done("Fixed. Check the join, then approve it.")
+                ui._fix_join(m, iid)
         elif st.button(
             "Save and approve" if changed else "Approve",
             key=f"{key}_ok",
@@ -555,7 +559,7 @@ def _join_cards(r: dict[str, Any], d: dict[str, Any]) -> str:
             + (
                 '<ul class="gaia-list">' + "".join(f"<li>{e(str(o['summary']))}</li>" for o in ok) + "</ul>"
                 if ok
-                else "Gaia tries when you press the button."
+                else "Gaia hasn't looked for a fix yet."
             )
             + "</div></div>"
         )
@@ -600,6 +604,7 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
     else:
         title, sub = f"Joining {left} to {right}", str(r.get("rationale") or "")
     may = m.review.may(m.actor, r, "map_join", "approve") and not m.read_only()
+    ui._join_fixed(m, jid)
     with st.container(key=f"panel_{key}_join_{jid}"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="top"):
             st.markdown(
@@ -620,11 +625,13 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                 with act.popover("Change the join"):
                     _change_join(m, r, d, key)
             if d["fan_out"]:
-                if m.can_run_jobs() and act.button("Fix it for me", key=f"{key}_fix_{jid}", type="primary"):
-                    with st.spinner("Measuring what fixes it…"):
-                        ok = ui._guard(m.fix_join, jid)
-                    if ok:
-                        ui._done("Fixed. Check the join, then approve it.")
+                if m.can_run_jobs() and act.button(
+                    "Fix it for me",
+                    key=f"{key}_fix_{jid}",
+                    type="primary",
+                    disabled=desk.going(m, f"fix_join_{jid}"),
+                ):
+                    ui._fix_join(m, jid)
             elif may and act.button(
                 "Use Gaia's fix" if d["fixed"] else "Approve", key=f"{key}_ok_{jid}", type="primary"
             ):
@@ -979,7 +986,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                 now = (m.review.get("gov_control", cid) or {}).get("status")
                 decided(
                     {
-                        "published": f"In place: {title}. To take it back, open it under Keep in place.",
+                        "published": f"In place: {title}. To take it back, open it under Watch for changes.",
                         "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
                     }.get(str(now), f"The table changed since, so this came back to you: {title}.")
                 )

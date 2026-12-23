@@ -1,0 +1,329 @@
+"""Where each of GAIA's jobs stands: queued, running, finished, failed, or not run yet (D-202).
+
+The platform's list of active runs comes first. One call covers every job, uses no compute, and knows a run
+from the moment it is asked for, whoever or whatever asked. GAIA's own record of a run (``gaia_runs``) only
+starts once the run has its machine, minutes later; it says how the last one ended. A run started here that
+the platform's list doesn't show yet is remembered by the app itself.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from gaia.services import items
+from gaia.services.container import Gaia
+
+QUEUED, RUNNING, DONE, FAILED, CANCELLED, NEVER = "queued", "running", "done", "failed", "cancelled", "never"
+FRESH = 4.0  # seconds one answer of the platform serves every page
+ASKED_FOR = timedelta(minutes=10)  # how long a run nobody can look up is taken to be waiting
+RECENT = 20  # recorded runs looked through for one project's or pipeline's
+
+# A job that takes one project or pipeline at a time: another one's run doesn't get in its way.
+SCOPE = {
+    "gaia-map-propose": "project",
+    "gaia-map-codegen": "project",
+    "gaia-pipe-validate": "pipeline",
+    "gaia-pipe-deploy": "pipeline",
+    "gaia-pipe-release": "pipeline",
+    "gaia-pipe-act": "pipeline",
+}
+# The platform jobs that do this job's work as one of their own steps.
+PART_OF = {
+    "gaia-core-infer-meanings": ("gaia-core-discover",),
+    "gaia-core-profile": ("gaia-core-discover",),
+    "gaia-dq-monitor": ("gaia-dq-run",),
+}
+NARROWS = ("asset", "project", "pipeline")  # parameters that make a run cover less than everything
+STOPPED = "The run stopped before it could say how it went."
+
+
+class AlreadyGoing(ValueError):
+    """The job is queued or running, so it wasn't started a second time."""
+
+
+@dataclass(frozen=True)
+class JobState:
+    job: str
+    state: str = NEVER
+    at: datetime | None = None  # when it was asked for or started; when it ended, once it has
+    by: str = ""  # who asked; empty when it isn't known
+    scheduled: bool = False  # its own schedule started it
+    run_id: str = ""  # the platform's id
+    through: str = ""  # the job whose run this is, when it runs as part of another
+    detail: str = ""  # why it failed, when GAIA has no record of the run itself
+    row: dict[str, Any] | None = field(default=None, compare=False)  # GAIA's own record
+
+    @property
+    def busy(self) -> bool:
+        return self.state in (QUEUED, RUNNING)
+
+
+@dataclass
+class _Asked:
+    job: str
+    run_id: str
+    at: datetime
+    by: str
+    params: dict[str, str]
+    failed: str | None = None  # how it ended, when the platform says it failed
+
+
+class _Board:
+    """What this app process knows, shared by everyone who has it open."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()  # the list below
+        self.starting = threading.RLock()  # look, then start: one at a time, so two presses can't both start
+        self.runs: list[dict[str, Any]] | None = None
+        self.read_at = -1e9
+        self.asked: list[_Asked] = []
+        self.ids: dict[str, tuple[float, int | None]] = {}
+
+
+_MAKING = threading.Lock()
+
+
+def board(g: Gaia) -> _Board:
+    with _MAKING:
+        return cast(_Board, g.extras.setdefault("job_board", _Board()))
+
+
+def when(v: Any) -> datetime | None:
+    if not v:
+        return None
+    try:
+        d = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+
+def _params(p: Mapping[str, Any] | None) -> dict[str, str]:
+    """What a run covers. A job's own parameter may be stored under its command-line name."""
+    p = p or {}
+    return {k: str(v) for k in NARROWS if (v := p.get(k) or p.get(f"{k}_flag"))}
+
+
+def covers(run: Mapping[str, Any] | None, wanted: Mapping[str, Any] | None) -> bool:
+    """Everything ``wanted`` asks for is in what ``run`` covers."""
+    had, want = _params(run), _params(wanted)
+    return all(want.get(k) == v for k, v in had.items())
+
+
+def _meets(job: str, a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
+    """Two runs of the job are about the same thing: always, unless each names another project or pipeline."""
+    key = SCOPE.get(job)
+    if key is None:
+        return True
+    x, y = _params(a).get(key), _params(b).get(key)
+    return not (x and y and x != y)
+
+
+def _job_id(g: Gaia, job: str) -> int | None:
+    b, find = board(g), getattr(g.runtime, "job_id", None)
+    if not callable(find):
+        return None
+    at, got = b.ids.get(job, (-1e9, None))
+    if time.monotonic() - at > 600:
+        try:
+            got = find(job, strict=False)
+        except Exception:  # taken by its name
+            got = None
+        b.ids[job] = (time.monotonic(), got)
+    return got
+
+
+def active(g: Gaia, *, fresh: bool = False) -> list[dict[str, Any]] | None:
+    """Queued and running runs of GAIA's jobs, newest first; None when the platform can't say."""
+    b, read = board(g), getattr(g.runtime, "active_runs", None)
+    if not callable(read):
+        return None
+    with b.lock:
+        if fresh or time.monotonic() - b.read_at > FRESH:
+            try:
+                got = read()
+            except Exception:
+                got = None
+            b.runs = (
+                None
+                if got is None
+                else [
+                    {**r, "job": r["name"]}
+                    for r in got
+                    if str(r.get("name") or "").startswith("gaia-") and _ours(g, r)
+                ]
+            )
+            b.read_at = time.monotonic()
+        return b.runs
+
+
+def _ours(g: Gaia, run: Mapping[str, Any]) -> bool:
+    """Not another copy of the job with the same name (a colleague's development deploy)."""
+    if run.get("job_id") is None:
+        return True
+    mine = _job_id(g, str(run["name"]))
+    return mine is None or int(mine) == int(run["job_id"])
+
+
+def note_start(g: Gaia, job: str, run_id: str, params: Mapping[str, Any] | None, by: str) -> None:
+    b = board(g)
+    with b.lock:
+        b.asked = [a for a in b.asked if not (a.job == job and _meets(job, a.params, params))]
+        b.asked.append(_Asked(job, str(run_id), items.now(), by, _params(params)))
+        b.read_at = -1e9
+
+
+def forget(g: Gaia) -> None:
+    """Ask the platform again next time: something was cancelled."""
+    b = board(g)
+    with b.lock:
+        b.read_at = -1e9
+
+
+def _going(g: Gaia, job: str, params: Mapping[str, Any] | None, *, fresh: bool = False) -> JobState | None:
+    """The run in the way, from the platform: one that runs before one that waits."""
+    found = [
+        r
+        for r in active(g, fresh=fresh) or []
+        if (r["job"] == job and _meets(job, r.get("params"), params)) or r["job"] in PART_OF.get(job, ())
+    ]
+    if not found:
+        return None
+    r = min(found, key=lambda r: r["state"] != RUNNING)
+    return JobState(
+        job,
+        str(r["state"]),
+        when(r.get("started_at")),
+        by=str((r.get("params") or {}).get("requested_by") or ""),
+        scheduled=bool(r.get("scheduled")),
+        run_id=str(r["run_id"]),
+        through="" if r["job"] == job else str(r["job"]),
+    )
+
+
+def _started_here(
+    g: Gaia, job: str, params: Mapping[str, Any] | None, last: datetime | None
+) -> JobState | None:
+    """A run this app asked for that the platform's list doesn't show: too new for it, over, or unreadable."""
+    b = board(g)
+    with b.lock:
+        mine = [a for a in b.asked if a.job == job and _meets(job, a.params, params)]
+    if not mine:
+        return None
+    a = mine[-1]
+
+    def drop() -> None:
+        with b.lock:
+            b.asked = [x for x in b.asked if x is not a]
+
+    if last is not None and last >= a.at - timedelta(seconds=1):  # GAIA's own record has taken over
+        drop()
+        return None
+    if a.failed is None:
+        look = getattr(g.runtime, "run_status", None)
+        try:
+            now = (look(a.run_id) if callable(look) else None) or {}
+        except Exception:
+            now = {}
+        state = now.get("state")
+        if state in (QUEUED, RUNNING) or (state is None and items.now() - a.at < ASKED_FOR):
+            return JobState(job, str(state or QUEUED), a.at, by=a.by, run_id=a.run_id)
+        if state != FAILED:
+            drop()
+            return None
+        a.failed = str(now.get("detail") or STOPPED)
+    return JobState(job, FAILED, a.at, by=a.by, run_id=a.run_id, detail=a.failed)
+
+
+def last_rows(g: Gaia, jobs: list[str], *, look: int = 200) -> dict[str, dict[str, Any] | None]:
+    """The newest record of each job in a read or two, for a page that shows them all."""
+    out: dict[str, dict[str, Any] | None] = {}
+    # the publish sweep runs so often that its records would crowd out everyone else's
+    for some in ([j for j in jobs if j != "gaia-core-publish"], ["gaia-core-publish"]):
+        some = [j for j in some if j in jobs]
+        if not some:
+            continue
+        n = look if len(some) > 1 else 1
+        rows = g.store.select("gaia_runs", {"job": some}, order_by="started_at DESC", limit=n)
+        for r in rows:
+            out.setdefault(str(r["job"]), r)
+        for j in some:
+            if j not in out:  # a full page says nothing about a job that isn't on it
+                out[j] = _recorded(g, j, None) if len(rows) == n and n > 1 else None
+    return out
+
+
+def _recorded(g: Gaia, job: str, params: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """GAIA's own newest record of the job, or of its run for one project or pipeline."""
+    narrow = _params(params).get(SCOPE.get(job, "")) is not None
+    rows = g.store.select(
+        "gaia_runs", {"job": job}, order_by="started_at DESC", limit=RECENT if narrow else 1
+    )
+    return next(
+        (r for r in rows if not narrow or _meets(job, items.loads(r.get("parameters_json"), {}), params)),
+        None,
+    )
+
+
+def states(g: Gaia, jobs: list[str]) -> dict[str, JobState]:
+    """``state`` of many jobs."""
+    rows = last_rows(g, jobs)
+    return {j: state(g, j, last=(rows.get(j),)) for j in jobs}
+
+
+def state(
+    g: Gaia,
+    job: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    fresh: bool = False,
+    last: tuple[dict[str, Any] | None] | None = None,
+) -> JobState:
+    """Where the job stands now, for everything or for one project or pipeline. ``last``: GAIA's newest record
+    of it, when the caller has read that already."""
+    if (going := _going(g, job, params, fresh=fresh)) is not None:
+        return going
+    row = last[0] if last is not None else _recorded(g, job, params)
+    began = when(row.get("started_at")) if row else None
+    if (here := _started_here(g, job, params, began)) is not None:
+        return here
+    if row is None:
+        return JobState(job)
+    ended = when(row.get("ended_at")) or began
+    by = str(row.get("requested_by") or "")
+    pid = str(row.get("platform_run_id") or "")
+    word = {"succeeded": DONE, "failed": FAILED, "cancelled": CANCELLED, "running": RUNNING}.get(
+        str(row["status"]).lower(), DONE
+    )
+    if word != RUNNING:
+        return JobState(job, word, ended, by=by, run_id=pid, row=row)
+    if began is not None and items.now() - began > timedelta(hours=g.cfg.audit.run_timeout_hours):
+        return JobState(job, FAILED, began, by=by, run_id=pid, detail=STOPPED, row=row)
+    if pid.isdigit() and active(g) is not None:  # recorded as running, and the platform doesn't list it
+        look = getattr(g.runtime, "run_status", None)
+        over = (look(pid) if callable(look) else None) or {}
+        if over.get("state") == FAILED:
+            return JobState(
+                job, FAILED, began, by=by, run_id=pid, detail=str(over.get("detail") or STOPPED), row=row
+            )
+        if over.get("state") == DONE:
+            return JobState(job, DONE, began, by=by, run_id=pid, row=row)
+    return JobState(job, RUNNING, began, by=by, run_id=pid, row=row)
+
+
+def signature(g: Gaia, jobs: Mapping[str, Mapping[str, Any] | None]) -> tuple[tuple[str, str, str], ...]:
+    """What a page that waits looks at every few seconds: only the platform is asked while it can answer, so an
+    open page doesn't keep the warehouse awake."""
+    if active(g) is None:
+        got = [state(g, j, p) for j, p in jobs.items()]
+        return tuple((s.job, s.state, s.run_id) for s in got)
+    out: list[tuple[str, str, str]] = []
+    for j, p in jobs.items():
+        s = _going(g, j, p) or _started_here(g, j, p, None)
+        out.append((j, s.state, s.run_id) if s else (j, "", ""))
+    return tuple(out)

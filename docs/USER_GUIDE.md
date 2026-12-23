@@ -11,7 +11,7 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
-Start on **Home**. **Needs you** lists what waits for you, most urgent first, with one button for each. When it says
+Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
 "You're all caught up", there's nothing to do. Next to it you see where each module stands, and **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
@@ -276,7 +276,7 @@ until a steward decides. After a decision, Gaia opens the next item of the same 
 the AI call behind the draft.
 
 **Filters** on To review: narrow the list by who it's waiting for (engineers or business owners), a minimum
-confidence, or **Only mine**.
+confidence, or **Assigned to me**.
 
 ### Changing a decision later
 
@@ -322,7 +322,7 @@ Under **More options** on each step of Data quality:
 
 ## Mapping
 
-1. **Describe the target**: name the project, pick the source tables, and list the target columns (name, type,
+1. **Describe the table**: name the project, pick the source tables, and list the target columns (name, type,
    required, business key).
 2. **Propose mappings**: Gaia proposes which source column feeds each target column and how to join the sources.
 3. **Review mappings**: approve each one, or open **Details** to change a transform. When a
@@ -525,7 +525,7 @@ groups that see real values. Then give a security group the **security** role in
 3. **Review changes**: one card per change. **Review** opens it with who read the table lately, what may stop
    working, and the exact SQL. **Approve and apply** runs it. Only the security role can approve, never the person
    who proposed it, and a Gaia admin without that role can't either.
-4. **Keep in place**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
+4. **Watch for changes**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
    whether to put it back.
 
 | Change | What it does |
@@ -556,8 +556,17 @@ Good to know:
 
 ## Running jobs
 
-The **Jobs** page starts any Gaia job now. You rarely need it. Admins also see **Check the log now** and **Archive now** on the Audit page. Jobs
-also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules**):
+The **Jobs** page shows everything Gaia does in one place. **Queued and running now** is at the top. Under it, each
+job says whether it runs by itself and when it's next, how its last run went, and what waits for you. You rarely
+need to start one. While a job is queued or running its button is off, here and on every other page, and the page says why,
+so nobody starts it twice.
+
+You can leave a page after pressing a button. Gaia keeps going, and the page shows how it went when you come back.
+That's also true for drafting inside a page and for approving many at once. If the app restarts in the middle of
+those two, what was saved stays saved and you ask for the rest again.
+
+Admins also see **Check the log now** and **Archive now** on the Audit page. These jobs run on a schedule (times in
+UTC, as installed; an admin changes them in **Settings → Schedules**):
 
 | Job | When |
 |---|---|
@@ -571,9 +580,11 @@ also run on their own (times in UTC, as installed; an admin changes them in **Se
 | Check who can see data (Governance) | Every day at 04:30 |
 | Apply approved access changes (Governance) | Right after an approval |
 
-Recent runs and their status are listed under the buttons and on Home. A job that fails shows its error
-there. **Running now** lists jobs in progress; engineers and admins can **Cancel** one. Work it already saved
-stays, and running it again finishes the rest. Cancel also clears a job left showing as running after it
+Others start after the step before them, or after a decision. **Settings → Schedules** lists those under **Also starts
+by itself**.
+
+A job that fails shows why. Engineers and admins can **Cancel** a run that is queued or running. Work it already
+saved stays, and running it again finishes the rest. Cancel also clears a job left showing as running after it
 died.
 
 The **Tables** page can re-run meanings for one table (**Redo approved meanings too** replaces approved ones),
@@ -593,7 +604,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 |---|---|
 | **Tables** | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
 | **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping; Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
-| **Schedules** | When each Gaia job runs, its time zone, and pausing one. Saving starts a small job that applies it. |
+| **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |
 | **Roles** | Who is an admin, engineer, business owner, security approver, auditor or viewer, and for which tables. |
 | **Business owners** | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |

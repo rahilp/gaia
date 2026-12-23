@@ -16,7 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.services.audit_view import AUTH_LABELS
-from gaia.ui import redraw
+from gaia.ui import job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
 from gaia.ui.steps import lines, meta, title
@@ -662,8 +662,12 @@ def _mask_line(mask: Row, windows: list[Row]) -> str:
 
 
 def _job(m: AppModel, job: str, label: str, *, primary: bool = False) -> None:
-    if st.button(label, key=f"btn_{job}", type="primary" if primary else "secondary"):
+    kind = "primary" if primary else "secondary"
+    if job_status.button(m, job, label, key=f"btn_{job}", type=kind):
         ui._start(m, job, label)
+    s = job_status.line(m, job)
+    job_status.busy_note(s)
+    job_status.watch(m, {job: None})
 
 
 def _list(head: str, key: str, heads: list[str], rows: list[list[str]]) -> None:

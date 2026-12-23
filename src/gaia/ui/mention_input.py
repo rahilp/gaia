@@ -137,7 +137,7 @@ export default function (component) {
     if (!shown.length) {
       const e = document.createElement("div");
       e.className = "gm-empty";
-      e.textContent = current.type === "slash" ? "No goal type matches" : "Nothing in scope matches";
+      e.textContent = current.type === "slash" ? "No goal type matches" : "Nothing matches in the tables Gaia reads";
       list.append(e);
     }
     let lastKind = null;
