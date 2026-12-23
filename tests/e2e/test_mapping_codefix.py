@@ -102,7 +102,7 @@ def test_a_failed_check_becomes_a_changed_mapping_to_approve(g, monkeypatch):
     assert "approve the new mapping first" in again.waiting["member"][0]
     assert [r["target_column"] for r in m.code_fixes(row["project_id"])] == ["member_status"]
     started = []
-    monkeypatch.setattr(m, "generate_code", started.append)
+    monkeypatch.setattr(m, "start_job", lambda job, params, again: started.append(params["project"]))
     m.approve("mapping", row["mapping_id"])
     assert started == [row["project_id"]]
     assert job_codegen(m.g, projects=["member"]).generated == ["member"]

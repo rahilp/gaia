@@ -169,6 +169,38 @@ class DatabricksRuntime:
                 return True
         return False
 
+    def active_runs(self) -> list[dict[str, Any]] | None:
+        """Every run in the workspace that is queued or going and that the app may see, in one call that uses no
+        compute (D-202): job_id, name, run_id, state, params, started_at and whether its schedule started it. None
+        when it can't be read."""
+        try:
+            runs = list(self.w.jobs.list_runs(active_only=True))
+        except Exception as e:  # the caller falls back to GAIA's own records
+            log.warning("couldn't list the active runs: %s", e)
+            return None
+        out: list[dict[str, Any]] = []
+        for r in runs:
+            life = getattr(getattr(r, "state", None), "life_cycle_state", None)
+            word = str(getattr(life, "value", life) or "").upper()
+            start = getattr(r, "start_time", None)
+            trigger = getattr(r, "trigger", None)
+            out.append(
+                {
+                    "job_id": r.job_id,
+                    "name": re.sub(r"^\[.*?\] ", "", str(getattr(r, "run_name", "") or "")),
+                    "run_id": str(r.run_id),
+                    "state": "queued" if word in WAITING_STATES else "running",
+                    "params": {
+                        str(p.name): str(p.value)
+                        for p in getattr(r, "job_parameters", None) or []
+                        if getattr(p, "value", None)
+                    },
+                    "started_at": datetime.fromtimestamp(start / 1000, UTC) if start else None,
+                    "scheduled": str(getattr(trigger, "value", trigger) or "") in ("PERIODIC", "CRON"),
+                }
+            )
+        return out
+
     def last_run(self, job_name: str) -> dict[str, Any] | None:
         """The job's run that is going now, or else its newest, whoever started it: ``run_status`` with its run id
         and start time. None when it never ran, or can't be read for certain."""

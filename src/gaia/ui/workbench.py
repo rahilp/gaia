@@ -12,6 +12,7 @@ import streamlit as st
 
 from gaia.domain.keys import columns_of
 from gaia.services import snapshot
+from gaia.ui import desk
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -366,14 +367,18 @@ def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None])
 def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
+    if t == "map_join":
+        ui._join_fixed(m, iid)
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
-            if (
-                m.can_run_jobs()
-                and st.button("Fix it for me", key=f"{key}_fix", type="primary", width="stretch")
-                and ui._guard(m.fix_join, iid)
+            if m.can_run_jobs() and st.button(
+                "Fix it for me",
+                key=f"{key}_fix",
+                type="primary",
+                width="stretch",
+                disabled=desk.going(m, f"fix_join_{iid}"),
             ):
-                ui._done("Fixed. Check the join, then approve it.")
+                ui._fix_join(m, iid)
         elif st.button(
             "Save and approve" if changed else "Approve",
             key=f"{key}_ok",
@@ -599,6 +604,7 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
     else:
         title, sub = f"Joining {left} to {right}", str(r.get("rationale") or "")
     may = m.review.may(m.actor, r, "map_join", "approve") and not m.read_only()
+    ui._join_fixed(m, jid)
     with st.container(key=f"panel_{key}_join_{jid}"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="top"):
             st.markdown(
@@ -619,11 +625,13 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                 with act.popover("Change the join"):
                     _change_join(m, r, d, key)
             if d["fan_out"]:
-                if m.can_run_jobs() and act.button("Fix it for me", key=f"{key}_fix_{jid}", type="primary"):
-                    with st.spinner("Measuring what fixes it…"):
-                        ok = ui._guard(m.fix_join, jid)
-                    if ok:
-                        ui._done("Fixed. Check the join, then approve it.")
+                if m.can_run_jobs() and act.button(
+                    "Fix it for me",
+                    key=f"{key}_fix_{jid}",
+                    type="primary",
+                    disabled=desk.going(m, f"fix_join_{jid}"),
+                ):
+                    ui._fix_join(m, jid)
             elif may and act.button(
                 "Use Gaia's fix" if d["fixed"] else "Approve", key=f"{key}_ok_{jid}", type="primary"
             ):

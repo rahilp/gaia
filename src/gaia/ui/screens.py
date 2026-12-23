@@ -30,7 +30,7 @@ from gaia.domain.scrub import plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
-from gaia.ui import brand, first_reads, redraw, shell
+from gaia.ui import brand, desk, first_reads, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
@@ -758,6 +758,8 @@ def _home_head(
         else f"{len(todo)} things need you"
     )
     busy = [JOB_TITLES.get(str(r["job"]), "") for r in c["recent_runs"] if r["status"] == "running"]
+    with contextlib.suppress(Exception):  # queued ones too; never breaks Home
+        busy += [JOB_TITLES.get(str(r["job"]), "") for r in _model().active_jobs() or []]
     busy += [JOB_TITLES.get(j, "") for j in started]
     names = list(dict.fromkeys(x for x in busy if x))
     sub = (
@@ -855,14 +857,18 @@ def _need_row(t: dict[str, Any], i: int) -> None:
             st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=92)
             and t["screen"] in _pages()
         ):
-            ctx = t["ctx"]
-            if ctx.get("mine"):  # opens on just the items the line counted
+            if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
-            if ctx.get("module"):
-                keys = [s.key for s in _model().steps(ctx["module"])]
-                if ctx["step"] in keys:
-                    st.session_state[f"wizard_{ctx['module']}"] = keys.index(ctx["step"])
-            st.switch_page(_pages()[t["screen"]])
+            _open_step(t["screen"], t["ctx"].get("module"), t["ctx"].get("step"))
+
+
+def _open_step(screen: str, module: str | None = None, step: str | None = None) -> None:
+    """Open a screen, at one step of its flow."""
+    if module:
+        keys = [s.key for s in _model().steps(module)]
+        if step in keys:
+            st.session_state[f"wizard_{module}"] = keys.index(step)
+    st.switch_page(_pages()[screen])
 
 
 def _where_things_stand(m: AppModel, c: dict[str, Any]) -> None:
@@ -2294,14 +2300,15 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
             st.caption(f"Tried: {_err(t['fix'])} ({_err(t['result'])})")
     if row["status"] not in ("proposed", "needs_owner") or not m.can_run_jobs():
         return
-    if (
-        j["fan_out"]
-        and st.button(
-            "Fix it for me", type="primary", key=f"fixai_{join_id}", icon=":material/auto_fix_high:"
-        )
-        and _guard(m.fix_join, join_id)
+    _join_fixed(m, join_id)
+    if j["fan_out"] and st.button(
+        "Fix it for me",
+        type="primary",
+        key=f"fixai_{join_id}",
+        icon=":material/auto_fix_high:",
+        disabled=desk.going(m, f"fix_join_{join_id}"),
     ):
-        st.rerun()
+        _fix_join(m, join_id)
     others = [f for f in j["fixes"] if f["summary"] != j["summary"]]
     for f in others if j["fan_out"] or j["summary"] else []:
         if f["kind"] == "aggregate":
@@ -2640,11 +2647,16 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     and _guard(m.reject, "table_description", aid, reason) is not None
                 ):
                     st.rerun()
-        if d["drafting"] and bar.button("Regenerate", icon=":material/auto_awesome:", key=f"desc_ai_{aid}"):
-            done = _guard(m.regenerate_description, aid)
-            if done is not None:
-                st.toast("New suggestion ready to review.")
-                st.rerun()
+        work = f"describe_{aid}"
+        if d["drafting"] and bar.button(
+            "Regenerate",
+            icon=":material/auto_awesome:",
+            key=f"desc_ai_{aid}",
+            disabled=desk.going(m, work),
+        ):
+            says = BUSY["regenerate_description"]
+            desk.start(m, work, says, lambda _: m.regenerate_description(aid))
+        desk.show(m, work, lambda _: _done("New suggestion ready to review."))
 
 
 def asset_view() -> None:
@@ -2670,77 +2682,21 @@ def _asset_lineage(a: dict[str, Any]) -> None:
 
 
 def run_screen() -> None:
-    from gaia.ui.browse import jobs
+    from gaia.ui.jobs_page import page
 
-    jobs()
-
-
-def _running(m: AppModel) -> None:
-    """Runs going now, each with its own Cancel (engineers and admins)."""
-    from datetime import UTC, datetime
-
-    from gaia.domain.evidence import canonical_time
-
-    rows = m.running_runs()
-    if not rows:
-        return
-    stale = canonical_time(datetime.now(UTC) - m.run_timeout()) or ""
-    with st.container(border=True):
-        st.markdown("**Running now**")
-        for r in rows:
-            job, rid = str(r["job"]), str(r["run_id"])
-            old = (canonical_time(r.get("started_at")) or "") < stale
-            c = st.columns([4, 1], vertical_alignment="center")
-            c[0].markdown(
-                f"{html.escape(JOB_TITLES.get(job, job))} <span class='gaia-meta'>· since "
-                f"{html.escape(_when(r.get('started_at')))}"
-                + (
-                    # a job's requested_by is a job parameter: a claim until the nightly check confirms it
-                    f" · {'asked for by' if r.get('channel') == 'job' else 'started by'} "
-                    f"{html.escape(str(r['requested_by']))}"
-                    if r.get("requested_by")
-                    else ""
-                )
-                + (" · probably stopped; Cancel clears it" if old else "")
-                + "</span>",
-                unsafe_allow_html=True,
-            )
-            if m.can_run_jobs():
-                with (
-                    c[1]
-                    .container(horizontal=True, horizontal_alignment="right")
-                    .popover("Cancel", icon=":material/stop_circle:")
-                ):
-                    st.caption("Stops this run. Work it already saved stays; run it again later to finish.")
-                    if st.button("Cancel the run", key=f"cancel_{rid}", type="primary"):
-                        n = _guard(m.cancel_job, job, rid)
-                        if n is not None:
-                            _done(
-                                "Cancelled."
-                                if n
-                                else "Marked cancelled. If it still runs in Databricks, stop it under Jobs & "
-                                "Pipelines."
-                                if m.g.cfg.adapter == "databricks"
-                                else "Cleared: it had already stopped."
-                            )
+    page()
 
 
 def _start(m: Any, job: str, label: str) -> None:
+    from gaia.ui import job_status
+
     try:
         with st.spinner(f"Starting {label}…"):
             run_id = m.start_job(job)
     except (PermissionDenied, PermissionError, ValueError) as e:
         st.error(_err(e))
         return
-    if run_id:
-        st.success(f"Started: {label}. It runs in the background; see Recent runs on the Jobs screen.")
-    else:
-        st.warning(f"Couldn't start {label}: the job isn't deployed, or the app isn't allowed to run it.")
-
-
-def _run_button(m: Any, job: str, label: str) -> None:
-    if m.can_run_jobs() and st.button(label, key=f"btn_{job}"):
-        _start(m, job, label)
+    job_status.started(run_id, label)
 
 
 def _source_label(o: dict[str, Any]) -> str:
@@ -3148,6 +3104,15 @@ def _recheck_due(item_type: str) -> None:
         st.session_state.pop("_due_at", None)
 
 
+def _fix_join(m: AppModel, join_id: str) -> None:
+    """Gaia tries fixes for a join that repeats rows and measures each; the page may be left meanwhile."""
+    desk.start(m, f"fix_join_{join_id}", BUSY["fix_join"], lambda _: m.fix_join(join_id))
+
+
+def _join_fixed(m: AppModel, join_id: str) -> None:
+    desk.show(m, f"fix_join_{join_id}", lambda _: _done("Gaia is done with the join. Check it, then decide."))
+
+
 def _done(msg: str) -> None:
     st.toast(msg, icon=":material/check_circle:")
     st.rerun()
@@ -3163,29 +3128,27 @@ def _bulk_progress_text(approved: int, skipped: int, total: int, kind: str) -> s
     return " · ".join(parts)
 
 
-def _bulk_with_progress(m: AppModel, item_type: str, ids: list[str]) -> Any:
-    """Approve-all with a live bar and count of approved vs still to go (one store write per item)."""
-    kind = PLURAL[item_type]
-    bar = st.progress(0.0, text=f"Approving the confident {kind}…")
+def _approve_many(
+    m: AppModel, key: str, todo: dict[str, list[str]], versions: dict[tuple[str, str], int]
+) -> None:
+    """Approve all, one store write per item: in the background, so leaving the page doesn't cut it short."""
 
-    def tick(res: Any, total: int) -> None:
-        done = len(res.approved) + len(res.skipped)
-        bar.progress(
-            done / total if total else 1.0,
-            text=_bulk_progress_text(len(res.approved), len(res.skipped), total, kind),
-        )
+    def run(report: Any) -> Any:
+        out: dict[str, Any] = {}
+        for t, ids in todo.items():
 
-    try:
-        out = m.bulk_approve(item_type, ids, progress=tick)
-    except (PermissionDenied, PermissionError) as e:
-        bar.empty()
-        st.error(f"Not allowed: {_err(e)}")
-        return None
-    except (ValueError, KeyError) as e:
-        bar.empty()
-        st.error(_err(e))
-        return None
-    return out
+            def tick(res: Any, total: int, kind: str = PLURAL[t]) -> None:
+                done = len(res.approved) + len(res.skipped)
+                report(
+                    _bulk_progress_text(len(res.approved), len(res.skipped), total, kind),
+                    done / total if total else 1.0,
+                )
+
+            out[t] = m.bulk_approve(t, ids, progress=tick)
+        return out, versions
+
+    kinds = PLURAL[next(iter(todo))] if len(todo) == 1 else "drafts"
+    desk.start(m, f"approve_{key}", f"Approving the confident {kinds}…", run)
 
 
 def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
@@ -3303,6 +3266,23 @@ def _nothing_waiting(in_focus: set[str] | None) -> None:
     )
 
 
+def _approved_many(key: str, result: Any) -> None:
+    """Approve all is done: say how many, with an Undo, and draw the list again."""
+    out, version = result
+    ok = [(t, str(i)) for t, res in out.items() for i in res.approved]
+    skipped = sum(len(res.skipped) for res in out.values())
+    word = (
+        (PLURAL[next(iter(out))] if len(ok) != 1 else SINGULAR[next(iter(out))])
+        if len(out) == 1
+        else "drafts"
+    )
+    text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped." if skipped else "")
+    _remember(key, text, [(t, i, version[t, i]) for t, i in ok if (t, i) in version])
+    st.session_state.pop(f"{key}_showsure", None)
+    _run().clear()
+    st.rerun()
+
+
 def _sure_banner(
     m: AppModel, rows: list[dict[str, Any]], key: str, in_focus: set[str] | None, *, look_first: bool = True
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -3314,6 +3294,7 @@ def _sure_banner(
     thr = m.g.cfg.review.bulk_approve_min_confidence
     if not m.can_bulk():
         return rows, False
+    desk.show(m, f"approve_{key}", lambda res: _approved_many(key, res))
     sure = [
         r
         for r in rows
@@ -3363,26 +3344,13 @@ def _sure_banner(
             (f"Approve all {n:,}" if n > 1 else "Approve it") + (" in focus" if in_focus is not None else ""),
             key=f"{key}_bulk",
             type="primary",
+            disabled=desk.going(m, f"approve_{key}"),
         ):
-            ok, skipped = [], 0
             for t in types:
                 _recheck_due(t)
-                res = _bulk_with_progress(m, t, [str(r["item_id"]) for r in sure if r["item_type"] == t])
-                if res:
-                    ok += [(t, str(i)) for i in res.approved]
-                    skipped += len(res.skipped)
-            if ok or skipped:
-                version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
-                word = (
-                    (PLURAL[types[0]] if len(ok) != 1 else SINGULAR[types[0]])
-                    if len(types) == 1
-                    else "drafts"
-                )
-                text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped." if skipped else "")
-                _remember(key, text, [(t, i, version[t, i]) for t, i in ok if (t, i) in version])
-                st.session_state.pop(f"{key}_showsure", None)
-                _run().clear()
-                st.rerun()
+            todo = {t: [str(r["item_id"]) for r in sure if r["item_type"] == t] for t in types}
+            version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
+            _approve_many(m, key, {t: ids for t, ids in todo.items() if ids}, version)
     if show:
         return rows, False
     ids = {(r["item_type"], r["item_id"]) for r in sure}
@@ -3443,11 +3411,14 @@ def _review_list(
             )
             if t in INLINE_APPROVE:
                 if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
-                    if m.can_run_jobs() and (
-                        act.button("Fix it for me", key=f"{key}_fix_{iid}", type="primary")
-                        and _guard(m.fix_join, iid)
+                    if m.can_run_jobs() and act.button(
+                        "Fix it for me",
+                        key=f"{key}_fix_{iid}",
+                        type="primary",
+                        disabled=desk.going(m, f"fix_join_{iid}"),
                     ):
-                        _done("Fixed. Check the join, then approve it.")
+                        _fix_join(m, iid)
+                    _join_fixed(m, iid)
                 elif act.button("Approve", key=f"{key}_ok_{iid}", type="primary") and _guard(
                     m.approve, t, iid
                 ):
@@ -3523,15 +3494,16 @@ def _goal_tables_job(m: AppModel, ctx: dict[str, Any], job: str, label: str) -> 
     tables = ctx.get("assets") or []
     if not tables or not m.can_run_jobs():
         return
+    from gaia.ui import job_status
+
+    what = f"{label} for these {len(tables)} table{'s' if len(tables) != 1 else ''}"
     if (
-        st.button(
-            f"{label} for these {len(tables)} table{'s' if len(tables) != 1 else ''}",
-            key=f"goal_job_{job}",
-            icon=":material/filter_center_focus:",
-        )
-        and _guard(m.run_for_tables, job, tables) is not None
+        job_status.button(m, job, what, key=f"goal_job_{job}", icon=":material/filter_center_focus:")
+        and (run := _guard(m.run_for_tables, job, tables)) is not None
     ):
-        st.caption("Started. It takes a few minutes; Refresh shows the result.")
+        job_status.started(run, what[0].lower() + what[1:])
+    job_status.busy_note(job_status.state(m, job))
+    job_status.watch(m, {job: None})
 
 
 def _wizard(
@@ -3594,40 +3566,22 @@ def _why(text: str) -> None:
     st.markdown(f'<div class="gaia-why">{text}</div>', unsafe_allow_html=True)
 
 
-def _last_run_line(m: AppModel, job: str) -> None:
-    r = m.last_run(job)
-    if not r:
-        return
-    label, cls = {
-        "succeeded": ("Finished", "hi"),
-        "failed": ("Failed", "lo"),
-        "running": ("Running", "mid"),
-        "cancelled": ("Cancelled", ""),
-    }.get(str(r["status"]), (str(r["status"]).title(), ""))
-    st.markdown(
-        f'<div class="gaia-meta">Last run <span class="gaia-chip {cls}">{label}</span>'
-        f" started {html.escape(_when(r['started_at']))}</div>",
-        unsafe_allow_html=True,
-    )
-    if r["status"] == "failed" and r.get("error"):
-        st.markdown(md_plain(why_failed(r, m)))
-        with st.expander("The full error"):
-            st.code(_err(str(r["error"]))[-1500:])
-
-
 def _job_step(m: AppModel, job: str, label: str, note: str = "", *, allowed: bool = False) -> None:
-    """A step whose action is a job: the button, then what to expect. ``allowed``: a role other than engineer
+    """A step whose action is a job: where it stands, then the button. ``allowed``: a role other than engineer
     or admin may start this one."""
-    _last_run_line(m, job)
+    from gaia.ui import job_status
+
+    s = job_status.line(m, job)
+    job_status.went_wrong(m, s)
+    job_status.busy_note(s)
+    job_status.watch(m, {job: None})
     if not (allowed or m.can_run_jobs()):
         st.info("An engineer or admin starts this.")
         return
-    row = st.container(horizontal=True, gap="small", vertical_alignment="center")
-    if row.button(label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:"):
+    if job_status.button(m, job, label, key=f"wiz_{job}", type="primary", icon=":material/play_arrow:"):
         _start(m, job, label)
-    if row.button("Refresh", key=f"wiz_refresh_{job}", icon=":material/refresh:", type="tertiary"):
-        st.rerun()
-    st.caption(note or "Jobs run in the background and take a few minutes. Press Refresh to see the result.")
+    if note:
+        st.caption(note)
 
 
 # Column meanings (Core) -------------------------------------------------------------------------------
@@ -3778,13 +3732,16 @@ def _one_table(m: AppModel, job: str, label: str, key: str, *, force: bool) -> N
     """Run a job for one table instead of all of them."""
     if not m.can_run_jobs() or not m.assets():
         return
+    from gaia.ui import job_status
+
     with st.expander(label):
         row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
         asset = row.selectbox("Table", m.assets(), format_func=_short, key=f"{key}_t", width=420)
-        go = row.button("Start", key=f"{key}_go", type="primary")
+        go = job_status.button(m, job, "Start", key=f"{key}_go", where=row, type="primary")
         again = st.checkbox("Redo decisions already made for this table", key=f"{key}_f") if force else False
-        if go and _guard(m.run_for_table, job, asset, force=again) is not None:
-            st.caption("Started. It takes a few minutes; Refresh shows the result.")
+        job_status.busy_note(job_status.state(m, job))
+        if go and (run := _guard(m.run_for_table, job, asset, force=again)) is not None:
+            job_status.started(run, label[0].lower() + label[1:])
 
 
 def _write_rule(m: AppModel) -> None:
@@ -3878,10 +3835,10 @@ def _row_filter_form(m: AppModel, pid: str) -> None:
     )
     if not st.toggle("Write the SQL myself", key="rf_own"):
         st.caption("Gaia writes the condition, measures it, and adds it here to approve.")
-        if st.button("Write the filter", type="primary", key="rf_ai") and _guard(
-            m.draft_row_filter, pid, a, dsc
-        ):
-            _done("Filter added. Check it, then approve it.")
+        work = f"row_filter_{pid}"
+        if st.button("Write the filter", type="primary", key="rf_ai", disabled=desk.going(m, work)):
+            desk.start(m, work, BUSY["draft_row_filter"], lambda _: m.draft_row_filter(pid, a, dsc))
+        desk.show(m, work, lambda _: _done("Filter added. Check it, then approve it."))
         return
     f = st.text_input(
         "Rows to keep (Spark SQL condition)",
@@ -4298,7 +4255,7 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
     if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note)) is not None:
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
-            m.start_job(PUBLISH_JOB)
+            m.start_job(PUBLISH_JOB, again=True)
         _run().clear()
         st.rerun()
 
@@ -4326,7 +4283,7 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
             and _guard(m.accept_kpi_fix, kid) is not None
         ):
             if m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
-                m.start_job(PUBLISH_JOB)
+                m.start_job(PUBLISH_JOB, again=True)
             _run().clear()
             st.rerun()
         return
@@ -4336,14 +4293,15 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
             (f"Gaia tried {tried} fix{'es' if tried != 1 else ''}. " if tried else "") + str(fix["question"]),
             icon=":material/help:",
         )
+    work = f"fix_kpi_{kid}"
     if k.get("repairable") and st.button(
-        "Try again" if fix else "Fix it for me", type="secondary" if fix else "primary", key=f"kfind_{kid}"
+        "Try again" if fix else "Fix it for me",
+        type="secondary" if fix else "primary",
+        key=f"kfind_{kid}",
+        disabled=desk.going(m, work),
     ):
-        with st.spinner("Gaia is testing fixes on your data…"):
-            done = _guard(m.find_kpi_fix, kid)
-        if done is not None:
-            _run().clear()
-            st.rerun()
+        desk.start(m, work, "Gaia is testing fixes on your data…", lambda _: m.find_kpi_fix(kid))
+    desk.show(m, work, lambda _: _done("Gaia is done looking for a fix."))
 
 
 def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
@@ -4792,7 +4750,7 @@ def _commit_scope(m: Any, inc: list[str], exc: list[str], p: dict[str, Any], not
         return
     if p["added"] and not p["needs_grants"]:  # look at the new tables now, not tonight
         with contextlib.suppress(Exception):  # the scope is saved either way; the nightly run picks it up
-            if m.start_job("gaia-core-discover"):
+            if m.start_job("gaia-core-discover", again=True):
                 st.toast("Gaia is finding and describing the new tables.", icon=":material/auto_awesome:")
     _reload()
 
@@ -4983,9 +4941,23 @@ def _pipe_job(
     say = say or st
     if not m.can_run_jobs():
         return
-    if (where or st).button(
+    from gaia.ui import job_status
+
+    params: job_status.Params = {"pipeline": pid}
+    if (now := job_status.state(m, job, params)).busy or now.state == job_status.FAILED:
+        with say.container():
+            st.markdown(f"**{html.escape(label)}**")
+            job_status.line(m, job, params=params)
+            job_status.busy_note(now)
+            job_status.went_wrong(m, now)
+    job_status.watch(m, {job: params})
+    if job_status.button(
+        m,
+        job,
         label,
         key=f"pj_{job}_{pid}",
+        where=where,
+        params=params,
         type="primary" if primary else "secondary",
         disabled=disabled,
         help=help or None,
@@ -4997,7 +4969,7 @@ def _pipe_job(
             say.error(_err(e))
             return
         if run_id:
-            say.success("Started. Its result shows here in a few minutes.")
+            job_status.started(run_id, label[0].lower() + label[1:])
         else:
             say.warning(
                 "Couldn't start it: the Pipelines jobs aren't deployed, or the app isn't allowed to run them."
@@ -5286,6 +5258,7 @@ def _page(m: AppModel) -> None:
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)
+    desk.tell(m, page.title)
     usual = (lambda: first_reads.home(m.installed())) if page.title == "Home" else tuple
     snapshot.ahead(m.g.store, page.title, m.actor.name, usual=usual)
     shell.top_bar(m, _path(m, page.title), known, _run())

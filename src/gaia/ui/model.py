@@ -32,11 +32,12 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
-from gaia.services import access, access_log, items, snapshot
+from gaia.services import access, access_log, items, job_state, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
+from gaia.services.job_state import JobState
 from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
@@ -714,6 +715,7 @@ WRITE_ACTIONS = frozenset(
         "approve_confident",
         "start_job",
         "cancel_job",
+        "cancel_queued",
         "start_pipeline_job",
         "request_pipeline_action",
         "approve_refresh_history",
@@ -884,6 +886,13 @@ READ_ACTIONS = frozenset(
         "table_scores",
         "table_results",
         "job_times",
+        "job_plans",
+        "job_state",
+        "job_states",
+        "job_signature",
+        "active_jobs",
+        "may_start",
+        "waiting_by_type",
         "masking_state",
         "masking_windows",
         "options",
@@ -1893,7 +1902,7 @@ class AppModel:
         if any(is_code_fix(r) for r in rows):
             return
         try:
-            self.generate_code(pid)
+            self.start_job("gaia-map-codegen", {"project": pid}, again=True)
         except Exception as e:  # the approval stands; "Generate code" does the same by hand
             log.warning("couldn't start code generation for %s: %s", pid, e)
 
@@ -2037,7 +2046,7 @@ class AppModel:
         # takes a minute, not fifteen; the local demo has no job, so it is done here.
         try:
             if self.g.cfg.adapter == "databricks":
-                self.start_job(PUBLISH_JOB)
+                self.start_job(PUBLISH_JOB, again=True)
             else:
                 genie.sync(self.g, actor=self.actor.name)
         except Exception as e:  # asked for either way; the next scheduled run does it
@@ -2174,8 +2183,9 @@ class AppModel:
     def publish_wait(self) -> str:
         """How soon the publish job next runs unasked, in words: "within 15 minutes". The Core bundle's
         ``sweep_minutes`` sets the job's trigger and tells the app the same number (D-197)."""
+        saved = self.g.cfg.schedules.get(PUBLISH_JOB)  # an admin's own choice in Settings comes first
         try:
-            n = int(os.environ.get("GAIA_SWEEP_MINUTES") or 15)
+            n = int((saved and saved.every_minutes) or os.environ.get("GAIA_SWEEP_MINUTES") or 15)
         except ValueError:
             n = 15
         if n < 60:
@@ -2196,11 +2206,35 @@ class AppModel:
             admin = False
         return [j for j in RUNNABLE_JOBS if j.module in mods and (admin or not j.admin_only)]
 
-    def start_job(self, job: str, params: dict[str, str] | None = None) -> str | None:
+    def may_start(self, job: str) -> bool:
+        """Whether this person may start the job: engineers and admins, and the security role for Governance."""
+        return self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())
+
+    def job_state(self, job: str, params: dict[str, str] | None = None) -> JobState:
+        """Where the job stands now: queued, running, finished, failed or not run yet (D-202)."""
+        return job_state.state(self.g, job, params)
+
+    def job_states(self, jobs: list[str]) -> dict[str, JobState]:
+        """``job_state`` of many jobs, read together."""
+        return job_state.states(self.g, jobs)
+
+    def job_signature(self, jobs: dict[str, dict[str, str] | None]) -> Any:
+        """What changes when one of these jobs starts or ends; cheap enough to ask every few seconds."""
+        return job_state.signature(self.g, jobs)
+
+    def active_jobs(self) -> list[Row] | None:
+        """Every queued or running Gaia run on the platform; None when it can't say."""
+        return job_state.active(self.g)
+
+    def start_job(self, job: str, params: dict[str, str] | None = None, *, again: bool = False) -> str | None:
         """Start a Gaia job now. Engineers and admins only; recorded in the audit log.
 
+        Refused while the job is queued or running (D-202). ``again`` is for work that was decided a moment ago
+        and that a run already going may have missed: a waiting run that covers it is used, else one more waits
+        its turn.
+
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
-        if not (self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())):
+        if not self.may_start(job):
             raise self._deny(
                 "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
             )
@@ -2208,7 +2242,20 @@ class AppModel:
             raise self._deny("start_job", "admin", "only admins can start this job", "job", job)
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a Gaia job for an installed module")
-        run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
+        with job_state.board(self.g).starting:
+            if again:
+                for r in job_state.active(self.g, fresh=True) or []:
+                    if (r["job"], r["state"]) == (job, "queued") and job_state.covers(r["params"], params):
+                        return str(r["run_id"])
+            elif (now := job_state.state(self.g, job, params, fresh=True)).busy:
+                raise job_state.AlreadyGoing(
+                    "It's already queued, so it wasn't started again."
+                    if now.state == job_state.QUEUED
+                    else "It's already running, so it wasn't started again."
+                )
+            run_id = self.g.runtime.trigger_job(job, params) if params else self.g.runtime.trigger_job(job)
+            if run_id:
+                job_state.note_start(self.g, job, run_id, params, self.actor.name)
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -2313,6 +2360,29 @@ class AppModel:
         )
         return n
 
+    def cancel_queued(self, job: str, platform_run_id: str) -> bool:
+        """Take a run that hasn't started out of the queue. False when it has started or is gone by now."""
+        if not self.can_run_jobs():
+            raise self._deny(
+                "cancel_queued", "engineer or admin", "engineers and admins can cancel Gaia jobs", "job", job
+            )
+        waits = any(
+            (r["job"], r["run_id"], r["state"]) == (job, str(platform_run_id), "queued")
+            for r in job_state.active(self.g, fresh=True) or []
+        )
+        done = bool(waits and self.g.runtime.cancel_run(str(platform_run_id)))  # type: ignore[attr-defined]
+        job_state.forget(self.g)
+        items.audit(
+            self.g.store,
+            actor=self.actor.name,
+            actor_type=ActorType.USER,
+            entity_type="job",
+            entity_id=job,
+            action="cancel" if done else "cancel_noop",
+            after={"platform_run_id": str(platform_run_id), "queued": True, "platform_runs": int(done)},
+        )
+        return done
+
     def recent_runs(self, limit: int = 25) -> list[Row]:
         return self.g.store.select("gaia_runs", order_by="started_at DESC", limit=limit)
 
@@ -2407,7 +2477,7 @@ class AppModel:
         from gaia.services.pipelines.requests import request
 
         request(self.g, pid, kind, self.actor, params)
-        return self.start_pipeline_job("gaia-pipe-act", pid)
+        return self.start_job("gaia-pipe-act", {"pipeline": pid}, again=True)
 
     def ask_to_release(self, pid: str, note: str = "") -> bool:
         """Ask a second engineer to deploy it (D-179). Returns whether a message went out too."""
@@ -2465,6 +2535,18 @@ class AppModel:
         from gaia.services import schedules
 
         return schedules.times(self.g)
+
+    def job_plans(self) -> dict[str, dict[str, Any] | None]:
+        """Scheduled job -> its schedule, or None when it can't be read."""
+        from gaia.services import schedules
+
+        return schedules.plans(self.g)
+
+    def waiting_by_type(self) -> dict[str, int]:
+        """How many items of each kind wait for a person."""
+        s = self.g.store
+        rows = s.select(items.QUEUE_VIEW) if s.table_exists(items.QUEUE_VIEW) else []
+        return dict(Counter(str(r["item_type"]) for r in rows))
 
     def quality(self) -> dict[str, Any]:
         s = self.g.store
@@ -2538,7 +2620,9 @@ class AppModel:
         run_id = None
         if self.can_run_jobs():
             try:
-                run_id = self.start_job("gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"})
+                run_id = self.start_job(
+                    "gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"}, again=True
+                )
             except Exception as e:  # applied either way; the next scheduled check uses it
                 log.warning("couldn't start the check after a fix: %s", scrub_error(e, 200))
         return {"rule": row, "run_id": run_id}
@@ -3104,12 +3188,12 @@ class AppModel:
                     "scope and run Find and describe tables first."
                 ) from e
             raise
-        run_id = self.propose_project(p.project_id)
+        run_id = self.propose_project(p.project_id, again=True)  # an earlier run may not know it
         return {"project_id": p.project_id, "name": p.name, "run_id": run_id}
 
-    def propose_project(self, project_id: str) -> str | None:
+    def propose_project(self, project_id: str, *, again: bool = False) -> str | None:
         """Start ``gaia-map-propose`` for one project and remember the run on the project's audit trail."""
-        run_id = self.start_job("gaia-map-propose", {"project": project_id})
+        run_id = self.start_job("gaia-map-propose", {"project": project_id}, again=again)
         items.audit(
             self.g.store,
             actor=self.actor.name,
@@ -3630,6 +3714,11 @@ class AppModel:
     def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
 
+        def not_yet(job: str) -> str:
+            """Under a step whose job has no result: nothing asked for it, or it is on its way."""
+            going = {r["state"] for r in job_state.active(self.g) or [] if r["job"] == job}
+            return "Running" if "running" in going else "Queued" if going else "Not run yet"
+
         def ran(job: str) -> bool:
             r = self.last_run(job)
             return bool(r and r["status"] == "succeeded")
@@ -3648,7 +3737,7 @@ class AppModel:
                     "find",
                     "Find and describe",
                     c["total"] > 0,
-                    f"{c['total']} columns described" if c["total"] else "Not run yet",
+                    f"{c['total']} columns described" if c["total"] else not_yet("gaia-core-discover"),
                 ),
                 Step(
                     "review",
@@ -3684,7 +3773,7 @@ class AppModel:
                     "draft",
                     "Draft rules",
                     c["total"] > 0,
-                    f"{c['total']} rules drafted" if c["total"] else "Not run yet",
+                    f"{c['total']} rules drafted" if c["total"] else not_yet("gaia-dq-draft"),
                 ),
                 Step(
                     "review",
@@ -3698,7 +3787,7 @@ class AppModel:
                     "run",
                     "Run checks",
                     checked,
-                    self._checked_when("gaia-dq-run") if checked else "Not run yet",
+                    self._checked_when("gaia-dq-run") if checked else not_yet("gaia-dq-run"),
                 ),
                 Step(
                     "fix",
@@ -3730,7 +3819,7 @@ class AppModel:
                     mp["total"] > 0,
                     f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
                     if mp["total"]
-                    else "Not run yet",
+                    else not_yet("gaia-map-propose"),
                 ),
                 Step(
                     "review",
@@ -3742,7 +3831,7 @@ class AppModel:
                     "code",
                     "Generate code",
                     art["total"] > 0,
-                    _n(art["total"], "table") if art["total"] else "Not run yet",
+                    _n(art["total"], "table") if art["total"] else not_yet("gaia-map-codegen"),
                 ),
                 Step(
                     "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
@@ -3769,7 +3858,9 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}" if pls else "Not run yet",
+                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}"
+                    if pls
+                    else not_yet("gaia-pipe-draft"),
                 ),
                 Step(
                     "review",
@@ -3794,7 +3885,12 @@ class AppModel:
             found = cand["total"] > 0 or ran("gaia-kpi-discover")
             certified = kpi["approved"] + kpi["published"]
             return [
-                Step("find", "Find KPIs", found, f"{cand['total']} KPIs found" if found else "Not run yet"),
+                Step(
+                    "find",
+                    "Find KPIs",
+                    found,
+                    f"{cand['total']} KPIs found" if found else not_yet("gaia-kpi-discover"),
+                ),
                 Step(
                     "choose",
                     "Choose versions",
@@ -3829,7 +3925,7 @@ class AppModel:
                     "find",
                     "Find what's exposed",
                     checked,
-                    self._checked_when("gaia-gov-scan") if checked else "Not run yet",
+                    self._checked_when("gaia-gov-scan") if checked else not_yet("gaia-gov-scan"),
                 ),
                 Step(
                     "review",
