@@ -53,7 +53,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "kpi_draft": (1, KPIDraftResponse),
     "kpi_fix": (1, KPIFixResponse),
     "dq_incident_explain": (1, IncidentExplanation),
-    "business_rules": (1, BusinessRulesResponse),
+    "business_rules": (2, BusinessRulesResponse),
     "grain": (1, GrainResponse),
     "row_filters": (1, RowFiltersResponse),
     "row_filter_draft": (1, RowFilterDraftResponse),

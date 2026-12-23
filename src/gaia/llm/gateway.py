@@ -38,6 +38,7 @@ class Completion(Generic[T]):
 
     value: T
     call: AICall
+    dropped: int = 0  # list items left out because they didn't fit the schema
 
 
 class LLMGateway(Protocol):
@@ -69,6 +70,28 @@ def parse_json_text(text: str) -> Any:
         s = s[start:]
     end = max(s.rfind("}"), s.rfind("]"))
     return json.loads(s[: end + 1])
+
+
+def keep_valid(schema: type[T], text: str) -> tuple[T, int] | None:
+    """The answer without the list items that don't fit the schema, and how many were left out. Only for a
+    schema that names its list in ``KEEP_VALID``, when nothing else is wrong and an item is left."""
+    name = getattr(schema, "KEEP_VALID", None)
+    try:
+        data = parse_json_text(text)
+        items = data.get(name) if name and isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+        try:
+            return schema.model_validate(data), 0
+        except ValidationError as e:
+            locs = [err["loc"] for err in e.errors()]
+        if any(len(loc) < 2 or loc[0] != name for loc in locs):
+            return None
+        bad = {loc[1] for loc in locs}
+        good = [x for i, x in enumerate(items) if i not in bad]
+        return (schema.model_validate({**data, name: good}), len(bad)) if good else None
+    except ValueError:  # not JSON, or still invalid
+        return None
 
 
 def month_tokens_used(store: StateStore, now: datetime | None = None) -> int:
@@ -107,6 +130,7 @@ class Gateway:
         )
         self.calls = 0
         self.last_call: AICall | None = None
+        self.last_dropped = 0
         self.privacy_fingerprint = privacy_fingerprint
         self.privacy_version_of = privacy_version if callable(privacy_version) else None
         self._privacy_version: str | None = privacy_version if isinstance(privacy_version, str) else None
@@ -181,6 +205,19 @@ class Gateway:
                 parsed = schema.model_validate(parse_json_text(res.text))
             except (ValueError, ValidationError) as e:
                 last_error = str(e)[:2000]  # raw text: the retry prompt only, never stored
+                # still wrong after the retry: one bad item doesn't cost the good ones
+                if attempt == 2 and (kept := keep_valid(schema, res.text)) is not None:
+                    call = self._log(
+                        prompt,
+                        res,
+                        latency,
+                        "ok_after_retry",
+                        f"left out {kept[1]} items; {invalid_summary(e)}",
+                        attempt=attempt,
+                        retry_of=retry_of,
+                        backend=via,
+                    )
+                    return Completion(kept[0], call, kept[1])
                 call = self._log(
                     prompt,
                     res,
@@ -222,6 +259,7 @@ class Gateway:
     ) -> T:
         c = self.complete(purpose, prompt, schema, max_tokens=max_tokens, backend=backend)
         self.last_call = c.call
+        self.last_dropped = c.dropped
         return c.value
 
     def ping(self, *, purpose: str = "connection_test") -> AICall:

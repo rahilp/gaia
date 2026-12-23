@@ -26,7 +26,7 @@ from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import plain_error
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand, redraw, shell
@@ -391,8 +391,8 @@ BUSY = {
 
 
 def _err(e: BaseException | str) -> str:
-    """Error text as shown: data values stripped (D-121)."""
-    return scrub_error(e)
+    """Error text as shown: data values stripped (D-121), validation errors in plain words."""
+    return plain_error(e)
 
 
 def _download(
@@ -2494,7 +2494,9 @@ def _draft_result(res: Any) -> None:
             f"Drafted {len(res.proposed)} rule{'s' if len(res.proposed) != 1 else ''}. Review them above."
         )
     elif res.errors:
-        st.error("The model couldn't draft rules: " + "; ".join(res.errors))
+        st.error(" ".join(res.errors))
+    elif res.skipped:
+        st.info("No new rules. What Gaia found and left out is listed below.")
     else:
         st.info("No new rules found.")
     if res.skipped:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -36,6 +36,7 @@ class ColumnMeaningProposal(BaseModel):
 class ColumnMeaningsResponse(BaseModel):
     """Output of prompt ``column_meanings.v1``."""
 
+    KEEP_VALID: ClassVar[str] = "columns"  # a column left out is marked as skipped by the model
     table_summary: str
     table_business_name: str = ""
     columns: list[ColumnMeaningProposal]
@@ -60,6 +61,7 @@ class ColumnOpinion(BaseModel):
 class SecondOpinionResponse(BaseModel):
     """Output of prompt ``second_opinion`` (D-187): another model's check of drafted column meanings."""
 
+    KEEP_VALID: ClassVar[str] = "columns"
     columns: list[ColumnOpinion]
 
 

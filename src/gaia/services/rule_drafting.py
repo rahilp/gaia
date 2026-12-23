@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,7 +17,7 @@ from sqlglot import exp
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
-from gaia.domain.business_rules import BusinessRule, RuleInput
+from gaia.domain.business_rules import BusinessRule, tidy_inputs
 from gaia.domain.contracts import BusinessRulesResponse
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded
@@ -94,6 +95,18 @@ def repeated_logic(g: Gaia, assets: list[str], min_repeats: int = MIN_REPEATS) -
     return [{"sql": s, "asset": where[s], "count": n} for s, n in seen.most_common() if n >= min_repeats][:20]
 
 
+def _column_lookup(refs: list[str]) -> Callable[[str], str | None]:
+    """The full name of a column the model named in full, or as ``table.column`` when only one table fits."""
+    known = {r.lower(): r for r in refs}
+
+    def find(name: str) -> str | None:
+        n = name.strip().replace("`", "").lower()
+        ends = [r for k, r in known.items() if "." in n and k.endswith("." + n)]
+        return known.get(n) or (ends[0] if len(ends) == 1 else None)
+
+    return find
+
+
 def draft_rules(
     g: Gaia,
     *,
@@ -135,15 +148,25 @@ def draft_rules(
         resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), BusinessRulesResponse)
         stats.llm_calls += 1
     except (AIFailed, BudgetExceeded) as e:
-        stats.errors.append(str(e))
+        log.warning("business rules not drafted: %s", e)
+        stats.errors.append(
+            "The AI budget is used up. Write the rule yourself."
+            if isinstance(e, BudgetExceeded)
+            else "Gaia's AI didn't give an answer it could use. Try again, or write the rule yourself."
+        )
         return stats
-    known = {str(c["ref"]).lower(): str(c["ref"]) for c in columns}
+    if dropped := getattr(gateway, "last_dropped", 0):
+        stats.skipped.append(f"{dropped} more that the AI left incomplete")
+    column_for = _column_lookup([str(c["ref"]) for c in columns])
     for d in resp.rules:
-        bad = [i.column for i in d.inputs if i.column and i.column.lower() not in known]
+        bad = [i.column for i in d.inputs if i.column and not column_for(i.column)]
         if bad:  # never accept invented columns
-            stats.skipped.append(f"{d.name}: unknown columns {bad}")
+            stats.skipped.append(f"{d.name}: Gaia doesn't know the column {', '.join(bad)}")
             continue
-        if (d.expression_sql or "").lower() in existing or items.get_current(
+        sql, inputs = tidy_inputs(
+            d.expression_sql, [(i.name, i.term, column_for(i.column or "")) for i in d.inputs]
+        )
+        if (sql or "").lower() in existing or items.get_current(
             g.store, "business_rule", rule_id_for(d.name)
         ):
             stats.skipped.append(f"{d.name}: already in the library")
@@ -152,11 +175,8 @@ def draft_rules(
             name=d.name,
             statement=d.statement,
             rule_type=d.rule_type,
-            expression_sql=d.expression_sql,
-            inputs=[
-                RuleInput(name=i.name, term=i.term, column=known.get((i.column or "").lower()))
-                for i in d.inputs
-            ],
+            expression_sql=sql,
+            inputs=inputs,
             origin=origin,
             origin_ref=origin_ref or (d.source_excerpt or "")[:500] or None,
         )

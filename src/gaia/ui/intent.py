@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import streamlit as st
 
 from gaia.domain.intent import GOALS, MAX_TEXT, Goal, GoalType, ObjRef
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import plain_error
 from gaia.services.intent import goals as goals_svc
 from gaia.services.intent.catalog import Catalog, build_catalog
 from gaia.services.intent.interpret import interpret
@@ -380,7 +380,7 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
         try:
             goal.goal_id = goals_svc.save(store, goal, actor, admin=admin)
         except ValueError as e:
-            st.error(scrub_error(e))
+            st.error(plain_error(e))
             return
         goal.owner = goal.owner or actor
         st.toast("Saved. Everyone can see this goal.")
