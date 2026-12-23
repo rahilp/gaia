@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
-from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
 from gaia.domain.review import route_proposal
+from gaia.domain.sensitivity import Verdict
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
@@ -23,6 +25,14 @@ from gaia.services.ownership import reviewer_for
 log = logging.getLogger(__name__)
 
 PURPOSE = "column_meanings"
+NOT_READ = "Gaia couldn't read this column, so it didn't draft a meaning."
+HIDDEN_NOTE = (
+    "Gaia hid this column's values: it can't tell from the name or the data whether they are personal"
+)
+HIDDEN_QUESTION = (
+    "Is this column personal data? Gaia can't tell, so it keeps the values hidden. If it isn't, approve this with "
+    "personal data set to No."
+)
 INHERIT_CONFIDENCE = 0.95
 # A current meaning in one of these states is left alone unless the column changed.
 KEEP_STATUSES = {Status.PROPOSED, Status.NEEDS_OWNER, Status.APPROVED, Status.PUBLISHED}
@@ -36,6 +46,7 @@ class InferStats:
     columns_inherited: int = 0
     needs_owner: int = 0
     ai_failed: int = 0
+    not_read: int = 0  # columns left without a draft because their data couldn't be read (D-210)
     pending_ai: int = 0
     llm_calls: int = 0
     descriptions_drafted: int = 0
@@ -53,6 +64,51 @@ class InferStats:
 def _signature(asset_row: dict[str, Any], packet: ContextPacket) -> str:
     prof = packet.profile.signature() if packet.profile else "noprofile"
     return f"{packet.schema_.schema_hash()}:{prof}"
+
+
+def not_read(packet: ContextPacket) -> list[str]:
+    """Columns Gaia has no statistics for: their table was never read, or they couldn't be. A meaning drafted for
+    one would be a guess from its name that looks like any other draft (D-210)."""
+    p = packet.profile
+    out = []
+    for c in packet.schema_.columns:
+        prof = p.column(c.name) if p else None
+        if prof is None or prof.read_error:
+            out.append(c.name)
+    return out
+
+
+def _leave_unread(
+    g: Gaia,
+    packet: ContextPacket,
+    unread: list[str],
+    dtypes: dict[str, str],
+    current: dict[str, dict[str, Any]],
+    stats: InferStats,
+) -> None:
+    """Say so on each column, also in place of a draft an older version guessed. What a person wrote or decided,
+    and what was taken over from an approved meaning, stays."""
+    from gaia.services.second_opinion import untouched
+
+    asset_id = packet.asset.asset_id
+    mark = []
+    for col in unread:
+        cur = current.get(col.lower())
+        drafted = cur is not None and cur["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        if cur is not None and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
+            continue
+        if cur is not None and drafted and not (untouched(cur) and str(cur["proposed_by"]).startswith("ai:")):
+            continue
+        if cur is not None and cur.get("rationale") == NOT_READ:
+            continue
+        mark.append(col)
+    failed = stats.ai_failed
+    _mark(g, asset_id, mark, dtypes, current, Status.AI_FAILED, NOT_READ, stats)
+    stats.ai_failed = failed  # the model wasn't asked
+    stats.not_read += len(unread)
+    n, total = len(unread), len(packet.schema_.columns)
+    what = "this table" if n == total else f"{n} of its {total} columns"
+    stats.errors.append(f"{asset_id}: Gaia couldn't read {what} and drafted no meanings there")
 
 
 def _owner_for(g: Gaia, asset_row: dict[str, Any]) -> str:
@@ -147,8 +203,13 @@ def infer_table(
         str(r["column_name"]).lower(): r
         for r in store.select("gaia_column_meanings", {"asset_id": asset.asset_id, "is_current": True})
     }
-    unnamed = store.table_exists("gaia_table_meanings") and (
-        items.get_current(store, "table_meaning", asset.asset_id) is None
+    dtypes = {c.name: c.data_type for c in packet.schema_.columns}
+    unread = not_read(packet)
+    readable = len(unread) < len(packet.schema_.columns)
+    unnamed = (
+        readable
+        and store.table_exists("gaia_table_meanings")
+        and (items.get_current(store, "table_meaning", asset.asset_id) is None)
     )
     if (
         not force
@@ -162,7 +223,6 @@ def infer_table(
     todo = _columns_to_infer(packet.schema_, current, force)
     stats.tables += 1
     owner = _owner_for(g, asset_row)
-    dtypes = {c.name: c.data_type for c in packet.schema_.columns}
 
     def write(col: str, row: dict[str, Any], action: str, actor_type: ActorType) -> None:
         items.add_version(
@@ -198,6 +258,9 @@ def infer_table(
         write(col, row, "propose:inherit", ActorType.SERVICE)
         stats.columns_inherited += 1
     todo = [c for c in todo if c not in inherited]
+    if unread:
+        _leave_unread(g, packet, [c for c in unread if c not in inherited], dtypes, current, stats)
+        todo = [c for c in todo if c not in unread]
 
     # 2) model, in batches of max_columns_per_call
     approved_types = {
@@ -244,7 +307,7 @@ def infer_table(
                 p = got.get(col.lower())
                 if p is None:
                     continue
-                row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner)
+                row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner, verdicts)
                 write(col, row, "propose:ai", ActorType.AI)
                 stats.columns_proposed += 1
                 if row["status"] == Status.NEEDS_OWNER.value:
@@ -275,7 +338,10 @@ def _name_only(
         for r in current.values()
         if r["status"] in APPROVED
     }
-    cols = [c.name for c in packet.schema_.columns][: max(1, g.cfg.llm.max_columns_per_call)]
+    unread = set(not_read(packet))
+    cols = [c.name for c in packet.schema_.columns if c.name not in unread][
+        : max(1, g.cfg.llm.max_columns_per_call)
+    ]
     prompt = render(
         PURPOSE,
         prompt_context(
@@ -354,13 +420,26 @@ def _propose_table_name(
 
 
 def _proposal_row(
-    g: Gaia, asset_id: str, col: str, dtype: str, p: ColumnMeaningProposal, template: str, owner: str
+    g: Gaia,
+    asset_id: str,
+    col: str,
+    dtype: str,
+    p: ColumnMeaningProposal,
+    template: str,
+    owner: str,
+    verdicts: Mapping[str, Verdict],
 ) -> dict[str, Any]:
     rv = g.cfg.review
+    question, evidence = p.question_for_owner, list(p.evidence)
+    v = verdicts.get(col.lower())
+    if v is not None and v.unchecked and p.pii == PII.NONE and g.cfg.privacy.mask_pii:
+        # Approving this shows the values, so a person has to be asked: never approved in bulk or by two models.
+        question = f"{question} {HIDDEN_QUESTION}" if question else HIDDEN_QUESTION
+        evidence.append(HIDDEN_NOTE)
     routing = route_proposal(
         p.confidence,
         [a.confidence for a in p.alternatives],
-        p.question_for_owner,
+        question,
         high_confidence=rv.high_confidence,
         owner_threshold=rv.owner_threshold,
         close_alternative_gap=rv.close_alternative_gap,
@@ -374,10 +453,10 @@ def _proposal_row(
         unit=p.unit,
         pii=p.pii.value,
         alternatives_json=items.dumps([a.model_dump() for a in p.alternatives]),
-        question_for_owner=p.question_for_owner,
+        question_for_owner=question,
         status=routing.status.value,
         confidence=p.confidence,
-        evidence_json=items.dumps(p.evidence),
+        evidence_json=items.dumps(evidence),
         rationale=None,
         assigned_role=routing.assigned_role.value,
         assigned_to=owner if routing.assigned_role == Role.OWNER else None,

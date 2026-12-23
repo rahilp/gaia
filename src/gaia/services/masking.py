@@ -20,7 +20,9 @@ from gaia.domain.sensitivity import (
     classify,
     is_sensitive_value,
     name_category,
+    says_not_personal,
 )
+from gaia.domain.unfamiliar import unchecked_name, unchecked_reason
 from gaia.services.profiling import pattern_shape
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ __all__ = [
     "Verdict",
     "column_is_sensitive",
     "is_sensitive_value",
+    "judge_profile",
     "mask_profile",
     "mask_rows",
     "mask_top_values",
@@ -49,7 +52,9 @@ def column_is_sensitive(
     meaning = (
         {"status": "approved", "semantic_type": approved_semantic_type} if approved_semantic_type else None
     )
-    return classify(col.name, privacy=privacy, tags=col.tags, meaning=meaning).sensitive
+    return classify(
+        col.name, privacy=privacy, tags=col.tags, meaning=meaning, data_type=col.data_type
+    ).sensitive
 
 
 def _split_ref(ref: str) -> tuple[str | None, str]:
@@ -63,14 +68,19 @@ class Sensitivity:
     """Verdicts for one job run or app rerun; reads each asset's meanings, stored flags and tags once.
 
     ``describe=False`` (the app): no DESCRIBE; tags come from the ``ColumnSchema`` passed in or the flag stored
-    with the profile at write time."""
+    with the profile at write time.
 
-    def __init__(self, g: Gaia, *, describe: bool = True) -> None:
+    ``fresh=True`` (while reading a table again): a stored "can't tell" is left out, since the new read decides it
+    anew."""
+
+    def __init__(self, g: Gaia, *, describe: bool = True, fresh: bool = False) -> None:
         self.g = g
         self.privacy = g.cfg.privacy
         self.describe = describe
+        self.fresh = fresh
         self._meanings: dict[str, dict[str, dict[str, Any]]] = {}
         self._stored: dict[str, dict[str, bool]] = {}
+        self._unchecked: dict[str, dict[str, str]] = {}  # stored flags that only say "can't tell", and why
         self._schemas: dict[str, TableSchema | None] = {}
 
     def _rows(self, table: str, where: dict[str, Any]) -> list[dict[str, Any]]:
@@ -102,6 +112,7 @@ class Sensitivity:
         key = asset_id.lower()
         if key not in self._stored:
             flags: dict[str, bool] = {}
+            unsure: dict[str, str] = {}
             rows = self._rows("gaia_profiles", {"asset_id": asset_id})
             for r in rows:
                 try:
@@ -109,9 +120,27 @@ class Sensitivity:
                 except ValueError:
                     continue
                 if data.get("sensitive") is not None:
-                    flags[str(r.get("column_name") or "").lower()] = bool(data["sensitive"])
-            self._stored[key] = flags
+                    c = str(r.get("column_name") or "").lower()
+                    flags[c] = bool(data["sensitive"])
+                    was = Verdict(flags[c], tuple(data.get("sensitivity") or ()))
+                    if was.unchecked:
+                        unsure[c] = was.reasons[0]
+                        if self.fresh:
+                            del flags[c]
+            self._stored[key], self._unchecked[key] = flags, unsure
         return self._stored[key].get(column.lower())
+
+    def _cant_tell(self, asset_id: str, column: str, data_type: str | None) -> str | None:
+        """Why Gaia can't tell whether a column is personal: as stored when its table was read, or from its name
+        while it hasn't been. The values are still hidden after a person said "not personal": what Gaia kept is
+        masked, so they show once the table is read again (``read_again``)."""
+        if self.fresh:
+            return None
+        if self.stored(asset_id, column) is None:
+            if says_not_personal(self._meaning(asset_id, column)) or not data_type:
+                return None
+            return unchecked_name(column, data_type)
+        return self._unchecked[asset_id.lower()].get(column.lower())
 
     def tags(self, asset_id: str, column: str) -> dict[str, str] | None:
         if not self.describe or self.g.collector is None:
@@ -141,17 +170,32 @@ class Sensitivity:
         stored: bool | None = None,
     ) -> Verdict:
         name = column.name if isinstance(column, ColumnSchema) else str(column)
+        dtype = column.data_type if isinstance(column, ColumnSchema) else None
         if isinstance(column, ColumnSchema) and tags is None:
             tags = column.tags
         if asset_id is None:
-            return classify(name, privacy=self.privacy, tags=tags, stored=stored)
+            return classify(name, privacy=self.privacy, tags=tags, stored=stored, data_type=dtype)
         if tags is None:
             tags = self.tags(asset_id, name)
         if stored is None:
             stored = self.stored(asset_id, name)
+        if dtype is None:
+            dtype = self._type_of(asset_id, name)
+        unsure = self._cant_tell(asset_id, name, dtype)
         return classify(
-            name, privacy=self.privacy, tags=tags, meaning=self._meaning(asset_id, name), stored=stored
+            name,
+            privacy=self.privacy,
+            tags=tags,
+            meaning=self._meaning(asset_id, name),
+            stored=stored and not unsure,
+            data_type=dtype,
+            unchecked=unsure,
         )
+
+    def _type_of(self, asset_id: str, column: str) -> str | None:
+        s = self._schemas.get(asset_id.lower())  # read by ``tags``; never described just for this
+        c = s.column(column) if s else None
+        return c.data_type if c else None
 
     def for_schema(self, schema: TableSchema) -> dict[str, Verdict]:
         aid = schema.asset.asset_id
@@ -193,6 +237,36 @@ class Sensitivity:
             return any(self.verdict(a, n).sensitive for a in ids)
 
         return check
+
+
+def judge_profile(
+    sens: Sensitivity, asset_id: str, profile: TableProfile, verdicts: Mapping[str, Verdict]
+) -> dict[str, Verdict]:
+    """The verdicts for a table that was just read. A column nothing calls personal is also hidden when nothing
+    shows it isn't: a name Gaia can't read, or fields inside it that it can't (D-210). A person's approved "not
+    personal" settles that. ``profile`` holds the values as read."""
+    out = dict(verdicts)
+    for c in profile.columns:
+        key = c.column_name.lower()
+        if not out.get(key, NOT_SENSITIVE).sensitive:
+            why = _unsettled(sens, asset_id, c)
+            if why:
+                out[key] = Verdict(True, (why,))
+    return out
+
+
+def _unsettled(sens: Sensitivity, asset_id: str, c: ColumnProfile) -> str | None:
+    return None if says_not_personal(sens._meaning(asset_id, c.column_name)) else unchecked_reason(c)
+
+
+def read_again(g: Gaia, asset_id: str, column: str) -> bool:
+    """A person said a column Gaia couldn't judge isn't personal: have its table read again at the next read, so
+    its values can be used. True if asked."""
+    sens = Sensitivity(g, describe=False)
+    if not (sens.verdict(asset_id, column).unchecked and says_not_personal(sens._meaning(asset_id, column))):
+        return False
+    g.store.update("gaia_assets", {"profile_signature": None}, {"asset_id": asset_id})
+    return True
 
 
 def mask_value(value: str | None, *, sensitive_column: bool, privacy: PrivacyConfig) -> str | None:
@@ -243,7 +317,11 @@ def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConf
     sensitive = verdict.sensitive
     if not privacy.mask_pii:
         return c.model_copy(
-            update={"sensitive": sensitive, "sensitivity": list(verdict.reasons), "values_masked": False}
+            update={
+                "sensitive": sensitive,
+                "sensitivity": list(verdict.reasons),
+                "values_masked": False,
+            }
         )
     tops: list[dict[str, Any]] = []
     seen: dict[str, int] = {}
@@ -272,8 +350,18 @@ def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConf
             "sensitive": sensitive,
             "sensitivity": list(verdict.reasons),
             "values_masked": True,
+            "pattern_shapes": _shapes(c.pattern_shapes),
         }
     )
+
+
+def _shapes(shapes: list[ValueCount]) -> list[ValueCount]:
+    """Shapes kept before D-210 still held letters outside A-Z. Shaping a shape again changes nothing else."""
+    out: dict[str | None, int] = {}
+    for s in shapes:
+        k = pattern_shape(s.value)
+        out[k] = out.get(k, 0) + s.count
+    return [ValueCount(value=k, count=n) for k, n in out.items()]
 
 
 def mask_profile(
@@ -305,6 +393,7 @@ def mask_rows(
 
 def remask_profile_column(g: Gaia, asset_id: str, column: str) -> bool:
     """Re-mask one stored profile column now that it is known to be sensitive (an approval). True if changed."""
+    read_again(g, asset_id, column)
     if not g.cfg.privacy.mask_pii:
         return False
     rows = [
@@ -383,10 +472,35 @@ def _audit_remask(g: Gaia, counts: dict[str, int]) -> None:
     )
 
 
+def _remasked(
+    data: dict[str, Any], privacy: PrivacyConfig, judge: Callable[[ColumnProfile], Verdict]
+) -> dict[str, Any] | None:
+    """A stored profile as today's check would keep it, or None when it already is."""
+    extra: dict[str, Any] = {k: data.pop(k) for k in ("table_row_count", "sampled") if k in data}
+    try:
+        cp = ColumnProfile.model_validate(data)
+    except Exception:
+        return None
+    verdict = judge(cp)
+    new = mask_column_profile(cp, verdict, privacy).model_dump(mode="json")
+    return {**new, **extra} if new != cp.model_dump(mode="json") else None
+
+
+def _stored_verdict(sens: Sensitivity, asset_id: str, c: ColumnProfile) -> Verdict:
+    """What today's check says about a profile an older version kept. What was hidden stays hidden."""
+    if c.sensitive:
+        return Verdict(True, tuple(c.sensitivity) or ("stored",))
+    v = sens.verdict(asset_id, ColumnSchema(name=c.column_name, data_type=c.data_type))
+    if v.sensitive:
+        return v
+    why = _unsettled(sens, asset_id, c)
+    return Verdict(True, (why,)) if why else v
+
+
 def remask_all_profiles(g: Gaia) -> int:
-    """Mask stored profiles written before masking at write time (D-119); run by core setup. Returns columns
-    changed. Name, meaning and stored-tag checks only: no DESCRIBE during setup. History snapshots are swept
-    on their own: an older unmasked snapshot stays to be masked even when the current profile already is."""
+    """Bring stored profiles up to today's check (D-119, D-210); run by core setup, so an upgrade also hides what
+    an older version kept. Only rows that change are written. Returns columns changed. Name, meaning, stored-tag
+    and stored-value checks only: no DESCRIBE during setup. History snapshots are swept on their own."""
     if not g.store.table_exists("gaia_profiles"):
         return 0
     if not g.cfg.privacy.mask_pii:
@@ -394,53 +508,51 @@ def remask_all_profiles(g: Gaia) -> int:
     sens = Sensitivity(g, describe=False)
     n = 0
     for r in g.store.select("gaia_profiles"):
+        aid = str(r["asset_id"])
         try:
             data = json.loads(r.get("profile_json") or "{}")
         except ValueError:
             continue
-        if data.get("values_masked"):
+        new = _remasked(data, g.cfg.privacy, lambda c, aid=aid: _stored_verdict(sens, aid, c))  # type: ignore[misc]
+        if new is None:
             continue
-        extra = {k: data.pop(k) for k in ("table_row_count", "sampled") if k in data}
-        try:
-            cp = ColumnProfile.model_validate(data)
-        except Exception:
-            continue
-        verdict = sens.verdict(str(r["asset_id"]), str(r["column_name"]))
-        prof = mask_column_profile(cp, verdict, g.cfg.privacy)
         g.store.update(
             "gaia_profiles",
-            {"profile_json": json.dumps({**prof.model_dump(mode="json"), **extra})},
+            {"profile_json": json.dumps(new)},
             {"asset_id": r["asset_id"], "column_name": r["column_name"]},
         )
         n += 1
-    hist = _sweep_history(g, sens)
+    hist = _sweep_history(g)
     if hist:
         _audit_remask(g, hist)
     return n
 
 
-def _sweep_history(g: Gaia, sens: Sensitivity) -> dict[str, int]:
-    """Mask every unmasked history row of a sensitive column (D-138). Counts per column."""
+def _sweep_history(g: Gaia) -> dict[str, int]:
+    """The same for every history row (D-138): a column hidden now is hidden in its old snapshots too. Counts per
+    column."""
+    from gaia.services import items
+
     if not g.store.table_exists("gaia_profile_history"):
         return {}
-    seen: dict[tuple[str, str], Any] = {}
+    sens = Sensitivity(g, describe=False)  # after the current profiles were brought up to date
     out: dict[str, int] = {}
     for r in g.store.select("gaia_profile_history"):
+        aid = str(r["asset_id"])
         try:
             data = json.loads(r.get("profile_json") or "{}")
         except ValueError:
             continue
-        if data.get("values_masked"):
+        new = _remasked(data, g.cfg.privacy, lambda c, aid=aid: _stored_verdict(sens, aid, c))  # type: ignore[misc]
+        if new is None:
             continue
-        key = (str(r["asset_id"]), str(r["column_name"]).lower())
-        if key not in seen:
-            seen[key] = sens.verdict(key[0], str(r["column_name"]))
-        if not seen[key].sensitive:
-            continue
-        h = remask_history(g, key[0], str(r["column_name"]), seen[key])
-        if h:
-            out[f"{key[0]}.{r['column_name']}"] = h
-        seen[key] = NOT_SENSITIVE  # that column's history is done
+        g.store.update(
+            "gaia_profile_history",
+            {"profile_json": json.dumps(new), "remasked_at": items.now()},
+            {"snapshot_id": r["snapshot_id"], "asset_id": aid, "column_name": r["column_name"]},
+        )
+        key = f"{aid}.{r['column_name']}"
+        out[key] = out.get(key, 0) + 1
     return out
 
 
