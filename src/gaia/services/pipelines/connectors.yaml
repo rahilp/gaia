@@ -1,0 +1,183 @@
+# Databricks' ready-made connectors (Lakeflow Connect), as Gaia uses them. Databricks adds connectors every
+# month and moves them out of preview, so this list ages: `checked` is the day it was read from
+# docs.databricks.com/aws/en/ingestion/lakeflow-connect. Someone who knows better can always pick the connector
+# themselves on the form; the list only suggests.
+#
+# kind   app: tables or objects of an application | report: one address per report
+#        database: read on a schedule by query, or through SQL Server's change log
+#        mounted: a database already connected to Unity Catalog as a foreign catalog
+# state  ga | preview | beta | unknown (the docs page we read doesn't say)
+# type   the Unity Catalog connection type it needs; empty when we couldn't confirm it, and then it isn't checked
+checked: "2026-12-23"
+docs: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/
+
+connectors:
+  - id: salesforce
+    name: Salesforce
+    kind: app
+    type: SALESFORCE
+    state: ga
+    schema: objects
+    aliases: [salesforce, sfdc, salesforce crm, salesforce sales cloud, salesforce service cloud]
+    thing: object
+    notes:
+      - Formula fields are read in full on every load, which slows large objects down.
+      - A record that is permanently deleted in Salesforce stays in Databricks until the table is fully reloaded.
+  - id: dynamics365
+    name: Microsoft Dynamics 365
+    kind: app
+    type: DYNAMICS365
+    state: ga
+    schema: objects
+    aliases: [dynamics 365, microsoft dynamics 365, d365, dataverse]
+    thing: table
+    notes: [Dynamics 365 has to export to Azure Synapse Link first. Its admin sets that up.]
+  - id: servicenow
+    name: ServiceNow
+    kind: app
+    type: SERVICENOW
+    state: ga
+    schema: default
+    aliases: [servicenow, service now]
+    thing: table
+  - id: netsuite
+    name: Oracle NetSuite
+    kind: app
+    type: NETSUITE
+    state: ga
+    schema: default
+    aliases: [netsuite, oracle netsuite, netsuite erp]
+    thing: table
+    needs_jar: true
+  - id: hubspot
+    name: HubSpot
+    kind: app
+    type: HUBSPOT
+    state: ga
+    schema: default
+    aliases: [hubspot, hub spot]
+    thing: table
+    notes: [Marketing Hub tables are generally available. CRM tables are in Beta and an admin has to turn them on.]
+  - id: zendesk
+    name: Zendesk Support
+    kind: app
+    type: ZENDESK
+    state: ga
+    schema: default
+    aliases: [zendesk, zendesk support]
+    thing: table
+  - id: jira
+    name: Jira
+    kind: app
+    type: ""
+    state: beta
+    schema: default
+    aliases: [jira, atlassian jira]
+    thing: table
+  - id: quickbooks
+    name: QuickBooks
+    kind: app
+    type: ""
+    state: unknown
+    schema: default
+    aliases: [quickbooks, quickbooks online, intuit quickbooks]
+    thing: table
+  - id: workday_reports
+    name: Workday Reports
+    kind: report
+    type: WORKDAY_RAAS
+    state: ga
+    aliases: [workday reports, workday report, workday raas]
+    thing: report
+    notes: [A report has to stay under 2 GB and 1 million rows.]
+
+  - id: sqlserver
+    name: SQL Server
+    kind: database
+    type: SQLSERVER
+    state: ga
+    change_log: true
+    aliases: [sql server, sqlserver, mssql, ms sql, microsoft sql server, azure sql, azure sql database, azure sql managed instance]
+    needs_database: true
+  - id: postgresql
+    name: PostgreSQL
+    kind: database
+    type: POSTGRESQL
+    state: ga
+    aliases: [postgresql, postgres, aurora postgresql, aurora postgres]
+    needs_database: true
+  - id: mysql
+    name: MySQL or MariaDB
+    kind: database
+    type: MYSQL
+    state: ga
+    aliases: [mysql, my sql, aurora mysql, mariadb]
+  - id: oracle
+    name: Oracle Database
+    kind: database
+    type: ORACLE
+    state: ga
+    aliases: [oracle, oracle database, oracle db]
+    needs_database: true
+    notes: [Oracle keeps names in capital letters unless they were created in quotes. Type them the way Oracle stores them.]
+  - id: teradata
+    name: Teradata
+    kind: database
+    type: TERADATA
+    state: ga
+    aliases: [teradata, teradata vantage]
+  - id: mounted
+    name: A database already in Unity Catalog as a foreign catalog
+    kind: mounted
+    type: ""
+    state: ga
+    aliases: [snowflake, redshift, amazon redshift, bigquery, google bigquery, azure synapse, synapse, foreign catalog, lakehouse federation]
+    needs_database: true
+
+# Databricks has a connector or a sharing route for these, but Gaia doesn't draft it: the setup needs choices we
+# haven't built. An engineer uses Databricks' own screens.
+by_hand:
+  - Salesforce Marketing Cloud
+  - Workday HCM
+  - Google Analytics
+  - Google Ads
+  - Google Search Console
+  - Google Workspace
+  - SharePoint
+  - OneDrive
+  - Outlook
+  - Gmail
+  - Confluence
+  - GitHub
+  - GitLab
+  - Azure DevOps
+  - Meta Ads
+  - TikTok Ads
+  - LinkedIn Ads
+  - Reddit Ads
+  - Marketo
+  - Oracle Eloqua
+  - Adobe Commerce
+  - Shopify
+  - PayPal
+  - Xero
+  - Smartsheet
+  - Asana
+  - Monday.com
+  - Notion
+  - Okta
+  - PagerDuty
+  - Pendo
+  - Amplitude
+  - Veeva Vault
+  - SurveyMonkey
+  - Workiva
+  - Anaplan
+
+# Names that contain a database's name but aren't that database, or that people expect to be on the list.
+team:
+  - {match: [sap business data cloud, sap bdc], say: "SAP shares Business Data Cloud data with Databricks directly, without a copy. Your SAP and Databricks admins set that up together."}
+  - {match: [sap, sap hana, sap ecc, s/4hana, s4hana, sap erp, sap bw], say: "Databricks' connector list has nothing for this. If you own SAP Business Data Cloud, SAP can share the data from there."}
+  - {match: [oracle fusion, oracle cloud erp, oracle ebs, oracle e-business suite, oracle hcm], say: "This is an application, not a plain Oracle database. If the team can reach the database behind it, choose Oracle Database."}
+  - {match: [workday], say: "Workday has more than one connector. If the data comes from custom reports, choose Workday Reports."}
+  - {match: [dynamics ax, dynamics nav, dynamics gp, microsoft ax], say: "This older Dynamics usually runs on SQL Server. If the team can reach that database, choose SQL Server."}

@@ -18,6 +18,7 @@ from typing import Any
 
 from gaia.adapters.local.engine import LocalSparkEngine
 from gaia.domain.assets import AssetRef
+from gaia.domain.connect import IngestRef
 from gaia.domain.pipelines import (
     REF,
     Dataset,
@@ -111,6 +112,29 @@ class LocalPipelineOps:
         if spec.pipeline_id != ref.pipeline_id or spec.catalog.lower() != catalog.lower():
             return "not_ours"
         self.delete(ref)
+        return "removed"
+
+    # New systems (D-208). There is no real source here: the connections are a file an admin would have filled in,
+    # and what would be created is kept to look at. No data is loaded.
+    def connection_type(self, name: str) -> str | None:
+        f = self.root / "connections.json"
+        return json.loads(f.read_text()).get(name) if f.exists() else None
+
+    def deploy_ingestion(self, system_id: str, resources: dict[str, Any]) -> IngestRef:
+        d = self._dir(f"local-{system_id}")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "resources.json").write_text(json.dumps(resources, indent=1))
+        return IngestRef(
+            system_id=system_id,
+            pipelines={n: f"local-{system_id}-{n}" for n in resources["pipelines"]},
+            job_id=f"local-{system_id}-job",
+        )
+
+    def remove_ingestion(self, ref: IngestRef, catalog: str) -> str:
+        d = self._dir(f"local-{ref.system_id}")
+        if not d.exists():
+            return "gone"
+        shutil.rmtree(d)
         return "removed"
 
     def validate(self, ref: DeployedRef) -> ValidationResult:

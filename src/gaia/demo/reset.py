@@ -31,6 +31,7 @@ from gaia.adapters.base import Row
 from gaia.adapters.databricks.sql import quote_name, string_literal
 from gaia.demo.load import CONFIRM_LOAD, DemoRefused, SparkTarget, Target, load
 from gaia.domain import audit_context
+from gaia.domain.connect import IngestRef
 from gaia.domain.enums import ActorType
 from gaia.domain.evidence import ARCHIVE_INFIX, canonical_time
 from gaia.domain.pipelines import DeployedRef, PipelineSpec
@@ -273,6 +274,7 @@ def problems(g: Gaia, catalog: str = CATALOG, *, in_app: bool = False) -> list[s
         places = {
             "mapped tables": c.mapping.target_schema,
             "KPIs": c.semantics.metric_view_schema,
+            "corrected tables": c.quality.corrected_schema,
             "test pipelines": c.pipelines.dev_schema,
             "live pipelines": c.pipelines.prod_schema,
             "masks": c.governance.policy_schema,
@@ -410,6 +412,17 @@ def remove_pipelines(g: Gaia, res: ResetResult, catalog: str) -> None:
                 res.pipelines.append(name)
             elif did == "not_ours":
                 res.left_alone.append(f"pipeline {name}")
+    for r in _all(g, "gaia_source_systems"):
+        raw = items.loads(r.get("created_json"), {}) or {}
+        if not raw.get("pipelines") or (str(r["system_id"]), "") in seen:
+            continue
+        seen.add((str(r["system_id"]), ""))
+        ops = g.pipeline_ops
+        did = ops.remove_ingestion(IngestRef.model_validate(raw), catalog)
+        if did == "removed":
+            res.pipelines.append(f"load for {r['name']}")
+        elif did == "not_ours":
+            res.left_alone.append(f"load for {r['name']}")
 
 
 def _drop_sql(catalog: str, name: str, kind: str) -> str:

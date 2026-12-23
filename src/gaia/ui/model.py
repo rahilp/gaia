@@ -83,7 +83,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("table_description", "table description"),
         ("table_key", "table key"),
     ),
-    "quality": (("dq_rule", "quality rule"),),
+    "quality": (("dq_rule", "quality rule"), ("dq_correction", "correction")),
     "mapping": (
         ("mapping", "column mapping"),
         ("map_join", "join"),
@@ -98,6 +98,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("pipeline_expectation", "pipeline check"),
         ("pipeline_source", "pipeline source"),
         ("pipeline", "pipeline setup"),
+        ("source_system", "system to connect"),
     ),
     "semantics": (("kpi_candidate", "KPI"), ("kpi", "KPI")),
 }
@@ -719,6 +720,7 @@ WRITE_ACTIONS = frozenset(
         "cancel_queued",
         "start_pipeline_job",
         "request_pipeline_action",
+        "draft_system",
         "approve_refresh_history",
         "set_incident",
         "assign_incident",
@@ -783,11 +785,18 @@ WRITE_ACTIONS = frozenset(
         "genie_share",
         "apply_dq_fix",
         "dismiss_dq_fix",
+        "propose_correction",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "can_connect",
+        "connector_name",
+        "connectors",
+        "download_system",
+        "match_system",
+        "systems",
         "demo_selected",
         "demo_reset",
         "demo_reset_unfinished",
@@ -797,6 +806,10 @@ READ_ACTIONS = frozenset(
         "approved_by_gaia",
         "genie_space",
         "dq_fixes",
+        "dq_corrections",
+        "correction_effect",
+        "corrected_tables",
+        "correction_options",
         "audit_item_names",
         "my_tables",
         "due_drafts",
@@ -867,6 +880,9 @@ READ_ACTIONS = frozenset(
         "code_fixes",
         "job_principal",
         "join_advice",
+        "kpi_brief",
+        "kpi_numbers",
+        "download_kpi_brief",
         "kpi_columns",
         "kpi_dims",
         "kpi_library",
@@ -1462,6 +1478,8 @@ class AppModel:
             from gaia.services import second_opinion
 
             detail["second_opinion"] = second_opinion.verdict_for(self.g.store, row)
+        elif item_type == "dq_correction":
+            detail["preview"] = _loads(row.get("preview_json"), []) or []
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
@@ -1529,6 +1547,8 @@ class AppModel:
                 "diff": str(row.get("diff_text") or ""),
                 "pipeline_id": str(row.get("pipeline_id") or ""),
             }
+        elif item_type == "source_system":
+            detail["system"] = self._system_detail(row)
         elif item_type == "table_key":
             detail["key"] = {
                 "kind": row.get("kind"),
@@ -1620,6 +1640,22 @@ class AppModel:
                     clear("samples"),
                 )
             )
+        if item_type == "dq_correction" and detail.get("preview") and row.get("column_name"):
+            col = str(row["column_name"])
+            v = self._display_verdict(sens, asset, col)
+            for p in detail["preview"]:
+                for k in ("was", "now"):
+                    if p.get(k) is not None:
+                        p[k] = mask_value(str(p[k]), sensitive_column=v.sensitive, privacy=privacy)
+            views.append(
+                _ValueView(
+                    "dq_correction_values",
+                    asset,
+                    [Shown(col, masked=v.sensitive and on, sensitive=v.sensitive)],
+                    len(detail["preview"]),
+                    clear("preview"),
+                )
+            )
         if item_type == "dq_rule":
             for which in ("dry_run", "latest"):
                 dr = detail.get(which) or {}
@@ -1699,11 +1735,14 @@ class AppModel:
                         drop_examples,
                     )
                 )
-        if item_type == "kpi_candidate" and any(v.get("examples") for v in detail.get("variants") or []):
+        if item_type == "kpi_candidate" and any(
+            v.get("examples") or v.get("used_by") for v in detail.get("variants") or []
+        ):
 
-            def drop_kpi_examples() -> None:
+            def drop_kpi_examples() -> None:  # the queries, and the names of who ran them
                 detail["variants"] = [
-                    {k: x for k, x in v.items() if k != "examples"} for v in detail["variants"]
+                    {k: x for k, x in v.items() if k not in ("examples", "used_by")}
+                    for v in detail["variants"]
                 ]
 
             n = sum(len(v.get("examples") or []) for v in detail["variants"])
@@ -1885,6 +1924,14 @@ class AppModel:
                 on_behalf=on_behalf,
             )
             return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
+        if item_type == "dq_correction":
+            from gaia.services.quality.correct import approval_problem
+
+            row = self.review.get(item_type, item_id)
+            if self.review.may(self.actor, row, item_type, "approve") and (
+                why := approval_problem(self.g, row)
+            ):
+                raise ValueError(why)
         edits = self._unlocked(item_type, item_id, edits)
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         out = self.review.approve(
@@ -1981,6 +2028,7 @@ class AppModel:
             if row.get("review_note") == items.UNDONE and item_type in (
                 "column_meaning",
                 "table_description",
+                "dq_correction",
             ):
                 last = (item_type, row)
         if last is not None:
@@ -2447,6 +2495,111 @@ class AppModel:
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
 
+    # -- systems to connect (D-208) ----------------------------------------------------------------
+    def can_connect(self) -> bool:
+        return bool(self.roles() & {Role.ENGINEER, Role.ADMIN})
+
+    def connectors(self) -> dict[str, Any]:
+        from gaia.services.pipelines.connect import connectors
+
+        return connectors()
+
+    def connector_name(self, cid: str) -> str:
+        c = self.connectors().get(cid)
+        return str(c.name) if c else cid
+
+    def match_system(self, text: str) -> Any:
+        from gaia.services.pipelines.connect import match
+
+        return match(text)
+
+    def draft_system(self, raw: dict[str, Any]) -> Row:
+        from gaia.services.pipelines import connect
+
+        return connect.draft(self.g, connect.parse(raw), self.actor)
+
+    def systems(self) -> list[Row]:
+        """The systems people are connecting, each with where it stands: (words, chip color)."""
+        from gaia.services.pipelines import connect, requests
+
+        out = []
+        for r in connect.systems(self.g):
+            made = _loads(r.get("created_json"), {}) or {}
+            if r["status"] in ("rejected", "retired") and not made:
+                continue
+            asked = [x for x in requests.recent(self.g, str(r["system_id"])) if x["kind"] == "connect"]
+            last = asked[0] if asked else {}
+            r["pr_url"] = made.get("pr_url")
+            same = made.get("code_hash") == r["code_hash"]
+            if r["status"] in ("proposed", "needs_owner"):
+                r["state"] = ("Waiting", "mid")
+            elif r["status"] in ("rejected", "retired"):
+                r["state"] = (str(r["status"]).capitalize(), "lo")
+            elif r["connector"] == connect.TEAM:
+                r["state"] = ("With the team", "mid")
+            elif last.get("status") == "pending":
+                r["state"] = ("Being created", "mid")
+            elif same:
+                r["state"] = ("Sent to Git", "mid") if r["pr_url"] else ("Set up", "hi")
+            else:
+                r["state"] = ("Ready to create", "mid")
+                if last.get("status") == "failed":
+                    r["problem"] = last.get("result")
+            if r["state"][0] in ("Set up", "Sent to Git", "With the team"):
+                got = connect.arrived(self.g, r)
+                r["arrived"] = got if got[1] else None
+            out.append(r)
+        return out
+
+    def _system_detail(self, row: Row) -> dict[str, Any]:
+        from gaia.domain.connect import SystemRequest
+        from gaia.services.pipelines import connect
+
+        req = SystemRequest.model_validate_json(str(row["request_json"]))
+        c = connect.connectors().get(str(row["connector"]))
+        keep = {"latest": "Latest rows", "history": "Every version", "add": "Only new rows"}
+        return {
+            "files": dict(_loads(row.get("files_json"), {}) or {}),
+            "steps": _loads(row.get("steps_json"), []) or [],
+            "warnings": _loads(row.get("warnings_json"), []) or [],
+            "tables": [
+                {
+                    "In the source": connect._label(t),
+                    "In Databricks": connect.landing_name(t, c.kind if c else "database") or "Same names",
+                    "Key columns": ", ".join(t.keys),
+                    "Changed-at column": t.changed_by,
+                    "Keep": keep[t.keep],
+                }
+                for t in req.tables
+            ],
+        }
+
+    def download_system(self, sid: str) -> bytes:
+        """The drafted files. They hold names a person typed, no data and no login."""
+        import io
+        import zipfile
+
+        row = self.item("source_system", sid)["row"]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, body in (_loads(row.get("files_json"), {}) or {}).items():
+                z.writestr(name, body)
+        return self._export(
+            what="source_system",
+            fmt="zip",
+            file_name=f"{sid.split(':')[-1]}.zip",
+            content=buf.getvalue(),
+            items_=[
+                {
+                    "type": "source_system",
+                    "id": sid,
+                    "version": row["version"],
+                    "code_hash": row["code_hash"],
+                }
+            ],
+            includes_values=False,
+        )
+
     def pipeline_code(self, pid: str) -> dict[str, Any]:
         """The pipeline's files and diff through the same gate and access log as the review item (D-125):
         quoted values are redacted for people without the data-viewer capability."""
@@ -2648,6 +2801,148 @@ class AppModel:
             after={"status": fix.DISMISSED},
         )
         return True
+
+    def dq_corrections(self, rule_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """For each failing rule: where it started, a note for whoever can fix it there, the corrections that wait
+        or are in use, and why there is none (D-209). Values a person may not see are left out."""
+        from gaia.services.quality import correct, origin
+
+        out: dict[str, dict[str, Any]] = {}
+        if not rule_ids or not correct.installed(self.g):
+            return out
+        found = origin.latest(self.g, rule_ids)
+        rows = self.g.store.select(
+            correct.TABLE,
+            {"rule_id": rule_ids, "is_current": True, "status": [*items.WAITING, *correct.APPROVED]},
+            order_by="proposed_at",
+        )
+        rules = {
+            str(r["rule_id"]): r
+            for r in self.g.store.select("gaia_dq_rules", {"rule_id": rule_ids, "is_current": True})
+        }
+        for rid in rule_ids:
+            mine = []
+            for r in rows:
+                if str(r["rule_id"]) != rid:
+                    continue
+                d: dict[str, Any] = {
+                    "row": r,
+                    "asset": r["asset_id"],
+                    "preview": items.loads(r["preview_json"], []),
+                }
+                self._guard_values(correct.ITEM, str(r["correction_id"]), d)
+                shown = {k: v for k, v in r.items() if k not in ("params_json", "preview_json")}
+                mine.append(
+                    {
+                        **shown,
+                        "preview": d["preview"],
+                        "withheld": d.get("values_withheld"),
+                        "may": self._may_correct(r),
+                    }
+                )
+            o = found.get(rid)
+            if o is None and not mine:
+                continue
+            detail = items.loads(o["detail_json"], {}) if o else {}
+            hide = any(c["withheld"] for c in mine) or not self.can_view_values(
+                str((o or mine[0])["asset_id"])
+            )
+            why_not = (o or {}).get("no_draft_reason") or ""
+            if hide:  # these can name values
+                if detail.get("leftover"):
+                    why_not = "Gaia can't tell what some of the values should be."
+                detail["facts"] = []
+                o = {**o, "detail_json": items.dumps(detail)} if o else None
+            values = [] if hide else [v for c in mine for v in c["preview"]]
+            rule = rules.get(rid) or {}
+            said = str(rule.get("description") or rule.get("rule_type") or rid)
+            home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
+            out[rid] = {
+                "waiting": [c for c in mine if c["status"] in items.WAITING],
+                "in_use": [c for c in mine if c["status"] in correct.APPROVED],
+                "origin": o["summary"] if o else "",
+                "facts": detail.get("facts") or [],
+                "owner": detail.get("owner") or "",
+                "why_not": why_not,
+                "note": origin.note(o, said, values) if o else "",
+                "corrected": home["target_object"] if home else None,
+                "may_write": not self.read_only()
+                and bool(
+                    self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
+                ),
+            }
+        return out
+
+    def _may_correct(self, row: Row) -> bool:
+        return not self.read_only() and self.review.may(self.actor, row, "dq_correction", "approve")
+
+    def corrected_tables(self) -> list[dict[str, Any]]:
+        """The tables Gaia keeps a corrected copy of, each with the corrections in it (D-209)."""
+        from gaia.services.quality import correct
+
+        if not correct.installed(self.g):
+            return []
+        passed = {
+            str(r["rule_id"])
+            for r in self.quality()["results"]
+            if r["passed"] and not str(r["rule_id"]).startswith("stat:")
+        }
+        out = []
+        for h in self.g.store.select(correct.CORRECTED, order_by="asset_id"):
+            rows = correct.active(self.g, str(h["asset_id"]))
+            out.append(
+                {
+                    "asset": h["asset_id"],
+                    "target": h["target_object"],
+                    "corrections": [
+                        {
+                            k: r.get(k)
+                            for k in ("correction_id", "title", "status", "publish_error", "reviewer")
+                        }
+                        | {"fixed_at_source": str(r["rule_id"]) in passed, "may": self._may_correct(r)}
+                        for r in rows
+                    ],
+                }
+            )
+        return out
+
+    def correction_effect(self, asset: str) -> str:
+        """What approving a correction for this table does, and who will see it."""
+        from gaia.services.quality import correct
+
+        home = correct.corrected_row(self.g, asset)
+        where = str(home["target_object"]) if home else self.g.cfg.quality.corrected_schema
+        if not where:
+            return correct.NO_SCHEMA
+        return (
+            f"The loaded table doesn't change. The correction shows in {'' if home else 'a corrected copy in '}{where}, "
+            "with the loaded value kept beside each corrected one. Everyone who can read that schema sees it."
+        )
+
+    def correction_options(self, rule_id: str) -> dict[str, Any]:
+        """What this person can do about a failing rule's values by hand (D-209)."""
+        from gaia.services.quality import correct
+
+        rule = self.review.get("dq_rule", rule_id)
+        self._quality_guard("propose_correction", str(rule["asset_id"]))
+        out = correct.options_for(self.g, rule_id)
+        d: dict[str, Any] = {"row": rule, "asset": rule["asset_id"], "preview": out["values"]}
+        if out["values"]:
+            d["row"] = {**rule, "column_name": out["column"]}
+            self._guard_values(correct.ITEM, rule_id, d)
+            if d.get("values_withheld"):
+                out |= {"values": [], "kinds": [k for k in out["kinds"] if k != "replace"]}
+        return out
+
+    def propose_correction(self, rule_id: str, kind: str, params: dict[str, Any]) -> Row:
+        """A correction in this person's words: tried on the table now, then approved like any other (D-209)."""
+        from gaia.services.quality import correct
+
+        rule = self.review.get("dq_rule", rule_id)
+        self._quality_guard("propose_correction", str(rule["asset_id"]))
+        if not correct.installed(self.g):
+            raise ValueError("Finish updating Gaia first.")
+        return correct.propose_own(self.g, rule_id, kind, params, self.actor.name)
 
     def _quality_guard(self, action: str = "quality", asset: str | None = None) -> None:
         """Quality work on a table is for its admins, engineers and owners: a role given for other tables
@@ -3501,6 +3796,108 @@ class AppModel:
 
         return certify(
             self.g, self.review, candidate_id, self.actor, choices, note=note, on_behalf=_on_behalf(on_behalf)
+        )
+
+    # -- the one-page brief for a KPI with several versions (D-207) -----------------------------------
+    def _candidate(self, candidate_id: str) -> Row:
+        cand = items.get_current(self.g.store, "kpi_candidate", candidate_id)
+        if cand is None:
+            raise KeyError(f"no KPI candidate {candidate_id}")
+        return cand
+
+    def kpi_numbers(self, candidate_id: str) -> dict[str, Any]:
+        """Every version's result, worked out now on the whole table. For ``kpi_brief``, which decides what of it
+        this person is shown."""
+        from gaia.services.semantics import brief
+
+        cand = self._candidate(candidate_id)
+        self._require_kpi_values(cand)
+        return brief.work_out(self.g, cand)
+
+    def _require_kpi_values(self, cand: Row) -> None:
+        asset = str(cand["source_asset"])
+        if not self.can_view_values(asset):
+            raise self._deny(
+                "view_values",
+                access.VALUES_REQUIRED,
+                f"Seeing the results needs the {access.VALUES_REQUIRED} role on {asset}.",
+                entity_type="kpi_candidate",
+                entity_id=str(cand["candidate_id"]),
+            )
+
+    def kpi_brief(self, candidate_id: str, numbers: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What the brief says to this person. ``numbers``: from ``kpi_numbers``; left out when the versions have
+        changed since, or when this person may not see values. A result that shows a private column's values is
+        said as a percentage only. Seeing results is logged like any view of values."""
+        from gaia.services import masking_window
+        from gaia.services.semantics import brief
+
+        cand = self._candidate(candidate_id)
+        asset = str(cand["source_asset"])
+        variants = [
+            v for v in self.item("kpi_candidate", candidate_id).get("variants") or [] if v.get("variant_id")
+        ]
+        names = {
+            str(r["column_name"]).lower(): str(r["business_name"])
+            for r in self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+            if r.get("business_name")
+        }
+        if numbers is not None and (
+            numbers.get("candidate_id") != candidate_id or numbers.get("version") != cand.get("version")
+        ):
+            numbers = None
+        hidden: list[str] = []
+        why_none = None
+        if not self.can_view_values(asset):
+            numbers = None
+            why_none = f"The results are hidden: seeing them needs the {access.VALUES_REQUIRED} role."
+        if numbers is not None:
+            mask = masking_window.refresh(self.g)
+            sens = Sensitivity(self.g, describe=False)
+            shown: dict[str, Shown] = {}
+            for v in brief.shown_versions(variants, cand.get("recommended_variant")):
+                if str(v["variant_id"]) not in numbers["all"]:
+                    continue
+                cols = brief.value_columns(str(v.get("expression") or ""))
+                if cols is None:  # can't tell what it reads: treated as private
+                    shown["(formula)"] = Shown("(formula)", masked=mask.on, sensitive=True)
+                for c in cols or ():
+                    private = self._display_verdict(sens, asset, c).sensitive
+                    shown[c] = Shown(c, masked=private and mask.on, sensitive=private)
+            hidden = sorted(names.get(c.lower(), c) for c, x in shown.items() if x.masked)
+            try:
+                access_log.record_view(
+                    self.g.store,
+                    self.actor,
+                    purpose="kpi_results",
+                    entity_type="kpi_candidate",
+                    entity_id=candidate_id,
+                    entity_version=int(cand["version"]),
+                    asset_id=asset,
+                    shown=list(shown.values()),
+                    row_count=len(numbers["all"]),
+                    masking_on=mask.on,
+                    masking_off_id=None if mask.on else mask.masking_off_id,
+                )
+            except AccessLogUnavailable:
+                numbers, hidden, why_none = None, [], VALUES_UNLOGGED
+        return brief.build(cand, variants, names, numbers, hidden_columns=hidden, no_numbers=why_none)
+
+    def download_kpi_brief(
+        self, candidate_id: str, numbers: dict[str, Any] | None = None, when: str = ""
+    ) -> bytes:
+        """The brief as one page to send or print, with what this person may see in it."""
+        from gaia.services.semantics import brief
+
+        b = self.kpi_brief(candidate_id, numbers)
+        cand = self._candidate(candidate_id)
+        return self._export(
+            what="kpi_brief",
+            fmt="html",
+            file_name=brief.file_name(b),
+            content=brief.to_html(b, when if b["has_values"] else ""),
+            items_=[{"type": "kpi_candidate", "id": candidate_id, "version": cand.get("version")}],
+            includes_values=bool(b["has_values"]),
         )
 
     def approval_exceptions(self, limit: int = 500) -> list[dict[str, Any]]:
@@ -4508,7 +4905,11 @@ class AppModel:
             if kind == "tables":
                 return sorted(set(ids))
             cfg = self.g.cfg
-            extra = [cfg.mapping.target_schema, cfg.semantics.metric_view_schema]
+            extra = [
+                cfg.mapping.target_schema,
+                cfg.semantics.metric_view_schema,
+                cfg.quality.corrected_schema,
+            ]
             extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema, cfg.governance.policy_schema]
             return sorted({i.rsplit(".", 1)[0] for i in ids} | {x for x in extra if x})
         return []

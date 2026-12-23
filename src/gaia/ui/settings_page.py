@@ -886,6 +886,22 @@ def _quality_fields(d: Draft) -> None:
             "After a check, Gaia works out whether the rule is behind the data or the data is wrong, and "
             "tests its suggestion on the table. No model call.",
         ),
+        draft_corrections=switch(
+            "Draft corrections for bad data",
+            q.draft_corrections,
+            "ql_correct",
+            "After a check, Gaia drafts what bad values should be and looks for where they started. A person "
+            "approves each correction. Gaia never changes the loaded table or its source.",
+        ),
+        corrected_schema=ui._pick(
+            "Put corrected tables in",
+            "schemas",
+            q.corrected_schema,
+            "ql_corrected",
+            blank="Not set",
+            help="A schema where Gaia may create views. Everyone who can read it will see the corrected tables, "
+            "also people who can't read the originals.",
+        ),
     )
 
 
@@ -1962,6 +1978,8 @@ FIELDS = {
     ("databricks", "app_url"): "Link to Gaia in messages",
     ("quality", "notify_webhook"): "Problem webhook",
     ("quality", "suggest_fixes"): "Suggest a fix for each failing rule",
+    ("quality", "draft_corrections"): "Draft corrections for bad data",
+    ("quality", "corrected_schema"): "Put corrected tables in",
     ("notifications", "failure_emails"): "Email when a job fails",
     ("genie", "enabled"): "Keep a Genie space written from approved work",
     ("genie", "check"): "Score the Genie space with the certified KPIs",

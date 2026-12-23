@@ -89,6 +89,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             ("rule_type", "column_name", "params_json", "severity", "description"),
         ),
         ItemType(
+            "dq_correction",
+            Module.QUALITY,
+            "gaia_dq_corrections",
+            "correction_id",
+            "asset_id",
+            "title",
+            "COALESCE(summary, '')",
+            (),  # what was tested is what is approved; a different correction is a new proposal (D-209)
+        ),
+        ItemType(
             "map_join",
             Module.MAPPING,
             "gaia_map_joins",
@@ -241,6 +251,16 @@ ITEM_TYPES: dict[str, ItemType] = {
             (),
         ),
         ItemType(
+            "source_system",
+            Module.PIPELINES,
+            "gaia_source_systems",
+            "system_id",
+            "lands_in",
+            "name",
+            "COALESCE(rationale, '')",
+            (),  # a different setup is a new draft from the same form (D-208)
+        ),
+        ItemType(
             "gov_control",
             Module.GOVERNANCE,
             "gaia_gov_controls",
@@ -337,7 +357,14 @@ def atomic(store: StateStore) -> Iterator[None]:
 
 # Item columns kept out of audit rows: long evidence, and customer values (samples, examples; D-122).
 _NOT_AUDITED = frozenset(
-    {"evidence_json", "alternatives_json", "dryrun_samples_json", "samples_json", "variants_json"}
+    {
+        "evidence_json",
+        "alternatives_json",
+        "dryrun_samples_json",
+        "samples_json",
+        "variants_json",
+        "preview_json",
+    }
 )
 _SAMPLE_KEYS = frozenset(
     {

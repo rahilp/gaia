@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import html
-import re
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
+from gaia.services.semantics.words import version_words
 from gaia.ui import desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
@@ -787,37 +787,6 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
         )
 
 
-AGG = {"SUM": "Total", "AVG": "Average", "MIN": "Lowest", "MAX": "Highest"}
-
-
-def version_name(v: dict[str, Any], cols: dict[str, str]) -> str:
-    """A version in words: "Amount less Refund Amount, by Order Date". ``cols``: column -> business name."""
-
-    def named(x: str) -> str:
-        return cols.get(x.strip().lower(), x.strip())
-
-    sql = re.sub(r"\s+", " ", str(v.get("expression") or "")).strip()
-    col = r"[A-Za-z_][A-Za-z0-9_]*"
-    if x := re.fullmatch(rf"(SUM|AVG|MIN|MAX)\(({col})\)", sql, re.IGNORECASE):
-        out = f"{AGG[x[1].upper()]} {named(x[2])}"
-    elif x := re.fullmatch(rf"SUM\(({col}) - (?:COALESCE\(({col}), 0\)|({col}))\)", sql, re.IGNORECASE):
-        out = f"{named(x[1])} less {named(x[2] or x[3])}"
-    elif x := re.fullmatch(rf"COUNT\(DISTINCT ({col})\)", sql, re.IGNORECASE):
-        out = f"Number of different {named(x[1])}"
-    elif re.fullmatch(r"COUNT\((\*|1)\)", sql, re.IGNORECASE):
-        out = "Number of rows"
-    else:
-        out = re.sub(rf"\b{col}\b", lambda x: cols.get(x[0].lower(), x[0]), sql)
-    if v.get("time_column"):
-        out += f", by {named(str(v['time_column']))}"
-    if v.get("filters"):
-        said = " and ".join(
-            re.sub(rf"\b{col}\b", lambda x: cols.get(x[0].lower(), x[0]), str(f)) for f in v["filters"]
-        )
-        out += f", where {said}"
-    return out
-
-
 def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
     ss, todo = st.session_state, lib["candidates"]
     if not todo:
@@ -895,18 +864,81 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
             with st.container(key=f"pick_{'on_' if on else ''}kv_{vid}"):
                 st.markdown(
                     f'<div class="rowv"><i class="dot{" on" if on else ""}"></i><div>'
-                    f"<b>{e(version_name(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
+                    f"<b>{e(version_words(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
                     f"{mono(v.get('sql') or v.get('expression'))}</div>"
                     f"<div class='uses'><b>{uses:,}</b> use{'' if uses == 1 else 's'}<br>"
                     f"{people:,} {'person' if people == 1 else 'people'}</div></div>",
                     unsafe_allow_html=True,
                 )
-                st.button(f"Pick {version_name(v, names)}", key=f"kv_{cid}_{vid}", on_click=pick, args=(vid,))
+                st.button(
+                    f"Pick {version_words(v, names)}", key=f"kv_{cid}_{vid}", on_click=pick, args=(vid,)
+                )
         if cand.get("diff_summary"):
             with st.container(key="tfoot_versions"):
                 meta(e(str(cand["diff_summary"])))
+    if len(found) > 1:
+        with left:
+            _brief(m, cand)
     with right, st.container(key="panel_side"):
         _official(m, cand, found, names, ss[key])
+
+
+def _brief(m: AppModel, cand: dict[str, Any]) -> None:
+    """How far apart the versions are and who uses each one, on the page and as one page to send around."""
+    from gaia.services.semantics import brief
+
+    cid = str(cand["candidate_id"])
+    work = f"kpi_numbers_{cid}"
+    w = desk.get(m, work)
+    numbers = w.result if w is not None and not w.going and w.error is None else None
+    b = m.kpi_brief(cid, numbers)
+    when = ui._near(b["at"]) if b["at"] else ""
+    may = m.can_view_values(str(cand["source_asset"]))
+    with st.container(key="panel_rows_brief"):
+        panel_head("brief", "Compare the versions", f"Worked out {e(when)}" if when else "")
+        head: list[Any] = ["Version", "Who uses it"]
+        if b["has_values"]:
+            head.append("Over all rows")
+            if b["month"]:
+                head.append(brief.month_name(b["month"]))
+
+        def two(top: str, under: str) -> str:
+            return f"<b>{e(top)}</b>" + (f"<br>{e(under)}" if under else "")
+
+        rows = []
+        for v in b["versions"]:
+            share = f"{v['share']}% of uses" if v["share"] is not None else ""
+            row = [f"{e(v['label'])}<br>{e(v['words'])}", two(share, v["who"]) if share else e(v["who"])]
+            if b["has_values"]:
+                row.append(two(*brief.cell(v["all"])))
+                if b["month"]:
+                    row.append(two(*brief.cell(v["month"])))
+            rows.append(row)
+        st.markdown(table(head, rows), unsafe_allow_html=True)
+        with st.container(key="tfoot_brief"):
+            for n in b["notes"]:
+                meta(e(n))
+            desk.show(m, work)
+            with st.container(horizontal=True):
+                if may and st.button(
+                    "Work out the results again" if b["has_values"] else "Work out the results",
+                    key=f"kbn_{cid}",
+                    disabled=desk.going(m, work),
+                    help="Runs every version on the whole table, which uses your SQL warehouse.",
+                ):
+                    desk.start(
+                        m, work, "Gaia is running every version on the table…", lambda _: m.kpi_numbers(cid)
+                    )
+                ui._download(
+                    st,
+                    "Download the brief",
+                    lambda: m.download_kpi_brief(cid, numbers, ui._when(b["at"]) if b["at"] else ""),
+                    brief.file_name(b),
+                    "text/html",
+                    key=f"kbd_{cid}",
+                    icon=":material/download:",
+                    help="One page to send or print, so the people who own this KPI can decide.",
+                )
 
 
 def _official(
@@ -927,7 +959,7 @@ def _official(
             "Versions to keep",
             list(by),
             default=[pick] if pick in by else [],
-            format_func=lambda v: version_name(by[v], names),
+            format_func=lambda v: version_words(by[v], names),
             key=f"v_{cid}",
         )
         if several
@@ -938,14 +970,14 @@ def _official(
     choices = []
     for v in chosen:
         if several:
-            meta(f"<b>{e(version_name(by[v], names))}</b>")
+            meta(f"<b>{e(version_words(by[v], names))}</b>")
         name = st.text_input(
             "Official name", "" if several else str(cand["kpi_name"]), key=f"n_{cid}_{v}_{int(several)}"
         )
         said = (
             str(cand.get("proposed_definition") or "").split(": ", 1)[-1]
             if v == cand.get("recommended_variant")
-            else f"{version_name(by[v], names)}."
+            else f"{version_words(by[v], names)}."
         )
         definition = st.text_area("Definition", said, key=f"d_{cid}_{v}", height=90)
         if name.strip():

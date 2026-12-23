@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.ui import desk, job_status, redraw
+from gaia.ui import connect, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -456,6 +456,7 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
         with st.expander(f"Not in a pipeline yet ({len(waiting)})"):
             for name, why in waiting.items():
                 st.markdown(f"**{e(str(name))}**: {e('; '.join(str(x) for x in why))}")
+    connect.panel(m)
     if pid:
         _sources(m, _all(m, pls)[pid], pid)
 

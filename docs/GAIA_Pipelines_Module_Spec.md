@@ -17,7 +17,7 @@ It covers steps 8 (build pipelines), 9 (summary tables) and part of 11 (automate
 
 **Goals (v1)**
 1. Generate a Lakeflow Spark Declarative Pipeline (SDP) from one or more approved mapping projects: landing (bronze), conformed target (silver) and optional summary tables (gold).
-2. Pick and draft the ingestion for each source. **v1:** sources already in Unity Catalog, and file drops through Auto Loader. Lakeflow Connect managed connectors and Lakehouse Federation come in v1.1 (decision 4). Never build a connector.
+2. Pick and draft the ingestion for each source. **v1:** sources already in Unity Catalog, and file drops through Auto Loader. **v1.1 (D-208):** Lakeflow Connect managed connectors, drafted under Systems to connect. Never build a connector.
 3. Turn approved Quality rules into pipeline expectations, with a per-rule action (warn, quarantine, drop, fail) that a person approves.
 4. Implement the load pattern the mapping recorded (10.8 #10): full, incremental append, or change data capture with SCD type 1 or 2 via AUTO CDC.
 5. Package the pipeline, its job and its schedule as a deployable bundle. GAIA always deploys to dev after code approval, to validate it. **Production follows the customer's setup** (decision 1): with Git, approval sends the code to their repo as a pull request and their CI/CD releases it on their schedule; without Git, GAIA deploys to prod after a separate promotion approval by an engineer. The bundle files always live in the customer's workspace (decision 5).
@@ -27,7 +27,7 @@ It covers steps 8 (build pipelines), 9 (summary tables) and part of 11 (automate
 
 **Non-goals (v1)**
 - Building or maintaining connectors. In v1, a source that isn't in Unity Catalog or a file drop is flagged for an engineer with the landing table GAIA expects.
-- Drafting Lakeflow Connect ingestion and Lakehouse Federation (v1.1).
+- (v1.1, now built: drafting Lakeflow Connect ingestion, D-208. Still later: querying a source in place through Lakehouse Federation.)
 - Replacing the customer's orchestrator (Azure Data Factory, Airflow and so on). GAIA's job can be triggered by them.
 - Converting legacy ETL code (Informatica, SSIS, stored procedures) into pipelines. That's a migration offer. GAIA can still mine the business rules from it (10.9).
 - Continuous (always-on streaming) pipelines. v1 is triggered on a schedule; continuous is a config flag for later.
@@ -74,6 +74,8 @@ For each source asset in the mapping projects, GAIA proposes one ingestion path 
 | Files land in cloud storage (CSV, JSON, Parquet exports) | **Auto Loader** into a bronze streaming table | Schema inference with rescued data column; schema evolution policy approved by a person. |
 | Small reference or lookup data in an external database, read rarely | **v1:** flag it. **v1.1:** Lakehouse Federation (query in place) or a periodic snapshot | Not for heavy production loads. |
 | Anything else (custom APIs, mainframe files, unsupported apps) | **Flag for an engineer**: GAIA records the gap and the expected landing table, and plans around it | The pipeline starts from the landing table once it exists. |
+
+**Systems to connect (v1.1, D-208).** A person names a system and the tables to copy. `services/pipelines/connect.py` matches it against `connectors.yaml` (Databricks' ready-made connectors, with the day the list was checked) and drafts a bundle, the steps for each person and the grants. An engineer approves it, the customer signs in to the Unity Catalog connection in Databricks, and a second engineer has `gaia-pipe-act` create it. Where the match isn't certain Gaia asks. A system without a connector gets a handoff for the data team instead. There is no field for a login, and text that looks like one is refused.
 
 ## 12.6 Load patterns and history (silver)
 
@@ -246,7 +248,7 @@ class PipelineOps(Protocol):
 2. Code generator for silver from approved mappings (materialized view and streaming table), expectations from row rules, comments, audit columns.
 3. AUTO CDC (SCD type 1 and 2, snapshots, deletes, sequencing), unions via append flows, gold aggregations.
 4. Quarantine, validation datasets for dataset rules, post-run `gaia-dq-run`.
-5. Ingestion advisor (existing tables, Auto Loader, flagged gaps). Lakeflow Connect drafts and Federation are v1.1.
+5. Ingestion advisor (existing tables, Auto Loader, flagged gaps). Lakeflow Connect drafts and Federation are v1.1. Lakeflow Connect drafts were built later (D-208).
 6. Bundle packaging, validate-only runs, dev deploy, promotion, export, cost estimate.
 7. Harvest from the event log into runs and quality results; new incident kinds; cost soft cap.
 8. Drift, source schema pre-checks, change classes, full refresh guard, `sql_job` style.
