@@ -96,6 +96,7 @@ class ColumnProfile(BaseModel):
     sensitive: bool | None = None
     sensitivity: list[str] = Field(default_factory=list)
     values_masked: bool | None = None
+    read_error: str | None = None  # why this column couldn't be read, when the rest of its table could
 
     @property
     def unique_ratio(self) -> float:
