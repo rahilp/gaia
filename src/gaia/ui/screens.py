@@ -1844,7 +1844,8 @@ def _item_details(
             _table(_df(dr["samples"]), hide_index=True)
     if d.get("variants"):
         _part("Variants side by side")
-        _table(_df(d["variants"]), hide_index=True)
+        shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
+        _table(_df(shown), hide_index=True)
     if d.get("validation"):
         _part("Validation")
         _validation(d["validation"])

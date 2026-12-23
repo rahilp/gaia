@@ -88,5 +88,5 @@ def measure_records(
             notes.append(f"{m.source_ref}: tables {sorted(names)} don't map to exactly one in-scope asset")
             continue
         asset = str(next(iter(resolved)))
-        records.append(QueryRecord(to_statement(m.name, t, asset), executed_by=m.owner or m.source_ref))
+        records.append(QueryRecord(to_statement(m.name, t, asset), executed_by=m.source_ref))
     return records, notes
