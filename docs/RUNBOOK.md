@@ -660,6 +660,9 @@ then only to the table named on the page, in `mapping.target_schema`.
 - **Too many or too few matches.** `mapping.match_max_shared` (50) is how many records may share a value before it
   says nothing. `match_max_repeated` (5) is the same inside one table. `match_max_group` (200) stops the update when one
   match grows larger, because a wrong rule chains records together.
+- **When the model can't answer.** Gaia tries tables it gave no answer for on three runs, then waits for **Look now**.
+  They are listed on the page, and `gaia_match_things.tries` counts the attempts. A larger model on the serving
+  endpoint finds more things by name; the rules are checked on the data either way.
 - **Who writes the tables.** Only `gaia-map-match`, one run at a time. `gaia-core-publish` leaves them alone.
 - **Keys and personal data.** The table holds each record's own key. `record_id` is a hash of the table and that key,
   so someone who can guess keys can check a guess. Both are marked as personal when the key is.

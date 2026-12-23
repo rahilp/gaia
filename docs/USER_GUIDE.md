@@ -475,7 +475,8 @@ What the things are depends on your business. Gaia reads it from your tables, in
 2. **Your team decides the rules.** Each rule says when two records are the same, for example "the part number is the
    same". **Same** joins records without asking. **Ask a person** only suggests them: similar names never join records
    by themselves. Gaia shows how many records a rule joins and how many of those agree on something else too, and
-   leaves out a rule whose records differ in everything else. That catches two systems that both count from 1.
+   leaves out a rule whose records differ in everything else. That catches two systems that both count from 1. When
+   nothing else in the tables can confirm a rule, it only asks, and Gaia puts the question to an owner.
    Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
    that to tell two records apart. Then they have to be spelled the same.
    **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can
@@ -492,11 +493,17 @@ What the things are depends on your business. Gaia reads it from your tables, in
 After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
 keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.
 
-**Did Gaia miss something?** Name it, choose the tables that have it, and Gaia drafts the rules.
+**When the AI gets it wrong.** Gaia checks each draft against your data, whichever model you use. It adds numbers and
+codes that two tables share and the draft missed, replaces a key that repeats, and says so next to the rules. How sure
+a draft is comes from what the rules do on your data, not from what the AI says about itself. If the AI gives no
+usable answer, Gaia drafts the rules from the data alone, or lists the tables it couldn't work out.
+
+**Did Gaia miss something?** Name it, choose the tables that have it, and Gaia drafts the rules. If you know better,
+**Write the rules** starts with the tables and leaves the rest to you, and **Add a table** adds one to rules you have.
 
 **Personal data.** The AI sees names, meanings and counts, never a value. The comparison runs inside Databricks, and
 Gaia keeps only IDs that say nothing about the record. Side by side, personal data is masked, so you may see two
-masked emails marked **Different**. Each view is in the audit log. The table does hold each record's own key, so treat
+masked emails that look alike and are marked **Different**, with "The hidden parts differ" next to them. Each view is in the audit log. The table does hold each record's own key, so treat
 it like the tables it comes from.
 
 **What it can't match on yet:** maps, text that holds JSON, and lists inside other lists. A value that more than 50

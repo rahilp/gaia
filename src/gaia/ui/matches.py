@@ -208,7 +208,8 @@ def _detail(m: AppModel, s: dict[str, Any]) -> None:
     with left:
         if s["in_use"] is None or waiting:
             _rules(m, s, ro)
-        _pairs(m, s, ro)
+        if s["plan"].rules:
+            _pairs(m, s, ro)
         if not (s["in_use"] is None or waiting):
             _rules(m, s, ro)
         with st.container(key=f"fold_mhist_{sid}"), st.expander("Why Gaia suggests this, and its history"):
@@ -276,7 +277,7 @@ def _decision(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             ui._run().clear()
             st.rerun()
         unchecked = checks.get("plan_hash") != s["plan"].plan_hash() and m.can_run_jobs()
-        if unchecked and bar.button("Check now", key=f"mchk_{sid}", disabled=job.busy):
+        if unchecked and s["plan"].rules and bar.button("Check now", key=f"mchk_{sid}", disabled=job.busy):
             _run_for(m, sid, "Check the rules")
         job_status.busy_note(job)
         return
@@ -370,15 +371,16 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
     options: dict[str, list[str]] = {}
     used = {x.asset for x in plan.sources}
     others = [a for a in m.match_tables() if a not in used]
+    rows, below = st.container(), st.container()  # the tables they have come first, and one more below them
     more = (
-        st.multiselect("Add a table", others, format_func=ui._short, key=f"{key}_more", placeholder="None")
+        below.multiselect("Add a table", others, format_func=ui._short, key=f"{key}_more", placeholder="None")
         if others
         else []
     )
     sources: list[Any] = [*plan.sources, *(SimpleNamespace(asset=a, system="", key=[]) for a in more)]
     for i, x in enumerate(sources):
         options[x.asset] = list(dict.fromkeys([*x.key, *m.match_columns(x.asset)]))
-        a, b, c = st.columns([1.2, 2, 0.6], vertical_alignment="bottom")
+        a, b, c = rows.columns([1.2, 2, 0.6], vertical_alignment="bottom")
         system = a.text_input(
             ui._short(x.asset), x.system, key=f"{key}_s{i}", help="What people call the system"
         )
