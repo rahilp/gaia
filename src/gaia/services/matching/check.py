@@ -224,13 +224,13 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 )
             if n := int(f.get("spelled") or 0):
                 notes.append(
-                    f"{n:,} values of {r.label()} differ only in case, punctuation or leading zeros inside one "
-                    "table, so Gaia joins those only when they are spelled exactly the same."
+                    f"Values of {r.label()} that differ only in case, punctuation or leading zeros tell records "
+                    f"of one table apart ({n:,}), so Gaia joins those only when they are spelled the same."
                 )
             if row["too_common"]:
                 notes.append(
-                    f"{row['too_common']:,} values of {r.label()} are shared by too many records to say "
-                    "anything, so Gaia doesn't match on them."
+                    f"Gaia doesn't match on values of {r.label()} that too many records share "
+                    f"({row['too_common']:,})."
                 )
         rules.append(row)
     checks["rules"] = rules

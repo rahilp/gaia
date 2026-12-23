@@ -203,7 +203,7 @@ def _detail(m: AppModel, s: dict[str, Any]) -> None:
 def _approve(m: AppModel, sid: str, note: str) -> None:
     if ui._guard(m.approve, "match_set", sid, note=note or None) is None:
         return
-    if m.can_run_jobs():  # the publish job writes it anyway; this only makes it sooner
+    if m.can_run_jobs():  # the job starts by itself anyway; this only makes it sooner
         ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
     ui._run().clear()
     st.rerun()

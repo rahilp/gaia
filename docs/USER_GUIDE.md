@@ -265,7 +265,10 @@ relationships**.
 
 - **The proposal**: for a column, its proposed meaning, the kind of value and whether it's personal data.
 - **The evidence**: why Gaia thinks so, for example the column's values, how queries use it, or its lineage.
-- **Masked samples**: personal data is masked before you or the model see it.
+- **Masked samples**: personal data is masked before you or the model see it. When Gaia can't tell whether a column is
+  personal, for example because its name is in another language or it holds nested data, it hides the values and asks.
+  If it isn't personal, approve it with personal data set to No: Gaia uses its values after it next reads the table.
+- **Couldn't read**: Gaia doesn't draft a meaning for a column or table it couldn't read. It says so on the table's page.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
 use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a

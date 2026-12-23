@@ -197,6 +197,13 @@ def draft_description(
     if not regenerate and not should_draft(cur, force=force):
         stats.skipped += 1
         return None
+    if not g.store.select("gaia_profiles", {"asset_id": asset_id}, limit=1):  # a guess from names (D-210)
+        if regenerate:
+            raise ValueError(
+                "Gaia couldn't read this table, so it can't describe it. You can write one yourself."
+            )
+        stats.skipped += 1
+        return None
     prompt = render(PURPOSE, description_context(g, asset_id), manifest_extra=profile_evidence(g, [asset_id]))
     try:
         resp = gateway.complete_json(PURPOSE, prompt, TableDescriptionResponse)
