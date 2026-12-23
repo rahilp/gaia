@@ -12,9 +12,15 @@ python demo/unfamiliar/run.py $D floor        # drafts with the test suite's fak
 python demo/unfamiliar/run.py $D ceiling      # the same, told which columns are keys
 python demo/unfamiliar/run.py $D queries      # the same, plus one saved query for each true link
 python demo/unfamiliar/shapes.py $D           # odd column types and names, personal data, building SQL
+python demo/unfamiliar/run.py $D real         # PAID: a real model, needs DATABRICKS_HOST and DATABRICKS_TOKEN
 ```
 
-No AI service is called and no workspace is touched. `floor` and `ceiling` bracket what a real model could do:
+Only `real` calls an AI service. It sends the public data to a model endpoint, creates nothing in the workspace, and
+stops at `--max-calls` (100) or `--max-tokens` (1,000,000). On 2026-12-23 it reached the token limit after 73 calls
+(about $0.22), with quality rules drafted for 8 of 21 tables. These datasets are public, so a model may have seen
+them in training: a good answer here is not proof for a customer's own columns.
+
+`floor` and `ceiling` bracket what a real model could do:
 whatever is still wrong with `ceiling` is wrong in Gaia's own code. `truth.yaml` has the right answers, checked
 against the files with DuckDB rather than with Gaia. Results land in `$D/_results`.
 

@@ -1,14 +1,17 @@
-"""Run Gaia on public data it has never seen, with no AI service, and score it against truth.yaml.
+"""Run Gaia on public data it has never seen and score it against truth.yaml.
 
 Usage: python demo/unfamiliar/run.py DATA_DIR read                 reads and profiles every table (minutes)
        python demo/unfamiliar/run.py DATA_DIR floor|ceiling     drafts from that, and scores the drafts
        python demo/unfamiliar/run.py DATA_DIR queries           ceiling, plus one saved query for each true link
+       python demo/unfamiliar/run.py DATA_DIR real              a real model: PAID, needs DATABRICKS_HOST and a token
 Results go to DATA_DIR/_results.
 
-Gaia's drafts need a model, and none is called here. Two stand-ins bracket what a real one could do:
+Gaia's drafts need a model. Only ``real`` calls one, and it stops at --max-calls or --max-tokens. Otherwise two stand-ins bracket what a real one could do:
   floor    the test suite's fake model, which only knows the demo's abbreviations
   ceiling  the same, but told which columns are keys (from truth.yaml): what is still wrong with it is
            wrong in Gaia's own code, however good the model is
+``real`` leaves out the 1,147-column table (it doubles the cost) and reads the 130-column one with approximate
+distinct counts, because the exact ones take minutes. Every prompt and answer is kept in _results/real.calls.jsonl.
 Nothing is tuned to these datasets, and nothing outside DATA_DIR is written.
 """
 
@@ -18,10 +21,13 @@ import argparse
 import collections
 import json
 import logging
+import os
 import shutil
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +42,7 @@ from gaia.domain.mapping import TargetColumn, TargetModel  # noqa: E402
 from gaia.factory import build_local  # noqa: E402
 from gaia.jobs.core import job_discover, job_infer, job_setup  # noqa: E402
 from gaia.jobs.quality import job_draft  # noqa: E402
+from gaia.llm.backends.databricks import DatabricksBackend  # noqa: E402
 from gaia.llm.backends.fake import FakeBackend  # noqa: E402
 from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS  # noqa: E402
 from gaia.services.discovery import profile_assets  # noqa: E402
@@ -57,6 +64,64 @@ def ceiling_backend(truth: dict[str, Any]) -> FakeBackend:
         return out
 
     return FakeBackend(responders={**DEFAULT_RESPONDERS, "column_meanings": meanings})
+
+
+class CappedClient:
+    """The workspace client DatabricksBackend expects, counting every request sent. The SDK's own client can send
+    a slow request again without saying so, which a hard cap can't allow."""
+
+    def __init__(self, log: Path, max_calls: int, max_tokens: int) -> None:
+        self.host = os.environ["DATABRICKS_HOST"].rstrip("/")
+        self.log, self.max_calls, self.max_tokens = log, max_calls, max_tokens
+        self.calls = self.tokens = 0
+        self.lock = threading.Lock()
+        self.api_client = self
+
+    def do(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        size = len(json.dumps(body)) // 3
+        with self.lock:
+            if self.calls >= self.max_calls or self.tokens + size >= self.max_tokens:
+                raise RuntimeError(f"stopped by the cap: {self.calls} calls, {self.tokens} tokens")
+            self.calls += 1
+            self.tokens += size  # held until the real count is known
+        token = os.environ.get("DATABRICKS_TOKEN", "")
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        req = urllib.request.Request(self.host + path, json.dumps(body).encode(), headers, method=method)
+        t, res, error = time.time(), {}, ""
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                res = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            error = f"{e.code} {e.read()[:500]!r}"
+        except OSError as e:
+            error = repr(e)
+        used = (res.get("usage") or {}).get("total_tokens")
+        with self.lock:
+            if used is not None:
+                self.tokens += used - size
+            row = {
+                "n": self.calls,
+                "seconds": round(time.time() - t, 1),
+                "body": body,
+                "answer": res,
+                "error": error,
+            }
+            with self.log.open("a") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(f"call {self.calls}: {row['seconds']} s, {self.tokens:,} tokens so far {error}", flush=True)
+        if error:
+            raise RuntimeError(error)
+        return res
+
+
+class RealChat(DatabricksBackend):
+    """A real chat model. Embeddings stay local, so the only paid calls are the ones counted."""
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return FakeBackend().embed(texts)
+
+
+WIDE, HUGE = "unseen.energy.owid_energy", "unseen.epidemic.confirmed_global"
 
 
 def check_profiles(g: Any, data: Path) -> dict[str, Any]:
@@ -195,7 +260,10 @@ def draft(g: Any, truth: dict[str, Any], res: dict[str, Any]) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("data")
-    ap.add_argument("stage", choices=["read", "floor", "ceiling", "queries"])
+    ap.add_argument("stage", choices=["read", "floor", "ceiling", "queries", "real"])
+    ap.add_argument("--endpoint", default="databricks-gpt-oss-120b")
+    ap.add_argument("--max-calls", type=int, default=100)
+    ap.add_argument("--max-tokens", type=int, default=1_000_000)
     ap.add_argument("--limit", type=float, default=300, help="seconds before giving up on one table")
     args = ap.parse_args()
     logging.basicConfig(level=logging.ERROR)
@@ -206,7 +274,12 @@ def main() -> int:
     state.unlink(missing_ok=True)
     if args.stage != "read":
         shutil.copy(out / "read.db", state)
-    backend = ceiling_backend(truth) if args.stage in ("ceiling", "queries") else FakeBackend()
+    backend: Any = ceiling_backend(truth) if args.stage in ("ceiling", "queries") else FakeBackend()
+    if args.stage == "real":
+        log = out / "real.calls.jsonl"
+        log.unlink(missing_ok=True)
+        client = CappedClient(log, args.max_calls, args.max_tokens)
+        backend = RealChat(client, args.endpoint)
     g = build_local(load_config(HERE / "gaia.local.yaml"), data, state, backend=backend)
     res: dict[str, Any] = {"stage": args.stage, "errors": {}}
     if args.stage == "queries":
@@ -218,6 +291,11 @@ def main() -> int:
             }
             for a, c, p, k, _ in truth["links"]
         ]
+    if args.stage == "real":
+        g.store.delete("gaia_assets", {"asset_id": HUGE})
+        exact, g.cfg.profile.exact_distinct_max_rows = g.cfg.profile.exact_distinct_max_rows, 0
+        res["errors"]["read_wide"] = profile_assets(g, [WIDE]).errors
+        g.cfg.profile.exact_distinct_max_rows = exact
     if args.stage == "read":
         read(g, data, res, args.limit)
     else:
