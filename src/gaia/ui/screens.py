@@ -1260,6 +1260,9 @@ def review_queue() -> None:
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
     order = [k for k in QUEUE_GROUPS if size[k]]
     if not order:
+        from gaia.ui import questions
+
+        questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
         _nothing_waiting(None)
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None

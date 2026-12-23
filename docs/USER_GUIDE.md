@@ -56,6 +56,24 @@ query, approved meaning or readable value explains it, the draft goes to the own
 *Approve all*. A comment on the column, or a table comment with a line such as `mdeoff: medical deductible`, answers
 all of these at once: add it and draft again. Gaia also asks whether a text such as `NA` or `-` means there is no value.
 
+**One question for the columns it is about.** When Gaia asks the same thing about several columns of a table, it
+asks once, above the list on To review and Meanings: "What do 23 column names in pitching mean?", "Are 7 columns
+personal data?", "Does NA mean no value in 3 columns?". A column that is in several tables of a schema is asked
+about once too, with the tables listed ("Is playerID personal data? It is in 3 tables of baseball"), unless its
+name says nothing (`id`, `name`, `_c0`). Each question says why Gaia asks and what your answer is for, and shows
+every column with Gaia's guess and the values it saw, never the values of a column it hides. Pick the columns or
+tables your answer is for and answer. The others stay open, so you can answer some now and the rest later, or
+hand them on with **Ask someone else**. **I don't know** decides nothing and moves the question to the end of
+your list. For names, mark the guesses that are right, or paste a list of what the names mean, one column a line
+(`mdvis: visits to a doctor`). Nothing is picked for you where a wrong answer would matter: no guess is marked
+right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
+can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
+the values. Every answer is saved as you give it and written to the audit log for each column. The line at the
+top says how far along everyone is ("Answered for 12 of 40 columns"), and the page opens on the next open
+question. Questions about columns that a key, a link or a mapping uses come first, and say so. **Answers given**
+lists the answers on drafts that still wait, each with **Ask again**. An approved meaning is changed on Meanings
+as before. Gaia no longer asks about `NA` in a column where every other value is a number.
+
 **Gaia can approve column meanings by itself, if you let it.** This is off unless an admin turns it on in
 Settings → Schedules and says why. With it on, Gaia approves a column meaning when it is sure, the second model
 agrees and the column holds nothing personal. Everything else still waits for a person. The review screen says

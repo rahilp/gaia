@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar, cast
@@ -701,6 +701,12 @@ def _audit_name(kind: str, r: Row) -> str:
 
 WRITE_ACTIONS = frozenset(
     {
+        "answer_question",
+        "ask_again",
+        "confirm_guesses",
+        "dont_know",
+        "pass_on",
+        "use_dictionary",
         "start_due_drafts",
         "reset_demo",
         "continue_demo_reset",
@@ -791,7 +797,14 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "answers_given",
+        "asked",
         "lists_in",
+        "questions_count",
+        "questions_progress",
+        "rests_on",
+        "seen_values",
+        "values_in",
         "can_connect",
         "connector_name",
         "connectors",
@@ -956,6 +969,7 @@ READ_ACTIONS = frozenset(
         "waiting",
     }
 )
+SEEN_VALUES = 4  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
 
@@ -5837,6 +5851,177 @@ class AppModel:
         if not to.strip():
             raise ValueError("Pick who should decide.")
         return self.review.reassign(item_type, item_id, self.actor, assigned_to=to.strip(), role=Role.OWNER)
+
+    # -- Questions about several columns (D-217) ---------------------------------------------------
+    def asked(self, rows: list[Row]) -> Any:
+        """The open questions among waiting ``rows`` that this person may answer: the ones that cover several
+        columns, and the columns asked about alone. What rests on a column decides the order."""
+        from gaia.domain import questions as q
+        from gaia.services import questions as qs
+
+        mine = [
+            r
+            for r in rows
+            if r.get("item_type") == "column_meaning"
+            and not self.read_only()
+            and self.review.may(self.actor, r, "column_meaning", "approve")
+        ]
+        self.__dict__["_needed"] = qs.needed(self.g.store)
+        self.__dict__["_points_to"] = qs.points_to(self.g.store)
+        got = q.ask(mine, self.__dict__["_needed"])
+        me = self.actor.name
+        later = [f for f in got.families if all(qs.didnt_know(r, me) for r in f.rows)]
+        first = [f for f in got.families if f not in later]
+        return q.Asked((*first, *later), got.single, got.covered)
+
+    def questions_count(self, rows: list[Row]) -> int:
+        """How many questions ``rows`` (waiting items of any type) are for this person: columns asked the same
+        thing count once (D-217). Items that aren't column meanings count one each, as before."""
+        from gaia.domain import questions as q
+
+        columns = [r for r in rows if r.get("item_type") == "column_meaning"]
+        return q.count(columns) + sum(1 for r in rows if r.get("item_type") != "column_meaning" and r)
+
+    def rests_on(self, row: Mapping[str, Any]) -> str:
+        """What already uses this column: "a key", "a link", "a mapping", or ""."""
+        key = (str(row.get("asset_id") or "").lower(), str(row.get("column_name") or "").lower())
+        return str(self.__dict__.get("_needed", {}).get(key, ""))
+
+    def values_in(self, row: Mapping[str, Any]) -> str:
+        """The other table whose key holds this column's values, or ""."""
+        key = (str(row.get("asset_id") or "").lower(), str(row.get("column_name") or "").lower())
+        return str(self.__dict__.get("_points_to", {}).get(key, ""))
+
+    def _asked_rows(self, assets: set[str] | None) -> list[Row]:
+        """Current column meanings of the tables shown that this person may decide on, read once a draw."""
+        cache: dict[Any, list[Row]] = self.__dict__.setdefault("_asked_cache", {})
+        key = None if assets is None else frozenset(assets)
+        if key not in cache:
+            mine: dict[str, bool] = {}
+
+            def decides(asset: str) -> bool:
+                if asset not in mine:
+                    mine[asset] = bool(self.roles(asset) & {Role.OWNER, Role.ENGINEER, Role.ADMIN})
+                return mine[asset]
+
+            cache[key] = [
+                r
+                for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
+                if (assets is None or str(r["asset_id"]) in assets) and decides(str(r["asset_id"]))
+            ]
+        return cache[key]
+
+    def questions_progress(self, assets: set[str] | None = None) -> tuple[int, int]:
+        """(answered, asked) columns, over the tables shown that this person may decide on. Everyone's answers
+        count, so two people working through one table see the same figure."""
+        from gaia.services import questions as qs
+
+        return qs.progress(self._asked_rows(assets))
+
+    def answers_given(self, assets: set[str] | None = None) -> list[tuple[Row, str, str]]:
+        """(draft, cause, what was said) for the answers on drafts that still wait, which can be taken back."""
+        from gaia.domain import questions as q
+
+        return [
+            (r, cause, line)
+            for r in self._asked_rows(assets)
+            if r["status"] in WAITING
+            for cause, line in q.answered(r).items()
+            if not any(p.cause == cause for p in q.parts(r))
+        ]
+
+    def seen_values(self, asset_id: str, columns: list[str]) -> dict[str, list[str]] | None:
+        """Column (lower case) -> the most common values of its latest profile, for the ``columns`` whose values
+        may be shown. A column Gaia hides, or can't vouch for, is left out: not even a masked shape of it. None
+        when this person may not see values, or that they saw them can't be written down (D-123)."""
+        from gaia.services import masking_window
+
+        if not self.can_view_values(asset_id):
+            return None
+        cache: dict[str, dict[str, list[str]]] = self.__dict__.setdefault("_seen_values", {})
+        if asset_id not in cache:
+            cache[asset_id] = self._profile_values(asset_id)
+        asked = {c.lower() for c in columns}
+        out = {c: v for c, v in cache[asset_id].items() if c in asked}
+        told = {c: v for c, v in out.items() if v}
+        if not told:
+            return out
+        mask = masking_window.refresh(self.g)
+        try:
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="question_values",
+                entity_type="table",
+                entity_id=asset_id,
+                asset_id=asset_id,
+                shown=[Shown(c, masked=False, sensitive=False) for c in sorted(told)],
+                row_count=sum(map(len, told.values())),
+                masking_on=mask.on,
+                masking_off_id=None if mask.on else mask.masking_off_id,
+                dedupe_extra=tuple(sorted(told)),
+            )
+        except AccessLogUnavailable:
+            return None
+        return out
+
+    def _profile_values(self, asset_id: str) -> dict[str, list[str]]:
+        latest: dict[str, Row] = {}
+        for r in self.g.store.select("gaia_profiles", {"asset_id": asset_id}):
+            col = str(r["column_name"]).lower()
+            if col not in latest or str(r.get("profiled_at") or "") > str(
+                latest[col].get("profiled_at") or ""
+            ):
+                latest[col] = r
+        sens = Sensitivity(self.g, describe=False)
+        out: dict[str, list[str]] = {}
+        for col, r in latest.items():
+            prof = json.loads(r["profile_json"])
+            v = sens.verdict(asset_id, col, stored=prof.get("sensitive"))
+            if v.sensitive or (prof.get("sensitive") is None and not sens.known(asset_id, col)):
+                continue
+            shown = mask_top_values(
+                prof.get("top_values") or [], sensitive_column=False, privacy=self.g.cfg.privacy
+            )
+            out[col] = [str(x["value"]) for x in shown if x.get("value") is not None][:SEEN_VALUES]
+        return out
+
+    def _thresholds(self) -> dict[str, float]:
+        rv = self.g.cfg.review
+        return {
+            "high_confidence": rv.high_confidence,
+            "owner_threshold": rv.owner_threshold,
+            "close_alternative_gap": rv.close_alternative_gap,
+            "bulk_approve_min_confidence": rv.bulk_approve_min_confidence,
+        }
+
+    def confirm_guesses(self, ids: list[str]) -> Any:
+        from gaia.services import questions as qs
+
+        return qs.confirm(self.review, self.actor, ids)
+
+    def use_dictionary(self, ids: list[str], text: str) -> Any:
+        from gaia.services import questions as qs
+
+        return qs.use_dictionary(self.review, self.actor, ids, text)
+
+    def answer_question(self, ids: list[str], cause: str, choice: str) -> Any:
+        from gaia.services import questions as qs
+
+        return qs.answer(self.review, self.actor, ids, cause, choice, self._thresholds())
+
+    def dont_know(self, ids: list[str]) -> Any:
+        from gaia.services import questions as qs
+
+        return qs.dont_know(self.review, self.actor, ids)
+
+    def pass_on(self, ids: list[str], to: str) -> Any:
+        from gaia.services import questions as qs
+
+        return qs.pass_on(self.review, self.actor, ids, to)
+
+    def ask_again(self, item_id: str, cause: str) -> Row:
+        return self.review.ask_again(item_id, self.actor, cause=cause)
 
     def reviewers(self) -> list[str]:
         """People and groups who can decide for owners: domain stewards and owner-role holders."""

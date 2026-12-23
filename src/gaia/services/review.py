@@ -9,11 +9,11 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys
+from gaia.domain import audit_context, keys, questions
 from gaia.domain.config import Domain
-from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
-from gaia.domain.review import Actor, Approval, OnBehalf
+from gaia.domain.review import Actor, Approval, OnBehalf, route_proposal
 from gaia.services import access, business_rules, items, separation, sqlread, sqlsafe
 from gaia.services import roles as role_grants
 from gaia.services.access import PermissionDenied
@@ -903,7 +903,15 @@ class ReviewService:
             raise ValueError("Access changes stay with the security role.")
         t = ITEM_TYPES[item_type]
         roles = self.roles_for(actor, row.get(t.asset_sql) if t.asset_sql in row else None)
-        if not roles & {Role.ADMIN, Role.ENGINEER}:
+        # Whoever a question waits for may hand it to someone who knows (D-217). That gives nobody a role:
+        # the person named still needs the owner role for the table to answer.
+        hands_on = (
+            item_type == "column_meaning"
+            and role == Role.OWNER
+            and row.get("status") == Status.NEEDS_OWNER.value
+            and self.may(actor, row, item_type, "approve")
+        )
+        if not roles & {Role.ADMIN, Role.ENGINEER} and not hands_on:
             raise self._deny(
                 actor,
                 "reassign",
@@ -947,6 +955,100 @@ class ReviewService:
             after={"note": note},
         )
         return self.get(item_type, item_id)
+
+    def answer(
+        self,
+        item_id: str,
+        actor: Actor,
+        *,
+        cause: str,
+        choice: str,
+        thresholds: dict[str, float] | None = None,
+    ) -> Row:
+        """A person answers one of the questions a column meaning asks (D-217): whether a text such as NA
+        stands for no value, or whether hidden values are personal. The answer is a new version of the draft
+        with that question gone and what was said in its evidence. It isn't an approval: the draft goes on as
+        it would have without the question, and stays with its owner while another question is open."""
+        item_type = "column_meaning"
+        row = self.get(item_type, item_id)
+        if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
+            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        said = questions.ANSWERS.get(cause, {}).get(choice)
+        part = next((p for p in questions.parts(row) if p.cause == cause), None)
+        if said is None or part is None:
+            raise ValueError("This column doesn't ask that question any more.")
+        self._require(actor, row, item_type, action="approve")
+        left = questions.without(row, cause)
+        values: Row = {
+            "question_for_owner": left,
+            "evidence_json": items.dumps(
+                [*items.loads(row.get("evidence_json"), []), said.format(who=actor.name, values=part.detail)]
+            ),
+            "proposed_at": items.now(),
+        }
+        if choice == questions.PERSONAL:
+            values["pii"] = PII.LIKELY.value
+        routing = route_proposal(
+            float(row["confidence"] or 0),
+            [float(a.get("confidence") or 0) for a in items.loads(row.get("alternatives_json"), [])],
+            left,
+            **{"bulk_approve_min_confidence": self.bulk_min_confidence, **(thresholds or {})},
+        )
+        values["status"] = routing.status.value
+        if routing.status == Status.PROPOSED:
+            values |= {"assigned_role": routing.assigned_role.value, "assigned_to": None}
+        return items.add_version(
+            self.store,
+            item_type,
+            row,
+            {**row, **values},
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action=f"answer:{cause}:{choice}",
+            approval=self._approval(actor, row, item_type, "answer", None),
+        )
+
+    def ask_again(self, item_id: str, actor: Actor, *, cause: str) -> Row:
+        """Take back an answer given with ``answer``: the question is open again as it was asked, and what the
+        answer changed is put back. For anyone who may decide on the draft as it is now, or could answer the
+        question when it was asked: the answer may have moved the draft on to an engineer."""
+        item_type = "column_meaning"
+        row = self.get(item_type, item_id)
+        if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
+            raise ValueError("This is decided. Open it to change it.")
+        given = questions.answered(row).get(cause)
+        hist = sorted(items.history(self.store, item_type, item_id), key=lambda h: -int(h["version"]))
+        asked = next((h for h in hist if any(p.cause == cause for p in questions.parts(h))), None)
+        if not self.may(actor, row, item_type, "approve"):
+            self._require(actor, asked or row, item_type, action="approve")
+        if given is None or asked is None or any(p.cause == cause for p in questions.parts(row)):
+            raise ValueError("There is no answer to take back here.")
+        both = [*questions.parts(row), *(p for p in questions.parts(asked) if p.cause == cause)]
+        values: Row = {
+            "question_for_owner": questions.compose(
+                next((p.text for p in both if p.cause == questions.OWN), None),
+                unclear=next((p.text for p in both if p.cause == questions.UNCLEAR), None),
+                blank=next((p.text for p in both if p.cause == questions.BLANK), None),
+                hidden=any(p.cause == questions.HIDDEN for p in both),
+            ),
+            "evidence_json": items.dumps(
+                [x for x in items.loads(row.get("evidence_json"), []) if x != given]
+            ),
+            "pii": asked.get("pii"),
+            "status": Status.NEEDS_OWNER.value,
+            "assigned_role": Role.OWNER.value,
+            "assigned_to": row.get("assigned_to") or asked.get("assigned_to"),
+            "proposed_at": items.now(),
+        }
+        return items.add_version(
+            self.store,
+            item_type,
+            row,
+            {**row, **values},
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action=f"ask_again:{cause}",
+        )
 
     def bulk_approve(
         self,
