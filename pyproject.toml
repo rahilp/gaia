@@ -54,6 +54,7 @@ governance_scan = "gaia.jobs.governance:scan_main"
 governance_apply = "gaia.jobs.governance:apply_main"
 demo_load = "gaia.demo.load:load_main"            # dev only, separate gaia-demo bundle (D-054)
 demo_drop = "gaia.demo.load:drop_main"
+demo_reset = "gaia.demo.reset:reset_main"         # dev only, separate gaia-demo-reset bundle (D-195)
 demo_prep = "gaia.demo.prep:prep_main"            # dev only, scripted demo prep (D-153)
 
 [tool.hatch.build.targets.wheel]

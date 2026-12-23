@@ -93,3 +93,38 @@ class DatabricksGenieOps:
                 }
             )
         return out
+
+    def find_written(self, written_by: str) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        query: dict[str, Any] = {"page_size": 100}
+        while True:
+            page = self.w.api_client.do("GET", "/api/2.0/genie/spaces", query=query) or {}
+            found += [
+                s
+                for s in page.get("spaces") or []
+                if str(s.get("description") or "").strip().startswith(written_by)
+            ]
+            if not page.get("next_page_token"):
+                break
+            query = {**query, "page_token": page["next_page_token"]}
+        out = []
+        for s in found:
+            full = self.w.api_client.do(
+                "GET", f"/api/2.0/genie/spaces/{s['space_id']}", query={"include_serialized_space": True}
+            )
+            sources = json.loads((full or {}).get("serialized_space") or "{}").get("data_sources") or {}
+            tables = [str(x.get("identifier") or "") for kind in sources.values() for x in kind or []]
+            out.append({"space_id": str(s["space_id"]), "title": str(s.get("title") or ""), "tables": tables})
+        return out
+
+    def trash(self, space_id: str, *, written_by: str) -> str:
+        try:
+            space = self._do("GET", f"/{space_id}")
+            if written_by not in str(space.get("description") or ""):
+                return "not_ours"
+            self._do("DELETE", f"/{space_id}")
+        except Exception as e:
+            if GONE.search(str(e)):
+                return "gone"
+            raise
+        return "trashed"

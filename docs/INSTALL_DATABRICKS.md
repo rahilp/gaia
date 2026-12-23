@@ -464,6 +464,18 @@ customer installer and must never be pointed at a customer workspace.
 make demo-reset-dev WAREHOUSE_ID=<warehouse id> CONFIRM=reset-demo
 ```
 
+**From the app (D-195).** Deploy one more dev-only job and admins get **Settings → Demo → Reset the demo**, which
+clears GAIA's work and what GAIA made in Databricks, loads fresh demo data and keeps the app and its jobs. Deploying
+it runs nothing. It needs this workspace's `gaia.yaml` in `platforms/databricks/config`, because the reset goes back
+to that file's settings:
+
+```bash
+make demo-reset-button WAREHOUSE_ID=<warehouse id> APP_PRINCIPAL=<the app's application id> GAIA_STATE=<catalog.schema>
+```
+
+Deploy it again after each upgrade, so it carries the same version as the app. Never deploy it to a customer
+workspace; it would refuse to run there.
+
 Remove the demo when you're done (also only if the catalog carries the marker):
 
 ```bash

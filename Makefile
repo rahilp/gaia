@@ -1,5 +1,5 @@
 PY ?= .venv/bin/python
-.PHONY: venv test test-fast lint typecheck gen bench demo-data demo-local demo-delta practice demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade wheel-compiled fetch-release demo-prep-dev demo-prep-local
+.PHONY: venv test test-fast lint typecheck gen bench demo-data demo-local demo-delta practice demo-load-dev demo-drop-dev demo-reset-dev check jars wheel app-stage bundle-validate install install-resume install-check upgrade wheel-compiled fetch-release demo-prep-dev demo-prep-local demo-reset-button
 
 venv:
 	uv venv -p 3.11 .venv && uv pip install -p .venv -e ".[local,dev,databricks,app]"
@@ -96,6 +96,12 @@ demo-reset-dev:  ## DEV ONLY: tear GAIA and the demo out of a test workspace and
 	  $(if $(PREP),--prep) $(if $(ENGINEER),--engineer "$(ENGINEER)") $(if $(AUDITOR),--auditor "$(AUDITOR)")
 
 GAIA_STATE ?= workspace.gaia
+demo-reset-button:  ## DEV ONLY: deploy the job behind Settings, Demo, "Reset the demo"; runs nothing (needs WAREHOUSE_ID, APP_PRINCIPAL; D-195)
+	$(MAKE) wheel
+	cd platforms/databricks/demo_reset && databricks bundle deploy -t dev --var="warehouse_id=$(WAREHOUSE_ID)" \
+	  --var="app_principal=$(APP_PRINCIPAL)" --var="catalog=$(firstword $(subst ., ,$(GAIA_STATE)))" \
+	  --var="gaia_schema=$(lastword $(subst ., ,$(GAIA_STATE)))" $(if $(CHAT_ENDPOINT),--var="chat_endpoint=$(CHAT_ENDPOINT)")
+
 demo-prep-dev:  ## DEV ONLY: run DEMO_SCRIPT 2.3/2.4 on the demo workspace as stand-ins (WAREHOUSE_ID, CONFIRM=prep-demo; D-153)
 	$(MAKE) wheel
 	cd platforms/databricks/demo && databricks bundle deploy -t dev --var="warehouse_id=$(WAREHOUSE_ID)" --var="gaia_state=$(GAIA_STATE)" \

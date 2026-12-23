@@ -125,6 +125,8 @@ def teardown(sql: Sql, state: str, demo_catalog: str, marker: str) -> None:
     for b in [*reversed(MODULES), "core"]:
         cli(b, "destroy", "-t", "customer", "--auto-approve", check=False)
 
+    cli("demo_reset", "destroy", "-t", "dev", "--auto-approve", check=False)
+
     step(f"Drop GAIA's schema {state}")
     cat, schema = state.split(".")
     if [r for r in sql.run(f"SHOW SCHEMAS IN `{cat}` LIKE '{schema}'")]:
@@ -211,6 +213,9 @@ def install(sql: Sql, a: argparse.Namespace, cat: str, schema: str) -> None:
         step(f"Install {m}")
         cli(m, "deploy", "-t", "customer", *mod_vars)
         cli(m, "run", f"gaia_{m}_setup", "-t", "customer", *mod_vars)
+
+    step("Deploy the job behind Settings, Demo (D-195)")
+    cli("demo_reset", "deploy", "-t", "dev", *mod_vars, f"--var=warehouse_id={a.warehouse_id}")
 
     step("Start the review app")
     cli("core", "run", "gaia_app", "-t", "customer", *core_vars)

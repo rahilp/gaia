@@ -181,3 +181,23 @@ def finish_setup(m: Any) -> None:
             if run:
                 st.session_state["setup_run"] = run
                 st.rerun()
+
+
+RESET_SLOW = 20  # minutes after which a reset has most likely stopped
+
+
+def resetting(m: Any, minutes: float) -> None:
+    """The demo is being started over: Gaia's own tables are gone and not back yet (D-195)."""
+    with _card("The demo is being reset", "Gaia is making its own tables again. This takes a few minutes."):
+        if minutes < RESET_SLOW:
+            st.info("Reload this page in a few minutes.")
+        elif not m.can_finish_setup():
+            st.info("It's taking longer than it should. Ask your Gaia admin to continue the reset.")
+        else:
+            st.info("It's taking longer than it should, so it may have stopped halfway.")
+        if m.can_finish_setup() and minutes >= RESET_SLOW:
+            go = st.button("Continue the reset", type="primary", key="continue_reset", width="stretch")
+            if go and ui._guard(m.continue_demo_reset):
+                st.success("Started. Reload this page in a few minutes.")
+        elif st.button("Reload", key="reset_reload", width="stretch"):
+            st.rerun()

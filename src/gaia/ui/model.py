@@ -592,6 +592,8 @@ def _audit_name(kind: str, r: Row) -> str:
 WRITE_ACTIONS = frozenset(
     {
         "start_due_drafts",
+        "reset_demo",
+        "continue_demo_reset",
         "approve",
         "reject",
         "undo_decisions",
@@ -676,6 +678,9 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "demo_selected",
+        "demo_reset",
+        "demo_reset_unfinished",
         "decides",
         "approved_by_gaia",
         "genie_space",
@@ -4293,6 +4298,107 @@ class AppModel:
             log.warning(
                 "finish setup by %s (run %s) not in the audit log yet: %s", self.actor.name, run_id, e
             )
+        return run_id
+
+    # -- Reset the demo (D-195) ---------------------------------------------------------------------------
+    def demo_selected(self) -> bool:
+        """Every table Gaia is pointed at is in the demo catalog. Decides what the menu shows, nothing else."""
+        from gaia.demo import reset
+
+        return self.g.cfg.adapter == "databricks" and reset.selected(self.g.cfg)
+
+    def demo_reset(self) -> dict[str, Any]:
+        """Why the demo can't be reset now (empty = it can), and how the last reset went."""
+        self._admin("reset_demo")
+        from gaia.demo import reset
+
+        why = reset.problems(self.g, in_app=True)
+        deployed = getattr(self.g.runtime, "job_id", None)
+        if not why and callable(deployed) and deployed(reset.JOB, strict=True) is None:
+            why = [f"The {reset.JOB} job isn't deployed. Whoever installed Gaia deploys it."]
+        rows = self.g.store.select(
+            "gaia_audit_log",
+            {"entity_type": reset.ENTITY, "entity_id": reset.ENTITY_ID},
+            order_by="event_at DESC",
+            limit=20,
+        )
+        last = next((r for r in rows if r.get("action") == "demo_reset"), None)
+        asked = next((r for r in rows if r.get("outcome") == "done" and r is not last), None)
+        run: dict[str, Any] | None = None
+        if asked and (last is None or str(asked["event_at"]) > str(last["event_at"])):
+            run_id = str((json.loads(asked.get("after_json") or "{}") or {}).get("run_id") or "")
+            status = getattr(self.g.runtime, "run_status", None)
+            run = (status(run_id) if run_id and callable(status) else None) or {"state": "started"}
+            mine = self.g.store.select(
+                "gaia_runs", {"job": reset.JOB, "correlation_id": asked.get("correlation_id")}
+            )
+            if mine and mine[0].get("status") == "failed":
+                error = str(mine[0].get("error") or "").strip()
+                at = error.rfind("DemoRefused: ")
+                detail = error[at + len("DemoRefused: ") :] if at >= 0 else error.splitlines()[-1:]
+                run = {"state": "failed", "detail": detail if isinstance(detail, str) else "".join(detail)}
+            run = {**run, "at": asked["event_at"], "by": asked.get("actor")}
+        done = {**json.loads(last.get("after_json") or "{}"), "at": last["event_at"]} if last else None
+        return {"problems": why, "phrase": reset.PHRASE, "run": run, "last": done}
+
+    def reset_demo(self, confirm: str, note: str = "") -> str:
+        """Start the demo over. The job checks everything again before it deletes anything. Returns the run id."""
+        self._admin("reset_demo")
+        from gaia.demo import reset
+        from gaia.domain import audit_context
+        from gaia.services.platform_writes import platform_write
+
+        if confirm.strip().lower() != reset.PHRASE:
+            raise ValueError(f'Type "{reset.PHRASE}" to confirm.')
+        state = self.demo_reset()
+        if state["problems"]:
+            raise ValueError("The demo can't be reset. " + " ".join(state["problems"]))
+        if (state["run"] or {}).get("state") in ("queued", "running"):
+            raise ValueError("A reset is already running.")
+        with (
+            audit_context.bind(correlation_id=audit_context.new_id()),
+            platform_write(
+                self.g.store,
+                actor=self.actor.name,
+                actor_type=ActorType.USER,
+                entity_type=reset.ENTITY,
+                entity_id=reset.ENTITY_ID,
+                op=reset.OP,
+                target={"object": f"catalog {reset.CATALOG}", "kind": "demo"},
+                intended={"job": reset.JOB, "note": note.strip()},
+            ) as w,
+        ):
+            run_id = self.g.runtime.trigger_job(reset.JOB, {"confirm": reset.CONFIRM}, strict=True)
+            if not run_id:
+                raise ValueError(f"The {reset.JOB} job isn't deployed. Whoever installed Gaia deploys it.")
+            w.note(run_id=run_id)
+        return run_id
+
+    def demo_reset_unfinished(self) -> float | None:
+        """Minutes since a reset began replacing Gaia's own tables, while they aren't back; None otherwise."""
+        from gaia.demo import reset
+
+        try:
+            u = reset.unfinished(self.g)
+            if u is None:
+                return None
+            began = datetime.strptime(u.started, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+            return max(0.0, (datetime.now(UTC) - began).total_seconds() / 60)
+        except Exception as e:
+            log.warning("couldn't tell whether a demo reset is under way: %s", scrub_error(e))
+            return None
+
+    def continue_demo_reset(self) -> str:
+        """Run a reset that stopped halfway again. Gaia's roles table may be gone, so gaia.yaml's admins decide."""
+        if not self._setup_admin():
+            raise self._deny("reset_demo", "admin", "only a Gaia admin can reset the demo", "demo", "reset")
+        from gaia.demo import reset
+
+        if self.demo_reset_unfinished() is None:
+            raise ValueError("No reset is waiting to be finished.")
+        run_id = self.g.runtime.trigger_job(reset.JOB, {"confirm": reset.CONFIRM}, strict=True)
+        if not run_id:
+            raise ValueError(f"The {reset.JOB} job isn't deployed. Whoever installed Gaia deploys it.")
         return run_id
 
     def updates(self, schedules: bool = True) -> dict[str, Any]:

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import posixpath
+import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +31,7 @@ _STATE = {
     "CREATED": "QUEUED",
     "WAITING_FOR_RESOURCES": "QUEUED",
 }
+_GONE = re.compile(r"does not exist|not found|was deleted", re.IGNORECASE)
 CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
 
 
@@ -366,3 +369,44 @@ class DatabricksPipelineOps:
             self.w.jobs.delete(int(ref.job_id))
         if not ref.platform_id.startswith("job:"):
             self.w.pipelines.delete(ref.platform_id)
+
+    def remove(self, ref: DeployedRef, catalog: str) -> str:
+        """Both are checked before either is deleted. A SQL job has no catalog of its own: its tag decides."""
+        sql_job = ref.platform_id.startswith("job:")
+        job = self._if_there(lambda: self.w.jobs.get(int(ref.job_id or 0))) if ref.job_id else None
+        pipe = (
+            None
+            if sql_job
+            else self._if_there(
+                lambda: self.w.api_client.do("GET", f"/api/2.0/pipelines/{ref.platform_id}")["spec"]
+            )
+        )
+        if job is None and pipe is None:
+            return "gone"
+        if job is not None and (job.settings.tags or {}).get("gaia_pipeline") != ref.pipeline_id:
+            return "not_ours"
+        if pipe is not None and (
+            (pipe.get("tags") or {}).get("gaia_pipeline") != ref.pipeline_id
+            or str(pipe.get("catalog") or "").lower() != catalog.lower()
+        ):
+            return "not_ours"
+        folder = str((pipe or {}).get("root_path") or "")
+        if sql_job and job is not None:
+            files = [t.sql_task.file.path for t in job.settings.tasks or [] if t.sql_task and t.sql_task.file]
+            folder = files[0].rsplit("/tasks/", 1)[0] if files else ""
+        if job is not None:
+            self.w.jobs.delete(int(ref.job_id or 0))
+        if pipe is not None:
+            self.w.pipelines.delete(ref.platform_id)  # its streaming tables and materialized views go too
+        if folder.startswith(self.root + "/") and ".." not in folder:
+            self._if_there(lambda: self.w.workspace.delete(folder, recursive=True))
+        return "removed"
+
+    @staticmethod
+    def _if_there(call: Callable[[], Any]) -> Any:
+        try:
+            return call()
+        except Exception as e:
+            if _GONE.search(str(e)):
+                return None
+            raise

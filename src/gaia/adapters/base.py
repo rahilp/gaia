@@ -234,6 +234,11 @@ class PipelineOps(Protocol):
 
     def delete(self, ref: DeployedRef) -> None: ...
 
+    def remove(self, ref: DeployedRef, catalog: str) -> str:
+        """Demo reset (D-195): take a deployed pipeline away with its job and files, only if it still carries
+        GAIA's tag for ``ref`` and publishes to ``catalog``. "removed", "gone" or "not_ours"."""
+        ...
+
     def find(
         self, spec: PipelineSpec, env: str
     ) -> DeployedRef | None: ...  # one deployed by someone else's CI
@@ -300,4 +305,14 @@ class GenieOps(Protocol):
     def check(self, space_id: str, run_id: str) -> dict[str, Any]:
         """``{"done": bool, "status", "questions", "correct", "needs_review", "results"}``. ``results`` (once
         done) is one ``{"question", "verdict", "sql"}`` per question: Genie's SQL, never a result value."""
+        ...
+
+    def find_written(self, written_by: str) -> list[dict[str, Any]]:
+        """Demo reset (D-195): the spaces whose description starts with ``written_by``, whether or not GAIA's own
+        records know them: ``{"space_id", "title", "tables"}``, with every table and metric view they read."""
+        ...
+
+    def trash(self, space_id: str, *, written_by: str) -> str:
+        """Demo reset (D-195): move the space to the trash, only if its description still holds ``written_by``.
+        "trashed", "gone" or "not_ours"."""
         ...

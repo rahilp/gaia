@@ -104,6 +104,15 @@ class LocalPipelineOps:
     def delete(self, ref: DeployedRef) -> None:
         shutil.rmtree(self._dir(ref.platform_id), ignore_errors=True)  # tables stay (purge is separate)
 
+    def remove(self, ref: DeployedRef, catalog: str) -> str:
+        if not (self._dir(ref.platform_id) / "spec.json").exists():
+            return "gone"
+        spec, _ = self.current_spec(ref)
+        if spec.pipeline_id != ref.pipeline_id or spec.catalog.lower() != catalog.lower():
+            return "not_ours"
+        self.delete(ref)
+        return "removed"
+
     def validate(self, ref: DeployedRef) -> ValidationResult:
         spec, _ = self.current_spec(ref)
         errors: list[str] = []

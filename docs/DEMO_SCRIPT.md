@@ -1031,6 +1031,10 @@ Dev and demo workspaces only: it refuses without `CONFIRM=reset-demo`, drops the
 carries the demo marker, and refuses while a legal hold is on or when the audit tables live in a separate
 audit schema. Afterwards grant the second engineer and auditor roles again (2.2 step 4), or let the prep do it.
 
+**From the app** (D-195): **Settings → Demo → Reset the demo**, then type `reset demo`. It clears Gaia's work and
+what Gaia made in Databricks and loads fresh demo data, without reinstalling. Afterwards finish **Get started** on
+Home and run the prep again. It needs the `gaia-demo-reset` job (`make demo-reset-button`, once per upgrade).
+
 **Quick reset** (same day, second audience): instead of a full reset, **Reopen** the items you decided on
 stage (open each → **Reopen**), **Retire** the Gross and Net revenue KPIs and **Reopen** the Revenue
 candidate under **Turned down** or **Retired or removed**. **Retire** the *Active member* rule and the row

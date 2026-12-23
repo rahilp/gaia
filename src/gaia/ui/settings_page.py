@@ -237,6 +237,8 @@ def page() -> None:
         for group, slugs in GROUPS.items():
             st.markdown(f'<div class="setnav-group">{group}</div>', unsafe_allow_html=True)
             for slug in slugs:
+                if slug == "demo" and not m.demo_selected():
+                    continue
                 st.button(
                     PAGES[slug][0],
                     key=f"setnav_on_{slug}" if slug == here else f"setnav_{slug}",
@@ -1832,6 +1834,59 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     )
 
 
+RESET_CLEARS = (
+    "Everything in Gaia: descriptions, rules, mappings, KPIs, reviews, comments, roles and settings changed in the app",
+    "What Gaia made in Databricks: its tables and views in gaia_demo, its pipelines and all its Genie spaces",
+    "The audit log. The new one starts with who reset the demo, when, and how long the old one was",
+)
+RESET_KEEPS = (
+    "Anything in gaia_demo that Gaia and the demo didn't make. The result lists it",
+    "Every other catalog, who may use gaia_demo and Gaia itself, saved passwords and keys, and Gaia's jobs",
+)
+
+
+def _demo(m: AppModel, s: dict[str, Any], d: Draft) -> None:
+    if not m.demo_selected():
+        text("This page is for the Gaia demo only. Gaia isn't set to read the demo's tables.")
+        return
+    r = m.demo_reset()
+    run, last = r["run"], r["last"]
+    busy = bool(run) and run["state"] in BUSY_STATES
+    with st.container(key="panel_set_demo"):
+        title("Start the demo over")
+        text("Gaia clears its work, loads fresh demo data and leaves you with a new Gaia to set up.")
+        for head, points in (("This is deleted for good", RESET_CLEARS), ("This stays", RESET_KEEPS)):
+            items = "".join(f"<li>{e(p)}.</li>" for p in points)
+            st.markdown(f"**{head}**\n<ul>{items}</ul>", unsafe_allow_html=True)
+        if busy:
+            st.info(
+                "The reset is running. Gaia closes for a few minutes near the end and then asks you to set it up."
+            )
+        elif r["problems"]:
+            st.warning("The demo can't be reset now.")
+            for p in r["problems"]:
+                text(e(p))
+        else:
+            if run and run["state"] == "failed":
+                st.error(f"The last reset didn't finish. {ui._err(run.get('detail') or '')}")
+            typed = st.text_input(f'Type "{r["phrase"]}" to confirm', key="demo_confirm")
+            note = st.text_input("Why (optional)", key="demo_note")
+            if st.button(
+                "Reset the demo",
+                type="primary",
+                key="demo_reset_go",
+                disabled=typed.strip().lower() != r["phrase"],
+            ) and ui._guard(m.reset_demo, typed, note):
+                _forget("demo_confirm", "demo_note")
+                st.rerun()
+        if last:
+            meta(f"Last reset {e(ui._near(last['at']))} by {e(str(last.get('requested_by') or 'an admin'))}.")
+            if left := last.get("left_alone"):
+                with st.expander(f"Left alone ({len(left)})"):
+                    for x in left:
+                        text(e(str(x)))
+
+
 SECTION = {
     "scope": "Tables",
     "context": "Reading data",
@@ -2063,11 +2118,12 @@ PAGES: dict[str, tuple[str, str, Drawer]] = {
     "grants": ("Grants", "The permissions Gaia needs, as a script for your admin.", _grants),
     "updates": ("Updates", "New versions of Gaia, applied when you choose.", _updates),
     "history": ("History", "Every settings change, with who made it.", _history),
+    "demo": ("Demo", "Clear Gaia's work and start the demo over.", _demo),
 }
 GROUPS: dict[str, Iterable[str]] = {
     "Set up": ("tables", "modules", "schedules", "alerts"),
     "People": ("roles", "owners"),
     "AI": ("ai", "privacy"),
-    "Advanced": ("review", "reading", "audit", "grants", "updates", "history"),
+    "Advanced": ("review", "reading", "audit", "grants", "updates", "history", "demo"),
 }
 FROM_GOAL = {"scope": "tables", "modules": "modules", "owners": "owners"}
