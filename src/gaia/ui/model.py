@@ -4289,9 +4289,14 @@ class AppModel:
     # -- Setup and updates in the app (D-155) -----------------------------------------------------------
     def _setup_admin(self) -> bool:
         """Admin before setup too: gaia.yaml's admin roles or audit.admin_group, then gaia_roles once it exists."""
+        from gaia.services import roles
+
         me = self._me()
         cfg = self.base_cfg
-        admins = {str(r.principal).lower() for r in cfg.roles if r.role == "admin"}
+        # An admin of every table: setup, updates and a demo reset reach all of them (D-194).
+        admins = {
+            str(r.principal).lower() for r in cfg.roles if r.role == "admin" and roles.everywhere(r.scope)
+        }
         if cfg.audit.admin_group.strip():
             admins.add(cfg.audit.admin_group.strip().lower())
         if me & admins:
