@@ -20,6 +20,8 @@ from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping.project import load_project
+from gaia.services.mapping.reads import row_refs
 from gaia.services.platform_writes import platform_write
 from gaia.services.sqlsafe import text_literal as _lit
 
@@ -50,6 +52,13 @@ def _pii_tags(tags: dict[str, str], honor: set[str]) -> dict[str, str]:
         if key == GAIA_PII_TAG or key.startswith(CLASS_TAG_PREFIX) or key in honor or str(v).lower() in honor:
             out[str(k)] = str(v)
     return out
+
+
+def _project(g: Gaia, project_id: str) -> Any:
+    try:
+        return load_project(g, project_id)
+    except KeyError:  # deleted since: what its mappings say is left
+        return None
 
 
 def _columns_of(g: Gaia, spec: PipelineSpec, d: Any) -> list[str]:
@@ -111,15 +120,16 @@ def quarantine_tables(
     spec = for_env(g, spec, env)
     honor = {t.lower() for t in g.cfg.privacy.honor_platform_pii_tags}
     sens = Sensitivity(g)
-    mappings: dict[str, list[dict[str, Any]]] = {}
+    mappings: dict[str, list[tuple[dict[str, Any], Any]]] = {}
     for pid in spec.project_ids:
+        project = _project(g, pid)
         for m in (
             g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
             if g.store.table_exists("gaia_mappings")
             else []
         ):
             if m.get("status") in APPROVED:
-                mappings.setdefault(str(m["target_column"]).lower(), []).append(m)
+                mappings.setdefault(str(m["target_column"]).lower(), []).append((m, project))
     out = []
     for d in spec.datasets:
         if not any(e.action == "quarantine" for e in d.expectations):
@@ -129,8 +139,8 @@ def quarantine_tables(
         for c in _columns_of(g, spec, d):
             tags: dict[str, str] = {}
             verdict = sens.verdict(None, c)
-            for m in mappings.get(c.lower(), []):
-                for ref in items.loads(m.get("source_refs_json"), []) or []:
+            for m, project in mappings.get(c.lower(), []):
+                for ref in row_refs(m, project):
                     asset, col = table_and_column(ref)
                     if not asset:
                         continue

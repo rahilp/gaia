@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from gaia.domain.assets import AssetRef
-from gaia.domain.nested import Path, fields, item_type, leaves, written
+from gaia.domain.nested import Path, fields, item_type, leaves, parts_of, written
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
 from gaia.services.mapping.sqlbuild import ExprError
@@ -48,11 +48,9 @@ def list_rows(g: Gaia, project: Project) -> ListRows | None:
     for asset, alias in project.aliases().items():
         cols = {c.name: c.data_type for c in g.collector.describe(AssetRef.parse(asset)).columns}
         for path in lists_in(cols):
-            if asked.lower() in (
-                f"{alias}.{'.'.join(path)}".lower(),
-                f"{alias}.{written(path)}".lower(),
-                f"{asset}.{'.'.join(path)}".lower(),
-            ):
+            names = [p.lower() for p in parts_of(asked)]
+            tail = [p.lower() for p in path]
+            if names in ([alias.lower(), *tail], [*asset.lower().split("."), *tail]):
                 kind = cols[path[0]]
                 for name in path[1:]:
                     kind = dict(fields(kind))[name]

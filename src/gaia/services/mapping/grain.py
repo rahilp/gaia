@@ -12,6 +12,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.keys import KEY_NAME
+from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
@@ -97,7 +98,7 @@ def _mappings(g: Gaia, project: Project) -> dict[str, dict[str, Any]]:
 
 def _driving_cols(m: dict[str, Any] | None, driving: str) -> list[str]:
     refs = items.loads(m.get("source_refs_json"), []) if m else []
-    return [str(r).split(".")[-1] for r in refs if ".".join(str(r).split(".")[:3]).lower() == driving.lower()]
+    return [col for asset, col in map(table_and_column, refs) if asset.lower() == driving.lower()]
 
 
 def target_key_columns(g: Gaia, project: Project, driving: str) -> list[str]:
@@ -197,7 +198,7 @@ def propose_grain(
         for c in project.model.business_keys
         for r in items.loads((_mappings(g, project).get(c.name.lower()) or {}).get("source_refs_json"), [])
         or []
-        if str(r).count(".") > 3
+        if inside_a_column(r)
     ]
     if project.model.one_row_per or nested:
         return None  # not columns the table can be counted by; the code's own check compares its rows (D-215)

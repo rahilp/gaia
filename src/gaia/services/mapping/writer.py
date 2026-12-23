@@ -10,9 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from typing import Any
-
-from sqlglot import exp
 
 from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
@@ -21,10 +20,11 @@ from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.scrub import scrub_error
-from gaia.services import items, sqlsafe
+from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.mapping.listrows import list_rows
 from gaia.services.mapping.project import load_project, source_meanings
+from gaia.services.mapping.reads import row_refs
+from gaia.services.masking import Sensitivity
 from gaia.services.platform_writes import platform_write
 
 WRITER = "gaia:map-writer"
@@ -76,32 +76,16 @@ def _register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
     )
 
 
-def _strongest_pii(
-    refs: list[str],
-    expr: str | None,
-    aliases: dict[str, str],
-    meanings: Any,
-    lists: dict[str, str] | None = None,
-) -> str:
-    """A target column is as sensitive as the most sensitive source column it is built from. Every column
-    counts: the ones the mapping declares and the ones its expression reads, so ``COALESCE(nickname, ssn)``
-    or ``CONCAT(first, ' ', last)`` doesn't arrive in the target marked as harmless. A field inside a column, or an
-    item of a list (``lists``: the added column -> the list's own), is as sensitive as that column."""
-    read = {tuple(r.lower().rpartition(".")[::2]) for r in refs} | {table_and_column(r.lower()) for r in refs}
-    by_alias = {alias.lower(): asset.lower() for asset, alias in aliases.items()}
-    try:
-        cols = list(sqlsafe.parse_one(expr).find_all(exp.Column)) if expr and expr.strip() else []
-    except sqlsafe.UnsafeSQL:
-        cols = []
-    for c in cols:
-        parts = [p.name.lower() for p in c.parts]
-        known = len(parts) > 1 and parts[0] in by_alias
-        owners = [by_alias[parts[0]]] if known else list(by_alias.values())
-        name = parts[1] if known else parts[0]
-        read |= {(a, (lists or {}).get(name, name)) for a in owners}
+def _strongest_pii(refs: list[str], meaning: Callable[[str], dict[str, Any]], sens: Sensitivity) -> str:
+    """A target column is as sensitive as the most sensitive source it is built from (``row_refs``: what the mapping
+    names and what its SQL reads). What the model called "not personal" doesn't settle it while Gaia hides the
+    source, or can't tell: approved here, that would show the values in the target for good."""
     worst = "none"
-    for asset, col in read:
-        pii = str((meanings(asset).get(col) or {}).get("pii") or "none")
+    for ref in refs:
+        v = sens.for_ref(ref)
+        pii = "none" if sens.is_position(ref) else str(meaning(ref).get("pii") or "none")
+        if v.sensitive and pii == "none":
+            pii = "possible" if v.unchecked else "likely"
         if _PII_RANK.get(pii, 0) > _PII_RANK[worst]:
             worst = pii
     return worst
@@ -136,8 +120,11 @@ def flow_back_meanings(
             known[asset] = source_meanings(g, by_lower.get(asset, asset))
         return known[asset]
 
-    rows = list_rows(g, project)
-    lists = rows.added if rows else {}
+    def meaning(ref: str) -> dict[str, Any]:
+        asset, col = table_and_column(ref.lower())
+        return meanings(asset).get(col) or {}
+
+    sens = Sensitivity(g)
     for c in project.model.columns:
         m = maps.get(c.name.lower())
         refs = items.loads(m["source_refs_json"], []) if m else []
@@ -147,7 +134,7 @@ def flow_back_meanings(
             src_meaning = source_meanings(g, aid).get(col.lower(), {})
             if inside_a_column(refs[0]):  # the column's meaning isn't the meaning of a part of it
                 src_meaning = {}
-        pii = _strongest_pii(refs, m["transform_expr"] if m else None, project.aliases(), meanings, lists)
+        pii = _strongest_pii(row_refs(m, project) if m else [], meaning, sens)
         direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
         bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
             "_", " "
@@ -209,6 +196,7 @@ def flow_back_meanings(
             and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
             and cur["business_name"] == row["business_name"]
             and cur["description"] == row["description"]
+            and cur["pii"] == row["pii"]
         ):
             continue
         written.append(

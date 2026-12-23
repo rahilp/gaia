@@ -10,7 +10,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, TableSchema
 from gaia.domain.mapping import TargetColumn
-from gaia.domain.nested import Path, fields, leaves, written
+from gaia.domain.nested import Path, fields, leaves, ref_of, written
 from gaia.llm.gateway import LLMGateway, embed_logged
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, source_meanings
@@ -158,7 +158,7 @@ class SourceColumn:
 
     @property
     def ref(self) -> str:
-        return ".".join((self.asset_id, self.column, *self.path))
+        return ref_of(*self.asset_id.split("."), self.column, *self.path)
 
     @property
     def alias_ref(self) -> str:

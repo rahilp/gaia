@@ -27,7 +27,14 @@ from gaia.domain.meanings import ColumnMeaningProposal
 from gaia.domain.unfamiliar import unclear_name
 from gaia.services.context import prompt_context
 from gaia.services.masking import describe_shape, prompt_top_values, prompt_value
-from gaia.services.meanings import GUESS_CONFIDENCE, UNCLEAR_NOTE, _proposal_row, backed, unit_shown
+from gaia.services.meanings import (
+    GUESS_CONFIDENCE,
+    UNCLEAR_NOTE,
+    UNUSED_NOTE,
+    _proposal_row,
+    backed,
+    unit_shown,
+)
 
 ASSET = AssetRef.parse("c.s.t")
 
@@ -77,7 +84,7 @@ def _packet(
 
 def _row(store: Any, packet: ContextPacket, **kw: Any) -> dict[str, Any]:
     p = ColumnMeaningProposal(
-        column_name=packet.schema_.columns[0].name, business_name="Deductible", description=kw.pop("description", "d"),
+        column_name=packet.schema_.columns[0].name, business_name=kw.pop("business_name", "Deductible"), description=kw.pop("description", "d"),
         semantic_type="amount", confidence=kw.pop("confidence", 0.95), pii="none", evidence=["e", "f"], **kw,
     )  # fmt: skip
     g = dataclasses.replace(gaia(store), llm_backend=type("B", (), {"name": "fake"})())
@@ -134,6 +141,27 @@ def test_what_can_stand_behind_a_name() -> None:
         assert not backed(_packet("mdxkf", **bad), "mdxkf"), bad
     assert not backed(_packet("mdxkf", "string", values=("A", "B")), "mdxkf")  # codes explain nothing
     assert not backed(_packet("mdxkf", "string", values=("Aaaa", "Aaaaaa"), sensitive=True), "mdxkf")
+
+
+def test_a_comment_has_to_say_something_and_the_draft_has_to_use_it(store: Any) -> None:
+    for comment in (
+        "deprecated",
+        "do not use",
+        "added by etl job",
+        "varchar(20)",
+        "imported from csv",
+        "see spec",
+    ):
+        row = _row(store, _packet("mdxkf", comment=comment))
+        assert row["question_for_owner"] and UNCLEAR_NOTE in json.loads(row["evidence_json"]), comment
+    packet = _packet("mdxkf", comment="Yearly deductible for the family")
+    used = _row(store, packet, description="Deductible of the family.")
+    assert used["confidence"] == 0.95 and not used["question_for_owner"]
+    ignored = _row(
+        store, packet, business_name="Survey weight", description="Weight of the person in the sample."
+    )
+    assert ignored["confidence"] <= GUESS_CONFIDENCE and UNUSED_NOTE in json.loads(ignored["evidence_json"])
+    assert not ignored["question_for_owner"]  # the comment is there to compare with: a reviewer can settle it
 
 
 def test_a_clear_name_keeps_its_confidence(store: Any) -> None:

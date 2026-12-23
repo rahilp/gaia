@@ -12,6 +12,8 @@ from gaia.domain.enums import ActorType, Status
 from gaia.domain.nested import table_and_column
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping.project import Project, load_project
+from gaia.services.mapping.reads import row_refs
 from gaia.services.pipelines.draft import load_spec
 from gaia.services.pipelines.harvest import HarvestStats, _incident
 from gaia.services.pipelines.release import deployed
@@ -36,10 +38,14 @@ def used_columns(g: Gaia, project_ids: list[str]) -> dict[str, dict[str, str]]:
     """asset -> {column (lower): project name} for approved mappings and joins."""
     names = {str(r["project_id"]): str(r["name"]) for r in g.store.select("gaia_map_projects")}
     out: dict[str, dict[str, str]] = {}
+    projects: dict[str, Project | None] = {}
     for m in g.store.select("gaia_mappings", {"is_current": True}):
         if m["project_id"] not in project_ids or m["status"] not in APPROVED:
             continue
-        for ref in items.loads(m.get("source_refs_json"), []) or []:
+        pid = str(m["project_id"])
+        if pid not in projects:
+            projects[pid] = load_project(g, pid) if pid in names else None
+        for ref in row_refs(m, projects[pid]):
             asset, col = table_and_column(ref)
             if asset and col:
                 out.setdefault(asset, {})[col.lower()] = names.get(str(m["project_id"]), "")

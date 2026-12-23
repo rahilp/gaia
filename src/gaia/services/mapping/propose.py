@@ -12,8 +12,10 @@ from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
 from gaia.domain.contracts import TransformType
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetColumn
+from gaia.domain.nested import parts_of
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
+from gaia.domain.unfamiliar import words as name_words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
@@ -24,6 +26,7 @@ from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joi
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
+from gaia.services.mapping.reads import COPIES, canonical, read_refs, settle
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
 from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values
 from gaia.services.ownership import reviewer_for
@@ -307,11 +310,13 @@ def validate_sample(
         row = g.engine.sql(sql)[0]
     except Exception as e:
         return {"compiled": False, "error": scrub_error(str(e).splitlines()[0], 300), "expr": qexpr}
+    read = read_refs(qexpr, project)
     rows, nulls = int(row["n"] or 0), int(row["nulls"] or 0)
     rtype = str(row["t"] or "void")
     return {
         "compiled": True,
         "expr": kept,
+        "reads": read,
         "sample_rows": rows,
         "null_rate": round(nulls / rows, 4) if rows else 0.0,
         "result_type": rtype,
@@ -320,6 +325,50 @@ def validate_sample(
         or family(target.type) == family(rtype),
         "joins_used": [str(j["right_asset"]) for j in path],
     }
+
+
+def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]) -> MappingDecision:
+    """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
+    left for a person: nothing says which of the two the model meant."""
+    read = val.pop("reads", None)
+    if not val.get("compiled") or not read:
+        return d
+    refs, unread = settle(d.source_refs, read, {s.ref for s in sources})
+    if unread and d.transform_type in COPIES:
+        val["not_read"] = {"named": unread, "read": [r for r in refs if r not in unread]}
+    return d.model_copy(update={"source_refs": refs})
+
+
+def _short(refs: list[str]) -> str:
+    return ", ".join(".".join(parts_of(r)[2:]) for r in refs)
+
+
+def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[Candidate]) -> str | None:
+    """What the model's answer leaves open, however sure it says it is. The sample and the SQL say so, not the
+    model, so this holds for any model (D-215)."""
+    if d.transform_type == "unmapped" or not d.source_refs:
+        same = [c.source for c in cands if name_words(c.source.label) == name_words(t.name)]
+        return (
+            f"The source has {_short([same[0].ref])}, and nothing is mapped to {t.name}. Leave it empty?"
+            if same and not t.required
+            else None
+        )
+    if not val.get("compiled"):
+        return None
+    if off := val.get("not_read"):
+        return (
+            f"The draft names {_short(off['named'])} as the source of {t.name}, but its SQL reads "
+            f"{_short(off['read'])}. Which one is right?"
+        )
+    kind = str(val.get("result_type") or "")
+    if kind.startswith(("struct", "array", "map")) and not t.type.lower().startswith(kind.split("<")[0]):
+        return (
+            f"This would put a whole {'list' if kind.startswith('array') else 'group of fields'} into {t.name}, "
+            f"which is {t.type}. Which part of it belongs there?"
+        )
+    if val.get("sample_rows") and val.get("null_rate") == 1.0:
+        return f"{t.name} would be empty in all {val['sample_rows']:,} rows Gaia tried. Is this the right source?"
+    return None
 
 
 def _evidence(d: MappingDecision, cands: list[Candidate], val: dict[str, Any]) -> list[str]:
@@ -375,6 +424,12 @@ def write_mapping(
             stats.blockers.append(f"{project.entity}.{t.name}")
             question = question or f"No source column fits required column {t.name}. Where does it come from?"
             conf = min(conf, 0.3)
+    ask = doubt(t, d, val, cands)
+    if ask or unmapped or val.get("type_ok") is False:
+        # below "approve all" wherever an admin has set it: a person looks at it
+        conf = min(conf, max(0.0, rv.bulk_approve_min_confidence - 0.01))
+    if ask:
+        question = f"{question} {ask}" if question else ask
     alts: list[float] = []  # the model's question covers close calls; candidate scores aren't confidences
     routing = route_proposal(
         conf,
@@ -515,6 +570,11 @@ def propose_project(
     from gaia.services.mapping.union import propose_union, union_systems
 
     systems = union_systems(g, project, cands)
+    if systems and project.model.one_row_per:
+        raise ExprError(
+            f"{' and '.join(sorted(systems))} each hold {project.entity}, and a list can be made into rows for one "
+            "system at a time. Make a target for each system, then combine them"
+        )
     if len(systems) > 1:
         propose_union(g, gateway, project, systems, stats, run_id)
     else:
@@ -567,9 +627,19 @@ def propose_branch(
         _mark_all(g, project, Status.AI_FAILED, str(e), stats)
         stats.errors.append(f"{project.name}: {e}")
         return None
-    decisions = {d.target_column.lower(): d for d in resp.mappings}
+    decisions: dict[str, MappingDecision] = {}
+    for d in resp.mappings:
+        first = decisions.setdefault(d.target_column.lower(), d)
+        if (first.source_refs, first.transform_expr) != (d.source_refs, d.transform_expr):
+            decisions[d.target_column.lower()] = first.model_copy(
+                update={
+                    "confidence": min(first.confidence, d.confidence, 0.5),
+                    "question_for_owner": f"There were two different drafts for {first.target_column}: "
+                    f"{first.transform_expr or 'nothing'} and {d.transform_expr or 'nothing'}. Which is right?",
+                }
+            )
     proposed_by = f"ai:{g.llm_backend.name}:{PURPOSE}.v{REGISTRY[PURPOSE][0]}"
-    known_refs = {s.ref.lower() for s in sources}
+    known_refs = {s.ref for s in sources}
     call = getattr(gateway, "last_call", None)
 
     def run(name: str, d: MappingDecision) -> tuple[MappingDecision, dict[str, Any]]:
@@ -577,7 +647,8 @@ def propose_branch(
         d = fill_direct_expr(d, sources)
         if d.transform_type == "unmapped":
             return d, {}
-        return d, validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+        val = validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+        return settled(d, val, sources), val
 
     targets = {t.name.lower(): t for t in project.model.columns}
     attempts: dict[str, Attempt] = {}
@@ -588,7 +659,8 @@ def propose_branch(
             rationale="The model skipped this column.",
             confidence=0.0,
         )
-        bad = [r for r in d.source_refs if r.lower() not in known_refs]
+        refs, bad = canonical(d.source_refs, known_refs)
+        d = d.model_copy(update={"source_refs": refs}) if not bad else d
         if bad:  # never accept invented columns
             d = MappingDecision(
                 target_column=t.name,
@@ -608,13 +680,13 @@ def propose_branch(
         ctx["columns"] = [c for c in ctx["columns"] if c["name"] in some]
         return ctx, sent_manifest(g, project, some)
 
-    settled = {
+    decided = {
         k
         for k, t in targets.items()
         if (cur := items.get_current(g.store, "mapping", mapping_id(project.item_prefix, t.name)))
         and cur["status"] in KEEP
     }
-    open_ = {k: a for k, a in attempts.items() if k not in settled}
+    open_ = {k: a for k, a in attempts.items() if k not in decided}
     repair(gateway, g.llm_backend.name, open_, fix_context, known_refs, run, stats)
     for k, a in attempts.items():
         t = targets[k]

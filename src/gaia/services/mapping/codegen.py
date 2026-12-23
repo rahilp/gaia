@@ -31,6 +31,7 @@ from gaia.services.mapping.joins import colref
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
+from gaia.services.mapping.reads import as_sql
 from gaia.services.mapping.sqlbuild import (
     ExprError,
     from_clause,
@@ -327,11 +328,21 @@ def branch_plan(
     conds = ([] if project.keep_null_keys else [f"{exprs[k]} IS NOT NULL" for k in keys]) + where
     if keys and not agg:
         key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
+        # COUNT(DISTINCT a, b) leaves out rows where one is empty, so those aren't repeats either
+        whole = " AND ".join(f"({raw.get(k, exprs[k])}) IS NOT NULL" for k in keys)
         rep = g.engine.sql(
-            f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key_list}) AS d {frm}"
+            f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key_list}) AS d, "
+            f"SUM(CASE WHEN {whole} THEN 1 ELSE 0 END) AS keyed {frm}"
             + (f" WHERE {' AND '.join(conds)}" if conds else "")
         )[0]
         n, d = int(rep["n"] or 0), int(rep["d"] or 0)
+        if rows_of and (extra := int(rep["keyed"] or 0) - d) > 0:
+            # not duplicates to collapse: the target was asked for a row per item, and items would be lost
+            return [
+                f"grain: {extra:,} items of {'.'.join(rows_of.path)} have the same {project.entity} key as another "
+                f"one, so they would be left out. Add the item's place in the list ({rows_of.position}), or a "
+                "field that tells the items apart, to the business key"
+            ]
         if coarser(n, d):
             return [
                 f"grain: {n:,} source rows for {d:,} {project.entity} keys, so the target is coarser than "
@@ -430,7 +441,7 @@ def branch_plan(
             {k: exprs[k] for k in keys},
             order,
             agg_exprs,
-            rows_of.added if rows_of else None,
+            rows_of,
         )
         if not union
         else {}
@@ -513,13 +524,12 @@ def expand_rules(g: Gaia, project: Project, sql: str, used_by_type: str, used_by
     """``RULE('id')`` -> the rule's SQL over this project's aliases, at the version the use was approved with."""
     if not business_rules.refs(sql):
         return sql
-    aliases = {a.lower(): v for a, v in project.aliases().items()}
 
     def bind(ref: str) -> str:
-        asset, col = ".".join(ref.split(".")[:3]).lower(), ref.split(".")[-1]
-        if asset not in aliases:
+        sql = as_sql(ref, project.aliases())
+        if sql is None:
             raise ExprError(f"business rule input {ref} isn't in this project's sources")
-        return colref(aliases[asset], col)
+        return sql
 
     pins = business_rules.pins(g.store, used_by_type, used_by_id) if used_by_id else None
     return business_rules.expand_refs(g.store, sql, bind, pins)

@@ -252,10 +252,26 @@ def readable(text: str, column: str = "") -> bool:
     """A comment or an alias that adds a word a reader understands to the column's own name."""
     own, known = set(words(column)), PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS
     said = [w for w in words(text) if w not in own and w not in EMPTY_WORDS and w not in ID_WORDS]
-    return any(w in known or (not _abbreviated(w) and w not in _NOTHING_SAID) for w in said)
+    return any(w not in _NOTHING_SAID and (w in known or not _abbreviated(w)) for w in said)
 
 
-_NOTHING_SAID = frozenset(("todo", "unknown", "description", "comment", "none", "null", "test"))
+# What people write in a comment about the column and not about what it holds (D-212).
+_NOTHING_SAID = frozenset(
+    """
+    todo unknown description comment none null nullable test tbd fixme deprecated obsolete legacy unused old new
+    do not use used see spec specification docs documentation wiki ticket jira added created updated modified
+    removed renamed imported loaded generated copied migrated by etl job pipeline script source system file csv
+    json xml excel varchar char string integer int bigint decimal float double boolean date timestamp type
+    column field table from in on for to of the and or is was be as with at it this that please check ask internal
+    temp temporary placeholder optional required default primary foreign key index
+    """.split()  # noqa: SIM905
+)
+
+
+def shares_a_word(text: str, other: str) -> bool:
+    """Two texts have a word in common, or two forms of one ("deduct", "deductible")."""
+    a, b = ({w for w in words(t) if w not in EMPTY_WORDS and w not in _NOTHING_SAID} for t in (text, other))
+    return any(x == y or (min(len(x), len(y)) >= 5 and x[:5] == y[:5]) for x in a for y in b)
 
 
 def unclear_name(name: str) -> bool:

@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
-from gaia.domain.nested import fields, item_type, leaves, table_and_column, written
+from gaia.domain.nested import (
+    fields,
+    inside_a_column,
+    is_position,
+    item_type,
+    leaves,
+    table_and_column,
+    written,
+)
 from gaia.services.mapping.listrows import lists_in
+from gaia.services.mapping.reads import canonical, read_refs, reads, settle
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
-from gaia.services.mapping.writer import _strongest_pii
 
 COLS = {"o": {"id", "name", "a.b", "lines_item"}, "p": {"id", "o"}}
 
@@ -48,15 +59,52 @@ def test_what_is_refused(bad: str) -> None:
         qualify_expr(bad, COLS)
 
 
-def test_a_part_of_a_column_is_as_sensitive_as_the_column() -> None:
-    known = {"c.s.o": {"name": {"pii": "likely"}, "id": {"pii": "none"}, "lines": {"pii": "possible"}}}
+PROJECT: Any = SimpleNamespace(
+    sources=["c.s.o", "c.s.p"],
+    aliases=lambda: {"c.s.o": "o", "c.s.p": "p"},
+    model=SimpleNamespace(one_row_per="c.s.o.box.lines"),
+)
 
-    def pii(refs: list[str], expr: str | None) -> str:
-        return _strongest_pii(refs, expr, {"c.s.o": "o"}, lambda a: known.get(a, {}), {"lines_item": "lines"})
 
-    assert pii(["c.s.o.name.common"], None) == "likely"
-    assert pii([], "o.name.common") == "likely" and pii([], "o.name.a.b.c") == "likely"
-    assert pii([], "name.common") == "likely"
-    assert pii([], "o.lines_item.sku") == "possible" and pii([], "lines_item") == "possible"
-    assert pii([], "o.id") == "none"
-    assert table_and_column("c.s.o.name.common") == ("c.s.o", "name") and table_and_column("a.b") == ("", "")
+def test_the_sql_says_what_is_read() -> None:
+    def refs(expr: str) -> list[str]:
+        return read_refs(expr, PROJECT)
+
+    assert refs("concat(o.name.common, p.id)") == ["c.s.o.name.common", "c.s.p.id"]
+    assert refs("o.a.b.c.d.e.f") == ["c.s.o.a.b.c.d.e.f"]
+    assert refs("o.a['b']['c d']") == ["c.s.o.a.b.c d"]
+    assert refs("o.lines[0].who") == ["c.s.o.lines"]  # an item without a name: its list
+    assert refs("o.lines_item.sku") == ["c.s.o.box.lines.item.sku"]
+    assert refs("o.`acct.ref`") == ["c.s.o.`acct.ref`"]
+    assert table_and_column("c.s.o.`acct.ref`") == ("c.s.o", "acct.ref")
+    assert not inside_a_column("c.s.o.`acct.ref`") and inside_a_column("c.s.o.acct.ref")
+    assert [r.copied for r in reads("o.a.b")] == [True] and [r.copied for r in reads("upper(o.a.b)")] == [
+        False
+    ]
+
+
+def test_the_sql_decides_between_two_sources() -> None:
+    known = {"c.s.o.name", "c.s.o.name.common", "c.s.o.name.zip", "c.s.o.id"}
+    assert settle(["c.s.o.name"], ["c.s.o.name.common"], known) == (
+        ["c.s.o.name.common"],
+        [],
+    )  # named less exactly
+    assert settle(["c.s.o.name.common"], ["c.s.o.name.zip"], known)[1] == ["c.s.o.name.common"]
+    assert settle(["c.s.o.id"], ["c.s.o.NAME.other"], known) == (["c.s.o.name", "c.s.o.id"], ["c.s.o.id"])
+    assert canonical(["C.S.O.NAME.Common"], known) == (["c.s.o.name.common"], [])
+    assert canonical(["c.s.o.acct.ref"], {"c.s.o.`acct.ref`"}) == (["c.s.o.`acct.ref`"], [])
+    assert canonical(["c.s.o.made_up"], known) == ([], ["c.s.o.made_up"])
+
+
+def test_a_type_written_another_way_is_read_or_left_alone() -> None:
+    kind = "struct<a:struct<c:int NOT NULL,d:string COMMENT 'x, y: z'>,b:decimal(10,2) NOT NULL>"
+    assert [".".join(p) for p, _ in leaves(kind)] == ["a.c", "a.d", "b"]
+    assert fields("struct<a:int COMMENT 'x, y: z',b:int>") == [("a", "int"), ("b", "int")]
+    assert fields("struct<a b:int>") == [] and fields("struct<a:struct<b:int>") == []
+
+
+def test_the_place_in_a_list_is_not_personal() -> None:
+    kind = "struct<lines:array<struct<sku:string>>,position:string>"
+    assert is_position("c.s.o.box.lines.position", kind)
+    assert not is_position("c.s.o.box.position", kind) and not is_position("c.s.o.box.lines.item.sku", kind)
+    assert not is_position("c.s.o.box.lines.position", None)  # can't tell: stays as its column

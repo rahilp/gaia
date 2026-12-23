@@ -1,0 +1,149 @@
+"""Which source columns a mapping reads, taken from its SQL (D-215).
+
+A mapping names its sources twice: in ``source_refs`` and in its expression. The model writes both, and masking,
+Governance's tags, schema changes and the comparison with the source go by the first, while the target is filled by
+the second. So the expression decides, and a source the model names but doesn't read is a question."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from sqlglot import exp
+
+from gaia.domain.assets import AssetRef
+from gaia.domain.nested import Path, parts_of, ref_of, written
+from gaia.services import items, sqlsafe
+from gaia.services.mapping.listrows import ListRows
+from gaia.services.mapping.project import Project
+
+COPIES = ("direct", "rename", "cast")  # one source column, its value carried over
+
+
+@dataclass(frozen=True)
+class Read:
+    alias: str
+    path: Path  # the column, and the fields down to what is read
+    copied: bool  # the whole expression is this field and nothing else
+
+
+def reads(expr: str | None) -> list[Read]:
+    """Every column in an expression, with the fields it goes on to: ``a.b.c``, ``a.b['c']`` and ``a.b[0].c`` (which
+    reads ``b``: an item of a list has no name of its own). The first name is taken for the table's alias."""
+    try:
+        tree = sqlsafe.parse_one(expr) if expr and expr.strip() else None
+    except sqlsafe.UnsafeSQL:
+        return []
+    out = []
+    for col in tree.find_all(exp.Column) if tree is not None else []:
+        names = [p.name for p in col.parts]
+        node: exp.Expr = col
+        named = True
+        while named and isinstance(up := node.parent, exp.Dot | exp.Bracket) and up.this is node:
+            key = up.expression if isinstance(up, exp.Dot) else (up.expressions or [None])[0]
+            if isinstance(key, exp.Identifier) or (isinstance(key, exp.Literal) and key.is_string):
+                names.append(key.name)
+                node = up
+            else:
+                named = False
+        out.append(Read(names[0], tuple(names[1:]), named and node is tree))
+    return out
+
+
+def _list_of(project: Project) -> tuple[str, Path] | None:
+    """(table, path) of the list the target has a row per item of."""
+    parts = parts_of(project.model.one_row_per or "")
+    for asset, alias in project.aliases().items():
+        for head in (asset.split("."), [alias]):
+            if len(parts) > len(head) and [p.lower() for p in parts[: len(head)]] == [
+                h.lower() for h in head
+            ]:
+                return asset, tuple(parts[len(head) :])
+    return None
+
+
+def _assets(project: Project) -> dict[str, list[str]]:
+    """Alias -> the tables it can stand for. A branch of a union has fewer tables, and so shorter aliases."""
+    out: dict[str, list[str]] = {}
+    for a in project.sources:
+        r = AssetRef.parse(a)
+        for alias in {r.table.lower(), f"{r.schema_.lower()}_{r.table.lower()}"}:
+            out.setdefault(alias, []).append(a)
+    for a, alias in project.aliases().items():
+        out[alias.lower()] = [a]
+    return out
+
+
+def read_refs(expr: str | None, project: Project) -> list[str]:
+    """The references an expression reads. A name without its table counts for every source."""
+    known, listed = _assets(project), _list_of(project)
+    out: list[str] = []
+    for r in reads(expr):
+        path = r.path
+        owners = known.get(r.alias.lower()) if path else None
+        if owners is None:
+            owners, path = list(project.sources), (r.alias, *path)
+        for asset in owners:
+            at = path
+            if listed and listed[0] == asset:
+                name = path[0].rstrip("_").lower()
+                for end in ("item", "position"):
+                    if name == f"{listed[1][-1]}_{end}".lower():
+                        at = (*listed[1], end, *path[1:])
+            out.append(ref_of(*asset.split("."), *at))
+    return list(dict.fromkeys(out))
+
+
+def row_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:
+    """Everything a stored mapping reads: what it says, and what its SQL does (a person may have edited it)."""
+    said = [str(r) for r in items.loads(mapping.get("source_refs_json"), []) or []]
+    read = read_refs(mapping.get("transform_expr"), project) if project is not None else []
+    have = {_key(r) for r in said}
+    return [*said, *(r for r in read if _key(r) not in have)]
+
+
+def _key(ref: str) -> tuple[str, ...]:
+    return tuple(p.lower() for p in parts_of(ref))
+
+
+def canonical(refs: Iterable[str], known: Collection[str]) -> tuple[list[str], list[str]]:
+    """(the references as Gaia writes them, those it doesn't know), whatever case and backticks the model used."""
+    index = {_key(k): k for k in known} | {
+        tuple(".".join(_key(k)).split(".")): k for k in known
+    }  # a name with a dot, written without backticks
+    good, bad = [], []
+    for r in refs:
+        k = index.get(_key(r)) or index.get(tuple(str(r).lower().split(".")))
+        good.append(k) if k else bad.append(r)
+    return list(dict.fromkeys(good)), bad
+
+
+def settle(said: list[str], read: list[str], known: Collection[str]) -> tuple[list[str], list[str]]:
+    """(what the mapping reads, the sources it names and doesn't read). ``orders`` said and ``orders.city`` read is
+    the same source, named less exactly. A field Gaia has no entry for (a key of a map) counts as its column."""
+    index = {_key(k): k for k in known}
+    exact = []
+    for r in read:
+        k = _key(r)
+        while len(k) > 4 and k not in index:
+            k = k[:-1]
+        exact.append(index.get(k, r))
+    exact = list(dict.fromkeys(exact))
+    keys = [_key(r) for r in exact]
+    unread = [s for s in said if not any(k[: len(_key(s))] == _key(s) for k in keys)]
+    return [*exact, *(s for s in unread if s not in exact)], unread
+
+
+def as_sql(ref: str, aliases: dict[str, str], rows: ListRows | None = None) -> str | None:
+    """How a reference is read: ``alias.column.field``, or the item of the list the target has a row for."""
+    parts = parts_of(ref)
+    asset, path = ".".join(parts[:3]).lower(), tuple(parts[3:])
+    alias = {a.lower(): v for a, v in aliases.items()}.get(asset)
+    if alias is None or not path:
+        return None
+    if rows is not None and rows.asset_id.lower() == asset and len(path) > (n := len(rows.path)):
+        added = {"item": rows.item, "position": rows.position}.get(path[n])
+        if added and [p.lower() for p in path[:n]] == [p.lower() for p in rows.path]:
+            path = (added, *path[n + 1 :])
+    return f"{alias}.{written(path)}"

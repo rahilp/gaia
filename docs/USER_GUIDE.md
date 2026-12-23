@@ -407,7 +407,7 @@ column does. Gaia has no counts for a single field, so it can't translate codes 
 For a row for each item of a list, choose the list under **One row for each item in** when you describe the target
 (`one_row_per: orders.lines` in YAML). The table with the list becomes the main table. For a list named `lines` you
 can then map `lines_item`, or a field such as `lines_item.sku`, and `lines_position`, which counts from 1. Use the
-position in the business key when nothing else tells the items apart. A row with an empty list gives no rows, and
+position in the business key when nothing else tells the items apart: Gaia doesn't build a table that would lose items. A row with an empty list gives no rows, and
 Gaia says how many there are. Only one list per target can become rows. If the load merges into the table, an item
 that is later removed from its list stays there.
 

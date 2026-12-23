@@ -15,6 +15,7 @@ from gaia.domain.contracts import MappingDecisionV2, MappingsResponseV2
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render, versioned
+from gaia.services.mapping.reads import canonical
 
 log = logging.getLogger(__name__)
 PURPOSE = "mapping_fix"
@@ -93,7 +94,8 @@ def repair(
                 del todo[k]
                 continue
             expr = d.transform_expr or ""
-            unknown = [r for r in d.source_refs if r.lower() not in known_refs]
+            refs, unknown = canonical(d.source_refs, known_refs)
+            d = d.model_copy(update={"source_refs": refs}) if not unknown else d
             if unknown or not d.source_refs:
                 a.tried.append({"transform_expr": expr, "error": f"unknown source columns {unknown}"})
                 continue

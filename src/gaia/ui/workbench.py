@@ -11,6 +11,7 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain.keys import columns_of
+from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.ui import desk
 from gaia.ui import screens as ui
@@ -487,7 +488,7 @@ def _join_picture(r: dict[str, Any], d: dict[str, Any], mappings: list[dict[str,
     used: dict[str, list[str]] = {lt: [], rt: []}
     for x in mappings:
         for ref in _loads(x.get("source_refs_json")):
-            asset, col = ".".join(str(ref).split(".")[:3]), ".".join(str(ref).split(".")[3:])
+            asset, col = ".".join(parts_of(ref)[:3]), ".".join(parts_of(ref)[3:])
             if asset in used and col not in used[asset]:
                 used[asset].append(col)
     flt = str(r.get("join_filter_sql") or "")
@@ -757,7 +758,7 @@ def _target_row(
 ) -> None:
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
-    refs = [".".join(str(r).split(".")[2:]) for r in _loads(x.get("source_refs_json"))]
+    refs = [".".join(parts_of(r)[2:]) for r in _loads(x.get("source_refs_json"))]
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'

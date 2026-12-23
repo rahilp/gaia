@@ -9,7 +9,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.nested import inside_a_column
+from gaia.domain.nested import inside_a_column, parts_of, ref_of
 from gaia.llm.gateway import Gateway
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -155,7 +155,7 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
     for sub, drv in branches:
         m = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{k.name.lower()}")
         refs = [str(r) for r in items.loads(m["source_refs_json"], [])] if m else []
-        refs = [] if any(map(inside_a_column, refs)) else [r.split(".")[-1] for r in refs]
+        refs = [] if any(map(inside_a_column, refs)) else [parts_of(r)[-1] for r in refs]
         natural.append((sub, drv, _natural(g, sub, drv, refs)))
     p_sub, p_drv, p_cols = natural[0]
     for i, (sub, drv, cols) in enumerate(natural):
@@ -164,7 +164,7 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
         alias = sub.aliases()[drv]
         nat = _key_sql(alias, cols)
         prefixed = f"concat({text_literal(str(sub.branch).upper() + ':')}, {nat})"
-        refs = [f"{drv}.{c}" for c in cols]
+        refs = [ref_of(*drv.split("."), c) for c in cols]
         ev = [f"{AssetRef.parse(drv).table} is unique on {' + '.join(cols)}"]
         if strategy == "none":
             expr = nat

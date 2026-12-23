@@ -15,7 +15,7 @@ from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
-from gaia.domain.unfamiliar import nameless, readable, unclear_name, words
+from gaia.domain.unfamiliar import nameless, readable, shares_a_word, unclear_name, words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
@@ -43,6 +43,7 @@ UNCLEAR_QUESTION = (
     "What does {column} hold? Gaia can't tell from its name, and no comment, query or approved meaning says. "
     "The draft is a guess."
 )
+UNUSED_NOTE = "The draft has no word in common with the comment or the queries for this column: compare them"
 UNIT_NOTE = "The unit is a guess: {unit} isn't in the name, a comment or a query"
 # The most a draft that rests on a guess may claim: below the line for "approve all" and a second opinion, and
 # above the one that makes every such draft a question.
@@ -468,6 +469,15 @@ def backed(packet: ContextPacket, column: str) -> bool:
     return _descriptive(packet, column)
 
 
+def explained(packet: ContextPacket, column: str, draft: str) -> bool:
+    """The draft has something in common with what backs it. A comment is only evidence for a draft that uses it: a
+    model that didn't read it is guessing as much as one that had none."""
+    col, u = packet.schema_.column(column), packet.usage.for_column(column)
+    texts = [col.comment if col else "", *u.aliases, packet.schema_.comment]
+    texts += [f"{k.business_name} {k.description}" for k in packet.known_meanings.get(column, [])]
+    return any(shares_a_word(t or "", draft) for t in texts) or _descriptive(packet, column)
+
+
 # Units that follow from the kind of number, not from this column.
 _PLAIN = """
 count counts number numbers unit units each currency percent percentage ratio fraction share index score points
@@ -575,6 +585,9 @@ def _proposal_row(
         question = question or UNCLEAR_QUESTION.format(column=col)
         evidence.append(UNCLEAR_NOTE)
         confidence = min(confidence, GUESS_CONFIDENCE)
+    elif unclear_name(col) and not explained(packet, col, f"{p.business_name} {p.description}"):
+        evidence.append(UNUSED_NOTE)
+        confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     prof = packet.profile.column(col) if packet.profile else None
     if prof is not None and prof.blank_text_count:
         note, ask = blank_note(prof)
