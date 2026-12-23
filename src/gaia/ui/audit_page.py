@@ -563,7 +563,7 @@ def _integrity(m: AppModel) -> None:
         return
     last, seals, mask = d.get("last_verify") or {}, d.get("seals") or {}, d.get("masking") or {}
     found, accepted = d.get("open_findings") or [], d.get("accepted") or []
-    loose = d.get("unconfirmed") or []
+    loose, notes = d.get("unconfirmed") or [], d.get("notices") or []
     _verdict(last, found, accepted)
     n = int(seals.get("count") or 0)
     hold = {True: "On", False: "Off"}.get(d.get("legal_hold"), "Not known")  # type: ignore[arg-type]
@@ -609,6 +609,9 @@ def _integrity(m: AppModel) -> None:
     if loose:
         _list("Unconfirmed changes", "loose", ["Kind", "Item", "What"],
               [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in loose])  # fmt: skip
+    if notes:  # reported by the last check without failing it: stuck runs, items that differ from the log
+        _list("Notices from the last check", "notices", ["Kind", "Item", "What"],
+              [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in notes])  # fmt: skip
     if accepted:
         with st.expander(f"Accepted findings ({len(accepted)})"):
             ui._table(ui._df(accepted, ["kind", "table", "detail", "acked_by", "acked_at"]))
