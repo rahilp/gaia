@@ -9,6 +9,7 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.services.meanings import NOT_READ
 from gaia.ui import desk
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
@@ -45,6 +46,10 @@ def status_chip(status: Any) -> str:
         word = "Waiting"
     cls = {"approved": "hi", "published": "hi", "proposed": "mid", "needs_owner": "mid", "rejected": "lo"}
     return chip(word, cls.get(s, ""))
+
+
+def not_read(c: dict[str, Any]) -> bool:
+    return c.get("status") == "ai_failed" and c.get("rationale") == NOT_READ
 
 
 def mono(x: Any) -> str:
@@ -220,6 +225,14 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
         with st.container(key="pad_columns"):
             st.markdown("Gaia hasn't described this table's columns yet.")
         return
+    if n := sum(1 for c in cols if not_read(c)):
+        what = "this table" if n == len(cols) else f"{n} of these {len(cols)} columns"
+        st.markdown(
+            '<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>'
+            f"Gaia couldn't read {what}.</b><br>It didn't draft a meaning for what it couldn't read. An engineer "
+            "can check that Gaia has access and read the table again.</div></div>",
+            unsafe_allow_html=True,
+        )
     st.markdown(
         html_table(
             ["Column", "Meaning", "Description", "Status", "Personal data"],
@@ -228,8 +241,8 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
                     mono(c["column_name"]),
                     f"<b>{e(str(c.get('business_name') or ''))}</b>",
                     e(str(c.get("description") or "")),
-                    status_chip(c.get("status")),
-                    e(ui.PII_LABEL.get(str(c.get("pii") or ""), "No")),
+                    chip("Couldn't read", "lo") if not_read(c) else status_chip(c.get("status")),
+                    e(ui.PII_LABEL.get(str(c["pii"]), "No") if c.get("pii") else "Not known"),
                 )
                 for c in cols
             ],

@@ -19,6 +19,7 @@ GAIA_PII_TAG = "gaia_pii"  # written by publish when publish.write_tags is on
 CLASS_TAG_PREFIX = "class."  # Databricks data classification tags
 APPROVED_STATUSES = frozenset({"approved", "published"})
 PENDING_STATUSES = frozenset({"proposed", "needs_owner"})
+UNCHECKED = "unchecked:"  # a reason that says Gaia can't tell, not that the column is personal (D-210)
 
 _B = r"(?:^|_)"
 _E = r"(?:$|_)"
@@ -112,6 +113,11 @@ class Verdict:
     def __bool__(self) -> bool:
         return self.sensitive
 
+    @property
+    def unchecked(self) -> bool:
+        """Hidden only because nothing shows the column isn't personal: a person has to say (D-210)."""
+        return self.sensitive and bool(self.reasons) and all(r.startswith(UNCHECKED) for r in self.reasons)
+
 
 NOT_SENSITIVE = Verdict(False)
 
@@ -132,6 +138,15 @@ def name_category(name: str) -> str | None:
         if pat.search(n):
             return cat
     return None
+
+
+def says_not_personal(meaning: Mapping[str, Any] | None) -> bool:
+    """A person approved this column's meaning with personal data set to none."""
+    return bool(
+        meaning
+        and str(meaning.get("status") or "").lower() in APPROVED_STATUSES
+        and str(meaning.get("pii") or "").lower() == "none"
+    )
 
 
 def is_sensitive_value(value: str) -> bool:
@@ -179,13 +194,23 @@ def classify(
     tags: Mapping[str, Any] | None = None,
     meaning: Mapping[str, Any] | None = None,
     stored: bool | None = None,
+    data_type: str | None = None,
+    unchecked: str | None = None,
 ) -> Verdict:
-    """Sensitive when any source says so: platform tags, the column's meaning, its name, or the flag stored
-    with its profile at write time. An approved ``pii=none`` doesn't clear a name, tag or stored hit."""
+    """Sensitive when any source says so: platform tags, the column's meaning, its name, the names of the fields
+    inside it, or the flag stored with its profile at write time. An approved ``pii=none`` doesn't clear a name,
+    tag or stored hit. ``unchecked``: why Gaia can't tell (``gaia.domain.unfamiliar``), which hides it too."""
+    from gaia.domain.unfamiliar import field_category
+
     reasons = [*tag_reasons(tags, privacy), *meaning_reasons(meaning)]
     cat = name_category(column)
     if cat:
         reasons.append(f"name:{cat}")
+    inside = field_category(data_type) if data_type else None
+    if inside:
+        reasons.append(f"field:{inside}")
     if stored:
         reasons.append("stored")
+    if unchecked:
+        reasons.append(unchecked)
     return Verdict(bool(reasons), tuple(reasons))
