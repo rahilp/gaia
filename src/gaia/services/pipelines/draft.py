@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -143,14 +144,17 @@ def prep_sql(sql: str, others: dict[str, str], *, stream_from: str | None = None
     return sql
 
 
-def pipeline_plan(g: Gaia, t: Target, *, stream: bool) -> Plan:
+def pipeline_plan(g: Gaia, t: Target, *, stream: bool, no_key: Sequence[tuple[str, str]] = ()) -> Plan:
     """The approved mapping, rebuilt for a pipeline: rows without a business key stay in, so the key
     expectation quarantines them (12.11), and a stream doesn't rank all rows by key (AUTO CDC keeps one
-    row per key; otherwise the key check counts repeats)."""
+    row per key; otherwise the key check counts repeats). ``no_key`` (from ``expectations``) names the rows
+    a check takes out for having no key: they pass the ranking and the merge by key one by one (D-199)."""
     model = t.project.model
     if stream and model.dedupe_business_key:
         model = model.model_copy(update={"dedupe_business_key": False})
-    plan = build_plan(g, dataclasses.replace(t.project, model=model, keep_null_keys=True))
+    plan = build_plan(
+        g, dataclasses.replace(t.project, model=model, keep_null_keys=True, no_key=tuple(no_key))
+    )
     return t.plan if isinstance(plan, list) else plan
 
 
@@ -158,8 +162,10 @@ def branch_name(target: str, bp: Plan) -> str:
     return f"stg_{target}_{slug(str(bp.project.branch or AssetRef.parse(bp.driving).schema_))}"
 
 
-def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
-    """Approved row rules on the target, then the target model's own rules (12.20: without Quality)."""
+def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str], list[tuple[str, str]]]:
+    """Approved row rules on the target, then the target model's own rules (12.20: without Quality). Last,
+    for each check that takes rows without a business key out of the load (quarantine, drop or fail): the key
+    column and the condition that says a row has no such key (``Project.no_key``)."""
     from gaia.services.quality.compiler import RuleCompileError, compile_rule, is_row_rule
     from gaia.services.quality.rules import spec_from_row
 
@@ -172,6 +178,8 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
     out: list[Expectation] = []
     covered: set[str] = set()
     dataset_rules: list[str] = []
+    keys = {c.name.lower() for c in model.business_keys}
+    no_key: list[tuple[str, str]] = []
     rows = (
         g.store.select(
             "gaia_dq_rules", {"asset_id": plan.target_object, "is_current": True}, order_by="rule_id"
@@ -190,11 +198,12 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
             c = compile_rule(rule, schema, model.target)
         except RuleCompileError:
             continue
+        action = action_for.get(rule.severity, "warn")
         out.append(
             Expectation(
                 name=slug(rule.id)[:60],
                 expr=f"NOT COALESCE({c.fail_expr}, FALSE)",
-                action=action_for.get(rule.severity, "warn"),
+                action=action,
                 rule_id=str(r["rule_id"]),
                 rule_version=int(r["version"]),
                 description=str(r.get("description") or ""),
@@ -202,6 +211,8 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
         )
         if rule.type == "not_null" and rule.column:
             covered.add(rule.column.lower())
+            if rule.column.lower() in keys and action != "warn":  # blank counts too when the rule says so
+                no_key.append((rule.column, f"COALESCE({c.fail_expr}, FALSE)"))
     for col in model.columns:
         if (col.required or col.business_key) and col.name.lower() not in covered:
             out.append(
@@ -212,7 +223,9 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str]]:
                     description=f"{col.name} is {'a business key' if col.business_key else 'required'} in the target model",
                 )
             )
-    return out, dataset_rules
+            if col.business_key and g.cfg.pipelines.error_action != "warn":
+                no_key.append((col.name, f"{_q(col.name)} IS NULL"))
+    return out, dataset_rules, no_key
 
 
 def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
@@ -236,7 +249,7 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
             continue
         name = t.project.model.target
         mine = {k: v for k, v in others.items() if v != name}
-        exps, ds_rules = expectations(g, t)
+        exps, ds_rules, no_key = expectations(g, t)
         extra["expectations"] += len(exps)
         extra["dataset_rules"] += len(ds_rules)
         extra["post_update_rules"] += ds_rules
@@ -262,7 +275,7 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         if t.project.model.load.scd_type == 2 and shape.kind == "auto_cdc_snapshot":
             props[RESET_ALLOWED] = "false"  # a full refresh would drop the history
         # One staging view per union branch; the union SELECT then reads them (12.6).
-        plan = pipeline_plan(g, t, stream=shape.stream)
+        plan = pipeline_plan(g, t, stream=shape.stream, no_key=no_key)
         sql = plan.code_sql
         for bp in plan.branch_plans:
             bname = branch_name(name, bp)
@@ -402,7 +415,7 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
         if t.mode not in ("merge", "append"):
             extra["problems"].append(f"{t.project.name}: write mode {t.mode} isn't supported by SQL jobs")
             continue
-        exps, ds_rules = expectations(g, t)
+        exps, ds_rules, _ = expectations(g, t)
         blocking = [e.model_copy(update={"action": "fail"}) for e in exps if e.action != "warn"]
         extra["expectations"] += len(blocking)
         extra["dataset_rules"] += len(ds_rules)

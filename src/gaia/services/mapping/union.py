@@ -134,9 +134,12 @@ def _natural(g: Gaia, sub: Project, driving: str, mapped: list[str]) -> list[str
 
 
 def _key_sql(alias: str, cols: list[str]) -> str:
+    """A source's own key as one string. With several columns it is empty as soon as one part is: concat_ws
+    skipped an empty part, so rows without a customer number all got their company code as the key and were
+    loaded as one customer (D-199)."""
     if len(cols) == 1:
         return f"CAST({colref(alias, cols[0])} AS STRING)"
-    return "concat_ws('-', " + ", ".join(f"CAST({colref(alias, c)} AS STRING)" for c in cols) + ")"
+    return "concat(" + ", '-', ".join(f"CAST({colref(alias, c)} AS STRING)" for c in cols) + ")"
 
 
 def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]]) -> None:
@@ -429,6 +432,31 @@ def _order_sql(systems: list[str]) -> str:
     )
 
 
+def _unkeyed(project: Project, keys: list[str], cols: str, order: str) -> tuple[str, str]:
+    """Where rows without a business key go when a pipeline keeps them in (D-199): the filter that keeps them
+    out of the merge by key, and the SELECTs that carry them past it.
+
+    Rows that share a key are one customer, so each column may come from another system. Rows without a key
+    share nothing: merged, they came out as one row with one customer's name and another's email. Those a
+    check takes out (``no_key``) now reach it one by one, as they arrived. Of those that stay in the load, one
+    whole row is kept for each key, as in a target with one source."""
+    if not project.keep_null_keys:  # reviewed mapping code: the branches have left these rows out already
+        return "", ""
+    taken = [cond for _, cond in project.no_key]
+    missing = list(dict.fromkeys([f"{k} IS NULL" for k in keys] + taken))
+    out = ""
+    if taken:
+        out += f"\nUNION ALL\nSELECT {cols} FROM u\nWHERE {' OR '.join(taken)}"
+    checked = {k.lower() for k, _ in project.no_key}
+    if any(c.name.lower() not in checked for c in project.model.business_keys):
+        rest = f"({' OR '.join(missing)})" + (f" AND NOT ({' OR '.join(taken)})" if taken else "")
+        out += (
+            f"\nUNION ALL\nSELECT {cols} FROM (\n  SELECT u.*, ROW_NUMBER() OVER (PARTITION BY {', '.join(keys)} "
+            f"ORDER BY {order}) AS _gaia_rn\n  FROM u\n  WHERE {rest}\n) n WHERE _gaia_rn = 1"
+        )
+    return f"\n  WHERE NOT ({' OR '.join(missing)})", out
+
+
 def build_union_plan(
     g: Gaia,
     project: Project,
@@ -514,11 +542,12 @@ def build_union_plan(
         return "\n  UNION ALL\n".join(f"  SELECT * FROM (\n{s}\n  ) b{i}" for i, s in enumerate(sqls))
 
     cols = ", ".join([_q(c.name) for c in model.columns] + ["_source_system"])
+    keyed, unkeyed = _unkeyed(project, keys, cols, f"{default}, _gaia_ts DESC NULLS LAST{tie}")
 
     def assemble(sqls: list[str]) -> str:
         return (
-            f"WITH u AS (\n{stacked(sqls)}\n), r AS (\n  SELECT\n{body}\n  FROM u\n)\n"
-            f"SELECT {cols} FROM r WHERE _gaia_rn = 1"
+            f"WITH u AS (\n{stacked(sqls)}\n), r AS (\n  SELECT\n{body}\n  FROM u{keyed}\n)\n"
+            f"SELECT {cols} FROM r WHERE _gaia_rn = 1{unkeyed}"
         )
 
     select_sql = assemble([p.select_sql for p in plans])
