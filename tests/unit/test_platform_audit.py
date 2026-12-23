@@ -258,12 +258,12 @@ def test_a_write_the_record_doesnt_cover_yet_waits_as_a_notice(g) -> None:
     g.extras["runner"] = runner
     res = platform_audit.check(g, now=at + timedelta(hours=6))
     assert not res.findings
-    assert [(n.kind, n.subject) for n in res.notices] == [
-        ("platform_writer_pending", _target(g)),
-        ("platform_writer_pending", _target(g, "gaia_roles")),
-    ]
-    assert f"{PO} wrote to {_target(g)} 3 times between" in res.notices[0].detail
-    assert "36 hours" in res.notices[0].detail
+    # one notice for the principal, not one a table: maintenance visits every table every few hours
+    (notice,) = res.notices
+    assert (notice.kind, notice.subject) == ("platform_writer_pending", PO)
+    assert f"{PO} wrote to 2 of Gaia's tables 6 times between" in notice.detail
+    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals" in notice.detail
+    assert "36 hours" in notice.detail
     # the record came in for one table and never for the other
     runner.ran = [_ran(g, at)]
     late = platform_audit.check(g, now=at + timedelta(hours=37))
@@ -293,6 +293,13 @@ def test_one_write_reads_as_one(g) -> None:
     g.extras["runner"] = Tables(_pass(g, at)[:1], [])
     (notice,) = platform_audit.check(g, now=at + timedelta(hours=1)).notices
     assert f"wrote to {_target(g)} at {at:%Y-%m-%d %H:%M:%S} UTC and isn't" in notice.detail
+    assert "doesn't list it yet" in notice.detail
+    # several writes to one table name the table, not a count of tables
+    g.extras["runner"] = Tables(_pass(g, at), [])
+    (notice,) = platform_audit.check(g, now=at + timedelta(hours=1)).notices
+    assert (
+        f"wrote to {_target(g)} 3 times between" in notice.detail and "doesn't list them yet" in notice.detail
+    )
 
 
 def test_only_maintenance_on_that_table_at_that_time_explains_a_write(g) -> None:

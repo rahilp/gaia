@@ -136,9 +136,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   when Databricks' own record, `system.storage.predictive_optimization_operations_history`, lists maintenance
   that keeps every row (never DELETE or PURGE) on that table at that time, give or take 30 seconds. The check
   output then says "N writes matched Databricks' own table maintenance". The record arrives hours after the
-  write. Until 36 hours have passed, a write it doesn't list is the notice `platform_writer_pending` (Audit →
-  Is the log intact? → Notices from the last check); after that it is a `platform_unknown_writer` finding
-  whose text says the record lists none. A person is never passed over, nor is anyone who creates, drops or
+  write. Until 36 hours have passed, a write it doesn't list waits in the notice `platform_writer_pending`
+  (Audit → Is the log intact? → Notices from the last check; one line per principal, naming the tables); after
+  that it is a `platform_unknown_writer` finding whose text says the record lists none. A person is never passed over, nor is anyone who creates, drops or
   alters a table or changes its permissions. What to do:
   - *"maintenance record not readable" in the check output:* GAIA's job principal can't read the record, so
     every such write is a finding. Run the optional line in section 3 of the grant script (`GRANT USE SCHEMA,

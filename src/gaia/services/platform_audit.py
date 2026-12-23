@@ -353,23 +353,33 @@ def _upkeep(r: dict[str, Any]) -> bool:
     return str(r.get("action_name")) in _MAINTENANCE_ACTIONS and "@" not in str(r.get("principal") or "")
 
 
-def _waiting(who: str, target: str, times: list[str]) -> Finding:
-    n = len(times)
+def _waiting(who: str, by_table: dict[str, list[str]]) -> Finding:
+    """One notice per principal, however many tables: maintenance visits every table every few hours, and a
+    line per table every night would bury the notices worth reading."""
+    times = sorted(t for ts in by_table.values() for t in ts)
+    tables = sorted(by_table)
+    n, one = len(times), len(times) == 1
+    where = tables[0] if len(tables) == 1 else f"{len(tables)} of Gaia's tables"
     when = (
-        f"at {_brief(times[0])}"
-        if n == 1
-        else f"{n} times between {_brief(times[0])} and {_brief(times[-1])}"
+        f"at {_brief(times[0])}" if one else f"{n} times between {_brief(times[0])} and {_brief(times[-1])}"
     )
+    names = "" if len(tables) == 1 else " (" + ", ".join(t.rsplit(".", 1)[-1] for t in tables) + ")"
     hours = int(MAINTENANCE_SETTLE.total_seconds() // 3600)
     return _finding(
         "platform_writer_pending",
-        target,
-        target,
-        f"{who}|{times[0]}|{times[-1]}|{n}",
-        f"{who} wrote to {target} {when} and isn't one of Gaia's principals. This is the kind of write "
-        "Databricks' own table maintenance makes, and Databricks' record of that maintenance doesn't list it "
-        f"yet; the record can take a day to arrive. A later check clears it, or reports it as a problem once "
-        f"{hours} hours have passed since the write.",
+        "system.access.audit",
+        who or "unknown",
+        f"{times[0]}|{times[-1]}|{n}|{','.join(tables)}",
+        f"{who or 'An unnamed principal'} wrote to {where} {when}{names} and isn't one of Gaia's principals. "
+        + (
+            "This is the kind of write Databricks' own table maintenance makes, and Databricks' record of that "
+            "maintenance doesn't list it yet; the record can take a day to arrive. A later check clears it, or "
+            f"reports it as a problem once {hours} hours have passed since the write."
+            if one
+            else "These are the kind of writes Databricks' own table maintenance makes, and Databricks' record "
+            "of that maintenance doesn't list them yet; the record can take a day to arrive. A later check "
+            f"clears them, or reports each as a problem once {hours} hours have passed since it was made."
+        ),
     )
 
 
@@ -418,7 +428,7 @@ def _writes(
     # (audit.platform_lookback_days set to a day or two) would never be judged, so it is judged now.
     seen_again = str(since + timedelta(days=1))
     out: list[Finding] = []
-    waiting: dict[tuple[str, str], list[str]] = {}
+    waiting: dict[str, dict[str, list[str]]] = {}
     explained = 0
     for r in unknown:
         who, target, at = str(r.get("principal") or ""), str(r.get("target")), _ts(r.get("event_time"))
@@ -438,7 +448,7 @@ def _writes(
                 explained += 1
                 continue
             elif at > young and at[:10] >= seen_again:
-                waiting.setdefault((who, target), []).append(at)
+                waiting.setdefault(who, {}).setdefault(target, []).append(at)
                 continue
             else:
                 text += ", and Databricks' record of its own table maintenance lists none on that table then"
@@ -450,5 +460,5 @@ def _writes(
         )
     if unreadable:
         notes.append(f"maintenance record not readable ({unreadable})")
-    later = [_waiting(who, target, sorted(times)) for (who, target), times in sorted(waiting.items())]
+    later = [_waiting(who, by_table) for who, by_table in sorted(waiting.items())]
     return out, later, "; ".join(notes)
