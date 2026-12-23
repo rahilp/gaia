@@ -1,4 +1,4 @@
-"""D-201: a page reads each thing once and side by side; actions always read what is stored now."""
+"""D-204: a page reads each thing once and side by side; actions always read what is stored now."""
 
 from __future__ import annotations
 
@@ -143,6 +143,18 @@ def test_two_people_never_share_an_answer(inner: Counting) -> None:
     second.set()
     t.join()
     assert got == {"ann": 1, "bob": 2}
+
+
+def test_replaced_tables_are_read_again(inner: Counting) -> None:
+    s = SnapshotStore(inner)
+    forgot: list[bool] = []
+    inner.forget_tables = lambda: forgot.append(True)  # type: ignore[attr-defined]
+    with s.page("Home", "ann"):
+        assert s.table_exists("a") and s.select("a")
+        inner.execute_script("DROP VIEW gaia_v_a; DROP TABLE a")  # a demo reset, from another process
+        assert s.table_exists("a")
+        s.forget_tables()
+        assert forgot and not s.table_exists("a")
 
 
 # -- the connections ------------------------------------------------------------------------------------

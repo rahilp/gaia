@@ -1,5 +1,5 @@
 """What the first screen reads, written down, so the first person to open the app doesn't wait for one answer
-after another (D-201). After that each page's own list of reads is remembered (``gaia.services.snapshot``).
+after another (D-204). After that each page's own list of reads is remembered (``gaia.services.snapshot``).
 
 A read missing here is only slower, and one that isn't needed is only one more statement: the page itself always
 decides what it shows. ``tests/e2e/test_first_screen.py`` says when this list no longer fits Home.

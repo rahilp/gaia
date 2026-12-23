@@ -463,6 +463,19 @@ def test_a_reset_that_stops_while_replacing_gaias_tables_is_continued(demo: Demo
     demo.g = demo.rebuild()
     app = demo.app()
     assert not app.setup_done() and app.demo_reset_unfinished() is not None
+    # setup must not run beside the reset: both make the same tables
+    demo.g.runtime.last_run = lambda job: {"run_id": "9", "state": "running"}
+    assert app.setup_state()["what"] == "reset" and app.setup_state()["state"] == "running"
+    with pytest.raises(ValueError, match="being reset"):
+        app.finish_setup()
+    with pytest.raises(ValueError, match="still running"):
+        app.continue_demo_reset()
+    demo.g.runtime.last_run = lambda job: {"run_id": "9", "state": "failed", "detail": "compute went away"}
+    assert app.setup_state()["state"] == "failed"
+    # the app was open all along, and its store remembers the tables that are gone
+    with monkeypatch.context() as mp:
+        mp.setattr(demo.g.store, "table_exists", lambda name: True)
+        assert not app.setup_done() and app.demo_reset_unfinished() is not None
     with pytest.raises(PermissionError):
         demo.app("priya.shah@crunchyfit.example").continue_demo_reset()
     assert app.continue_demo_reset()
@@ -601,9 +614,16 @@ def _demo_page(kind: str) -> None:
 
     from gaia.ui import entry, settings_page
 
-    if kind == "resetting":
-        m = SimpleNamespace(can_finish_setup=lambda: True, continue_demo_reset=lambda: "9")
-        entry.resetting(m, 45.0)
+    if kind in ("resetting", "stopped"):
+        state = "running" if kind == "resetting" else "failed"
+        m = SimpleNamespace(
+            can_finish_setup=lambda: True,
+            continue_demo_reset=lambda: "9",
+            setup_done=lambda: False,
+            job_busy=lambda job: state == "running",
+            setup_state=lambda: {"what": "reset", "state": state, "job": "gaia-demo-reset", "detail": "gone"},
+        )
+        entry.not_ready(m)
         return
     problems = ["gaia_demo isn't the Gaia demo data."] if kind == "refused" else []
     run = {"state": "running", "at": None} if kind == "running" else None
@@ -616,7 +636,7 @@ def _demo_page(kind: str) -> None:
     settings_page._demo(m, {}, None)
 
 
-@pytest.mark.parametrize("kind", ["ready", "refused", "running", "elsewhere", "resetting"])
+@pytest.mark.parametrize("kind", ["ready", "refused", "running", "elsewhere", "resetting", "stopped"])
 def test_the_pages_draw_and_the_button_waits_for_the_words(kind: str) -> None:
     from streamlit.testing.v1 import AppTest
 
@@ -624,7 +644,8 @@ def test_the_pages_draw_and_the_button_waits_for_the_words(kind: str) -> None:
     assert not at.exception, at.exception
     keys = {b.key for b in at.button}
     assert ("demo_reset_go" in keys) == (kind == "ready")
-    assert ("continue_reset" in keys) == (kind == "resetting")
+    assert ("continue_reset" in keys) == (kind == "stopped")
+    assert any("9 minutes in all" in i.value for i in at.info) == (kind == "resetting")
     if kind == "ready":
         assert at.button(key="demo_reset_go").disabled
         at.text_input(key="demo_confirm").input("reset demo").run()

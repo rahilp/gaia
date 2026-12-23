@@ -1,4 +1,4 @@
-"""What one drawing of a page reads from GAIA's tables: each thing once, and side by side (D-201).
+"""What one drawing of a page reads from GAIA's tables: each thing once, and side by side (D-204).
 
 On Databricks every read is a statement on a SQL warehouse, a tenth of a second or more each. A page asks the
 same questions many times (who has which role, what is installed) and used to wait for one answer before asking
@@ -208,6 +208,12 @@ class SnapshotStore:
 
     def qualified(self, name: str) -> str:
         return self.inner.qualified(name)
+
+    def forget_tables(self) -> None:
+        """The tables were replaced while the app was running (a demo reset): nothing read before counts."""
+        if callable(forget := getattr(self.inner, "forget_tables", None)):
+            forget()
+        self._changed()
 
     # -- writes ------------------------------------------------------------------------------------
     def execute_script(self, sql: str) -> None:

@@ -172,7 +172,7 @@ class SparkRunner:
         return _affected(self.query(sql, params))
 
 
-# Statements the app runs side by side (D-201). The smallest warehouse takes ten before it queues them.
+# Statements the app runs side by side (D-204). The smallest warehouse takes ten before it queues them.
 MAX_CONNECTIONS = 8
 IDLE_S = 900.0  # a connection unused this long is replaced: Databricks may have ended its session
 _SESSION_GONE = re.compile(

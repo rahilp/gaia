@@ -56,7 +56,7 @@ class DeltaStateStore:
         self._types_at: dict[str, float] = {}
         self._exists: set[str] = set()
         self._lock = threading.RLock()
-        # How many reads may run at once (D-201): a Spark session takes one at a time.
+        # How many reads may run at once (D-204): a Spark session takes one at a time.
         self.parallel_reads = int(getattr(runner, "max_connections", 1))
 
     # -- helpers -----------------------------------------------------------------------------------
@@ -255,13 +255,18 @@ class DeltaStateStore:
         return found
 
     def look_up_tables(self) -> None:
-        """Learn which of GAIA's tables exist with one statement per schema, not one per table (D-201)."""
+        """Learn which of GAIA's tables exist with one statement per schema, not one per table (D-204)."""
         homes = {(self.catalog, self.schema), *([self.audit_schema] if self.audit_schema else [])}
         for home in sorted(homes):
             rows = self.runner.query(f"SHOW TABLES IN {quote_name(*home)}")
             names = {str(r.get("tableName", "")).lower() for r in rows}
             with self._lock:
                 self._exists |= {n for n in names if n and self._home(n) == home}
+
+    def forget_tables(self) -> None:
+        """Look again at which tables exist: a demo reset replaced them while this process was running."""
+        with self._lock:
+            self._exists.clear()
 
     def ensure_schema(self) -> None:
         self.runner.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(self.catalog, self.schema)}")

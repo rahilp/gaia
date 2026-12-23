@@ -458,3 +458,35 @@ def test_keys_sql() -> None:
         f"{t} ADD CONSTRAINT `gaia_fk_x` FOREIGN KEY (`CUST_NO`) REFERENCES `main`.`erp`.`cust` (`NO`)",
         f"{t} DROP CONSTRAINT IF EXISTS `gaia_fk_x` RESTRICT",
     ]
+
+
+def test_last_run_prefers_the_run_that_is_going(monkeypatch) -> None:
+    from types import SimpleNamespace as NS
+
+    from gaia.adapters.databricks.runtime import DatabricksRuntime
+
+    monkeypatch.setenv("GAIA_JOB_GAIA_CORE_SETUP", "5")
+
+    def run(i: int, life: str, result: str | None = None) -> Any:
+        state = NS(
+            life_cycle_state=NS(value=life), result_state=result and NS(value=result), state_message="why"
+        )
+        return NS(run_id=i, state=state, start_time=1_700_000_000_000)
+
+    runs = [run(9, "SKIPPED"), run(8, "RUNNING")]
+    w = NS(
+        jobs=NS(
+            list_runs=lambda job_id, active_only=False, limit=None: iter(
+                [r for r in runs if not active_only or r.state.life_cycle_state.value == "RUNNING"]
+            ),
+            get_run=lambda run_id: next(r for r in runs if r.run_id == run_id),
+        )
+    )
+    now = DatabricksRuntime(w).last_run("gaia-core-setup")
+    assert now is not None and (now["run_id"], now["state"]) == ("8", "running")
+    assert now["started_at"].year == 2023
+    runs[:] = [run(8, "TERMINATED", "FAILED")]
+    now = DatabricksRuntime(w).last_run("gaia-core-setup")
+    assert now is not None and (now["state"], now["detail"]) == ("failed", "why")
+    runs.clear()
+    assert DatabricksRuntime(w).last_run("gaia-core-setup") is None

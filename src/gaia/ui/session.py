@@ -70,7 +70,7 @@ def build_app_gaia(cfg: GaiaConfig) -> Gaia:
         Exception
     ):  # before setup, or no permission: each table is looked up when needed
         g.store.look_up_tables()  # type: ignore[attr-defined]
-    g.store = SnapshotStore(g.store)  # a page reads each thing once, side by side (D-201)
+    g.store = SnapshotStore(g.store)  # a page reads each thing once, side by side (D-204)
     return g
 
 

@@ -120,6 +120,7 @@ PERSON_STEPS = {
 }
 CODEGEN_INPUTS = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
 CORE_SETUP_JOB = "gaia-core-setup"
+RESET_SLOW_MINUTES = 20  # when its run can't be read, a reset older than this has most likely stopped
 GOV_APPLY_JOB = "gaia-gov-apply"
 MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")
 
@@ -698,6 +699,8 @@ READ_ACTIONS = frozenset(
         "demo_selected",
         "demo_reset",
         "demo_reset_unfinished",
+        "setup_state",
+        "job_busy",
         "decides",
         "approved_by_gaia",
         "genie_space",
@@ -850,7 +853,7 @@ def _audited_actions(cls: C) -> C:
             try:
                 if fn.__name__ in WRITE_ACTIONS and self.read_only():
                     raise self._deny(fn.__name__, "a role other than auditor", READ_ONLY_MESSAGE)
-                # An action checks what is stored now, not what the page read when it was drawn (D-201)
+                # An action checks what is stored now, not what the page read when it was drawn (D-204)
                 with snapshot.fresh() if fn.__name__ in WRITE_ACTIONS else contextlib.nullcontext():
                     if audit_context.current().channel == "system":
                         with audit_context.bind(self.audit_context(audit_context.new_id())):
@@ -1227,7 +1230,7 @@ class AppModel:
 
         if not self.can_run_jobs():
             return []
-        # One pass over what is stored now, on its own snapshot: what it writes empties that (D-201)
+        # One pass over what is stored now, on its own snapshot: what it writes empties that (D-204)
         store = self.g.store
         with snapshot.page(store, "autopilot", usual=lambda: first_reads.autopilot(self.installed())):
             did = autopilot.advance(self.g, actor=self.actor.name, actor_type=ActorType.USER)
@@ -3846,9 +3849,24 @@ class AppModel:
     def setup_done(self) -> bool:
         """Core setup has run: Gaia's own tables exist."""
         try:
-            return self.g.store.table_exists("gaia_install") and bool(self.g.store.select("gaia_install"))
+            rows = self.g.store.select("gaia_install") if self.g.store.table_exists("gaia_install") else []
         except Exception:
             return False
+        if not rows:
+            return False
+        self._same_install(min(str(r.get("installed_at") or "") for r in rows))
+        return True
+
+    def _same_install(self, since: str) -> None:
+        """The app keeps running while a demo reset replaces Gaia's tables (D-195): drop the settings and the
+        table list it holds from before."""
+        seen = self.g.extras.get("installed_at")
+        self.g.extras["installed_at"] = since
+        if seen in (None, since):
+            return
+        if callable(forget := getattr(self.g.store, "forget_tables", None)):
+            forget()
+        self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
 
     def settings(self) -> dict[str, Any]:
         self._admin("settings")
@@ -4365,12 +4383,42 @@ class AppModel:
     def can_finish_setup(self) -> bool:
         return self._setup_admin()
 
+    def setup_state(self) -> dict[str, Any]:
+        """Before Gaia opens: ``what`` is under way (``setup`` or ``reset``) and its ``state``: ``ready`` to start,
+        ``running``, or ``failed`` with a ``detail``. Read from the job's newest run, so a reload or another
+        person sees the same."""
+        from gaia.demo import reset
+
+        def newest(job: str) -> dict[str, Any]:
+            return self.g.runtime.last_run(job) or {}
+
+        minutes = self.demo_reset_unfinished()
+        run = newest(reset.JOB) if minutes is not None or self.demo_selected() else {}
+        if minutes is not None or run.get("state") in ("queued", "running"):
+            busy = run["state"] in ("queued", "running") if run else (minutes or 0) < RESET_SLOW_MINUTES
+            return {"what": "reset", **run, "state": "running" if busy else "failed", "job": reset.JOB}
+        run = newest(CORE_SETUP_JOB)
+        state = {"queued": "running", "running": "running", "failed": "failed"}.get(
+            str(run.get("state")), "ready"
+        )
+        return {"what": "setup", **run, "state": state, "job": CORE_SETUP_JOB}
+
+    def job_busy(self, job: str) -> bool | None:
+        """Whether a run of the job is going; None when that can't be read."""
+        run = self.g.runtime.last_run(job)
+        return None if run is None else run.get("state") in ("queued", "running")
+
     def finish_setup(self) -> str | None:
         """Start core setup from the app when the installer didn't finish it. Returns the run id."""
         if not self._setup_admin():
             raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
         if self.setup_done():
             raise ValueError("Gaia is already set up; updates are in Settings → Updates")
+        now = self.setup_state()
+        if now["what"] == "reset":  # two jobs making the same tables get in each other's way
+            raise ValueError("The demo is being reset. Gaia makes its tables again by itself.")
+        if now["state"] == "running":
+            raise ValueError("Setup is already running.")
         run_id = self.g.runtime.trigger_job(CORE_SETUP_JOB)
         if not run_id:
             raise ValueError("The setup job isn't deployed. Whoever installed Gaia runs the installer again.")
@@ -4486,6 +4534,8 @@ class AppModel:
 
         if self.demo_reset_unfinished() is None:
             raise ValueError("No reset is waiting to be finished.")
+        if self.job_busy(reset.JOB):
+            raise ValueError("The reset is still running.")
         run_id = self.g.runtime.trigger_job(reset.JOB, {"confirm": reset.CONFIRM}, strict=True)
         if not run_id:
             raise ValueError(f"The {reset.JOB} job isn't deployed. Whoever installed Gaia deploys it.")

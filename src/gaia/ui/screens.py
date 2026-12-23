@@ -575,7 +575,7 @@ def home() -> None:
         _get_started(m)
     started = _just_started()
     _home(m, started)
-    # Looking for the next job to start asks as much as the page itself, so the page is drawn first (D-201)
+    # Looking for the next job to start asks as much as the page itself, so the page is drawn first (D-204)
     with contextlib.suppress(Exception):  # never breaks Home
         st.session_state["_due_started"] = _start_due(m)
     if st.session_state.get("_due_started"):
@@ -5182,7 +5182,7 @@ def main() -> None:
     st.set_page_config(**page_config())
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
-    with snapshot.page(_gaia().store, "frame", usual=first_reads.frame):  # D-201
+    with snapshot.page(_gaia().store, "frame", usual=first_reads.frame):  # D-204
         _main()
 
 
@@ -5210,8 +5210,7 @@ def _page(m: AppModel) -> None:
 
     try:
         if not m.setup_done():
-            waiting = m.demo_reset_unfinished()
-            _alone(lambda: entry.finish_setup(m) if waiting is None else entry.resetting(m, waiting))
+            _alone(lambda: entry.not_ready(m))
             return
         if not m.roles():
             _alone(lambda: entry.no_role(m))
