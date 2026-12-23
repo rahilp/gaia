@@ -69,6 +69,33 @@ SQL_REFS: dict[str, tuple[str, ...]] = {"mapping": sqlsafe.MAPPING_REFS, "map_fi
 FORMULA_WAITS = "Saved. Because you changed the formula, someone else has to approve it."
 
 
+PERSONAL_UNANSWERED = (
+    "Say whether this column is personal first. Gaia couldn't tell, so it keeps the values hidden until someone "
+    "answers."
+)
+
+
+def asks_if_personal(item_type: str, row: Row) -> bool:
+    """The draft still asks whether its column is personal, and approving it as it stands would say it isn't
+    and show the values (D-216). Also when it was asked in older words."""
+    return (
+        item_type == "column_meaning"
+        and str(row.get("pii") or "none").lower() == "none"
+        and questions.asks_if_hidden(row.get("question_for_owner"))
+    )
+
+
+def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
+    """What approving with an answer changes: the question is gone and the evidence says who answered it, in the
+    words ``answer`` uses."""
+    choice = questions.NOT_PERSONAL if str(edits["pii"]).lower() == "none" else questions.PERSONAL
+    said = questions.ANSWERS[questions.HIDDEN][choice].format(who=actor.name, values="")
+    return {
+        "question_for_owner": questions.without(row, questions.HIDDEN),
+        "evidence_json": items.dumps([*(items.loads(row.get("evidence_json"), []) or []), said]),
+    }
+
+
 def same_formula(a: Any, b: Any) -> bool:
     """Whether two KPI formulas read the same to Spark: spacing, comments and the case of names don't count."""
     x, y = str(a or "").strip(), str(b or "").strip()
@@ -353,6 +380,9 @@ class ReviewService:
                 from gaia.services.mapping.joins import typed_edits
 
                 edits = typed_edits(row, edits)
+        asked = asks_if_personal(item_type, row)
+        if asked and str((edits or {}).get("pii") or "").lower() not in set(PII):
+            raise ValueError(PERSONAL_UNANSWERED)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
         if item_type == "map_join":
@@ -385,6 +415,8 @@ class ReviewService:
         if edits:
             new = {k: v for k, v in row.items()}
             new.update(edits)
+            if asked:
+                new.update(_personal_answered(row, edits, actor))
             new.update(stamp)
             new.update(
                 status=Status.APPROVED.value,
@@ -473,6 +505,8 @@ class ReviewService:
             raise ValueError(f"{item_type} {item_id} isn't waiting for an engineer")
         if opinion.get("verdict") != so.AGREE or opinion.get("draft_hash") != so.draft_hash(row):
             raise ValueError("the second opinion isn't an agreement with this draft")
+        if asks_if_personal(item_type, row):
+            raise ValueError(PERSONAL_UNANSWERED)
         business_rules.check_usable(self.store, item_type, row)
         note = (
             f"{so.AUTO_NOTE}: Gaia was {float(row.get('confidence') or 0):.0%} sure and a second "
@@ -1110,6 +1144,9 @@ class ReviewService:
             return
         if float(row["confidence"] or 0) < self.bulk_min_confidence:
             res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
+            return
+        if asks_if_personal(item_type, row):
+            res.skipped[iid] = "someone has to say whether this column is personal"
             return
         if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
             from gaia.services import second_opinion as so

@@ -21,7 +21,7 @@ from typing import Any, TypeVar
 from gaia.domain import audit_context
 from gaia.domain.enums import ActorType
 from gaia.domain.scrub import scrub_error
-from gaia.services import access, items
+from gaia.services import access, items, module_setup
 from gaia.services.container import Gaia
 from gaia.services.discovery import discover, profile_assets, setup_module
 from gaia.services.drift import detect_drift
@@ -263,6 +263,7 @@ def job_setup(g: Gaia, module: str = "core") -> list[str]:
             }
 
         run_job(g, module, f"gaia-{module}-setup", fn, run_id=rid)
+        module_setup.start_waiting(g, module, actor=_principal(g))
     return applied
 
 

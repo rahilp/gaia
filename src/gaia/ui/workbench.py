@@ -13,6 +13,7 @@ import streamlit as st
 from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
+from gaia.services.review import asks_if_personal
 from gaia.ui import desk, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
@@ -90,6 +91,28 @@ def _personal(r: dict[str, Any]) -> str:
     return (
         f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(ui.PII_LABEL.get(pii, pii))}</span>'
     )
+
+
+PERSONAL_ANSWER = {"Personal": "likely", "Not personal": "none"}
+
+
+def personal_answer(row: dict[str, Any], key: str) -> str | None:
+    """Ask whether a column Gaia couldn't judge is personal (D-216). Nothing is picked beforehand: "Not
+    personal" shows the column's values. Returns the ``pii`` to approve with, None until someone answers."""
+    pick = st.radio(
+        "Is this personal data?",
+        list(PERSONAL_ANSWER),
+        index=None,
+        horizontal=True,
+        key=key,
+    )
+    said = {
+        None: "Answer this to approve.",
+        "Personal": "The values stay hidden.",
+        "Not personal": "Gaia can show and use the values after it next reads the table.",
+    }[pick]
+    st.markdown(f'<div class="gaia-meta">{said}</div>', unsafe_allow_html=True)
+    return PERSONAL_ANSWER[pick] if pick else None
 
 
 def _note(text: str, icon: str = "shield") -> str:
@@ -266,7 +289,7 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     t, iid = str(r["item_type"]), str(r["item_id"])
     thr = m.g.cfg.review.bulk_approve_min_confidence
     st.markdown(
-        f'<div class="side-title"><b>{d["name"]}</b>{ui._conf_chip(r.get("confidence"), thr)}</div>'
+        f'<div class="side-title"><b>{d["name"]}</b>{ui._sure_chip(r, thr)}</div>'
         f'<span class="mono">{d["mono"]}</span>',
         unsafe_allow_html=True,
     )
@@ -376,6 +399,12 @@ def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None])
 def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
+    edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
+    unanswered = False
+    if asks_if_personal(t, r):
+        pii = personal_answer(r, f"{key}_pii_{t}_{iid}_{r['version']}")
+        unanswered = pii is None
+        edits |= {} if pii is None else {"pii": pii}
     if t == "map_join":
         ui._join_fixed(m, iid)
     with st.container(key=f"decide2_{key}", horizontal=True):
@@ -394,8 +423,8 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=text is not None and not text.strip(),
-        ) and ui._guard(m.approve, t, iid, edits={"description": str(text).strip()} if changed else None):
+            disabled=unanswered or (text is not None and not text.strip()),
+        ) and ui._guard(m.approve, t, iid, edits=edits or None):
             said = "Approved with your changes" if changed else "Approved"
             _decided(
                 r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])

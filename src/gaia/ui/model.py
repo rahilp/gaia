@@ -32,7 +32,7 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
-from gaia.services import access, access_log, items, job_state, snapshot
+from gaia.services import access, access_log, items, job_state, module_setup, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
@@ -41,7 +41,7 @@ from gaia.services.job_state import JobState
 from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
-from gaia.services.review import NO_BULK, ReviewService
+from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService
 from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
@@ -196,8 +196,11 @@ def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
     return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
 
 
-def _whose(rows: list[Row], own: str) -> str:
-    """Who these items are assigned to, for the person ``own``: them, their groups, or some of each."""
+def _whose(rows: list[Row], own: str, me: set[str] | None = None) -> str:
+    """Who these items are assigned to, for the person ``own``: them, their groups, or some of each. ``me``:
+    every name this person goes by; an item sent to none of them is theirs because they own its table."""
+    if me and any(str(r.get("assigned_to") or "").lower() not in me for r in rows):
+        return "About tables you decide on."
     groups = sorted({str(r["assigned_to"]) for r in rows if str(r["assigned_to"]).lower() != own.lower()})
     if not groups:
         return "Assigned to you."
@@ -1113,7 +1116,12 @@ class AppModel:
         """The waiting items assigned to this person or to a group they are in: how many of each type, how
         many of those ask something and how many Gaia is sure about, and in words whose the questions and the others are."""
         me, thr = self._me(), self.g.cfg.review.bulk_approve_min_confidence
-        mine = [r for r in queue if str(r.get("assigned_to") or "").lower() in me]
+        # The same rows as To review and the menu's number (D-216). Access changes have their own line on Home.
+        mine = [
+            r
+            for r in self._asking_me(queue)
+            if str(r.get("assigned_to") or "").lower() in me or r["item_type"] not in SECURITY_ITEMS
+        ]
         own = self.actor.name
         asks = [r for r in mine if r["item_type"] in ASKS and r.get("status") == "needs_owner"]
         sure = [r for r in mine if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
@@ -1121,8 +1129,8 @@ class AppModel:
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
             "asks": dict(Counter(str(r["item_type"]) for r in asks)),
-            "asks_whose": _whose(asks, own),
-            "others_whose": _whose([r for r in mine if r not in asks], own),
+            "asks_whose": _whose(asks, own, me),
+            "others_whose": _whose([r for r in mine if r not in asks], own, me),
             "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
         }
 
@@ -4973,6 +4981,9 @@ class AppModel:
     ) -> str | None:
         """Install (its setup job) or uninstall (its teardown job, keeping or dropping its tables).
 
+        Pipelines switched on while Mapping is being set up is written down, and Mapping's setup job starts it:
+        ``module_setup.WAITING`` comes back instead of a run id (D-216).
+
         Dropping tables needs a reason and no legal hold; the teardown job archives them first (D-107)."""
         from gaia.services import retention
 
@@ -4983,7 +4994,9 @@ class AppModel:
                 "are in Settings → Updates"
             )
         installed = items.installed_modules(self.g.store)
-        if action == "install" and module == "pipelines" and "mapping" not in installed:
+        first = module_setup.NEEDS.get(module)
+        waits = action == "install" and first is not None and first not in installed
+        if waits and not module_setup.being_set_up(self.g, str(first)):
             raise ValueError("install Mapping first: Pipelines builds approved mappings")
         if action == "uninstall" and module == "mapping" and "pipelines" in installed:
             raise ValueError("remove Pipelines first: its pipelines are built from mappings")
@@ -5009,7 +5022,7 @@ class AppModel:
                 params = {"purge": "true", "reason": reason.strip(), "requested_by": self.actor.name}
         else:
             raise ValueError(f"unknown action {action}")
-        run_id = self.g.runtime.trigger_job(job, params)
+        run_id = module_setup.WAITING if waits else self.g.runtime.trigger_job(job, params)
         if not run_id:
             raise ValueError(_job_missing(job))
         items.audit(
@@ -5019,7 +5032,11 @@ class AppModel:
             entity_type="module",
             entity_id=module,
             action=f"{action}{' purge' if purge else ''}",
-            after={"job": job, "run_id": run_id, **({"reason": reason.strip()} if purge else {})},
+            after={
+                "job": job,
+                **({"waits_for": first} if waits else {"run_id": run_id}),
+                **({"reason": reason.strip()} if purge else {}),
+            },
             reason=reason.strip() or None,
         )
         return run_id
@@ -5277,22 +5294,7 @@ class AppModel:
     def last_module_action(self, module: str) -> dict[str, Any] | None:
         """The latest time ``module`` was turned on or off here, with its job's state when readable."""
         self._admin("settings")
-        if not self.g.store.table_exists("gaia_audit_log"):
-            return None
-        for r in self.g.store.select(
-            "gaia_audit_log",
-            {"entity_type": "module", "entity_id": module},
-            order_by="event_at DESC",
-            limit=20,
-        ):
-            act = str(r.get("action") or "").split(" ")[0]
-            if act not in ("install", "uninstall"):
-                continue
-            run_id = str(json.loads(r.get("after_json") or "{}").get("run_id") or "")
-            status = getattr(self.g.runtime, "run_status", None)
-            state = status(run_id) if run_id and callable(status) else None
-            return {"action": act, "at": r.get("event_at"), "state": (state or {}).get("state", "started")}
-        return None
+        return module_setup.last_action(self.g, module)
 
     def apply_update(self, module: str = "core", force: bool = False) -> str | None:
         """Run a module's setup job to apply the deployed code's migrations (core first)."""

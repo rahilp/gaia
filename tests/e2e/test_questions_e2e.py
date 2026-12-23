@@ -256,6 +256,9 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
     rv = ReviewService(g.store)
     for r in g.store.select("gaia_column_meanings", {"asset_id": T, "is_current": True}):
         if r["status"] == "needs_owner":
-            rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER))
+            said = (
+                {"pii": "none"} if q.asks_if_hidden(r["question_for_owner"]) else None
+            )  # has to be answered
+            rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER), edits=said)
     at = _app(g, monkeypatch, OWNER)
     assert "Every question is answered" in _words(at) and "Answered for 7 of 7 columns" in _words(at)

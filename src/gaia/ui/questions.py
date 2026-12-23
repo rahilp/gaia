@@ -293,10 +293,11 @@ def panel(
                 if n
                 else "No question is waiting for you"
             )
+            left = " What you leave open stays a draft, and the other columns go on without it." if n else ""
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
                 f'<div class="panel-sub">Answered for {done:,} of {total:,} columns. Each answer is saved as you '
-                "give it, so you can stop and come back.</div>",
+                f"give it, so you can stop and come back.{left}</div>",
                 unsafe_allow_html=True,
                 width="content",
             )
