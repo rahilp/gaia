@@ -324,7 +324,7 @@ def _reading(goal: Goal) -> None:
             st.caption(f"Gaia ignored {n} thing{'s' if n != 1 else ''} it could not find.")
         if goal.out_of_scope:
             st.caption(
-                "Not in scope yet: "
+                "Gaia doesn't read these yet: "
                 + ", ".join(E(o.label) for o in goal.out_of_scope)
                 + ". The plan starts by adding them."
             )
