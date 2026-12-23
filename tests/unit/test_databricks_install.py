@@ -50,6 +50,18 @@ def test_grant_script_covers_every_section() -> None:
         grant_script(cfg, "bad`name")
 
 
+def test_the_maintenance_record_grant_is_offered_and_never_run() -> None:
+    """D-200: the nightly check reads Databricks' record of its own table maintenance when it can. The
+    grant for it is a comment: the installer stops on a grant that fails, and an upgrade waits for an admin
+    on every new statement, so a line that only some workspaces can run must not be one of them."""
+    from gaia.install.steps import statements
+
+    text = grant_script(_cfg(), "gaia-sp", app_principal="gaia-app")
+    assert "-- GRANT USE SCHEMA, SELECT ON SCHEMA system.storage TO `gaia-sp`;" in text
+    assert not [s for s in statements(text) if "system.storage" in s]
+    assert any("system.access TO `gaia-sp`" in s for s in statements(text))  # the others are still run
+
+
 def test_governed_mode_revokes_from_show_grants_and_template() -> None:
     cfg = _cfg()
     cfg.scope.include = ["sales.*", "crm.core.*"]

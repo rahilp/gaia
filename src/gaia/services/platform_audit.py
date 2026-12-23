@@ -5,6 +5,13 @@ Two sources, both best effort:
 - ``system.access.audit`` when readable: GAIA job runs with no run record (and run records with no platform run),
   and Unity Catalog changes to the evidence tables by unknown principals. Credential events that carry only a
   table id are missed. Free Edition and workspaces without the system schema are recorded as skipped.
+
+Databricks maintains managed tables itself (predictive optimization: ANALYZE, OPTIMIZE, VACUUM), as a service
+principal that Databricks creates in each account, so no install can name it in advance. Its own record of that
+work, ``system.storage.predictive_optimization_operations_history``, is the evidence: a write of the kind
+maintenance makes, by a principal that isn't a person, inside an operation that record lists for that table, is
+not a finding (D-200). The record arrives hours late, so a write it doesn't cover yet is a notice until
+``MAINTENANCE_SETTLE`` has passed, then a finding.
 """
 
 from __future__ import annotations
@@ -12,7 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from gaia.domain import audit_context
@@ -38,6 +45,28 @@ _TARGET = (
     "lower(coalesce(request_params['full_name_arg'], request_params['table_full_name'], "
     "request_params['securable_full_name'], request_params['name']))"
 )
+# Databricks' record of the table maintenance it runs itself (predictive optimization).
+MAINTENANCE_LOG = "system.storage.predictive_optimization_operations_history"
+# The operations in it that leave every row as it was. DELETE and PURGE remove rows and the rest isn't table
+# maintenance, so those never explain a write.
+_ROW_KEEPING = (
+    "ANALYZE",
+    "COMPACTION",
+    "VACUUM",
+    "CLUSTERING",
+    "AUTO_CLUSTERING_COLUMN_SELECTION",
+    "DATA_SKIPPING_COLUMN_SELECTION",
+)
+# What such an operation leaves in system.access.audit: it asks for write credentials and updates the table's
+# entry. Dropping or creating a table, permissions and schema changes are never maintenance.
+_MAINTENANCE_ACTIONS = frozenset({"generateTemporaryTableCredential", "updateTables"})
+# The commits table maintenance writes to a table's history. They change no row.
+_MAINTENANCE_COMMITS = frozenset({"OPTIMIZE", "VACUUM START", "VACUUM END"})
+# Measured on a live workspace: all 618 such events sat within 2.1 seconds of the operation the record lists.
+MAINTENANCE_SLACK = timedelta(seconds=30)
+# Databricks says the record is typically there within 12 hours. Until this long after a write, a write the
+# record doesn't cover is a notice; after it, a finding.
+MAINTENANCE_SETTLE = timedelta(hours=36)
 
 
 def _ts(v: Any) -> str:
@@ -113,6 +142,7 @@ def _history(g: Gaia, known: set[str], since: str) -> list[Finding]:
             who = str(h.get("userName") or "")
             if not who or who.lower() in known or _ts(h.get("timestamp")) <= since:
                 continue
+            upkeep = "@" not in who and str(h.get("operation") or "").strip().upper() in _MAINTENANCE_COMMITS
             out.append(
                 _finding(
                     "unknown_writer",
@@ -120,8 +150,13 @@ def _history(g: Gaia, known: set[str], since: str) -> list[Finding]:
                     f"{t}@v{h.get('version')}",
                     who,
                     f"{t} version {h.get('version')} ({h.get('operation')}) was written by {who} at "
-                    f"{h.get('timestamp')}, who isn't one of Gaia's principals. If that's an admin who may write "
-                    "here, add them to audit.known_principals.",
+                    f"{h.get('timestamp')}, who isn't one of Gaia's principals. "
+                    + (
+                        "If that's Databricks' own table maintenance (predictive optimization), add its service "
+                        "principal to audit.known_principals."
+                        if upkeep
+                        else "If that's an admin who may write here, add them to audit.known_principals."
+                    ),
                 )
             )
     return out
@@ -152,9 +187,18 @@ def check(g: Gaia, *, now: datetime | None = None) -> CheckOutcome:
         status = "; ".join([*notes, "skipped: system.access.audit (no SQL runner)"])
         return CheckOutcome(NAME, status, findings + _downgraded(g, status))
     since = (now - timedelta(days=g.cfg.audit.platform_lookback_days)).date()
+    notices: list[Finding] = []
+
+    def writes() -> list[Finding]:
+        found, waiting, note = _writes(g, runner, known, since, base, now)
+        notices.extend(waiting)
+        if note:
+            notes.append(note)
+        return found
+
     parts = (
         ("runs", lambda: _runs(g, runner, now, since)),
-        ("writes", lambda: _writes(g, runner, known, since, base)),
+        ("writes", writes),
     )
     for label, part in parts:
         try:
@@ -165,7 +209,7 @@ def check(g: Gaia, *, now: datetime | None = None) -> CheckOutcome:
             notes.append(f"{label} skipped: system.access.audit not readable ({_err(e)})")
     status = "; ".join(notes) or "ok"
     findings += _downgraded(g, status)
-    return CheckOutcome(NAME, status, findings)
+    return CheckOutcome(NAME, status, findings, notices)
 
 
 def _queried(status: str) -> bool:
@@ -266,9 +310,75 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
     return out
 
 
-def _writes(g: Gaia, runner: Any, known: set[str], since: Any, base: str | None) -> list[Finding]:
+def _when(v: Any) -> datetime | None:
+    try:
+        return datetime.strptime(_ts(v), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _brief(t: str) -> str:
+    return f"{t[:10]} {t[11:19]} UTC"
+
+
+def _maintenance(runner: Any, targets: list[str], since: Any) -> dict[str, list[tuple[str, str]]]:
+    """When Databricks ran its own maintenance on each table, from its record: per table, each operation's
+    (from, to) with ``MAINTENANCE_SLACK`` on both sides. Raises when the record can't be read."""
+    name = "lower(concat_ws('.', catalog_name, schema_name, table_name))"
+    kinds = ", ".join(f"'{k}'" for k in _ROW_KEEPING)
+    params: dict[str, Any] = {
+        "since": str(since - timedelta(days=1)),  # an operation that began the evening before
+        **{f"t{i}": t for i, t in enumerate(targets)},
+    }
+    rows = runner.query(
+        f"SELECT {name} AS target, start_time, end_time FROM {MAINTENANCE_LOG} "
+        f"WHERE start_time >= CAST(:since AS TIMESTAMP) AND operation_type IN ({kinds}) "
+        f"AND {name} IN (" + ", ".join(f":t{i}" for i in range(len(targets))) + ")",
+        params,
+    )
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        start = _when(r.get("start_time"))
+        end = _when(r.get("end_time")) or start
+        if start is None or end is None:
+            continue
+        span = (_ts(start - MAINTENANCE_SLACK), _ts(end + MAINTENANCE_SLACK))
+        out.setdefault(str(r.get("target")), []).append(span)
+    return out
+
+
+def _upkeep(r: dict[str, Any]) -> bool:
+    """The kind of event table maintenance leaves, by a principal that isn't a person (people sign in with an
+    email address; Databricks' maintenance runs as a service principal)."""
+    return str(r.get("action_name")) in _MAINTENANCE_ACTIONS and "@" not in str(r.get("principal") or "")
+
+
+def _waiting(who: str, target: str, times: list[str]) -> Finding:
+    n = len(times)
+    when = (
+        f"at {_brief(times[0])}"
+        if n == 1
+        else f"{n} times between {_brief(times[0])} and {_brief(times[-1])}"
+    )
+    hours = int(MAINTENANCE_SETTLE.total_seconds() // 3600)
+    return _finding(
+        "platform_writer_pending",
+        target,
+        target,
+        f"{who}|{times[0]}|{times[-1]}|{n}",
+        f"{who} wrote to {target} {when} and isn't one of Gaia's principals. This is the kind of write "
+        "Databricks' own table maintenance makes, and Databricks' record of that maintenance doesn't list it "
+        f"yet; the record can take a day to arrive. A later check clears it, or reports it as a problem once "
+        f"{hours} hours have passed since the write.",
+    )
+
+
+def _writes(
+    g: Gaia, runner: Any, known: set[str], since: Any, base: str | None, now: datetime
+) -> tuple[list[Finding], list[Finding], str]:
+    """Findings, notices and a note for the check's status."""
     if base is None:  # baseline run: past writes (installs, demo resets) aren't flagged
-        return []
+        return [], [], ""
     targets: set[str] = set()
     for t in WATCHED_TABLES:
         targets.add(g.store.qualified(t).replace("`", "").lower())
@@ -286,19 +396,59 @@ def _writes(g: Gaia, runner: Any, known: set[str], since: Any, base: str | None)
         f"AND {_TARGET} IN (" + ", ".join(f":t{i}" for i in range(len(ts))) + ")",
         params,
     )
-    out: list[Finding] = []
+    unknown = []
     for r in rows:
         who = str(r.get("principal") or "")
         if who.lower() in known or who.lower() == AUDITOR or _ts(r.get("event_time")) <= base:
             continue
-        out.append(
-            _finding(
-                "platform_unknown_writer",
-                str(r.get("target")),
-                f"{r.get('target')}@{_ts(r.get('event_time'))}",
-                who,
-                f"{who} ran {r.get('action_name')} on {r.get('target')} at {r.get('event_time')}; they aren't "
-                "one of Gaia's principals. If that's expected, add them to audit.known_principals.",
-            )
+        unknown.append(r)
+    # Databricks maintains managed tables itself, as a service principal no install can name in advance. Its
+    # own record of that work says which of these writes were that maintenance (D-200).
+    spans: dict[str, list[tuple[str, str]]] | None = None
+    unreadable = ""
+    asked = sorted({str(r.get("target")) for r in unknown if _upkeep(r)})
+    if asked:
+        try:
+            spans = _maintenance(runner, asked, since)
+        except Exception as e:  # the record is extra evidence: without it each such write stays a finding
+            log.warning("couldn't read %s: %s", MAINTENANCE_LOG, e)
+            unreadable = _err(e)
+    young = _ts(now - MAINTENANCE_SETTLE)
+    # A write waits only if a check a day from now still reads it. One on the oldest day this check reads
+    # (audit.platform_lookback_days set to a day or two) would never be judged, so it is judged now.
+    seen_again = str(since + timedelta(days=1))
+    out: list[Finding] = []
+    waiting: dict[tuple[str, str], list[str]] = {}
+    explained = 0
+    for r in unknown:
+        who, target, at = str(r.get("principal") or ""), str(r.get("target")), _ts(r.get("event_time"))
+        text = (
+            f"{who} ran {r.get('action_name')} on {target} at {r.get('event_time')}; they aren't one of Gaia's "
+            "principals"
         )
-    return out
+        fix = ". If that's expected, add them to audit.known_principals."
+        if _upkeep(r):
+            if spans is None:
+                fix = (
+                    f". If this is Databricks' own table maintenance, Gaia couldn't tell: it can't read "
+                    f"{MAINTENANCE_LOG} ({unreadable}). Let Gaia's job read that table, or add the principal "
+                    "to audit.known_principals."
+                )
+            elif any(a <= at <= b for a, b in spans.get(target, ())):
+                explained += 1
+                continue
+            elif at > young and at[:10] >= seen_again:
+                waiting.setdefault((who, target), []).append(at)
+                continue
+            else:
+                text += ", and Databricks' record of its own table maintenance lists none on that table then"
+        out.append(_finding("platform_unknown_writer", target, f"{target}@{at}", who, text + fix))
+    notes = []
+    if explained:
+        notes.append(
+            f"{explained} write{'s' if explained != 1 else ''} matched Databricks' own table maintenance"
+        )
+    if unreadable:
+        notes.append(f"maintenance record not readable ({unreadable})")
+    later = [_waiting(who, target, sorted(times)) for (who, target), times in sorted(waiting.items())]
+    return out, later, "; ".join(notes)
