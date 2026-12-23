@@ -46,6 +46,7 @@ ACTIONS = {
     "Rejected": "status:rejected, reject",
     "Published": "status:published",
     "Undone": "undo",
+    "Answered": "answer*, ask_again*",
     "Changed in Databricks": "platform:*",
     "Role given or taken away": "grant, revoke",
     "Settings": "update",
@@ -145,6 +146,12 @@ VERB = {
     "note": "Added a note to",
     "run_pipeline": "Started",
 }
+ANSWERED = {
+    "blank:no_value": "the text means no value",
+    "blank:real_value": "the text is a real value",
+    "hidden:not_personal": "not personal",
+    "hidden:personal": "personal",
+}
 STATUS_VERB = {
     "approved": "Approved",
     "published": "Published",
@@ -191,6 +198,10 @@ def said(r: Row) -> str:
         return f"Suggested {noun}" + end
     if head == "approve" and tail:
         return f"Approved {noun} ({humanize(tail).lower()})" + end
+    if head == "answer" and tail:  # answer:blank:no_value (D-217)
+        return f"Answered Gaia's question about {noun} ({ANSWERED.get(tail, humanize(tail).lower())})" + end
+    if head == "ask_again":
+        return f"Opened Gaia's question again about {noun}" + end
     if verb := VERB.get(action):
         return f"{verb} {noun}" + end
     return f"{humanize(action)}: {noun}" + end

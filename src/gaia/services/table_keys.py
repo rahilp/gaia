@@ -19,14 +19,16 @@ from typing import TYPE_CHECKING, Any
 
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef, TableSchema
+from gaia.domain.blanks import MAYBE, SURE
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.keys import GROUPING_NAME, KEY_NAME, approval_problem, checks_of, columns_of
+from gaia.domain.keys import GROUPING_NAME, approval_problem, checks_of, columns_of, generic_key, key_name
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, key_evidence
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED, SchemaCache, query_usage
 from gaia.services.platform_writes import platform_write
 from gaia.services.profiling import profile_from_rows
+from gaia.services.sqlsafe import text_literal
 
 if TYPE_CHECKING:
     from gaia.services.publish import PublishStats
@@ -40,7 +42,9 @@ KEYS = "gaia:keys"
 WAITING = {Status.PROPOSED.value, Status.NEEDS_OWNER.value}
 MAX_COMPOSITE_TRIALS = 6  # each trial is one count over the table
 NEAR_KEY = 0.95  # share of rows with their own key value for a column to be shown as "almost" the key
+ONLY_VALUES = "Found from the values, not from a name or a description"
 MAX_ORPHANS = 0.05  # above this it isn't a relationship worth proposing
+VALUES_CONFIDENCE = 0.6  # for what only the values show: never enough for "approve all"
 CHECK_TTL = timedelta(hours=24)  # a publish reuses counts this fresh; a refused one is recounted after it
 TABLE_TYPES = {None, "", "MANAGED", "EXTERNAL"}  # views and pipeline tables can't be altered
 
@@ -104,16 +108,31 @@ def check_foreign(
     on = " AND ".join(f"p.k{i} = c.{_q(col)}" for i, col in enumerate(columns))
     keys = ", ".join(f"{_q(col)} AS k{i}" for i, col in enumerate(ref_columns))
     filled = " AND ".join(f"c.{_q(col)} IS NOT NULL" for col in columns)
+
+    def one_of(texts: frozenset[str]) -> str:
+        values = ", ".join(map(text_literal, sorted(texts)))
+        return " OR ".join(f"lower(trim(CAST(c.{_q(col)} AS STRING))) IN ({values})" for col in columns)
+
     r = g.engine.sql(
-        f"SELECT COUNT(*) AS n, SUM(CASE WHEN p.k0 IS NULL THEN 1 ELSE 0 END) AS o FROM {child} c "
+        f"SELECT COUNT(*) AS n, SUM(CASE WHEN p.k0 IS NULL THEN 1 ELSE 0 END) AS o, "
+        f"SUM(CASE WHEN p.k0 IS NULL AND ({one_of(SURE)}) THEN 1 ELSE 0 END) AS b, "
+        f"SUM(CASE WHEN p.k0 IS NULL AND ({one_of(MAYBE)}) THEN 1 ELSE 0 END) AS m FROM {child} c "
         f"LEFT JOIN (SELECT DISTINCT {keys} FROM {parent}) p ON {on} WHERE {filled}"
     )[0]
-    return {
+    # "\\N" or an empty text is a blank, not a broken link. "NA" may be Namibia, so it stays a row without a match,
+    # and the reason names it (D-214).
+    n, orphans, blanks = int(r["n"] or 0), int(r["o"] or 0), int(r.get("b") or 0)
+    out: dict[str, Any] = {
         "columns": columns,
-        "rows": int(r["n"] or 0),
-        "orphan_rows": int(r["o"] or 0),
+        "rows": n - blanks,
+        "orphan_rows": orphans - blanks,
         "checked_at": items.now().isoformat(),
     }
+    if blanks:
+        out["blank_text_rows"] = blanks
+    if r.get("m"):
+        out["maybe_blank_rows"] = int(r["m"])
+    return out
 
 
 def _clean(c: dict[str, Any]) -> bool:
@@ -127,21 +146,23 @@ def _key_like(schema: TableSchema, meanings: dict[str, Row]) -> list[str]:
     out = []
     for c in schema.columns:
         kind = str((meanings.get(c.name.lower()) or {}).get("semantic_type") or "")
-        if kind in ("identifier", "foreign_key") or (
-            kind in ("", "code", "other") and KEY_NAME.search(c.name)
-        ):
+        if kind in ("identifier", "foreign_key") or (kind in ("", "code", "other") and key_name(c.name)):
             out.append(c.name)
     return out
+
+
+def _meanings(g: Gaia, asset_id: str) -> dict[str, Row]:
+    return {
+        str(r["column_name"]).lower(): r
+        for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True})
+        if r["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
+    }
 
 
 def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str, Any], list[str]] | None:
     """The best key and why, or the closest one that isn't clean; None when nothing comes near."""
     names = {c.name.lower(): c.name for c in schema.columns}
-    meanings = {
-        str(r["column_name"]).lower(): r
-        for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True})
-        if r["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
-    }
+    meanings = _meanings(g, asset_id)
     prof = profile_from_rows(
         AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
     )
@@ -178,6 +199,7 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
         for c in combos[:MAX_COMPOSITE_TRIALS]
     ]
     best: tuple[dict[str, Any], list[str]] | None = None
+    named = False
     seen: set[frozenset[str]] = set()
     for cols, why in trials:
         key = frozenset(c.lower() for c in cols)
@@ -190,7 +212,74 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
         own = 1 - (c["blank_rows"] + c["repeated_rows"]) / c["rows"] if c["rows"] else 0.0
         if own >= NEAR_KEY and best is None:
             best = c, [why.replace(" and is unique", "")]
-    return best
+            if all(key_name(x) for x in cols) and not (
+                c["repeated_rows"] and _key_elsewhere(g, asset_id, cols)
+            ):
+                # A column named like the key, with a few blanks or repeats, is still the key: people need to hear
+                # that the data has to be fixed, not that some other column (an email) happens to be unique.
+                named = True
+    if named:
+        return best
+    # Nothing named like a key is one: ask the values (D-213).
+    by_value = [
+        ([x], f"{ONLY_VALUES}. {x} has a different value in every row")
+        for x in key_evidence.single_keys(schema, prof, meanings, NEAR_KEY)[:3]
+    ]
+    found = _first_clean(g, asset_id, by_value, seen)
+    if not found and best is not None:
+        return best
+    if not found:
+        combined = key_evidence.combined_keys(g, schema, prof, meanings, NEAR_KEY)[:MAX_COMPOSITE_TRIALS]
+        found = _first_clean(
+            g,
+            asset_id,
+            [(x, f"{ONLY_VALUES}. {', '.join(x)} together differ in every row") for x in combined],
+            seen,
+        )
+    return found
+
+
+def _key_elsewhere(g: Gaia, asset_id: str, cols: list[str]) -> bool:
+    """Another table has this column with a value of its own in every row: here, where values repeat, it points
+    there (a payment's ``order_id``) and nothing has to be fixed."""
+    if len(cols) != 1:
+        return False
+    col = cols[0]
+    for name in dict.fromkeys((col, col.lower(), col.upper())):
+        for r in g.store.select("gaia_profiles", {"column_name": name}):
+            other = str(r["asset_id"])
+            prof = (
+                profile_from_rows(AssetRef.parse(other), [r]) if other.lower() != asset_id.lower() else None
+            )
+            p = prof.column(name) if prof else None
+            if p is None or p.null_count or p.distinct_count < NEAR_KEY * p.row_count:
+                continue
+            if _clean(check_primary(g, other, [name])):
+                return True
+    return False
+
+
+def _which(parent: str, key: list[str], asset_id: str, likely: dict[str, list[str]]) -> bool:
+    """``parent`` is the table a key's name means. Several tables can have the key, even if the data of one doesn't
+    allow it yet (members and their addresses): then it is the one the key is named after, or a guess."""
+    low = [c.lower() for c in key]
+    holders = [t for t, k in likely.items() if k == low and t != asset_id.lower()]
+    if len(holders) <= 1:
+        return True
+    after = [t for t in holders if any(key_evidence.named_after(c, t) for c in key)]
+    return after == [parent.lower()]
+
+
+def _first_clean(
+    g: Gaia, asset_id: str, trials: list[tuple[list[str], str]], seen: set[frozenset[str]]
+) -> tuple[dict[str, Any], list[str]] | None:
+    for cols, why in trials:
+        if frozenset(c.lower() for c in cols) in seen:
+            continue
+        c = check_primary(g, asset_id, cols)
+        if _clean(c):
+            return {**c, "by_value": True}, [why, f"all {c['rows']:,} rows have their own value"]
+    return None
 
 
 # --- relationships ---------------------------------------------------------------------------------------
@@ -245,7 +334,10 @@ def _candidates(g: Gaia, parents: dict[str, list[str]]) -> dict[str, list[str]]:
 
 
 def find_foreign(
-    g: Gaia, asset_id: str, parents: dict[str, list[str]], schemas: SchemaCache
+    g: Gaia,
+    asset_id: str,
+    parents: dict[str, list[str]],
+    schemas: SchemaCache,
 ) -> list[tuple[str, dict[str, Any], list[str], bool]]:
     """(referenced table, counts, evidence, seen in a join) for each relationship from ``asset_id``."""
     mine = {k.lower(): (k, v) for k, v in (schemas.columns(asset_id) or {}).items()}
@@ -259,44 +351,38 @@ def find_foreign(
     }
     copies: set[str] | None = None
     out: list[tuple[str, dict[str, Any], list[str], bool]] = []
-    for parent, pcols in parents.items():
-        if parent.lower() == asset_id.lower():
-            continue
+
+    def add(parent: str, pcols: list[str], cols: list[str], evidence: list[str], how: str) -> None:
+        """Count it, and keep it, keep it with the reason it can't be used, or drop it."""
         ptypes = {k.lower(): v for k, v in (schemas.columns(parent) or {}).items()}
-        cols: list[str] = []
-        evidence: list[str] = []
-        joined = False
-        for pc in pcols:
-            hit = max(seen.get((parent.lower(), pc.lower()), []), key=lambda h: h[1], default=None)
-            col = mine.get((hit[0] if hit else pc).lower())
-            if col is None or col[1].lower() != str(ptypes.get(pc.lower(), "")).lower():
-                break  # no such column, or a type Unity Catalog would refuse
-            cols.append(col[0])
-            if hit:
-                evidence.append(hit[1])
-                joined = joined or not GROUPING_NAME.search(pc)
-        if len(cols) != len(pcols) or (tuple(c.lower() for c in cols), parent.lower()) in declared:
-            continue
-        if not joined:
-            # Only the names match: it takes a real key column, and not a copy of the same rows.
-            if not any(KEY_NAME.search(c) and not GROUPING_NAME.search(c) for c in pcols):
-                continue
-            # Two tables with this key (members and their addresses): which one is meant is a guess.
-            if sum(k == [c.lower() for c in pcols] for t, k in likely.items() if t != asset_id.lower()) > 1:
-                continue
-            if copies is None:
-                lin = g.collector.lineage(AssetRef.parse(asset_id), g.cfg.context.lineage_hops)
-                copies = {t.lower() for t in (*lin.upstream_tables, *lin.downstream_tables)}
-            if parent.lower() in copies:
-                continue
-            evidence.append(f"both tables have {', '.join(cols)}")
+        types = [
+            (mine[c.lower()][1], str(ptypes.get(p.lower(), ""))) for c, p in zip(cols, pcols, strict=True)
+        ]
+        if (tuple(c.lower() for c in cols), parent.lower()) in declared:
+            return
+        if any(key_evidence.family(a) != key_evidence.family(b) for a, b in types if a.lower() != b.lower()):
+            c = _other_types(cols, pcols, parent, types)
+            if how == VALUES:
+                c["by_value"] = True  # the values are in the other table, written as another type
+            out.append((parent, c, evidence, how == JOINED))
+            return
         same_key = [x.lower() for x in cols] == own_key
         if same_key and not own_clean:
-            continue  # the other direction may be the right one once this table's key is clean
+            return  # the other direction may be the right one once this table's key is clean
         c = check_foreign(g, asset_id, cols, parent, pcols)
-        if not c["rows"] or c["orphan_rows"] / c["rows"] > MAX_ORPHANS:
-            continue
-        if same_key:
+        if not c["rows"]:
+            return
+        share = c["orphan_rows"] / c["rows"]
+        if share > MAX_ORPHANS:
+            # Someone who knows the names or the queries expects this link: say why it isn't one.
+            if how == VALUES or c["orphan_rows"] == c["rows"]:
+                return
+            c["problem"] = (
+                f"{c['orphan_rows']:,} of {c['rows']:,} rows with a value in {', '.join(cols)} ({share:.0%}) have no "
+                f"match in {AssetRef.parse(parent).table}, so this isn't a safe link. Check whether rows are missing "
+                "there, or whether the values are written differently."
+            )
+        elif same_key:
             # Both keys are the same columns: point from the table whose rows are all found in the other.
             back = check_foreign(g, parent, pcols, asset_id, cols)
             if (c["orphan_rows"], c["rows"], asset_id.lower()) > (
@@ -304,9 +390,154 @@ def find_foreign(
                 back["rows"],
                 parent.lower(),
             ):
+                return
+        if any(a.lower() != b.lower() for a, b in types) and "problem" not in c:
+            c["problem"] = (
+                f"The values match, but {_typed(cols, [a for a, _ in types])} and "
+                f"{_typed(pcols, [b for _, b in types])} have different types, and Unity Catalog only links columns "
+                "of the same type. Joins still work."
+            )
+            c["joinable"] = True
+        if how == VALUES:
+            c["by_value"] = True
+        if c.get("blank_text_rows"):
+            evidence = [
+                *evidence,
+                f"{c['blank_text_rows']:,} rows hold an empty text, NULL or similar instead of a blank; not counted",
+            ]
+        if c.get("maybe_blank_rows"):
+            evidence = [
+                *evidence,
+                f"{c['maybe_blank_rows']:,} of the rows without a match hold a text such as NA, which may mean no value",
+            ]
+        out.append((parent, c, evidence, how == JOINED))
+
+    for parent, pcols in parents.items():
+        if parent.lower() == asset_id.lower():
+            continue
+        if len(pcols) == 1:  # a table can point to the same one more than once: from and to
+            for col in _joined_columns(seen.get((parent.lower(), pcols[0].lower()), [])):
+                if col[0].lower() in mine and not GROUPING_NAME.search(pcols[0]):
+                    add(parent, pcols, [mine[col[0].lower()][0]], [col[1]], JOINED)
+        if any(p.lower() == parent.lower() and joined for p, _, _, joined in out):
+            continue
+        cols: list[str] = []
+        evidence: list[str] = []
+        joined = False
+        for pc in pcols:
+            hit = max(seen.get((parent.lower(), pc.lower()), []), key=lambda h: h[1], default=None)
+            got = mine.get((hit[0] if hit else pc).lower())
+            if got is None:
+                break
+            cols.append(got[0])
+            if hit:
+                evidence.append(hit[1])
+                joined = joined or not GROUPING_NAME.search(pc)
+        if len(cols) != len(pcols):
+            continue
+        if not joined:
+            # Only the names match: it takes a real key column, and not a copy of the same rows.
+            if not any(key_name(c) and not generic_key(c) and not GROUPING_NAME.search(c) for c in pcols):
                 continue
-        out.append((parent, c, evidence, joined))
+            # Two tables with this key (members and their addresses): which one is meant is a guess.
+            if not _which(parent, pcols, asset_id, likely):
+                continue
+            if copies is None:
+                copies = _copies(g, asset_id)
+            if parent.lower() in copies:
+                continue
+            evidence.append(f"both tables have {', '.join(cols)}")
+        add(parent, pcols, cols, evidence, JOINED if joined else NAMED)
+
+    # What neither queries nor equal names showed: a name that says the other table, or only the values (D-213).
+    schema = schemas.get(asset_id)
+    if schema is None or not parents:
+        return out
+    if copies is None:
+        copies = _copies(g, asset_id)
+    ones = {
+        p: (c[0], str({k.lower(): v for k, v in (schemas.columns(p) or {}).items()}.get(c[0].lower(), "")))
+        for p, c in parents.items()
+        if len(c) == 1 and p.lower() not in copies
+    }
+    done = {(c["columns"][0].lower(), p.lower()) for p, c, _, _ in out if len(c["columns"]) == 1}
+    linked = {c["columns"][0].lower() for _, c, _, _ in out if len(c["columns"]) == 1 and "problem" not in c}
+    prof = profile_from_rows(
+        AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
+    )
+    links = key_evidence.links_by_value(g, asset_id, schema, prof, _meanings(g, asset_id), ones, done)
+    named = {x.column.lower() for x in links if x.named}
+    for x in links:
+        key = x.column.lower()
+        # Another table has this key too, even if its data doesn't allow it yet: which one is meant is a guess.
+        if (
+            x.named
+            and key == x.parent_column.lower()
+            and not _which(x.parent, [x.parent_column], asset_id, likely)
+        ):
+            continue
+        if x.named:
+            add(
+                x.parent,
+                [x.parent_column],
+                [x.column],
+                [_why_named(x)],
+                NAMED,
+            )
+            continue
+        if key in linked or key in named or own_key == [key]:
+            continue  # its link is known, or it is this table's own key
+        others = [y.parent for y in links if y.column == x.column and y.parent != x.parent]
+        why = [
+            f"{ONLY_VALUES}. The values of {x.column} are in {AssetRef.parse(x.parent).table}.{x.parent_column}"
+        ]
+        if others:
+            why.append(f"They are also in {', '.join(AssetRef.parse(o).table for o in others[:3])}")
+        add(x.parent, [x.parent_column], [x.column], why, VALUES)
     return out
+
+
+JOINED, NAMED, VALUES = "joined", "named", "values"  # what a relationship was found by
+
+
+def _why_named(x: key_evidence.Link) -> str:
+    if x.column.lower() == x.parent_column.lower():
+        return f"both tables have {x.column}, and the values match"
+    return f"{x.column} names the table {AssetRef.parse(x.parent).table}"
+
+
+def _joined_columns(hits: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    best: dict[str, tuple[str, str]] = {}
+    for col, why in hits:
+        if col.lower() not in best or why > best[col.lower()][1]:
+            best[col.lower()] = (col, why)
+    return list(best.values())
+
+
+def _copies(g: Gaia, asset_id: str) -> set[str]:
+    """Tables this one is made from or feeds: sharing rows with them links nothing."""
+    lin = g.collector.lineage(AssetRef.parse(asset_id), g.cfg.context.lineage_hops)
+    return {t.lower() for t in (*lin.upstream_tables, *lin.downstream_tables)}
+
+
+def _typed(cols: list[str], types: list[str]) -> str:
+    return ", ".join(f"{c} ({t})" for c, t in zip(cols, types, strict=True))
+
+
+def _other_types(
+    cols: list[str], pcols: list[str], parent: str, types: list[tuple[str, str]]
+) -> dict[str, Any]:
+    return {
+        "columns": cols,
+        "rows": 0,
+        "orphan_rows": 0,
+        "checked_at": items.now().isoformat(),
+        "problem": (
+            f"{_typed(cols, [a for a, _ in types])} and {AssetRef.parse(parent).table}'s "
+            f"{_typed(pcols, [b for _, b in types])} are different kinds of value, so they can't be compared as they "
+            "are. Convert one of them first."
+        ),
+    }
 
 
 # --- proposing -------------------------------------------------------------------------------------------
@@ -397,6 +628,7 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
                 if found:
                     c, why = found
                     conf = 0.4 if not _clean(c) else (0.95 if len(c["columns"]) == 1 else 0.85)
+                    conf = min(conf, VALUES_CONFIDENCE) if c.get("by_value") else conf
                     stats.primary += _propose(g, PRIMARY, aid, c, why, conf)
             after[aid]["pk"] = base[aid]
         except Exception as e:  # one table must not stop the run
@@ -411,6 +643,13 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
             try:
                 for ref, c, why, joined in find_foreign(g, aid, parents, schemas):
                     conf = (0.95 if joined else 0.8) - (0.1 if c["orphan_rows"] else 0.0)
+                    conf = (
+                        0.4
+                        if c.get("problem")
+                        else min(conf, VALUES_CONFIDENCE)
+                        if c.get("by_value")
+                        else conf
+                    )
                     stats.foreign += _propose(g, FOREIGN, aid, c, why, round(conf, 2), ref, parents[ref])
                 after[aid]["fk"] = want
             except Exception as e:

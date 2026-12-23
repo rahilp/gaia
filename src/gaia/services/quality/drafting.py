@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain import ai_lineage
-from gaia.domain.assets import AssetRef, TableSchema
+from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
 from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleFromWordsResponse, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
@@ -78,12 +78,19 @@ def _masked_params(g: Gaia, schema: TableSchema, rule: RuleSpec) -> dict[str, An
 
 
 def model_context(
-    g: Gaia, asset: AssetRef, schemas: SchemaCache, meanings: dict[str, dict[str, Any]], baseline: list[Draft]
+    g: Gaia,
+    asset: AssetRef,
+    schemas: SchemaCache,
+    meanings: dict[str, dict[str, Any]],
+    baseline: list[Draft],
+    columns: list[str] | None = None,
+    packet: ContextPacket | None = None,
 ) -> dict[str, Any]:
-    packet = build_packet(g, asset, schemas)
+    """``columns``: only these, of a table too wide for one question; the others are named."""
+    packet = packet or build_packet(g, asset, schemas)
     approved_types = {k: str(m["semantic_type"]) for k, m in meanings.items() if m["status"] in APPROVED}
     ctx = prompt_context(
-        packet, g.cfg.privacy, None, approved_types, Sensitivity(g).for_schema(packet.schema_)
+        packet, g.cfg.privacy, columns, approved_types, Sensitivity(g).for_schema(packet.schema_)
     )
     for entry in ctx["columns"]:
         m = meanings.get(entry["name"].lower())
@@ -100,7 +107,10 @@ def model_context(
     ctx["baseline_rules"] = [
         {"type": d.rule.type, "column": d.rule.column, "params": _masked_params(g, packet.schema_, d.rule)}
         for d in baseline
+        if columns is None or d.rule.column is None or d.rule.column in columns
     ]
+    if columns is not None:
+        ctx["other_columns"] = [c.name for c in packet.schema_.columns if c.name not in columns]
     return ctx
 
 
@@ -236,8 +246,12 @@ def draft_table(
     )
     stats.tables += 1
     ai: list[Draft] = []
-    if not stats.budget_exhausted:
-        ctx = model_context(g, asset, schemas, meanings, baseline)
+    by_call: dict[int, Any] = {}  # a draft's id() -> the model call that wrote it (D-132)
+    packet = build_packet(g, asset, schemas)
+    for part in _parts(schema, max(1, g.cfg.llm.max_columns_per_call)):
+        if stats.budget_exhausted:
+            break
+        ctx = model_context(g, asset, schemas, meanings, baseline, part, packet)
         prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, DQRulesResponse)
@@ -253,6 +267,7 @@ def draft_table(
                     stats.errors.append(f"{asset.asset_id}: dropped AI rule {r.id}: {err}")
                     continue
                 ai.append(Draft(r, [f"model: {r.rationale}"], "ai"))
+                by_call[id(ai[-1])] = getattr(gateway, "last_call", None)
         except BudgetExceeded as e:
             stats.budget_exhausted = True
             stats.errors.append(f"{asset.asset_id}: {e}; baseline rules only")
@@ -285,18 +300,27 @@ def draft_table(
     proposed_by = f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}" if ai else "rule:baseline"
     # baseline and AI rules are written with their own proposer
     propose(g, asset, schema, kept, proposed_by="rule:baseline", owner=owner, stats=stats)
-    if ai:
-        with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
+    calls = list({id(c): c for c in by_call.values()}.values())
+    for call in calls:
+        with ai_lineage.drafted_by(call):
             propose(
                 g,
                 asset,
                 schema,
-                ai,
+                [d for d in ai if by_call[id(d)] is call],
                 proposed_by=proposed_by,
                 owner=owner,
                 stats=stats,
                 actor_type=ActorType.AI,
             )
+
+
+def _parts(schema: TableSchema, size: int) -> list[list[str] | None]:
+    """The columns for each question to the model: all at once, or in parts for a wide table (D-214)."""
+    names = [c.name for c in schema.columns]
+    if len(names) <= size:
+        return [None]
+    return [names[i : i + size] for i in range(0, len(names), size)]
 
 
 def draft_rules(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | None = None) -> DraftStats:

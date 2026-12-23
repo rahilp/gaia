@@ -40,27 +40,47 @@ def qualify_expr(
     if clash := sqlsafe.same_named_column(tree, [c for cols in lower.values() for c in cols]):
         raise ExprError(clash)
     used: set[str] = set()
+    root = exp.Paren(this=tree)  # so a column that is the whole expression can be replaced too
     for col in list(tree.find_all(exp.Column)):
-        name = col.name.lower()
-        table = col.table.lower() if col.table else ""
-        if col.args.get("db") or col.args.get("catalog"):
-            # Every source has a short name in the FROM, so Spark doesn't read a.b.c as column c of b: it
-            # reads column b of a, or a column a, and a field inside it.
-            written = ".".join(p.name for p in col.parts)
-            raise ExprError(f"unknown column {written}: a column is written source.column")
-        if table:
-            if table not in lower or name not in lower[table]:
-                raise ExprError(f"unknown column {col.table}.{col.name}")
-            alias = table
+        # Every source has a short name in the FROM, so Spark reads a.b.c as column b of a and the field c in
+        # it, or as a column a and a field in a field. Whether the field exists is the engine's to say.
+        parts: list[Any] = list(col.parts)
+        first = parts[0].name.lower()
+        written = ".".join(p.name for p in parts)
+        if len(parts) > 1 and first in lower:
+            if parts[1].name.lower() not in lower[first]:
+                raise ExprError(f"unknown column {written}")
+            alias, name, inside = first, parts[1].name.lower(), parts[2:]
         else:
-            owners = [a for a, cols in lower.items() if name in cols]
+            owners = [a for a, cols in lower.items() if first in cols]
             if len(owners) != 1:
-                raise ExprError(f"column {col.name} is {'ambiguous' if owners else 'unknown'}; qualify it")
-            alias = owners[0]
-            col.set("table", exp.to_identifier(alias))
-        col.set("this", exp.to_identifier(lower[alias][name]))
+                if len(parts) > 1:
+                    raise ExprError(
+                        f"unknown column {written}: a column is written source.column, and a field inside it "
+                        "source.column.field"
+                    )
+                raise ExprError(f"column {written} is {'ambiguous' if owners else 'unknown'}; qualify it")
+            alias, name, inside = owners[0], first, parts[1:]
+        _replace(col, [exp.to_identifier(alias), exp.to_identifier(lower[alias][name]), *inside])
         used.add(alias)
-    return sqlsafe.render(tree), used
+    if many := next(
+        (c.name for c in tree.find_all(exp.Anonymous) if c.name.lower() in sqlsafe.MANY_ROWS), None
+    ):
+        raise ExprError(
+            f"{many.lower()}() makes several rows of one. For a row for each item of a list, choose the list under "
+            '"One row for each item in" on the target, and use its item here'
+        )
+    return sqlsafe.render(root.this), used
+
+
+def _replace(col: exp.Column, parts: list[exp.Identifier]) -> None:
+    """Write ``col`` as these parts. The parser keeps four in a column and the rest around it."""
+    names = [p.copy() for p in parts]
+    head = dict(zip(("this", "table", "db", "catalog"), reversed(names[:4]), strict=False))
+    node: exp.Expr = exp.Column(**head)
+    for p in names[4:]:
+        node = exp.Dot(this=node, expression=p)
+    col.replace(node)
 
 
 def checked(sql: str, what: str) -> str:
@@ -155,6 +175,24 @@ def join_type(j: dict[str, Any]) -> str:
     return jt
 
 
+def main_table(g: Gaia, project: Project, driving: str, sample_rows: int | None = None) -> str:
+    """What the FROM starts with: the driving table, or a sample of it, with a row per item of its list when the
+    target asks for that (D-215)."""
+    from gaia.services.mapping.listrows import list_rows, read_as_rows
+
+    base = g.engine.table_name(AssetRef.parse(driving))
+    if sample_rows:
+        base = f"(SELECT * FROM {base} LIMIT {int(sample_rows)})"
+    rows = list_rows(g, project)
+    if rows is None:
+        return base
+    if rows.asset_id.lower() != driving.lower():
+        raise ExprError(
+            f"a row for each item of {rows.path[-1]} needs {AssetRef.parse(rows.asset_id).table} as the main table"
+        )
+    return read_as_rows(base, rows)
+
+
 def from_clause(
     g: Gaia,
     project: Project,
@@ -174,9 +212,7 @@ def from_clause(
     the rows the filters keep.
     ``row_id``: also give every row of the driving table a number under this name, to count them by."""
     aliases = project.aliases()
-    base = g.engine.table_name(AssetRef.parse(driving))
-    if sample_rows:
-        base = f"(SELECT * FROM {base} LIMIT {int(sample_rows)})"
+    base = main_table(g, project, driving, sample_rows)
     if row_id:
         base = f"(SELECT *, monotonically_increasing_id() AS {row_id} FROM {base})"
     lines = [f"FROM {base} AS {aliases[driving]}"]

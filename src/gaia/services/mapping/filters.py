@@ -10,6 +10,7 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
@@ -17,9 +18,10 @@ from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
+from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.project import Project, source_meanings
-from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
-from gaia.services.masking import Sensitivity, mask_top_values, mask_value
+from gaia.services.mapping.sqlbuild import ExprError, main_table, qualify_expr
+from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values, prompt_value
 from gaia.services.profiling import _q, profile_from_rows
 
 PURPOSE = "row_filters"
@@ -77,7 +79,7 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "kind": "test_values",
                         "rows_total": total,
                         "rows_matching": n,
-                        "example": mask_value(  # stored as evidence and sent to the model (D-119)
+                        "example": prompt_value(  # stored as evidence and sent to the model (D-119)
                             None if hit["example"] is None else str(hit["example"]),
                             sensitive_column=sens.verdict(aid, col).sensitive,
                             privacy=g.cfg.privacy,
@@ -90,15 +92,21 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
 def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[str, int, int]:
     """(filter qualified with the source alias, rows in the table, rows the filter removes)."""
     alias = project.aliases()[asset_id]
-    cols = set((SchemaCache(g).columns(asset_id) or {}).keys())
+    cols = source_columns(g, project)[alias]
+    rows = list_rows(g, project)
+    # the rows the target starts from: one for each item, when it has a row for each
+    t = (
+        main_table(g, project, asset_id)
+        if rows is not None and rows.asset_id == asset_id
+        else g.engine.table_name(AssetRef.parse(asset_id))
+    )
     expanded = business_rules.expand_refs(
         g.store,
         filter_sql,
-        lambda ref: ref.split(".")[-1],
+        lambda ref: written(tuple(parts_of(ref)[3:])),
         {},
     )
     q, _ = qualify_expr(expanded, {alias: cols})
-    t = g.engine.table_name(AssetRef.parse(asset_id))
     row = g.engine.sql(
         f"SELECT COUNT(*) AS n, SUM(CASE WHEN ({q}) THEN 1 ELSE 0 END) AS kept FROM {t} AS {alias}"
     )[0]
@@ -306,7 +314,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
                 "data_type": str(typ),
                 "business_name": m.get("business_name"),
                 "description": m.get("description"),
-                "top_values": mask_top_values(
+                "top_values": prompt_top_values(
                     [v.model_dump() for v in p.top_values[:10]],
                     sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,
                     privacy=privacy,
@@ -319,6 +327,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
         "request": words[:500],
         "target": {"name": project.entity, "description": project.model.description},
         "asset_id": asset_id,
+        "hidden_values": HIDDEN_VALUES,
         "columns": cols,
         "business_rules": [
             {"rule_id": r["rule_id"], "name": r["name"], "statement": r["statement"]}

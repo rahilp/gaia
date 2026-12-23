@@ -9,9 +9,11 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
+from gaia.domain.nested import table_and_column
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
+from gaia.services.mapping.reads import row_refs
 
 ACTOR = "gaia:schema-change"
 KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -65,15 +67,14 @@ def detect(g: Gaia, project: Project) -> dict[str, Any] | None:
         return None
     hit = {(a, c.lower()) for a, d in assets.items() for c in [*d["removed"], *d["type_changed"]]}
 
-    def touches(refs: list[str]) -> bool:
-        return any((".".join(r.split(".")[:3]).lower(), r.split(".")[-1].lower()) in hit for r in refs)
+    def touches(mapping: dict[str, Any]) -> bool:
+        return any(table_and_column(r.lower()) in hit for r in row_refs(mapping, project))
 
     pid = project.project_id
     mappings = [
         str(m["mapping_id"])
         for m in g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
-        if touches(items.loads(m["source_refs_json"], []) or [])
-        or (m["transform_type"] == "unmapped" and any(d["added"] for d in assets.values()))
+        if touches(m) or (m["transform_type"] == "unmapped" and any(d["added"] for d in assets.values()))
     ]
     joins = []
     for j in g.store.select("gaia_map_joins", {"project_id": pid, "is_current": True}):

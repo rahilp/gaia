@@ -119,6 +119,7 @@ def _take(model: Any) -> None:
     ss["np_rows"] = rows_from_model(model)
     ss["np_target"] = model.target
     ss["np_desc"] = model.description or ""
+    ss["np_list"] = model.one_row_per
     ss["np_grid"] = ss.get("np_grid", 0) + 1
 
 
@@ -234,6 +235,20 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             if opts
             else "Gaia hasn't found any tables yet. Run Meanings, Find and describe first."
         )
+        lists = [x for a in sources for x in m.lists_in(a)]
+        if ss.get("np_list") and ss["np_list"] not in lists:
+            lists.append(ss["np_list"])
+        if lists:
+            st.selectbox(
+                "One row for each item in",
+                lists,
+                index=None,
+                key="np_list",
+                format_func=lambda x: ".".join(str(x).split(".")[2:]) if str(x).count(".") > 2 else str(x),
+                placeholder="No list: one row for each source row",
+                help="For a list inside a column, such as the lines of an order. The new table gets a row for each "
+                "item. A source row whose list is empty gives none.",
+            )
         slot_where = st.container()
     with st.container(key="panel_rows_np_cols"):
         slot_head = st.container()
@@ -266,6 +281,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 "purpose": str(purpose or "").strip(),
                 "existing_table": ss.get("np_existing"),
                 "audit_columns": ss.get("np_audit"),
+                "one_row_per": ss.get("np_list"),
             },
         )
         chk = check_target(yaml)

@@ -276,7 +276,7 @@ def test_sensitive_audit_settings_need_a_note_and_send_a_notice(g, admin, monkey
         ("semantics", {"group_by": "subject_area", "view_name_template": "{table}_kpis", "bi_table_map": {"Sales": "a.b.c"}}),
         ("llm", {"cost_per_1k_input": 0.002, "cost_per_1k_output": 0.01, "max_columns_per_call": 40}),
         ("publish", {"batch_size": 20, "overwrite_existing_column_comments": True}),
-        ("profile", {"max_rows": 100000, "top_k_values": 10, "exact_distinct_max_rows": 5000}),
+        ("profile", {"max_rows": 100000, "top_k_values": 10}),
         ("logs", {"level": "DEBUG", "console_level": "ERROR"}),
         ("privacy", {"data_viewer_group": "phi-readers"}),
         ("pipelines", {"quarantine_retention_days": 14, "file_drops": [{"name": "raw_x", "path": "/Volumes/a/b/c/d", "format": "json", "feeds": ["t"]}]}),
