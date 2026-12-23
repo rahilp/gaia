@@ -1,6 +1,6 @@
 """Ingestion advisor (spec 12.5): one proposed path per source, with reasons. GAIA never writes connector
 code or handles credentials: it reads Unity Catalog tables directly, lands file drops with Auto Loader, points
-other systems to ``connect`` (D-207) and flags the rest with the landing table it expects."""
+other systems to ``connect`` (D-208) and flags the rest with the landing table it expects."""
 
 from __future__ import annotations
 

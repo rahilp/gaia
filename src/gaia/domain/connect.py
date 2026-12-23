@@ -1,4 +1,4 @@
-"""What a person tells Gaia about a system to connect (D-207). Names only: there is no field for a login, and
+"""What a person tells Gaia about a system to connect (D-208). Names only: there is no field for a login, and
 text that looks like one is refused, because all of this is stored, shown and written into files."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
--- Systems to connect (D-207). Names only: no column holds a login.
+-- Systems to connect (D-208). Names only: no column holds a login.
 CREATE TABLE IF NOT EXISTS ${catalog}.${schema}.gaia_source_systems (
   system_id STRING, name STRING, system STRING, connector STRING, connection_name STRING, lands_in STRING,
   request_json STRING, landing_json STRING, files_json STRING, code_hash STRING, steps_json STRING,

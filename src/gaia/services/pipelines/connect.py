@@ -1,4 +1,4 @@
-"""Connect a new system (spec 12.5, D-207): Gaia drafts the setup of a Databricks ready-made connector, an engineer
+"""Connect a new system (spec 12.5, D-208): Gaia drafts the setup of a Databricks ready-made connector, an engineer
 approves it, the customer puts the login into a Unity Catalog connection, and then the load is created.
 
 Gaia writes no connector and never sees a login: a request has no field for one, and the connection is only ever

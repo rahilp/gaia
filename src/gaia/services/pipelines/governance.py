@@ -136,10 +136,10 @@ def quarantine_tables(
                     asset, col = ".".join(parts[:3]), parts[-1]
                     tags.update(_pii_tags(sens.tags(asset, col) or {}, honor))
                     v = sens.verdict(asset, col)
-                    if v.sensitive:
+                    if v.sensitive and not (v.unchecked and verdict.sensitive):
                         verdict = v
             if verdict.sensitive:
-                tags.setdefault(GAIA_PII_TAG, "likely")
+                tags.setdefault(GAIA_PII_TAG, "possible" if verdict.unchecked else "likely")
             if tags:
                 cols[c] = tags
         out.append(

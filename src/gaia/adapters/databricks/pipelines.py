@@ -417,7 +417,7 @@ class DatabricksPipelineOps:
             self._if_there(lambda: self.w.workspace.delete(folder, recursive=True))
         return "removed"
 
-    # -- new systems (D-207) -------------------------------------------------------------------------------
+    # -- new systems (D-208) -------------------------------------------------------------------------------
     def connection_type(self, name: str) -> str | None:
         got = self._if_there(
             lambda: self.w.api_client.do("GET", f"/api/2.1/unity-catalog/connections/{quote(name, safe='')}")

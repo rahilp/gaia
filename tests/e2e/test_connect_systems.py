@@ -1,4 +1,4 @@
-"""Connecting new systems (spec 12.5, D-207): any system, any table names, and never a login."""
+"""Connecting new systems (spec 12.5, D-208): any system, any table names, and never a login."""
 
 from __future__ import annotations
 

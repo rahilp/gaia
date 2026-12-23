@@ -248,7 +248,7 @@ ITEM_TYPES: dict[str, ItemType] = {
             "lands_in",
             "name",
             "COALESCE(rationale, '')",
-            (),  # a different setup is a new draft from the same form (D-207)
+            (),  # a different setup is a new draft from the same form (D-208)
         ),
         ItemType(
             "gov_control",

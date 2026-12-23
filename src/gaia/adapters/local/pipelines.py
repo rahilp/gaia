@@ -114,7 +114,7 @@ class LocalPipelineOps:
         self.delete(ref)
         return "removed"
 
-    # New systems (D-207). There is no real source here: the connections are a file an admin would have filled in,
+    # New systems (D-208). There is no real source here: the connections are a file an admin would have filled in,
     # and what would be created is kept to look at. No data is loaded.
     def connection_type(self, name: str) -> str | None:
         f = self.root / "connections.json"

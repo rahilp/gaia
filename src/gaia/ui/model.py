@@ -2457,7 +2457,7 @@ class AppModel:
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
 
-    # -- systems to connect (D-207) ----------------------------------------------------------------
+    # -- systems to connect (D-208) ----------------------------------------------------------------
     def can_connect(self) -> bool:
         return bool(self.roles() & {Role.ENGINEER, Role.ADMIN})
 

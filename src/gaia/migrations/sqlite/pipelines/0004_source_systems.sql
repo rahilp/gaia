@@ -1,5 +1,5 @@
 -- GENERATED from databricks/pipelines/0004_source_systems.sql by tools/gen_sqlite_migrations.py
--- Systems to connect (D-207). Names only: no column holds a login.
+-- Systems to connect (D-208). Names only: no column holds a login.
 CREATE TABLE IF NOT EXISTS gaia_source_systems (
   system_id TEXT, name TEXT, system TEXT, connector TEXT, connection_name TEXT, lands_in TEXT,
   request_json TEXT, landing_json TEXT, files_json TEXT, code_hash TEXT, steps_json TEXT,

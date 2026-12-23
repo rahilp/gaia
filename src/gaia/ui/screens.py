@@ -1484,7 +1484,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
-        if item_type == "source_system":  # changed in its own form, and reviewed again (D-207)
+        if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
             _retire(m, item_type, item_id)
             return
         change, retire = st.tabs(["Change it", "Retire it"])

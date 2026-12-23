@@ -256,7 +256,7 @@ class PipelineOps(Protocol):
         ...
 
     def deploy_ingestion(self, system_id: str, resources: dict[str, Any]) -> IngestRef:
-        """Create or update the ingestion pipelines and the job of an approved system (D-207)."""
+        """Create or update the ingestion pipelines and the job of an approved system (D-208)."""
         ...
 
     def remove_ingestion(self, ref: IngestRef, catalog: str) -> str:
