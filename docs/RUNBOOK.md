@@ -117,6 +117,13 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   audit row whose version never landed). Find the cause, then **Accept…** in Audit → Is the log intact?. To skip rows from
   before a known clean point, set Settings → Audit and logs → "Check items against the audit log from" (D-116;
   needs a note, is announced on the webhook and listed in the next check).
+- **Items changed behind the log (D-196).** `item_changed` is a notice: an item version's row no longer holds
+  what its audit rows recorded for the columns it names (a status, a formula, who reviewed it). It doesn't fail
+  the check. Either someone wrote the item table directly, or a change didn't leave its audit row. Look at the
+  item's history in Audit → Changes (filter by the item's id) and at the table's Delta history
+  (`DESCRIBE HISTORY <catalog>.<schema>.<table>`) for the write and who made it. To make the item match the
+  log again, change it in the app, so the change is reviewed and logged; don't edit the table. The notice names
+  columns and never values. Not compared: times, scores, the review note, and what the list in D-196 names.
 - **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
@@ -213,6 +220,31 @@ refused. Gaia says why in plain words wherever it refuses something.
   again.
 - **Roles given for some tables** (`roles` with a scope) now count for those tables only. Someone who used the
   audit pages or another page that covers every table through such a role needs the role without a scope.
+
+## Upgrading to typed SQL kept as typed (D-196)
+
+Deploy the new code. There is no migration.
+
+- **Generated code is written again, once.** Every generated statement changes: each `ORDER BY` that keeps one
+  row per key now ends with every column, and an expression is written in the words it was typed with. The next
+  `gaia-map-codegen` writes each project's code again and it waits for approval. Until then what is published
+  stays as it is, and a pipeline built on a mapping says "the mapping changed after its code was approved:
+  approve the new code first". A row count or a total can differ from the last run where two source rows tied
+  for a key: the old code kept either one.
+- **SQL that was stored before** is checked when it is next used, as after D-194. A text Gaia can't keep word
+  for word is refused with how it reads it ("Gaia reads it as: (a = b) IS NULL. Write it that way if that is
+  what you mean"). Change the item; it is reviewed again.
+- **A metric view** is written again on the next publish, because a formula now goes into it as typed
+  (`DATE_TRUNC('month', d)` stays lower case). Its numbers don't change, apart from a formula the old writer
+  had translated: `to_char(d, 'yyyyMMdd')` now gives `20240105`, as typed, where it gave `2024-01-05`.
+- **Items that differ from the audit log.** The nightly check now lists, as notices, every item version whose
+  row no longer holds what its audit rows recorded (`item_changed`). On the first run after the upgrade, look
+  at each one: Audit → Is the log intact? → Notices from the last check. See "Items changed behind the log"
+  above for what to do with one.
+- **`sqlglot`** is pinned to one version (`pyproject.toml`). With another version installed Gaia refuses every
+  SQL text and says why, so upgrade it only together with Gaia.
+- **A masking lookup that fails** now stops the page or the job's table with the error, instead of treating the
+  columns as not personal. Run the job again when the warehouse answers.
 
 ## Upgrading to fix suggestions (D-189)
 

@@ -171,6 +171,16 @@ the ones you trust in `gaia.yaml` (`sql.extra_functions`). A quality rule writte
 only its own table. Generated code can't be edited while you approve it: change what it is built from, and
 Gaia writes it again.
 
+**What you type is what runs.** Gaia stores and runs your SQL in the words you typed. It changes only the
+spacing, the case of keywords and function names, and a few spellings Spark reads as the same thing (`==`
+becomes `=`, `!=` becomes `<>`, `CURRENT_DATE` gets its brackets). A text it can't keep that way is refused, with
+how Gaia reads it, so you can write it that way if that is what you mean: `a = b IS NULL` is read as
+`(a = b) IS NULL`.
+
+**One row per key.** Where Gaia keeps one row among several with the same key (the newest row for a business
+key, one row of a joined table, the first system that has a value), two rows that tie are told apart by every
+other column, so the same row is kept on every run.
+
 **To review** has the same lists for everything in every module, one type at a time.
 
 ## Business rules
@@ -602,7 +612,10 @@ channel and result. For an action you can also type its name, ending with `*` fo
 `platform:*`. **CSV** and **JSON** give everything that matches, not just the page shown.
 
 **Is the log intact?** shows the last check of the log and anything it found, the seals, the daily archive, whether
-masking was ever off, and whether a legal hold is on. **Check files** re-checks one day of the archive against its
+masking was ever off, and whether a legal hold is on. **Notices from the last check** lists what the check
+reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, and an
+item whose row no longer holds what the log recorded for it (someone changed the table directly; the notice
+names the columns, never the values). **Check files** re-checks one day of the archive against its
 manifest and seal. Admins also get **Check the log now**, **Archive now** and **Accept a finding** (with a reason;
 Gaia checks again first, and the acceptance goes to the review webhook).
 
