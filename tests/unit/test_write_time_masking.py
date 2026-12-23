@@ -270,3 +270,73 @@ def test_incident_prompt_masks_accepted_values_of_sensitive_column(store) -> Non
     plain = {**rule, "column_name": "STS_CD", "params_json": json.dumps({"values": ["A", "I"]})}
     c2 = Candidate("c.s.t", "STS_CD", "r2", "fail_rate", "rule_flip", 1.0, 0.0, None, rule=plain)
     assert explain_context(g, c2)["rule"]["params"]["values"] == ["A", "I"]
+
+
+class _Unreadable:
+    """A store whose ``table`` exists and can't be read just now (the warehouse timed out)."""
+
+    def __init__(self, inner: Any, table: str) -> None:
+        self._inner, self._table = inner, table
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def select(self, table: str, *a: Any, **k: Any) -> Any:
+        if table == self._table:
+            raise TimeoutError(f"couldn't read {table}")
+        return self._inner.select(table, *a, **k)
+
+
+class _Project:
+    project_id = "p1"
+
+
+def _marked_by_a_person(store: Any) -> Any:
+    """C1 has a harmless name, no tag and no stored flag: only its approved meaning says it is personal."""
+    from slice2_fakes import proposed_meaning
+
+    m = proposed_meaning(store, asset=ASSET, col="C1")
+    row = {**m, "meaning_id": None, "status": "approved", "pii": "direct"}
+    items.add_version(store, "column_meaning", m, row, actor="o@x", actor_type="user", action="approve")
+    return _schema("C1", "C2")
+
+
+def test_a_meaning_that_cannot_be_read_stops_the_work(store) -> None:
+    """It was read as "no meaning", so the column a person marked as personal went out unmasked."""
+    from gaia.services.masking import Sensitivity
+    from gaia.services.quality.executor import _mask_samples
+
+    schema = _marked_by_a_person(store)
+    (row,) = _mask_samples(gaia(store), schema, [{"C1": "Jane", "C2": "A"}])
+    assert row == {"C1": "Aaaa", "C2": "A"}
+
+    g = gaia(_Unreadable(store, "gaia_column_meanings"))
+    with pytest.raises(TimeoutError):
+        _mask_samples(g, schema, [{"C1": "Jane", "C2": "A"}])
+    with pytest.raises(TimeoutError):
+        Sensitivity(g).for_ref(f"{ASSET}.C1")
+
+
+@pytest.mark.parametrize("table", ["gaia_profiles", "gaia_mappings"])
+def test_a_stored_flag_or_a_mapping_that_cannot_be_read_stops_the_work(store, table: str) -> None:
+    from gaia.services.masking import Sensitivity
+
+    sens = Sensitivity(gaia(_Unreadable(store, table)), describe=False)
+    with pytest.raises(TimeoutError):
+        if table == "gaia_profiles":
+            sens.verdict(ASSET, "C1")
+        else:
+            sens.target(_Project(), "C1")
+
+
+def test_a_table_that_is_not_there_yet_says_nothing() -> None:
+    """Before setup has run, or before a module is installed, its tables don't exist. That isn't a failure."""
+    from gaia.adapters.local.state import SQLiteStateStore
+    from gaia.services.masking import Sensitivity
+
+    bare = SQLiteStateStore()
+    assert not any(bare.table_exists(t) for t in ("gaia_column_meanings", "gaia_profiles", "gaia_mappings"))
+    sens = Sensitivity(gaia(bare), describe=False)
+    assert not sens.verdict(ASSET, "C1").sensitive
+    assert sens.verdict(ASSET, "SSN").sensitive  # its name still says so
+    assert not sens.target(_Project(), "C1").sensitive

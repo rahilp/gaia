@@ -73,14 +73,23 @@ class Sensitivity:
         self._stored: dict[str, dict[str, bool]] = {}
         self._schemas: dict[str, TableSchema | None] = {}
 
+    def _rows(self, table: str, where: dict[str, Any]) -> list[dict[str, Any]]:
+        """The rows that say what is sensitive. A table that isn't there says nothing: its module isn't
+        installed, or nothing was profiled yet. A table that is there and can't be read stops the work. It was
+        read as no rows before, so a column a person had marked as personal was shown, stored and sent to a
+        model as if nobody had (D-196)."""
+        try:
+            return self.g.store.select(table, where)
+        except Exception:
+            if self.g.store.table_exists(table):
+                raise
+            return []
+
     def _meaning(self, asset_id: str, column: str) -> dict[str, Any] | None:
         key = asset_id.lower()
         if key not in self._meanings:
             by_col: dict[str, dict[str, Any]] = {}
-            try:
-                rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True})
-            except Exception:
-                rows = []
+            rows = self._rows("gaia_column_meanings", {"asset_id": asset_id, "is_current": True})
             for r in rows:
                 c = str(r.get("column_name") or "").lower()
                 prev = by_col.get(c)
@@ -93,10 +102,7 @@ class Sensitivity:
         key = asset_id.lower()
         if key not in self._stored:
             flags: dict[str, bool] = {}
-            try:
-                rows = self.g.store.select("gaia_profiles", {"asset_id": asset_id})
-            except Exception:
-                rows = []
+            rows = self._rows("gaia_profiles", {"asset_id": asset_id})
             for r in rows:
                 try:
                     data = json.loads(r.get("profile_json") or "{}")
@@ -158,24 +164,14 @@ class Sensitivity:
     def target(self, project: Any, column: str) -> Verdict:
         """A target column: its own name, plus every source column its current mappings read."""
         reasons = list(classify(column, privacy=self.privacy).reasons)
-        try:
-            rows = self.g.store.select(
-                "gaia_mappings",
-                {"project_id": project.project_id, "is_current": True, "target_column": column},
-            )
-        except Exception:
-            rows = []
+        mine = {"project_id": project.project_id, "is_current": True}
+        rows = self._rows("gaia_mappings", {**mine, "target_column": column})
         if not rows:  # stores without case-insensitive matching
-            try:
-                rows = [
-                    r
-                    for r in self.g.store.select(
-                        "gaia_mappings", {"project_id": project.project_id, "is_current": True}
-                    )
-                    if str(r.get("target_column") or "").lower() == column.lower()
-                ]
-            except Exception:
-                rows = []
+            rows = [
+                r
+                for r in self._rows("gaia_mappings", mine)
+                if str(r.get("target_column") or "").lower() == column.lower()
+            ]
         for r in rows:
             try:
                 refs = json.loads(r.get("source_refs_json") or "[]") or []
