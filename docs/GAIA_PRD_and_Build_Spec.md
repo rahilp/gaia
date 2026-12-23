@@ -532,7 +532,7 @@ Given messy sources and a target model (for example a clean `customer` or `order
 
 ### 10.6 Out of scope for v1 (planned v2)
 
-dbt model output. Entity resolution (matching the same thing across sources, with key crosswalks) was planned here and is built (D-211, 10.9). Survivorship moved into v1.1 as precedence rules (10.8 #6). Incremental loads, SCD history and deletes are built by the planned Pipelines module from what the mapping records (10.8 #10).
+dbt model output. Entity resolution (matching the same thing across sources, with key crosswalks) was planned here and is built (D-211, 10.12). Survivorship moved into v1.1 as precedence rules (10.8 #6). Incremental loads, SCD history and deletes are built by the planned Pipelines module from what the mapping records (10.8 #10).
 
 ### 10.7 Acceptance criteria (Mapping)
 
@@ -608,7 +608,7 @@ In v1, transformation logic lives inside each column mapping (`transform_expr` p
 7. **Export:** the mapping document export opens in Excel with one row per target column and sheets for joins, filters, precedence and business rules.
 8. **Reconciliation:** the validation report shows row counts, amount sums by month and a sample row comparison, and blocks approval when out of tolerance.
 
-### 10.9 Match records across systems (D-211)
+### 10.12 Match records across systems (D-211)
 
 - **Any data.** No entity, column name, industry or language is assumed. A record is one distinct key in one table, so a thing can live in a master list, in transactions, or inside a struct or an array.
 - **Flow (`gaia-map-match`).** Prompt `match_things.v1` says, table by table, which columns identify what. Gaia groups the tables. For each thing in more than one table it counts shared values, and `match_plan.v1` drafts keys, shared fields and rules. Gaia checks the draft against the real schema, counts it on the data, and drops a rule whose pairs disagree on everything else.
