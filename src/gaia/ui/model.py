@@ -105,6 +105,15 @@ OTHER_WORDS = {
     "map_artifact": "table's code",
     "gov_control": "access change",
 }
+# Drafts that ask their owner something when they wait for the owner; ``question`` has the words.
+ASKS = (
+    "column_meaning",
+    "table_meaning",
+    "table_description",
+    "dq_rule",
+    "mapping",
+    "kpi_candidate",
+)
 REVIEW_STEP = {"semantics": "choose"}
 MODULE_SCREEN = {
     "core": "Column meanings",
@@ -169,27 +178,51 @@ def _n(n: int, one: str) -> str:
     return f"{n:,} {one}{'' if n == 1 else 's'}"
 
 
-def _and(words: list[str]) -> str:
-    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
-
-
-def _assigned_words(by_type: dict[str, int], groups: list[str]) -> tuple[str, str]:
-    """Home's line for what is assigned to this person: what the items are, and whose they are."""
+def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
+    """ "5 column meanings and 2 KPIs"; more than two kinds are said as drafts."""
     one = dict(w for words in REVIEW_WORDS.values() for w in words)
+    if asking:  # the question is about the column itself
+        one["column_meaning"] = "column"
     kinds: Counter[str] = Counter()
     for t, n in by_type.items():
         kinds[one.get(t) or OTHER_WORDS.get(t, "draft")] += n
-    said = _and([_n(n, w) for w, n in kinds.most_common()])
-    total = sum(by_type.values())
-    short = len(kinds) <= 2
-    title = f"{said if short else _n(total, 'draft')} need{'s' if total == 1 else ''} your answer"
-    to = (
-        f"Assigned to {_and(groups)}, a group you're in."
+    if len(kinds) > 2:
+        return _n(sum(kinds.values()), "draft")
+    return " and ".join(_n(n, w) for w, n in kinds.most_common())
+
+
+def _whose(groups: list[str]) -> str:
+    if not groups:
+        return "Assigned to you."
+    return (
+        f"Assigned to {groups[0]}, a group you're in."
         if len(groups) == 1
         else "Assigned to groups you're in."
     )
-    whose = to if groups else "Assigned to you."
-    return title, whose + ("" if short else f" {said[0].upper() + said[1:]}.")
+
+
+def question(item_type: str, row: Row) -> str:
+    """What a waiting draft asks its owner, in words. Empty for a draft that only needs a review: Home and the
+    review pages keep the two apart, "answer" for a question and "review" for the rest (D-203)."""
+    if asked := str(row.get("question_for_owner") or "").strip():
+        return asked
+    if row.get("status") != "needs_owner" or item_type not in ASKS:
+        return ""
+    if item_type == "kpi_candidate":
+        n = len(_loads(row.get("variants_json"), []) or [])
+        if n > 1:
+            return f"People calculate this in {n} ways. Which one is official?"
+        return "Is this the official way to calculate it?"
+    name = str(row.get("business_name") or "")
+    others = [
+        str(a.get("business_name") or "")
+        for a in _loads(row.get("alternatives_json"), []) or []
+        if isinstance(a, dict)
+    ]
+    other = next((x for x in others if x and x.lower() != name.lower()), "")
+    if name and other:
+        return f"Should this be called “{name}” or “{other}”?"
+    return "Is this draft right? It needs someone who knows the data."
 
 
 _WILD = re.compile(r"[*?\[\]]")
@@ -1031,7 +1064,7 @@ class AppModel:
 
     def _assigned(self, queue: list[Row]) -> dict[str, Any]:
         """The waiting items assigned to this person or to a group they are in: how many of each type, how
-        many of those Gaia is sure about, and the groups' names (empty when all are theirs alone)."""
+        many of those ask something and how many Gaia is sure about, and the groups' names (empty when all are theirs alone)."""
         me, thr = self._me(), self.g.cfg.review.bulk_approve_min_confidence
         mine = [r for r in queue if str(r.get("assigned_to") or "").lower() in me]
         own = self.actor.name.lower()
@@ -1039,6 +1072,13 @@ class AppModel:
         return {
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
+            "asks": dict(
+                Counter(
+                    str(r["item_type"])
+                    for r in mine
+                    if r["item_type"] in ASKS and r.get("status") == "needs_owner"
+                )
+            ),
             "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
             "groups": sorted({str(r["assigned_to"]) for r in mine if str(r["assigned_to"]).lower() != own}),
         }
@@ -1213,8 +1253,12 @@ class AppModel:
 
         # Said once: what is assigned to this person is left out of the module lines below (D-203)
         mine = command["assigned_to_me"]
-        if mine["total"]:
-            add(1, *_assigned_words(mine["by_type"], mine["groups"]), "Review queue", "Answer", mine=True)
+        whose = _whose(mine["groups"])
+        if mine["asks"]:
+            title = f"Gaia has {'a question' if sum(mine['asks'].values()) == 1 else 'questions'} about "
+            add(1, title + _kinds(mine["asks"], asking=True), whose, "Review queue", "Answer", mine=True)
+        if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
+            add(1, "Review " + _kinds(plain), whose, "Review queue", "Review", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]

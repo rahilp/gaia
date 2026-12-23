@@ -12,7 +12,7 @@ import streamlit as st
 
 from gaia.domain.keys import columns_of
 from gaia.ui import screens as ui
-from gaia.ui.model import AppModel
+from gaia.ui.model import AppModel, question
 
 MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
 PAGE = 8
@@ -267,9 +267,10 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             f'<div class="gaia-label">{label}</div><div class="side-text">{e(text) if text else d["body"]}</div>',
             unsafe_allow_html=True,
         )
-    if d["facts"]:
+    # the question has its own box below
+    if facts := [x for x in d["facts"] if x and not x.startswith("Question:")]:
         st.markdown(
-            '<div class="gaia-meta">' + "<br>".join(x for x in d["facts"] if x) + "</div>",
+            '<div class="gaia-meta">' + "<br>".join(facts) + "</div>",
             unsafe_allow_html=True,
         )
     why = [
@@ -281,10 +282,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         st.markdown(
             _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
         )
-    if r.get("question_for_owner"):
-        st.markdown(
-            _note(f"<b>Question</b><br>{e(str(r['question_for_owner']))}", "help"), unsafe_allow_html=True
-        )
+    if asked := question(t, r):
+        st.markdown(_note(f"<b>Question</b><br>{e(asked)}", "help"), unsafe_allow_html=True)
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
         why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""

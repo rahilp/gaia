@@ -31,7 +31,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied
 from gaia.ui import brand, redraw, shell
 from gaia.ui.layout import button_row
-from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel
+from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
     behind_apps_proxy,
     build_app_gaia,
@@ -762,7 +762,7 @@ def _home_totals(c: dict[str, Any]) -> None:
     problems = int(c.get("open_incidents") or 0)
     cells = [
         (
-            "Waiting for review",
+            "Drafts waiting",
             f"{c['pending']:,}",
             f"Gaia is sure about {c['one_click']:,}" if c["one_click"] else "to read one by one",
             "",
@@ -1211,7 +1211,9 @@ def review_queue() -> None:
     from gaia.ui.workbench import access_review, review
 
     m = _model()
-    head = _header("To review", "Gaia wrote these drafts. Approve what's right, and fix or reject the rest.")
+    head = _header(
+        "To review", "Review the drafts Gaia wrote, and answer its questions about the ones it can't settle."
+    )
     goal = _from_goal("Review queue")
     who = head.selectbox(
         "Waiting for",
@@ -1795,8 +1797,8 @@ def _item_details(
     m: AppModel, ro: bool, item_type: str, item_id: str, row: dict[str, Any], d: dict[str, Any]
 ) -> None:
     """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
-    if row.get("question_for_owner"):
-        st.warning(f"Question for the owner: {row['question_for_owner']}")
+    if asked := question(item_type, row):
+        st.warning(f"Question: {asked}")
     if row.get("rationale"):
         st.markdown(f"**Why:** {row['rationale']}")
     if d.get("values_withheld"):
@@ -3098,8 +3100,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
     who = r.get("assigned_to") or ("the table owner" if r.get("assigned_role") == "owner" else "")
     if who:
         meta.append(f"For {e(str(who))}")
-    if r.get("question_for_owner"):
-        meta.append("Question: " + e(str(r["question_for_owner"])))
+    if asked := question(str(r["item_type"]), r):
+        meta.append("Question: " + e(asked))
     if op := r.get("second_opinion"):
         words = SECOND_OPINION.get(str(op.get("verdict")), ("", ""))[0]
         if words and op.get("verdict") != "agree" and op.get("reason"):

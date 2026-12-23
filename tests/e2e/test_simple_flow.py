@@ -79,14 +79,32 @@ def test_home_says_what_is_assigned_and_counts_it_once(core) -> None:
     before = AppModel(core, ENGINEER).home()["assigned_to_me"]["total"]
     todo = lines(ENGINEER.name, ENGINEER)
     n = before + 2
-    assert todo[0]["title"] == f"{n} column meanings need your answer"
+    assert (todo[0]["title"], todo[0]["button"]) == (f"Review {n} column meanings", "Review")
     assert todo[0]["detail"] == "Assigned to you." and todo[0]["ctx"]["mine"]
-    assert next(t for t in todo if t["title"].startswith("Review"))["title"].startswith(
-        f"Review {total - n:,} "
-    )
+    assert any(t["title"].startswith(f"Review {total - n:,} ") for t in todo[1:])
 
     in_group = Actor(name="sam@crunchyfit.example", groups=[ENGINEER.name])
     assert lines(ENGINEER.name, in_group)[0]["detail"] == f"Assigned to {ENGINEER.name}, a group you're in."
+
+
+def test_home_keeps_questions_to_answer_apart_from_drafts_to_review(core) -> None:
+    """D-203: "answer" is for a draft that asks something, and its page shows the question."""
+    from gaia.ui.model import question
+
+    asked = core.store.select("gaia_column_meanings", {"is_current": True, "status": "needs_owner"})
+    assert asked and all(question("column_meaning", r) for r in asked)
+    m = AppModel(core, Actor(name="sam@crunchyfit.example", groups=[OWNER.name]))
+    line = m.needs_you({**m.command(), "modules": []})[0]
+    n = sum(1 for r in asked if r["assigned_to"] == OWNER.name)
+    assert line["title"] == f"Gaia has questions about {n} columns" and line["button"] == "Answer"
+
+    row = {"status": "needs_owner", "business_name": "Location Name"}
+    names = '[{"business_name": "Store Name", "confidence": 0.85}]'
+    assert question("column_meaning", {**row, "alternatives_json": names}) == (
+        "Should this be called “Location Name” or “Store Name”?"
+    )
+    assert "2 ways" in question("kpi_candidate", {"status": "needs_owner", "variants_json": "[{}, {}]"})
+    assert question("column_meaning", {"status": "proposed"}) == ""
 
 
 def test_a_step_says_when_a_job_runs_only_if_it_runs_by_itself(core) -> None:

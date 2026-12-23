@@ -11,7 +11,7 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
-Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. Drafts assigned to you, or to a group you're in, come on a line of their own. When it says
+Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
 "You're all caught up", there's nothing to do. Next to it you see where each module stands, and **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
