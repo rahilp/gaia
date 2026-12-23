@@ -513,6 +513,13 @@ it's in the audit log.
    (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
    review item page) certifies Gaia's recommended version under the KPI's name. If what Gaia found isn't
    a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
+   When a KPI has more than one version, **Compare the versions** helps the people who own it agree. It says each
+   version in words and who uses it: people, dashboards, reports. **Work out the results** runs every version on
+   the whole table, which uses your SQL warehouse, and shows how far each is from the most used one, over all rows
+   and for the latest full month they share. There is no currency or unit, because Gaia doesn't know it. When a
+   result can't be worked out, it says why. **Download the brief** gives the same as a page to send or print; it
+   fits one page unless the formulas are long. Seeing results and names needs the data viewer, engineer, owner or
+   admin role on the table. If a result would show a private column's values, only percentages are shown.
 3. **KPI library** step: certified KPIs and anything still waiting for you. **Add a KPI** covers one
    Gaia didn't find: say what it measures in plain words and press **Write the formula**, or write the calculation
    yourself (an aggregate such as `SUM(AMT)`). Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner. Someone

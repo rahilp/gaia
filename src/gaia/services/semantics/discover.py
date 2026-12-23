@@ -73,6 +73,10 @@ class Variant:
     sources: dict[str, int]
     examples: list[str]
     ai_calls: list[str] = field(default_factory=list)  # AI calls that translated its BI measures (D-132)
+    used_by: list[dict[str, Any]] = field(
+        default_factory=list
+    )  # who, most uses first: names, for people only
+    used_by_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def sql(self) -> str:
@@ -91,6 +95,8 @@ class Variant:
             "sources": self.sources,
             "examples": self.examples,
             "sql": self.sql,
+            "used_by": self.used_by,
+            "used_by_counts": self.used_by_counts,
             **({"translated_by_ai_calls": self.ai_calls} if self.ai_calls else {}),
         }
 
@@ -329,6 +335,31 @@ def core_tokens(name: str, cfg: Any) -> frozenset[str]:
     return frozenset(toks or tokens(name))
 
 
+_APP_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+MAX_NAMED = 10
+
+
+def _user_of(o: KPIObservation) -> tuple[str, str] | None:
+    """Who or what an observation came from: a person, an app (Databricks names it by its id), a dashboard, a BI
+    report or a metric view."""
+    if o.source == "metric_view":
+        return "metric_view", o.statement.removeprefix("metric view ")
+    name = str(o.executed_by or "").strip()
+    if not name:
+        return None
+    if o.source == "query_history":
+        return ("app" if _APP_ID.fullmatch(name) else "person"), name
+    if o.source == "dashboard":
+        return "dashboard", name.removeprefix("dashboard:")
+    return "report", name.split(":", 1)[-1]
+
+
+def used_by(obs: list[KPIObservation]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    uses = Counter(u for o in obs if (u := _user_of(o)))
+    named = [{"kind": k, "name": n, "uses": c} for (k, n), c in uses.most_common(MAX_NAMED)]
+    return named, dict(Counter(k for k, _ in uses))
+
+
 def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) -> list[Cluster]:
     cfg = g.cfg.semantics
     names = sorted({(o.base_asset, o.name.lower(), o.aggregation) for o in obs})
@@ -377,6 +408,7 @@ def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) 
         variants = []
         for i, vo in enumerate(ranked, 1):
             first = vo[0]
+            named, kinds = used_by(vo)
             variants.append(
                 Variant(
                     variant_id=f"v{i}",
@@ -387,10 +419,12 @@ def group_observations(g: Gaia, obs: list[KPIObservation], gateway: Any = None) 
                     usage_count=len(vo),
                     names=dict(Counter(o.name for o in vo).most_common()),
                     grain=dict(Counter(gr for o in vo for gr in o.grain).most_common()),
-                    users=len({o.executed_by for o in vo if o.executed_by}),
+                    users=kinds.get("person", 0),
                     sources=dict(Counter(o.source for o in vo)),
                     examples=list(dict.fromkeys(o.statement for o in vo))[:2],
                     ai_calls=sorted({o.ai_call_id for o in vo if o.ai_call_id}),
+                    used_by=named,
+                    used_by_counts=kinds,
                 )
             )
         # the KPI's name: the most used name whose words are just the core (revenue over net_revenue)
@@ -415,6 +449,10 @@ def _meanings(g: Gaia, asset: str) -> dict[str, Row]:
     return {str(r["column_name"]).lower(): r for r in rows}
 
 
+# kept with a version and never sent to the model: people's names say nothing about the KPI
+_NOT_SENT = frozenset({"translated_by_ai_calls", "used_by", "used_by_counts"})
+
+
 def model_context(g: Gaia, c: Cluster) -> dict[str, Any]:
     meanings = _meanings(g, c.base_asset)
     used: set[str] = set()
@@ -437,7 +475,7 @@ def model_context(g: Gaia, c: Cluster) -> dict[str, Any]:
         "columns": columns,
         "variants": [
             {
-                **{k: x for k, x in v.as_dict().items() if k != "translated_by_ai_calls"},
+                **{k: x for k, x in v.as_dict().items() if k not in _NOT_SENT},
                 "examples": [mask_sql_literals(e)[:300] for e in v.examples],
             }
             for v in c.variants
