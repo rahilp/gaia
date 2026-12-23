@@ -138,8 +138,8 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   output then says "N writes matched Databricks' own table maintenance". The record arrives hours after the
   write. Until 36 hours have passed, a write it doesn't list waits in the notice `platform_writer_pending`
   (Audit → Is the log intact? → Notices from the last check; one line per principal, naming the tables); after
-  that it is a `platform_unknown_writer` finding whose text says the record lists none. A person is never passed over, nor is anyone who creates, drops or
-  alters a table or changes its permissions. What to do:
+  that it is a `platform_unknown_writer` finding whose text says the record lists none. A person is never
+  passed over, nor is anyone who creates, drops or alters a table or changes its permissions. What to do:
   - *"maintenance record not readable" in the check output:* GAIA's job principal can't read the record, so
     every such write is a finding. Run the optional line in section 3 of the grant script (`GRANT USE SCHEMA,
     SELECT ON SCHEMA system.storage`; an account or metastore admin enables the `system.storage` schema), or
@@ -155,6 +155,13 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
     record to compare with, so a compaction or vacuum that predictive optimization commits under its own
     principal is reported; the finding says so. Add that principal to the allowed principals. This was not
     seen on the test workspace, where predictive optimization had only run ANALYZE, which leaves no commit.
+  - *Is this principal really Databricks' own?* Before you add a principal to the allowed list as Databricks'
+    maintenance, compare its id with the one Databricks itself names. Its billing records carry "the
+    Databricks-owned service principal that runs predictive optimization operations" (Databricks' words) in
+    `identity_metadata.run_as`: `SELECT DISTINCT identity_metadata.run_as FROM system.billing.usage WHERE
+    billing_origin_product = 'PREDICTIVE_OPTIMIZATION'`. A display name proves nothing: anyone can give a
+    service principal that name. (The query is from Databricks' documentation and was not run on the test
+    workspace.)
 - **Stuck runs.** A run still running after `audit.run_timeout_hours` is listed as a notice; cancel it on the
   Jobs screen (only that run is cancelled).
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).
