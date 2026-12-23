@@ -139,7 +139,9 @@ def use_dictionary(review: ReviewService, actor: Actor, ids: Iterable[str], text
     def do(row: Row) -> None:
         _shown(row)
         said = meanings[str(row["column_name"])]
+        # nothing of the guess stays: it was made without knowing this
         edits = {"business_name": questions.short_name(said), "description": said, "unit": None}
+        edits["semantic_type"] = "other"
         review.approve(ITEM, str(row["meaning_id"]), actor, note="from a pasted list", edits=edits)
 
     out = _each([by_column[c] for c in meanings], review, do)
@@ -163,7 +165,13 @@ def answer(
 
 def dont_know(review: ReviewService, actor: Actor, ids: Iterable[str]) -> Outcome:
     """Nothing is decided: each column gets a note, so the next person sees who was asked already."""
-    return _each(ids, review, lambda r: review.add_note(ITEM, str(r["meaning_id"]), actor, note=DONT_KNOW))
+
+    def do(row: Row) -> None:
+        if not review.may(actor, row, ITEM, "approve"):
+            raise PermissionDenied("not theirs to answer")
+        review.add_note(ITEM, str(row["meaning_id"]), actor, note=DONT_KNOW)
+
+    return _each(ids, review, do)
 
 
 def pass_on(review: ReviewService, actor: Actor, ids: Iterable[str], to: str) -> Outcome:

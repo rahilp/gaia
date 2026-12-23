@@ -248,6 +248,17 @@ def nameless(name: str) -> bool:
     return not [x for x in words(name) if x not in EMPTY_WORDS and (len(x) > 1 or not x.isascii())]
 
 
+def says_something(text: str) -> bool:
+    """At least one word that is about the data: not "description", "see above" or "TODO"."""
+    return any(
+        (len(w) > 1 or not w.isascii())
+        and not w.isdigit()
+        and w not in _NOTHING_SAID
+        and w not in EMPTY_WORDS
+        for w in words(text)
+    )
+
+
 def readable(text: str, column: str = "") -> bool:
     """A comment or an alias that adds a word a reader understands to the column's own name."""
     own, known = set(words(column)), PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS
@@ -258,7 +269,7 @@ def readable(text: str, column: str = "") -> bool:
 # What people write in a comment about the column and not about what it holds (D-212).
 _NOTHING_SAID = frozenset(
     """
-    todo unknown description comment none null nullable test tbd fixme deprecated obsolete legacy unused old new
+    see above below ditto same todo unknown description comment none null nullable test tbd fixme deprecated obsolete legacy unused old new
     do not use used see spec specification docs documentation wiki ticket jira added created updated modified
     removed renamed imported loaded generated copied migrated by etl job pipeline script source system file csv
     json xml excel varchar char string integer int bigint decimal float double boolean date timestamp type

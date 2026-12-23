@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.domain.assets import ColumnProfile
-from gaia.domain.unfamiliar import EMPTY_WORDS, ID_WORDS, words
+from gaia.domain.unfamiliar import EMPTY_WORDS, ID_WORDS, says_something, words
 
 HIDDEN, UNCLEAR, BLANK, OWN = "hidden", "unclear", "blank", "own"
 # The causes one answer can settle for several columns. What the model asked in its own words isn't one: the
@@ -348,7 +348,10 @@ def read_dictionary(text: str, columns: Iterable[str]) -> tuple[dict[str, str], 
         rest = line[m.end() :] if m else ""
         sep = _SEPARATOR.match(rest)
         meaning = rest[sep.end() :].strip().strip("|\"'").strip() if sep and sep.end() else ""
-        if col is None or not re.search(r"[^\W\d_]{2}", meaning) or col in out:
+        # "A few notes: ..." isn't about column a, nor "name of the file: ..." about column name
+        bare = sep is not None and not sep.group().strip(" ")
+        prose = bare and (len(col or "") <= 3 or ":" in meaning)
+        if col is None or prose or col in out or not says_something(meaning):
             unread += 1
             continue
         out[col] = meaning[:1000]

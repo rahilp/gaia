@@ -1034,7 +1034,8 @@ class ReviewService:
             "evidence_json": items.dumps(
                 [x for x in items.loads(row.get("evidence_json"), []) if x != given]
             ),
-            "pii": asked.get("pii"),
+            # only this question's own answer is taken back: another one may have said it is personal
+            "pii": asked.get("pii") if cause == questions.HIDDEN else row.get("pii"),
             "status": Status.NEEDS_OWNER.value,
             "assigned_role": Role.OWNER.value,
             "assigned_to": row.get("assigned_to") or asked.get("assigned_to"),

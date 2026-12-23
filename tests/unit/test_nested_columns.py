@@ -93,6 +93,11 @@ def test_the_sql_decides_between_two_sources() -> None:
     assert settle(["c.s.o.id"], ["c.s.o.NAME.other"], known) == (["c.s.o.name", "c.s.o.id"], ["c.s.o.id"])
     assert canonical(["C.S.O.NAME.Common"], known) == (["c.s.o.name.common"], [])
     assert canonical(["c.s.o.acct.ref"], {"c.s.o.`acct.ref`"}) == (["c.s.o.`acct.ref`"], [])
+    two = {"c.s.o.acct.ref", "c.s.o.`acct.ref`"}  # a field, and a column with a dot in its name: as written
+    assert canonical(["c.s.o.acct.ref", "c.s.o.`acct.ref`"], two) == (
+        ["c.s.o.acct.ref", "c.s.o.`acct.ref`"],
+        [],
+    )
     assert canonical(["c.s.o.made_up"], known) == ([], ["c.s.o.made_up"])
 
 
@@ -107,4 +112,8 @@ def test_the_place_in_a_list_is_not_personal() -> None:
     kind = "struct<lines:array<struct<sku:string>>,position:string>"
     assert is_position("c.s.o.box.lines.position", kind)
     assert not is_position("c.s.o.box.position", kind) and not is_position("c.s.o.box.lines.item.sku", kind)
+    staff = "array<struct<position:string,email:string>>"  # a job title
+    assert not is_position("c.s.o.staff.position", staff) and not is_position(
+        "c.s.o.staff.item.position", staff
+    )
     assert not is_position("c.s.o.box.lines.position", None)  # can't tell: stays as its column

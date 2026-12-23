@@ -212,7 +212,9 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
         own = 1 - (c["blank_rows"] + c["repeated_rows"]) / c["rows"] if c["rows"] else 0.0
         if own >= NEAR_KEY and best is None:
             best = c, [why.replace(" and is unique", "")]
-            if all(key_name(x) for x in cols):
+            if all(key_name(x) for x in cols) and not (
+                c["repeated_rows"] and _key_elsewhere(g, asset_id, cols)
+            ):
                 # A column named like the key, with a few blanks or repeats, is still the key: people need to hear
                 # that the data has to be fixed, not that some other column (an email) happens to be unique.
                 named = True
@@ -235,6 +237,37 @@ def find_primary(g: Gaia, asset_id: str, schema: TableSchema) -> tuple[dict[str,
             seen,
         )
     return found
+
+
+def _key_elsewhere(g: Gaia, asset_id: str, cols: list[str]) -> bool:
+    """Another table has this column with a value of its own in every row: here, where values repeat, it points
+    there (a payment's ``order_id``) and nothing has to be fixed."""
+    if len(cols) != 1:
+        return False
+    col = cols[0]
+    for name in dict.fromkeys((col, col.lower(), col.upper())):
+        for r in g.store.select("gaia_profiles", {"column_name": name}):
+            other = str(r["asset_id"])
+            prof = (
+                profile_from_rows(AssetRef.parse(other), [r]) if other.lower() != asset_id.lower() else None
+            )
+            p = prof.column(name) if prof else None
+            if p is None or p.null_count or p.distinct_count < NEAR_KEY * p.row_count:
+                continue
+            if _clean(check_primary(g, other, [name])):
+                return True
+    return False
+
+
+def _which(parent: str, key: list[str], asset_id: str, likely: dict[str, list[str]]) -> bool:
+    """``parent`` is the table a key's name means. Several tables can have the key, even if the data of one doesn't
+    allow it yet (members and their addresses): then it is the one the key is named after, or a guess."""
+    low = [c.lower() for c in key]
+    holders = [t for t, k in likely.items() if k == low and t != asset_id.lower()]
+    if len(holders) <= 1:
+        return True
+    after = [t for t in holders if any(key_evidence.named_after(c, t) for c in key)]
+    return after == [parent.lower()]
 
 
 def _first_clean(
@@ -407,7 +440,7 @@ def find_foreign(
             if not any(key_name(c) and not generic_key(c) and not GROUPING_NAME.search(c) for c in pcols):
                 continue
             # Two tables with this key (members and their addresses): which one is meant is a guess.
-            if sum(k == [c.lower() for c in pcols] for t, k in likely.items() if t != asset_id.lower()) > 1:
+            if not _which(parent, pcols, asset_id, likely):
                 continue
             if copies is None:
                 copies = _copies(g, asset_id)
@@ -437,8 +470,11 @@ def find_foreign(
     for x in links:
         key = x.column.lower()
         # Another table has this key too, even if its data doesn't allow it yet: which one is meant is a guess.
-        holders = sum(k == [key] for t, k in likely.items() if t != asset_id.lower())
-        if x.named and key == x.parent_column.lower() and holders > 1:
+        if (
+            x.named
+            and key == x.parent_column.lower()
+            and not _which(x.parent, [x.parent_column], asset_id, likely)
+        ):
             continue
         if x.named:
             add(

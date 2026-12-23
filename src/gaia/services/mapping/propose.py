@@ -331,10 +331,14 @@ def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]
     """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
     left for a person: nothing says which of the two the model meant."""
     read = val.pop("reads", None)
-    if not val.get("compiled") or not read:
+    if not val.get("compiled") or read is None:
+        return d
+    if not read:  # 'orders.memo' in quotes is a text, the same in every row
+        if d.source_refs and d.transform_type != "constant":
+            val["not_read"] = {"named": d.source_refs, "read": []}
         return d
     refs, unread = settle(d.source_refs, read, {s.ref for s in sources})
-    if unread and d.transform_type in COPIES:
+    if unread and (d.transform_type in COPIES or len(unread) == len(d.source_refs)):
         val["not_read"] = {"named": unread, "read": [r for r in refs if r not in unread]}
     return d.model_copy(update={"source_refs": refs})
 
@@ -355,7 +359,13 @@ def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[
         )
     if not val.get("compiled"):
         return None
-    if off := val.get("not_read"):
+    off = val.get("not_read")
+    if off and not off["read"]:
+        return (
+            f"The draft names {_short(off['named'])} as the source of {t.name}, but its SQL reads no column, so "
+            "every row would get the same value. Is that right?"
+        )
+    if off:
         return (
             f"The draft names {_short(off['named'])} as the source of {t.name}, but its SQL reads "
             f"{_short(off['read'])}. Which one is right?"

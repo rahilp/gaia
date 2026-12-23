@@ -299,6 +299,11 @@ def test_a_pasted_list_is_read_line_by_line_and_never_by_guessing() -> None:
     assert q.short_name("family size, as a logarithm (base e)") == "Family size"
 
 
+def test_a_line_of_prose_in_a_pasted_list_is_not_a_meaning() -> None:
+    text = "A few notes: this file comes from the 1994 survey\nlfam: see above\nname,description\nzip\tpostal code"
+    assert q.read_dictionary(text, ["a", "lfam", "name", "zip"]) == ({"zip": "postal code"}, 3)
+
+
 # -- answering -------------------------------------------------------------------------------------------------
 def test_marking_guesses_right_approves_those_and_leaves_the_rest_asked(store, rv) -> None:
     g, ab, r = (_meaning(store, c, unclear=True) for c in ("G", "AB", "R"))
@@ -320,6 +325,20 @@ def test_a_pasted_list_approves_the_columns_it_names_in_the_persons_words(store,
     assert got["description"] == "1 if the plan has an individual deductible" and got["unit"] is None
     assert got["proposed_by"] == "user:steward@x" and _audit(store, idp)[-1] == "edit_and_approve"
     assert _now(store, num)["status"] == "needs_owner"
+    assert got["semantic_type"] == "other"  # the guess's own fields don't stay beside the person's words
+
+
+def test_taking_back_one_answer_keeps_the_other(store, rv) -> None:
+    m = _meaning(store, "nota", blank="NA", hidden=True)
+    rv.answer(m["meaning_id"], OWNER, cause=q.BLANK, choice=q.NO_VALUE)
+    rv.answer(m["meaning_id"], OWNER, cause=q.HIDDEN, choice=q.PERSONAL)
+    rv.ask_again(m["meaning_id"], OWNER, cause=q.BLANK)
+    assert _now(store, m)["pii"] == "likely"
+    rv.ask_again(m["meaning_id"], OWNER, cause=q.HIDDEN)
+    assert _now(store, m)["pii"] == "none" and [p.cause for p in q.parts(_now(store, m))] == [
+        "blank",
+        "hidden",
+    ]
 
 
 def test_an_answer_about_a_blank_is_not_an_approval(store, rv) -> None:

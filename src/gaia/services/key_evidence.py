@@ -153,8 +153,11 @@ def names_agree(column: str, parent: str, parent_column: str) -> bool:
     (``MBR_ID``). ``id`` in both tables says nothing."""
     if not key_name(column) or generic_key(column):
         return False
-    if column.lower() == parent_column.lower():
-        return True
+    return column.lower() == parent_column.lower() or named_after(column, parent)
+
+
+def named_after(column: str, parent: str) -> bool:
+    """``order_id`` and the table ``orders``."""
     told = {_bare(w) for w in words(column) if w not in EMPTY_WORDS and w not in ID_WORDS}
     table = {_bare(w) for w in words(AssetRef.parse(parent).table)}
     return bool(told) and told <= table

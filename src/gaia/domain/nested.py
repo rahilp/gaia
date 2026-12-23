@@ -139,4 +139,6 @@ def is_position(ref: str, data_type: str | None) -> bool:
         return False
     for name in path[:-1]:
         data_type = dict(fields(data_type)).get(name, "")
-    return item_type(data_type) is not None
+    item = item_type(data_type)
+    # a field of the items that is called position (a job title) is data, and the two can't be told apart
+    return item is not None and "position" not in {name.lower() for name, _ in fields(item)}

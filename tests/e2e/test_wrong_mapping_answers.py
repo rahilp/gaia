@@ -84,7 +84,7 @@ def _text(name: str, kind: str = "string") -> str:
 
 
 def test_an_answer_that_contradicts_itself_or_the_data_is_a_question(g: Any) -> None:
-    names = ["city", "sku", "both", "whole", "listed", "empty", "memo", "twice"]
+    names = ["city", "sku", "both", "whole", "listed", "empty", "memo", "twice", "quoted", "cut"]
     p, got = _propose(
         g, "contradicts", [KEY, LINE, *map(_text, names)],
         [
@@ -97,15 +97,18 @@ def test_an_answer_that_contradicts_itself_or_the_data_is_a_question(g: Any) -> 
             _row("empty", "nothing", "orders.nothing"),
             _row("memo", [], None, "unmapped"),
             _row("twice", "memo", "orders.memo"), _row("twice", "id", "orders.id"),
+            _row("quoted", "memo", '"orders.memo"'),  # a text in quotes, the same in every row
+            _row("cut", "place.city", "trim(orders.memo)", "derive"),  # another column, changed on the way
         ],
     )  # fmt: skip
     line = g.cfg.review.bulk_approve_min_confidence
-    for name in [n for n in names if n != "both"]:
+    for name in names:
         assert got[name]["question_for_owner"], name
         assert got[name]["confidence"] < line and got[name]["status"] == "needs_owner", name
     assert (
         "place.city" in got["city"]["question_for_owner"] and "place.zip" in got["city"]["question_for_owner"]
     )
+    assert "every row would get the same value" in got["quoted"]["question_for_owner"]
     assert not got["order_no"]["question_for_owner"] and not got["line_no"]["question_for_owner"]
     # what the SQL reads is stored, so everything that goes by the sources sees it
     assert {f"{T}.buyer.mail", f"{T}.lines.item.who"} <= set(json.loads(got["both"]["source_refs_json"]))

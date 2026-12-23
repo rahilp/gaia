@@ -336,7 +336,9 @@ def branch_plan(
             + (f" WHERE {' AND '.join(conds)}" if conds else "")
         )[0]
         n, d = int(rep["n"] or 0), int(rep["d"] or 0)
-        if rows_of and (extra := int(rep["keyed"] or 0) - d) > 0:
+        # with the item's place in the key, what repeats is the row the list is in, delivered again
+        placed = rows_of is not None and any(rows_of.position in exprs[k] for k in keys)
+        if rows_of and not placed and (extra := int(rep["keyed"] or 0) - d) > 0:
             # not duplicates to collapse: the target was asked for a row per item, and items would be lost
             return [
                 f"grain: {extra:,} items of {'.'.join(rows_of.path)} have the same {project.entity} key as another "

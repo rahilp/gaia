@@ -109,9 +109,8 @@ def _key(ref: str) -> tuple[str, ...]:
 
 def canonical(refs: Iterable[str], known: Collection[str]) -> tuple[list[str], list[str]]:
     """(the references as Gaia writes them, those it doesn't know), whatever case and backticks the model used."""
-    index = {_key(k): k for k in known} | {
-        tuple(".".join(_key(k)).split(".")): k for k in known
-    }  # a name with a dot, written without backticks
+    # A name with a dot may be written without backticks, unless that is how a field of another column is written.
+    index = {tuple(".".join(_key(k)).split(".")): k for k in sorted(known)} | {_key(k): k for k in known}
     good, bad = [], []
     for r in refs:
         k = index.get(_key(r)) or index.get(tuple(str(r).lower().split(".")))

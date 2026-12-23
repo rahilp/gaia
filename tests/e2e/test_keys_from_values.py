@@ -25,6 +25,8 @@ def _tables() -> dict[str, pd.DataFrame]:
     clubs = rnd.sample(range(100, 9000), 60)
     makers = rnd.sample(range(1000, 90000), 50)
     n = 900
+    near = rnd.sample(range(50000, 50400), 300)
+    near[10:14] = near[100:104]
     days = pd.date_range("2024-01-01", periods=30).strftime("%Y-%m-%d")
     return {
         # no column says anything by name; the ids are scattered numbers
@@ -56,6 +58,12 @@ def _tables() -> dict[str, pd.DataFrame]:
             }
         ),
         "kalender": pd.DataFrame({"tag": days, "wort": [f"tag {i}" for i in range(30)]}),
+        # one for almost every order: order_no points to orders, and isn't a key someone has to clean up
+        "orders": pd.DataFrame({"order_no": range(50000, 50400), "week": [i % 52 for i in range(400)]}),
+        **{
+            t: pd.DataFrame({ref: [f"{ref}-{i * 7919 % 100003}" for i in range(300)], "order_no": near})
+            for t, ref in (("payments", "beleg"), ("shipments", "sendung"))
+        },
         "daily": pd.DataFrame(
             [(d, r, rnd.random()) for d in days for r in ("north", "south", "west", "east")],
             columns=["tag", "bezirk", "wert"],
@@ -95,6 +103,7 @@ def test_keys(g: Any) -> None:
     got = {r["asset_id"].split(".")[-1]: r for r in _rows(g, "primary")}
     cols = {k: json.loads(r["columns_json"]) for k, r in got.items()}
     assert cols["zz_c"] == ["_c0"] and cols["maker"] == ["id"] and cols["daily"] == ["tag", "bezirk"]
+    assert cols["payments"] == ["beleg"] and cols["shipments"] == ["sendung"]
     assert "zz_g" not in cols  # nothing identifies its rows
     for t in ("zz_c", "daily"):
         assert float(got[t]["confidence"]) <= 0.6 and "Found from the values" in got[t]["evidence_json"]
@@ -108,7 +117,8 @@ def test_links(g: Any) -> None:
     }
     fine = {k for k, r in got.items() if approval_problem(r) is None}
     assert fine == {("zz_g", "_c0", "zz_c"), ("zz_g", "_c1", "zz_c"), ("work", "makerId", "maker"),
-                    ("wide_t", "zuletzt", "zz_c")}  # fmt: skip
+                    ("wide_t", "zuletzt", "zz_c"), ("payments", "order_no", "orders"),
+                    ("shipments", "order_no", "orders")}  # fmt: skip
     # daily.tag and kalender.tag are both 30 days in a row, as any two tables with daily data are
     assert all(float(got[k]["confidence"]) <= 0.6 for k in fine if k[0] in ("zz_g", "wide_t"))
     # expected by name, not usable, and it says why
