@@ -94,7 +94,11 @@ def test_dq_run_is_deterministic_and_one_pass(qg) -> None:
     dq_runs = [r["run_id"] for r in qg.store.select("gaia_runs", {"job": "gaia-dq-run"})]
     assert len(dq_runs) == RUNS_BEFORE_INJECTION
     assert qg.store.select("gaia_llm_calls", {"run_id": dq_runs}) == []
-    assert len(qg.store.select("gaia_llm_calls")) == calls_before
+    # The monitor asks once about a failing value Gaia can't match to an accepted one, never again on later runs (D-207)
+    mon = [r["run_id"] for r in qg.store.select("gaia_runs", {"job": "gaia-dq-monitor"})]
+    asked = qg.store.select("gaia_llm_calls", {"run_id": mon})
+    assert [c["purpose"] for c in asked] == ["crosswalks"]
+    assert len(qg.store.select("gaia_llm_calls")) == calls_before + 1
     # results: every approved rule once per run, plus monitor stats
     results = qg.store.select("gaia_dq_results", {"run_id": dq_runs[-1]})
     assert len([r for r in results if not r["rule_id"].startswith("stat:")]) == len(current_rules(qg))
@@ -199,6 +203,7 @@ def test_zip_blank_injection_opens_one_incident(qg) -> None:
     assert len(proposals) == 1 and proposals[0]["status"] == "proposed"
     # the explanation call is logged against the monitor run; the next monitor doesn't reopen it
     mon = [r["run_id"] for r in qg.store.select("gaia_runs", {"job": "gaia-dq-monitor"})]
-    assert len(qg.store.select("gaia_llm_calls", {"run_id": mon})) == 1
+    explained = {"run_id": mon, "purpose": "dq_incident_explain"}
+    assert len(qg.store.select("gaia_llm_calls", explained)) == 1
     job_run(qg)
     assert job_monitor(qg).incidents == 0
