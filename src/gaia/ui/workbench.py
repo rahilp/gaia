@@ -11,6 +11,7 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain.keys import columns_of
+from gaia.services import snapshot
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -124,6 +125,11 @@ def _from_side(key: str) -> bool:
 @st.fragment
 def _list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool) -> None:
     """Picking, filtering and paging redraw only this part, from the rows already read."""
+    with snapshot.page(m.g.store, "list", key, m.actor.name):  # its own when only this part is redrawn
+        _draw_list_and_side(m, rows, key, closer)
+
+
+def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool) -> None:
     ss = st.session_state
     left, right = st.columns([2.1, 1], gap="medium")
     with left.container(key=f"panel_rows_{key}"):

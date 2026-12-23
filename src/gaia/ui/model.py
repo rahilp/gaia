@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
-from gaia.domain import audit_context
+from gaia.domain import audit_context, evidence
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
@@ -32,7 +32,7 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
 from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
-from gaia.services import access, access_log, items
+from gaia.services import access, access_log, items, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
@@ -41,6 +41,7 @@ from gaia.services.masking import Sensitivity, mask_rows, mask_top_values, mask_
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, ReviewService
+from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
 log = logging.getLogger(__name__)
@@ -941,10 +942,12 @@ def _audited_actions(cls: C) -> C:
             try:
                 if fn.__name__ in WRITE_ACTIONS and self.read_only():
                     raise self._deny(fn.__name__, "a role other than auditor", READ_ONLY_MESSAGE)
-                if audit_context.current().channel == "system":
-                    with audit_context.bind(self.audit_context(audit_context.new_id())):
-                        return fn(self, *args, **kwargs)
-                return fn(self, *args, **kwargs)
+                # An action checks what is stored now, not what the page read when it was drawn (D-204)
+                with snapshot.fresh() if fn.__name__ in WRITE_ACTIONS else contextlib.nullcontext():
+                    if audit_context.current().channel == "system":
+                        with audit_context.bind(self.audit_context(audit_context.new_id())):
+                            return fn(self, *args, **kwargs)
+                    return fn(self, *args, **kwargs)
             except PermissionError as e:
                 access.note_unaudited(self.g.store, self.actor, e, action=fn.__name__)
                 raise
@@ -1114,7 +1117,7 @@ class AppModel:
             "assigned_to_me": self._assigned(queue),
         }
         month = _month_start()
-        calls = [c for c in s.select("gaia_llm_calls") if str(c.get("called_at") or "") >= month]
+        calls = evidence.select_window(s, "gaia_llm_calls", column="called_at", since=month)
         out["ai_calls_month"] = len(calls)
         out["ai_tokens_month"] = sum(
             int(c["input_tokens"] or 0) + int(c["output_tokens"] or 0) for c in calls
@@ -1350,7 +1353,10 @@ class AppModel:
 
         if not self.can_run_jobs():
             return []
-        did = autopilot.advance(self.g, actor=self.actor.name, actor_type=ActorType.USER)
+        # One pass over what is stored now, on its own snapshot: what it writes empties that (D-204)
+        store = self.g.store
+        with snapshot.page(store, "autopilot", usual=lambda: first_reads.autopilot(self.installed())):
+            did = autopilot.advance(self.g, actor=self.actor.name, actor_type=ActorType.USER)
         return [*did["started"], *did["retried"]]
 
     def job_notes(self) -> dict[str, Any]:
