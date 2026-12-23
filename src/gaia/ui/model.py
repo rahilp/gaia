@@ -182,26 +182,27 @@ def _n(n: int, one: str) -> str:
 
 
 def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
-    """ "5 column meanings and 2 KPIs"; more than two kinds are said as drafts."""
+    """ "6 column meanings, 2 rules and 2 KPIs"; more than three kinds are said as drafts."""
     one = dict(w for words in REVIEW_WORDS.values() for w in words)
     if asking:  # the question is about the column itself
         one["column_meaning"] = "column"
     kinds: Counter[str] = Counter()
     for t, n in by_type.items():
         kinds[one.get(t) or OTHER_WORDS.get(t, "draft")] += n
-    if len(kinds) > 2:
+    if len(kinds) > 3:
         return _n(sum(kinds.values()), "draft")
-    return " and ".join(_n(n, w) for w, n in kinds.most_common())
+    said = [_n(n, w) for w, n in kinds.most_common()]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
 
 
-def _whose(groups: list[str]) -> str:
+def _whose(rows: list[Row], own: str) -> str:
+    """Who these items are assigned to, for the person ``own``: them, their groups, or some of each."""
+    groups = sorted({str(r["assigned_to"]) for r in rows if str(r["assigned_to"]).lower() != own.lower()})
     if not groups:
         return "Assigned to you."
-    return (
-        f"Assigned to {groups[0]}, a group you're in."
-        if len(groups) == 1
-        else "Assigned to groups you're in."
-    )
+    theirs = f"to {groups[0]}, a group you're in." if len(groups) == 1 else "to groups you're in."
+    alone = sum(1 for r in rows if str(r["assigned_to"]).lower() == own.lower())
+    return f"{alone} assigned to you, the rest {theirs}" if alone else f"Assigned {theirs}"
 
 
 def question(item_type: str, row: Row) -> str:
@@ -1079,23 +1080,19 @@ class AppModel:
 
     def _assigned(self, queue: list[Row]) -> dict[str, Any]:
         """The waiting items assigned to this person or to a group they are in: how many of each type, how
-        many of those ask something and how many Gaia is sure about, and the groups' names (empty when all are theirs alone)."""
+        many of those ask something and how many Gaia is sure about, and in words whose the questions and the others are."""
         me, thr = self._me(), self.g.cfg.review.bulk_approve_min_confidence
         mine = [r for r in queue if str(r.get("assigned_to") or "").lower() in me]
-        own = self.actor.name.lower()
+        own = self.actor.name
+        asks = [r for r in mine if r["item_type"] in ASKS and r.get("status") == "needs_owner"]
         sure = [r for r in mine if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
         return {
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
-            "asks": dict(
-                Counter(
-                    str(r["item_type"])
-                    for r in mine
-                    if r["item_type"] in ASKS and r.get("status") == "needs_owner"
-                )
-            ),
+            "asks": dict(Counter(str(r["item_type"]) for r in asks)),
+            "asks_whose": _whose(asks, own),
+            "others_whose": _whose([r for r in mine if r not in asks], own),
             "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
-            "groups": sorted({str(r["assigned_to"]) for r in mine if str(r["assigned_to"]).lower() != own}),
         }
 
     def can_bulk(self) -> bool:
@@ -1268,12 +1265,18 @@ class AppModel:
 
         # Said once: what is assigned to this person is left out of the module lines below (D-203)
         mine = command["assigned_to_me"]
-        whose = _whose(mine["groups"])
         if mine["asks"]:
             title = f"Gaia has {'a question' if sum(mine['asks'].values()) == 1 else 'questions'} about "
-            add(1, title + _kinds(mine["asks"], asking=True), whose, "Review queue", "Answer", mine=True)
+            add(
+                1,
+                title + _kinds(mine["asks"], asking=True),
+                mine["asks_whose"],
+                "Review queue",
+                "Answer",
+                mine=True,
+            )
         if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
-            add(1, "Review " + _kinds(plain), whose, "Review queue", "Review", mine=True)
+            add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]

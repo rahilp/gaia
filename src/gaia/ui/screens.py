@@ -921,7 +921,7 @@ def _home_numbers(c: dict[str, Any]) -> None:
     {_gauge(c["coverage"], "Meanings approved", f"{c['coverage'] * 100:.0f}%", f"{c['columns_approved']} of {c['columns']} columns", _tone(c["coverage"], 0.8, 0.4))}
     <div class="cc-inst cc-queue">
       <div class="cc-big">{c["pending"]:,}</div>
-      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} assigned to you</b></div>
+      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} assigned to you or your groups</b></div>
       <div class="cc-bars">{bars or '<div class="cc-unit2">Nothing waiting</div>'}</div>
       <div class="cc-label">Decisions</div>
     </div>

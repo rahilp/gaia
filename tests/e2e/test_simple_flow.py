@@ -87,6 +87,21 @@ def test_home_says_what_is_assigned_and_counts_it_once(core) -> None:
     assert lines(ENGINEER.name, in_group)[0]["detail"] == f"Assigned to {ENGINEER.name}, a group you're in."
 
 
+def test_home_names_each_kind_it_asks_about_and_whose_they_are() -> None:
+    """D-203: "6 columns, 2 rules and 2 KPIs", not "10 drafts"; one that is theirs alone isn't called the group's."""
+    from gaia.ui.model import _kinds, _whose
+
+    asks = {"column_meaning": 6, "dq_rule": 2, "kpi_candidate": 2}
+    assert _kinds(asks, asking=True) == "6 columns, 2 quality rules and 2 KPIs"
+    assert _kinds({"kpi_candidate": 1}, asking=True) == "1 KPI"
+    assert _kinds({**asks, "table_key": 1}) == "11 drafts"
+    group, own = {"assigned_to": "admins"}, {"assigned_to": "Sam@crunchyfit.example"}
+    me = "sam@crunchyfit.example"
+    assert _whose([own], me) == "Assigned to you."
+    assert _whose([group, group], me) == "Assigned to admins, a group you're in."
+    assert _whose([group, own], me) == "1 assigned to you, the rest to admins, a group you're in."
+
+
 def test_home_keeps_questions_to_answer_apart_from_drafts_to_review(core) -> None:
     """D-203: "answer" is for a draft that asks something, and its page shows the question."""
     from gaia.ui.model import question
