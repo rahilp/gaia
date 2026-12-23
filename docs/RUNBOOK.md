@@ -534,6 +534,10 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   session. Names are stored in lower case.
 - Deploy every module bundle together with the app: the app passes `requested_by` and `correlation_id` to each
   job, and a job deployed before D-112 doesn't define them (the app then starts it without them).
+- Whether a job is queued or running comes from the Databricks Jobs API (`runs/list`, active runs only; no compute), read
+  at most every 4 seconds for the whole app. The app sees only jobs it has permission on. If the call fails, the app
+  goes by `gaia_runs`, which has no queued runs. Starting a job that is queued or running is refused (D-202); a
+  publish or apply after an approval uses the queued run, or queues one more behind a running one.
 - Cancel on the Jobs screen stops only that run's Databricks run. A record without one (CLI runs, older records)
   is only marked cancelled: stop the run under Jobs & Pipelines. "Requested by" on a job run comes from job
   parameters; the nightly check confirms it against the app or CLI action (`run_requester_unconfirmed`). A run

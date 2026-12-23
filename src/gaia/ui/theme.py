@@ -430,6 +430,8 @@ CSS = f"""
     .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
     [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
     .rowjob {{ grid-template-columns: 1fr !important; gap: 4px !important; }}
+    [class*="st-key-jobline_"] {{ flex-wrap: wrap !important; }}
+    [class*="st-key-jobline_"] > :first-child {{ flex: 1 1 100% !important; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-audit_since) {{ flex-wrap: wrap; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-audit_since) > [data-testid="stColumn"] {{ flex: 1 1 45% !important; min-width: 45% !important; }}
   }}
@@ -753,6 +755,11 @@ def review_css() -> str:
   .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
   .rowjob {{ display: grid; grid-template-columns: 1fr 170px; gap: 16px; align-items: center; font-size: 13px; color: {MUTED}; }}
+  [class*="st-key-jobline_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-jobline_"] > :first-child {{ min-width: 0; flex: 1 1 0 !important; }}
+  [class*="st-key-jobline_"] > :last-child {{ flex: none !important; }}
+  .rowjob.wide {{ grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.1fr); align-items: start; }}
+  .rowjob.wide > div > .gaia-chip {{ margin-bottom: 4px; }}
   .rowjob b {{ display: block; font-size: 14px; font-weight: 600; color: {INK}; }}
   [class*="st-key-prow_on_"] {{ background: {SELECTED}; }}
   /* a plain table inside a panel; wide ones scroll there */

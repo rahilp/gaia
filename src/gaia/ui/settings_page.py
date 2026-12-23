@@ -14,7 +14,7 @@ import streamlit as st
 from gaia.domain.enums import Role
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
-from gaia.ui import redraw
+from gaia.ui import job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
@@ -1355,8 +1355,15 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 cell.markdown(head)
         for r in jobs:
             values[r["job"]] = _schedule_row(r, now[r["job"]], zone, grid)
-    options = list(dict.fromkeys([zone, *ui.TIMEZONES]))
+    for r in jobs:
+        if r["module_on"] and values[r["job"]]["paused"] and (why := NEEDED.get(r["job"])):
+            st.warning(f"**{r['label']}** is off. {why}")
+    here = job_status.zone().key
+    options = list(dict.fromkeys([zone, here, *ui.TIMEZONES]))
     picked = st.selectbox("Time zone", options, 0, key="sch_tz", accept_new_options=True, width=300)
+    if here != picked:
+        meta(f"The times under At are in this time zone. The next runs are shown in yours, {e(here)}.")
+    _also_starts(m)
     changed = {}
     for r in jobs:
         job = r["job"]
@@ -1397,6 +1404,35 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         )
 
 
+# What is lost while one of these is off
+NEEDED = {
+    "gaia-core-audit-verify": "Nobody is told if someone changes the audit log.",
+    "gaia-core-audit-archive": "New audit records are kept only in the audit log, with no second copy.",
+}
+
+
+def _also_starts(m: AppModel) -> None:
+    """What Gaia starts without a clock: after the step before it, or after a person's decision."""
+    rows = [
+        (j.label, *job_status.STARTS_WHEN[j.job])
+        for j in m.runnable_jobs()
+        if j.job in job_status.STARTS_WHEN
+    ]
+    if not rows:
+        return
+    on = m.g.cfg.autopilot.enabled
+    with st.container(key="panel_set_sched_when"):
+        title("Also starts by itself")
+        for label, when, auto in rows:
+            off = auto and not on
+            st.markdown(
+                f'<div class="swname">{e(label)}</div><div class="gaia-meta">{e(when)}'
+                + (". Off while “Start the next step when it's ready” is off" if off else "")
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+
+
 GENIE_SCHEMAS = {
     "auto": "One space, and one per schema when it gets too big",
     "always": "One space, and always one per schema",
@@ -1427,6 +1463,10 @@ def _schedule_row(r: dict[str, Any], now: dict[str, Any], zone: str, grid: list[
             under = f"Off while {MODULES[r['module']][0]} is off"
         elif r["deployed"] is None:
             under = "Not deployed yet"
+        elif due := sched.next_run(now):
+            under = f"Next {job_status.clock(due)}"
+            if now["timezone"] != zone:
+                under += f". Set in {now['timezone']} time"
         elif now["timezone"] != zone:
             under = f"In {now['timezone']} time"
         c[0].markdown(

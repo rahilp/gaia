@@ -1,0 +1,181 @@
+"""D-202: where a job stands, and that nobody starts one twice."""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from gaia.services import items, job_state, schedules
+from gaia.services.job_state import DONE, FAILED, NEVER, QUEUED, RUNNING
+
+NOW = datetime(2026, 12, 23, 11, 0, tzinfo=UTC)
+
+
+class Runtime:
+    def __init__(self) -> None:
+        self.active: list[dict[str, Any]] | None = []
+        self.status: dict[str, dict[str, Any]] = {}
+
+    def active_runs(self) -> list[dict[str, Any]] | None:
+        return self.active
+
+    def run_status(self, run_id: str) -> dict[str, Any]:
+        return self.status.get(run_id, {})
+
+
+@pytest.fixture()
+def g(store):
+    cfg = SimpleNamespace(audit=SimpleNamespace(run_timeout_hours=24))
+    return SimpleNamespace(runtime=Runtime(), store=store, extras={}, cfg=cfg)
+
+
+def run(job: str, state: str = "running", run_id: str = "1", **params: str) -> dict[str, Any]:
+    return {
+        "job_id": None,
+        "name": job,
+        "run_id": run_id,
+        "state": state,
+        "params": params,
+        "started_at": NOW,
+        "scheduled": False,
+    }
+
+
+def record(g: Any, job: str, status: str, at: datetime, rid: str = "r1", pid: str = "") -> None:
+    g.store.insert(
+        "gaia_runs",
+        [
+            {
+                "run_id": rid,
+                "job": job,
+                "module": "core",
+                "status": status,
+                "started_at": at,
+                "ended_at": None if status == "running" else at,
+                "platform_run_id": pid,
+            }
+        ],
+    )
+
+
+def test_never_queued_running_then_how_it_ended(g) -> None:
+    job = "gaia-dq-run"
+    assert job_state.state(g, job, fresh=True).state == NEVER
+    record(g, job, "succeeded", items.now() - timedelta(hours=1))
+    assert job_state.state(g, job, fresh=True).state == DONE
+    g.runtime.active = [run(job, "queued", requested_by="a@x.example")]
+    s = job_state.state(g, job, fresh=True)
+    assert (s.state, s.busy, s.by) == (QUEUED, True, "a@x.example")
+    g.runtime.active = [run(job, "queued", "2"), run(job, "running", "1")]
+    assert job_state.state(g, job, fresh=True).run_id == "1"  # the one that runs, not the one behind it
+
+
+def test_a_start_shows_at_once_and_until_gaia_has_its_own_record(g) -> None:
+    job = "gaia-dq-run"
+    record(g, job, "succeeded", items.now() - timedelta(hours=1))
+    job_state.note_start(g, job, "77", None, "a@x.example")
+    assert job_state.state(g, job).state == QUEUED  # not the old run
+    g.runtime.status["77"] = {"state": "failed", "detail": "no cluster"}
+    s = job_state.state(g, job, fresh=True)
+    assert (s.state, s.detail) == (FAILED, "no cluster")
+    record(g, job, "running", items.now(), rid="r2")
+    assert job_state.state(g, job, fresh=True).state == RUNNING
+
+
+def test_one_project_doesnt_get_in_the_way_of_another(g) -> None:
+    job = "gaia-map-propose"
+    g.runtime.active = [run(job, project="a")]
+    assert job_state.state(g, job, {"project": "a"}, fresh=True).busy
+    assert not job_state.state(g, job, {"project": "b"}).busy
+    assert job_state.state(g, job).busy  # asked for all of them
+
+
+def test_a_job_that_runs_as_part_of_another(g) -> None:
+    g.runtime.active = [run("gaia-core-discover")]
+    assert job_state.state(g, "gaia-core-infer-meanings", fresh=True).through == "gaia-core-discover"
+
+
+def test_other_peoples_jobs_dont_count(g) -> None:
+    g.runtime.active = [run("nightly-load")]
+    assert job_state.active(g, fresh=True) == []
+
+
+def test_waiting_pages_dont_read_the_warehouse(g, monkeypatch) -> None:
+    g.runtime.active = [run("gaia-dq-run")]
+    monkeypatch.setattr(g.store, "select", lambda *a, **k: pytest.fail("read the warehouse"))
+    before = job_state.signature(g, {"gaia-dq-run": None})
+    g.runtime.active = []
+    job_state.forget(g)
+    assert job_state.signature(g, {"gaia-dq-run": None}) != before
+
+
+def test_many_at_once_match_one_by_one(g) -> None:
+    record(g, "gaia-dq-run", "succeeded", items.now() - timedelta(hours=2), "r1")
+    record(g, "gaia-core-publish", "failed", items.now() - timedelta(hours=1), "r2")
+    jobs = ["gaia-dq-run", "gaia-core-publish", "gaia-dq-draft"]
+    assert job_state.states(g, jobs) == {j: job_state.state(g, j) for j in jobs}
+
+
+def test_a_run_covers_what_it_was_asked_for() -> None:
+    assert job_state.covers({}, {"asset": "a"})
+    assert job_state.covers({"asset": "a"}, {"asset": "a"})
+    assert not job_state.covers({"asset": "a"}, {})
+    assert not job_state.covers({"asset": "a"}, {"asset": "b"})
+
+
+@pytest.mark.parametrize(
+    ("cron", "zone", "due"),
+    [
+        ("0 30 2 * * ?", "UTC", datetime(2026, 12, 24, 2, 30, tzinfo=UTC)),
+        ("0 0 12 * * ?", "UTC", datetime(2026, 12, 23, 12, 0, tzinfo=UTC)),
+        ("0 0 5 ? * MON", "UTC", datetime(2026, 12, 28, 5, 0, tzinfo=UTC)),
+        ("0 0 7 * * ?", "America/New_York", datetime(2026, 12, 23, 12, 0, tzinfo=UTC)),
+    ],
+)
+def test_next_run(cron: str, zone: str, due: datetime) -> None:
+    s = {"cron": cron, "timezone": zone, "paused": False}
+    at = schedules.next_run(s, NOW)
+    assert at is not None and at.astimezone(UTC) == due
+    assert schedules.next_run({**s, "paused": True}, NOW) is None
+
+
+def test_next_run_of_a_custom_expression_isnt_guessed() -> None:
+    assert schedules.next_run({"cron": "0 0 5 1 * ?", "timezone": "UTC"}, NOW) is None
+
+
+# Work in the app itself -------------------------------------------------------------------------------------
+def test_work_outlives_its_page(monkeypatch) -> None:
+    from gaia.ui import desk
+
+    monkeypatch.setattr(desk, "QUICK", 0.01)
+    monkeypatch.setattr(
+        desk, "st", SimpleNamespace(session_state={"_at": "Business rules"}, rerun=lambda: None)
+    )
+    m = SimpleNamespace(g=SimpleNamespace(extras={}), actor=SimpleNamespace(name="a@x.example"))
+    other = SimpleNamespace(g=m.g, actor=SimpleNamespace(name="b@x.example"))
+    go, ran = threading.Event(), []
+
+    def work(report: Any) -> str:
+        ran.append(1)
+        go.wait(5)
+        return "three rules"
+
+    desk.start(m, "rules", "Drafting", work)
+    desk.start(m, "rules", "Drafting", work)  # pressed again
+    assert desk.going(m, "rules") and not desk.mine(other)
+    go.set()
+    for _ in range(200):
+        if not desk.going(m, "rules"):
+            break
+        time.sleep(0.01)
+    assert ran == [1]
+    got: list[Any] = []
+    desk.show(m, "rules", got.append)
+    desk.show(m, "rules", got.append)
+    assert got == ["three rules"]  # given to the page once
+    assert desk.result(m, "rules") == "three rules"

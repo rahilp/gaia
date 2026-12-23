@@ -556,8 +556,17 @@ Good to know:
 
 ## Running jobs
 
-The **Jobs** page starts any Gaia job now. You rarely need it. Admins also see **Check the log now** and **Archive now** on the Audit page. Jobs
-also run on their own (times in UTC, as installed; an admin changes them in **Settings → Schedules**):
+The **Jobs** page shows everything Gaia does in one place. **Queued and running now** is at the top. Under it, each
+job says whether it runs by itself and when it's next, how its last run went, and what waits for you. You rarely
+need to start one. While a job is queued or running its button is off, here and on every other page, and the page says why,
+so nobody starts it twice.
+
+You can leave a page after pressing a button. Gaia keeps going, and the page shows how it went when you come back.
+That's also true for drafting inside a page and for approving many at once. If the app restarts in the middle of
+those two, what was saved stays saved and you ask for the rest again.
+
+Admins also see **Check the log now** and **Archive now** on the Audit page. These jobs run on a schedule (times in
+UTC, as installed; an admin changes them in **Settings → Schedules**):
 
 | Job | When |
 |---|---|
@@ -571,9 +580,11 @@ also run on their own (times in UTC, as installed; an admin changes them in **Se
 | Check who can see data (Governance) | Every day at 04:30 |
 | Apply approved access changes (Governance) | Right after an approval |
 
-Recent runs and their status are listed under the buttons and on Home. A job that fails shows its error
-there. **Running now** lists jobs in progress; engineers and admins can **Cancel** one. Work it already saved
-stays, and running it again finishes the rest. Cancel also clears a job left showing as running after it
+Others start after the step before them, or after a decision. **Settings → Schedules** lists those under **Also starts
+by itself**.
+
+A job that fails shows why. Engineers and admins can **Cancel** a run that is queued or running. Work it already
+saved stays, and running it again finishes the rest. Cancel also clears a job left showing as running after it
 died.
 
 The **Tables** page can re-run meanings for one table (**Redo approved meanings too** replaces approved ones),
@@ -593,7 +604,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 |---|---|
 | **Tables** | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
 | **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping; Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
-| **Schedules** | When each Gaia job runs, its time zone, and pausing one. Saving starts a small job that applies it. |
+| **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |
 | **Roles** | Who is an admin, engineer, business owner, security approver, auditor or viewer, and for which tables. |
 | **Business owners** | Business domains: their tables, the accountable owner, and the stewards who decide for them. Saving moves waiting decisions to the new stewards. |

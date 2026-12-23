@@ -199,6 +199,9 @@ class LocalRuntime:
         self.secret_writes: list[tuple[str, str]] = []  # (scope, key) of each write, never the value
         self.schedules: dict[str, dict[str, Any]] = {}  # job -> deployed schedule (tests set these)
         self.schedule_writes: list[tuple[str, dict[str, Any]]] = []
+        self.active: list[dict[str, Any]] | None = (
+            None  # queued and running runs; None: can't tell (tests set it)
+        )
         self.schedule_error: Exception | None = None  # tests: refuse schedule changes
 
     def current_principal(self) -> str:
@@ -241,6 +244,10 @@ class LocalRuntime:
         self.triggered.append((job_name, params))
         self.lineage.append({**audit_context.job_parameters(), **(params or {})})
         return f"local-{len(self.triggered)}"
+
+    def active_runs(self) -> list[dict[str, Any]] | None:
+        """Locally nothing runs a triggered job: GAIA's own run records give the state."""
+        return None if self.active is None else [dict(r) for r in self.active]
 
     def cancel_job(self, job_name: str) -> int | None:
         """Locally jobs run in the caller's process; there is nothing to stop."""

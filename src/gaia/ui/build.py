@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
-from gaia.ui import redraw
+from gaia.ui import desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
 from gaia.ui.model import DONE, PUBLISH_JOB, WAITING, AppModel
 from gaia.ui.steps import (
-    _went_wrong,
     genie_card,
     in_catalog,
     job_and_numbers,
@@ -124,6 +122,17 @@ def _take(model: Any) -> None:
     ss["np_grid"] = ss.get("np_grid", 0) + 1
 
 
+def _take_draft(got: tuple[Any, Any, list[str], str]) -> None:
+    """AI's draft, with what it was drafted from: leaving the page empties the fields."""
+    model, call_id, sources, goal = got
+    _take(model)
+    ss = st.session_state
+    ss["np_ai_call"] = call_id
+    for k, v in (("np_sources", sources), ("np_goal", goal)):
+        if not ss.get(k):
+            ss[k] = v
+
+
 def _from_table(m: AppModel) -> None:
     from gaia.ui.target_form import check_target
 
@@ -183,6 +192,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}],
     )
     ss.setdefault("np_grid", 0)
+    # before the fields are drawn: a drawn field can't be filled in
+    desk.show(m, "draft_target", _take_draft)
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_np_need"):
         title("The table you need")
@@ -260,14 +271,19 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         chk = check_target(yaml)
         with slot_head:
             head = panel_head("np_cols", f"{len(named)} column{'' if len(named) == 1 else 's'}")
-        if (
-            sources
-            and head.button("Draft the columns with AI", key="np_ai", icon=":material/auto_awesome:")
-            and (model := ui._guard(m.draft_target, list(sources), str(purpose or name or ""))) is not None
+        if sources and head.button(
+            "Draft the columns with AI",
+            key="np_ai",
+            icon=":material/auto_awesome:",
+            disabled=desk.going(m, "draft_target"),
         ):
-            _take(model)
-            ss["np_ai_call"] = getattr(m, "last_draft_call_id", None)
-            st.rerun()
+            use, goal = list(sources), str(purpose or name or "")
+            desk.start(
+                m,
+                "draft_target",
+                ui.BUSY["draft_target"],
+                lambda _: (m.draft_target(use, goal), getattr(m, "last_draft_call_id", None), use, goal),
+            )
         with st.container(key="pad_small_np_issues"):
             if target.strip() or named:
                 with slot_target:
@@ -386,7 +402,9 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
             "Gaia matches each column you need to a source column, using the approved meanings and real values. "
             "It also works out the joins."
         )
-        live = state["state"] in ("queued", "running")
+        params: job_status.Params = {"project": pid}
+        now = job_status.state(m, "gaia-map-propose", params)
+        live = state["state"] in ("queued", "running") or now.busy
         row = st.container(horizontal=True, vertical_alignment="center", key="jobrow_propose")
         if (
             m.can_run_jobs()
@@ -415,8 +433,9 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         elif state["state"] == "failed" and state.get("detail"):
             with st.expander("What went wrong"):
                 st.code(ui._err(str(state["detail"])), language=None, wrap_lines=True)
-        if live:
-            _watch(lambda: m.propose_status(pid)["state"], state["state"])
+        if now.busy:
+            job_status.busy_note(now)
+        job_status.watch(m, {"gaia-map-propose": params})
         st.markdown(
             '<div class="panel-foot"><span>Anything you already approved stays as it is.</span>'
             "<span>Runs when you press the button</span></div>",
@@ -437,18 +456,6 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
             if every
             else [],
         )
-
-
-def _watch(now: Callable[[], Any], was: Any) -> None:
-    """Look again every few seconds and draw the page when what's watched changed."""
-
-    @st.fragment(run_every=6)
-    def look() -> None:
-        if now() != was:
-            refresh()
-        meta("Gaia is working on it. This page updates by itself.")
-
-    look()
 
 
 CHECKS = [
@@ -505,33 +512,29 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         title("Checks before anyone builds it")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if not art or k in checks)
         if m.can_run_jobs():
-            before = (m.last_run("gaia-map-codegen") or {}).get("run_id")
-            if st.button("Generate and check", key="map_generate", type="primary", width="stretch"):
-                run = ui._guard(m.generate_code, pid)
-                if run:
-                    st.session_state["code_after"] = {"id": before}
-                else:
-                    st.warning(
-                        "Couldn't start it. The job isn't deployed, or the app isn't allowed to run it."
-                    )
-            asked = st.session_state.get("code_after")
-            if asked is not None:
-                last = m.last_run("gaia-map-codegen") or {}
-                if last.get("run_id") == asked["id"] or last.get("status") == "running":
-                    _watch(lambda: _run_state(m, "gaia-map-codegen"), _run_state(m, "gaia-map-codegen"))
-                else:
-                    st.session_state.pop("code_after")
-            _went_wrong(m.last_run("gaia-map-codegen"))
+            job, params = "gaia-map-codegen", {"project": pid}
+            if (
+                job_status.button(
+                    m,
+                    job,
+                    "Generate and check",
+                    key="map_generate",
+                    params=params,
+                    type="primary",
+                    width="stretch",
+                )
+                and (run := ui._guard(m.generate_code, pid)) is not None
+            ):
+                job_status.started(run, "generating and checking the code")
+            now = job_status.line(m, job, params=params)
+            job_status.busy_note(now)
+            job_status.went_wrong(m, now)
+            job_status.watch(m, {job: params})
             why = (m.last_stats("gaia-map-codegen").get("waiting") or {}).get(str(m.project(pid)["name"]))
             if why and not art and not waiting:
                 for x in why:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
-
-
-def _run_state(m: AppModel, job: str) -> tuple[Any, Any]:
-    rows = m.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
-    return (rows[0]["run_id"], rows[0]["status"]) if rows else (None, None)
 
 
 def _checked(c: dict[str, Any] | None) -> str:
@@ -1096,6 +1099,14 @@ def _by_hand(m: AppModel) -> None:
     if not tables or m.read_only():
         text("An engineer or the table's owner adds one Gaia didn't find.")
         return
+
+    def take(got: tuple[str, str, str, dict[str, Any]]) -> None:
+        named, table_, words_, draft = got
+        ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
+        ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
+        ss["nkpi_dims"], ss["nkpi_open"] = draft["dimensions"], table_
+
+    desk.show(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
     asset = st.selectbox("Table", tables, format_func=ui._short, key="nkpi_asset")
     words = st.text_area(
@@ -1106,13 +1117,13 @@ def _by_hand(m: AppModel) -> None:
     )
     opened = ss.get("nkpi_open") == asset
     row = st.container(horizontal=True)
-    if row.button("Draft it", key="nkpi_draft", disabled=not (name.strip() and words.strip())):
-        with st.spinner("Writing the formula and trying it on the table…"):
-            got = ui._guard(m.draft_kpi, name, asset, words)
-        if got is not None:
-            ss["nkpi_sql"], ss["nkpi_def"] = got["expression_sql"], got["definition"]
-            ss["nkpi_dims"], ss["nkpi_open"] = got["dimensions"], asset
-            st.rerun()
+    if row.button(
+        "Draft it",
+        key="nkpi_draft",
+        disabled=not (name.strip() and words.strip()) or desk.going(m, "draft_kpi"),
+    ):
+        says = "Writing the formula and trying it on the table…"
+        desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, asset, words)))
     if not opened:
         if row.button("Write the formula", key="nkpi_manual", type="tertiary"):
             ss["nkpi_open"] = asset

@@ -9,6 +9,7 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.ui import desk
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -190,20 +191,28 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
 
 
 def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
+    from gaia.ui import job_status
+
+    job_status.watch(
+        m, {j: None for j in ("gaia-core-infer-meanings", *(["gaia-dq-run"] if quality else []))}
+    )
     with act.popover("Describe again"):
         st.markdown("Gaia reads this table again and drafts what's missing or changed.")
         again = st.checkbox("Redo approved meanings too", key=f"redo_{aid}")
         if (
-            st.button("Describe again", key=f"rerun_{aid}", type="primary")
-            and ui._guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again) is not None
+            job_status.button(
+                m, "gaia-core-infer-meanings", "Describe again", key=f"rerun_{aid}", type="primary"
+            )
+            and (run := ui._guard(m.run_for_table, "gaia-core-infer-meanings", aid, force=again)) is not None
         ):
-            st.success("Started. It takes a few minutes.")
+            job_status.started(run, "describing the table again")
+        job_status.busy_note(job_status.state(m, "gaia-core-infer-meanings"))
     if (
         quality
-        and act.button("Check quality", key=f"check_{aid}")
-        and ui._guard(m.run_for_table, "gaia-dq-run", aid) is not None
+        and job_status.button(m, "gaia-dq-run", "Check quality", key=f"check_{aid}", where=act)
+        and (run := ui._guard(m.run_for_table, "gaia-dq-run", aid)) is not None
     ):
-        st.toast("Started. The score here changes when it finishes.", icon=":material/check_circle:")
+        job_status.started(run, "checking quality")
 
 
 def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
@@ -279,58 +288,14 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
 
 
 # Jobs -------------------------------------------------------------------------------------------------------
-def jobs() -> None:
-    m = ui._model()
-    ui._header("Jobs", "Gaia runs these on its own schedule. Start one here if you can't wait.")
-    goal = ui._from_goal("Run")
-    if goal.get("job"):
-        name = ui.JOB_TITLES.get(str(goal["job"]), str(goal["job"]))
-        st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
-    left, right = st.columns([2, 1], gap="medium")
-    with left:
-        ui._running(m)
-        if m.can_run_jobs():
-            _job_groups(m, str(goal.get("job") or ""))
-        else:
-            st.info("Engineers and admins start Gaia's jobs. They also run on their own schedule.")
-    with right:
-        _recent(m)
-
-
-def _times(m: AppModel) -> dict[str, str]:
+def _plans(m: AppModel) -> dict[str, dict[str, Any] | None]:
+    """Every scheduled job's schedule, kept for a while: reading them asks the platform job by job."""
     ss = st.session_state
-    at, got = ss.get("_job_times") or (0.0, None)
+    at, got = ss.get("_job_plans") or (0.0, None)
     if got is None or time.monotonic() - at > TIMES_SECONDS:
-        got = m.job_times()
-        ss["_job_times"] = (time.monotonic(), got)
+        got = m.job_plans()
+        ss["_job_plans"] = (time.monotonic(), got)
     return dict(got)
-
-
-def _job_groups(m: AppModel, want: str) -> None:
-    names = {**ui.MODULE_LABEL, "core": "Meanings"}
-    todo = [j for j in m.runnable_jobs() if not j.per_pipeline]
-    times = _times(m)
-    for mod in dict.fromkeys(j.module for j in todo):
-        with st.container(key=f"panel_rows_jobs_{mod}"):
-            panel_head(f"jobs_{mod}", names.get(mod, mod))
-            for j in (j for j in todo if j.module == mod):
-                on = "on_" if j.job == want else ""
-                with st.container(
-                    key=f"prow_{on}job_{j.job}",
-                    horizontal=True,
-                    vertical_alignment="center",
-                    horizontal_alignment="distribute",
-                ):
-                    st.markdown(
-                        f'<div class="rowjob"><div><b>{e(j.label)}</b><span>{e(j.what)}</span></div>'
-                        f"<div>{e(times.get(j.job, 'By hand'))}</div></div>",
-                        unsafe_allow_html=True,
-                        width="stretch",
-                    )
-                    if st.container(key=f"small_job_{j.job}", width="content").button(
-                        "Run now", key=f"run_{j.job}"
-                    ):
-                        ui._start(m, j.job, j.label)
 
 
 RUN_CHIP = {
@@ -349,10 +314,19 @@ def took(r: dict[str, Any]) -> str:
     if pd.isna(a) or pd.isna(b) or b < a:
         return ""
     s = int((b - a).total_seconds())
-    return f"took {s} s" if s < 90 else f"took {round(s / 60)} min" if s < 5400 else f"took {s / 3600:.1f} h"
+    return (
+        f"took {s}\u00a0s"
+        if s < 90
+        else f"took {round(s / 60)}\u00a0min"
+        if s < 5400
+        else f"took {s / 3600:.1f}\u00a0h"
+    )
 
 
 def _recent(m: AppModel) -> None:
+    from gaia.services.job_state import when
+    from gaia.ui import job_status
+
     ss = st.session_state
     rows = m.recent_runs()
     with st.container(key="panel_rows_recent"):
@@ -364,7 +338,7 @@ def _recent(m: AppModel) -> None:
         n = len(rows) if ss.get("runs_all") else 8
         for i, r in enumerate(rows[:n]):
             word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
-            line = ", ".join(x for x in (ui._near(r.get("started_at")), took(r)) if x)
+            line = ", ".join(x for x in (job_status.clock(when(r.get("started_at"))), took(r)) if x)
             with st.container(key=f"prow_run_{i}"):
                 st.markdown(
                     f'<div class="rowq"><div><b>{e(ui.JOB_TITLES.get(str(r["job"]), str(r["job"])))}</b>'
@@ -557,15 +531,20 @@ def rules() -> None:
         st.info("Your goal is pasted below under Draft rules. Say where it came from, then draft.")
     every, edit = m.business_rules(), m.can_edit_rules()
     if edit:
+        busy = desk.going(m, "business_rules")
         if head.button(
-            "Find in query history", key="br_hist", help="Conditions people write again and again"
+            "Find in query history",
+            key="br_hist",
+            help="Conditions people write again and again",
+            disabled=busy,
         ):
-            with st.spinner("Looking for logic that repeats in your queries…"):
-                res = ui._guard(m.draft_business_rules, "query_history")
-            if res is not None:
-                ui._draft_result(res)
+            says = "Looking for logic that repeats in your queries…"
+            desk.start(m, "business_rules", says, lambda _: m.draft_business_rules("query_history"))
         if head.button("Write a rule", key="br_write"):
             _write_rule_dialog(m)
+        desk.show(m, "business_rules")
+        if (res := desk.result(m, "business_rules")) is not None:
+            ui._draft_result(res)
     with st.container(key="panel_rows_rules"):
         tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'}")
         show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
@@ -646,7 +625,12 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             label_visibility="collapsed",
         )
         with st.container(horizontal=True, vertical_alignment="center"):
-            go = st.button("Draft rules", type="primary", key="br_draft", disabled=not text.strip())
+            go = st.button(
+                "Draft rules",
+                type="primary",
+                key="br_draft",
+                disabled=not text.strip() or desk.going(m, "business_rules"),
+            )
             kind = st.radio(
                 "What is it?",
                 ["existing_code", "workshop_notes"],
@@ -657,7 +641,10 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             )
         if go:
             same = text.strip() == str(goal.get("text") or "")[:2000].strip()
-            with st.spinner("Reading it…"):
-                res = ui._guard(m.draft_business_rules, kind, text, goal.get("origin_ref") if same else None)
-            if res is not None:
-                ui._draft_result(res)
+            ref = goal.get("origin_ref") if same else None
+            desk.start(
+                m,
+                "business_rules",
+                "Reading it and drafting rules…",
+                lambda _: m.draft_business_rules(kind, text, ref),
+            )
