@@ -233,6 +233,9 @@ def test_keys_links_and_mappings_say_what_rests_on_a_column(store) -> None:
     assert qs.points_to(store) == {("cat.crm.u", "t_id"): T}
     store.update("gaia_table_keys", {"checks_json": '{"problem": "too many rows"}'}, {"key_id": "k2"})
     assert qs.points_to(store) == {}
+    checks = '{"problem": "text against number", "by_value": true}'  # not usable as it is, but found there
+    store.update("gaia_table_keys", {"checks_json": checks}, {"key_id": "k2"})
+    assert qs.points_to(store) == {("cat.crm.u", "t_id"): T}
 
 
 # -- what the data settles by itself ---------------------------------------------------------------------------

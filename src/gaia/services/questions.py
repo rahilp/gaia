@@ -77,8 +77,8 @@ def points_to(store: StateStore) -> dict[tuple[str, str], str]:
         checks = items.loads(k.get("checks_json"), {}) or {}
         if k.get("status") in (Status.REJECTED.value, Status.RETIRED.value) or len(cols) != 1:
             continue
-        if checks.get("problem") and not checks.get("joinable"):
-            continue  # shown to people as a link that can't be used
+        if checks.get("problem") and not checks.get("joinable") and not checks.get("by_value"):
+            continue  # shown to people as a link that can't be used, and the values weren't found there
         out[str(k["asset_id"]).lower(), str(cols[0]).lower()] = str(k.get("ref_asset") or "")
     return out
 

@@ -328,7 +328,10 @@ def find_foreign(
         if (tuple(c.lower() for c in cols), parent.lower()) in declared:
             return
         if any(key_evidence.family(a) != key_evidence.family(b) for a, b in types if a.lower() != b.lower()):
-            out.append((parent, _other_types(cols, pcols, parent, types), evidence, how == JOINED))
+            c = _other_types(cols, pcols, parent, types)
+            if how == VALUES:
+                c["by_value"] = True  # the values are in the other table, written as another type
+            out.append((parent, c, evidence, how == JOINED))
             return
         same_key = [x.lower() for x in cols] == own_key
         if same_key and not own_clean:
