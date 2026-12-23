@@ -172,7 +172,7 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   schema is marked dev, every table GAIA is set to read, has read or has written is the demo's, no legal hold is on
   and no audit evidence is kept outside GAIA's schema. If it fails while clearing the demo, fix the cause and start it
   again. While it replaces GAIA's own tables, the app says the demo is being reset, follows the job and opens by itself when
-  it is done (D-201). If the job fails there, that page says why and gives admins **Continue the reset**. The audit log is cleared; the new one opens with the request and a
+  it is done (D-205). If the job fails there, that page says why and gives admins **Continue the reset**. The audit log is cleared; the new one opens with the request and a
   `demo_reset` row (who, when, rows in the old log, its last seal, what was left alone).
 - **Demo prep (dev only, D-153).** `make demo-prep-dev` (job `gaia-demo-prep`) and `gaia demo-prep` script
   DEMO_SCRIPT 2.3 and 2.4. They refuse unless `confirm=prep-demo`, GAIA's schema is marked dev, the demo catalog
