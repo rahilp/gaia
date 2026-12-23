@@ -6,12 +6,14 @@ import datetime as dt
 import html
 import json
 from collections.abc import Callable, Iterable
+from functools import partial
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
 from gaia.domain.enums import Role
+from gaia.services import module_setup
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
 from gaia.ui import job_status, redraw
@@ -759,7 +761,11 @@ MODULES = {
         "Changes who can see tables, after security approves. Needs the Manage permission.",
     ),
 }
-BUSY_STATES = {"queued", "running"}
+BUSY_STATES = {*module_setup.BUSY, module_setup.WAITING}
+NOT_ON = {
+    "blocked": "Not turned on, because {0} couldn't be set up. Turn on {0} first.",
+    "not_started": "{0} is ready, but this didn't start. Turn it on again.",
+}
 
 
 def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -777,9 +783,15 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             busy = run.get("state") in BUSY_STATES
             line = says
             if busy:
-                line += " · Being turned " + ("on" if run["action"] == "install" else "off") + " now"
+                line += " · " + (
+                    f"Turns on when {MODULES[run['after']][0]} is ready"
+                    if run["state"] == module_setup.WAITING
+                    else "Being turned " + ("on" if run["action"] == "install" else "off") + " now"
+                )
             elif mod in on:
                 line += f" · version {rows[mod].get('version')}"
+            elif run.get("state") in NOT_ON:
+                line += " · " + NOT_ON[run["state"]].format(MODULES[run["after"]][0])
 
             def update(mod: str = mod) -> None:
                 if mod in pending and st.button("Apply update", key=f"upd_{mod}"):
@@ -817,12 +829,17 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             return False
         first = {"mapping": 0, "pipelines": 1}  # Pipelines builds on Mapping
         order = sorted(todo, key=lambda t: first.get(t[0], 2) * (1 if t[1] == "install" else -1))
-        fine = True
+        fine, done = True, []
         for mod, action, purge, confirm, why in order:
-            if ui._guard(m.module_action, mod, action, purge, confirm, why or note) is None:
+            said = partial(_module_said, mod, action)
+            out = ui._guard(m.module_action, mod, action, purge, confirm, why or note, _said=said)
+            if out is None:
                 fine = False
             else:
+                done.append(said(out))
                 _forget(f"mod_{mod}", f"conf_{mod}", f"purge_{mod}", f"why_{mod}")
+        for words in done if fine else []:  # the page is drawn again, so its own messages don't stay
+            st.toast(words, icon=":material/check_circle:")
         return fine
 
     save_bar(
@@ -832,6 +849,16 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         also=bool(todo),
         then=carry_out,
     )
+
+
+def _module_said(mod: str, action: str, out: Any) -> str:
+    """What happened to one module, by its name: several can change in one save."""
+    label = MODULES[mod][0]
+    if action != "install":
+        return f"{label} is being turned off."
+    if out == module_setup.WAITING:
+        return f"{label} turns on by itself when {MODULES[module_setup.NEEDS[mod]][0]} is ready."
+    return f"{label} is being turned on."
 
 
 def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:

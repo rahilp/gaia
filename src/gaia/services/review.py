@@ -11,7 +11,7 @@ from typing import Any
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, keys, matching
 from gaia.domain.config import Domain
-from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import access, business_rules, items, separation, sqlread, sqlsafe
@@ -68,6 +68,37 @@ SQL_REFS: dict[str, tuple[str, ...]] = {"mapping": sqlsafe.MAPPING_REFS, "map_fi
 
 # What the app says after a save that was not an approval, because the person changed a KPI's formula (D-198).
 FORMULA_WAITS = "Saved. Because you changed the formula, someone else has to approve it."
+
+
+PERSONAL_UNANSWERED = (
+    "Say whether this column is personal first. Gaia couldn't tell, so it keeps the values hidden until someone "
+    "answers."
+)
+
+
+def asks_if_personal(item_type: str, row: Row) -> bool:
+    """The draft still asks whether its column is personal, and approving it as it stands would say it isn't
+    and show the values (D-216)."""
+    from gaia.services.meanings import HIDDEN_QUESTION
+
+    return (
+        item_type == "column_meaning"
+        and str(row.get("pii") or "none").lower() == "none"
+        and HIDDEN_QUESTION in str(row.get("question_for_owner") or "")
+    )
+
+
+def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
+    """What approving with an answer changes: the question is gone and the evidence says who answered it."""
+    from gaia.services.meanings import HIDDEN_QUESTION
+
+    left = str(row.get("question_for_owner") or "").replace(HIDDEN_QUESTION, "").strip()
+    said = "isn't" if str(edits["pii"]).lower() == "none" else "is"
+    evidence = items.loads(row.get("evidence_json"), []) or []
+    return {
+        "question_for_owner": left or None,
+        "evidence_json": items.dumps([*evidence, f"{actor.name} said this {said} personal data"]),
+    }
 
 
 def same_formula(a: Any, b: Any) -> bool:
@@ -357,6 +388,9 @@ class ReviewService:
                 from gaia.services.mapping.joins import typed_edits
 
                 edits = typed_edits(row, edits)
+        asked = asks_if_personal(item_type, row)
+        if asked and str((edits or {}).get("pii") or "").lower() not in set(PII):
+            raise ValueError(PERSONAL_UNANSWERED)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
         if item_type == "map_join":
@@ -391,6 +425,8 @@ class ReviewService:
         if edits:
             new = {k: v for k, v in row.items()}
             new.update(edits)
+            if asked:
+                new.update(_personal_answered(row, edits, actor))
             new.update(stamp)
             new.update(
                 status=Status.APPROVED.value,
@@ -479,6 +515,8 @@ class ReviewService:
             raise ValueError(f"{item_type} {item_id} isn't waiting for an engineer")
         if opinion.get("verdict") != so.AGREE or opinion.get("draft_hash") != so.draft_hash(row):
             raise ValueError("the second opinion isn't an agreement with this draft")
+        if asks_if_personal(item_type, row):
+            raise ValueError(PERSONAL_UNANSWERED)
         business_rules.check_usable(self.store, item_type, row)
         note = (
             f"{so.AUTO_NOTE}: Gaia was {float(row.get('confidence') or 0):.0%} sure and a second "
@@ -1018,6 +1056,9 @@ class ReviewService:
             return
         if float(row["confidence"] or 0) < self.bulk_min_confidence:
             res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
+            return
+        if asks_if_personal(item_type, row):
+            res.skipped[iid] = "someone has to say whether this column is personal"
             return
         if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
             from gaia.services import second_opinion as so

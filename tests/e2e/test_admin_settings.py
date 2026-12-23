@@ -559,3 +559,17 @@ def test_scope_picker_ticks_a_schema_and_saves_it(app_env) -> None:
     assert not at.exception, at.exception
     assert f"gaia_demo.crm.{first}" in _live().cfg.scope.include
     assert "gaia_demo.crm.*" not in _live().cfg.scope.include
+
+
+def test_mapping_and_pipelines_can_be_turned_on_in_one_save(app_env, monkeypatch) -> None:
+    at = _settings_app(app_env, "modules")
+    calls = _spy(monkeypatch, "trigger_job")
+    monkeypatch.setattr(type(_live().runtime), "run_status", lambda self, rid: {"state": "running"})
+    at.toggle(key="mod_pipelines").set_value(True).run()
+    at.toggle(key="mod_mapping").set_value(True).run()
+    at.button(key="save_modules").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert [c[0] for c in calls] == ["gaia-mapping-setup"]
+    assert at.toggle(key="mod_pipelines_busy").disabled
+    assert any("Turns on when Mapping is ready" in x.value for x in at.markdown)
