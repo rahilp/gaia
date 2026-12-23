@@ -103,6 +103,28 @@ class MatchPlan(BaseModel):
 
 
 # --- what the model answers -------------------------------------------------------------------------------
+# Customers run Gaia on whatever model their workspace has, so a near miss in the shape of an answer is read for
+# what it says. Whether it is true is checked on the data (services.matching).
+_KINDS = {
+    "id": "id", "identifier": "id", "key": "id", "code": "id", "number_or_code": "id", "uuid": "id", "integer": "number",
+    "name": "name", "email": "email", "e-mail": "email", "phone": "phone", "telephone": "phone", "date": "date",
+    "datetime": "date", "timestamp": "date", "number": "number", "amount": "number", "decimal": "number",
+}  # fmt: skip
+
+
+def _texts(v: Any) -> list[str]:
+    """A list of texts, from a list, one text or nothing."""
+    if isinstance(v, str):
+        return [v] if v.strip() else []
+    if isinstance(v, dict):  # {"column": "x"}
+        v = list(v.values())
+    return [str(x) for x in v if isinstance(x, str | int) and str(x).strip()] if isinstance(v, list) else []
+
+
+def _dicts(v: Any) -> list[dict[str, Any]]:
+    return [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, dict)]
+
+
 class Tracks(BaseModel):
     """The columns of a table that say which one of some thing a row is about, and what that thing is."""
 
@@ -110,16 +132,36 @@ class Tracks(BaseModel):
     thing: str
     one_row_each: bool = False  # the table is that system's own list of them
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        return {**v, "columns": _texts(v.get("columns"))} if isinstance(v, dict) else v
+
 
 class TableTracks(BaseModel):
     table: str
     system: str = ""
     tracks: list[Tracks] = Field(default_factory=list)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        tracks = [x for x in _dicts(v.get("tracks")) if isinstance(x.get("thing"), str)]
+        return {**v, "system": str(v.get("system") or ""), "tracks": tracks}
+
 
 class Thing(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str = ""
     description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return {"name": v}
+        return {k: str(v.get(k) or "") for k in ("name", "description")} if isinstance(v, dict) else v
 
 
 class MatchThingsResponse(BaseModel):
@@ -127,7 +169,7 @@ class MatchThingsResponse(BaseModel):
     puts together the ones that track the same thing."""
 
     KEEP_VALID: ClassVar[str] = "tables"
-    tables: list[TableTracks] = Field(default_factory=list)
+    tables: list[TableTracks]
     things: list[Thing] = Field(default_factory=list)
 
 
@@ -135,17 +177,81 @@ class DraftColumns(BaseModel):
     table: str
     columns: list[str]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        return {**v, "columns": _texts(v.get("columns", v.get("column")))} if isinstance(v, dict) else v
+
 
 class DraftField(BaseModel):
     name: str
     kind: Kind = "text"
     columns: list[DraftColumns]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        cols = v.get("columns")
+        if isinstance(cols, dict):  # {"table": ["column"]}
+            cols = [{"table": t, "columns": c} for t, c in cols.items()]
+        cols = [x for x in _dicts(cols) if isinstance(x.get("table"), str)]
+        return {**v, "kind": _KINDS.get(str(v.get("kind")).strip().lower(), "text"), "columns": cols}
+
 
 class DraftSource(BaseModel):
     table: str
     system: str = ""
-    key_columns: list[str] = Field(min_length=1, max_length=4)
+    # asked for, but an answer without it still counts: Gaia then takes the key from the data
+    key_columns: list[str] = Field(json_schema_extra={"minItems": 1, "maxItems": 4})
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        return {**v, "system": str(v.get("system") or ""), "key_columns": _texts(v.get("key_columns"))[:4]}
+
+
+class DraftPart(BaseModel):
+    field: str
+    how: Compare = "exact"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return {"field": v}
+        if isinstance(v, dict):
+            return {
+                **v,
+                "how": "similar" if str(v.get("how")).lower().startswith(("sim", "fuz")) else "exact",
+            }
+        return v
+
+
+class DraftRule(BaseModel):
+    parts: list[DraftPart]
+    outcome: Outcome = "ask"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        parts = v.get("parts")
+        parts = parts if isinstance(parts, list) else [parts]
+        parts = [
+            x
+            for x in parts
+            if isinstance(x, str) or (isinstance(x, dict) and isinstance(x.get("field"), str))
+        ]
+        return {
+            **v,
+            "parts": parts,
+            "outcome": "same" if str(v.get("outcome")).strip().lower() == "same" else "ask",
+        }
 
 
 class MatchPlanResponse(BaseModel):
@@ -153,17 +259,31 @@ class MatchPlanResponse(BaseModel):
 
     sources: list[DraftSource]
     fields: list[DraftField]
-    rules: list[MatchRule]
-    confidence: float = Field(ge=0.0, le=1.0)
+    rules: list[DraftRule]
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     evidence: list[str] = Field(default_factory=list)
     question_for_owner: str | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def _short(cls, v: Any) -> Any:
-        if isinstance(v, dict) and isinstance(v.get("evidence"), list):
-            v = {**v, "evidence": [str(e)[:300] for e in v["evidence"][:6]]}
-        return v
+    def _read(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        try:
+            sure = float(v.get("confidence", 0.5))
+        except (TypeError, ValueError):
+            sure = 0.5
+        ask = v.get("question_for_owner")
+        out = {
+            **v,
+            "confidence": min(1.0, max(0.0, sure / 100 if sure > 1 else sure)),
+            "evidence": [x[:300] for x in _texts(v.get("evidence"))[:6]],
+            "question_for_owner": ask.strip()[:500] or None if isinstance(ask, str) else None,
+        }
+        for part, need in (("sources", "table"), ("fields", "name"), ("rules", "parts")):
+            if part in v:  # one that is missing altogether is worth asking for again
+                out[part] = [x for x in _dicts(v[part]) if x.get(need)]
+        return out
 
 
 # --- why a plan can't be approved -------------------------------------------------------------------------

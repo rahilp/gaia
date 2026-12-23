@@ -56,6 +56,53 @@
       "title": "DraftField",
       "type": "object"
     },
+    "DraftPart": {
+      "properties": {
+        "field": {
+          "title": "Field",
+          "type": "string"
+        },
+        "how": {
+          "default": "exact",
+          "enum": [
+            "exact",
+            "similar"
+          ],
+          "title": "How",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "DraftPart",
+      "type": "object"
+    },
+    "DraftRule": {
+      "properties": {
+        "outcome": {
+          "default": "ask",
+          "enum": [
+            "same",
+            "ask"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/DraftPart"
+          },
+          "title": "Parts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "title": "DraftRule",
+      "type": "object"
+    },
     "DraftSource": {
       "properties": {
         "key_columns": {
@@ -83,60 +130,12 @@
       ],
       "title": "DraftSource",
       "type": "object"
-    },
-    "MatchRule": {
-      "properties": {
-        "outcome": {
-          "default": "ask",
-          "enum": [
-            "same",
-            "ask"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "parts": {
-          "items": {
-            "$ref": "#/$defs/RulePart"
-          },
-          "maxItems": 4,
-          "minItems": 1,
-          "title": "Parts",
-          "type": "array"
-        }
-      },
-      "required": [
-        "parts"
-      ],
-      "title": "MatchRule",
-      "type": "object"
-    },
-    "RulePart": {
-      "properties": {
-        "field": {
-          "title": "Field",
-          "type": "string"
-        },
-        "how": {
-          "default": "exact",
-          "enum": [
-            "exact",
-            "similar"
-          ],
-          "title": "How",
-          "type": "string"
-        }
-      },
-      "required": [
-        "field"
-      ],
-      "title": "RulePart",
-      "type": "object"
     }
   },
   "description": "Output of prompt ``match_plan.v1``.",
   "properties": {
     "confidence": {
+      "default": 0.5,
       "maximum": 1.0,
       "minimum": 0.0,
       "title": "Confidence",
@@ -170,7 +169,7 @@
     },
     "rules": {
       "items": {
-        "$ref": "#/$defs/MatchRule"
+        "$ref": "#/$defs/DraftRule"
       },
       "title": "Rules",
       "type": "array"
@@ -186,8 +185,7 @@
   "required": [
     "sources",
     "fields",
-    "rules",
-    "confidence"
+    "rules"
   ],
   "title": "MatchPlanResponse",
   "type": "object"

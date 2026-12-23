@@ -4,6 +4,7 @@ approve, and the pairs only a person can decide."""
 from __future__ import annotations
 
 import html
+from types import SimpleNamespace
 from typing import Any
 
 import streamlit as st
@@ -127,15 +128,21 @@ def _sets(m: AppModel, sets: list[dict[str, Any]]) -> None:
 
 def _rest(m: AppModel, seen: dict[str, Any]) -> None:
     things = seen["things"]
+    if n := len(seen["silent"]):
+        names = ", ".join(ui._short(a) for a in seen["silent"][:5]) + (" and others" if n > 5 else "")
+        meta(
+            f"Gaia got no answer from the AI model about {n} table{'' if n == 1 else 's'} ({e(names)}). "
+            "Look now asks again, or name what they list under <b>Did Gaia miss something?</b>"
+        )
     if not things:
-        if seen["looked"] and not seen["sets"]:
+        if seen["looked"] and not seen["silent"] and not seen["sets"]:
             meta(
                 "Gaia looked and found nothing that more than one table lists. It looks again when tables change."
             )
         return
     with st.expander(f"Nothing to match, or not drafted yet ({len(things)})"):
         for t in things:
-            left, right = st.columns([5, 1], vertical_alignment="center")
+            left, right, hand = st.columns([5, 1, 1.3], vertical_alignment="center")
             tables = ", ".join(ui._short(x["table"]) for x in t["tables"])
             left.markdown(
                 f"**{ui.md_plain(t['name'])}** · {ui.md_plain(t['reason'] or '')}  \n:gray[{ui.md_plain(tables)}]"
@@ -145,6 +152,15 @@ def _rest(m: AppModel, seen: dict[str, Any]) -> None:
                 label = "Draft rules" if t["outcome"] in (LATER, FAILED) else "Try again"
                 if right.button(label, key=f"mdraft_{t['thing_id']}"):
                     _run_for(m, str(t["thing_id"]), f"Draft rules for {t['name']}")
+            mine = len(t["tables"]) > 1 and not m.read_only()
+            if (
+                mine
+                and m.may_decide_match([x["table"] for x in t["tables"]])
+                and hand.button("Write the rules", key=f"mhand_{t['thing_id']}", help="If you know better.")
+                and (sid := ui._guard(m.start_match_by_hand, str(t["thing_id"]))) is not None
+            ):
+                st.session_state["match_set"] = sid
+                st.rerun()
 
 
 def _missed(m: AppModel, tables: list[str]) -> None:
@@ -184,6 +200,8 @@ def _detail(m: AppModel, s: dict[str, Any]) -> None:
                 ("Unclear, for a person to decide", s["open"], "pair"),
             ]
         )
+    if s["news"]:
+        st.info(str(s["news"]), icon=":material/table_view:")
     left, side = st.columns([2, 1], gap="medium")
     with side.container(key="panel_side"):
         _decision(m, s, ro)
@@ -227,6 +245,8 @@ def _decision(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         if problem:
             st.warning(problem, icon=":material/warning:")
         elif target:
+            for w in checks.get("warnings") or []:
+                st.warning(str(w), icon=":material/help:")
             text(
                 f"<b>Are these the right rules for telling when two records are the same?</b> {e(_result(s))}"
             )
@@ -305,6 +325,8 @@ def _rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     counted = {str(r["rule"]): r for r in checks.get("rules") or []}
     with st.container(key="panel_match_rules"):
         title("When are two records the same?")
+        if not plan.rules:
+            text("No rules yet. Say below what two records have in common when they are the same.")
         for r in plan.rules:
             c = counted.get(r.label(), {})
             found = (
@@ -337,7 +359,7 @@ def _rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             unsafe_allow_html=True,
         )  # fmt: skip
         if not ro and s["may"]:
-            with st.expander("Change the rules or columns"):
+            with st.expander("Change the rules or columns", expanded=not plan.rules):
                 _editor(m, row, plan, sid)
 
 
@@ -346,7 +368,15 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
     new: dict[str, Any] = {"sources": [], "fields": [], "rules": []}
     st.markdown("**Columns that tell records apart, in each table**")
     options: dict[str, list[str]] = {}
-    for i, x in enumerate(plan.sources):
+    used = {x.asset for x in plan.sources}
+    others = [a for a in m.match_tables() if a not in used]
+    more = (
+        st.multiselect("Add a table", others, format_func=ui._short, key=f"{key}_more", placeholder="None")
+        if others
+        else []
+    )
+    sources: list[Any] = [*plan.sources, *(SimpleNamespace(asset=a, system="", key=[]) for a in more)]
+    for i, x in enumerate(sources):
         options[x.asset] = list(dict.fromkeys([*x.key, *m.match_columns(x.asset)]))
         a, b, c = st.columns([1.2, 2, 0.6], vertical_alignment="bottom")
         system = a.text_input(
@@ -368,7 +398,7 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
                 format_func=lambda k: KINDS[k], key=f"{key}_fk{i}",
             )  # fmt: skip
             cols_by = {}
-            for col, x in zip(st.columns(min(3, len(plan.sources))) * len(plan.sources), plan.sources, strict=False):  # fmt: skip
+            for col, x in zip(st.columns(min(3, len(sources))) * len(sources), sources, strict=False):  # fmt: skip
                 was = (f.columns.get(x.asset) if f else None) or []
                 got = col.multiselect(
                     ui._short(x.asset), list(dict.fromkeys([*was, *options[x.asset]])), was,

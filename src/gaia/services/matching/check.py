@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,7 +14,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.matching.paths import BadPath
-from gaia.services.matching.sql import STRONG, Limits, Matcher
+from gaia.services.matching.sql import STRONG, Limits, Matcher, running
 
 ROUNDS = (3, 6, 12)  # what is longer than this is rare, and is finished outside the database
 AGREE_SAMPLE = 5000
@@ -169,7 +169,40 @@ def agreement(plan: MatchPlan, rule: MatchRule, verdicts: Sequence[Sequence[str]
     other = [j for j, f in enumerate(plan.fields) if f.name not in used]
     strong = [j for j in other if plan.fields[j].kind in STRONG]
     looked = [[v[j] for j in strong or other if v[j] != "missing"] for v in verdicts]
-    return sum(bool(x) for x in looked), sum(any(v != "different" for v in x) for x in looked)
+    # one strong field that agrees is enough; a country or a status agrees by chance, so most of those have to
+    need = 0.0 if strong else 0.5
+    return sum(bool(x) for x in looked), sum(
+        sum(v != "different" for v in x) > need * len(x) for x in looked if x
+    )
+
+
+def confirmed(plan: MatchPlan, rule: MatchRule, pairs: int, compared: int, agree: int, tells: bool) -> bool:
+    """Whether the data itself says that what ``rule`` joins is the same thing: the records agree on something
+    else, or the values are ones that two systems don't share by chance (``tells``)."""
+    if compared >= min(ENOUGH, max(1, pairs)):
+        used = {p.field for p in rule.parts}
+        strong = any(f.kind in STRONG and f.name not in used for f in plan.fields)
+        if agree / compared >= (0.5 if strong else 0.9):
+            return True
+        if strong:
+            return False
+    return tells
+
+
+def telling(plan: MatchPlan, rule: MatchRule, facts: Mapping[tuple[int, int], Mapping[str, Any]]) -> bool:
+    """Whether sharing the values of ``rule`` can't be chance: codes that hardly repeat in either table and
+    aren't handed out by counting, or a combination of a name or a code with something else."""
+    names = [f.name for f in plan.fields]
+    exact = [names.index(p.field) for p in rule.parts if p.how == "exact"]
+    if len(exact) > 1 and any(plan.fields[j].kind in STRONG for j in exact):
+        return not any(running(r) for (f, _), r in facts.items() if f in exact)
+    for j in exact:
+        rows = [r for (f, _), r in facts.items() if f == j]
+        if plan.fields[j].kind not in ("id", "email", "phone") or len(rows) < 2:
+            continue
+        if all(int(r["vals"]) >= 0.9 * int(r["n"]) for r in rows) and not any(running(r) for r in rows):
+            return True
+    return False
 
 
 def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: int) -> Measured:
@@ -199,6 +232,9 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
         i: agreement(plan, r, [p["v"] for p in joined if int(p["rule"]) == i])
         for i, r in enumerate(plan.rules)
     }
+    pairs_of = Counter(int(p["rule"]) for p in joined)
+    facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())} if pairs_of else {}
+    warnings: list[str] = []
     rules = []
     for i, r in enumerate(plan.rules):
         row = {"rule": r.label(), "outcome": r.outcome}
@@ -211,12 +247,20 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 "compared": comparable,
                 "agree": ok,
             }
+            tells = telling(plan, r, facts)
+            row["tells"] = tells
+            row["sure"] = not pairs_of[i] or confirmed(plan, r, pairs_of[i], comparable, ok, tells)
             off = comparable - ok
-            if comparable >= ENOUGH and off / comparable > 0.5:
+            if comparable >= ENOUGH and off / comparable > 0.5 and not row["sure"]:
                 problems.append(
                     f"Records with the same {r.label()} mostly differ in everything else "
                     f"({off:,} of {comparable:,}). The systems probably reuse the same values for different "
                     "things. Let a person decide these, or use another rule."
+                )
+            elif not row["sure"]:
+                warnings.append(
+                    f"Nothing else in these tables confirms that records with the same {r.label()} are the same, "
+                    "and those values could repeat by chance. Keep the rule only if you know they are the same."
                 )
             elif off:
                 notes.append(
@@ -233,7 +277,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                     f"({row['too_common']:,})."
                 )
         rules.append(row)
-    checks["rules"] = rules
+    checks["rules"], checks["warnings"] = rules, warnings
     if (m.same or m.apart) and (n := int(g.engine.sql(m.lost())[0]["n"] or 0)):
         notes.append(
             f"{n:,} answer{'' if n == 1 else 's'} people gave no longer count, because a record isn't in its table "

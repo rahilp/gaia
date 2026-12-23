@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource
 from gaia.services.matching import normal
@@ -438,6 +439,18 @@ class Matcher:
             f"WHERE {self.record_id(s, names)} = {lit(rid)}"
         )
 
+    def facts(self) -> str:
+        """For each field in each table: how many records and values it has, and whether its numbers could be
+        ones a system hands out by counting (``ints`` of the values, from ``lo`` to ``hi``)."""
+        arrays = ", ".join(
+            f"transform(f{j}, x -> named_struct('f', {j}, 'x', x))" for j in range(len(self.plan.fields))
+        )
+        return (
+            f"WITH recs AS ({self.records()}) SELECT f, src, count(DISTINCT rid) AS n, {counting('x')} "
+            f"FROM (SELECT src, rid, x.f AS f, x.x AS x FROM (SELECT src, rid, explode(concat({arrays})) AS x "
+            "FROM recs)) GROUP BY f, src"
+        )
+
     def overlaps(self) -> str:
         """How many keys each two tables share, by the fields that hold their keys."""
         names = [f"f{j}" for j in range(len(self.plan.fields))]
@@ -450,6 +463,21 @@ class Matcher:
             "SELECT a.f, a.src AS l, b.src AS r, sum(a.n) AS ln, sum(b.n) AS rn FROM d a JOIN d b "
             "ON a.f = b.f AND a.x = b.x AND a.src < b.src GROUP BY a.f, a.src, b.src"
         )
+
+
+def counting(v: str) -> str:
+    """The columns ``running`` judges, for the values ``v`` of a group."""
+    digits = f"regexp_replace({v}, '[^0-9]', '')"
+    n = f"CASE WHEN length({digits}) BETWEEN 1 AND 18 THEN CAST({digits} AS BIGINT) END"
+    return f"count(DISTINCT {v}) AS vals, count(DISTINCT {n}) AS ints, min({n}) AS lo, max({n}) AS hi"
+
+
+def running(r: Mapping[str, Any], share: int = 1) -> bool:
+    """Whether the values look handed out one after the other (1, 2, 3 or S-001, S-002). Two systems that both
+    count share such values by chance; they don't share scattered ones."""
+    if not r["ints"] or int(r["ints"]) < 0.9 * int(r["vals"]):
+        return False
+    return int(r["hi"]) - int(r["lo"]) < 3 * int(r["ints"]) * share + 100
 
 
 def _loose(v: str) -> str:

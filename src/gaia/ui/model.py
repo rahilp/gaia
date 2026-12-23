@@ -796,6 +796,7 @@ WRITE_ACTIONS = frozenset(
         "dismiss_dq_fix",
         "decide_match",
         "add_match",
+        "start_match_by_hand",
         "save_match_plan",
     }
 )
@@ -1393,9 +1394,13 @@ class AppModel:
         from gaia.services.matching import draft, sets
 
         if not sets.installed(self.g):
-            return {"sets": [], "things": [], "looked": False}
+            return {"sets": [], "things": [], "silent": [], "looked": False}
         counts = Counter((str(r["set_id"]), str(r["status"])) for r in self.g.store.select(sets.PAIRS))
         out = []
+        things = self.g.store.select(sets.THINGS, order_by="name")
+        news = {
+            str(t["set_id"]): t["reason"] for t in things if t["set_id"] and t["outcome"] == draft.DRAFTED
+        }
         for row in sets.current(self.g):
             sid, plan = str(row["set_id"]), sets.plan_of(row)
             use = sets.in_use(self.g, row)
@@ -1405,6 +1410,7 @@ class AppModel:
                     "plan": plan,
                     "checks": _loads(row.get("checks_json"), {}) or {},
                     "in_use": use,
+                    "news": news.get(sid) or "",
                     "written": _loads((use or {}).get("written_json"), {}) or {},
                     "undelivered": sets.undelivered(self.g, row),
                     "open": counts[sid, sets.OPEN],
@@ -1412,9 +1418,10 @@ class AppModel:
                     "may": sets.may_decide(self.review, self.actor, [s.asset for s in plan.sources]),
                 }
             )
-        things = self.g.store.select(sets.THINGS, order_by="name")
+        silent = [x for t in things if not t["name"] for x in _loads(t["tables_json"], [])]
         return {
             "sets": out,
+            "silent": [str(x["table"]) for x in silent],
             "things": [
                 {**t, "tables": _loads(t["tables_json"], [])}
                 for t in things
@@ -1440,6 +1447,12 @@ class AppModel:
         from gaia.services.matching import draft
 
         return draft.add_thing(self.g, self.review, self.actor, name, description, tables)
+
+    def start_match_by_hand(self, thing_id: str) -> str:
+        """Rules a person writes themselves. Returns the set to open."""
+        from gaia.services.matching import draft
+
+        return draft.start_by_hand(self.g, self.review, self.actor, thing_id)
 
     def match_pairs(self, set_id: str, status: str | list[str]) -> list[Row]:
         from gaia.services.matching import sets

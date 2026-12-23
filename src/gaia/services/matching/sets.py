@@ -248,6 +248,8 @@ def save_plan(
         "written_at": None,
         "written_json": None,
     }
+    if row.get("thing_id"):  # news about tables that could be added has been read
+        g.store.update(THINGS, {"reason": ""}, {"thing_id": row["thing_id"], "set_id": set_id})
     return items.add_version(
         g.store, ITEM, row, new, actor=actor.name, actor_type=ActorType.USER, action="change_rules"
     )

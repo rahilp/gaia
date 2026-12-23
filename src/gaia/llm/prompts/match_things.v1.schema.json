@@ -33,15 +33,11 @@
           "type": "string"
         },
         "name": {
-          "maxLength": 80,
-          "minLength": 1,
+          "default": "",
           "title": "Name",
           "type": "string"
         }
       },
-      "required": [
-        "name"
-      ],
       "title": "Thing",
       "type": "object"
     },
@@ -89,6 +85,9 @@
       "type": "array"
     }
   },
+  "required": [
+    "tables"
+  ],
   "title": "MatchThingsResponse",
   "type": "object"
 }
