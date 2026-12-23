@@ -11,8 +11,11 @@ import posixpath
 import re
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from typing import Any
+from urllib.parse import quote
 
+from gaia.domain.connect import IngestRef
 from gaia.domain.pipelines import (
     DeployedRef,
     FullRefreshRefused,
@@ -32,6 +35,7 @@ _STATE = {
     "WAITING_FOR_RESOURCES": "QUEUED",
 }
 _GONE = re.compile(r"does not exist|not found|was deleted", re.IGNORECASE)
+_RESOURCE = re.compile(r"^\$\{resources\.pipelines\.(\w+)\.id\}$")
 CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
 
 
@@ -41,6 +45,17 @@ def _ts(v: Any) -> datetime | None:
     if isinstance(v, int | float):
         return datetime.fromtimestamp(v / 1000)
     return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+def _with_ids(value: Any, ids: dict[str, str]) -> Any:
+    """``${resources.pipelines.<name>.id}`` replaced by the id that pipeline got."""
+    if isinstance(value, dict):
+        return {k: _with_ids(v, ids) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_with_ids(v, ids) for v in value]
+    if isinstance(value, str) and (m := _RESOURCE.match(value)):
+        return ids[m.group(1)]
+    return value
 
 
 class DatabricksPipelineOps:
@@ -400,6 +415,78 @@ class DatabricksPipelineOps:
             self.w.pipelines.delete(ref.platform_id)  # its streaming tables and materialized views go too
         if folder.startswith(self.root + "/") and ".." not in folder:
             self._if_there(lambda: self.w.workspace.delete(folder, recursive=True))
+        return "removed"
+
+    # -- new systems (D-207) -------------------------------------------------------------------------------
+    def connection_type(self, name: str) -> str | None:
+        got = self._if_there(
+            lambda: self.w.api_client.do("GET", f"/api/2.1/unity-catalog/connections/{quote(name, safe='')}")
+        )
+        return str(got.get("connection_type") or "") if got else None
+
+    def deploy_ingestion(self, system_id: str, resources: dict[str, Any]) -> IngestRef:
+        """Raw REST bodies, as in ``deploy``. Every name is looked up before anything is made, so a pipeline or
+        job of the customer's with the same name stops it with nothing created."""
+        pipes, jobs = resources["pipelines"], resources["jobs"]
+        there: dict[str, str] = {}
+        for name in pipes:
+            for p in self.w.pipelines.list_pipelines(filter=f"name LIKE '{name}'"):
+                if p.name != name:
+                    continue
+                spec = self.w.api_client.do("GET", f"/api/2.0/pipelines/{p.pipeline_id}")["spec"]
+                self._ours(spec.get("tags"), system_id, "pipeline", name)
+                there[name] = str(p.pipeline_id)
+        (job,) = jobs.values()
+        jid = self._job_id(job["name"])
+        if jid is not None:
+            settings = self.w.api_client.do("GET", "/api/2.2/jobs/get", query={"job_id": jid})["settings"]
+            self._ours(settings.get("tags"), system_id, "job", job["name"])
+        ids: dict[str, str] = {}
+        for name, body in pipes.items():  # the gateway comes first: the load refers to its id
+            body = _with_ids(body, ids)
+            if name in there:
+                pid = there[name]
+                self.w.api_client.do("PUT", f"/api/2.0/pipelines/{pid}", body={**body, "id": pid})
+            else:
+                pid = str(self.w.api_client.do("POST", "/api/2.0/pipelines", body=body)["pipeline_id"])
+            ids[name] = pid
+        settings = _with_ids(job, ids)
+        if jid is None:
+            jid = int(self.w.api_client.do("POST", "/api/2.2/jobs/create", body=settings)["job_id"])
+        else:
+            self.w.api_client.do(
+                "POST", "/api/2.2/jobs/reset", body={"job_id": jid, "new_settings": settings}
+            )
+        return IngestRef(system_id=system_id, pipelines=ids, job_id=str(jid))
+
+    @staticmethod
+    def _ours(tags: dict[str, str] | None, system_id: str, what: str, name: str) -> None:
+        if (tags or {}).get("gaia_system") != system_id:
+            raise ValueError(
+                f"A {what} named {name} already exists, and Gaia did not make it. Nothing was changed."
+            )
+
+    def remove_ingestion(self, ref: IngestRef, catalog: str) -> str:
+        jid = int(ref.job_id or 0)
+        job = self._if_there(lambda: self.w.jobs.get(jid)) if jid else None
+        specs = {}
+        for pid in ref.pipelines.values():
+            got = self._if_there(partial(self.w.api_client.do, "GET", f"/api/2.0/pipelines/{pid}"))
+            if got is not None:
+                specs[pid] = got["spec"]
+        if job is None and not specs:
+            return "gone"
+        if job is not None and (job.settings.tags or {}).get("gaia_system") != ref.system_id:
+            return "not_ours"
+        for s in specs.values():
+            if (s.get("tags") or {}).get("gaia_system") != ref.system_id or str(
+                s.get("catalog") or ""
+            ).lower() != catalog.lower():
+                return "not_ours"
+        if job is not None:
+            self.w.jobs.delete(jid)
+        for pid in specs:
+            self.w.pipelines.delete(pid)
         return "removed"
 
     @staticmethod

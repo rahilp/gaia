@@ -198,7 +198,7 @@ setup jobs from the app.
    each installed module (`gaia-<module>-setup`). Core migration 0012 adds approval and lineage columns to
    `gaia_audit_log`, the manifest columns to `gaia_llm_calls`, attribution columns to `gaia_drift_events`,
    `gaia_profile_history`, and `published_tags_json` on meanings. Module migrations: mapping 0005 (project
-   versions), pipelines 0003 (update id, approval ref and attempt on deployments), quality 0002 (incident close
+   versions), pipelines 0003 (update id, approval ref and attempt on deployments) and 0004 (`gaia_source_systems`), quality 0002 (incident close
    reason), semantics 0003 (KPI-observation history with the translating AI call, `certified_by`). Audit tables in a separate audit schema
    must be migrated by a member of `audit.admin_group` (D-105). Until setup has run, the app and jobs write
    without the new columns.
