@@ -372,7 +372,10 @@ def branch_plan(
         lines.append("  GROUP BY " + ", ".join(group_by))
     lines.append(")")
     cols = ", ".join([_q(c.name) for c in model.columns] + (["_source_system", "_gaia_ts"] if union else []))
-    lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if dedupe else ""))
+    # A row without a business key is nobody's duplicate. Ranked with the others it would be dropped for all
+    # but one of them before the check that takes such rows out (and counts or keeps them) ever saw it.
+    apart = "".join(f"\n   OR {cond}" for _, cond in project.no_key)
+    lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1{apart}" if dedupe else ""))
     drv_alias = aliases[driving]
     main = f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}" + (
         f" WHERE {' AND '.join(drv_where)}" if drv_where else ""

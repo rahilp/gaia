@@ -23,6 +23,10 @@ class Project:
     created_by: str
     branch: str | None = None  # source system of a union branch (spec 10.8 #5); None = one branch
     keep_null_keys: bool = False  # pipelines quarantine rows without a business key instead (12.11)
+    # Pipelines only (D-199): (business key column, condition on the target's columns) for each check that
+    # takes rows without that key out of the load. A row that meets one is no one's duplicate: it is neither
+    # ranked against other rows nor merged with them, so the check sees every such row as it arrived.
+    no_key: tuple[tuple[str, str], ...] = ()
 
     @property
     def entity(self) -> str:
@@ -35,7 +39,14 @@ class Project:
 
     def for_branch(self, system: str, sources: list[str]) -> Project:
         return Project(
-            self.project_id, self.name, self.model, sources, self.created_by, system, self.keep_null_keys
+            self.project_id,
+            self.name,
+            self.model,
+            sources,
+            self.created_by,
+            system,
+            self.keep_null_keys,
+            self.no_key,
         )
 
     def aliases(self) -> dict[str, str]:

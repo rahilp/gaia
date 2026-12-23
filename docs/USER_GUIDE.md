@@ -449,8 +449,9 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
 2. **Review code**: **What changed** shows the difference from the approved version; **Code** shows
    every file and **Download the bundle** gives the whole Databricks Asset Bundle as a zip; **Checks** lists
    the rules applied on every load and what happens to a failing row (kept aside in a quarantine table by
-   default, or dropped, or stop the load); **Schedule and cost** shows the schedule, the monthly cost alert and
-   the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
+   default, or dropped, or stop the load). A row without a business key fails the key check: each such row
+   is kept aside as it arrived, never merged with another one. **Schedule and cost** shows the schedule, the
+   monthly cost alert and the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
    business key, different history rules) needs the business owner first, then an engineer.
 3. **Test in dev**: **Test without writing data** deploys the definition to dev, validates it and estimates the
    cost. Once the code is approved, **Deploy to dev and run** deploys it, runs it once and reconciles row counts

@@ -189,6 +189,34 @@ def test_publisher_metric_view_roundtrip() -> None:
         p.create_metric_view(view, "x: $$")
 
 
+def test_publisher_takes_a_metric_view_whose_kpi_text_has_dollar_signs() -> None:
+    """D-199: "$$" in a KPI's definition stopped every KPI on its table, with "metric view YAML cannot contain
+    $$". Gaia now writes it so the YAML holds none, and it reads back as the same words."""
+    import yaml
+
+    from gaia.services.semantics.metricview import build_yaml
+
+    kpi = {
+        "kpi_id": "main.pos.txn:billed",
+        "name": "Billed",
+        "business_definition": "Total $$ billed.",
+        "expression_sql": "SUM(AMT)",
+        "owner": "cfo",
+        "certified_at": "2026-12-17T00:00:00",
+        "dimensions_json": "[]",
+    }
+    r = FakeRunner()
+    view = AssetRef.parse("main.metrics.txn_metrics")
+    DatabricksPublisher(r, metric_view_schema="main.metrics").create_metric_view(
+        view, build_yaml("main.pos.txn", [kpi])
+    )
+    stmt = r.log[0][0]
+    assert stmt.count("$$") == 2 and stmt.rstrip().endswith("$$")
+    assert list(split_statements(stmt + ";\nSELECT 1")) == [stmt, "SELECT 1"]  # one statement in a script
+    measure = yaml.safe_load(stmt.split("$$")[1])["measures"][0]
+    assert measure["comment"] == "Total $$ billed. Certified 2026-12-17. Owner: cfo."
+
+
 def test_publisher_missing_metric_view_is_none() -> None:
     r = FakeRunner([(r"AS JSON", Exception("[TABLE_OR_VIEW_NOT_FOUND] no such view"))])
     assert DatabricksPublisher(r).get_metric_view(AssetRef.parse("main.m.v")) is None

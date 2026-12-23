@@ -116,7 +116,27 @@ def build_yaml(source_asset: str, kpis: list[Row]) -> str:
         "dimensions": list(dims.values()),
         "measures": [measure_entry(k) for k in kpis],
     }
-    return str(yaml.safe_dump(spec, sort_keys=False, allow_unicode=True, width=1000))
+    text = str(yaml.safe_dump(spec, sort_keys=False, allow_unicode=True, width=1000))
+    if "$$" not in text:
+        return text
+    # The statement that creates the view wraps this YAML in $$ ... $$, so the YAML may not hold "$$" itself.
+    # One KPI described as "total $$ billed" used to stop every KPI on its table from publishing, with an
+    # error that named neither (D-199). Text with "$$" goes in double quotes, where the second "$" can be
+    # written as the escape \x24: it reads back as the same text.
+    return str(yaml.dump(spec, Dumper=_DollarSafe, sort_keys=False, allow_unicode=True, width=1000)).replace(
+        "$$", "$\\x24"
+    )
+
+
+class _DollarSafe(yaml.SafeDumper):
+    """Writes text that holds "$$" in double quotes; everything else as ``yaml.safe_dump`` does."""
+
+
+def _dollar_text(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"' if "$$" in data else None)
+
+
+_DollarSafe.add_representer(str, _dollar_text)
 
 
 def create_statement(view: AssetRef, yaml_text: str) -> str:

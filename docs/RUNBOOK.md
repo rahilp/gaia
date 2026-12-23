@@ -271,6 +271,28 @@ Deploy the new code. There is no migration.
 - **Who answers "Keep their change"** on a measure that was edited in the metric view: anyone who may approve
   the KPI except the person the question names as having made the edit.
 
+## Upgrading to rows without a business key that each reach the key check (D-199)
+
+Deploy the new code. There is no migration.
+
+- **Pipeline code changes, once, for some targets.** The next `gaia-pipe-draft` (Draft pipelines) writes a new
+  staging SELECT for every target that keeps one row per business key from a table (not from a stream) and for
+  every target built from several systems. The new version waits for approval like any other; the deployed
+  pipeline runs the approved one until then. What changes when it runs: every row without a business key now
+  reaches the key check. With the default action they all land in the quarantine table, where only one of
+  them did, so a quarantine table can grow. Rows that have a key load exactly as before.
+- **Reviewed mapping code doesn't change**, so nothing in Mapping needs approving again.
+- **A key made of two source columns, in a target built from several systems.** Gaia now proposes
+  `concat(a, '-', b)`, which is empty when a part is, where it proposed `concat_ws('-', a, b)`, which gave such
+  rows a short key they all shared. A key that is already approved keeps its expression. To list them:
+  `SELECT mapping_id, transform_expr FROM gaia_mappings WHERE is_current AND lower(transform_expr) LIKE '%concat_ws(%'`.
+  For each, open the mapping of that key column and use **Change it** to write `concat(...)` instead; it is
+  reviewed again, and the project's code after it. Until then rows without one part of the key load under the
+  short key, as they did.
+- **A KPI whose definition, formula or dimension holds `$$`** no longer stops its table's metric view. If one
+  failed with "metric view YAML cannot contain $$", it publishes on the next `gaia-core-publish`; nothing needs
+  changing in the KPI.
+
 ## Upgrading to fix suggestions (D-189)
 
 Deploy the new code and run `gaia-quality-setup` (quality migration 0003 adds `gaia_dq_fixes`). Until it has
