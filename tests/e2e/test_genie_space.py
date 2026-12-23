@@ -284,6 +284,144 @@ def test_it_is_shared_with_the_groups_in_settings_and_nobody_else(g) -> None:
         type(g.cfg.genie)(share_with=["someone@example.com"])  # groups only, like every grant Gaia makes
 
 
+def test_an_engineer_shares_the_space_with_a_group_and_a_person(g) -> None:
+    from gaia.ui.model import AppModel
+
+    with pytest.raises(ValueError, match="no Genie space to share yet"):
+        AppModel(g, ENGINEER).genie_share("analysts")
+    _approved_basics(g)
+    genie.sync(g)
+    sid = genie.state(g)["space_id"]
+    with pytest.raises(PermissionError):
+        AppModel(g, STEWARD).genie_share("analysts")
+    assert AppModel(g, ENGINEER).genie_share("analysts, ada@crunchyfit.example") == [
+        "ada@crunchyfit.example",
+        "analysts",
+    ]
+    assert g.genie_ops.shared[sid] == {"analysts", "ada@crunchyfit.example"}
+    got = genie.summary(g)
+    assert got["shared_with"] == ["ada@crunchyfit.example", "analysts"] and not got["share_pending"]
+    (asked,) = g.store.select("gaia_audit_log", {"action": "genie_share"})  # who asked, and for whom
+    assert asked["actor"] == ENGINEER.name and "ada@crunchyfit.example" in json.dumps(asked, default=str)
+    done = g.store.select("gaia_audit_log", {"action": "platform:genie_share", "outcome": "done"})
+    assert len(done) == 2  # one write to Databricks per name
+    # Sharing changes who can ask, not what the space says: nothing is written again, nobody is added twice,
+    # and nothing is lost when the space is next written.
+    assert not genie.sync(g).any()
+    _approve(g, "gaia_table_descriptions", asset_id=LOC)
+    assert genie.sync(g).wrote == "updated"
+    assert genie.summary(g)["shared_with"] == ["ada@crunchyfit.example", "analysts"]
+
+
+def test_the_app_only_asks_and_the_publish_job_does_the_share(g) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    assert genie.share(g, ["analysts"], actor=ENGINEER.name) == ["analysts"]
+    assert not g.genie_ops.shared  # the app has no rights on the space: nothing is done yet
+    got = genie.summary(g)
+    assert got["shared_with"] == ["analysts"] and got["share_pending"] == ["analysts"]
+    stats = job_genie(g)
+    assert stats and stats["shared"] == 1 and g.genie_ops.shared[genie.state(g)["space_id"]] == {"analysts"}
+    assert not genie.summary(g)["share_pending"] and job_genie(g) is None
+
+
+def test_an_engineer_for_some_tables_only_cannot_share_the_space_for_every_schema(g) -> None:
+    """The main space describes every schema: a role given for one schema doesn't share the others' names."""
+    from gaia.services.access import PermissionDenied
+    from gaia.ui.model import AppModel
+
+    _approved_basics(g)
+    genie.sync(g)
+    some = Actor(name="sales-engineers@crunchyfit.example")
+    g.store.insert(
+        "gaia_roles",
+        [
+            {
+                "principal": some.name,
+                "principal_type": "user",
+                "role": "engineer",
+                "scope_pattern": "gaia_demo.erp.*",
+                "created_by": "test",
+                "created_at": items.now(),
+            }
+        ],
+    )
+    m = AppModel(g, some)
+    assert m.can_run_jobs() and not m.can_share_genie()
+    with pytest.raises(PermissionDenied):
+        m.genie_share("users")
+    assert genie.asked(g) == []
+
+
+def test_a_space_whose_first_share_is_refused_is_kept_and_not_made_twice(g) -> None:
+    _approved_basics(g)
+    g.cfg.genie.share_with, g.genie_ops.unknown = ["ghosts"], {"ghosts"}
+    genie.sync(g)
+    row = genie.state(g)
+    assert row["space_id"] and "ghosts" in row["error"] and len(g.genie_ops.spaces) == 1
+    g.genie_ops.unknown = set()
+    assert genie.again(g, actor=ENGINEER.name)
+    genie.sync(g)
+    after = genie.state(g)
+    assert after["space_id"] == row["space_id"] and not after["error"] and len(g.genie_ops.spaces) == 1
+    assert g.genie_ops.shared[row["space_id"]] == {"ghosts"}
+
+
+def test_a_share_nobody_is_on_record_for_is_not_kept(g, monkeypatch) -> None:
+    """The publish job shares with whatever names are kept, so a name is never kept without its audit row."""
+    from gaia.services import items
+
+    _approved_basics(g)
+    genie.sync(g)
+
+    def no_audit(*_a: object, **_k: object) -> None:
+        raise RuntimeError("audit log unreachable")
+
+    monkeypatch.setattr(items, "audit", no_audit)
+    with pytest.raises(RuntimeError):
+        genie.share(g, ["analysts"], actor=ENGINEER.name)
+    assert genie.asked(g) == [] and job_genie(g) is None and not g.genie_ops.shared
+
+
+def test_a_name_databricks_does_not_have_is_tried_once_and_said(g) -> None:
+    from gaia.ui.model import AppModel
+
+    _approved_basics(g)
+    genie.sync(g)
+    g.genie_ops.unknown = {"analysts-typo"}
+    AppModel(g, ENGINEER).genie_share("analysts-typo, finance")
+    got = genie.summary(g)
+    assert got["shared_with"] == ["finance"] and not got["share_pending"]
+    assert got["share_error"] == (
+        "Gaia couldn't share with analysts-typo: Databricks has no group or person by that name."
+    )
+    genie.sync(g)
+    genie.sync(g)
+    failed = g.store.select("gaia_audit_log", {"action": "platform:genie_share", "outcome": "failed"})
+    assert len(failed) == 1  # not every fifteen minutes
+    AppModel(g, ENGINEER).genie_share("analysts")  # the next share clears what was said
+    assert genie.summary(g)["share_error"] is None
+    for bad in ("a`b", "not an@email", "0f8fad5b-d9cb-469f-a165-70867728950e"):
+        with pytest.raises(ValueError):
+            genie.share_name(bad)
+
+
+def test_sharing_reaches_every_schema_space_and_the_ones_made_later(g) -> None:
+    from gaia.ui.model import AppModel
+
+    for asset in (MBR, CUST):
+        _approve(g, "gaia_table_descriptions", asset_id=asset)
+    g.cfg.genie.max_tables, g.cfg.genie.share_with = 1, ["everyone"]
+    genie.sync(g)  # the one for everything, crm and erp
+    AppModel(g, ENGINEER).genie_share("finance")
+    assert len(g.genie_ops.shared) == 3
+    assert all(v == {"everyone", "finance"} for v in g.genie_ops.shared.values())
+    _certify(g, "Revenue", REVENUE_SQL, TXN)
+    genie.sync(g)  # pos gets a space now
+    pos = genie.state(g, "schema:gaia_demo.pos")["space_id"]
+    assert g.genie_ops.shared[pos] == {"everyone", "finance"}
+
+
 def test_switched_off_it_does_nothing(g) -> None:
     from gaia.ui.model import AppModel
 
@@ -300,6 +438,95 @@ def test_kpi_tables_come_first_when_there_are_more_tables_than_fit(g) -> None:
     g.cfg.genie.max_tables = 2
     built = genie.build(g)
     assert built and TXN in built.tables and len(built.tables) == 2 and built.left_out == 2
+
+
+def _four_tables_two_fit(g: Any) -> None:
+    for asset in (MBR, CUST, LOC):
+        _approve(g, "gaia_table_descriptions", asset_id=asset)
+    _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
+    g.cfg.genie.max_tables = 2
+
+
+def test_more_tables_than_one_space_holds_gives_each_schema_its_own(g) -> None:
+    _four_tables_two_fit(g)
+    stats = genie.sync(g)
+    assert stats.wrote == "created" and stats.spaces == 4
+    by_title = {v["title"]: v for v in g.genie_ops.spaces.values()}
+    assert set(by_title) == {
+        "Gaia: approved data",
+        "Gaia: approved data: gaia_demo.crm",
+        "Gaia: approved data: gaia_demo.erp",
+        "Gaia: approved data: gaia_demo.pos",
+    }
+
+    def tables(title: str) -> set[str]:
+        return {t["identifier"] for t in by_title[title]["space"]["data_sources"]["tables"]}
+
+    assert TXN in tables("Gaia: approved data") and len(tables("Gaia: approved data")) == 2
+    assert tables("Gaia: approved data: gaia_demo.erp") == {CUST, LOC}  # nothing approved is out of reach
+    assert tables("Gaia: approved data: gaia_demo.crm") == {MBR}
+    # A KPI goes with its table, and a rule or relationship only where both ends are in the space.
+    pos = by_title["Gaia: approved data: gaia_demo.pos"]["space"]
+    assert "Revenue" in json.dumps(pos["instructions"]) and "benchmarks" in pos
+    assert "instructions" not in by_title["Gaia: approved data: gaia_demo.crm"]["space"]
+
+    got = genie.summary(g)
+    assert got["left_out"] == 2 and [a["schema"] for a in got["areas"]] == [
+        "gaia_demo.crm",
+        "gaia_demo.erp",
+        "gaia_demo.pos",
+    ]
+    assert all(a["url"] and a["left_out"] == 0 for a in got["areas"])
+    # Only the space for everything is scored: each question is an answer Genie is asked for.
+    assert set(g.genie_ops.runs.values()) == {genie.state(g)["space_id"]}
+    assert not genie.sync(g).spaces  # nothing changed, so nothing is written again
+    rows = g.store.select("gaia_audit_log", {"action": "platform:genie_create", "outcome": "done"})
+    assert {r["entity_id"] for r in rows} == {
+        "main",
+        *(f"schema:gaia_demo.{x}" for x in ("crm", "erp", "pos")),
+    }
+
+
+def test_one_space_while_everything_fits_or_when_settings_say_one_only(g) -> None:
+    _four_tables_two_fit(g)
+    g.cfg.genie.per_schema = "never"
+    assert genie.sync(g).spaces == 1 and genie.summary(g)["left_out"] == 2 and not genie.summary(g)["areas"]
+    g.cfg.genie.per_schema, g.cfg.genie.max_tables = "auto", 25
+    assert genie.sync(g).spaces == 1 and len(g.genie_ops.spaces) == 1  # it fits: the one space, rewritten
+    assert genie.summary(g)["left_out"] == 0
+    g.cfg.genie.per_schema = "always"
+    assert genie.sync(g).spaces == 3 and len(genie.summary(g)["areas"]) == 3
+
+
+def test_a_schema_space_stays_up_to_date_once_it_exists(g) -> None:
+    _four_tables_two_fit(g)
+    genie.sync(g)
+    g.cfg.genie.max_tables = 25  # everything fits again: the schemas' spaces are people's saved links by now
+    _approve(g, "gaia_column_meanings", asset_id=MBR)
+    genie.sync(g)
+    crm = next(v for v in g.genie_ops.spaces.values() if v["title"].endswith("gaia_demo.crm"))
+    assert "column_configs" in crm["space"]["data_sources"]["tables"][0] and len(g.genie_ops.spaces) == 4
+
+
+def test_a_deleted_schema_space_is_left_alone_and_the_rest_carry_on(g) -> None:
+    from gaia.ui.model import AppModel
+
+    _four_tables_two_fit(g)
+    genie.sync(g)
+    erp = genie.state(g, "schema:gaia_demo.erp")
+    g.genie_ops.trashed.add(erp["space_id"])
+    _approve(g, "gaia_column_meanings", asset_id=CUST)
+    assert genie.sync(g).spaces == 1  # the main space takes the change; the deleted one isn't remade
+    area = next(a for a in genie.summary(g)["areas"] if a["schema"] == "gaia_demo.erp")
+    assert area["removed"] and not area["url"] and genie.summary(g)["url"]
+    assert AppModel(g, ENGINEER).genie_again() is True
+    assert genie.sync(g).spaces == 1 and genie.state(g, "schema:gaia_demo.erp")["url"]
+
+
+def test_before_the_update_that_adds_schema_spaces_there_is_only_the_one(g, monkeypatch) -> None:
+    _four_tables_two_fit(g)
+    monkeypatch.setattr(genie, "areas_ready", lambda g: False)
+    assert genie.sync(g).spaces == 1 and len(g.genie_ops.spaces) == 1
 
 
 def test_a_table_out_of_scope_or_a_retired_kpi_leaves_the_space(g) -> None:
@@ -382,6 +609,40 @@ def test_home_links_to_the_space_once_there_is_one(g, monkeypatch) -> None:
     _approve(g, "gaia_table_descriptions", asset_id=LOC)
     genie.sync(g)
     assert asks(_app(g, monkeypatch, screen=_home_screen)) == []  # deleted in Databricks: no dead link
+
+
+def test_the_box_says_what_was_left_out_and_lists_each_schema_space(g, monkeypatch) -> None:
+    _four_tables_two_fit(g)
+    g.cfg.genie.per_schema = "never"
+    genie.sync(g)
+    words = _words(_app(g, monkeypatch))
+    assert "2 more approved tables didn't fit in this space." in words and "One space per schema" not in words
+    assert "It keeps the tables certified KPIs use, then the best described." in words
+    g.cfg.genie.per_schema = "auto"
+    genie.sync(g)
+    words = _words(_app(g, monkeypatch))
+    assert "Each schema's own space has them." in words and "One space per schema:" in words
+    for schema in ("crm", "erp", "pos"):
+        url = genie.state(g, f"schema:gaia_demo.{schema}")["url"]
+        assert f'<a href="{url}"' in words and f">gaia_demo.{schema}</a>" in words
+    assert "2 tables" in words and "1 table<" in words.replace("1 table\n", "1 table<")
+
+
+def test_the_box_has_a_share_button_that_says_it_gives_no_access_to_data(g, monkeypatch) -> None:
+    _approved_basics(g)
+    genie.sync(g)
+    at = _app(g, monkeypatch)
+    words = _words(at)
+    assert "Not shared yet." in words and "Sharing here gives no access to data." in words
+    assert genie.state(g)["url"] in [c.value for c in at.code]  # the link to send
+    at.text_input(key="genie_share_who").set_value("analysts").run()
+    at.button(key="genie_share").click().run()
+    assert not at.exception, at.exception
+    assert g.genie_ops.shared[genie.state(g)["space_id"]] == {"analysts"}
+    assert "Shared with analysts." in _words(_app(g, monkeypatch))
+    owner = _app(g, monkeypatch, STEWARD)  # reads who can ask; adding is for engineers and admins
+    assert "An engineer or admin can add people." in _words(owner)
+    assert not [b for b in owner.button if b.key == "genie_share"]
 
 
 def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:

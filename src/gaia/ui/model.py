@@ -668,6 +668,7 @@ WRITE_ACTIONS = frozenset(
         "propose_control_removal",
         "propose_control_again",
         "genie_again",
+        "genie_share",
         "apply_dq_fix",
         "dismiss_dq_fix",
     }
@@ -724,6 +725,7 @@ READ_ACTIONS = frozenset(
         "can_edit_glossary",
         "can_edit_rules",
         "can_run_jobs",
+        "can_share_genie",
         "can_view_values",
         "command",
         "download_dqx",
@@ -1858,6 +1860,33 @@ class AppModel:
             )
         return genie.again(self.g, actor=self.actor.name)
 
+    def genie_share(self, names: str) -> list[str]:
+        """Ask for groups or people to be able to open the Genie spaces and ask (D-193): names or email
+        addresses, separated by commas. Engineers and admins for every table. It gives no access to data. Returns who was
+        asked for; the publish job adds them."""
+        from gaia.services import genie
+
+        if not self.can_share_genie():
+            raise self._deny(
+                "genie_share",
+                "engineer or admin for every table",
+                "engineers and admins for every table can share the Genie space",
+                "genie_space",
+                genie.KEY,
+            )
+        asked = [x for x in re.split(r"[,;\n]+", str(names or "")) if x.strip()]
+        added = genie.share(self.g, asked, actor=self.actor.name)
+        # The app has no rights on the space (D-046): the publish job does the share. Start it now so it
+        # takes a minute, not fifteen; the local demo has no job, so it is done here.
+        try:
+            if self.g.cfg.adapter == "databricks":
+                self.start_job(PUBLISH_JOB)
+            else:
+                genie.sync(self.g, actor=self.actor.name)
+        except Exception as e:  # asked for either way; the next scheduled run does it
+            log.warning("couldn't start publishing after a share: %s", scrub_error(e, 200))
+        return added
+
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
         return self.review.reopen(item_type, item_id, self.actor, note=note)
 
@@ -1984,6 +2013,11 @@ class AppModel:
     # -- Run ---------------------------------------------------------------------------------------
     def can_run_jobs(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
+
+    def can_share_genie(self) -> bool:
+        """The main space describes every schema, so sharing it takes an engineer or admin role on every
+        table: a role given for some tables only doesn't count (D-193)."""
+        return bool(self.review.global_roles(self.actor) & {Role.ADMIN, Role.ENGINEER})
 
     def runnable_jobs(self) -> list[RunnableJob]:
         mods = {"core", *self.installed()}

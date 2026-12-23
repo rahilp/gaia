@@ -198,6 +198,8 @@ def build_from_args(args: argparse.Namespace) -> Gaia:
         cfg.llm.chat_endpoint = args.chat_endpoint
     if getattr(args, "embed_endpoint", None):
         cfg.llm.embed_endpoint = args.embed_endpoint
+    if getattr(args, "warehouse_id", None) and not cfg.databricks.warehouse_id:
+        cfg.databricks.warehouse_id = args.warehouse_id  # a hand-written config may leave it out
     if cfg.adapter == "local":
         if not args.data_dir:
             raise SystemExit("--data-dir is required for the local adapter")

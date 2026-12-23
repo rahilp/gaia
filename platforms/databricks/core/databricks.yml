@@ -48,6 +48,8 @@ x-gaia-params: &params
   - "${var.chat_endpoint}"
   - "--embed-endpoint"
   - "${var.embed_endpoint}"
+  - "--warehouse-id"                 # Genie spaces and SQL jobs need one; fills in when gaia.yaml names none
+  - "${var.warehouse_id}"
   - "--requested-by"
   - "{{job.parameters.requested_by}}"
   - "--correlation-id"
@@ -127,7 +129,7 @@ resources:
           python_wheel_task: { package_name: gaia, entry_point: core_infer,
                                parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
                          "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
-                         "--embed-endpoint", "${var.embed_endpoint}",
+                         "--embed-endpoint", "${var.embed_endpoint}", "--warehouse-id", "${var.warehouse_id}",
                          "--asset", "{{job.parameters.asset}}", "--force-flag", "{{job.parameters.force}}",
                          "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}", "--platform-run-id", "{{job.run_id}}"] }
           environment_key: default
@@ -168,7 +170,7 @@ resources:
             entry_point: core_audit_verify
             parameters: ["--config", "${workspace.file_path}/config/gaia.yaml", "--catalog", "${var.catalog}",
                          "--schema", "${var.gaia_schema}", "--chat-endpoint", "${var.chat_endpoint}",
-                         "--embed-endpoint", "${var.embed_endpoint}",
+                         "--embed-endpoint", "${var.embed_endpoint}", "--warehouse-id", "${var.warehouse_id}",
                          "--requested-by", "{{job.parameters.requested_by}}", "--correlation-id", "{{job.parameters.correlation_id}}",
                          "--platform-run-id", "{{job.run_id}}", "--app-principal", "${var.app_principal}"]
           environment_key: default

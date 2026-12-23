@@ -225,6 +225,9 @@ rewrites it when approved work changes. It makes no model call of Gaia's own.
 - **What the job's principal needs.** To create a Genie space: the Databricks SQL entitlement, CAN USE on the
   warehouse in `databricks.warehouse_id`, and SELECT on the tables in the space. Without them the write is
   refused; the publish step shows the error and "Try again".
+- **"databricks.warehouse_id is not set".** The config names no SQL warehouse. The installer writes it; a
+  hand-written `gaia.yaml` can leave it out. From this version the Core bundle also passes its `warehouse_id`
+  variable to every Core job, which fills it in, so redeploying Core fixes it. Then press "Try again".
 - **Who can ask it.** Only the job's principal and workspace admins, until groups are named in Settings →
   Schedules → "Groups that can ask it" (`genie.share_with`). It gives no access to data.
 - **Scoring.** At most once a day Gaia asks Genie each certified KPI (up to 10 questions) and keeps how many it
@@ -234,6 +237,21 @@ rewrites it when approved work changes. It makes no model call of Gaia's own.
   someone presses "Make it again".
 - **What it did.** `SELECT * FROM gaia_audit_log WHERE action LIKE 'platform:genie%' OR action = 'genie_check'
   ORDER BY event_at`, and the row in `gaia_genie_spaces`.
+
+## Upgrading to a Genie space per schema (D-192)
+
+Deploy the new code and run `gaia-core-setup` (core migration 0017 adds `gaia_genie_spaces.left_out`). Until it
+has run, Gaia keeps the one space as before. After it, nothing changes while every approved table fits in the one
+space (25 tables). Past that, the next 15-minute pass also writes one space per schema; no model call, and only
+the space for everything is scored. To keep the one space only: Settings → Schedules, "With more than one
+schema", "One space only". Spaces Gaia keeps: `SELECT space_key, title, url, tables, left_out, error FROM
+gaia_genie_spaces`. Gaia never deletes a space: delete one in Databricks and it stays deleted.
+
+**Sharing (D-193).** The same migration adds the share columns. Share on the "Ask in Genie" box asks for a
+group or a person to get "can view and ask" on every space Gaia keeps; the publish job does it within a minute or
+two (the app starts it), as whoever runs Gaia's jobs, who can manage the spaces as the one who made them. It
+reads no table and grants nothing on one. Who asked and who was added: `SELECT * FROM gaia_audit_log WHERE action
+IN ('genie_share', 'platform:genie_share') ORDER BY event_at`. Gaia never removes a share.
 
 ## Upgrading to second opinions (D-187)
 

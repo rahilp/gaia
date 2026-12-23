@@ -1317,6 +1317,17 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             disabled=not keep,
         )
         d.put("genie", enabled=keep, **({"check": score} if keep else {}))
+        how = st.selectbox(
+            "With more than one schema",
+            list(GENIE_SCHEMAS),
+            index=list(GENIE_SCHEMAS).index(gn.per_schema),
+            format_func=GENIE_SCHEMAS.__getitem__,
+            key="sch_genie_schemas",
+            disabled=not keep,
+            help="One space answers questions that cross schemas, like sales by member. A space holds "
+            f"{gn.max_tables} tables, so past that each schema also gets its own.",
+        )
+        d.put("genie", per_schema=how)
         d.put(
             "genie",
             share_with=ui._groups(
@@ -1382,6 +1393,13 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             f"Last applied {e(ui._near(last[0].get('event_at')))}."
             + (f" Couldn't change: {e(', '.join(failed))}." if failed else "")
         )
+
+
+GENIE_SCHEMAS = {
+    "auto": "One space, and one per schema when it gets too big",
+    "always": "One space, and always one per schema",
+    "never": "One space only",
+}
 
 
 def _schedule_now(r: dict[str, Any]) -> dict[str, Any]:
@@ -1866,6 +1884,7 @@ FIELDS = {
     ("genie", "enabled"): "Keep a Genie space written from approved work",
     ("genie", "check"): "Score the Genie space with the certified KPIs",
     ("genie", "share_with"): "Groups that can ask the Genie space",
+    ("genie", "per_schema"): "Genie spaces with more than one schema",
     ("genie", "title"): "Genie space name",
     ("genie", "parent_path"): "Workspace folder for the Genie space",
     ("genie", "max_tables"): "Most tables in the Genie space",

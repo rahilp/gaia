@@ -288,8 +288,9 @@ class GenieOps(Protocol):
 
     def url(self, space_id: str) -> str: ...
 
-    def share(self, space_id: str, groups: list[str]) -> None:
-        """Let these groups ask the space questions. It adds to who can; it takes nobody's access away."""
+    def share(self, space_id: str, groups: list[str], users: list[str] | None = None) -> None:
+        """Let these groups and people ask the space questions. It adds to who can; it takes nobody's access
+        away, and it gives no access to any table."""
         ...
 
     def start_check(self, space_id: str) -> str:

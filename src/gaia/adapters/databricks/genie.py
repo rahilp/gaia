@@ -54,8 +54,9 @@ class DatabricksGenieOps:
         host = str(getattr(self.w.config, "host", "") or "").rstrip("/")
         return f"{host}/genie/rooms/{space_id}"
 
-    def share(self, space_id: str, groups: list[str]) -> None:
+    def share(self, space_id: str, groups: list[str], users: list[str] | None = None) -> None:
         acl = [{"group_name": g, "permission_level": "CAN_RUN"} for g in groups]
+        acl += [{"user_name": u, "permission_level": "CAN_RUN"} for u in users or []]
         if acl:  # PATCH adds these to the space's permissions and keeps the rest
             self.w.api_client.do(
                 "PATCH", f"/api/2.0/permissions/genie/{space_id}", body={"access_control_list": acl}

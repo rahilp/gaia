@@ -142,6 +142,7 @@ def test_old_rows_still_verify_after_0010(monkeypatch) -> None:
         "0014_table_keys",
         "0015_second_opinions",
         "0016_genie_spaces",
+        "0017_genie_areas",
     ]
     res = audit_chain.verify(s, lag=LAG)
     assert res.ok, res.findings

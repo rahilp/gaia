@@ -376,6 +376,7 @@ def _build(argv: list[str] | None) -> tuple[Gaia, argparse.Namespace]:
     ap.add_argument("--state", help="local adapter only")
     ap.add_argument("--chat-endpoint", help="overrides llm.chat_endpoint (the bundle passes its variable)")
     ap.add_argument("--embed-endpoint", help="overrides llm.embed_endpoint")
+    ap.add_argument("--warehouse-id", default="", help="databricks.warehouse_id when the config names none")
     ap.add_argument("--module", default="core", help="setup / teardown: which module")
     ap.add_argument("--purge", action="store_true", help="teardown: also drop the module's tables")
     ap.add_argument("--purge-flag", default="false", help="teardown from a job parameter: true / false")

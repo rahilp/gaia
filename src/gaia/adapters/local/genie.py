@@ -15,6 +15,7 @@ class LocalGenieOps:
         self.wrong: set[str] = set()  # questions Genie gets wrong
         self.writes = 0
         self.shared: dict[str, set[str]] = {}
+        self.unknown: set[str] = set()  # names the workspace doesn't have
         self.pending = False  # True: a check stays running until this is cleared
 
     def create(self, *, title: str, description: str, space: dict[str, Any], parent_path: str = "") -> str:
@@ -38,8 +39,12 @@ class LocalGenieOps:
     def url(self, space_id: str) -> str:
         return f"https://local.example/genie/rooms/{space_id}"
 
-    def share(self, space_id: str, groups: list[str]) -> None:
-        self.shared.setdefault(space_id, set()).update(groups)
+    def share(self, space_id: str, groups: list[str], users: list[str] | None = None) -> None:
+        for name in [*groups, *(users or [])]:
+            if name in self.unknown:
+                kind = "UserName" if "@" in name else "GroupName"
+                raise RuntimeError(f"Principal: {kind}({name}) does not exist")
+        self.shared.setdefault(space_id, set()).update([*groups, *(users or [])])
 
     def start_check(self, space_id: str) -> str:
         run = f"run{len(self.runs) + 1}"

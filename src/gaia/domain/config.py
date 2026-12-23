@@ -535,6 +535,9 @@ class GenieConfig(BaseModel):
     title: str = "Gaia: approved data"
     parent_path: str = ""  # workspace folder for the space; blank = the home folder of whoever runs the job
     max_tables: int = Field(default=25, ge=1, le=30)  # Genie answers best over a few well-described tables
+    # A space per schema as well as the one for everything: when that one can't hold every approved table
+    # (auto), whenever there is more than one schema (always), or not at all (never). D-192.
+    per_schema: Literal["auto", "always", "never"] = "auto"
     # Groups that may ask the space questions. Empty = only whoever runs Gaia's jobs, and workspace admins.
     # It gives no access to data: Genie answers each person from the tables they can already read.
     share_with: list[str] = Field(default_factory=list)
