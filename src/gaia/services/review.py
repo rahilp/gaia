@@ -22,7 +22,16 @@ from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
-NO_BULK = {"map_artifact", "kpi", "kpi_candidate", "business_rule", "ref_table", "table_key", "gov_control"}
+NO_BULK = {
+    "map_artifact",
+    "kpi",
+    "kpi_candidate",
+    "business_rule",
+    "ref_table",
+    "table_key",
+    "gov_control",
+    "dq_correction",
+}
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
 SECURITY_ITEMS = {"gov_control"}
@@ -33,6 +42,7 @@ UNDOABLE = {
     "table_meaning",
     "table_description",
     "dq_rule",
+    "dq_correction",  # its view is built again without it
     "mapping",
     "map_join",
     "map_branch",

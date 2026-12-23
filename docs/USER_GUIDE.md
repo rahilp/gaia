@@ -308,9 +308,29 @@ KPI owners, engineers and admins can edit it; changes are audited.
    to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it. Under a failing rule Gaia says
    what it would do, already tested on the table. When the rule is behind the data, for example a new status
    code that hundreds of rows use, it suggests the corrected rule and says how many rows would still fail:
-   press **Apply** and the table is checked again. When the data is wrong, for example 'a ' where the rule
-   expects 'A', **See the fix** has the SQL that corrects it for whoever loads the table. Gaia doesn't
-   change your source data. **Not this** removes a suggestion for good.
+   press **Apply** and the table is checked again. **Not this** removes a suggestion for good. When the data is
+   wrong, Gaia drafts a correction; see below.
+
+### Correcting bad data
+
+Under a failing rule, Gaia shows each value as it is now and as it would be, and how many rows would still
+fail. Nothing changes until someone approves.
+
+- **Approve** puts the correction in the corrected table, a view beside the original. The loaded table and its
+  source don't change. Rows loaded later are corrected as well. The column `_gaia_original` keeps what was
+  loaded in every corrected row.
+- **Take back** removes a correction, and the loaded values show again.
+- **No correction** means the data doesn't show what the value should be, for example a date that can be read
+  two ways or an amount outside its range. Gaia says why and doesn't guess.
+- **Correct it yourself** is for when you know the answer: say what each value should be, write the values
+  differently, fill blanks from another column, or leave bad values blank. Gaia tests it on the table, and it
+  is approved like any other.
+- **Where it started** names the first table that already has the problem, as far back as Databricks has a record.
+  **Message for the owner** has a text to copy, so it can be corrected at the source. Gaia doesn't send it.
+
+An admin first picks where corrected tables go: Settings → Modules → Data quality → **Put corrected tables in**.
+Everyone who can read that schema can read the corrected tables. Mappings, pipelines and KPIs still use the
+original tables; to use corrected data in a query or a report, read the corrected table.
 
 Under **More options** on each step of Data quality:
 

@@ -200,5 +200,11 @@ class LocalSparkEngine:
             ],
         )
 
+    def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
+        created = not self.table_exists(target)
+        self.spark.sql(f"CREATE DATABASE IF NOT EXISTS `{target.schema_}`")
+        self.spark.sql(f"CREATE OR REPLACE VIEW {self.table_name(target)} AS {select_sql}")
+        return created
+
     def sql(self, query: str) -> list[Row]:
         return [r.asDict(recursive=True) for r in self.spark.sql(query).collect()]

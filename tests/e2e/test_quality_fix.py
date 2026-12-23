@@ -1,5 +1,5 @@
 """D-189: after a check, Gaia works out a tested suggestion for each failing rule: the corrected rule when the
-rule is behind the data, or the SQL that corrects the data when the data is wrong."""
+rule is behind the data. Wrong data gets a correction instead (test_corrections.py)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from gaia.domain.config import load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.jobs.quality import job_run
-from gaia.services.quality import fix
+from gaia.services.quality import correct, fix, origin
 from gaia.ui.model import AppModel
 
 DEMO_CONFIG = Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"
@@ -99,28 +99,23 @@ def test_applying_it_is_a_new_approved_version_and_the_table_is_checked_again(g,
     assert stats.failed == 0 and stats.suggested == 0
 
 
-def test_a_value_written_differently_gets_the_sql_that_corrects_the_data_not_a_looser_rule(g, admin) -> None:
+def test_a_value_written_differently_is_corrected_in_the_data_not_by_a_looser_rule(g, admin) -> None:
     rid = _rule(admin, MBR, "accepted_values", "MBR_STS_CD", {"values": ["a", "I", "F", "P"]})
-    job_run(g, assets=[MBR])
-    (f,) = _fixes(g, rid)
-    assert f["kind"] == "clean_data" and f["edits_json"] is None and f["after_failed"] == 0
-    assert f["summary"].startswith("1,300 rows write an accepted value differently, like 'A' for 'a'.")
-    assert f["sql_text"] == (
-        "UPDATE `gaia_demo`.`crm`.`mbr_mstr`\n"
-        "SET `MBR_STS_CD` = CASE CAST(`MBR_STS_CD` AS STRING) WHEN 'A' THEN 'a' END\n"
-        "WHERE CAST(`MBR_STS_CD` AS STRING) IN ('A')"
-    )
-    with pytest.raises(ValueError, match="doesn't change source data"):
-        admin.apply_dq_fix(f["fix_id"])
+    stats = job_run(g, assets=[MBR])
+    assert _fixes(g, rid) == [] and stats.corrections == 1
+    (c,) = g.store.select(correct.TABLE, {"rule_id": rid, "is_current": True})
+    assert json.loads(c["params_json"]) == {"map": [["A", "a"]]} and c["after_failed"] == 0
 
 
 def test_both_at_once_and_the_numbers_say_what_is_left(g, admin) -> None:
     rid = _rule(admin, MBR, "accepted_values", "MBR_STS_CD", {"values": ["a", "I", "F"]})
     job_run(g, assets=[MBR])
-    correct, clean = _fixes(g, rid)
-    assert (correct["kind"], clean["kind"]) == ("correct_rule", "clean_data")
-    assert correct["after_failed"] == 1300 and "1,300 rows would still fail" in correct["summary"]
-    assert clean["after_failed"] == 102
+    (rule,) = _fixes(g, rid)
+    assert rule["kind"] == "correct_rule"
+    assert rule["after_failed"] == 1300 and "1,300 rows would still fail" in rule["summary"]
+    (c,) = g.store.select(correct.TABLE, {"rule_id": rid, "is_current": True})
+    assert c["after_failed"] == 102
+    assert "may be new codes" in origin.latest(g, [rid])[rid]["no_draft_reason"]
 
 
 def test_a_rule_that_passes_or_a_sensitive_column_gets_no_suggestion(g, admin) -> None:
@@ -225,8 +220,8 @@ def test_the_fix_step_says_the_suggestion_under_the_failing_rule_with_one_button
     job_run(g, assets=[MBR])
     (f,) = _fixes(g, rid)
     at = _app(g, monkeypatch)
-    assert "<b>Gaia suggests:</b> Also accept &#x27;P&#x27;. 102 rows use it" in _words(at)
+    assert "<b>If the rule is out of date:</b> Also accept &#x27;P&#x27;. 102 rows use it" in _words(at)
     next(b for b in at.button if b.key == f"fix_apply_{f['fix_id']}").click().run()
     assert not at.exception, at.exception
     assert json.loads(admin.review.get("dq_rule", rid)["params_json"])["values"] == ["A", "I", "F", "P"]
-    assert "Gaia suggests" not in _words(_app(g, monkeypatch))
+    assert "If the rule is out of date" not in _words(_app(g, monkeypatch))

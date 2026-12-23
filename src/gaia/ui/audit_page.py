@@ -75,6 +75,7 @@ NOUN = {
     "table_description": "a table description",
     "table_key": "a key",
     "dq_rule": "a quality rule",
+    "dq_correction": "a correction",
     "dq_incident": "a data problem",
     "map_join": "a join",
     "mapping": "a column mapping",

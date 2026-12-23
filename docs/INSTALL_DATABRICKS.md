@@ -231,7 +231,7 @@ Open the app URL from the summary. Then:
 2. **Settings → Roles**: add your engineers and table owners. GAIA's first admin came from the
    answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
-   Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
+   Data quality → Put corrected tables in, Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
 4. **Settings → Alerts**: paste each webhook's address and save. Gaia stores it in Databricks secrets
    (scope `gaia`); GAIA keeps only the reference and never shows the value again.
 5. **Jobs → Find and describe tables**: the first discovery. It also runs every night at 02:30 UTC.

@@ -1,14 +1,10 @@
 """A tested suggestion for a failing rule (D-189).
 
-When an approved rule fails, one of two things is true: the data is wrong, or the rule is out of date. The
-check run looks at what fails and works out which, with no model call:
-
-- ``correct_rule``: the rule is behind the data (a new code as common as the ones already accepted, values
-  longer than the limit, numbers outside the range for a real share of rows). The suggestion is the corrected
-  rule, run against the data so it says how many rows would still fail. A person applies it with one click;
-  that is a new approved version like any change.
-- ``clean_data``: the data writes an accepted value differently ('a ' for 'A'). The suggestion is the SQL that
-  corrects those rows, for whoever loads the table. Gaia never runs it: it doesn't change source data.
+When an approved rule fails, one of two things is true: the data is wrong, or the rule is out of date. This is
+the second case, worked out by the check run with no model call: a new code as common as the ones already
+accepted, values longer than the limit, numbers outside the range for a real share of rows. The suggestion is
+the corrected rule, run against the data so it says how many rows would still fail. A person applies it with
+one click; that is a new approved version like any change. Wrong data is ``correct``'s job (D-207).
 
 Values of a sensitive column are never read into a suggestion.
 """
@@ -28,13 +24,13 @@ from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity, mask_value
-from gaia.services.profiling import _lit, _q
+from gaia.services.profiling import _q
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
 
 log = logging.getLogger(__name__)
 
 TABLE = "gaia_dq_fixes"
-CORRECT, CLEAN = "correct_rule", "clean_data"
+CORRECT = "correct_rule"
 SUGGESTED, APPLIED, DISMISSED = "suggested", "applied", "dismissed"
 MAX_DISTINCT = 200  # more values than this and the column isn't a list of codes
 MAX_SHOWN = 6
@@ -48,14 +44,13 @@ NUMERIC = ("tinyint", "smallint", "int", "integer", "bigint", "long", "float", "
 class Fix:
     kind: str
     summary: str
-    edits: dict[str, Any] | None = None  # correct_rule: what ``ReviewService.change`` takes
-    sql: str | None = None  # clean_data: for whoever loads the table
+    edits: dict[str, Any] | None = None  # what ``ReviewService.change`` takes
     after_failed: int | None = None  # rows that would still fail
     detail: list[dict[str, Any]] = field(default_factory=list)  # the values behind it, with row counts
 
     @property
     def fix_hash(self) -> str:
-        text = items.dumps([self.kind, self.edits, self.sql])
+        text = items.dumps([self.kind, self.edits, None])
         return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
@@ -111,9 +106,10 @@ def _accepted_values(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, 
     failing = {v: n for v, n in counts.items() if v not in accepted}
     if not failing or not _plain(g, list(failing)):
         return []
-    norm = {a.strip().upper(): a for a in accepted}
-    same = len(norm) == len(accepted)  # two accepted values that differ only by case: case matters here
-    variants = {v: norm[v.strip().upper()] for v in failing if same and v.strip().upper() in norm}
+    from gaia.services.quality.correct import NOTHING, match
+
+    # An accepted value written differently, or a word for nothing, is wrong data and not a new code
+    variants = {v for v in failing if match(v, accepted) or v.strip().casefold() in NOTHING}
     # A new value is a code, not a typo, when a real share of rows use it or it is as common as one the
     # rule already accepts. Never fewer than three rows.
     used = [counts[a] for a in accepted if counts.get(a)]
@@ -140,30 +136,7 @@ def _accepted_values(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, 
                     detail=[{"value": v, "rows": failing[v]} for v in new],
                 )
             )
-    if variants:
-        n_rows = sum(failing[v] for v in variants)
-        example = next(iter(variants))
-        whens = " ".join(f"WHEN {_lit(v)} THEN {_lit(a)}" for v, a in sorted(variants.items()))
-        ins = ", ".join(_lit(v) for v in sorted(variants))
-        out.append(
-            Fix(
-                CLEAN,
-                f"{_n(n_rows, 'row writes', 'rows write')} an accepted value differently, like "
-                f"'{example}' for '{variants[example]}'. The rule is right and the data needs correcting "
-                "where it is loaded.",
-                sql=f"UPDATE {_table(asset)}\nSET {col} = CASE CAST({col} AS STRING) {whens} END\n"
-                f"WHERE CAST({col} AS STRING) IN ({ins})",
-                after_failed=max(0, res.rows_failed - n_rows),
-                detail=[
-                    {"value": v, "rows": failing[v], "should_be": a} for v, a in sorted(variants.items())
-                ],
-            )
-        )
     return out
-
-
-def _table(asset: AssetRef) -> str:
-    return ".".join(_q(p) for p in (asset.catalog, asset.schema_, asset.table))
 
 
 def _systematic(res: RuleResult) -> bool:
@@ -287,7 +260,6 @@ def record(
                         "summary": f.summary,
                         "detail_json": items.dumps(f.detail),
                         "edits_json": items.dumps(f.edits) if f.edits else None,
-                        "sql_text": f.sql,
                         "rows_checked": res.rows_checked,
                         "before_failed": res.rows_failed,
                         "after_failed": f.after_failed,

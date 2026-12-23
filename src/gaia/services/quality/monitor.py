@@ -63,6 +63,7 @@ class MonitorStats:
     explained: int = 0
     explain_failed: int = 0
     rules_proposed: int = 0
+    corrections: int = 0  # drafted from what a model read in values the rules alone don't settle (D-207)
     notified: int = 0
     llm_calls: int = 0
     errors: list[str] = field(default_factory=list)
@@ -353,6 +354,9 @@ def monitor(
                     stats.errors.append(f"{aid}: proposed rule dropped: {e}")
             if notify_incident(g, inc, sender=sender):
                 stats.notified += 1
+    from gaia.services.quality.correct import ask_about
+
+    stats.corrections = ask_about(g, gateway, job_run_id)
     return stats
 
 

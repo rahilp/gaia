@@ -83,7 +83,7 @@ REVIEW_WORDS: dict[str, tuple[tuple[str, str], ...]] = {
         ("table_description", "table description"),
         ("table_key", "table key"),
     ),
-    "quality": (("dq_rule", "quality rule"),),
+    "quality": (("dq_rule", "quality rule"), ("dq_correction", "correction")),
     "mapping": (
         ("mapping", "column mapping"),
         ("map_join", "join"),
@@ -783,6 +783,7 @@ WRITE_ACTIONS = frozenset(
         "genie_share",
         "apply_dq_fix",
         "dismiss_dq_fix",
+        "propose_correction",
     }
 )
 # Every other public method: reads (the classification test keeps the two lists complete).
@@ -797,6 +798,10 @@ READ_ACTIONS = frozenset(
         "approved_by_gaia",
         "genie_space",
         "dq_fixes",
+        "dq_corrections",
+        "correction_effect",
+        "corrected_tables",
+        "correction_options",
         "audit_item_names",
         "my_tables",
         "due_drafts",
@@ -1462,6 +1467,8 @@ class AppModel:
             from gaia.services import second_opinion
 
             detail["second_opinion"] = second_opinion.verdict_for(self.g.store, row)
+        elif item_type == "dq_correction":
+            detail["preview"] = _loads(row.get("preview_json"), []) or []
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
@@ -1618,6 +1625,22 @@ class AppModel:
                     [Shown(col, masked=v.sensitive and on, sensitive=v.sensitive)],
                     len(detail["samples"]),
                     clear("samples"),
+                )
+            )
+        if item_type == "dq_correction" and detail.get("preview") and row.get("column_name"):
+            col = str(row["column_name"])
+            v = self._display_verdict(sens, asset, col)
+            for p in detail["preview"]:
+                for k in ("was", "now"):
+                    if p.get(k) is not None:
+                        p[k] = mask_value(str(p[k]), sensitive_column=v.sensitive, privacy=privacy)
+            views.append(
+                _ValueView(
+                    "dq_correction_values",
+                    asset,
+                    [Shown(col, masked=v.sensitive and on, sensitive=v.sensitive)],
+                    len(detail["preview"]),
+                    clear("preview"),
                 )
             )
         if item_type == "dq_rule":
@@ -1885,6 +1908,14 @@ class AppModel:
                 on_behalf=on_behalf,
             )
             return items.get_current(self.g.store, "kpi_candidate", item_id) or cand
+        if item_type == "dq_correction":
+            from gaia.services.quality.correct import approval_problem
+
+            row = self.review.get(item_type, item_id)
+            if self.review.may(self.actor, row, item_type, "approve") and (
+                why := approval_problem(self.g, row)
+            ):
+                raise ValueError(why)
         edits = self._unlocked(item_type, item_id, edits)
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         out = self.review.approve(
@@ -1981,6 +2012,7 @@ class AppModel:
             if row.get("review_note") == items.UNDONE and item_type in (
                 "column_meaning",
                 "table_description",
+                "dq_correction",
             ):
                 last = (item_type, row)
         if last is not None:
@@ -2648,6 +2680,148 @@ class AppModel:
             after={"status": fix.DISMISSED},
         )
         return True
+
+    def dq_corrections(self, rule_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """For each failing rule: where it started, a note for whoever can fix it there, the corrections that wait
+        or are in use, and why there is none (D-207). Values a person may not see are left out."""
+        from gaia.services.quality import correct, origin
+
+        out: dict[str, dict[str, Any]] = {}
+        if not rule_ids or not correct.installed(self.g):
+            return out
+        found = origin.latest(self.g, rule_ids)
+        rows = self.g.store.select(
+            correct.TABLE,
+            {"rule_id": rule_ids, "is_current": True, "status": [*items.WAITING, *correct.APPROVED]},
+            order_by="proposed_at",
+        )
+        rules = {
+            str(r["rule_id"]): r
+            for r in self.g.store.select("gaia_dq_rules", {"rule_id": rule_ids, "is_current": True})
+        }
+        for rid in rule_ids:
+            mine = []
+            for r in rows:
+                if str(r["rule_id"]) != rid:
+                    continue
+                d: dict[str, Any] = {
+                    "row": r,
+                    "asset": r["asset_id"],
+                    "preview": items.loads(r["preview_json"], []),
+                }
+                self._guard_values(correct.ITEM, str(r["correction_id"]), d)
+                shown = {k: v for k, v in r.items() if k not in ("params_json", "preview_json")}
+                mine.append(
+                    {
+                        **shown,
+                        "preview": d["preview"],
+                        "withheld": d.get("values_withheld"),
+                        "may": self._may_correct(r),
+                    }
+                )
+            o = found.get(rid)
+            if o is None and not mine:
+                continue
+            detail = items.loads(o["detail_json"], {}) if o else {}
+            hide = any(c["withheld"] for c in mine) or not self.can_view_values(
+                str((o or mine[0])["asset_id"])
+            )
+            why_not = (o or {}).get("no_draft_reason") or ""
+            if hide:  # these can name values
+                if detail.get("leftover"):
+                    why_not = "Gaia can't tell what some of the values should be."
+                detail["facts"] = []
+                o = {**o, "detail_json": items.dumps(detail)} if o else None
+            values = [] if hide else [v for c in mine for v in c["preview"]]
+            rule = rules.get(rid) or {}
+            said = str(rule.get("description") or rule.get("rule_type") or rid)
+            home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
+            out[rid] = {
+                "waiting": [c for c in mine if c["status"] in items.WAITING],
+                "in_use": [c for c in mine if c["status"] in correct.APPROVED],
+                "origin": o["summary"] if o else "",
+                "facts": detail.get("facts") or [],
+                "owner": detail.get("owner") or "",
+                "why_not": why_not,
+                "note": origin.note(o, said, values) if o else "",
+                "corrected": home["target_object"] if home else None,
+                "may_write": not self.read_only()
+                and bool(
+                    self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
+                ),
+            }
+        return out
+
+    def _may_correct(self, row: Row) -> bool:
+        return not self.read_only() and self.review.may(self.actor, row, "dq_correction", "approve")
+
+    def corrected_tables(self) -> list[dict[str, Any]]:
+        """The tables Gaia keeps a corrected copy of, each with the corrections in it (D-207)."""
+        from gaia.services.quality import correct
+
+        if not correct.installed(self.g):
+            return []
+        passed = {
+            str(r["rule_id"])
+            for r in self.quality()["results"]
+            if r["passed"] and not str(r["rule_id"]).startswith("stat:")
+        }
+        out = []
+        for h in self.g.store.select(correct.CORRECTED, order_by="asset_id"):
+            rows = correct.active(self.g, str(h["asset_id"]))
+            out.append(
+                {
+                    "asset": h["asset_id"],
+                    "target": h["target_object"],
+                    "corrections": [
+                        {
+                            k: r.get(k)
+                            for k in ("correction_id", "title", "status", "publish_error", "reviewer")
+                        }
+                        | {"fixed_at_source": str(r["rule_id"]) in passed, "may": self._may_correct(r)}
+                        for r in rows
+                    ],
+                }
+            )
+        return out
+
+    def correction_effect(self, asset: str) -> str:
+        """What approving a correction for this table does, and who will see it."""
+        from gaia.services.quality import correct
+
+        home = correct.corrected_row(self.g, asset)
+        where = str(home["target_object"]) if home else self.g.cfg.quality.corrected_schema
+        if not where:
+            return correct.NO_SCHEMA
+        return (
+            f"The loaded table doesn't change. The correction shows in {'' if home else 'a corrected copy in '}{where}, "
+            "with the loaded value kept beside each corrected one. Everyone who can read that schema sees it."
+        )
+
+    def correction_options(self, rule_id: str) -> dict[str, Any]:
+        """What this person can do about a failing rule's values by hand (D-207)."""
+        from gaia.services.quality import correct
+
+        rule = self.review.get("dq_rule", rule_id)
+        self._quality_guard("propose_correction", str(rule["asset_id"]))
+        out = correct.options_for(self.g, rule_id)
+        d: dict[str, Any] = {"row": rule, "asset": rule["asset_id"], "preview": out["values"]}
+        if out["values"]:
+            d["row"] = {**rule, "column_name": out["column"]}
+            self._guard_values(correct.ITEM, rule_id, d)
+            if d.get("values_withheld"):
+                out |= {"values": [], "kinds": [k for k in out["kinds"] if k != "replace"]}
+        return out
+
+    def propose_correction(self, rule_id: str, kind: str, params: dict[str, Any]) -> Row:
+        """A correction in this person's words: tried on the table now, then approved like any other (D-207)."""
+        from gaia.services.quality import correct
+
+        rule = self.review.get("dq_rule", rule_id)
+        self._quality_guard("propose_correction", str(rule["asset_id"]))
+        if not correct.installed(self.g):
+            raise ValueError("Finish updating Gaia first.")
+        return correct.propose_own(self.g, rule_id, kind, params, self.actor.name)
 
     def _quality_guard(self, action: str = "quality", asset: str | None = None) -> None:
         """Quality work on a table is for its admins, engineers and owners: a role given for other tables
@@ -4500,7 +4674,11 @@ class AppModel:
             if kind == "tables":
                 return sorted(set(ids))
             cfg = self.g.cfg
-            extra = [cfg.mapping.target_schema, cfg.semantics.metric_view_schema]
+            extra = [
+                cfg.mapping.target_schema,
+                cfg.semantics.metric_view_schema,
+                cfg.quality.corrected_schema,
+            ]
             extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema, cfg.governance.policy_schema]
             return sorted({i.rsplit(".", 1)[0] for i in ids} | {x for x in extra if x})
         return []

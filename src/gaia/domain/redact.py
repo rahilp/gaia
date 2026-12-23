@@ -40,6 +40,11 @@ VALUE_KEYS = frozenset(
         "gaia_value",
         "profile_json",
         "sample",
+        # corrections (D-207): loaded and corrected values
+        "preview",
+        "preview_json",
+        "leftover",
+        "map",
     }
 )
 # Text columns that hold JSON: parsed and walked.

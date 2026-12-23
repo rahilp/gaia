@@ -273,6 +273,7 @@ def problems(g: Gaia, catalog: str = CATALOG, *, in_app: bool = False) -> list[s
         places = {
             "mapped tables": c.mapping.target_schema,
             "KPIs": c.semantics.metric_view_schema,
+            "corrected tables": c.quality.corrected_schema,
             "test pipelines": c.pipelines.dev_schema,
             "live pipelines": c.pipelines.prod_schema,
             "masks": c.governance.policy_schema,

@@ -33,6 +33,7 @@ class RunStats:
     queries: int = 0
     row_pass_queries: int = 0
     suggested: int = 0  # tested suggestions for failing rules (D-189)
+    corrections: int = 0  # corrections drafted for the bad values (D-207)
     errors: list[str] = field(default_factory=list)
 
 
@@ -73,9 +74,10 @@ def evaluate_and_record(
         g.store.insert("gaia_dq_results", result_rows(ev, run_id))
         g.store.insert("gaia_dq_scores", [score_row(ev, run_id, g.cfg.quality.score_weights)])
         if table is None:  # the table itself, not a pipeline's staged copy
-            from gaia.services.quality import fix
+            from gaia.services.quality import correct, fix
 
             ev.fixes = fix.record(g, asset, ev.results, run_id)
+            ev.corrections = correct.record(g, asset, ev.results, run_id, stats=ev.stats)
     return ev
 
 
@@ -97,6 +99,7 @@ def run_quality(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | No
         stats.queries += ev.queries
         stats.row_pass_queries += ev.row_pass_queries
         stats.suggested += ev.fixes
+        stats.corrections += ev.corrections
         for r in ev.results:
             if not r.passed:
                 stats.failed += 1
