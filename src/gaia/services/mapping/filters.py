@@ -19,7 +19,7 @@ from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
-from gaia.services.masking import Sensitivity, mask_top_values, mask_value
+from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values, prompt_value
 from gaia.services.profiling import _q, profile_from_rows
 
 PURPOSE = "row_filters"
@@ -77,7 +77,7 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "kind": "test_values",
                         "rows_total": total,
                         "rows_matching": n,
-                        "example": mask_value(  # stored as evidence and sent to the model (D-119)
+                        "example": prompt_value(  # stored as evidence and sent to the model (D-119)
                             None if hit["example"] is None else str(hit["example"]),
                             sensitive_column=sens.verdict(aid, col).sensitive,
                             privacy=g.cfg.privacy,
@@ -306,7 +306,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
                 "data_type": str(typ),
                 "business_name": m.get("business_name"),
                 "description": m.get("description"),
-                "top_values": mask_top_values(
+                "top_values": prompt_top_values(
                     [v.model_dump() for v in p.top_values[:10]],
                     sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,
                     privacy=privacy,
@@ -319,6 +319,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
         "request": words[:500],
         "target": {"name": project.entity, "description": project.model.description},
         "asset_id": asset_id,
+        "hidden_values": HIDDEN_VALUES,
         "columns": cols,
         "business_rules": [
             {"rule_id": r["rule_id"], "name": r["name"], "statement": r["statement"]}

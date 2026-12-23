@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 
 from gaia.domain.assets import ColumnProfile, TableProfile, TableSchema
+from gaia.domain.blanks import shown, surely_blank
 from gaia.domain.contracts import DraftedRule
 from gaia.domain.sensitivity import Verdict, name_category
 from gaia.services.quality.rules import default_rule_slug
@@ -68,6 +70,23 @@ def _stype(m: dict[str, Any] | None) -> str:
     return str((m or {}).get("semantic_type") or "")
 
 
+OLD = 10  # times the expected cadence without a newer value: no longer "late"
+
+
+def _old_data(profile: TableProfile, column: str, hours: float) -> str | None:
+    """The day of the newest value, when it is so long ago that the table may hold past data (D-214)."""
+    p = profile.column(column)
+    m = re.match(r"\d{4}-\d{2}-\d{2}", str(p.max_value or "")) if p else None
+    if m is None:
+        return None
+    try:
+        newest = date.fromisoformat(m.group(0))
+    except ValueError:
+        return None
+    today = (profile.profiled_at or datetime.now(UTC)).date()
+    return m.group(0) if (today - newest).days * 24 > OLD * hours else None
+
+
 def baseline_rules(
     schema: TableSchema,
     profile: TableProfile | None,
@@ -91,7 +110,7 @@ def baseline_rules(
         name = _name(m, col.name)
         mean_ev = f"meaning: {name} ({st or 'unknown type'})"
         dtype = col.data_type.lower()
-        if p.null_count == 0 and (st in KEY_TYPES or st in DATE_TYPES):
+        if p.null_count == 0 and not p.blank_text_count and (st in KEY_TYPES or st in DATE_TYPES):
             out.append(
                 Draft(
                     _mk(
@@ -130,7 +149,18 @@ def baseline_rules(
         if is_code and sensitive:
             pass  # values not kept: the column is sensitive
         elif is_code and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
-            values = sorted(v.value for v in p.top_values if v.value is not None)
+            values = sorted(
+                v.value for v in p.top_values if v.value is not None and not surely_blank(v.value)
+            )
+            blank_ev = (
+                [f"left out: {shown(gone)}, which stands for no value"]
+                if (gone := [v for v in p.blank_texts if surely_blank(v)])
+                else []
+            )
+            if maybe := [v for v in p.blank_texts if not surely_blank(v)]:
+                blank_ev.append(f"check: {shown(maybe)} may stand for no value")
+            if not values:
+                continue
             out.append(
                 Draft(
                     _mk(
@@ -141,7 +171,7 @@ def baseline_rules(
                         f"{name} is one of the {len(values)} values seen today.",
                         "Observed value set of a code.",
                     ),
-                    [f"profile: {p.distinct_count} distinct values", mean_ev],
+                    [f"profile: {p.distinct_count} distinct values", mean_ev, *blank_ev],
                 )
             )
         if (
@@ -199,15 +229,18 @@ def baseline_rules(
     if ts_cols:
         ts_cols.sort(key=lambda c: (0 if _LOAD_NAME.search(c.name) else 1, c.name))
         c = ts_cols[0]
+        newest = _old_data(profile, c.name, freshness_hours)
         out.append(
             Draft(
                 _mk(
                     "freshness",
                     None,
                     {"timestamp_column": c.name, "max_age_hours": freshness_hours},
-                    "error",
+                    "warn" if newest else "error",
                     f"The table loads at least every {freshness_hours:g} hours.",
-                    "Latest timestamp column; default cadence until load history says otherwise.",
+                    f"The newest value is {newest}, so this may be past data nobody adds to. Reject the rule if so."
+                    if newest
+                    else "Latest timestamp column; default cadence until load history says otherwise.",
                 ),
                 [f"timestamp column: {c.name}", "cadence: default (no load history yet)"],
             )

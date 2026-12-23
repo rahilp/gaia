@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain import ai_lineage
-from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
+from gaia.domain.assets import AssetRef, ColumnProfile, ContextPacket, TableSchema
+from gaia.domain.blanks import shown, surely_blank
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
+from gaia.domain.unfamiliar import nameless, readable, unclear_name, words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
@@ -33,6 +36,17 @@ HIDDEN_QUESTION = (
     "Is this column personal data? Gaia can't tell, so it keeps the values hidden. If it isn't, approve this with "
     "personal data set to No."
 )
+UNCLEAR_NOTE = (
+    "Nothing but the name and the numbers says what this column holds, and Gaia can't read the name"
+)
+UNCLEAR_QUESTION = (
+    "What does {column} hold? Gaia can't tell from its name, and no comment, query or approved meaning says. "
+    "The draft is a guess."
+)
+UNIT_NOTE = "The unit is a guess: {unit} isn't in the name, a comment or a query"
+# The most a draft that rests on a guess may claim: below the line for "approve all" and a second opinion, and
+# above the one that makes every such draft a question.
+GUESS_CONFIDENCE = 0.6
 INHERIT_CONFIDENCE = 0.95
 # A current meaning in one of these states is left alone unless the column changed.
 KEEP_STATUSES = {Status.PROPOSED, Status.NEEDS_OWNER, Status.APPROVED, Status.PUBLISHED}
@@ -307,7 +321,7 @@ def infer_table(
                 p = got.get(col.lower())
                 if p is None:
                     continue
-                row = _proposal_row(g, asset.asset_id, col, dtypes[col], p, prompt.template, owner, verdicts)
+                row = _proposal_row(g, packet, col, dtypes[col], p, prompt.template, owner, verdicts)
                 write(col, row, "propose:ai", ActorType.AI)
                 stats.columns_proposed += 1
                 if row["status"] == Status.NEEDS_OWNER.value:
@@ -419,9 +433,132 @@ def _propose_table_name(
     return True
 
 
+MANY_VALUES = 30
+
+
+def _descriptive(packet: ContextPacket, column: str) -> bool:
+    """The column's values can be read, are words and are many (names, places), so they show what it holds. A few
+    that repeat ("Good", "Fair") show the answers and not what was asked."""
+    p = packet.profile.column(column) if packet.profile else None
+    if p is None or p.sensitive or not p.data_type.lower().startswith(("string", "varchar", "char")):
+        return False
+    if p.distinct_count < MANY_VALUES:
+        return False
+    seen = [str(v.value) for v in p.top_values if v.value is not None]
+    return bool(seen) and sum(any(len(w) >= 4 for w in words(v)) for v in seen) * 2 > len(seen)
+
+
+def backed(packet: ContextPacket, column: str) -> bool:
+    """Something other than the column's name and its numbers says what it holds: a comment, how queries name
+    it, an approved meaning or glossary term, a table comment that explains it, or values made of words."""
+    col = packet.schema_.column(column)
+    if col is not None and col.comment and readable(col.comment, column):
+        return True
+    u = packet.usage.for_column(column)
+    known = [
+        k
+        for k in packet.known_meanings.get(column, [])
+        if k.relation != "same_column_name" or not nameless(column)
+    ]
+    if known or any(readable(a, column) for a in u.aliases):
+        return True
+    comment = str(packet.schema_.comment or "").lower()
+    if re.search(rf"(?<!\w){re.escape(column.lower())}\s*(?:[:=\u2013-]|is\b|are\b)", comment):
+        return True
+    return _descriptive(packet, column)
+
+
+# Units that follow from the kind of number, not from this column.
+_PLAIN = """
+count counts number numbers unit units each currency percent percentage ratio fraction share index score points
+day days month months year years date time text code category none na per person people capita of the in a
+"""
+_PLAIN_UNITS = frozenset(_PLAIN.split())
+# One unit per line, every way of writing it.
+_UNITS = """
+usd us dollar dollars
+eur euro euros
+gbp sterling
+min mins minute minutes
+h hr hrs hour hours
+s sec secs second seconds
+ms msec millisecond milliseconds
+g gram grams
+kg kilo kilos kilogram kilograms
+mg milligram milligrams
+t ton tons tonne tonnes
+m meter meters metre metres
+km kilometer kilometers kilometre kilometres
+cm centimeter centimeters centimetre centimetres
+mm millimeter millimeters millimetre millimetres
+mi mile miles
+lb lbs pound pounds
+oz ounce ounces
+ft foot feet
+in inch inches
+l liter liters litre litres
+ml milliliter milliliters
+c celsius centigrade
+f fahrenheit
+kb kilobyte kilobytes
+mb megabyte megabytes
+gb gigabyte gigabytes
+tb terabyte terabytes
+kwh kilowatt
+mwh megawatt
+twh terawatt
+kmh kph
+mph
+"""
+_UNIT_FORMS: dict[str, set[str]] = {}
+for _line in _UNITS.strip().splitlines():
+    for _w in _line.split():
+        _UNIT_FORMS.setdefault(_w, set()).update(_line.split())
+# Words that name a unit wherever they stand. "m", "second" or "meter" can mean something else.
+_UNIT_WORDS = {
+    w
+    for w in _UNIT_FORMS
+    if (len(w) > 4 and w.endswith("s"))
+    or w in ("usd", "eur", "gbp", "kwh", "mwh", "twh", "celsius", "fahrenheit")
+}
+
+
+def _unit_in(description: str) -> str:
+    """The units a description names although the draft left ``unit`` empty."""
+    return " ".join(dict.fromkeys(w for w in words(description.lower()) if w in _UNIT_WORDS))
+
+
+def unit_shown(packet: ContextPacket, column: str, unit: str | None) -> bool:
+    """Whether the evidence names the unit a draft states, or the unit says nothing specific."""
+    low = (unit or "").lower()
+    said = [w for w in words(low) if w not in _PLAIN_UNITS and w not in ("degree", "degrees")]
+    if not said:
+        return True
+    col, u = packet.schema_.column(column), packet.usage.for_column(column)
+    texts = [column, col.comment if col else "", packet.schema_.comment, *u.aliases, *u.expression_aliases]
+    texts += [f"{k.business_name} {k.description}" for k in packet.known_meanings.get(column, [])]
+    seen = {w for t in texts for w in (*words(t or ""), *words((t or "").lower()))}  # kWh is one word
+    return "".join(said) in seen or any(
+        w in seen or seen & _UNIT_FORMS.get(w, set()) for w in said
+    )  # km/h, kmh
+
+
+ASK_BLANKS = 0.001  # one "-" in a million rows is noted, not worth a question
+
+
+def blank_note(p: ColumnProfile) -> tuple[str, str | None]:
+    """(what to say, what to ask) about text that may stand for "no value" (D-214). Only spellings that can also
+    be a real value are asked about."""
+    note = f"{p.blank_text_count:,} of {p.row_count:,} rows hold {shown(p.blank_texts[:5])}, not a real blank"
+    maybe = [v for v in p.blank_texts if not surely_blank(v)]
+    if not maybe or p.blank_text_count < ASK_BLANKS * p.row_count:
+        return note, None
+    return note, f"Does {shown(maybe[:3])} in {p.column_name} mean there is no value, or is it a real one?"
+
+
 def _proposal_row(
     g: Gaia,
-    asset_id: str,
+    packet: ContextPacket,
     col: str,
     dtype: str,
     p: ColumnMeaningProposal,
@@ -430,15 +567,32 @@ def _proposal_row(
     verdicts: Mapping[str, Verdict],
 ) -> dict[str, Any]:
     rv = g.cfg.review
-    question, evidence = p.question_for_owner, list(p.evidence)
+    asset_id = packet.asset.asset_id
+    question, evidence, confidence = p.question_for_owner, list(p.evidence), p.confidence
+    # A model sounds as sure of a guess as of a fact, and a second one agrees with it, so this isn't left to
+    # them (D-212).
+    if unclear_name(col) and not backed(packet, col):
+        question = question or UNCLEAR_QUESTION.format(column=col)
+        evidence.append(UNCLEAR_NOTE)
+        confidence = min(confidence, GUESS_CONFIDENCE)
+    prof = packet.profile.column(col) if packet.profile else None
+    if prof is not None and prof.blank_text_count:
+        note, ask = blank_note(prof)
+        evidence.append(note)
+        question = f"{question} {ask}" if question and ask else question or ask
+    unit = p.unit or _unit_in(p.description)
+    if not unit_shown(packet, col, unit):
+        evidence.append(UNIT_NOTE.format(unit=unit))
+        # below "approve all" wherever an admin has set it
+        confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     v = verdicts.get(col.lower())
     if v is not None and v.unchecked and p.pii == PII.NONE and g.cfg.privacy.mask_pii:
         # Approving this shows the values, so a person has to be asked: never approved in bulk or by two models.
         question = f"{question} {HIDDEN_QUESTION}" if question else HIDDEN_QUESTION
         evidence.append(HIDDEN_NOTE)
     routing = route_proposal(
-        p.confidence,
-        [a.confidence for a in p.alternatives],
+        confidence,
+        [a.confidence - (p.confidence - confidence) for a in p.alternatives],  # the gap the model saw
         question,
         high_confidence=rv.high_confidence,
         owner_threshold=rv.owner_threshold,
@@ -455,7 +609,7 @@ def _proposal_row(
         alternatives_json=items.dumps([a.model_dump() for a in p.alternatives]),
         question_for_owner=question,
         status=routing.status.value,
-        confidence=p.confidence,
+        confidence=confidence,
         evidence_json=items.dumps(evidence),
         rationale=None,
         assigned_role=routing.assigned_role.value,

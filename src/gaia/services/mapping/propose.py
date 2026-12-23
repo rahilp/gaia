@@ -24,7 +24,7 @@ from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joi
 from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
-from gaia.services.masking import Sensitivity, mask_top_values
+from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values
 from gaia.services.ownership import reviewer_for
 
 log = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ def model_context(
                     "data_type": s.data_type,
                     "null_pct": p.null_pct if p else None,
                     "distinct_count": p.distinct_count if p else None,
-                    "top_values": mask_top_values(
+                    "top_values": prompt_top_values(
                         [v.model_dump() for v in p.top_values[:5]],
                         sensitive_column=sensitive,
                         privacy=privacy,
@@ -173,6 +173,7 @@ def model_context(
         "target_entity": project.entity,
         "description": project.model.description,
         "driving_source": driving,
+        "hidden_values": HIDDEN_VALUES,
         "sources": [{"asset": a, "alias": aliases[a]} for a in project.sources],
         "join_plan": [
             {

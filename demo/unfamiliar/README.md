@@ -7,7 +7,7 @@ wheel, and **nothing in Gaia should be tuned to these tables**. When one shows a
 ```bash
 D=/tmp/unseen
 python demo/unfamiliar/fetch.py $D            # downloads about 100 MB; no data is committed
-python demo/unfamiliar/run.py $D read         # every table, profiled one at a time (about 12 minutes)
+python demo/unfamiliar/run.py $D read         # every table, profiled one at a time (about 2 minutes)
 python demo/unfamiliar/run.py $D floor        # drafts with the test suite's fake model
 python demo/unfamiliar/run.py $D ceiling      # the same, told which columns are keys
 python demo/unfamiliar/run.py $D queries      # the same, plus one saved query for each true link

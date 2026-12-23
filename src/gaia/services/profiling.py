@@ -7,7 +7,6 @@ columns as strings for top-k values and pattern shapes.
 from __future__ import annotations
 
 import json
-import re
 import time
 import unicodedata
 from datetime import UTC, datetime
@@ -15,12 +14,14 @@ from typing import Any
 
 from gaia.adapters.base import Engine
 from gaia.domain.assets import AssetRef, ColumnProfile, ColumnSchema, TableProfile, TableSchema, ValueCount
+from gaia.domain.blanks import BLANKS
 from gaia.domain.config import ProfileConfig
 from gaia.domain.scrub import scrub_error
 from gaia.services.sqlsafe import text_literal as _lit
 
 STRING_TYPES = ("string", "varchar", "char")
 MAX_FAILED_READS = 40  # enough to single out a few bad columns in a wide table, then the table is given up
+BATCH = 100  # columns read in one statement
 SLOW_FAILURE = (
     60.0  # seconds: a read that ran this long before failing is out of time or memory, not one bad column
 )
@@ -82,8 +83,7 @@ def profile_table(
     source = table
     if sampled:
         pct = max(0.01, min(100.0, 100.0 * cfg.max_rows / total))
-        source = f"(SELECT * FROM {table} TABLESAMPLE ({pct:.4f} PERCENT)) s"
-    exact = (cfg.max_rows if sampled else total) <= cfg.exact_distinct_max_rows
+        source = f"(SELECT * FROM {table} TABLESAMPLE ({pct:.4f} PERCENT) REPEATABLE (7)) s"  # the same rows in every statement
 
     left = MAX_FAILED_READS
 
@@ -92,7 +92,7 @@ def profile_table(
         nonlocal left
         began = time.monotonic()
         try:
-            return _read_columns(engine, cols, source, cfg, exact)
+            return _read_columns(engine, cols, source, cfg)
         except Exception as e:
             left -= 1
             if left <= 0 or time.monotonic() - began > SLOW_FAILURE:
@@ -110,7 +110,9 @@ def profile_table(
         mid = len(cols) // 2
         return read(cols[:mid]) + read(cols[mid:])
 
-    columns = read(schema.columns) if schema.columns else []
+    columns = [
+        c for i in range(0, len(schema.columns), BATCH) for c in read(schema.columns[i : i + BATCH])
+    ]  # a very wide table is read in parts, so one statement never has to hold all of it
     if columns and all(c.read_error for c in columns):
         raise RuntimeError(columns[0].read_error)
     return TableProfile(
@@ -119,17 +121,15 @@ def profile_table(
 
 
 def _read_columns(
-    engine: Engine, cols: list[ColumnSchema], source: str, cfg: ProfileConfig, exact: bool
+    engine: Engine, cols: list[ColumnSchema], source: str, cfg: ProfileConfig
 ) -> list[ColumnProfile]:
     # --- pass 1: scalar stats -------------------------------------------------------------------
+    blank = f"lower(trim({{}})) IN ({', '.join(map(_lit, sorted(BLANKS)))})"
     exprs = ["COUNT(*) AS __rows"]
     for i, col in enumerate(cols):
         c, t = _q(col.name), col.data_type
-        # a map or a variant can't be compared, at any depth; its text can
-        k = f"CAST({c} AS STRING)" if re.search(r"\b(?:map|variant)\b", t, re.IGNORECASE) else c
         exprs += [
             f"SUM(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END) AS n{i}",
-            (f"COUNT(DISTINCT {k}) AS d{i}" if exact else f"approx_count_distinct({k}) AS d{i}"),
         ]
         if not _is(t, ("array", "map", "struct", "variant", "binary", "boolean")):
             exprs += [f"CAST(MIN({c}) AS STRING) AS mn{i}", f"CAST(MAX({c}) AS STRING) AS mx{i}"]
@@ -138,6 +138,8 @@ def _read_columns(
                 f"MIN(length({c})) AS ln{i}",
                 f"MAX(length({c})) AS lx{i}",
                 f"AVG(length({c})) AS la{i}",
+                f"SUM(CASE WHEN {blank.format(c)} THEN 1 ELSE 0 END) AS b{i}",
+                f"array_join(sort_array(collect_set(CASE WHEN {blank.format(c)} THEN trim({c}) END)), '\\n') AS bt{i}",
             ]
             for kind, rx in TYPE_PATTERNS.items():
                 exprs.append(
@@ -150,11 +152,13 @@ def _read_columns(
 
     # --- pass 2: top-k values and shapes over all columns at once -------------------------------
     top_k = cfg.top_k_values
-    stack_args = ", ".join(f"{_lit(c.name)}, CAST({_q(c.name)} AS STRING)" for c in cols)
+    stack_args = ", ".join(f"{_lit(c.name)}, CAST({_same_zero(c)} AS STRING)" for c in cols)
     stacked = f"SELECT stack({len(cols)}, {stack_args}) AS (col, v) FROM {source}"
     top_sql = (
-        f"SELECT col, v, n FROM (SELECT col, v, n, row_number() OVER (PARTITION BY col ORDER BY n DESC, v) AS rk "
-        f"FROM (SELECT col, v, COUNT(*) AS n FROM ({stacked}) x WHERE v IS NOT NULL GROUP BY col, v) g) r "
+        f"SELECT col, v, n, d FROM (SELECT col, v, n, row_number() OVER (PARTITION BY col ORDER BY n DESC, v) AS rk, "
+        # Exact distinct counts for free. One COUNT(DISTINCT) per column copies every row once per column, each
+        # copy as wide as the table: 130 columns took five minutes, more than 1,000 ran out of memory (D-214).
+        f"COUNT(*) OVER (PARTITION BY col) AS d FROM (SELECT col, v, COUNT(*) AS n FROM ({stacked}) x WHERE v IS NOT NULL GROUP BY col, v) g) r "
         f"WHERE rk <= {top_k}"
     )
     shape_sql = (
@@ -163,7 +167,9 @@ def _read_columns(
         f"GROUP BY col, {_shape_sql('v')}) g) r WHERE rk <= 5"
     )
     tops: dict[str, list[ValueCount]] = {}
+    distinct: dict[str, int] = {}
     for r in engine.sql(top_sql):
+        distinct[r["col"]] = int(r.get("d") or 0)
         tops.setdefault(r["col"], []).append(ValueCount(value=r["v"], count=int(r["n"])))
     shapes: dict[str, list[ValueCount]] = {}
     for r in engine.sql(shape_sql):
@@ -178,7 +184,7 @@ def _read_columns(
             row_count=rows,
             null_count=nulls,
             null_pct=round(nulls / rows, 6) if rows else 0.0,
-            distinct_count=int(stats.get(f"d{i}") or 0),
+            distinct_count=distinct.get(col.name, 0),
             min_value=stats.get(f"mn{i}"),
             max_value=stats.get(f"mx{i}"),
             top_values=sorted(tops.get(col.name, []), key=lambda v: (-v.count, v.value or "")),
@@ -188,6 +194,9 @@ def _read_columns(
             cp.min_length = _int(stats.get(f"ln{i}"))
             cp.max_length = _int(stats.get(f"lx{i}"))
             cp.avg_length = _float(stats.get(f"la{i}"))
+            cp.blank_text_count = int(stats.get(f"b{i}") or 0)
+            if cp.blank_text_count:
+                cp.blank_texts = str(stats.get(f"bt{i}") or "").split("\n")
             cp.type_shares = {
                 k: round(float(stats[f"t{i}_{k}"]), 4)
                 for k in TYPE_PATTERNS
@@ -198,6 +207,12 @@ def _read_columns(
             cp.quantiles = {"p001": float(q[0]), "p50": float(q[1]), "p999": float(q[2])}
         columns.append(cp)
     return columns
+
+
+def _same_zero(col: ColumnSchema) -> str:
+    """-0.0 and 0.0 are one number with two texts."""
+    c = _q(col.name)
+    return f"CASE WHEN {c} = 0 THEN abs({c}) ELSE {c} END" if _is(col.data_type, ("float", "double")) else c
 
 
 def _int(v: Any) -> int | None:

@@ -284,19 +284,6 @@ def _reading(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         )
     with st.expander("Fine tuning"):
         d.put(
-            "profile",
-            exact_distinct_max_rows=whole(
-                st,
-                "Count different values exactly up to this many rows",
-                pr.exact_distinct_max_rows,
-                "pr_exact",
-                1000,
-                None,
-                100000,
-                help="Above it Gaia uses a fast estimate.",
-            ),
-        )
-        d.put(
             "context",
             query_history_table=ui._pick(
                 "Query history table",

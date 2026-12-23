@@ -15,6 +15,7 @@ import re
 from datetime import date
 
 from gaia.domain.assets import ColumnProfile
+from gaia.domain.blanks import is_blank
 from gaia.domain.sensitivity import UNCHECKED, name_category
 
 # Words that say what a column holds, and that it isn't a person. A word for free text (note, comment,
@@ -182,6 +183,93 @@ def reads_as_harmless(name: str) -> bool:
     return who not in PERSON_WORDS
 
 
+# Words that say what a column holds but could be about a person, so they aren't in PLAIN_WORDS, and the short
+# forms warehouses everywhere use.
+_CLEAR = """
+addr address birth born city country county cst data date day death dob dpt dsc dt email eml evt family fax
+first fst full gas gender given gndr brth hour itm lat ln lng loc lon lst last lnk link middle minute mobile
+month mtl name names nm note notes oil phone postcode qty rcv rfnd sbscr shp sls smp state str street surname
+tel text tkt unt url year zip
+apr api bmi cpu csv gdp gmt gps html iban ip isbn iso json kpi pdf ram roi sim sku sms tip toll url utc vat vin xml
+cm db ft gb gw gwh hz inch kb kg khz km kw kwh lb lbs mb mg mhz ml mm mph mw mwh oz tb tw twh
+"""
+CLEAR_WORDS = frozenset(_CLEAR.split())
+# How a syllable starts and ends in most languages written in Latin letters. "mdeoff" and "lnum" start in a way
+# words don't, "hlthg" ends in one: those are abbreviations.
+_ONSET = r"(?:[b-df-hj-np-tvwyz]|[bcdfgkpt][lr]|s[chklmnpqtw]|[cgpstw]h|qu|[dt]w|[kg]n|str|spr|scr|sch|thr)?"
+_CODA = (
+    r"(?:[b-df-hj-np-tvwxz]|([bdfglmnprstz])\1|[rln][cdgkmnpstf]|m[pbs]|n[dtgks]|lm|bt|s[tkpm]|[cpf]t|[cpstgn]h|ck"
+    r"|[bdkptgw]s|ght|h[rl]|dth|rld|nkt|rst|rth|nth|nts|nds|rts|rds|ngs|cks|sts)?"
+)
+# Longer words are more often from another language, so more beginnings are possible there ("przychod", "schweiz").
+_LONG_ONSET = re.compile(
+    r"(?:[b-df-hj-np-tvwxyz]?|[bcdfgkptvwz][lrwvnz]|s[a-z]|[bcdgkprtz]h|[cdrs]z|qu|ts|pf|ps|gn|[jl]j|mn|str|spr|spl|scr"
+    r"|sch[lmnrw]?|thr|chr|shr|prz|krz|trz|brz|szcz|szk|wsz|wsp|wst|zdr|skr|chl)"
+)
+_LONG_CODA = re.compile(
+    rf"{_CODA}|[bcdfghklmnpqrstvwxyz]|lls|lds|lts|mps|mpt|nst|rkt|rft|cht|chts|cts|pts|rms|rns|rks|lms|ndt|xt|sch|ngst|rbst"
+)
+_WORD_LIKE = re.compile(rf"{_ONSET}[aeiouy].*?(?:[aeiouy]){_CODA}|{_ONSET}[aeiouy]{_CODA}")
+_CLUSTER = re.compile(r"[b-df-hj-np-tv-xz]{4}")
+SHORT_WORD = 3  # an unknown word this short is an abbreviation, however it sounds
+LONG_WORD = 7  # an unknown word this long is a word, perhaps in another language
+
+
+def _abbreviated(word: str) -> bool:
+    """Is ``word``, which Gaia doesn't know, an abbreviation rather than a word? Judged by how words are built,
+    not by a list for each language. Letters outside a-z settle it: people abbreviate to plain letters."""
+    if not word.isascii():
+        return False
+    if len(word) > SHORT_WORD and word.endswith("s"):
+        one = word[:-1]  # tolls, gifts
+        if one in PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS or (
+            len(one) > SHORT_WORD and _WORD_LIKE.fullmatch(one)
+        ):
+            return False
+    if len(word) >= LONG_WORD:
+        return not _long_word(word)
+    return len(word) <= SHORT_WORD or bool(_CLUSTER.search(word)) or not _WORD_LIKE.fullmatch(word)
+
+
+def _long_word(word: str) -> bool:
+    """Can ``word`` be said? Every run of consonants has to end one syllable and start the next: "kundennummer" can,
+    "custacctno" and "qlactlm" can't. A long abbreviation that can be said ("medcost") passes."""
+    runs = re.split(r"[aeiouy]+", word)
+    if len(runs) < 2 or not _LONG_ONSET.fullmatch(runs[0]) or not _LONG_CODA.fullmatch(runs[-1]):
+        return False
+    return all(
+        any(_LONG_CODA.fullmatch(r[:i]) and _LONG_ONSET.fullmatch(r[i:]) for i in range(len(r) + 1))
+        for r in runs[1:-1]
+    )
+
+
+def nameless(name: str) -> bool:
+    """Only empty words and numbers: ``_c0``, ``value 2``. The same name in another table says nothing either."""
+    return not [x for x in words(name) if x not in EMPTY_WORDS and (len(x) > 1 or not x.isascii())]
+
+
+def readable(text: str, column: str = "") -> bool:
+    """A comment or an alias that adds a word a reader understands to the column's own name."""
+    own, known = set(words(column)), PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS
+    said = [w for w in words(text) if w not in own and w not in EMPTY_WORDS and w not in ID_WORDS]
+    return any(w in known or (not _abbreviated(w) and w not in _NOTHING_SAID) for w in said)
+
+
+_NOTHING_SAID = frozenset(("todo", "unknown", "description", "comment", "none", "null", "test"))
+
+
+def unclear_name(name: str) -> bool:
+    """The name alone doesn't say what the column holds (D-212): it is only empty words and numbers (``_c0``,
+    ``value 2``), or part of it is an abbreviation Gaia doesn't know (``mdeoff``). What a model makes of such a
+    name is a guess, however sure it sounds."""
+    w = words(name)
+    said = [x for x in w if x not in EMPTY_WORDS and not (x == "n" and len(w) > 1)]  # N_ORDERS: how many
+    known = PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS
+    if not [x for x in said if x not in ID_WORDS or x in ("ref", "login", "uuid")] and w != ["id"]:
+        return True
+    return any(x not in known and x not in ID_WORDS and _abbreviated(x) for x in said)
+
+
 class _Unparsed(ValueError):
     pass
 
@@ -323,7 +411,7 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
     ``p`` must hold the values as read, before masking."""
     if p.read_error:
         return f"{UNCHECKED}not_read"
-    if p.row_count and p.null_count >= p.row_count:
+    if p.row_count and p.null_count + p.blank_text_count >= p.row_count:
         return None  # no values to hide
     if is_nested(p.data_type):
         return _nested(p.column_name, p.data_type)
@@ -331,6 +419,8 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
     if t.startswith(("boolean", "interval")) or _is(t, _FRACTION):
         return None
     seen = [str(v) for v in (*(x.value for x in p.top_values), p.min_value, p.max_value) if v is not None]
+    if p.blank_text_count:  # judged by its real values; "NA" says nothing about the others (D-214)
+        seen = [v for v in seen if not is_blank(v)]
     text = t.startswith(("string", "varchar", "char"))
     if text and any(_is_document(v) for v in seen):
         return f"{UNCHECKED}json"  # a document has fields of its own, whatever its column is called

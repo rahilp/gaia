@@ -1001,8 +1001,9 @@ class ReviewService:
             from gaia.services import second_opinion as so
 
             op = (opinions or {}).get((str(iid), so.draft_hash(row)))
-            if op and op.get("verdict") == so.DISAGREE:
-                res.skipped[iid] = f"a second model disagreed: {op.get('reason') or 'no reason given'}"
+            if op and op.get("verdict") in (so.DISAGREE, so.UNSURE):
+                said = "disagreed" if op["verdict"] == so.DISAGREE else "couldn't tell"
+                res.skipped[iid] = f"a second model {said}: {op.get('reason') or 'no reason given'}"
                 return
         self.approve(item_type, iid, actor, note="bulk approve")
         res.approved.append(iid)

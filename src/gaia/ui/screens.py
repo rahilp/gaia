@@ -2845,8 +2845,8 @@ SECOND_OPINION = {
 
 
 def _doubted(r: dict[str, Any]) -> bool:
-    """A second model looked at this draft and disagreed: a person reads it before it is approved (D-187)."""
-    return (r.get("second_opinion") or {}).get("verdict") == "disagree"
+    """A second model looked at this draft and didn't agree: a person reads it before it is approved (D-187, D-212)."""
+    return (r.get("second_opinion") or {}).get("verdict") in ("disagree", "unsure")
 
 
 SEVERITY = {"error": "Counts as an error", "warn": "Warning only", "info": "For information"}
@@ -2922,7 +2922,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
             ref = _short(r.get("ref_asset"))
             title = f"{name} points to {e(ref)}"
             sub = ["Relationship", _raw(f"{table}.{cols}"), _raw(ref)]
-            body = e(orphan_note(checks))
+            body = e(key_problem(r) or orphan_note(checks))
     elif t == "dq_rule":
         title = e(str(r.get("description") or r.get("rule_type") or ""))
         kind = RULE_KIND.get(

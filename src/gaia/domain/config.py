@@ -37,7 +37,7 @@ class ProfileConfig(BaseModel):
     max_rows: int = 5_000_000
     top_k_values: int = Field(default=20, le=20)
     # Below this many rows use exact COUNT(DISTINCT); above it, approx_count_distinct (spec 8.5).
-    exact_distinct_max_rows: int = 1_000_000
+    exact_distinct_max_rows: int = 1_000_000  # no longer used: counts are always exact (D-214)
 
 
 class LLMConfig(BaseModel):

@@ -68,7 +68,8 @@ def _tag(r: dict[str, Any]) -> str:
     if r["item_type"] == "map_join" and r.get("fan_out"):
         return '<span class="gaia-chip lo">Repeats rows</span>'
     if r["item_type"] == "column_meaning":
-        doubt = '<span class="gaia-chip lo">Second model disagrees</span>' if ui._doubted(r) else ""
+        word = "disagrees" if (r.get("second_opinion") or {}).get("verdict") == "disagree" else "wasn't sure"
+        doubt = f'<span class="gaia-chip lo">Second model {word}</span>' if ui._doubted(r) else ""
         return doubt + _personal(r)
     return ""
 

@@ -11,13 +11,14 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.keys import KEY_NAME
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
-from gaia.services.mapping.joins import KEY_NAME, colref
+from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.profiling import _q, profile_from_rows
 

@@ -10,7 +10,8 @@ from typing import Any
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.keys import GROUPING_NAME, KEY_NAME
+from gaia.domain.keys import GROUPING_NAME, checks_of, columns_of, generic_key, key_name
+from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import route_proposal
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -21,6 +22,8 @@ from gaia.services.masking import Sensitivity
 from gaia.services.profiling import _q, profile_from_rows
 from gaia.services.sqlsafe import text_literal
 
+APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
+VALUES_CONFIDENCE = 0.6  # for a link only the values show, like the relationship itself (D-213)
 KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
 _PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -62,6 +65,7 @@ class JoinEdge:
     join_type: str = "left"
     applied: str | None = None  # "filter" or "dedupe"
     order_by: str | None = None  # dedupe: keep the row with the newest value of this column
+    by_value: bool = False  # only the values say these columns are linked (D-213)
     fix: AppliedFix | None = None
     unfixed: str = ""  # why Gaia couldn't fix it
     tried: list[dict[str, str]] = field(default_factory=list)
@@ -217,6 +221,17 @@ def _unique(g: Gaia, asset_id: str, column: str) -> bool | None:
     return c.distinct_count == c.row_count - c.null_count
 
 
+def _linked(found: dict[tuple[str, str, str, str], JoinEdge], a: str, b: str) -> set[tuple[str, str]]:
+    """(column of a, column of b) for the edges already found between the two."""
+    out = set()
+    for la, lc, ra, rc in found:
+        if (la, ra) == (a.lower(), b.lower()):
+            out.add((lc, rc))
+        elif (la, ra) == (b.lower(), a.lower()):
+            out.add((rc, lc))
+    return out
+
+
 def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
     """Edges from query-history joins and from key meanings (identifier in one table, same column in another)."""
     schemas = SchemaCache(g)
@@ -246,14 +261,29 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
             if a == b:
                 continue
             for col, m in meanings[a].items():
-                if m.get("semantic_type") not in ("identifier", "foreign_key"):
-                    continue
+                if m.get("semantic_type") not in ("identifier", "foreign_key") or generic_key(col):
+                    continue  # an id of its own in both tables: equal by coincidence (D-213)
                 peer: dict[str, Any] | None = meanings[b].get(col)
                 if peer and peer.get("semantic_type") == "identifier":
                     e = add(a, str(m["column_name"]), b, str(peer["column_name"]))
                     ev = f"{peer['column_name']} identifies rows of {b} and {a} carries the same key ({m['semantic_type']})"
                     if ev not in e.evidence:
                         e.evidence.append(ev)
+    # relationships worked out from the data, a person's or Gaia's own (D-166, D-213)
+    if g.store.table_exists("gaia_table_keys"):
+        for r in g.store.select("gaia_table_keys", {"kind": "foreign", "is_current": True}):
+            left, right = srcs.get(str(r["asset_id"]).lower()), srcs.get(str(r["ref_asset"]).lower())
+            if not left or not right or r["status"] in ("rejected", "retired", "superseded"):
+                continue
+            if key_problem(r) and not checks_of(r).get("joinable"):
+                continue
+            pairs = list(zip(columns_of(r), items.loads(r.get("ref_columns_json"), []) or [], strict=False))
+            if not pairs or any((a.lower(), str(b).lower()) in _linked(found, left, right) for a, b in pairs):
+                continue
+            e = add(left, pairs[0][0], right, str(pairs[0][1]))
+            e.extra_keys += [(a, str(b)) for a, b in pairs[1:]]
+            e.by_value = bool(checks_of(r).get("by_value")) and r["status"] not in APPROVED
+            e.evidence += [str(x) for x in (items.loads(r.get("evidence_json"), []) or [])[:2]]
     # same key-like column name on both sides, when nothing else links the pair
     linked = {frozenset((k[0], k[2])) for k in found}
     for i, a in enumerate(project.sources):
@@ -264,7 +294,7 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
             cb_lower = {c.lower(): c for c in cb}
             for col in ca:
                 twin = cb_lower.get(col.lower())
-                if twin and KEY_NAME.search(col) and not GROUPING_NAME.search(col):
+                if twin and key_name(col) and not generic_key(col) and not GROUPING_NAME.search(col):
                     e = add(a, col, b, twin)
                     e.evidence.append(f"both tables have a {col} key column")
     return list(found.values())
@@ -324,7 +354,7 @@ def _add_composite_keys(g: Gaia, e: JoinEdge, schemas: SchemaCache) -> None:
     used = {lc.lower() for lc, _ in e.keys}
     for col in lcols:
         peer = rcols.get(col.lower())
-        if not peer or col.lower() in used or not KEY_NAME.search(col):
+        if not peer or col.lower() in used or not key_name(col):
             continue
         trial = [*e.keys, (col, peer)]
         c = _counts(g, e, trial, e.join_filter)
@@ -516,6 +546,8 @@ def write_joins(
             conf -= 0.15
         if e.fan_out:
             conf = min(conf, 0.5)
+        if e.by_value and not e.query_count:
+            conf = min(conf, VALUES_CONFIDENCE)
         if e.fix:
             conf = min(conf, e.fix.confidence)
         routing = route_proposal(

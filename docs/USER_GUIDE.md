@@ -46,10 +46,15 @@ can turn either behaviour off in Settings → Schedules.
 
 **A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
 together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
-banner over the list says so. When it disagrees, the draft is left out of *Approve all*, carries a "Second model
-disagrees" flag and says why when you open it. To make the check more independent, an admin can pick a different
+banner over the list says so. When it disagrees or can't tell, the draft is left out of *Approve all*, carries a
+"Second model disagrees" or "Second model wasn't sure" flag, and says why when you open it. To make the check more independent, an admin can pick a different
 model for it in Settings → Models and budget. The check stops when the AI budget is nearly used, and the drafts
 wait for you as they always did.
+
+**Gaia asks when it can only guess.** A name such as `mdeoff` or `_c0` says nothing by itself. When no comment,
+query, approved meaning or readable value explains it, the draft goes to the owner as a question and never into
+*Approve all*. A comment on the column, or a table comment with a line such as `mdeoff: medical deductible`, answers
+all of these at once: add it and draft again. Gaia also asks whether a text such as `NA` or `-` means there is no value.
 
 **Gaia can approve column meanings by itself, if you let it.** This is off unless an admin turns it on in
 Settings → Schedules and says why. With it on, Gaia approves a column meaning when it is sure, the second model
@@ -242,13 +247,17 @@ published description puts back the comment that was there before.
 
 With the column meanings, Gaia works out each table's **primary key** (the column or columns that identify one
 row) and its **relationships** (a column that points to another table's key). It uses the meanings, joins in query
-history and approved mapping joins, then counts the rows. No AI model is asked and only counts are kept.
+history and approved mapping joins, then counts the rows. When the names say nothing, it looks for columns that are
+different in every row, and for columns whose values are all in another table's key. Those cards say "Found from the
+values", and need a closer look. No AI model is asked and only counts are kept.
 
 They wait in **To review** and in **Review meanings**, one at a time. Each card shows what the data says:
 
 - A primary key with blank or repeated values, or on an empty table, can't be approved. Fix the data, then run
   the draft again.
 - A relationship shows how many rows point to nothing. You can still approve it: Unity Catalog doesn't check it.
+- A relationship that can't be used is shown with the reason: too many rows without a match, or a number on one side
+  and a text on the other. You can't approve it until that is fixed.
 - A relationship can only be written once the other table has its primary key, so approve that one too.
 
 Once approved, Gaia adds the key in Unity Catalog, where Catalog Explorer and Genie can use it.
