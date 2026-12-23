@@ -227,10 +227,9 @@ def detect_drift(g: Gaia) -> DriftStats:
     stats.events.extend(keys_gone)
     if g.store.table_exists("gaia_kpis") and g.cfg.semantics.metric_view_schema:
         from gaia.services.semantics.metricview import detect_drift as detect_kpi_drift
+        from gaia.services.semantics.metricview import published_kpis
 
-        stats.checked += len(
-            g.store.select("gaia_kpis", {"is_current": True, "status": Status.PUBLISHED.value})
-        )
+        stats.checked += len(published_kpis(g))
         kpi_events = detect_kpi_drift(g)
         stats.drifted += len(kpi_events)
         stats.events.extend(kpi_events)

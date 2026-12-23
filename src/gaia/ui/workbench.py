@@ -652,17 +652,18 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
             and ui._guard(m.revise_join, jid, fix=o.get("id", o["kind"])) is not None
         ):
             _again("map_join")
+    adv = m.join_advice(r)
+    imp = json.loads(r.get("row_impact_json") or "{}")
     jt = st.radio(
-        "Join type",
+        "Which rows stay",
         ["left", "inner"],
         index=1 if r.get("join_type") == "inner" else 0,
-        format_func=lambda t: (
-            f"Left: keep every row of {ui._short(r.get('left_asset'))}"
-            if t == "left"
-            else "Inner: only rows that match"
-        ),
+        format_func=lambda t: ui._join_choice_label(adv, t, imp),
         key=f"{key}_jt_{jid}",
     )
+    for k in ("why", "note", "other_table"):
+        if adv.get(k):
+            st.caption(ui.shell._plain(str(adv[k])))
     flt = st.text_input(
         f"Only join these rows of {_table_name(r.get('right_asset'))} (SQL, optional)",
         str(r.get("join_filter_sql") or ""),

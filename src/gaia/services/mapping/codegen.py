@@ -30,7 +30,7 @@ from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
-from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, join_type, qualify_expr
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
@@ -38,6 +38,7 @@ from gaia.services.sqlsafe import comment_text, text_literal
 
 log = logging.getLogger(__name__)
 RN = "_gaia_rn"
+ROW = "_gaia_row"  # numbers the main table's rows, to count the ones the approved joins keep
 _LOAD_HINT = ("load", "ingest", "updated", "modified", "_ts")
 
 
@@ -63,7 +64,14 @@ class Plan:
     business_keys: list[str]
     warnings: list[str]
     portable_sql: str = ""  # select_sql with full three-part source names, for the reviewed code
-    expected_rows_sql: str = ""  # rows the target should have (driving rows after filters, or groups)
+    # rows the target should have: the main table's rows that its filters and the approved joins keep, or groups
+    expected_rows_sql: str = ""
+    main_rows_sql: str = (
+        ""  # the main table's rows after its own filters, when a join or filter leaves some out
+    )
+    row_rules: list[str] = field(
+        default_factory=list
+    )  # what was approved that leaves main rows out, in words
     create_columns: list[str] = field(default_factory=list)  # column definitions, for an identity key
     rejected_sql: str = ""  # rows the null policy drops
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
@@ -221,20 +229,35 @@ def branch_plan(
                 counts[mapped_asset(r)] = counts.get(mapped_asset(r), 0) + 1
         driving = max(project.sources, key=lambda a: counts.get(a, 0))
     driving = next(a for a in project.sources if a.lower() == driving.lower())
-    where: list[str] = []
-    drv_where: list[str] = []
+    where: list[str] = []  # the SELECT's WHERE: filters on the main table, and any that read several tables
+    drv_where: list[str] = []  # those that read only the main table: the rows the target starts from
+    narrowed: dict[str, list[str]] = {}  # joined table -> its own row filters, applied before it is joined
+    narrowed_names: dict[str, list[str]] = {}
+    row_rules: list[str] = []
     mine = {a.lower() for a in project.sources}
     for f in _current(g, "gaia_map_filters", project):
-        if f["status"] not in APPROVED or str(f["asset_id"]).lower() not in mine:
+        owner = str(f["asset_id"]).lower()
+        if f["status"] not in APPROVED or owner not in mine:
             continue
+        name = str(f.get("description") or f["filter_id"])
         try:
             fx = expand_rules(g, project, str(f["filter_sql"]), "map_filter", str(f["filter_id"]))
             q, aliases_used = qualify_expr(fx, by_alias)
         except (ExprError, business_rules.RuleNotUsable) as e:
-            return [f"row filter {f.get('description') or f['filter_id']}: {e}"]
+            return [f"row filter {name}: {e}"]
+        tables = {alias_asset[a].lower() for a in aliases_used}  # the tables the filter reads
+        if owner != driving.lower() and tables <= {owner}:
+            # A filter on a joined table narrows that table before it is joined. Which main rows stay is then
+            # decided by the join's own type, as its reviewer approved it. In the WHERE, where this stood until
+            # D-198, it left out every main row whose match it removed, whatever the join said.
+            narrowed.setdefault(owner, []).append(f"({q})")
+            narrowed_names.setdefault(owner, []).append(name)
+            continue
         where.append(f"({q})")
-        if str(f["asset_id"]).lower() == str(driving).lower():
+        if tables <= {driving.lower()}:
             drv_where.append(f"({q})")
+        else:  # it reads a joined table next to another one: the main rows it leaves out are meant
+            row_rules.append(f"the row filter {name}")
         used |= {alias_asset[a] for a in aliases_used}
     group_by: list[str] = []
     if agg:
@@ -253,16 +276,38 @@ def branch_plan(
                 "add them to the group-by or aggregate them"
             ]
     joins = [j for j in _current(g, "gaia_map_joins", project) if j["status"] in APPROVED]
+    needed = used - {driving}
+    for j in joins:
+        # An approved inner join says "only rows that have a match", whether or not a column is read from the
+        # joined table. One that no approved path reaches from the main table isn't part of this target.
+        right = next((a for a in project.sources if a.lower() == str(j["right_asset"]).lower()), None)
+        if right is None or right in needed or str(j.get("join_type") or "").lower() != "inner":
+            continue
+        with contextlib.suppress(ExprError, StopIteration):
+            join_path(joins, driving, {right})
+            needed.add(right)
     try:
-        path = join_path(joins, driving, used - {driving})
+        path = join_path(joins, driving, needed)
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
     keys = [c.name for c in model.business_keys]
     dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
     try:
-        frm = from_clause(g, project, driving, path)
+        frm = from_clause(g, project, driving, path, narrowed=narrowed)
+        row_rules = [
+            f"the inner join to {AssetRef.parse(str(j['right_asset'])).table}"
+            for j in path
+            if join_type(j) == "inner"
+        ] + row_rules
     except ExprError as e:
         return [f"joins: {e}"]
+    joined = {str(j["right_asset"]).lower() for j in path}
+    for owner, names in narrowed_names.items():
+        if owner not in joined:  # nothing is read from the table, and its join keeps every main row
+            warnings.append(
+                f"the row filter on {AssetRef.parse(owner).table} ({'; '.join(names)}) changes nothing: no "
+                f"column of {project.entity} is read from that table"
+            )
     conds = ([] if project.keep_null_keys else [f"{exprs[k]} IS NOT NULL" for k in keys]) + where
     if keys and not agg:
         key_list = ", ".join(raw.get(k, exprs[k]) for k in keys)
@@ -329,14 +374,30 @@ def branch_plan(
     cols = ", ".join([_q(c.name) for c in model.columns] + (["_source_system", "_gaia_ts"] if union else []))
     lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1" if dedupe else ""))
     drv_alias = aliases[driving]
-    expected = (
-        f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {', '.join(group_by)} {frm}"
-        + (f" WHERE {' AND '.join(conds)}" if conds else "")
-        + ") g"
-        if group_by
-        else f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}"
-        + (f" WHERE {' AND '.join(drv_where)}" if drv_where else "")
+    main = f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}" + (
+        f" WHERE {' AND '.join(drv_where)}" if drv_where else ""
     )
+    main_rows = ""
+    if group_by:
+        expected = (
+            f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {', '.join(group_by)} {frm}"
+            + (f" WHERE {' AND '.join(conds)}" if conds else "")
+            + ") g"
+        )
+    elif row_rules:
+        # An approved inner join, or a filter that reads a joined table, leaves main rows out on purpose. The
+        # target should hold the main rows those keep, each once however many rows it joins to. Rows without
+        # a business key are not taken off here, so the check still sees them go missing.
+        try:
+            counted = from_clause(g, project, driving, path, narrowed=narrowed, row_id=ROW)
+        except ExprError as e:
+            return [f"joins: {e}"]
+        expected = f"SELECT COUNT(DISTINCT {drv_alias}.{ROW}) AS n {counted}" + (
+            f" WHERE {' AND '.join(where)}" if where else ""
+        )
+        main_rows = main
+    else:
+        expected = main
     target = target_object(g, project)
     checks, tz = column_checks(g, model, raw, frm, conds, maps)
     rec = (
@@ -363,6 +424,8 @@ def branch_plan(
         warnings,
         portable,
         expected,
+        main_rows,
+        row_rules if main_rows else [],
         column_checks=checks,
         reconcile=rec,
     )
@@ -554,6 +617,10 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         ]
         or 0
     )
+    # The main table's rows before an approved inner join (or a filter that reads a joined table) left some
+    # out. Those are not a fault: ``drows`` already counts only the rows the approved joins keep.
+    main = int(g.engine.sql(plan.main_rows_sql)[0]["n"] or 0) if plan.main_rows_sql else None
+    left_out = max(main - drows, 0) if main is not None else 0
     rejected = int(g.engine.sql(plan.rejected_sql)[0]["n"] or 0) if plan.rejected_sql else 0
     if rejected:
         checks["null_policy"] = {"ok": True, "rows_rejected": rejected}
@@ -567,6 +634,8 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         "ratio": round(ratio, 4),
         "tolerance": cfg.row_count_tolerance,
     }
+    if main is not None:
+        checks["row_count"].update(main_rows=main, left_out_by_joins=left_out, left_out_by=plan.row_rules)
     required = {c.name for c in plan.project.model.columns if c.required}
     nulls = {name: int(full.get(f"n{i}") or 0) for i, (name, _, _) in enumerate(plan.columns)}
     bad_nulls = {k: v for k, v in nulls.items() if k in required and v}
@@ -683,10 +752,17 @@ def generate_project(
     if not passed:
         stats.failed_validation.append(project.name)
     failing = [k for k, v in report["checks"].items() if not v.get("ok")]
+    rc = report["checks"].get("row_count", {})
     ev = [
         f"validation {report['status']}" + (f": {', '.join(failing)}" if failing else ""),
-        f"{report['checks'].get('row_count', {}).get('target_rows', 0):,} rows from "
-        f"{report['checks'].get('row_count', {}).get('driving_rows', 0):,} in {AssetRef.parse(plan.driving).table}",
+        f"{rc.get('target_rows', 0):,} rows from {rc.get('main_rows', rc.get('driving_rows', 0)):,} in "
+        f"{AssetRef.parse(plan.driving).table}"
+        + (
+            f" ({rc['left_out_by_joins']:,} left out by {' and '.join(rc.get('left_out_by') or ['a join'])}, "
+            "as approved)"
+            if rc.get("left_out_by_joins")
+            else ""
+        ),
     ]
     if repair.get("question"):
         ev.append(str(repair["question"]))

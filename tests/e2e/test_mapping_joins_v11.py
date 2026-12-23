@@ -127,6 +127,26 @@ def test_dedupe_fix_and_inner_join(jg):
     assert len(hist) >= 3
 
 
+def test_a_row_filter_is_applied_before_one_row_is_kept_for_each_key(jg):
+    """Every customer has a primary address and some a billing one, which sorts first and so is the row kept.
+    Filtering after that pick would leave those customers without an address, though they have a primary
+    one (D-198)."""
+    g, project, _ = jg
+    deduped = {**_join(g), "join_type": "left"}  # one address row per customer, from the test before
+    assert json.loads(deduped["fix_json"])["applied"] == "dedupe"
+    alias = project.aliases()[ADDR]
+    count = f"SELECT COUNT(*) AS n, COUNT({alias}.ADDR_TYPE) AS m, MAX({alias}.ADDR_TYPE) AS t"
+    primary = f"({alias}.ADDR_TYPE = 'PRI')"
+    picked_first = g.engine.sql(
+        f"{count} {from_clause(g, project, HDR, [{**deduped, 'join_filter_sql': primary[1:-1]}])}"
+    )[0]
+    assert picked_first["n"] == 800 and 0 < picked_first["m"] < 800  # what filtering after the pick loses
+    got = g.engine.sql(
+        f"{count} {from_clause(g, project, HDR, [deduped], narrowed={ADDR.lower(): [primary]})}"
+    )[0]
+    assert (got["n"], got["m"], got["t"]) == (800, 800, "PRI")
+
+
 def test_the_row_kept_for_a_key_does_not_depend_on_the_order_rows_arrive_in():
     """Two address rows for one customer that changed at the same moment: Spark kept whichever it met first,
     so the city a customer was joined to could be another one on the next run (D-196)."""

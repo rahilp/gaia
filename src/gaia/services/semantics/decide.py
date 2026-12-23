@@ -3,6 +3,9 @@
 Approving the candidate goes through the review service (owner role for the source table). Each chosen
 KPI is written to ``gaia_kpis`` as approved, with owner, certified date and version; publishing then
 creates or updates the table's metric view.
+
+A formula a person writes is never certified by that person (D-135, D-198): written here instead of a version
+Gaia found, or changed on a certified KPI, it is saved as their proposal and waits for someone else.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.review import ReviewService, kpi_owner
+from gaia.services.review import ReviewService, kpi_owner, same_formula
 from gaia.services.semantics.discover import slug
 from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, variant_sql
 
@@ -114,6 +117,113 @@ def _drafting_call(g: Gaia, candidate_id: str) -> ai_lineage.AICall | None:
         return None
 
 
+PROPOSED_FORMULA = "proposed"  # the candidate's own formula, where no version is named
+
+
+def _version_words(found: str) -> str:
+    return "the formula Gaia proposed" if found == PROPOSED_FORMULA else found
+
+
+def _found(cand: Row, variants: dict[str, Any], sql: str) -> str | None:
+    """The version of the candidate a typed formula is, if it is one: typing out a formula Gaia found isn't
+    writing your own."""
+    for vid, v in variants.items():
+        if same_formula(variant_sql(v["expression"], list(v["filters"])), sql):
+            return str(vid)
+    if cand.get("proposed_sql") and same_formula(cand["proposed_sql"], sql):
+        return PROPOSED_FORMULA
+    return None
+
+
+def _own_formula_ok(current: Row | None, actor: Actor, name: str) -> None:
+    """Whether ``actor`` can save their own formula under this name: not over someone else's waiting one."""
+    if current is None or current["status"] not in items.WAITING:
+        return
+    if str(current.get("proposed_by")) != f"user:{actor.name}":
+        raise ValueError(f"{name} already has a change waiting for review; decide that first")
+
+
+def _own_formula(
+    g: Gaia,
+    rv: ReviewService,
+    actor: Actor,
+    current: Row | None,
+    *,
+    kid: str,
+    name: str,
+    asset: str,
+    sql: str,
+    dims: list[dict[str, str]],
+    definition: str,
+    note: str | None,
+    why: str,
+) -> Row:
+    """Save a formula its author can't certify (D-198): as a change to the certified KPI of that name, which
+    stays in use meanwhile, or as a KPI written by hand."""
+    if current is not None and (
+        current["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+        or items.standing_version(g.store, "kpi", current) is not None  # their own change, already waiting
+    ):
+        return rv.propose_formula(
+            current,
+            actor,
+            {
+                "name": name,
+                "expression_sql": sql,
+                "dimensions_json": items.dumps(dims),
+                "business_definition": definition,
+            },
+            note=note,
+        )
+    return _by_hand(
+        g, actor, current, kid=kid, name=name, asset=asset, sql=sql, dims=dims, definition=definition, why=why
+    )
+
+
+def _by_hand(
+    g: Gaia,
+    actor: Actor,
+    current: Row | None,
+    *,
+    kid: str,
+    name: str,
+    asset: str,
+    sql: str,
+    dims: list[dict[str, str]],
+    definition: str,
+    why: str | None = None,
+) -> Row:
+    """A KPI row written by hand: it waits in the review queue for someone other than its author (D-135)."""
+    row: Row = {
+        "kpi_id": kid,
+        "name": name,
+        "business_definition": definition.strip(),
+        "expression_sql": sql,
+        "expression_dax": None,
+        "source_asset": asset,
+        "dimensions_json": items.dumps(dims),
+        "owner": None,
+        "certified_at": None,
+        "status": Status.PROPOSED.value,
+        "confidence": 1.0,
+        "evidence_json": items.dumps([f"written by hand by {actor.name}", *([why] if why else [])]),
+        "rationale": None,
+        "proposed_by": f"user:{actor.name}",
+        "proposed_at": items.now(),
+        "assigned_role": Role.OWNER.value,
+        "assigned_to": None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    return items.add_version(
+        g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
+    )
+
+
 def certify(
     g: Gaia,
     rv: ReviewService,
@@ -135,8 +245,9 @@ def certify(
     if len({slug(n) for n in names}) != len(names):
         raise ValueError("each KPI needs its own name")
     # Check everything before anything changes.
-    resolved: list[tuple[KPIChoice, str, list[dict[str, str]]]] = []
+    resolved: list[tuple[KPIChoice, str, list[dict[str, str]], str | None]] = []
     for c in choices:
+        found: str | None = c.variant
         if c.expression_sql:
             sql = c.expression_sql
         elif c.variant:
@@ -145,10 +256,14 @@ def certify(
                 raise ValueError(f"{candidate_id} has no variant {c.variant} (it has {', '.join(variants)})")
             sql = variant_sql(v["expression"], list(v["filters"]))
         elif cand.get("proposed_sql"):
-            sql = str(cand["proposed_sql"])
+            sql, found = str(cand["proposed_sql"]), PROPOSED_FORMULA
         else:
             raise ValueError(f"{c.name}: give a variant or the SQL")
         sql = check_measure(g, asset, sql)
+        if c.expression_sql:
+            found = _found(cand, variants, sql)
+            if found is None:
+                _own_formula_ok(items.get_current(g.store, "kpi", kpi_id(asset, c.name)), actor, c.name)
         dims_in = (
             c.dimensions
             if c.dimensions is not None
@@ -157,22 +272,30 @@ def certify(
         if not dims_in and c.variant and variants.get(c.variant, {}).get("time_column"):
             dims_in = [variants[c.variant]["time_column"]]
         dims = clean_dimensions(g, asset, list(dims_in or []))
-        resolved.append((c, sql, dims))
+        resolved.append((c, sql, dims, found))
 
-    chosen = ", ".join(f"{c.name} = {c.variant or 'custom SQL'}" for c in choices)
+    certified = [(c, found) for c, _, _, found in resolved if found]
+    chosen = ", ".join(
+        f"{c.name} = {_version_words(found)}" if found else f"{c.name} = {actor.name}'s own formula"
+        for c, _, _, found in resolved
+    )
     approval: Approval | None = None
     roles = rv.roles_for(actor, asset)
-    if cand["status"] == Status.APPROVED.value:
+    if cand["status"] == Status.APPROVED.value or not certified:
         # Approved earlier without a version being chosen (D-065): finish it, with the same permission check.
+        # The same check when nothing Gaia found is chosen: the candidate then stays as it is.
+        if cand["status"] not in (*items.WAITING, Status.APPROVED.value):
+            raise ValueError(f"kpi_candidate {candidate_id} is {cand['status']}, not awaiting review")
         rv._require(actor, cand, "kpi_candidate", action="approve")
         approval = rv._approval(actor, cand, "kpi_candidate", "certify", on_behalf)
     else:
+        first = next((f for _, f in certified if f in variants), None)
         rv.approve(
             "kpi_candidate",
             candidate_id,
             actor,
             note=note or f"certified: {chosen}",
-            edits={"recommended_variant": choices[0].variant or cand["recommended_variant"]},
+            edits={"recommended_variant": first or cand["recommended_variant"]},
             on_behalf=on_behalf,
         )
     out: list[Row] = []
@@ -181,10 +304,29 @@ def certify(
         _drafting_call(g, candidate_id), ai_lineage.ref("kpi_candidate", candidate_id, cand_now["version"])
     )
     owner = kpi_owner(actor, cand, roles, on_behalf)  # D-134: the business owner, not an overriding admin
-    for c, sql, dims in resolved:
+    for c, sql, dims, found in resolved:
         kid = kpi_id(asset, c.name)
         current = items.get_current(g.store, "kpi", kid)
         definition = c.definition or _default_definition(cand, c, variants)
+        if not found:
+            # Their own formula, not a version Gaia found: saved as theirs, and someone else approves it.
+            out.append(
+                _own_formula(
+                    g,
+                    rv,
+                    actor,
+                    current,
+                    kid=kid,
+                    name=c.name.strip(),
+                    asset=asset,
+                    sql=sql,
+                    dims=dims,
+                    definition=definition,
+                    note=note,
+                    why=f"written while deciding the candidate {cand['kpi_name']}",
+                )
+            )
+            continue
         row: Row = {
             "kpi_id": kid,
             "name": c.name.strip(),
@@ -200,10 +342,8 @@ def certify(
             "evidence_json": items.dumps(
                 [
                     f"certified by {actor.name} from candidate {cand['kpi_name']}",
-                    f"chosen: {c.variant or 'custom SQL'}"
-                    + (
-                        f" (used {variants[c.variant]['usage_count']} times)" if c.variant in variants else ""
-                    ),
+                    f"chosen: {_version_words(found)}"
+                    + (f" (used {variants[found]['usage_count']} times)" if found in variants else ""),
                     *([str(cand["diff_summary"])] if cand.get("diff_summary") else []),
                 ]
             ),
@@ -248,20 +388,36 @@ def fix_kpi(
     definition: str,
     note: str = "",
 ) -> Row:
-    """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again."""
+    """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again.
+
+    A formula the person changed isn't approved here: it is saved as their proposal and someone else approves
+    it (D-198). The meaning and the breakdowns alone, and the fix Gaia found for a failed publish (which the
+    person approves and didn't write), stay one step."""
     current = items.get_current(g.store, "kpi", kpi)
     if current is None:
         raise ValueError(f"no KPI {kpi}")
+    if current["status"] in items.WAITING:
+        raise ValueError("This KPI is waiting for review. Approve or reject it there first.")
+    if current["status"] in (Status.REJECTED.value, Status.RETIRED.value):
+        raise ValueError("This KPI was removed. Reopen it first.")
     rv._require(actor, current, "kpi", action="approve")
-    approval = rv._approval(actor, current, "kpi", "fix")
     asset = str(current["source_asset"])
     sql = check_measure(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
+    meaning = definition.strip() or current["business_definition"]
+    if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
+        return rv.propose_formula(
+            current,
+            actor,
+            {"expression_sql": sql, "dimensions_json": items.dumps(dims), "business_definition": meaning},
+            note=note or None,
+        )
+    approval = rv._approval(actor, current, "kpi", "fix")
     row: Row = {
         **current,
         "expression_sql": sql,
         "dimensions_json": items.dumps(dims),
-        "business_definition": definition.strip() or current["business_definition"],
+        "business_definition": meaning,
         "status": Status.APPROVED.value,
         "reviewer": actor.name,
         "reviewed_at": items.now(),
@@ -286,6 +442,14 @@ def fix_kpi(
     return items.get_current(g.store, "kpi", kpi) or new
 
 
+def _gaias_fix(current: Row, sql: str) -> bool:
+    """The formula is the one Gaia found for this version's failed publish (D-164)."""
+    from gaia.services.semantics.kpifix import stored_fix
+
+    fix = stored_fix(current)
+    return bool(fix and fix.get("expression_sql")) and same_formula((fix or {}).get("expression_sql"), sql)
+
+
 def withdraw_kpi(g: Gaia, rv: ReviewService, kpi: str, actor: Actor, reason: str) -> Row:
     """Take a certified KPI that hasn't published out of the library, so it stops blocking anything."""
     current = items.get_current(g.store, "kpi", kpi)
@@ -293,6 +457,8 @@ def withdraw_kpi(g: Gaia, rv: ReviewService, kpi: str, actor: Actor, reason: str
         raise ValueError(f"no KPI {kpi}")
     if current["status"] == Status.PUBLISHED.value:
         raise ValueError("this KPI is published; change it with Fix instead")
+    if current["status"] in items.WAITING:  # rejecting it there puts a certified formula back (D-198)
+        raise ValueError("this KPI is waiting for review; approve or reject it there")
     rv._require(actor, current, "kpi", action="approve")
     return items.set_status(
         g.store,
@@ -339,32 +505,6 @@ def define_kpi(
         raise ValueError(f"{name} already exists on this table; change it in the library instead")
     sql = check_measure(g, source_asset, expression_sql)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
-    row: Row = {
-        "kpi_id": kid,
-        "name": name,
-        "business_definition": definition.strip(),
-        "expression_sql": sql,
-        "expression_dax": None,
-        "source_asset": source_asset,
-        "dimensions_json": items.dumps(dims),
-        "owner": None,
-        "certified_at": None,
-        "status": Status.PROPOSED.value,
-        "confidence": 1.0,
-        "evidence_json": items.dumps([f"written by hand by {actor.name}"]),
-        "rationale": None,
-        "proposed_by": f"user:{actor.name}",
-        "proposed_at": items.now(),
-        "assigned_role": Role.OWNER.value,
-        "assigned_to": None,
-        "reviewer": None,
-        "reviewed_at": None,
-        "review_note": None,
-        "published_at": None,
-        "published_hash": None,
-        "publish_error": None,
-    }
-    new = items.add_version(
-        g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
+    return _by_hand(
+        g, actor, current, kid=kid, name=name, asset=source_asset, sql=sql, dims=dims, definition=definition
     )
-    return new  # waits in the review queue for someone other than its author

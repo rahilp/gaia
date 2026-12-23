@@ -246,6 +246,31 @@ Deploy the new code. There is no migration.
 - **A masking lookup that fails** now stops the page or the job's table with the error, instead of treating the
   columns as not personal. Run the job again when the warehouse answers.
 
+## Upgrading to join types that are kept and KPI formulas that take two people (D-198)
+
+Deploy the new code. There is no migration.
+
+- **Generated code changes for some projects, once.** A project with a row filter on a joined table, or with
+  an approved inner join, gets new code on the next `gaia-map-codegen`: the filter moves from the `WHERE` into
+  the join, and the inner join is written even when no target column reads its table. That code waits for
+  approval. Until then what is published stays as it is. A project with neither keeps its code word for word.
+  Row counts can change where a filter used to undo a left join: rows of the main table that were left out come
+  back, with blanks in the columns from the joined table.
+- **A join stored as right or full** was written as an inner join. Its project's code now stops with "Gaia
+  builds left and inner joins: open the join and choose one". In the mapping workbench use **Change the join**
+  on that join, or **Change it** on its review page, and pick left or inner. To list them:
+  `SELECT join_id, join_type FROM gaia_map_joins WHERE is_current AND lower(join_type) NOT IN ('left', 'inner')`.
+- **An approved inner join no longer fails the row-count check** for the rows it leaves out. The check's report
+  has `main_rows`, `left_out_by_joins` and `left_out_by`, and the comparison on the Build page has a line
+  "Left out by the inner join to ...", marked **As approved**.
+- **A KPI formula that a person writes or changes waits for someone else**, wherever it is changed: Edit and
+  approve, Change, Edit in the KPI library, Change it yourself after a failed publish, and
+  `gaia kpi-certify NAME=SQL`. The certified formula stays in the metric view and in the library (**Change
+  waiting**) until the change is decided. Certified KPIs are not touched by the upgrade. A workspace needs two
+  people who may approve on a table (its owner role, or admin) before a formula on it can change.
+- **Who answers "Keep their change"** on a measure that was edited in the metric view: anyone who may approve
+  the KPI except the person the question names as having made the edit.
+
 ## Upgrading to fix suggestions (D-189)
 
 Deploy the new code and run `gaia-quality-setup` (quality migration 0003 adds `gaia_dq_fixes`). Until it has

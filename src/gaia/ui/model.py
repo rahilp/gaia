@@ -770,10 +770,12 @@ READ_ACTIONS = frozenset(
         "item_counts",
         "code_fixes",
         "job_principal",
+        "join_advice",
         "kpi_columns",
         "kpi_dims",
         "kpi_library",
         "kpi_publishing",
+        "kpis_in_use",
         "kpi_tables",
         "last_run",
         "last_stats",
@@ -1352,6 +1354,7 @@ class AppModel:
                 "tried": fix.get("tried") or [],
                 "keys": _loads(row.get("keys_json"), []) or [],
                 "filter": row.get("join_filter_sql"),
+                "advice": self.join_advice(row),
             }
         elif item_type == "ref_table":
             from gaia.services.mapping.refdata import values
@@ -2755,6 +2758,27 @@ class AppModel:
             raise KeyError(f"no mapping project {project_id}")
         return rows[0]
 
+    def join_advice(self, row: Row) -> dict[str, Any]:
+        """A join's choices in plain words with the rows each keeps, and the one Gaia recommends with its
+        reason (D-198). A row filter on the joined table narrows it before the join, and the note says so."""
+        from gaia.services.mapping.joins import advice
+
+        right = str(row.get("right_asset") or "").lower()
+        s = self.g.store
+        filters = (
+            s.select("gaia_map_filters", {"project_id": row.get("project_id"), "is_current": True})
+            if row.get("project_id") and s.table_exists("gaia_map_filters")
+            else []
+        )
+        return advice(
+            row,
+            narrowed_by=[
+                str(f.get("description") or f.get("filter_sql") or "")
+                for f in filters
+                if str(f.get("asset_id") or "").lower() == right and f["status"] in (*WAITING, "approved")
+            ],
+        )
+
     def fix_join(self, join_id: str) -> Row:
         """Gaia tries to fix a join that multiplies rows; the fixed join goes back for review (D-160)."""
         from gaia.services.mapping.joinfix import fix_join
@@ -3014,16 +3038,39 @@ class AppModel:
     def kpi_library(self) -> dict[str, Any]:
         s = self.g.store
         kpis = s.select("gaia_kpis", {"is_current": True}, order_by="name")
+        in_use = self.kpis_in_use(kpis)
         return {
             "kpis": kpis,
+            "in_use": in_use,
             "turned_down": s.select("gaia_kpi_candidates", {"is_current": True, "status": "rejected"}),
             "candidates": [
                 *s.select("gaia_kpi_candidates", {"is_current": True, "status": ["proposed", "needs_owner"]}),
                 *self.unfinished_candidates(kpis),
             ],
             "publications": s.select("gaia_kpi_publications", order_by="published_at DESC"),
-            "publishing": self.kpi_publishing(kpis),
+            "publishing": self.kpi_publishing(kpis, in_use),
         }
+
+    def kpis_in_use(self, kpis: list[Row]) -> list[Row]:
+        """The certified version of each KPI whose change is waiting for review: it stays the one in use until
+        someone decides (D-198), so the library keeps listing it. ``change_by`` is who changed it, where a
+        person did."""
+        out: list[Row] = []
+        for k in kpis:
+            if k["status"] not in WAITING:
+                continue
+            base = items.standing_version(self.g.store, "kpi", k)
+            if base is None:
+                continue
+            by = str(k.get("proposed_by") or "")
+            out.append(
+                {
+                    **base,
+                    "change_waiting": True,
+                    "change_by": by.removeprefix("user:") if by.startswith("user:") else "",
+                }
+            )
+        return out
 
     def unfinished_candidates(self, kpis: list[Row] | None = None) -> list[Row]:
         """Candidates approved without a version being certified, so no KPI came of them (D-065)."""
@@ -3036,8 +3083,11 @@ class AppModel:
         rows = self.g.store.select("gaia_kpi_candidates", {"is_current": True, "status": "approved"})
         return [{**r, "unfinished": True} for r in rows if r["candidate_id"] not in made]
 
-    def kpi_publishing(self, kpis: list[Row] | None = None) -> dict[str, Any]:
-        """Where each certified KPI stands on its way to the catalog."""
+    def kpi_publishing(
+        self, kpis: list[Row] | None = None, in_use: list[Row] | None = None
+    ) -> dict[str, Any]:
+        """Where each certified KPI stands on its way to the catalog. ``in_use``: versions kept while a change to
+        them waits (``kpis_in_use``); a published one stays in its metric view."""
         from gaia.services.semantics.kpifix import repairable, stored_fix
 
         if kpis is None:
@@ -3070,7 +3120,7 @@ class AppModel:
                 for k in approved
                 if k.get("publish_error")
             ],
-            "published": [k for k in kpis if k["status"] == "published"],
+            "published": [k for k in [*kpis, *(in_use or [])] if k["status"] == "published"],
             "views": views,
             "blocked": blocked,
             "mode": self.g.cfg.publish.mode,

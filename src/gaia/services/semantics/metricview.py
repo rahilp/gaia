@@ -70,13 +70,31 @@ def entry_hash(entry: dict[str, Any] | None) -> str | None:
     return text_hash(json.dumps(keep, sort_keys=True))
 
 
+def live_version(g: Gaia, current: Row) -> Row | None:
+    """The published version of a KPI whose current version waits for a decision: a formula a person changed
+    (D-198), or one a changed business rule sent back to review. Its measure stays in the metric view until the
+    decision, so a waiting change takes nothing away from the people who use the number. None when the KPI
+    was never published, or was retired, rejected or changed outside Gaia since."""
+    if current["status"] not in items.WAITING:
+        return None
+    hist = {int(h["version"]): h for h in items.history(g.store, "kpi", str(current["kpi_id"]))}
+    v = int(current["version"]) - 1
+    while v in hist:
+        status = hist[v]["status"]
+        if status == Status.PUBLISHED.value:
+            return hist[v]
+        if status not in (*items.WAITING, Status.APPROVED.value):
+            return None
+        v -= 1
+    return None
+
+
 def view_kpis(g: Gaia, source_asset: str, including: Row | None = None) -> list[Row]:
-    """Certified KPIs that belong in the view: current and approved or published (plus the one publishing)."""
-    rows = [
-        r
-        for r in g.store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True})
-        if r["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
-    ]
+    """Certified KPIs that belong in the view: current and approved or published (plus the one publishing),
+    and the published version of each KPI whose change is waiting (``live_version``)."""
+    current = g.store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True})
+    rows = [r for r in current if r["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)]
+    rows += [k for r in current if (k := live_version(g, r)) is not None]
     if including is not None:
         rows = [r for r in rows if r["kpi_id"] != including["kpi_id"]] + [including]
     return sorted(rows, key=lambda r: measure_name(str(r["name"])))
@@ -164,6 +182,12 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
             business_definition=_CERT.sub("", str(live.get("comment") or "")).strip()
             or row["business_definition"],
         )
+    current = items.get_current(g.store, "kpi", row["kpi_id"])
+    aside = (  # the published version drifted while a change to it was waiting: this question comes first
+        current is not None
+        and int(current["version"]) != int(row["version"])
+        and current["status"] in items.WAITING
+    )
     proposal.update(
         status=Status.PROPOSED.value,
         confidence=1.0,
@@ -173,6 +197,14 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
                 f"in the metric view now: {live.get('expr')!r}" if live else "the measure was removed",
                 f"certified: {row['expression_sql']!r}",
                 f"changed by: {who}",
+                *(
+                    [
+                        "a change that was waiting for review was put aside (version "
+                        f"{current['version']}): make it again once this is decided"
+                    ]
+                    if aside and current is not None
+                    else []
+                ),
             ]
         ),
         rationale=DRIFT_QUESTION,
@@ -188,16 +220,25 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
         publish_error=None,
         **items.existing(g.store, "gaia_kpis", {"publish_fix_json": None}),
     )
-    current = items.get_current(g.store, "kpi", row["kpi_id"])
     return items.add_version(
         g.store, "kpi", current, proposal, actor=DRIFT, actor_type=ActorType.SERVICE, action="drift_proposal"
     )
 
 
+def published_kpis(g: Gaia) -> list[Row]:
+    """Every KPI version that is in a metric view now: current and published, or kept there while a change to
+    it waits (``live_version``)."""
+    rows = g.store.select("gaia_kpis", {"is_current": True, "status": Status.PUBLISHED.value})
+    for r in g.store.select("gaia_kpis", {"is_current": True, "status": list(items.WAITING)}):
+        if (k := live_version(g, r)) is not None:
+            rows.append(k)
+    return rows
+
+
 def detect_drift(g: Gaia) -> list[str]:
     """Every published KPI whose measure in its metric view no longer matches what GAIA published."""
     events: list[str] = []
-    rows = g.store.select("gaia_kpis", {"is_current": True, "status": Status.PUBLISHED.value})
+    rows = published_kpis(g)
     views: dict[str, dict[str, dict[str, Any]] | None] = {}
     for row in rows:
         view = view_ref(g, str(row["source_asset"]))
@@ -250,7 +291,9 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
             continue
         stats.blocked_by_drift += 1
         current = items.get_current(g.store, "kpi", k["kpi_id"]) or k
-        detect_kpi_drift(g, current, mine)
+        # A version kept in the view while its change waits is the one that drifted, not the waiting change.
+        kept = current["status"] in items.WAITING and int(current["version"]) != int(k["version"])
+        detect_kpi_drift(g, k if kept else current, mine)
         return row
     from gaia.services.semantics.decide import clean_dimensions
 

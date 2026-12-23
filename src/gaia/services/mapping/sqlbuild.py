@@ -137,27 +137,68 @@ def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> li
     return ordered
 
 
+# The joins Gaia builds. The main table is always on the left: the target's key comes from it, so a join that
+# kept rows of the other table without a main row (right, full) would add rows that have no key.
+JOIN_TYPES: dict[str, str] = {"left": "LEFT JOIN", "inner": "INNER JOIN"}
+
+
+def join_type(j: dict[str, Any]) -> str:
+    """The join's type as stored, lower case. Raises ``ExprError`` for one Gaia doesn't build: until D-198 such
+    a join was written as an inner join, whatever its reviewer had picked."""
+    jt = str(j.get("join_type") or "").strip().lower()
+    if jt not in JOIN_TYPES:
+        right = AssetRef.parse(str(j["right_asset"])).table
+        raise ExprError(
+            f"the join to {right} is a {jt or 'blank'} join, and Gaia builds left and inner joins: open the "
+            "join and choose one"
+        )
+    return jt
+
+
 def from_clause(
-    g: Gaia, project: Project, driving: str, joins: list[dict[str, Any]], *, sample_rows: int | None = None
+    g: Gaia,
+    project: Project,
+    driving: str,
+    joins: list[dict[str, Any]],
+    *,
+    sample_rows: int | None = None,
+    narrowed: dict[str, list[str]] | None = None,
+    row_id: str | None = None,
 ) -> str:
-    """``FROM driving JOIN ...``. Raises ``ExprError`` for a join condition or filter GAIA won't run."""
+    """``FROM driving JOIN ...``. Raises ``ExprError`` for a join condition or filter GAIA won't run.
+
+    ``narrowed``: joined table (asset id, lower case) -> the approved row filters that read only that table,
+    each a checked expression over the table's alias. They narrow the table before it is joined, so which
+    main rows stay is decided by the join's own type: a left join keeps a main row whose only matches were
+    filtered out, an inner join leaves it out. When the join keeps one row per key, that row is picked among
+    the rows the filters keep.
+    ``row_id``: also give every row of the driving table a number under this name, to count them by."""
     aliases = project.aliases()
     base = g.engine.table_name(AssetRef.parse(driving))
     if sample_rows:
         base = f"(SELECT * FROM {base} LIMIT {int(sample_rows)})"
+    if row_id:
+        base = f"(SELECT *, monotonically_increasing_id() AS {row_id} FROM {base})"
     lines = [f"FROM {base} AS {aliases[driving]}"]
     for j in joins:
-        t = g.engine.table_name(AssetRef.parse(str(j["right_asset"])))
-        jt = "LEFT JOIN" if j["join_type"] == "left" else "INNER JOIN"
-        if applied_fix(j) == "dedupe":
+        right = str(j["right_asset"])
+        t = g.engine.table_name(AssetRef.parse(right))
+        jt = JOIN_TYPES[join_type(j)]
+        only = " AND ".join((narrowed or {}).get(right.lower(), []))
+        dedupe = applied_fix(j) == "dedupe"
+        if dedupe:
             keys = [str(rc) for _, rc in json.loads(j.get("keys_json") or "[]")]
             by = _fix(j).get("order_by")
-            schema = g.collector.describe(AssetRef.parse(str(j["right_asset"])))
+            schema = g.collector.describe(AssetRef.parse(right))
+            if only:  # the row kept for a key is one the filters keep
+                t = f"(SELECT * FROM {t} AS {aliases[right]} WHERE {only})"
             t = one_row_per_key(t, keys, str(by) if by else None, schema.columns)
         on = checked(str(j["condition_sql"]), "join condition")
         if j.get("join_filter_sql"):
             on += f" AND ({checked(str(j['join_filter_sql']), 'join filter')})"
-        lines.append(f"{jt} {t} AS {aliases[str(j['right_asset'])]} ON {on}")
+        if only and not dedupe:
+            on += f" AND {only}"
+        lines.append(f"{jt} {t} AS {aliases[right]} ON {on}")
     return "\n".join(lines)
 
 
