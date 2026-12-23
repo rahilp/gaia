@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from gaia.domain.mapping import TargetDraftResponse, TargetModel
+from gaia.domain.mapping import TargetColumn, TargetDraftResponse, TargetModel
 
 MAX_COLUMNS_PER_SOURCE = 80
 APPROVED = ("approved", "published")
@@ -61,7 +61,7 @@ def draft_target_call(g: Any, sources: list[str], goal: str) -> tuple[TargetMode
         cols.append(
             {
                 "name": name,
-                "type": c.type or "string",
+                "type": _type(c.type),
                 "required": c.required or c.business_key,
                 "business_key": c.business_key,
                 "description": c.description,
@@ -78,6 +78,24 @@ def draft_target_call(g: Any, sources: list[str], goal: str) -> tuple[TargetMode
         }
     )
     return model, (call.call_id if call else None)
+
+
+SAME_TYPE = {
+    "varchar": "string", "char": "string", "text": "string", "integer": "int", "long": "bigint",
+    "tinyint": "smallint", "real": "float", "numeric": "decimal", "number": "decimal", "datetime": "timestamp",
+    "timestamp_ntz": "timestamp", "bool": "boolean",
+}  # fmt: skip
+
+
+def _type(s: str | None) -> str:
+    """The drafted type as one a target can have; a type Gaia doesn't know becomes text, for a person to set."""
+    m = re.fullmatch(r"([a-z_]+)\s*(\(\s*\d+\s*(?:,\s*\d+\s*)?\))?.*", (s or "").strip().lower())
+    base = SAME_TYPE.get(m.group(1), m.group(1)) if m else "string"
+    size = (m.group(2) or "").replace(" ", "") if m and base in ("string", "decimal") else ""
+    try:
+        return TargetColumn(name="x", type=base + size).type
+    except ValueError:
+        return "string"
 
 
 def _ident(s: str) -> str:
