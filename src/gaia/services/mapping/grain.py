@@ -192,6 +192,15 @@ def propose_grain(
     """Write the branch's grain and, when the target is coarser than the driving source, an aggregation."""
     from gaia.services.mapping.filters import current as current_filters
 
+    nested = [
+        r
+        for c in project.model.business_keys
+        for r in items.loads((_mappings(g, project).get(c.name.lower()) or {}).get("source_refs_json"), [])
+        or []
+        if str(r).count(".") > 3
+    ]
+    if project.model.one_row_per or nested:
+        return None  # not columns the table can be counted by; the code's own check compares its rows (D-215)
     keys = target_key_columns(g, project, driving)
     sources: list[dict[str, Any]] = [
         {

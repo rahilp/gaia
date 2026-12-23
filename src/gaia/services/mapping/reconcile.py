@@ -20,12 +20,21 @@ SIMPLE = {"direct", "cast", "rename", "default"}  # one source column, value car
 _SUM = re.compile(r"^\s*SUM\s*\((.+)\)\s*$", re.I | re.S)
 
 
-def _source_col(m: dict[str, Any] | None, aliases: dict[str, str]) -> str | None:
+def _source_col(
+    m: dict[str, Any] | None, aliases: dict[str, str], by_alias: dict[str, set[str]]
+) -> str | None:
     if not m or m["transform_type"] not in SIMPLE or m["status"] not in ("approved", "published"):
         return None
     refs = items.loads(m["source_refs_json"], []) or []
     if len(refs) != 1:
         return None
+    if refs[0].count(".") != 3:  # a field inside a column, an item of a list, or a name with a dot (D-215)
+        if m["transform_type"] not in ("direct", "rename"):
+            return None
+        try:
+            return qualify_expr(str(m["transform_expr"]), by_alias)[0]
+        except ExprError:
+            return None
     asset = ".".join(refs[0].split(".")[:3]).lower()
     al = {a.lower(): v for a, v in aliases.items()}
     return colref(al[asset], refs[0].split(".")[-1]) if asset in al else None
@@ -62,7 +71,7 @@ def spec(
                 with contextlib.suppress(ExprError):
                     src[c.name] = qualify_expr(m.group(1), by_alias)[0]
             continue
-        s = _source_col(maps.get(c.name.lower()), aliases)
+        s = _source_col(maps.get(c.name.lower()), aliases, by_alias)
         if s:
             src[c.name] = s
     period = next(

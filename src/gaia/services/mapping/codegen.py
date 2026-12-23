@@ -28,9 +28,17 @@ from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser
 from gaia.services.mapping.joins import colref
+from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
-from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, join_type, qualify_expr
+from gaia.services.mapping.sqlbuild import (
+    ExprError,
+    from_clause,
+    join_path,
+    join_type,
+    main_table,
+    qualify_expr,
+)
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
@@ -171,10 +179,11 @@ def branch_plan(
         return waiting
     aliases = project.aliases()
     alias_asset = {v: k for k, v in aliases.items()}
-    by_alias: dict[str, set[str]] = {}
-    for aid in project.sources:
-        schema = g.collector.describe(AssetRef.parse(aid))
-        by_alias[aliases[aid]] = {c.name for c in schema.columns}
+    try:
+        rows_of = list_rows(g, project)
+        by_alias = source_columns(g, project)
+    except ExprError as e:
+        return [str(e)]
     exprs: dict[str, str] = {}
     notes: dict[str, str] = {}
     used: set[str] = set()
@@ -228,7 +237,14 @@ def branch_plan(
             for r in items.loads(m["source_refs_json"], []) if m["status"] in APPROVED else []:
                 counts[mapped_asset(r)] = counts.get(mapped_asset(r), 0) + 1
         driving = max(project.sources, key=lambda a: counts.get(a, 0))
-    driving = next(a for a in project.sources if a.lower() == driving.lower())
+    driving = (
+        rows_of.asset_id if rows_of else next(a for a in project.sources if a.lower() == driving.lower())
+    )
+    if rows_of and (n := without_items(g, rows_of)):
+        warnings.append(
+            f"{n:,} rows of {AssetRef.parse(driving).table} have nothing in {'.'.join(rows_of.path)}, so they give no "
+            f"row: {project.entity} has one row for each item"
+        )
     where: list[str] = []  # the SELECT's WHERE: filters on the main table, and any that read several tables
     drv_where: list[str] = []  # those that read only the main table: the rows the target starts from
     narrowed: dict[str, list[str]] = {}  # joined table -> its own row filters, applied before it is joined
@@ -377,7 +393,7 @@ def branch_plan(
     apart = "".join(f"\n   OR {cond}" for _, cond in project.no_key)
     lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1{apart}" if dedupe else ""))
     drv_alias = aliases[driving]
-    main = f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(driving))} AS {drv_alias}" + (
+    main = f"SELECT COUNT(*) AS n FROM {main_table(g, project, driving)} AS {drv_alias}" + (
         f" WHERE {' AND '.join(drv_where)}" if drv_where else ""
     )
     main_rows = ""

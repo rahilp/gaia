@@ -190,7 +190,9 @@ def _context(project: Project, todo: dict[str, _Broken]) -> tuple[dict[str, Any]
     targets = {c.name.lower(): c for c in project.model.columns}
     cols: list[dict[str, Any]] = []
     for u in units:
-        near = {str(r).rsplit(".", 1)[0] for b in todo.values() for r in _refs(b.mapping)} | {u.driving}
+        near = {".".join(str(r).split(".")[:3]) for b in todo.values() for r in _refs(b.mapping)} | {
+            u.driving
+        }
         for s in u.sources:
             if s.asset_id not in near:
                 continue
@@ -230,7 +232,7 @@ def _context(project: Project, todo: dict[str, _Broken]) -> tuple[dict[str, Any]
         "failed": failed,
     }
     sent = {
-        "tables": sorted({str(c["ref"]).rsplit(".", 1)[0] for c in cols}),
+        "tables": sorted({".".join(str(c["ref"]).split(".")[:3]) for c in cols}),
         "columns": [c["ref"] for c in cols],
     }
     return ctx, sent

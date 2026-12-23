@@ -21,6 +21,7 @@ from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
 from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
+from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
@@ -106,7 +107,7 @@ def sent_manifest(g: Gaia, project: Project, cands: dict[str, list[Candidate]]) 
     masked: list[str] = []
     for lst in cands.values():
         for c in lst:
-            full = f"{c.source.asset_id}.{c.source.column}"
+            full = c.source.ref
             if full in cols:
                 continue
             cols.append(full)
@@ -228,6 +229,8 @@ def code_map_table(
     src = next((s for s in sources if d.source_refs and s.ref.lower() == d.source_refs[0].lower()), None)
     if not name or src is None:
         return d.model_copy(update={"question_for_owner": "Which column holds the codes to translate?"})
+    if src.path:  # its codes aren't counted, so Gaia can't list them
+        return d.model_copy(update={"question_for_owner": f"What do the codes in {src.alias_ref} mean?"})
     try:
         row = refdata.ensure_ref_table(
             g,
@@ -260,7 +263,7 @@ def fill_direct_expr(d: MappingDecision, sources: list[SourceColumn]) -> Mapping
     if d.transform_type != "direct" or d.transform_expr or len(d.source_refs) != 1:
         return d
     src = next((s for s in sources if s.ref.lower() == d.source_refs[0].lower()), None)
-    return d if src is None else d.model_copy(update={"transform_expr": f"{src.alias}.{src.column}"})
+    return d if src is None else d.model_copy(update={"transform_expr": src.alias_ref})
 
 
 def validate_sample(
@@ -275,12 +278,9 @@ def validate_sample(
     """Does it compile, null rate and result type on a sample of the driving source (spec 10.3 step 5)."""
     if not expr:
         return {"compiled": False, "error": "no expression"}
-    by_alias: dict[str, set[str]] = {}
-    alias_asset = {}
-    for s in sources:
-        by_alias.setdefault(s.alias, set()).add(s.column)
-        alias_asset[s.alias] = s.asset_id
+    alias_asset = {s.alias: s.asset_id for s in sources}
     try:
+        by_alias = source_columns(g, project)
         from gaia.services.business_rules import RuleNotUsable
         from gaia.services.mapping import refdata
         from gaia.services.mapping.codegen import expand_rules
@@ -538,7 +538,8 @@ def propose_branch(
     if sources is None or cands is None:
         sources = load_sources(g, project)
         cands = retrieve(g, gateway, project, sources)
-    driving = driving_source(project, cands)
+    rows = list_rows(g, project)
+    driving = rows.asset_id if rows else driving_source(project, cands)
     owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)

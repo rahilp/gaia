@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
+from gaia.domain.nested import table_and_column
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines.draft import load_spec
@@ -39,7 +40,7 @@ def used_columns(g: Gaia, project_ids: list[str]) -> dict[str, dict[str, str]]:
         if m["project_id"] not in project_ids or m["status"] not in APPROVED:
             continue
         for ref in items.loads(m.get("source_refs_json"), []) or []:
-            asset, _, col = str(ref).rpartition(".")
+            asset, col = table_and_column(ref)
             if asset and col:
                 out.setdefault(asset, {})[col.lower()] = names.get(str(m["project_id"]), "")
     known = _profiled(g)

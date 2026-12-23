@@ -3099,6 +3099,14 @@ class AppModel:
         """Tables a mapping project can use: discovered, in-scope assets."""
         return sorted(str(a["asset_id"]) for a in self.g.store.select("gaia_assets", {"in_scope": True}))
 
+    def lists_in(self, asset_id: str) -> list[str]:
+        """Each column of the table that holds a list, also inside another column: it can become rows (D-215)."""
+        from gaia.services.mapping.listrows import lists_in
+
+        rows = self.g.store.select("gaia_profiles", {"asset_id": asset_id})
+        found = lists_in({str(r["column_name"]): str(r["data_type"] or "") for r in rows})
+        return [".".join((asset_id, *path)) for path in found]
+
     def mapping_source_options(self) -> list[dict[str, Any]]:
         """Each discovered table with what helps choose it: its description from the catalog, its owner,
         size, how many of its columns have an approved meaning, and its latest quality score."""

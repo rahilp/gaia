@@ -241,12 +241,13 @@ def test_a_lambda_variable_is_not_a_column_whatever_its_case() -> None:
         qualify_expr("transform(TAGS, x -> x + y)", COLS)
 
 
-def test_a_column_name_has_at_most_its_source_before_it() -> None:
-    # Every source has a short name in the FROM, so to Spark x.m.STS is not column STS of m.
+def test_what_comes_before_a_column_name_is_its_source_and_after_it_a_field() -> None:
+    # Every source has a short name in the FROM, so to Spark x.m.STS is not column STS of m: it is the field STS
+    # inside column m of x (D-215), and that is how it is read and checked.
     cols = {"m": {"STS"}, "x": {"m"}}
-    for sql in ("x.m.STS", "c.pos.m.STS"):
-        with pytest.raises(ExprError, match=r"a column is written source\.column"):
-            qualify_expr(sql, cols)
+    assert qualify_expr("x.m.STS", cols) == ("x.m.STS", {"x"})
+    with pytest.raises(ExprError, match=r"a column is written source\.column"):
+        qualify_expr("c.pos.m.STS", cols)
     assert qualify_expr("m.STS || x.m", cols)[0] == "m.STS || x.m"
 
 

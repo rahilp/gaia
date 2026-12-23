@@ -487,7 +487,7 @@ def _join_picture(r: dict[str, Any], d: dict[str, Any], mappings: list[dict[str,
     used: dict[str, list[str]] = {lt: [], rt: []}
     for x in mappings:
         for ref in _loads(x.get("source_refs_json")):
-            asset, _, col = str(ref).rpartition(".")
+            asset, col = ".".join(str(ref).split(".")[:3]), ".".join(str(ref).split(".")[3:])
             if asset in used and col not in used[asset]:
                 used[asset].append(col)
     flt = str(r.get("join_filter_sql") or "")
@@ -694,7 +694,7 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
 
 def _how(x: dict[str, Any], main: str) -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
-    refs = [str(r).rpartition(".")[0] for r in _loads(x.get("source_refs_json"))]
+    refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
     if t in HOW and t not in ("conditional", "concat"):
@@ -757,7 +757,7 @@ def _target_row(
 ) -> None:
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
-    refs = [".".join(str(r).split(".")[-2:]) for r in _loads(x.get("source_refs_json"))]
+    refs = [".".join(str(r).split(".")[2:]) for r in _loads(x.get("source_refs_json"))]
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'

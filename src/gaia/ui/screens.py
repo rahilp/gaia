@@ -2729,6 +2729,7 @@ NP_KEYS = (
     "np_ai_call",
     "np_existing",
     "np_audit",
+    "np_list",
 )
 
 
@@ -2756,6 +2757,7 @@ def _load_project_form(m: AppModel, project_id: str) -> None:
     ss["np_desc"] = model.description or ""
     ss["np_goal"] = model.purpose or ""
     ss["np_existing"], ss["np_audit"] = model.existing_table, model.audit_columns
+    ss["np_list"] = model.one_row_per
 
 
 def _archived_projects(m: AppModel) -> None:

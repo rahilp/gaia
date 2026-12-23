@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain.enums import ActorType
+from gaia.domain.nested import table_and_column
 from gaia.domain.pipelines import PipelineSpec
 from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
@@ -130,12 +131,11 @@ def quarantine_tables(
             verdict = sens.verdict(None, c)
             for m in mappings.get(c.lower(), []):
                 for ref in items.loads(m.get("source_refs_json"), []) or []:
-                    parts = str(ref).split(".")
-                    if len(parts) < 4:
+                    asset, col = table_and_column(ref)
+                    if not asset:
                         continue
-                    asset, col = ".".join(parts[:3]), parts[-1]
                     tags.update(_pii_tags(sens.tags(asset, col) or {}, honor))
-                    v = sens.verdict(asset, col)
+                    v = sens.for_ref(ref)
                     if v.sensitive and not (v.unchecked and verdict.sensitive):
                         verdict = v
             if verdict.sensitive:

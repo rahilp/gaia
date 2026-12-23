@@ -399,6 +399,18 @@ Because one reference table can serve many mappings, fixing a translation fixes 
 reference table is approved and Quality is installed, Gaia adds a quality check on the source column that
 warns when a code with no translation shows up.
 
+**Columns inside columns.** A source column can hold fields (`name.common`) or a list (the lines of an order).
+Gaia offers each field as a source of its own, also several levels down, and you can type one as
+`table.column.field`. Put backticks around a name with spaces or signs in it. A field counts as personal when its
+column does. Gaia has no counts for a single field, so it can't translate codes held in one and asks instead.
+
+For a row for each item of a list, choose the list under **One row for each item in** when you describe the target
+(`one_row_per: orders.lines` in YAML). The table with the list becomes the main table. For a list named `lines` you
+can then map `lines_item`, or a field such as `lines_item.sku`, and `lines_position`, which counts from 1. Use the
+position in the business key when nothing else tells the items apart. A row with an empty list gives no rows, and
+Gaia says how many there are. Only one list per target can become rows. If the load merges into the table, an item
+that is later removed from its list stays there.
+
 **Loading an existing table.** On the **Load an existing table** tab, type `catalog.schema.table` and press
 **Import its columns**. Gaia reads the table's columns, types and comments, and makes its primary key the
 business key. Edit the columns in **Build it** if you need to: drop any Gaia shouldn't fill, and they're left as

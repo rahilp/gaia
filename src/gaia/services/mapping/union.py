@@ -9,6 +9,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.nested import inside_a_column
 from gaia.llm.gateway import Gateway
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -153,7 +154,8 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
     natural: list[tuple[Project, str, list[str]]] = []
     for sub, drv in branches:
         m = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{k.name.lower()}")
-        refs = [str(r).split(".")[-1] for r in items.loads(m["source_refs_json"], [])] if m else []
+        refs = [str(r) for r in items.loads(m["source_refs_json"], [])] if m else []
+        refs = [] if any(map(inside_a_column, refs)) else [r.split(".")[-1] for r in refs]
         natural.append((sub, drv, _natural(g, sub, drv, refs)))
     p_sub, p_drv, p_cols = natural[0]
     for i, (sub, drv, cols) in enumerate(natural):
@@ -238,6 +240,7 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
     from gaia.services import business_rules
     from gaia.services.mapping import refdata
     from gaia.services.mapping.codegen import expand_rules
+    from gaia.services.mapping.listrows import source_columns
     from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
 
     parts = []
@@ -245,7 +248,7 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
     for sub in branches:
         aliases = sub.aliases()
         alias_asset = {v: a for a, v in aliases.items()}
-        by_alias = {aliases[a]: set((SchemaCache(g).columns(a) or {}).keys()) for a in sub.sources}
+        by_alias = source_columns(g, sub)
         maps = {
             str(m["target_column"]).lower(): m
             for m in g.store.select("gaia_mappings", {"branch_id": sub.item_prefix, "is_current": True})

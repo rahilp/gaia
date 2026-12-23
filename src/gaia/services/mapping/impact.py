@@ -9,6 +9,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
+from gaia.domain.nested import table_and_column
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
@@ -66,7 +67,7 @@ def detect(g: Gaia, project: Project) -> dict[str, Any] | None:
     hit = {(a, c.lower()) for a, d in assets.items() for c in [*d["removed"], *d["type_changed"]]}
 
     def touches(refs: list[str]) -> bool:
-        return any((".".join(r.split(".")[:3]).lower(), r.split(".")[-1].lower()) in hit for r in refs)
+        return any(table_and_column(r.lower()) in hit for r in refs)
 
     pid = project.project_id
     mappings = [

@@ -208,7 +208,14 @@ class Sensitivity:
 
     def for_ref(self, ref: str) -> Verdict:
         asset, col = _split_ref(ref)
-        return self.verdict(asset, col)
+        v = self.verdict(asset, col)
+        parts = str(ref).split(".")
+        if len(parts) <= 4:
+            return v
+        # a field inside a column: what is known about the column holds for everything in it (D-215)
+        whole = self.verdict(asset, parts[3])
+        own = () if v.unchecked else v.reasons
+        return Verdict(bool(own) or whole.sensitive, tuple(dict.fromkeys((*whole.reasons, *own))))
 
     def target(self, project: Any, column: str) -> Verdict:
         """A target column: its own name, plus every source column its current mappings read."""
