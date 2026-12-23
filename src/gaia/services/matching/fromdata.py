@@ -20,7 +20,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import source_meanings
-from gaia.services.matching.check import NotMatchable, matcher
+from gaia.services.matching.check import LONG, NotMatchable, matcher
 from gaia.services.matching.paths import is_array, leaves
 from gaia.services.profiling import profile_from_rows
 
@@ -30,7 +30,8 @@ UNIQUE = 0.9  # distinct values are estimated, so "never repeats" is a little be
 SHARED = 0.5  # of the smaller table's values, for two columns to hold the same identifiers
 FEW = 20
 MEASURE = re.compile(r"(array<)?(boolean|float|double|real)", re.I)
-NOT_KEYS = {"name", "address", "free_text", "amount", "quantity", "percentage", "flag", "date", "timestamp"}
+# "free_text" isn't here: it is also what a model says when it can't tell
+NOT_KEYS = {"name", "address", "amount", "quantity", "percentage", "flag", "date", "timestamp"}
 AMOUNTS = {"amount", "quantity", "percentage", "flag"}  # these overlap by chance
 
 
@@ -67,6 +68,18 @@ class Tables:
         prof = self.profile(aid)
         p = prof.column(path) if prof else None
         return bool(p and p.unique_ratio >= UNIQUE and p.null_pct < 0.02 and p.distinct_count > 1)
+
+    def numbers(self, aid: str) -> list[str]:
+        """The columns that could each be the table's own key."""
+        return [
+            path
+            for path, kind in leaves(self.schemas.columns(aid) or {})
+            if not is_array(kind)
+            and not MEASURE.match(kind)
+            and not kind.lower().startswith(("date", "timestamp", "decimal"))
+            and self.kind(aid, path) not in NOT_KEYS
+            and self.unique(aid, path)
+        ]
 
     def called(self, aid: str, path: str) -> str:
         said = source_meanings(self.g, aid).get(path.lower()) or {}
@@ -143,7 +156,15 @@ def connect(
     except Exception as e:  # the model's own grouping still stands
         log.warning("couldn't compare the identifiers of the tables: %s", scrub_error(e, 300))
         return
-    links = [r for r in links if strong(r) and _schema(r["table_a"]) != _schema(r["table_b"])]
+    links = [
+        r
+        for r in links
+        if strong(r)
+        and r["shared"] >= 5
+        and r["size"] >= LONG
+        and _schema(r["table_a"]) != _schema(r["table_b"])
+        and not _refers(t, r)
+    ]
     for r in links:
         a, b = r["table_a"], r["table_b"]
         ta, tb = (_about(found, x, r[f"column_{s}"]) for x, s in ((a, "a"), (b, "b")))
@@ -176,6 +197,16 @@ def strong(r: dict[str, Any]) -> bool:
     return bool(r["codes"] and not r["running"] and r["shared"] >= 3 and part >= SHARED)
 
 
+def _refers(t: Tables, r: dict[str, Any]) -> bool:
+    """One table's own key, named by the other: an invoice names its order. Those two are linked already, and
+    they aren't the same thing. Both tables of a thing usually have a number of their own besides the shared one."""
+    sides = [(r[f"table_{s}"], r[f"column_{s}"]) for s in "ab"]
+    if any(t.kind(*x) == "foreign_key" for x in sides):
+        return True
+    only = [t.numbers(aid) == [path] or t.primary_key(aid) == [path] for aid, path in sides]
+    return only[0] != only[1]
+
+
 def short(aid: str) -> str:
     """A table as people say it, without the catalog."""
     return aid.split(".", 1)[-1]
@@ -187,7 +218,7 @@ def _schema(aid: str) -> str:
 
 def _entry(aid: str, column: str, why: str) -> dict[str, Any]:
     out = {"table": aid, "system": AssetRef.parse(aid).schema_, "by": [column], "list": True}
-    return {**out, "why": why} if why else out
+    return {**out, "why": why} if why else {**out, "made": True}
 
 
 def _about(found: list[dict[str, Any]], aid: str, column: str) -> dict[str, Any] | None:
@@ -227,7 +258,7 @@ def complete(
     good = [r for r in shared if strong(r) and tells(r)]
     _sources(g, out, thing, good, t, answered=answered)
     _identifiers(out, good, t)
-    _kinds(g, out)
+    _kinds(g, out, shared)
     if not out.plan.rules:
         _names(out, shared, t)
     return out
@@ -248,7 +279,7 @@ def _sources(
         lists = is_list(t, entry)
         tied = {r[f"column_{s}"] for r in good for s in "ab" if r[f"table_{s}"] == aid}
         by = [c for c in entry.get("by") or [] if t.ratio(aid, c) is not None][:4]
-        if entry.get("why"):
+        if entry.get("why") or entry.get("made"):
             by = []  # what connects it to the others, which needn't be its own number
         first = said or (MatchSource(asset=aid, system=entry["system"], key=by) if by else None)
         size = _tell_apart(g, first) if first else None
@@ -377,9 +408,15 @@ def _free(name: str, fields: list[MatchField]) -> str:
     return next(n for n in (name, *(f"{name} {i}" for i in range(2, 99))) if n.casefold() not in taken)
 
 
-def _kinds(g: Gaia, out: Drafted) -> None:
-    """A number or code that was called something else finds nothing: compare both ways and keep what works."""
-    doubt = [f for f in out.plan.fields if f.kind != "id" and len(f.columns) > 1]
+def _kinds(g: Gaia, out: Drafted, shared: list[dict[str, Any]]) -> None:
+    """A number or code that was called something else finds nothing: compare both ways and keep what works.
+    Values that are mostly letters stay words, whatever finds more."""
+    codes = [{(r[f"table_{s}"], r[f"column_{s}"]) for s in "ab"} for r in shared if r["codes"]]
+    doubt = [
+        f
+        for f in out.plan.fields
+        if f.kind != "id" and any(x <= {(a, c) for a, cs in f.columns.items() for c in cs} for x in codes)
+    ]
     if not doubt or len(out.plan.sources) < 2:
         return
     fields = [f.model_copy(update={"name": f"{i}", "kind": k}) for i, f in enumerate(doubt) for k in (f.kind, "id")]  # fmt: skip

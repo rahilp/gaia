@@ -469,7 +469,10 @@ def counting(v: str) -> str:
     """The columns ``running`` judges, for the values ``v`` of a group."""
     digits = f"regexp_replace({v}, '[^0-9]', '')"
     n = f"CASE WHEN length({digits}) BETWEEN 1 AND 18 THEN CAST({digits} AS BIGINT) END"
-    return f"count(DISTINCT {v}) AS vals, count(DISTINCT {n}) AS ints, min({n}) AS lo, max({n}) AS hi"
+    return (
+        f"count(DISTINCT {v}) AS vals, count(DISTINCT {n}) AS ints, min({n}) AS lo, max({n}) AS hi, "
+        f"avg(length({_loose(v)})) AS size"
+    )
 
 
 def running(r: Mapping[str, Any], share: int = 1) -> bool:

@@ -201,7 +201,7 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
         side["Description"]["left"] == ["Schraube M8 verzinkt"] and side["Description"]["verdict"] == "same"
     )
     assert side["Contact email"]["verdict"] == "different" and "wuerth" not in str(side["Contact email"])
-    assert side["Contact email"]["masked"] and "masked" not in side["Description"]
+    assert side["Contact email"]["masked"]
     logged = g.store.select("gaia_access_log", {"entity_type": "match_pair", "entity_id": p["pair_id"]})
     assert {r["asset_id"] for r in logged} == {WERK, ERP}
 

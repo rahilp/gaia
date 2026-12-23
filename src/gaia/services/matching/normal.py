@@ -55,6 +55,7 @@ def fold(x: str) -> str:
 _COUNTRY = "^(1|7|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|[0-9]{3})"
 BOTH = "char(31)"  # between an identifier's comparable form and its exact spelling
 
+_INITIALS = r"(?<![\\p{L}\\p{N}])(\\p{L})[.](?=\\p{L}(?![\\p{L}\\p{N}]))"
 _WORDS = r"[^\\p{L}\\p{N}\\p{M}]+"
 
 
@@ -99,7 +100,9 @@ def normal(x: str, kind: str) -> str:
         v = f"regexp_replace({v}, '^\\\\s*-(?=[0-9]+([.][0-9]+)?\\\\s*$)', 'minus')"  # -7 isn't 7
         v = f"regexp_replace({v}, '{_WORDS}', '')"
         return f"regexp_replace({v}, '^0+(?=.)', '')"
-    spaced = f"trim(regexp_replace({fold(x)}, '{_WORDS}', ' '))"
+    # S.A. is SA and G.m.b.H. is GmbH: a dot between single letters separates nothing
+    short = f"regexp_replace({fold(x)}, '{_INITIALS}', '$1')"
+    spaced = f"trim(regexp_replace({short}, '{_WORDS}', ' '))"
     words = f"array_join(array_sort(split({spaced}, ' ')), ' ')" if kind == "name" else spaced
     return f"CASE WHEN {x} RLIKE '{_NO_SPACES}' THEN replace({spaced}, ' ', '') ELSE {words} END"
 

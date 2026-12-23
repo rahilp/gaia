@@ -476,7 +476,8 @@ What the things are depends on your business. Gaia reads it from your tables, in
    same". **Same** joins records without asking. **Ask a person** only suggests them: similar names never join records
    by themselves. Gaia shows how many records a rule joins and how many of those agree on something else too, and
    leaves out a rule whose records differ in everything else. That catches two systems that both count from 1. When
-   nothing else in the tables can confirm a rule, it only asks, and Gaia puts the question to an owner.
+   nothing else in the tables can confirm a rule, it only asks, and Gaia puts the question to an owner. Only long
+   codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
    Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
    that to tell two records apart. Then they have to be spelled the same.
    **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can

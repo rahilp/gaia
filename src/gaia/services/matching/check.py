@@ -189,20 +189,45 @@ def confirmed(plan: MatchPlan, rule: MatchRule, pairs: int, compared: int, agree
     return tells
 
 
+LONG = (
+    8  # characters, for a code to say by itself which thing it is: a postcode or a language code is shorter
+)
+
+
 def telling(plan: MatchPlan, rule: MatchRule, facts: Mapping[tuple[int, int], Mapping[str, Any]]) -> bool:
-    """Whether sharing the values of ``rule`` can't be chance: codes that hardly repeat in either table and
-    aren't handed out by counting, or a combination of a name or a code with something else."""
+    """Whether sharing the values of ``rule`` can't be chance: long codes that hardly repeat in either table and
+    aren't handed out by counting, or a combination with a name or a code that isn't handed out by counting."""
     names = [f.name for f in plan.fields]
     exact = [names.index(p.field) for p in rule.parts if p.how == "exact"]
-    if len(exact) > 1 and any(plan.fields[j].kind in STRONG for j in exact):
-        return not any(running(r) for (f, _), r in facts.items() if f in exact)
+    if len(exact) > 1:
+        for j in exact:
+            rows = [r for (f, _), r in facts.items() if f == j]
+            if plan.fields[j].kind in STRONG and all(int(r["vals"]) >= 10 and not running(r) for r in rows):
+                return True
+        return False
     for j in exact:
         rows = [r for (f, _), r in facts.items() if f == j]
         if plan.fields[j].kind not in ("id", "email", "phone") or len(rows) < 2:
             continue
-        if all(int(r["vals"]) >= 0.9 * int(r["n"]) for r in rows) and not any(running(r) for r in rows):
+        if all(
+            int(r["vals"]) >= 0.9 * int(r["n"]) and float(r["size"]) >= LONG and not running(r) for r in rows
+        ):
             return True
     return False
+
+
+def _incomparable(
+    plan: MatchPlan, facts: Mapping[tuple[int, int], Mapping[str, Any]], shared: Iterable[Mapping[str, Any]]
+) -> set[tuple[int, int, int]]:
+    """(field, table, table) where a name or code hardly ever has the same value in both tables."""
+    met = {(int(r["f"]), int(r["l"]), int(r["r"])): min(int(r["ln"]), int(r["rn"])) for r in shared}
+    out = set()
+    for j, f in enumerate(plan.fields):
+        have = sorted(s for x, s in facts if x == j)
+        for a, b in ((a, b) for a in have for b in have if a < b and f.kind in STRONG):
+            if met.get((j, a, b), 0) < 0.02 * min(int(facts[j, a]["n"]), int(facts[j, b]["n"])):
+                out |= {(j, a, b), (j, b, a)}
+    return out
 
 
 def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: int) -> Measured:
@@ -235,6 +260,28 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
     pairs_of = Counter(int(p["rule"]) for p in joined)
     facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())} if pairs_of else {}
     warnings: list[str] = []
+    tell = {
+        i for i, r in enumerate(plan.rules) if r.outcome == "same" and pairs_of[i] and telling(plan, r, facts)
+    }
+    apart = _incomparable(plan, facts, g.engine.sql(m.overlaps())) if tell else set()
+    odd: set[tuple[int, int, int]] = set()
+    for i in tell:  # a name in another script, or paired with the wrong column, can't speak against a code
+        used = {p.field for p in plan.rules[i].parts}
+        verdicts = []
+        for p in joined:
+            if int(p["rule"]) == i:
+                at = [(j, int(p["ls"]), int(p["rs"])) for j in range(len(names))]
+                mute = {
+                    x[0] for x in at if x in apart and names[x[0]] not in used and p["v"][x[0]] == "different"
+                }
+                odd |= {x for x in at if x[0] in mute}
+                verdicts.append(["missing" if j in mute else v for j, v in enumerate(p["v"])])
+        agree[i] = agreement(plan, plan.rules[i], verdicts)
+    notes += [
+        f"{names[j]} has nothing in common between {plan.sources[a].asset} and {plan.sources[b].asset}, so it says "
+        "nothing about whether two of their records are the same."
+        for j, a, b in sorted(odd)
+    ]
     rules = []
     for i, r in enumerate(plan.rules):
         row = {"rule": r.label(), "outcome": r.outcome}
@@ -247,7 +294,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 "compared": comparable,
                 "agree": ok,
             }
-            tells = telling(plan, r, facts)
+            tells = i in tell
             row["tells"] = tells
             row["sure"] = not pairs_of[i] or confirmed(plan, r, pairs_of[i], comparable, ok, tells)
             off = comparable - ok

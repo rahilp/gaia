@@ -37,6 +37,15 @@ SQL = {
     + ", concat('W', id) AS unit_id, concat('EEG', 5000000 + id * 37) AS code, concat('Turbine ', id * 7) AS caption FROM range(1, 121)",
     CREWS: "SELECT id AS crew_id, concat('Crew ', id * 11) AS crew FROM range(1, 121)",
     TOOLS: "SELECT id AS tool_id, concat('Wrench ', id * 13) AS tool FROM range(1, 121)",
+    # Different people with a postcode each, orders and the invoices that name them, two scripts, a key of two columns
+    "gaia_demo.v_a.clients": "SELECT concat('K', 11000 + id * 19) AS client_id, concat('Client ', id * 3) AS fullname, cast(10000 + id * 37 AS string) AS postcode FROM range(1, 61)",
+    "gaia_demo.v_b.members": "SELECT concat('M', 51000 + id * 23) AS member_id, concat('Member ', id * 5 + 1) AS member_name, cast(10000 + id * 37 AS string) AS plz FROM range(1, 61)",
+    "gaia_demo.v_a.orders": "SELECT concat('SO', 5000000 + id * 7) AS order_ref, id * 3.5D AS amount FROM range(1, 121)",
+    "gaia_demo.v_b.invoices": "SELECT concat('INV', 9000000 + id * 11) AS invoice_no, concat('SO', 5000000 + id * 7) AS order_ref, id * 3.5D AS total FROM range(1, 101)",
+    "gaia_demo.v_a.torihiki": "SELECT concat('T', 60000 + id * 29) AS `コード`, concat('株式会社', id * 3) AS `名称`, cast(4000000000000 + id * 7919 AS string) AS `法人番号` FROM range(1, 81)",
+    "gaia_demo.v_b.accounts": "SELECT concat('AC', 15000 + id * 31) AS acct, concat('Company ', id * 3, ' K.K.') AS acct_name, cast(4000000000000 + id * 7919 AS string) AS corp_no FROM range(1, 81)",
+    "gaia_demo.v_a.stock": "SELECT concat('P', id div 50 + 1) AS plant, concat('M', 1000 + (id % 50) * 7) AS material, concat('bin ', id) AS bin FROM range(0, 200)",
+    "gaia_demo.v_b.inventory": "SELECT concat('P', id div 50 + 1) AS werk, concat('M', 1000 + (id % 50) * 7) AS matnr, concat('platz ', id * 3) AS platz FROM range(0, 180)",
 }  # fmt: skip
 
 
@@ -101,11 +110,20 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture()
 def g(cfg, world):
+    return _gaia(cfg, world, "t")
+
+
+@pytest.fixture()
+def other(cfg, world):
+    return _gaia(cfg, world, "v")
+
+
+def _gaia(cfg, world, prefix):
     from gaia.factory import build_local
 
     cfg = cfg.model_copy(
         update={
-            "scope": cfg.scope.model_copy(update={"include": ["gaia_demo.t_*.*"]}),
+            "scope": cfg.scope.model_copy(update={"include": [f"gaia_demo.{prefix}_*.*"]}),
             "ownership": cfg.ownership.model_copy(update={"domains": []}),
         }
     )
@@ -240,7 +258,51 @@ def test_a_person_can_write_the_rules_when_gaia_finds_none(g):
 def test_a_model_that_never_answers_is_said_on_the_page(g):
     got = _look(g, "sorry", "sorry")
     assert got["sets"] or got["silent"]
-    assert set(SQL) - {x.asset for s in got["sets"] for x in s["plan"].sources} <= {
+    assert {t for t in SQL if ".t_" in t} - {x.asset for s in got["sets"] for x in s["plan"].sources} <= {
         *got["silent"],
         *(t["table"] for x in got["things"] for t in x["tables"]),
     }
+
+
+def _sets(got: dict[str, Any]) -> list[tuple[set[str], list[tuple[str, str]]]]:
+    return [({x.asset.split(".", 1)[1] for x in s["plan"].sources}, _rules(s)) for s in got["sets"]]
+
+
+def test_the_data_alone_joins_only_what_cant_be_chance(other):
+    """The same values don't make two records the same: people share postcodes, and an invoice names its order."""
+    got = _look(other, {"tables": [], "things": []}, "no")
+    sets_ = _sets(got)
+    assert [t for t, _ in sets_] == [{"v_a.torihiki", "v_b.accounts"}], sets_
+    assert _joined(got["sets"][0]) == 80
+
+
+def test_a_good_answer_isnt_made_worse(other):
+    a, b = "gaia_demo.v_a.torihiki", "gaia_demo.v_b.accounts"
+    corp = ("Corporate number", "id", {a: ["法人番号"], b: ["corp_no"]})
+    names = ("Name", "name", {a: ["名称"], b: ["acct_name"]})
+    both = _things((a, "Accounts", ["コード"], True), (b, "Accounts", ["acct"], True))
+    plan = _plan(
+        [(a, ["コード"]), (b, ["acct"])], [corp, names], [(["Corporate number"], "same"), (["~Name"], "ask")]
+    )
+    (s,) = _look(other, both, plan)["sets"]  # names in two scripts can't speak against the number
+    assert ("Corporate number", "same") in _rules(s) and _joined(s) == 80
+    assert next(f for f in s["plan"].fields if f.name == "Name").kind == "name"
+
+    a, b = "gaia_demo.v_a.stock", "gaia_demo.v_b.inventory"
+    both = _things((a, "Stock", ["plant", "material"], True), (b, "Stock", ["werk", "matnr"], True))
+    fields = [
+        ("Plant", "id", {a: ["plant"], b: ["werk"]}),
+        ("Material", "id", {a: ["material"], b: ["matnr"]}),
+    ]
+    plan = _plan(
+        [(a, ["plant", "material"]), (b, ["werk", "matnr"])], fields, [(["Plant", "Material"], "same")]
+    )
+    s = next(s for s in _look(other, both, plan)["sets"] if a in {x.asset for x in s["plan"].sources})
+    assert _joined(s) == 180
+
+    a, b = "gaia_demo.v_a.clients", "gaia_demo.v_b.members"
+    both = _things((a, "People", ["client_id"], True), (b, "People", ["member_id"], True))
+    code = ("Postcode", "id", {a: ["postcode"], b: ["plz"]})
+    plan = _plan([(a, ["client_id"]), (b, ["member_id"])], [code], [(["Postcode"], "same")])
+    s = next(s for s in _look(other, both, plan)["sets"] if a in {x.asset for x in s["plan"].sources})
+    assert _joined(s) == 0 and s["row"]["status"] == "needs_owner"

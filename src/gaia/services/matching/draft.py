@@ -313,8 +313,8 @@ def shared_values(
         f"WITH d AS (SELECT DISTINCT c, v FROM (SELECT x.c AS c, {normal.normal('x.y', 'id')} AS v FROM "
         f"({' UNION ALL '.join(parts)}) WHERE x.y IS NOT NULL) WHERE v <> ''{some}), "
         f"n AS (SELECT d.*, t.t FROM d JOIN VALUES {table_of} AS t(c, t) ON t.c = d.c), "
-        f"s AS (SELECT c, {counting('v')}, avg(length(regexp_replace(v, '[^0-9]', '')) / length(v)) AS digits, "
-        "avg(length(v)) AS size FROM d GROUP BY c) "
+        f"s AS (SELECT c, {counting('v')}, avg(length(regexp_replace(v, '[^0-9]', '')) / length(v)) AS digits "
+        "FROM d GROUP BY c) "
         "SELECT p.*, a.vals AS ln, b.vals AS rn, a.ints AS ai, a.lo AS al, a.hi AS ah, b.ints AS bi, b.lo AS bl, "
         "b.hi AS bh, least(a.digits, b.digits) AS digits, greatest(a.size, b.size) AS size FROM "
         "(SELECT a.c AS l, b.c AS r, count(*) AS shared FROM n a JOIN n b ON a.v = b.v AND a.t < b.t "
@@ -345,6 +345,7 @@ def shared_values(
             "shared": int(r["shared"]) * share,
             "codes": codes(r),
             "running": counted(r),
+            "size": round(float(r["size"]), 1),
         }
         for r in found
         if int(r["shared"]) / min(int(r["ln"]), int(r["rn"])) >= 0.02
@@ -635,6 +636,17 @@ def draft_set(
     notes = list(dict.fromkeys(notes + dropped))
     if not plan.rules:
         return nothing(NOTHING_SHARED, "Nothing these tables share says that two records are the same.")
+    # What Gaia put together by itself, a person confirms: an order and its invoice can share a number too
+    joined = [
+        short(t["table"])
+        for t in use["tables"]
+        if t.get("why") and t["table"] in {s.asset for s in plan.sources}
+    ]
+    if joined:
+        rest = [short(s.asset) for s in plan.sources if short(s.asset) not in joined]
+        asks.insert(
+            0, f"Do {', '.join([*rest, *joined])} list the same kind of thing? They share many values."
+        )
     question = " ".join([*ask, *asks]) or (resp.question_for_owner if resp else None)
     conf = sureness(checks, guessed=resp is None or bool(ask))
     rv = g.cfg.review
