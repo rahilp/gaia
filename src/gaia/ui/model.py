@@ -871,6 +871,7 @@ READ_ACTIONS = frozenset(
         "can_download_values",
         "can_edit_glossary",
         "can_edit_rules",
+        "can_hand_on",
         "can_run_jobs",
         "can_share_genie",
         "publish_wait",
