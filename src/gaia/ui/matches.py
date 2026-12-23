@@ -583,7 +583,7 @@ def _unsure(m: AppModel, pid: str, columns: list[dict[str, Any]]) -> None:
     """Values hidden only because nobody has said whether the column is personal: a person can settle that."""
     st.info(
         "Some values are hidden because Gaia can't tell whether these columns hold personal data. If one doesn't, "
-        "approve its meaning with personal data set to none, and its values show here.",
+        "review it and choose Not personal, and its values show here.",
         icon=":material/visibility_off:",
     )
     if m.read_only():

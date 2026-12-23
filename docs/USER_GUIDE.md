@@ -543,7 +543,7 @@ What the things are depends on your business. Gaia reads it from your tables, in
    Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Joined by
    the rules** shows the least convincing matches first, so you can take a wrong one apart. Personal
    data stays masked. When Gaia only can't tell whether a column is personal, it hides the values and links to the
-   column's meaning: approve that with personal data set to none and they show.
+   column's meaning: choose **Not personal** there and approve it, and they show.
 4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
    `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
    on `source_key` to use it. Your own tables never change.
