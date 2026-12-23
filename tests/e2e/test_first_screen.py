@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from gaia.jobs.core import job_setup
+from gaia.services import snapshot
 from gaia.services.snapshot import SnapshotStore, _key
 from gaia.ui import first_reads
 
@@ -86,3 +87,43 @@ def test_home_is_drawn_before_gaia_looks_for_the_next_job(opened: Any, monkeypat
     assert any("Gaia started" in t.value for t in at.toast)
     at.run()
     assert order[3:] == ["draw"] and not at.toast  # said once
+
+
+@pytest.mark.parametrize(
+    ("page", "title"),
+    [
+        ("column-meanings", "Meanings"),
+        ("quality", "Data quality"),
+        ("kpi-library", "KPIs"),
+        ("pipelines", "Pipelines"),
+        ("governance", "Governance"),
+    ],
+)
+def test_a_page_looks_for_the_next_job_last_and_its_list_fits(
+    opened: Any, monkeypatch: Any, page: str, title: str
+) -> None:
+    from streamlit.testing.v1 import AppTest
+    from streamlit.util import calc_hash
+
+    from gaia.ui.model import AppModel
+
+    looked: list[set[Any]] = []
+    todo = [["gaia-dq-draft"], []]
+    who = "data-engineers@crunchyfit.example"
+
+    def look(m: AppModel) -> list[str]:
+        drawn = snapshot._PAGE.get()
+        assert drawn is not None and drawn.part == (title, who)
+        looked.append(set(drawn.asked))
+        return todo.pop(0)
+
+    monkeypatch.setattr(AppModel, "start_due_drafts", look)
+    at = AppTest.from_function(_main, default_timeout=180)
+    at.session_state["act_as"] = who
+    at._page_hash = calc_hash(page)
+    at.run()
+    assert not at.exception, at.exception
+    assert len(looked) == 1  # after the page, at most once a minute
+    assert any("Gaia started" in t.value for t in at.toast)  # and the page is drawn again to say so
+    wasted = {_key(*r) for r in first_reads.screen(title, MODULES)} - looked[0]
+    assert len(wasted) <= 1, f"{title} no longer reads these: {wasted}"
