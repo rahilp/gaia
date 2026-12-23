@@ -1,5 +1,5 @@
 """Writes the table that says which records are the same thing: only for approved rules, and only a table
-that matching made itself (D-207)."""
+that matching made itself (D-211)."""
 
 from __future__ import annotations
 

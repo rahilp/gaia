@@ -1,4 +1,4 @@
-"""The sets of matching rules, the pairs people decide, and what is counted for each (D-207)."""
+"""The sets of matching rules, the pairs people decide, and what is counted for each (D-211)."""
 
 from __future__ import annotations
 

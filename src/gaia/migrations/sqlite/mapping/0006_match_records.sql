@@ -1,5 +1,5 @@
 -- GENERATED from databricks/mapping/0006_match_records.sql by tools/gen_sqlite_migrations.py
--- Matching the same thing across systems (D-207). Additive only.
+-- Matching the same thing across systems (D-211). Additive only.
 CREATE TABLE IF NOT EXISTS gaia_match_things (
   thing_id TEXT, name TEXT, description TEXT, tables_json TEXT, outcome TEXT, reason TEXT,
   set_id TEXT, inputs_hash TEXT, added_by TEXT, updated_at TEXT);

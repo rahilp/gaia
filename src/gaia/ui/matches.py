@@ -1,4 +1,4 @@
-"""Match records (D-207): the same thing recorded in different systems. What Gaia suggests, the rules people
+"""Match records (D-211): the same thing recorded in different systems. What Gaia suggests, the rules people
 approve, and the pairs only a person can decide."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Matching the same thing across systems (D-207): the plan people approve, and what the model may answer.
+"""Matching the same thing across systems (D-211): the plan people approve, and what the model may answer.
 
 Nothing here knows what the thing is. A plan names tables, the columns that identify a record in each, fields
 the tables have in common, and rules over those fields. A record is one distinct key value in one table, so a

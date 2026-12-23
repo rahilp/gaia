@@ -163,7 +163,7 @@ class MappingConfig(BaseModel):
     # Reconciliation (spec 10.8 #15): amount sums by month may differ by this share; rows compared by key.
     reconcile_tolerance: float = 0.001
     reconcile_sample: int = 25
-    # Matching records across systems (D-207). A value more records than this share (or that repeats this often
+    # Matching records across systems (D-211). A value more records than this share (or that repeats this often
     # inside one table) identifies nothing: a placeholder, a switchboard number.
     match_max_shared: int = Field(50, ge=2, le=1000)
     match_max_repeated: int = Field(5, ge=1, le=100)

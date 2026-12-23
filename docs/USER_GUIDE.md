@@ -27,8 +27,8 @@ The numbers in the menu are the decisions waiting on each page. For a business o
 | **Build** | **Meanings**, **Mapping**, **Match records**, **Data quality**, **Pipelines**, **KPIs**, in the order an engagement usually goes |
 | **Manage** | **Jobs**, **Audit** (admins and auditors), **Settings** (admins only), **Help** |
 
-Business owners get a shorter menu: Meanings, Mapping, Pipelines and Jobs are for engineers and admins. Links to
-those pages still work.
+Business owners get a shorter menu: Meanings, Mapping, Match records, Pipelines and Jobs are for engineers and
+admins. Links to those pages still work, and Home sends an owner to the matches that need their answer.
 
 **Gaia moves on by itself.** When everything a draft needs is ready, Gaia starts it: it looks at new tables as
 soon as you save them, drafts quality rules for tables it has just described, runs approved rules for the first

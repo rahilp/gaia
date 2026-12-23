@@ -25,7 +25,7 @@ def job_codegen(g: Gaia, *, projects: list[str] | None = None) -> Any:
 
 
 def job_match(g: Gaia, *, target: str = "", force: bool = False) -> Any:
-    """Matches records across systems (D-207). Writes a table only for rules a person approved."""
+    """Matches records across systems (D-211). Writes a table only for rules a person approved."""
     return run_job(
         g,
         "mapping",

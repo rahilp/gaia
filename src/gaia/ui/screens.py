@@ -704,7 +704,7 @@ def _your_tables(tables: list[dict[str, Any]]) -> None:
 
 def _off_menu_note(m: AppModel) -> None:
     hidden = [TITLES.get(s, s) for s in SCREEN_FNS if s in BUILDER_SCREENS and s in m.screens()]
-    order = ["Meanings", "Mapping", "Pipelines", "Jobs"]
+    order = ["Meanings", "Mapping", "Match records", "Pipelines", "Jobs"]
     hidden.sort(key=order.index)
     if len(hidden) < 2:
         return
@@ -5154,7 +5154,7 @@ TITLES = {
 # Reached from another screen, never from the menu
 OFF_MENU = {"Review item", "Glossary"}
 # Only engineers and admins act on these; for everyone else they stay reachable by link, off the menu
-BUILDER_SCREENS = {"Column meanings", "Mapping workbench", "Pipelines", "Run"}
+BUILDER_SCREENS = {"Column meanings", "Mapping workbench", "Match records", "Pipelines", "Run"}
 
 
 def _menu(m: AppModel) -> set[str]:

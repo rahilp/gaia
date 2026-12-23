@@ -1,4 +1,4 @@
-"""One run of ``gaia-map-match``: draft what is new, count what waits, bring the tables up to date (D-207)."""
+"""One run of ``gaia-map-match``: draft what is new, count what waits, bring the tables up to date (D-211)."""
 
 from __future__ import annotations
 

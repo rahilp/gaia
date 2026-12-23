@@ -1,4 +1,4 @@
--- Matching the same thing across systems (D-207). Additive only.
+-- Matching the same thing across systems (D-211). Additive only.
 CREATE TABLE IF NOT EXISTS ${catalog}.${schema}.gaia_match_things (
   thing_id STRING, name STRING, description STRING, tables_json STRING, outcome STRING, reason STRING,
   set_id STRING, inputs_hash STRING, added_by STRING, updated_at TIMESTAMP);

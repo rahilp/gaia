@@ -826,6 +826,7 @@ READ_ACTIONS = frozenset(
         "governance",
         "matches",
         "match_columns",
+        "match_tables",
         "match_pairs",
         "match_pair_values",
         "may_decide_match",
@@ -1386,7 +1387,7 @@ class AppModel:
                     "Gaia can't tell whether these are the same. Someone who knows them can.",
                     "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"])  # fmt: skip
 
-    # -- Matching records across systems (D-207) -----------------------------------------------------
+    # -- Matching records across systems (D-211) -----------------------------------------------------
     def matches(self) -> dict[str, Any]:
         """Every set of rules with what was counted, and what Gaia found nothing to match for."""
         from gaia.services.matching import draft, sets
