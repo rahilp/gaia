@@ -1,0 +1,109 @@
+"""What the first screen reads, written down, so the first person to open the app doesn't wait for one answer
+after another (D-201). After that each page's own list of reads is remembered (``gaia.services.snapshot``).
+
+A read missing here is only slower, and one that isn't needed is only one more statement: the page itself always
+decides what it shows. ``tests/e2e/test_first_screen.py`` says when this list no longer fits Home.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import UTC, datetime
+
+from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
+from gaia.services.snapshot import Read, read
+
+NOW = {"is_current": True}
+NEWEST = "started_at DESC"
+OPEN = ["open", "acknowledged"]
+
+
+def month_start() -> str:
+    return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+
+def frame() -> list[Read]:
+    """The menu and the account card, on every page."""
+    return [
+        read("gaia_roles"),
+        read("gaia_install"),
+        read("gaia_install", {"status": "installed"}),
+        read("gaia_goals", {"status": "active"}),
+        read(QUEUE_VIEW),
+    ]
+
+
+def home(installed: Iterable[str]) -> list[Read]:
+    on = set(installed)
+    out = [
+        read("gaia_assets", {"in_scope": True}),
+        read("gaia_assets", order_by="asset_id"),
+        (
+            "select_window",
+            "gaia_llm_calls",
+            None,
+            {"column": "called_at", "since": month_start(), "until": None},
+        ),
+        read("gaia_runs", order_by=NEWEST, limit=10),
+        read("gaia_drift_events", {"status": "open"}),
+        read("gaia_genie_spaces"),
+        *(read(t.table, NOW) for t in ITEM_TYPES.values() if t.module.value in on and t.name != "pipeline"),
+        *(read("gaia_install", {"module": m}) for m in sorted(on)),
+    ]
+    if "quality" in on:
+        out += [
+            read("gaia_dq_incidents", {"status": OPEN}),
+            read("gaia_dq_incidents", order_by="opened_at DESC"),
+            read("gaia_dq_scores", order_by="scored_at"),
+            read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
+            read("gaia_runs", {"job": "gaia-dq-run"}, order_by=NEWEST, limit=1),
+        ]
+    if "mapping" in on:
+        out += [
+            read("gaia_map_projects", order_by="created_at DESC"),
+            read("gaia_map_projects", order_by="name"),
+        ]
+    if "pipelines" in on:
+        out += [
+            read("gaia_pipelines", NOW),
+            read("gaia_pipelines", NOW, order_by="subject_area"),
+            read("gaia_pipeline_runs", limit=1),
+        ]
+    if "semantics" in on:
+        out += [
+            read("gaia_kpis", {"is_current": False}),
+            read("gaia_kpi_candidates", {"is_current": True, "status": "approved"}),
+        ]
+    if "governance" in on:
+        out += [
+            read("gaia_gov_controls", NOW, order_by="asset_id"),
+            read("gaia_runs", {"job": "gaia-gov-scan"}, order_by=NEWEST, limit=1),
+        ]
+    return out
+
+
+def autopilot(installed: Iterable[str]) -> list[Read]:
+    """What Gaia looks at to find the next job to start, once Home is drawn."""
+    on = set(installed)
+    out = [
+        *(read("gaia_audit_log", {"entity_type": "job", "action": a}) for a in ("auto_start", "auto_waited")),
+        read("gaia_audit_log", {"entity_type": "job", "action": ["auto_retry", "auto_gave_up"]}),
+        read("gaia_assets", {"in_scope": True}),
+        read("gaia_settings"),
+        read("gaia_second_opinions", {"item_type": "column_meaning"}, order_by="checked_at"),
+        read(
+            "gaia_column_meanings",
+            {"is_current": True, "status": "proposed"},
+            order_by="asset_id, column_name",
+        ),
+        read("gaia_column_meanings", NOW),
+        read("gaia_runs", order_by=NEWEST),
+    ]
+    if "quality" in on:
+        out += [
+            read("gaia_dq_rules"),
+            read("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]}),
+        ]
+    if "mapping" in on:
+        out.append(read("gaia_map_projects"))
+    return out

@@ -56,6 +56,8 @@ class DeltaStateStore:
         self._types_at: dict[str, float] = {}
         self._exists: set[str] = set()
         self._lock = threading.RLock()
+        # How many reads may run at once (D-201): a Spark session takes one at a time.
+        self.parallel_reads = int(getattr(runner, "max_connections", 1))
 
     # -- helpers -----------------------------------------------------------------------------------
     def _home(self, name: str) -> tuple[str, str]:
@@ -74,17 +76,19 @@ class DeltaStateStore:
         """Column name (lower case) -> SQL type, read once per table and again after ``TYPES_TTL_S``."""
         key = table.lower()
         with self._lock:
-            if key not in self._types or time.monotonic() - self._types_at.get(key, 0.0) > TYPES_TTL_S:
-                rows = self.runner.query(f"DESCRIBE TABLE {self.qualified(table)}")
-                types: dict[str, str] = {}
-                for r in rows:
-                    name = str(r.get("col_name") or "")
-                    if not name or name.startswith("#"):
-                        break  # partition / detail sections follow a blank or '#' row
-                    types[name.lower()] = str(r.get("data_type") or "string")
-                self._types[key] = types
-                self._types_at[key] = time.monotonic()
-            return self._types[key]
+            if key in self._types and time.monotonic() - self._types_at.get(key, 0.0) <= TYPES_TTL_S:
+                return self._types[key]
+        # Asked outside the lock, so reads of different tables don't wait for each other
+        types: dict[str, str] = {}
+        for r in self.runner.query(f"DESCRIBE TABLE {self.qualified(table)}"):
+            name = str(r.get("col_name") or "")
+            if not name or name.startswith("#"):
+                break  # partition / detail sections follow a blank or '#' row
+            types[name.lower()] = str(r.get("data_type") or "string")
+        with self._lock:
+            self._types[key] = types
+            self._types_at[key] = time.monotonic()
+        return types
 
     def _cast(self, table: str, col: str, pname: str) -> str:
         t = self.column_types(table).get(col.lower())
@@ -249,6 +253,15 @@ class DeltaStateStore:
             with self._lock:
                 self._exists.add(key)
         return found
+
+    def look_up_tables(self) -> None:
+        """Learn which of GAIA's tables exist with one statement per schema, not one per table (D-201)."""
+        homes = {(self.catalog, self.schema), *([self.audit_schema] if self.audit_schema else [])}
+        for home in sorted(homes):
+            rows = self.runner.query(f"SHOW TABLES IN {quote_name(*home)}")
+            names = {str(r.get("tableName", "")).lower() for r in rows}
+            with self._lock:
+                self._exists |= {n for n in names if n and self._home(n) == home}
 
     def ensure_schema(self) -> None:
         self.runner.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_name(self.catalog, self.schema)}")
