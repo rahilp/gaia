@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -13,6 +14,7 @@ UsedByType = Literal[
     "mapping", "map_filter", "map_precedence", "ref_table", "map_aggregation", "kpi", "dq_rule"
 ]
 
+_BRACED = re.compile(r"\{([^{}]*)\}")
 _INPUT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -27,7 +29,9 @@ class RuleInput(BaseModel):
     @classmethod
     def _ident(cls, v: str) -> str:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v):
-            raise ValueError(f"input {v!r} must be a plain identifier")
+            raise ValueError(
+                "Input names use only letters, numbers and underscores, and start with a letter, like member_status"
+            )
         return v
 
 
@@ -52,9 +56,46 @@ class BusinessRule(BaseModel):
             out.append("a rule needs its SQL (the engineer's half)")
         declared = {i.name for i in self.inputs}
         missing = [p for p in self.placeholders() if p not in declared]
+        missing += [
+            t.strip()
+            for t in _BRACED.findall(self.expression_sql or "")
+            if re.fullmatch(r"[A-Za-z_]\w*(?:[ -]+\w+)+", t.strip())  # {Customer Status}: words, not a regex
+        ]
         if missing:
             out.append(f"inputs used in the SQL but not declared: {', '.join(missing)}")
         return out
+
+
+def tidy_inputs(
+    expression_sql: str | None, inputs: Iterable[tuple[str, str | None, str | None]]
+) -> tuple[str | None, list[RuleInput]]:
+    """Drafted ``(name, term, column)`` inputs with names a rule can use, renamed in the SQL too: models write
+    ``{Customer Status}`` or name the input ``{status}``, braces included."""
+    out: list[RuleInput] = []
+    renamed: dict[str, str] = {}
+    for raw, term, column in inputs:
+        old = raw.strip().strip("{}").strip()
+        if old in renamed:
+            continue
+        name = old
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", old):
+            name = re.sub(r"[^a-z0-9]+", "_", old.lower()).strip("_") or "input"
+            name = f"c_{name}" if name[0].isdigit() else name
+        base, n, taken = name, 1, {i.name.lower() for i in out}
+        while name.lower() in taken:
+            n += 1
+            name = f"{base}_{n}"
+        renamed[old] = name
+        out.append(RuleInput(name=name, term=term, column=column))
+    lowered = [k.lower() for k in renamed]
+    loose = {k.lower(): v for k, v in renamed.items() if lowered.count(k.lower()) == 1}
+
+    def sub(m: re.Match[str]) -> str:
+        old = m.group(1).strip()
+        new = renamed.get(old) or loose.get(old.lower())
+        return f"{{{new}}}" if new else m.group(0)
+
+    return (_BRACED.sub(sub, expression_sql) if expression_sql else expression_sql), out
 
 
 def expand(expression_sql: str, bindings: dict[str, str]) -> str:

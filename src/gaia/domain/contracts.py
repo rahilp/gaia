@@ -6,7 +6,7 @@ and every module validates model output the same way.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +47,7 @@ class DraftedRule(RuleSpec):
 class DQRulesResponse(BaseModel):
     """Output of ``dq_rules``."""
 
+    KEEP_VALID: ClassVar[str] = "rules"  # one malformed item doesn't cost the others (gateway.keep_valid)
     rules: list[DraftedRule]
 
 
@@ -93,6 +94,7 @@ class MappingDecision(BaseModel):
 class MappingsResponse(BaseModel):
     """Output of ``mappings.v1``."""
 
+    KEEP_VALID: ClassVar[str] = "mappings"
     target_entity: str
     mappings: list[MappingDecision]
 
@@ -174,8 +176,9 @@ class DraftedBusinessRule(BaseModel):
 
 
 class BusinessRulesResponse(BaseModel):
-    """Output of ``business_rules.v1``."""
+    """Output of ``business_rules``."""
 
+    KEEP_VALID: ClassVar[str] = "rules"
     rules: list[DraftedBusinessRule]
 
 
@@ -206,6 +209,7 @@ class ProposedRowFilter(BaseModel):
 class RowFiltersResponse(BaseModel):
     """Output of ``row_filters.v1``: which source rows are in scope for a target."""
 
+    KEEP_VALID: ClassVar[str] = "filters"
     filters: list[ProposedRowFilter] = Field(default_factory=list)
 
 
@@ -243,6 +247,7 @@ class MappingDecisionV2(BaseModel):
 class MappingsResponseV2(BaseModel):
     """Output of ``mappings.v2``: adds conditional, standardize, convert, parse and code_map."""
 
+    KEEP_VALID: ClassVar[str] = "mappings"
     target_entity: str
     mappings: list[MappingDecisionV2]
 
@@ -257,6 +262,7 @@ class CrosswalkValue(BaseModel):
 class CrosswalkResponse(BaseModel):
     """Output of ``crosswalks.v1``: a code translation proposed from observed values."""
 
+    KEEP_VALID: ClassVar[str] = "values"  # a code left out shows as having no translation
     description: str
     default_value: str
     values: list[CrosswalkValue] = Field(default_factory=list)
