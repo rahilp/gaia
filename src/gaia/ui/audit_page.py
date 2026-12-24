@@ -674,16 +674,21 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row], seals: Row) -> No
     """What the last check says, and for how much of the log: an entry is protected once a seal covers it (D-227)."""
     when = ui._near(last.get("at")) if last else ""
     sealed = int(last.get("rows_checked") or 0) - int(last.get("unsealed_rows") or 0)  # the check reads both
+    apart = f"{len(accepted)} accepted finding{'' if len(accepted) == 1 else 's'}"
     if not last:
         key, icon, says = "warnstrip_log", "schedule", "The log hasn't been checked yet."
     elif last.get("passed") and not found and sealed <= 0:
         key, icon = "warnstrip_log", "schedule"
         says = "No entry is sealed yet, so Gaia can't tell whether the log was changed. Seals start a few hours after an entry is written."
+        if seals.get("to_at"):  # this check ran first, then wrote the first seal
+            says = f"Gaia sealed the log for the first time, up to {ui._near(seals['to_at'])}. The next check compares it with that seal."
+        if accepted:
+            says = f"The last check found nothing new, apart from {apart}. {says}"
     elif last.get("passed") and not found:
         key, icon = "okstrip_log", "check"
         says = f"The log is intact. Every sealed entry matches its seal, checked {when}."
         if accepted:
-            says = f"The log matches its seals, apart from {len(accepted)} accepted finding{'' if len(accepted) == 1 else 's'}, checked {when}."
+            says = f"The log matches its seals, apart from {apart}, checked {when}."
         if new := int(last.get("unsealed_rows") or 0):
             upto = f" after {ui._near(seals['to_at'])}" if seals.get("to_at") else ""
             says += f" {new:,} newer {'entry' if new == 1 else 'entries'}{upto} {'is' if new == 1 else 'are'}n't sealed yet."

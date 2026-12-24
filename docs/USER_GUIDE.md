@@ -323,7 +323,7 @@ says what happens after each.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
 use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a
-question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
+question for the owner. Engineers and admins can reassign, and an owner can pass an item they may decide to another owner; the status reads "Waiting for the business owner"
 until a steward decides. After a decision, Gaia goes back to the page you opened the item from. From To review, it
 opens the next item of the same kind.
 
