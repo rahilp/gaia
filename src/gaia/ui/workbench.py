@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import re
@@ -115,8 +116,8 @@ def personal_answer(row: dict[str, Any], key: str) -> str | None:
     return PERSONAL_ANSWER[pick] if pick else None
 
 
-def _note(text: str, icon: str = "shield") -> str:
-    return f'<div class="gaia-note"><span class="gmi" aria-hidden="true">{icon}</span><div>{text}</div></div>'
+def _note(text: str, icon: str = "shield", good: bool = False) -> str:
+    return f'<div class="gaia-note{" ok" if good else ""}"><span class="gmi" aria-hidden="true">{icon}</span><div>{text}</div></div>'
 
 
 def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> None:
@@ -224,6 +225,19 @@ def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, close
             )
         else:
             _side(m, *here[cur], key=key, at=cur)
+    if ss.pop(f"{key}_picked", False):
+        _show_side()
+
+
+def _show_side() -> None:
+    """On a phone the draft is under the list, out of sight: go there when a row is picked."""
+    # the time makes each one new to the browser, which runs a script once
+    st.html(
+        f"<script>/* {dt.datetime.now().timestamp()} */ if (window.innerWidth <= 768) setTimeout(() => "
+        "document.querySelector('.st-key-panel_side')?.scrollIntoView({block: 'start', behavior: 'smooth'}), 150);"
+        "</script>",
+        unsafe_allow_javascript=True,
+    )
 
 
 def _current(here: list[tuple[dict[str, Any], dict[str, Any]]], key: str) -> int | None:
@@ -244,6 +258,7 @@ def _name(d: dict[str, Any]) -> str:
 def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, key: str) -> None:
     def pick(rid: str, i: int) -> None:
         st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = rid, i
+        st.session_state[f"{key}_picked"] = True
 
     with st.container(key=f"thead_{key}"):
         a, b, c = _heads({str(r["item_type"]) for r, _ in here})
@@ -331,7 +346,7 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
         why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""
-        st.markdown(_note(f"<b>{words}</b>{why_op}", icon), unsafe_allow_html=True)
+        st.markdown(_note(f"<b>{words}</b>{why_op}", icon, op["verdict"] == "agree"), unsafe_allow_html=True)
     if said := PERSONAL.get(str(r.get("pii") or "")):
         hide = (
             " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""

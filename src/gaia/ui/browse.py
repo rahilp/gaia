@@ -178,7 +178,14 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         ("Meanings", f"{done} of {len(cols)}", "approved"),
     ]
     if "rules" in a:
-        facts.insert(2, ("Quality", f"{score:.1%}" if score is not None else "Not checked", "Last run"))
+        facts.insert(
+            2,
+            (
+                "Quality",
+                f"{score:.1%}" if score is not None else "Not checked",
+                "Last run" if score is not None else "No check has run",
+            ),
+        )
     st.markdown(
         '<div class="gaia-facts">'
         + "".join(

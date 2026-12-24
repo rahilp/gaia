@@ -931,7 +931,11 @@ def _last_test(d: dict[str, Any]) -> None:
     cost = est.get("monthly_estimate")
     lines(
         [
-            ("Code check", chip("Passed", "hi") if rep.get("ok") else chip("Failed", "lo") if rep else ""),
+            # a run in dev without "Test without writing" first leaves no code check
+            (
+                "Code check",
+                "" if "ok" not in rep else chip("Passed", "hi") if rep["ok"] else chip("Failed", "lo"),
+            ),
             ("Run in dev", _run_chip(ran.get("state")) if ran else ""),
             ("Rows loaded", _whole(run.get("rows_upserted"))),
             ("Rows dropped", _whole(run.get("rows_dropped"))),

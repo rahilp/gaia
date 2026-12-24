@@ -254,6 +254,8 @@ def _state(r: Row) -> str:
 
 
 def _values(r: Row) -> str:
+    if r.get("entity_type") == "audit":
+        return "None"  # the log itself never shows data values
     return "Masked" if r.get("masked") else chip("Real values", "mid")
 
 

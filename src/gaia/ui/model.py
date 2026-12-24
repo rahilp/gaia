@@ -728,6 +728,10 @@ def _audit_name(kind: str, r: Row) -> str:
         return str(r.get("name") or "")
     if kind == "kpi_candidate":
         return str(r.get("kpi_name") or "")
+    if kind == "pipeline_expectation":  # its description can quote a value, its name can't
+        return f"{r.get('dataset')}: {str(r.get('expectation_name') or '').replace('_', ' ')}"
+    if kind == "pipeline_artifact":
+        return f"{str(r.get('pipeline_id') or '').removeprefix('pl:')} pipeline"
     if kind == "table_key" and r.get("ref_asset"):
         return f"{short(r.get('asset_id'))} to {short(r['ref_asset'])}"
     return ".".join(str(x) for x in (short(r.get("asset_id")), r.get("column_name")) if x)
@@ -866,6 +870,7 @@ READ_ACTIONS = frozenset(
         "correction_options",
         "audit_item_names",
         "my_tables",
+        "undescribed",
         "due_drafts",
         "job_notes",
         "needs_you",
@@ -1229,6 +1234,18 @@ class AppModel:
             out["open_incidents"] = len(s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"]}))
             out["quality_trend"] = self.quality_trend()
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
+        return out
+
+    def undescribed(self) -> dict[str, int]:
+        """The tables this person works on (an owner's own, otherwise all) -> columns without an approved
+        meaning."""
+        s = self.g.store
+        ids = [str(a["asset_id"]) for a in s.select("gaia_assets", {"in_scope": True})]
+        if not self.can_run_jobs():
+            ids = [a for a in ids if Role.OWNER in self.roles(a)] or ids
+        out = dict.fromkeys(ids, 0)
+        for r in s.select("gaia_column_meanings", {"is_current": True, "asset_id": ids}) if ids else []:
+            out[str(r["asset_id"])] += r["status"] not in ("approved", "published")
         return out
 
     def my_tables(self) -> list[dict[str, Any]]:
@@ -4741,7 +4758,25 @@ class AppModel:
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
-            in_dev = sum(1 for r in refs.values() if "dev" in r)
+            # deployed there, and the run that tests it is over and went well
+            arts = {
+                str(a["pipeline_id"]): a
+                for a in s.select("gaia_pipeline_artifacts", {"is_current": True})
+                if s.table_exists("gaia_pipeline_artifacts")
+            }
+            in_dev = sum(
+                1
+                for p, r in refs.items()
+                if "dev" in r
+                and r["dev"].code_hash == (arts.get(p) or {}).get("code_hash")
+                and (
+                    (items.loads((arts.get(p) or {}).get("validation_report_json"), {}) or {}).get(
+                        "first_run"
+                    )
+                    or {}
+                ).get("state")
+                == "COMPLETED"
+            )
             released = sum(
                 1
                 for p in pls
@@ -4765,7 +4800,7 @@ class AppModel:
                     f"{waiting} waiting" if pls else "Nothing to review yet",
                 ),
                 Step(
-                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} in dev"
+                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} tested"
                 ),
                 Step(
                     "release",
@@ -6185,11 +6220,14 @@ class AppModel:
         if not self.can_audit():
             return {}
         want: dict[str, set[str]] = {}
+        jobs: dict[tuple[str, str], str] = {}
         for r in rows:
             kind, id_ = str(r.get("entity_type") or ""), str(r.get("entity_id") or "")
+            if kind == "job" and (known := next((j for j in RUNNABLE_JOBS if j.job == id_), None)):
+                jobs[(kind, id_)] = known.label
             if id_ and kind in (*items.ITEM_TYPES, *_NAMED_BY):
                 want.setdefault(kind, set()).add(id_)
-        out: dict[tuple[str, str], str] = {}
+        out = jobs
         for kind, ids in want.items():
             t = items.ITEM_TYPES.get(kind)
             table, col = _NAMED_BY[kind] if t is None else (t.table, t.id_col)

@@ -406,6 +406,7 @@ CSS = f"""
   .st-key-panel_side [class*="st-key-okstrip_"] p {{ font-size: 13px; }}
   .gaia-note {{ display: flex; gap: 11px; background: {WAIT_BG}; color: {WAIT_TEXT}; border-radius: 8px; padding: 12px 14px;
       font-size: 13px; line-height: 1.5; }}
+  .gaia-note.ok {{ background: {OK_BG}; color: {OK}; }}
   .gaia-note b {{ font-weight: 600; }}
   .gaia-note ul, .gaia-list {{ margin: 4px 0 0; padding-left: 18px; }}
   .gaia-list {{ color: {BODY}; font-size: 13px; line-height: 1.75; }}
@@ -715,6 +716,7 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
+  @media (max-width: 768px) {{ [class*="st-key-decide2_"] {{ flex-wrap: wrap !important; }} [class*="st-key-decide2_"] button {{ width: auto; }} }}
   @container page (min-width: 901px) {{
     [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-panel_side) {{ flex-wrap: nowrap; }}

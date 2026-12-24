@@ -126,6 +126,19 @@ def _sum_words(plus: list[Any], less: list[Any], names: Mapping[str, str]) -> st
     return out if off else f"Total {out}"
 
 
+def _over(n: Any, names: Mapping[str, str]) -> str:
+    """The first half of a division or a product: a comma ends a sum of several columns."""
+    said = _one(n, names)
+    return f"{said}," if re.search(r" (less|plus) ", said) else said
+
+
+def _one(n: Any, names: Mapping[str, str]) -> str:
+    """One side of a calculation. A calculation inside it would read two ways without its brackets: stays SQL."""
+    if isinstance(n.unnest(), exp.Sub | exp.Add | exp.Div | exp.Mul):
+        raise _NoWords
+    return _formula(n, names)
+
+
 def _formula(n: Any, names: Mapping[str, str]) -> str:
     if isinstance(n, exp.Paren):
         return _formula(n.this, names)
@@ -147,11 +160,16 @@ def _formula(n: Any, names: Mapping[str, str]) -> str:
         if isinstance(inner, exp.Mul):
             return f"{how} of {_value(inner.this, names)} times {_value(inner.expression, names)}"
         return f"{how} {_value(inner, names)}"
+    if isinstance(n, exp.Sub):
+        return f"{_formula(n.this, names)} less {_lower_first(_one(n.expression, names))}"
+    if isinstance(n, exp.Mul | exp.Div) and isinstance(n.expression.unnest(), exp.Literal):
+        by = "times" if isinstance(n, exp.Mul) else "divided by"
+        return f"{_over(n.this, names)} {by} {n.expression.unnest().this}"
     if isinstance(n, exp.Div):
         below = n.expression.unnest()
         if isinstance(below, exp.Nullif):
             below = below.this
-        return f"{_formula(n.this, names)} divided by {_lower_first(_formula(below, names))}"
+        return f"{_over(n.this, names)} divided by {_lower_first(_one(below, names))}"
     raise _NoWords
 
 

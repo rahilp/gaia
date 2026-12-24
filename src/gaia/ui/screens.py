@@ -620,21 +620,35 @@ def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
     """Nothing waits for this person: say so, and offer the two things people do next (D-176)."""
     from gaia.ui.intent import intent_panel
 
+    # someone who only looks: no drafts will ever wait for them, and they can't start work
+    looks = not m.roles() & {Role.OWNER, Role.ENGINEER, Role.ADMIN, Role.SECURITY}
     with st.container(key="panel_caught_up", horizontal_alignment="center"):
         st.markdown(
-            '<div class="caught"><span class="gmi" aria-hidden="true">check</span><h1>You\'re all caught up</h1>'
-            "<p>Gaia keeps checking on its schedule and puts anything new here.</p></div>",
+            '<div class="caught"><span class="gmi" aria-hidden="true">check</span><h1>'
+            + ("Look things up" if looks else "You're all caught up")
+            + "</h1><p>"
+            + (
+                "See what each table and column means, how good the data is, and how each KPI is calculated."
+                if looks
+                else "Gaia keeps checking on its schedule and puts anything new here."
+            )
+            + "</p></div>",
             unsafe_allow_html=True,
         )
         row = st.container(horizontal=True, horizontal_alignment="center", key="caught_go")
-        if not st.session_state.get("home_new"):
+        if looks:
+            if row.button("Look at the tables", key="home_tables", type="primary"):
+                st.switch_page(_pages()["Asset"])
+            if "KPI library" in _pages() and row.button("See the KPIs", key="home_kpis"):
+                st.switch_page(_pages()["KPI library"])
+        elif not st.session_state.get("home_new"):
             row.button(
                 "Start something new",
                 key="home_start",
                 type="primary",
                 on_click=lambda: st.session_state.update(home_new=True),
             )
-        if "Run" in _pages() and row.button("See what ran", key="home_ran"):
+        if not looks and "Run" in _pages() and row.button("See what ran", key="home_ran"):
             st.switch_page(_pages()["Run"])
         if url := _genie_url(m):
             row.link_button("Ask in Genie", url, icon=":material/forum:")
@@ -1261,7 +1275,10 @@ def review_queue() -> None:
     st.session_state.setdefault("queue_mine", m.decides())
     mine = head.toggle("Assigned to me", key="queue_mine")
     role, min_conf = who or None, (conf / 100 if conf else None)
-    counts = Counter(r["item_type"] for r in m.queue(mine=mine, role=role, min_confidence=min_conf))
+    only = set(goal.get("assets") or []) or None
+    counts = Counter(
+        r["item_type"] for r in m.queue(mine=mine, role=role, min_confidence=min_conf, assets=only)
+    )
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
     order = [k for k in QUEUE_GROUPS if size[k]]
     if not order:
@@ -1286,7 +1303,6 @@ def review_queue() -> None:
             required=True,
         )
     pick = pick or order[0]
-    only = set(goal.get("assets") or []) or None
     if pick == "access":
         access_review(m, "queue_access", mine=mine, role=role, min_confidence=min_conf)
         return
@@ -5245,6 +5261,11 @@ def _pipe_job(
             say.error(_err(e))
             return
         if run_id:
+            # stay on this step to see how it goes, also when the job completes the step
+            if (
+                at := {"gaia-pipe-validate": 2, "gaia-pipe-deploy": 2, "gaia-pipe-release": 3}.get(job)
+            ) is not None:
+                st.session_state["wizard_pipelines"] = at
             job_status.started(run_id, label[0].lower() + label[1:])
         else:
             say.warning(
