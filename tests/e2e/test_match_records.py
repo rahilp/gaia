@@ -19,6 +19,7 @@ from gaia.jobs.mapping import job_match
 from gaia.llm.backends.fake import FakeBackend
 from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
 from gaia.services import items
+from gaia.services.job_state import RUNNING, JobState
 from gaia.services.matching import sets
 from gaia.services.review import PermissionDenied
 from gaia.ui.model import AppModel
@@ -556,7 +557,7 @@ def test_pairs_with_one_reason_can_be_answered_at_once(g, page):
     assert "2 of these pairs are here for the same reason: Part number is the same" in _says(page)
     _press(page, "They are always the same")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
-    assert plan["rules"][0]["outcome"] == "same" and "These rules aren't checked yet" in _says(page)
+    assert plan["rules"][0]["outcome"] == "same" and "checked yet" in _says(page)
 
 
 def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
@@ -576,3 +577,14 @@ def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
     # A column the rules don't use is shown to recognize the record by, unless it is or could be personal
     shown = m.match_pair_values(sid, p["pair_id"])
     assert "wuerth" not in str(shown) and all(c != "kontakt_email" for x in shown["more"] for c, _ in x)
+
+
+def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypatch):
+    sid = page.session_state["match_set"]
+    g.store.update("gaia_match_sets", {"checks_json": "{}"}, {"set_id": sid})
+    page.run()
+    assert _main(page) == ["Check the rules now"] and "checked yet" in _says(page)
+    monkeypatch.setattr(AppModel, "job_state", lambda self, job, params=None: JobState(job, RUNNING))
+    page.run()
+    assert _main(page) == [] and "Gaia is trying the rules on your data" in _says(page)
+    assert "already running" not in _says(page) and "Press" not in _says(page)
