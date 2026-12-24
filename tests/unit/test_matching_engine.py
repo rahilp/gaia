@@ -343,3 +343,11 @@ def test_a_column_with_nothing_in_common_gives_way_to_the_one_that_holds_the_num
         "gaia_demo.s_crm.member": ["CUST_NO"],
     }
     assert bool(out.notes) == (column == "OLD_NO")  # people are told what Gaia changed
+
+
+def test_a_question_names_one_of_the_things():
+    from gaia.domain.matching import one_of
+
+    said = {"Members": "member", "store locations": "store location", "Companies": "company", "SKUs": "SKU"}
+    said |= {"Addresses": "address", "people": "person", "Campus": "campus", "Stock": "stock", "": "thing"}
+    assert {k: one_of(k) for k in said} == said

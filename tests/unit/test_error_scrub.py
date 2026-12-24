@@ -178,3 +178,13 @@ def test_mapping_write_error_scrubbed() -> None:
     assert stored and "John Smith" not in stored[0]["publish_error"]
     assert stats.errors and "John Smith" not in stats.errors[0]
     assert "John Smith" not in json.dumps(audit, default=str)  # the failed platform-write row too
+
+
+def test_a_refused_read_says_what_to_do():
+    from gaia.domain.scrub import no_access
+
+    refused = no_access(
+        "[INSUFFICIENT_PERMISSIONS] User does not have USE SCHEMA on Schema 'a.b'. SQLSTATE: 42501"
+    )
+    assert refused and "Settings, Grants" in refused
+    assert no_access(ValueError("Nothing changed.")) is None

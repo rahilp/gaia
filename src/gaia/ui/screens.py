@@ -26,7 +26,7 @@ from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
-from gaia.domain.scrub import plain_error
+from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
@@ -434,6 +434,11 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
         return None
     except (ValueError, KeyError) as e:
         st.error(_err(e))
+        return None
+    except Exception as e:  # the app may read less than Gaia's jobs do
+        if not (why := no_access(e)):
+            raise
+        st.error(why)
         return None
     st.success(_said(out) if _said else "Done.")
     return out
@@ -4987,6 +4992,11 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
         )
         if st.button("Try again", key="scope_try"):
             still = _guard(m.check_scope_grants)
+            if still and set(still) <= set(
+                m.closed_schemas()
+            ):  # found already: only the app's access is missing
+                st.toast("Gaia still can't read them. Has the script been run?", icon=":material/lock:")
+                return
             if still:  # only reading them shows whether the script has been run
                 _start(m, "gaia-core-discover", "Look for the tables")
                 return
@@ -5061,6 +5071,11 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             "gaia_scope_grants.sql",
             "text/plain",
             key="scope_grants_dl",
+        )
+    elif whole := [x for x in p["new_patterns"] if x.count(".") < 2 or x.split(".")[1] == "*"]:
+        st.caption(
+            f"{', '.join(whole)} takes in every schema, also ones Gaia has no access to. Home says so once Gaia has "
+            "looked."
         )
     return p, st.text_input(
         "Why this change (optional)", key="note_scope", placeholder="Goes in the audit log"

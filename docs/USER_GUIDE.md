@@ -569,7 +569,8 @@ decide, and has at most one main button.
    two records the rules match. Gaia leaves out a rule whose records differ in everything else. That catches two
    systems that both count from 1. When nothing else in the tables can confirm a rule, the page says so and asks
    you: **yes, always** (Gaia matches them all), **no** (Gaia doesn't use the rule), or **not sure** (a person answers
-   each pair in step 2). One answer settles all of a rule's pairs. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
+   each pair in step 2). One answer settles all of a rule's pairs. A pair is two records from different tables, so
+   one customer that is in three tables makes three pairs. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
    Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
    that to tell two records apart. Then they have to be spelled the same.
    **Change the rules** opens a form for all of it. Gaia checks a change on your data before anyone can approve it. An

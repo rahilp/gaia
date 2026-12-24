@@ -28,6 +28,10 @@ class NotMatchable(ValueError):
     """The plan can't be run on this data; the message is for the person who made it."""
 
 
+class Unreadable(NotMatchable):
+    """Whoever runs this can't read a table. The app and Gaia's jobs are different users, so the other may (D-226)."""
+
+
 @dataclass
 class Measured:
     checks: dict[str, Any]
@@ -40,22 +44,24 @@ def matcher(
     g: Gaia, set_id: str, plan: MatchPlan, same: Sequence[Pair] = (), apart: Sequence[Pair] = ()
 ) -> Matcher:
     schemas = SchemaCache(g)
-    columns = {}
-    for s in plan.sources:
-        got = schemas.columns(s.asset)
-        if got is None:
-            raise NotMatchable(f"Gaia can't read {s.asset}.")
-        columns[s.asset] = got
+    columns = {s.asset: schemas.columns(s.asset) or {} for s in plan.sources}
     tables = {s.asset: g.engine.table_name(AssetRef.parse(s.asset)) for s in plan.sources}
     limits = Limits(g.cfg.mapping.match_max_shared, g.cfg.mapping.match_max_repeated)
     m = Matcher(set_id, plan, tables, columns, same, apart, limits)
     try:
         for s in plan.sources:  # every column is looked up now, so a wrong one is named plainly
+            if not columns[s.asset]:
+                continue
             m.key_sql(s)
             for f in plan.fields:
                 m.values_sql(s, f)
     except BadPath as e:
         raise NotMatchable(f"{str(e)[0].upper()}{str(e)[1:]}.") from e
+    if closed := [a for a, cols in columns.items() if not cols]:
+        raise Unreadable(
+            f"Gaia can't read {' or '.join(closed)}. Either it is gone, or Gaia has no access to it. An admin finds "
+            "the script that gives access in Settings, Grants."
+        )
     return m
 
 
