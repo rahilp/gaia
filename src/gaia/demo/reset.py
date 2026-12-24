@@ -46,6 +46,7 @@ CONFIRM = "reset-demo"
 PHRASE = "reset demo"  # what an admin types in the app
 JOB = "gaia-demo-reset"
 ENTITY, ENTITY_ID, OP = "demo", "reset", "demo_reset"
+CLOSED = "demo_reset"  # the action of the row that closes a reset and opens the new audit log
 REQUEST_VALID = timedelta(hours=2)
 # On GAIA's schema while its tables are being replaced: "started <when> <modules> <old audit rows> <last seal>",
 # then "done".
@@ -550,7 +551,7 @@ def finish(g: Gaia, res: ResetResult, modules: list[str], who: str) -> ResetResu
         actor_type=ActorType.SERVICE,
         entity_type=ENTITY,
         entity_id=ENTITY_ID,
-        action="demo_reset",
+        action=CLOSED,
         outcome="done",
         after={**asdict(res), "requested_by": who},
     )

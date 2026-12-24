@@ -852,9 +852,11 @@ channel and result. For an action you can also type its name, ending with `*` fo
 masking was ever off, and whether a legal hold is on. **Notices from the last check** lists what the check
 reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, an
 item whose row no longer holds what the log recorded for it (someone changed the table directly; the notice
-names the columns, never the values), and a write to one of Gaia's tables that looks like Databricks' own table
+names the columns, never the values), a write to one of Gaia's tables that looks like Databricks' own table
 maintenance but that Databricks hasn't listed yet (if Databricks still doesn't list it a day and a half later,
-it is reported as a problem). **Check files** re-checks one day of the archive against its
+it is reported as a problem), and job runs that Databricks ended before Gaia's own records begin, which Gaia
+can't compare with anything (expected after a first install or after the demo is started over; the notice
+says which). **Check files** re-checks one day of the archive against its
 manifest and seal. Admins also get **Check the log now**, **Archive now** and **Accept a finding** (with a reason;
 Gaia checks again first, and the acceptance goes to the review webhook).
 

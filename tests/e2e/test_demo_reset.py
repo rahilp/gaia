@@ -6,7 +6,7 @@ from __future__ import annotations
 import inspect
 import re
 import shutil
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -159,13 +159,14 @@ class Demo:
         self.app().reset_demo("reset demo", "a new audience")
         return self.g.runtime.lineage[-1]
 
-    def run(self, asked: dict[str, str] | None) -> Any:
+    def run(self, asked: dict[str, str] | None, platform_run_id: str | None = None) -> Any:
         """The job, as ``demo_reset`` runs it."""
         ctx = audit_context.AuditContext(
             channel="job",
             principal="deployer@insightglobal.example",
             requested_by=(asked or {}).get("requested_by"),
             correlation_id=(asked or {}).get("correlation_id"),
+            platform_run_id=platform_run_id,
         )
 
         def body(rid: str) -> Any:
@@ -278,6 +279,51 @@ def test_a_reset_leaves_fresh_demo_data_and_a_new_gaia(demo: Demo) -> None:
     with pytest.raises(DemoRefused, match="No admin asked"):  # the same request can't be used twice
         demo.run(asked)
     assert len(demo.ws.drops()) == drops
+
+
+class SystemTables:
+    """Databricks' own list of job runs, on top of the workspace the reset ran in."""
+
+    def __init__(self, ws: Workspace, runs: list[dict[str, Any]]) -> None:
+        self.ws, self.runs = ws, runs
+
+    def query(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "system.access.audit" in sql:
+            return self.runs if "service_name = 'jobs'" in sql else []
+        return self.ws.query(sql, params)
+
+
+def test_the_nightly_check_after_a_reset_reports_only_what_ran_afterwards(demo: Demo) -> None:
+    """D-223, from the live workspace: the night after a reset the audit check failed with 39 problems, one for
+    every run Databricks still lists from before the reset and one for a job that failed while it ran."""
+    from gaia.services import platform_audit
+
+    demo.run(demo.request(), platform_run_id="900")
+    g = demo.rebuild()
+    log = g.store.select("gaia_audit_log", order_by="event_at")
+    asked_at = datetime.fromisoformat(log[0]["event_at"])
+    closed_at = datetime.fromisoformat(next(r["event_at"] for r in log if r["action"] == reset.CLOSED))
+    assert asked_at < closed_at
+    runs = [
+        ("500", "1", "runSucceeded", asked_at - timedelta(hours=5)),  # before the reset, its record cleared
+        ("501", "1", "runFailed", asked_at + (closed_at - asked_at) / 2),  # the job the reset stopped
+        ("900", "2", "runSucceeded", closed_at + timedelta(seconds=1)),  # the reset itself
+        ("951", "1", "runSucceeded", closed_at + timedelta(minutes=10)),  # afterwards, and Gaia has no record
+    ]
+    listed = [{"run_id": r, "job_id": j, "action": a, "at": t} for r, j, a, t in runs]
+    g.extras["runner"] = SystemTables(demo.ws, listed)
+    night = closed_at + timedelta(hours=12)
+    with audit_context.bind(channel="job"):
+        res = platform_audit.check(g, now=night)
+        assert [f.subject for f in res.findings] == ["gaia-core-discover:951"]
+        (note,) = res.notices
+        assert note.kind == "platform_runs_before_records" and "2 runs (gaia-core-discover)" in note.detail
+        assert "The demo was started over then" in note.detail
+
+        # the same records on an install that isn't marked dev: the reset doesn't count, the gap is reported
+        demo.ws.properties.pop("gaia.env")
+        res = platform_audit.check(g, now=night)
+        assert [f.subject for f in res.findings] == ["gaia-core-discover:501", "gaia-core-discover:951"]
 
 
 # ---- never on anything else ------------------------------------------------------------------------
