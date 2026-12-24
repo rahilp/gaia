@@ -157,7 +157,7 @@ def _button(at: Any, label: str) -> Any:
 
 def _group(b: Any) -> bool:
     """A button for the columns picked, not a row's own."""
-    return "_a0" in b.key or "_a1" in b.key or (b.key.endswith("_ok") and not b.help)
+    return "_a0" in b.key or "_a1" in b.key or b.label == "These guesses are right"
 
 
 def _own(at: Any, label: str, col: str) -> Any:
@@ -239,7 +239,9 @@ def test_answer_some_stop_and_a_second_person_goes_on(g, monkeypatch) -> None:
 
 def test_not_knowing_moves_the_question_to_the_end_and_decides_nothing(g, monkeypatch) -> None:
     at = _app(g, monkeypatch, OWNER)
-    next(b for b in at.button if b.label == "I don’t know").click().run()  # the first question: personal data
+    next(
+        b for b in at.button if b.label == "I don’t know any of these"
+    ).click().run()  # the first question: personal data
     assert not at.exception, at.exception
     assert (
         q.HIDDEN_QUESTION in _now(g, "nota")["question_for_owner"]
@@ -327,7 +329,9 @@ def test_each_column_is_personal_or_not_and_empty_or_not_on_its_own(g, monkeypat
     at = _app(g, monkeypatch, OWNER)
     _own(at, "Personal", "apellidos").click().run()
     assert not at.exception, at.exception
-    assert _now(g, "apellidos")["pii"] == "likely" and "Marked as personal: apellidos." in _words(at)
+    assert _now(g, "apellidos")[
+        "pii"
+    ] == "likely" and "Marked as personal: apellidos. You can take it back" in _words(at)
     assert q.HIDDEN_QUESTION in _now(g, "nota")["question_for_owner"]
     _own(at, "Real value", "lg").click().run()
     assert f"{OWNER} said NA is a real value here" in items.loads(_now(g, "lg")["evidence_json"])
@@ -357,6 +361,11 @@ def test_a_long_question_shows_its_columns_a_part_at_a_time(g, monkeypatch) -> N
         _draft(g, f"q{n:02}x", unclear=True)
     at = _app(g, monkeypatch, OWNER)
     assert sum(b.label == "Approve" for b in at.button) == 25
+    assert "q29x" not in _words(at)
+    logged = "".join(
+        str(r["columns_json"]) for r in g.store.select("gaia_access_log", {"purpose": "question_values"})
+    )
+    assert "q29x" not in logged  # what isn't drawn wasn't seen
     _button(at, "Show 8 more of 8").click().run()
     assert sum(b.label == "Approve" for b in at.button) == 33
 
@@ -380,3 +389,29 @@ def test_questions_about_one_column_each_are_pointed_to_in_the_list(g, monkeypat
     at = _app(g, monkeypatch, OWNER)
     assert not _folds(at) and "Gaia has 3 questions for you" in _words(at)
     assert "3 questions about one column each are in the list below" in _words(at)
+
+
+def test_the_answer_for_several_never_picks_a_column_that_isnt_on_the_screen(g, monkeypatch) -> None:
+    for n in range(30):
+        _draft(g, f"z{n:02}x", blank="NA")
+    at = _app(g, monkeypatch, OWNER)
+    assert max(len(m.value) for m in at.multiselect) == 25
+
+
+def test_a_click_on_a_guess_that_changed_since_it_was_drawn_approves_nothing(g, monkeypatch) -> None:
+    at = _app(g, monkeypatch, OWNER)
+    now = _now(g, "mdvis")
+    items.add_version(g.store, "column_meaning", now, {**now, "business_name": "Something else"},
+                      actor="job", actor_type="service", action="propose:link")  # fmt: skip
+    _own(at, "Approve", "mdvis").click().run()
+    assert not at.exception, at.exception
+    assert _now(g, "mdvis")["status"] == "needs_owner" and "Something else" in _words(at)
+
+
+def test_what_a_model_writes_cant_put_a_link_or_a_picture_on_the_page(g, monkeypatch) -> None:
+    now = _now(g, "mdvis")
+    bad = "Total.\n\n[Open it](https://example.com/login) ![x](https://example.com/p.png)\n\n# BIG"
+    g.store.update("gaia_column_meanings", {"description": bad}, {"meaning_id": now["meaning_id"]})
+    at = _app(g, monkeypatch, OWNER)
+    row = next(str(x.value) for x in at.markdown if "Open it" in str(x.value))
+    assert "\n" not in row and row.startswith("<div")  # one block of HTML, which Markdown leaves alone

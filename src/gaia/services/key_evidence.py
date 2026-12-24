@@ -76,6 +76,9 @@ def _could_identify(p: ColumnProfile | None, data_type: str, meaning: Row | None
 
 
 # --- a table's own key -----------------------------------------------------------------------------------
+ABOUT_AS_TIGHT = 2  # times as many combinations: too close to say which of two keys is meant
+
+
 def single_keys(
     schema: TableSchema, prof: TableProfile | None, meanings: dict[str, Row], near: float
 ) -> list[str]:
@@ -99,9 +102,9 @@ def single_keys(
 def combined_keys(
     g: Gaia, schema: TableSchema, prof: TableProfile | None, meanings: dict[str, Row], near: float
 ) -> list[list[str]]:
-    """Two or three columns that together look unique. First the ones other tables use too: of two ids for the
-    same team, the key is the one the rest of the schema knows (D-221). Then the tightest: the fewer combinations
-    there could be, the less uniqueness is luck. One approximate count over the table decides which are worth an exact one."""
+    """Two or three columns that together look unique, the tightest first: the fewer combinations there could
+    be, the less uniqueness is luck. Of two ids for the same team, which are about as tight, the key is the one
+    the rest of the schema uses (D-221). One approximate count over the table decides which are worth an exact one."""
     if prof is None or prof.row_count < MIN_ROWS:
         return []
     n = seen = prof.row_count
@@ -115,18 +118,23 @@ def combined_keys(
             ranked.append((not key_name(c.name), family(c.data_type) == "number", i, c.name))
     parts = [name for *_, name in sorted(ranked)[:PARTS]]
     parts.sort(key=[c.name for c in schema.columns].index)
-    known = _named_elsewhere(g, schema.asset, [c for c in parts if key_name(c)])
-    options: list[tuple[int, int, int, tuple[str, ...]]] = []
+    options: list[tuple[int, int, tuple[str, ...]]] = []
     for size in (2, 3):
         for combo in combinations(parts, size):
             space = math.prod(own[c] for c in combo)
             # rows alike in one column that the others would leave alike too, if they had nothing to do with it
             luck = min(seen * (seen / own[c] - 1) / 2 / (space / own[c]) for c in combo)
             if space >= near * seen and luck >= BY_CHANCE:
-                options.append((size, -sum(c in known for c in combo), space, combo))
+                options.append((size, space, combo))
     options = sorted(options)[:COMBOS]
     if not options:
         return []
+    # Among those about as tight as the tightest, the columns other tables use too go first.
+    known = _named_elsewhere(g, schema.asset, [c for c in parts if key_name(c)])
+    size, space, _ = options[0]
+    close = [o for o in options if o[0] == size and o[1] <= ABOUT_AS_TIGHT * space]
+    close.sort(key=lambda o: -sum(c in known for c in o[2]))  # keeps the order of equals
+    options = close + [o for o in options if o not in close]
     counts = ", ".join(
         f"approx_count_distinct(struct({', '.join(map(_q, combo))})) AS d{i}"
         for i, (*_, combo) in enumerate(options)
@@ -139,12 +147,15 @@ def combined_keys(
 def _named_elsewhere(g: Gaia, asset: AssetRef, columns: list[str]) -> set[str]:
     """The columns whose name is in another table of the same schema."""
     here, schema = asset.asset_id.lower(), asset.asset_id.rsplit(".", 1)[0].lower() + "."
-    out = set()
-    for c in columns:
-        others = (str(r["asset_id"]).lower() for r in g.store.select("gaia_profiles", {"column_name": c}))
-        if any(a != here and a.startswith(schema) for a in others):
-            out.add(c)
-    return out
+    if not columns:
+        return set()
+    spelled = sorted({x for c in columns for x in (c, c.lower(), c.upper())})
+    found = {
+        str(r["column_name"]).lower()
+        for r in g.store.select("gaia_profiles", {"column_name": spelled})
+        if (a := str(r["asset_id"]).lower()) != here and a.startswith(schema)
+    }
+    return {c for c in columns if c.lower() in found}
 
 
 # --- what a column points to -----------------------------------------------------------------------------

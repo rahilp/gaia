@@ -8,6 +8,7 @@ No model call. Only an untouched guess from a model is replaced, never what the 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -19,6 +20,8 @@ from gaia.services import items
 
 BY = "rule:link"
 FIRST_GUESS = "The AI first guessed “{guess}”, before Gaia compared the tables"
+GONE = f"{CHECK}Gaia no longer finds the link this meaning rests on"
+_SHARE = re.compile(r"(Every value in|The values of|[\d.]+% of the rows with a value in) ")
 WAITING = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
 MEASURES = {
     SemanticType.AMOUNT.value,
@@ -87,8 +90,8 @@ def follow_links(store: StateStore, asset_ids: list[str] | None = None) -> int:
         to = found.get((asset.lower(), col.lower()), [])
         if wanted is not None and asset.lower() not in wanted:
             continue
-        if not to and row.get("proposed_by") == BY and untouched(row):
-            done += _give_back(store, row)
+        if len(to) != 1 and row.get("proposed_by") == BY:
+            done += _give_back(store, row) if untouched(row) else _say_gone(store, row)
             continue
         if len(to) != 1:
             continue  # values that are in two other tables don't say which one is meant
@@ -101,7 +104,7 @@ def follow_links(store: StateStore, asset_ids: list[str] | None = None) -> int:
             continue  # two tables that cover the same days aren't about each other
         t = to[0]
         called, table = _name(store, t.asset)
-        if not contradicts(row, (called, table)):
+        if not contradicts(row, (called, table)) or _refused(store, row):
             continue
         short = ".".join(t.asset.split(".")[-2:])
         same = sorted(
@@ -133,10 +136,7 @@ def follow_links(store: StateStore, asset_ids: list[str] | None = None) -> int:
             "proposed_by": BY,
             "proposed_at": items.now(),
         }
-        items.add_version(
-            store, "column_meaning", row, new, actor=BY, actor_type=ActorType.SERVICE, action="propose:link"
-        )
-        done += 1
+        done += _write(store, row, new, "propose:link")
     return done + _check_keys(store, wanted)
 
 
@@ -185,21 +185,45 @@ def _check_keys(store: StateStore, wanted: set[str] | None) -> int:
         evidence = items.loads(row.get("evidence_json"), []) or []
         if line in evidence:
             continue
-        items.add_version(
-            store,
-            "column_meaning",
-            row,
-            {**row, "evidence_json": items.dumps([*evidence, line])},
-            actor=BY,
-            actor_type=ActorType.SERVICE,
-            action="propose:check",
-        )
-        done += 1
+        done += _write(store, row, {**row, "evidence_json": items.dumps([*evidence, line])}, "propose:check")
     return done
 
 
+def _write(store: StateStore, row: Row, new: Row, action: str) -> bool:
+    """Save a draft unless someone got there first: a person may have decided on it, or answered its question,
+    since the drafts were read. What a person did is never written over."""
+    now = items.get_current(store, "column_meaning", str(row["meaning_id"]))
+    same = (
+        "version",
+        "status",
+        "proposed_by",
+        "question_for_owner",
+        "evidence_json",
+        "reviewer",
+        "review_note",
+    )
+    if now is None or any(now.get(f) != row.get(f) for f in same):
+        return False
+    items.add_version(
+        store, "column_meaning", row, new, actor=BY, actor_type=ActorType.SERVICE, action=action
+    )
+    return True
+
+
+def _is_share(line: str) -> bool:
+    return bool(_SHARE.match(line))
+
+
+def shown_by(row: Row) -> str:
+    """How sure the link is that a draft rests on ("Every value in _c3 is in air.airports._c0"), or ""."""
+    if row.get("proposed_by") != BY:
+        return ""
+    return next((str(x) for x in items.loads(row.get("evidence_json"), []) or [] if _is_share(str(x))), "")
+
+
 def _give_back(store: StateStore, row: Row) -> bool:
-    """Someone rejected the link, or the data stopped bearing it out: the draft before it stands again."""
+    """Someone rejected the link, or the data stopped bearing it out: the guess before it stands again. The
+    answers people gave since then stay given."""
     before = [
         h
         for h in items.history(store, "column_meaning", str(row["meaning_id"]))
@@ -208,13 +232,40 @@ def _give_back(store: StateStore, row: Row) -> bool:
     if not before:
         return False
     old = max(before, key=lambda h: int(h["version"]))
-    fields = ("business_name", "description", "semantic_type", "unit", "alternatives_json", "question_for_owner",
-              "evidence_json", "rationale", "proposed_by")  # fmt: skip
-    new = {**row, **{f: old.get(f) for f in fields}, "proposed_at": items.now()}
-    items.add_version(
-        store, "column_meaning", row, new, actor=BY, actor_type=ActorType.SERVICE, action="propose:unlink"
-    )
-    return True
+    fields = ("business_name", "description", "semantic_type", "unit", "alternatives_json", "rationale",
+              "proposed_by")  # fmt: skip
+    asked = {p.cause: p.text for p in questions.parts(row)}
+    own = next((p.text for p in questions.parts(old) if p.cause == questions.OWN), None)
+    lines = [str(x) for x in items.loads(old.get("evidence_json"), []) or []]
+    lines += [x for x in questions.answered(row).values() if x not in lines]
+    new = {
+        **row,
+        **{f: old.get(f) for f in fields},
+        "question_for_owner": questions.compose(
+            own,
+            unclear=asked.get(questions.UNCLEAR),
+            blank=asked.get(questions.BLANK),
+            hidden=questions.HIDDEN in asked,
+        ),
+        "evidence_json": items.dumps(lines),
+        "proposed_at": items.now(),
+    }
+    return _write(store, row, new, "propose:unlink")
+
+
+def _say_gone(store: StateStore, row: Row) -> bool:
+    """The link is gone, but a person has been at this draft, so its words aren't Gaia's to change."""
+    lines = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+    if not any(_is_share(x) for x in lines):
+        return False
+    lines = [GONE if _is_share(x) else x for x in lines]
+    return _write(store, row, {**row, "evidence_json": items.dumps(lines)}, "propose:unlink")
+
+
+def _refused(store: StateStore, row: Row) -> bool:
+    """A person already said that this column is no such link."""
+    past = items.history(store, "column_meaning", str(row["meaning_id"]))
+    return any(h.get("proposed_by") == BY and h.get("status") == Status.REJECTED.value for h in past)
 
 
 def _share(t: Target, col: str, there: str) -> str:

@@ -616,6 +616,7 @@ def command_css() -> str:
   [class*="st-key-qacts_"] button {{ min-height: 36px; padding: 0 12px; font-size: 13px; white-space: nowrap; }}
   [class*="st-key-qacts_"] button p {{ font-size: 13px; }}
   [class*="st-key-qform_"] {{ background: {CANVAS}; border-radius: 10px; padding: 14px 16px 16px; margin-bottom: 12px; }}
+  .gaia-meta.qheld {{ margin: 0 0 12px; }}
   .qmany {{ border-top: 1px solid {BORDER}; padding-top: 16px; }}
   .stand {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; }}
   .stand > .panel-title {{ padding: 16px 20px; }}

@@ -69,16 +69,17 @@ and shows every column with Gaia's guess and the values it saw, never the values
 
 You decide each column on its own row: **Approve**, **Edit** or **Reject** for a guess, **Personal** or **Not
 personal**, **No value** or **Real value**. Edit opens the name and the description under the row and approves what
-you wrote. Reject asks for a reason. Approvals and rejections can be undone right away. To answer for several at once,
+you wrote. Reject asks for a reason. Approvals and rejections can be undone right away. The other answers are taken back under **Answers given**. To answer for several at once,
 pick the columns or tables below the list. For names you can also paste a list of what they mean, one column a line
 (`mdvis: visits to a doctor`). The columns you don't answer stay open, so you can do some now and the rest later,
 or leave them with **I don't know**, which decides nothing and moves the question to the end of your list.
 Engineers and admins can also send a question on with **Ask someone else**.
 
 Gaia checks each guess against the data. When a column's values are the ids of another table, a guess that says
-something else ("Distance") becomes "Link to airports", and the row says what the AI guessed first. When the values
-speak against a guess and Gaia can't tell what is right, the row says **Check this**: a yes or no guess for a column
-with 345 different values, or a table's own key described as something from another table.
+something else ("Distance") becomes "Link to airports". The row says how many values match and what the AI guessed
+first. When the values speak against a guess and Gaia can't tell what is right, the row says **Check this**: a yes or
+no guess for a column with 345 different values, or a table's own key described as something from another table. For a
+column that isn't asked about, the same note is in the draft's evidence, and **Approve all** leaves it out.
 
 Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides

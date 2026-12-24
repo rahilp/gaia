@@ -433,15 +433,21 @@ def _recent(p: ColumnProfile, today: date) -> bool:
     return bool(year) and int(year.group(0)) > today.year - BIRTH_YEARS  # type: ignore[union-attr]
 
 
-_DECIMAL = re.compile(r"[-+]?\d{1,4}[.,](\d+)")
+_DECIMAL = re.compile(r"[-+]?(?:0|[1-9]\d{0,3})(?:[.,](\d+))?")
+PHONE_DIGITS = range(8, 16)  # the digits of a phone number, however it is written: at most 15 (E.164)
 
 
 def _measured(seen: list[str]) -> bool:
     """Small numbers with a different count of decimals from one to the next: something was measured or worked
-    out (a wind speed, a latitude). A number that stands for a person is written the same way every time."""
-    decimals = {len(m.group(1)) if (m := _DECIMAL.fullmatch(v)) else 0 for v in seen}
-    small = all(_DECIMAL.fullmatch(v) or re.fullmatch(r"[-+]?\d{1,4}", v) for v in seen)
-    return small and len(decimals - {0}) > 1
+    out (a wind speed of 23.0156 or 20.714039999999997). One value that could be a phone number written with a
+    dot (030.1234567) is enough to say no: a leading zero, or as many digits as a phone number has."""
+    decimals = set()
+    for v in seen:
+        m = _DECIMAL.fullmatch(v)
+        if not m or sum(c.isdigit() for c in v) in PHONE_DIGITS:
+            return False
+        decimals.add(len(m.group(1) or ""))
+    return len(decimals - {0}) > 1
 
 
 def is_measured(p: ColumnProfile) -> bool:
@@ -486,7 +492,9 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
         if all(_MEASURE.fullmatch(v) for v in seen):
             same = p.min_length is not None and p.min_length == p.max_length and p.min_length >= ID_DIGITS
             long = (p.max_length or 0) > 15
-            return f"{UNCHECKED}number" if same or long else None
+            # 030.1234567 and 0171.123456: nobody counts or measures with a zero in front
+            dialled = any(re.match(r"0\d", v) and sum(c.isdigit() for c in v) in PHONE_DIGITS for v in seen)
+            return f"{UNCHECKED}number" if same or long or dialled else None
         # The largest value sorts last, so a column with any accented or non-Latin first letter shows it here.
         if (p.max_length or 99) <= SHORT_CODE and all(_CODES.fullmatch(v) for v in seen):
             return None
@@ -501,10 +509,14 @@ def misfit(semantic_type: str, p: ColumnProfile) -> str | None:
     """What the values say against the kind of column a draft claims, whatever model wrote it (D-221). Only what
     can't be read another way: a flag with hundreds of values, a measure without a single digit."""
     distinct = p.distinct_count - len(p.blank_texts)
+    if distinct <= len(p.top_values):  # all of them are known: "Y" and "y" are one answer
+        distinct = len(
+            {str(v.value).strip().casefold() for v in p.top_values if v.value and not is_blank(v.value)}
+        )
     if semantic_type == "flag" and distinct > FLAG_VALUES:
         return f"{CHECK}the guess says yes or no, but the column holds {distinct:,} different values"
     seen = [str(v.value) for v in p.top_values if v.value and str(v.value) not in p.blank_texts]
     measure = semantic_type in ("amount", "quantity", "percentage")
-    if measure and seen and not any(c.isdigit() for v in seen for c in v):
-        return f"{CHECK}the guess is a number, but none of the values Gaia saw have a digit"
+    if measure and seen and not any(c.isnumeric() for v in seen for c in v):
+        return f"{CHECK}the guess is a number, but none of the values Gaia saw is one"
     return None

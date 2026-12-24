@@ -10,7 +10,7 @@ from gaia.domain import questions as q
 from gaia.domain.assets import ColumnProfile, ValueCount
 from gaia.domain.unfamiliar import is_measured, misfit, unchecked_reason
 from gaia.services import items
-from gaia.services.link_meanings import BY, FIRST_GUESS, follow_links
+from gaia.services.link_meanings import BY, FIRST_GUESS, GONE, follow_links
 
 ROUTES, AIRPORTS, AIRLINES = "cat.air.routes", "cat.air.airports", "cat.air.airlines"
 
@@ -131,7 +131,11 @@ def test_a_flag_with_many_values_and_a_measure_without_a_digit_are_said() -> Non
     )
     assert misfit("flag", _col("string", ["Y", "N", "U", "NA"], blanks=("NA",))) is None
     assert misfit("category", _col("double", ["0.0", "6.16"], distinct=345)) is None
-    assert "digit" in (misfit("amount", _col("string", ["red", "blue"])) or "")
+    assert "is a number" in (misfit("amount", _col("string", ["red", "blue"])) or "")
+    assert misfit("amount", _col("string", ["三千", "二百"])) is None
+    assert (
+        misfit("flag", _col("string", ["Y", "N", "y", "n", "Yes", "No"])) is None
+    )  # four answers, spelled twice
     assert misfit("amount", _col("string", ["$1,200", "n/k"])) is None
 
 
@@ -157,3 +161,79 @@ def test_a_latitude_is_kept_as_a_number_and_a_phone_number_stays_masked() -> Non
     assert kept(_col("double", ["-41.97859955012345", "7.5"])) == ["-41.9785", "7.5"]
     assert kept(_col("double", ["4155550123.0"])) == ["9999999999.9"]
     assert kept(_col("string", ["415.5550123"])) == ["999.9999999"]
+    dotted = ["030.1234567", "0171.123456", "089.1234567", "0221.98765432"]  # never cut to its first digits
+    assert unchecked_reason(_col("string", dotted)) and "030.1234" not in kept(_col("string", dotted))
+    assert not is_measured(_col("string", ["30.1234567", "171.123456"]))
+
+
+def test_what_a_person_did_while_the_links_were_compared_is_not_written_over(store, monkeypatch) -> None:
+    from gaia.services import link_meanings
+
+    row = _draft(store, "_c3", "Distance")
+    _link(store, "_c3")
+    name = link_meanings._name
+
+    def meanwhile(*a):  # between reading the drafts and writing one
+        now = _now(store, "_c3")
+        if now["status"] == "needs_owner":
+            items.add_version(store, "column_meaning", now,
+                              {**now, "status": "approved", "reviewer": "ana@x", "business_name": "Distance flown"},
+                              actor="ana@x", actor_type="user", action="approve")  # fmt: skip
+        return name(*a)
+
+    monkeypatch.setattr(link_meanings, "_name", meanwhile)
+    assert follow_links(store) == 0
+    assert _now(store, "_c3")["business_name"] == "Distance flown"
+    rows = store.select("gaia_column_meanings", {"meaning_id": row["meaning_id"]})
+    assert sorted(r["version"] for r in rows) == [1, 2]
+
+
+def _answer(store, col: str, choice: str) -> None:
+    """As ``ReviewService.answer`` leaves a draft: the question is gone, and who answered is in the evidence."""
+    now = _now(store, col)
+    line = q.ANSWERS[q.HIDDEN][choice].format(who="ana@x", values="")
+    items.add_version(store, "column_meaning", now, {
+        **now, "question_for_owner": q.without(now, q.HIDDEN),
+        "evidence_json": json.dumps([*json.loads(now["evidence_json"]), line]),
+        "pii": "likely" if choice == q.PERSONAL else "none",
+    }, actor="ana@x", actor_type="user", action="answer:hidden")  # fmt: skip
+
+
+def test_giving_the_guess_back_keeps_the_answers_people_gave(store) -> None:
+    asked = q.compose(None, unclear=q.UNCLEAR_QUESTION.format(column="_c3"), hidden=True)
+    _draft(store, "_c3", "Distance", question_for_owner=asked)
+    _link(store, "_c3")
+    assert follow_links(store) == 1
+    _answer(store, "_c3", q.PERSONAL)
+    store.update("gaia_table_keys", {"status": "rejected"}, {"key_id": f"_c3-{AIRPORTS}"})
+    assert follow_links(store) == 1
+    row = _now(store, "_c3")
+    assert row["business_name"] == "Distance" and row["pii"] == "likely"
+    assert [p.cause for p in q.parts(row)] == [q.UNCLEAR] and q.answered(row)
+
+
+def test_a_link_a_person_rejected_is_not_suggested_again(store) -> None:
+    _draft(store, "_c3", "Distance")
+    _link(store, "_c3")
+    follow_links(store)
+    now = _now(store, "_c3")
+    no = items.add_version(store, "column_meaning", now, {**now, "status": "rejected", "reviewer": "ana@x"},
+                           actor="ana@x", actor_type="user", action="reject")  # fmt: skip
+    again = {**no, "status": "needs_owner", "reviewer": None, "business_name": "Distance", "proposed_by": "ai:fake:v1",
+             "semantic_type": "quantity"}  # fmt: skip
+    items.add_version(store, "column_meaning", no, again, actor="ai", actor_type="ai", action="propose:ai")
+    assert follow_links(store) == 0 and _now(store, "_c3")["business_name"] == "Distance"
+
+
+def test_a_touched_draft_stops_claiming_a_link_that_is_gone(store) -> None:
+    _draft(store, "_c3", "Distance")
+    _link(store, "_c3")
+    follow_links(store)
+    now = _now(store, "_c3")
+    items.add_version(store, "column_meaning", now, {**now, "review_note": "ana@x doesn't know"},
+                      actor="ana@x", actor_type="user", action="dont_know")  # fmt: skip
+    _link(store, "_c3", AIRLINES)  # now it could be either
+    assert follow_links(store) == 1
+    row = _now(store, "_c3")
+    assert row["business_name"] == "Link to airports" and GONE in json.loads(row["evidence_json"])
+    assert follow_links(store) == 0

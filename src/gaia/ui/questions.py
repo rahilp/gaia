@@ -15,12 +15,18 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain import questions as q
-from gaia.domain.unfamiliar import CHECK
-from gaia.services.link_meanings import FIRST_GUESS
+from gaia.domain.unfamiliar import CHECK, shares_a_word
+from gaia.services.link_meanings import FIRST_GUESS, shown_by
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
-e = html.escape
+
+def e(text: Any) -> str:
+    """Text inside HTML. On one line: a blank line would end the HTML, and what follows would be read as
+    Markdown, so a model's description could put a link or a picture on the page."""
+    return html.escape(" ".join(str(text).split()))
+
+
 # What each question tells a person who never heard of it: what is wrong, what to do, and what the answer changes.
 PROBLEM = {
     q.UNCLEAR: (
@@ -39,7 +45,8 @@ PROBLEM = {
 DO = {
     q.UNCLEAR: (
         "Compare each guess with the values next to it. Choose <b>Approve</b> if it is right, <b>Edit</b> to write "
-        "what the column really holds, or <b>Reject</b> if it is wrong and you don't know the right one."
+        "what the column really holds, or <b>Reject</b> if it is wrong and you don't know the right one. A rejected "
+        "column is left without a meaning."
     ),
     q.HIDDEN: (
         "For each {one}, choose <b>Personal</b> if it holds anything about a person, such as a name, an address, "
@@ -50,6 +57,13 @@ DO = {
         "stands for something."
     ),
 }
+# What a column is used for, in words that need no database knowledge.
+USES = {
+    "a key": "tell the rows of a table apart",
+    "a link": "connect tables",
+    "a mapping": "fill a new table",
+}
+CHIPS = {"a key": "Tells the rows apart", "a link": "Connects tables", "a mapping": "Fills a new table"}
 PICK = {
     q.UNCLEAR: "Which guesses are right?",
     q.HIDDEN: "Which ones is your answer for?",
@@ -110,8 +124,8 @@ def _unblocks(m: AppModel, f: q.Family) -> str:
         if what := m.rests_on(r):
             used.setdefault(what, []).append(str(r["column_name"]))
     does = {
-        q.UNCLEAR: "People and the AI read approved meanings when they build KPIs, mappings and checks. A wrong "
-        "one leads to wrong numbers.",
+        q.UNCLEAR: "Approved meanings are what everyone sees, and what the AI uses to build KPIs, mappings and "
+        "checks. A wrong one leads to wrong numbers.",
         q.HIDDEN: "Personal values stay hidden. Values that aren't personal can be shown and used once Gaia reads "
         "the table again.",
         q.BLANK: "It decides whether these rows count as filled in or as empty.",
@@ -120,8 +134,7 @@ def _unblocks(m: AppModel, f: q.Family) -> str:
         whats = list(used)
         cols = list(dict.fromkeys(c for v in used.values() for c in v))
         named = ", ".join(cols[:4]) + (" and others" if len(cols) > 4 else "")
-        verb = "uses" if len(whats) == 1 else "use"
-        does += f" Asked first, because {' and '.join(whats)} {verb} {named}."
+        does += f" This one comes early because Gaia uses {named} to {' and to '.join(USES.get(w, w) for w in whats)}."
     return does
 
 
@@ -129,12 +142,12 @@ def _ref(r: Any) -> str:
     return f"{r['asset_id']}.{r['column_name']}"
 
 
-def _seen(m: AppModel, f: q.Family) -> dict[str, str]:
+def _seen(m: AppModel, drawn: tuple[Any, ...]) -> dict[str, str]:
     """What Gaia saw in each column, by table and column, for a person who never opened the table. Nothing of a
     column whose values are hidden, not even their shape."""
     out: dict[str, str] = {}
-    for asset in dict.fromkeys(str(r["asset_id"]) for r in f.rows):
-        rows = [r for r in f.rows if str(r["asset_id"]) == asset]
+    for asset in dict.fromkeys(str(r["asset_id"]) for r in drawn):
+        rows = [r for r in drawn if str(r["asset_id"]) == asset]
         hidden = {
             str(r["column_name"])
             for r in rows
@@ -165,6 +178,11 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str) -> str:
         for line in q._evidence(r):
             if line.startswith(CHECK):  # the values speak against the guess
                 guess += f'<span class="txt"><b>{e(line)}.</b></span>'
+        if how := shown_by(r):
+            guess += (
+                f'<span class="txt">{e(how)}. Approve it if these columns are about the same thing, or choose Edit '
+                "to say it more exactly.</span>"
+            )
         first = FIRST_GUESS.split("{", 1)[0]
         for line in q._evidence(r):
             if line.startswith(first):  # the link between the tables spoke against it (D-221)
@@ -178,7 +196,7 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str) -> str:
             guess += f'<span class="txt">{e(many.split(", not a real blank", 1)[0])}</span>'
     used = m.rests_on(r)
     other = m.values_in(r)
-    says = f"Its values are in {ui._short(other)}" if other else f"Used by {used}" if used else ""
+    says = f"Its values are in {ui._short(other)}" if other else CHIPS.get(used, "") if used else ""
     chip = f' <span class="gaia-chip mid">{e(says)}</span>' if says else ""
     if _held(f, r):
         chip += f' <span class="gaia-chip">{e(q.FIRST)}</span>'
@@ -202,14 +220,14 @@ SHORT = {q.NO_VALUE: "No value", q.REAL_VALUE: "Real value"}
 
 def _list(m: AppModel, f: q.Family, key: str, k: str) -> None:
     """The columns, each with its own decision."""
-    seen = _seen(m, f)
+    shown = int(st.session_state.get(f"{k}_n", ROWS))
+    seen = _seen(m, f.rows[:shown])  # who saw what is written down, so only what is drawn
     with st.container(key=f"qline_head_{k}", horizontal=True):
         st.markdown(
             f'<div class="row3 qhead"><div>{"Table" if f.column else "Column"}</div><div>Gaia’s guess</div>'
             "<div>Values Gaia saw</div></div>",
             unsafe_allow_html=True,
         )
-    shown = int(st.session_state.get(f"{k}_n", ROWS))
     for r in f.rows[:shown]:
         _line(m, f, r, seen[_ref(r)], key, k)
     left = len(f.rows) - shown
@@ -220,8 +238,10 @@ def _list(m: AppModel, f: q.Family, key: str, k: str) -> None:
 
 def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None:
     ss, iid = st.session_state, str(r["meaning_id"])
-    rk = f"{k}_{zlib.crc32(iid.encode()):08x}"
+    # The version is part of the keys: a click on a draft that changed since it was drawn does nothing.
+    rk = f"{k}_{zlib.crc32(iid.encode()):08x}_{r['version']}"
     name = _label(f, r)
+    plain = ui.md_plain(name)
     doing = ss.get(f"{k}_act") or ("", "")
 
     def act(what: str) -> None:
@@ -234,7 +254,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
         if out.kept:
             st.error(f"{name} stayed open: {next(iter(out.kept.values()))}.")
             return
-        _said(key, f"{did} {name}.", [], False)
+        _said(key, f"{did} {name}. You can take it back under “Answers given” below.", [], False)
 
     with st.container(key=f"qline_{rk}", horizontal=True):
         st.markdown(_cells(m, f, r, seen), unsafe_allow_html=True)
@@ -242,15 +262,15 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
             if f.cause != q.UNCLEAR or _held(f, r):
                 cause = q.HIDDEN if f.cause == q.UNCLEAR else f.cause
                 for word, choice, did in _choices(cause, f.detail):
-                    if st.button(SHORT.get(choice, word), key=f"{rk}_{choice}", help=f"{word}: {name}"):
+                    if st.button(SHORT.get(choice, word), key=f"{rk}_{choice}", help=f"{word}: {plain}"):
                         answer(cause, choice, did)
             else:
                 if st.button(
-                    "Approve", key=f"{rk}_ok", help=f"Approve this meaning for {name}"
+                    "Approve", key=f"{rk}_ok", help=f"Approve this meaning for {plain}"
                 ) and ui._guard(m.approve, "column_meaning", iid):
                     _said(key, f"Approved: {name}.", [(iid, int(r["version"]))], True)
-                st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {name}")
-                st.button("Reject", key=f"{rk}_no", on_click=act, args=("reject",), help=f"Reject {name}")
+                st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {plain}")
+                st.button("Reject", key=f"{rk}_no", on_click=act, args=("reject",), help=f"Reject {plain}")
     if doing == (iid, "edit") and f.cause == q.UNCLEAR and not _held(f, r):
         _edit(m, r, name, key, rk, act)
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
@@ -265,7 +285,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
             st.markdown(f'<div class="gaia-meta">Gaia also asks: {e(own)}</div>', unsafe_allow_html=True)
         new = {
             "business_name": st.text_input(
-                f"What is {name} called?", old["business_name"], key=f"{rk}_bn_{v}"
+                f"What is {ui.md_plain(name)} called?", old["business_name"], key=f"{rk}_bn_{v}"
             ),
             "description": st.text_area(
                 "What does it hold?", old["description"], key=f"{rk}_ds_{v}", height=90, max_chars=1000
@@ -285,8 +305,10 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
             st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=act, args=("",))
         if save:
             edits: dict[str, Any] = {x: y or None for x, y in new.items() if y != old[x].strip()}
-            if {"business_name", "description"} <= set(edits) and not m.values_in(r):
-                edits["semantic_type"] = "other"  # nothing of the guess stays
+            if not m.values_in(r) and not shares_a_word(old["business_name"], new["business_name"]):
+                edits["semantic_type"] = (
+                    "other"  # another thing altogether: the kind that was guessed goes too
+                )
             if ui._guard(m.approve, "column_meaning", str(r["meaning_id"]), edits=edits or None):
                 act("")
                 said = "Approved with your changes" if edits else "Approved"
@@ -296,7 +318,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
 def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
     with st.container(key=f"qform_{rk}"):
         why = st.text_input(
-            f"Why is the guess for {name} wrong?",
+            f"Why is the guess for {ui.md_plain(name)} wrong?",
             key=f"{rk}_why",
             help="The column is left without a meaning. If you know what it holds, use Edit instead.",
         )
@@ -319,7 +341,7 @@ def _said(key: str, text: str, decided: list[tuple[str, int]], undo: bool) -> No
 
 
 def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> None:
-    label = title(f) + ("  ·  You said you don’t know" if passed else "")
+    label = ui.md_plain(title(f)) + ("  ·  You said you don’t know" if passed else "")
     k = f"{key}_q_{zlib.crc32(f.key.encode()):08x}"
     fold, is_open = _fold(label, first, k)
     if not is_open:  # its rows are drawn when it is opened
@@ -337,17 +359,19 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
             f"<div><dt>What to do</dt><dd>{DO[f.cause].format(**said)}</dd></div></dl>",
             unsafe_allow_html=True,
         )
-        _list(m, f, key, k)
         ids = {_label(f, r): str(r["meaning_id"]) for r in f.rows if not _held(f, r)}
         everyone = [str(r["meaning_id"]) for r in f.rows]
         if held := len(everyone) - len(ids):
             st.markdown(
-                f'<div class="gaia-meta">Gaia hides the values of {held:,} of these, and approving a guess would '
-                "show them. Say first whether each one is personal data. Then you can approve, edit or reject its "
-                "meaning.</div>",
+                f'<div class="gaia-meta qheld">Gaia hides the values of {held:,} of these, because it can’t tell '
+                "whether they are personal, and approving a guess would show them. For "
+                f"{'that one' if held == 1 else 'those'}, choose <b>Personal</b> if it says anything about a "
+                "person, or <b>Not personal</b>. Then you can approve, edit or reject the guess.</div>",
                 unsafe_allow_html=True,
             )
+        _list(m, f, key, k)
         picked: list[str] = []
+        drawn = int(st.session_state.get(f"{k}_n", ROWS))
         if ids:
             st.markdown(
                 '<div class="gaia-label qmany">Or answer for several at once</div>', unsafe_allow_html=True
@@ -355,7 +379,8 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
             picked = st.multiselect(
                 PICK[f.cause],
                 list(ids),
-                default=list(ids) if f.cause == q.BLANK else [],
+                # never one that isn't on the screen yet
+                default=[_label(f, r) for r in f.rows[:drawn]] if f.cause == q.BLANK else [],
                 key=f"{k}_cols",
                 placeholder="Pick the tables" if f.column else "Pick the columns",
                 help="Your answer is saved for the ones you pick. The others stay open.",
@@ -365,7 +390,10 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
             if ids:
                 _answers(m, key, k, f, chosen, list(ids.values()))
             rest = chosen or everyone
-            if st.button("I don’t know", key=f"{k}_dk", type="tertiary"):
+            everything = not chosen and len(everyone) > 1
+            if st.button(
+                "I don’t know any of these" if everything else "I don’t know", key=f"{k}_dk", type="tertiary"
+            ):
                 out = ui._guard(m.dont_know, rest)
                 if out is not None:
                     _said(
@@ -396,7 +424,14 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
 def _answers(m: AppModel, key: str, k: str, f: q.Family, chosen: list[str], every: list[str]) -> None:
     none = not chosen
     if f.cause == q.UNCLEAR:
-        if st.button("These guesses are right", key=f"{k}_ok", type="primary", disabled=none):
+        now = ",".join(f"{r['meaning_id']}:{r['version']}" for r in f.rows if str(r["meaning_id"]) in chosen)
+        # as for one row: a click on guesses that changed since they were drawn does nothing
+        if st.button(
+            "These guesses are right",
+            key=f"{k}_ok_{zlib.crc32(now.encode()):08x}",
+            type="primary",
+            disabled=none,
+        ):
             out = ui._guard(m.confirm_guesses, chosen)
             if out is not None:
                 _said(key, out.say("Approved Gaia’s guess for"), out.done, True)
