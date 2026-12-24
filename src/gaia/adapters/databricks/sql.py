@@ -103,6 +103,11 @@ def normalize_value(v: Any) -> Any:
         return v.isoformat()
     if isinstance(v, Decimal):
         return float(v)
+    if hasattr(v, "tolist"):  # the warehouse connector returns an ARRAY as a numpy array, Spark as a list
+        v = v.tolist()
+        return [normalize_value(x) for x in v] if isinstance(v, list) else v
+    if isinstance(v, dict):  # a STRUCT, which can hold one
+        return {k: normalize_value(x) for k, x in v.items()}
     return v
 
 

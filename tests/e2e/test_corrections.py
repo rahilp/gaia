@@ -275,8 +275,10 @@ def test_a_person_can_say_what_it_should_be(world) -> None:
     job_run(m.g)  # Gaia doesn't replace it
     assert drafts(m, rid)[0]["correction_id"] == mine["correction_id"]
     approve(m, rid)
+    assert m.dq_corrections([rid])[rid]["why_not"]  # 'x' is still wrong
     m.propose_correction(rid, "replace", {"map": {"x": None}})
     approve(m, rid)
+    assert m.dq_corrections([rid])[rid]["why_not"] == ""  # before the next check, too
     got = world.rows("SELECT v, _gaia_original['v'] AS was FROM fixed.t_p_t ORDER BY v")
     assert [(r["v"], r["was"]) for r in got] == [(None, "x"), ("02139", None), ("02139", "2139")]
 
