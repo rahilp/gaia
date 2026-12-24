@@ -717,6 +717,7 @@ def review_css() -> str:
   .row3 > div {{ min-width: 0; }}
   .row3 b, .rowq b {{ font-size: 14px; font-weight: 600; color: {INK}; display: block; line-height: 1.45; }}
   .row3 .mono, .rowq .mono {{ display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }}
+  .row3 .gaia-chip {{ white-space: normal; }}
   .row3 p, .row3 .txt {{ font-size: 13px; color: {BODY}; line-height: 1.5; margin: 0; display: -webkit-box;
     -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
   .rowq {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; }}

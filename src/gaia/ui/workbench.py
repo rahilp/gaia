@@ -81,7 +81,7 @@ def _heads(types: set[str]) -> tuple[str, str, str]:
     if types == {"dq_rule"}:
         return "Rule", "What must be true", "If it fails"
     if types <= set(MEANING_TYPES):
-        return "Meaning", "Draft description", "Personal data" if "column_meaning" in types else ""
+        return "Meaning", "Draft description", "Flags" if "column_meaning" in types else ""
     return "Item", "What Gaia drafted", ""
 
 
