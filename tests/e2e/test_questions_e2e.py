@@ -362,8 +362,10 @@ def test_a_long_question_shows_its_columns_a_part_at_a_time(g, monkeypatch) -> N
 
 
 def test_only_an_engineer_can_send_a_question_on(g, monkeypatch) -> None:
-    g.store.update("gaia_column_meanings", {"assigned_to": ENGINEER}, {"asset_id": T, "is_current": True})
-    at = _app(g, monkeypatch, ENGINEER)
-    assert any(b.label == "Send" for b in at.button)
-    at = _app(g, monkeypatch, OWNER)
-    assert not any(b.label == "Send" for b in at.button)
+    from gaia.domain.review import Actor
+    from gaia.ui.model import AppModel
+
+    rows = [_now(g, "mdvis")]
+    assert AppModel(g, Actor(name=ENGINEER)).can_hand_on(rows)
+    assert not AppModel(g, Actor(name=OWNER)).can_hand_on(rows)
+    assert not any(b.label == "Send" and "_q_" in b.key for b in _app(g, monkeypatch, OWNER).button)

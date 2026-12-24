@@ -80,7 +80,7 @@ something else ("Distance") becomes "Link to airports", and the row says what th
 speak against a guess and Gaia can't tell what is right, the row says **Check this**: a yes or no guess for a column
 with 345 different values, or a table's own key described as something from another table.
 
- Nothing is picked for you where a wrong answer would matter: no guess is marked
+Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
 can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
 the values. Every answer is saved as you give it and written to the audit log for each column. The line at the
