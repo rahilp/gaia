@@ -104,6 +104,15 @@ def check_uninstall(g: Gaia, module: str) -> None:
         raise ValueError("core can't be uninstalled while GAIA is in use")
     if module == "mapping" and "pipelines" in items.installed_modules(g.store):
         raise ValueError("uninstall pipelines first: its pipelines are built from mappings")
+    if module == "quality":  # their numbers would go back to the uncorrected data without anyone deciding it
+        from gaia.services.quality import corrected_use
+
+        if reads := corrected_use.in_use(g):
+            more = f" and {len(reads) - 3} more" if len(reads) > 3 else ""
+            raise ValueError(
+                f"{', '.join(reads[:3])}{more} read corrected data. On the Quality page, choose Use the loaded "
+                "data for each, then turn Data quality off."
+            )
 
 
 def uninstall_module(g: Gaia, module: str, *, actor: str = "gaia-teardown") -> None:

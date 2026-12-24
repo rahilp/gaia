@@ -422,3 +422,11 @@ def test_app_reads_the_archive_volume() -> None:
     lines = archive_volume_grants(_cfg(), "gaia-sp", app_principal="gaia-app")
     assert any(ln.startswith("GRANT READ VOLUME") and "`gaia-app`" in ln for ln in lines)
     assert not any("WRITE VOLUME" in ln and "gaia-app" in ln for ln in lines)
+
+
+def test_the_app_may_read_corrected_tables_to_show_what_a_switch_changes() -> None:
+    cfg = _cfg()
+    cfg.quality.corrected_schema = "gaia_demo.corrected"
+    text = grant_script(cfg, "gaia-sp", app_principal="gaia-app")
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA `gaia_demo`.`corrected` TO `gaia-app`;" in text
+    assert "TO `gaia-app`" not in grant_script(cfg, "gaia-sp").split("-- 5b.")[1]

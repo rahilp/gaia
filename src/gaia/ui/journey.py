@@ -22,7 +22,8 @@ def setup(m: AppModel, steps: list[dict[str, Any]]) -> None:
     left = sum(1 for s in steps if not s["done"])
     ui._header(
         "Get started",
-        f"{left} of {len(steps)} steps left. Gaia reads your data and never changes it.",
+        "Gaia reads your tables and drafts what every column means, so people can agree on it. It needs a few "
+        f"decisions from you first, and never changes your data. {left} of {len(steps)} steps left.",
     )
     with st.container(key="panel_rows_setup"):
         for i, s in enumerate(steps):
@@ -39,13 +40,13 @@ def _step(m: AppModel, s: dict[str, Any], i: int, now: bool) -> None:
             f'<div class="goal-step"><span class="goal-n {cls}" aria-hidden="true">{mark}</span>'
             f'<div><div class="need-title">{e(s["title"])}</div>'
             f'<div class="gaia-meta">{e(s["detail"])}</div></div>'
-            f'<span class="goal-who">{"Done" if s["done"] else ""}</span></div>',
+            f'<span class="goal-who">{"Done" if s["done"] else "Can wait" if s.get("later") else ""}</span></div>',
             unsafe_allow_html=True,
         )
         key, kind = str(s["key"]), "primary" if now else "secondary"
         if key == "start":
             if not s["done"]:
-                _reading(m, now)
+                _reading(m, now, bool(s.get("locked")))
             return
         if s["done"] and key in ("models", "sensitive"):
             return
@@ -63,7 +64,7 @@ def _step(m: AppModel, s: dict[str, Any], i: int, now: bool) -> None:
             ui._reload()
 
 
-def _reading(m: AppModel, now: bool) -> None:
+def _reading(m: AppModel, now: bool, locked: bool) -> None:
     from gaia.ui import job_status
 
     job = "gaia-core-discover"
@@ -72,7 +73,12 @@ def _reading(m: AppModel, now: bool) -> None:
     if job_status.state(m, job).busy:
         st.markdown('<span class="cc-spin"></span> Working on it', unsafe_allow_html=True)
         job_status.watch(m, {job: None})
-    elif m.can_run_jobs() and job_status.button(m, job, "Read them now", key="gs_start", type="primary"):
+        return
+    if locked and st.button("Get the script", key="gs_script", type="primary"):
+        go_settings("scope")
+    # reading is also how Gaia finds out that the script has been run
+    label, kind = ("Try again", "secondary") if locked else ("Read them now", "primary")
+    if m.can_run_jobs() and job_status.button(m, job, label, key="gs_start", type=kind):
         ui._start(m, job, "Read the tables")
 
 
@@ -132,7 +138,8 @@ def path(m: AppModel, c: dict[str, Any]) -> None:
     """Where the company stands, stage by stage, on Home."""
     stages = m.journey(c)
     menu = ui._menu(m)
-    at = next((i for i, s in enumerate(stages) if s["state"] == "now"), None)
+    # a stage with a problem is where the work is, even though it isn't "next"
+    at = next((i for i, s in enumerate(stages) if s["state"] in ("now", "bad")), None)
     sub = (
         f"Step {at + 1} of {len(stages)}: {stages[at]['title']}"
         if at is not None
