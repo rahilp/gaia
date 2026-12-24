@@ -68,7 +68,9 @@ _ROW_KEEPING = (
 _MAINTENANCE_ACTIONS = frozenset({"generateTemporaryTableCredential", "updateTables"})
 # The commits table maintenance writes to a table's history, and the operations in Databricks' record that
 # write each. They change no row. Seen on a live workspace: a vacuum is two commits about a second apart,
-# between the first and the last thing the same pass leaves in system.access.audit for that table.
+# between the first and the last thing the same pass leaves in system.access.audit for that table, and both
+# inside the operation the record lists (the first 3 to 10 seconds after its start, the second under half a
+# second before its end).
 _COMMIT_KINDS: dict[str, tuple[str, ...]] = {
     "OPTIMIZE": ("COMPACTION", "CLUSTERING"),
     "VACUUM START": ("VACUUM",),
