@@ -2297,7 +2297,15 @@ class AppModel:
     def reject(self, item_type: str, item_id: str, reason: str) -> Row:
         if not reason.strip():
             raise ValueError("a reason is required to reject")
-        return self.review.reject(item_type, item_id, self.actor, reason=reason)
+        row = self.review.reject(item_type, item_id, self.actor, reason=reason)
+        if item_type == "table_key" and row.get("asset_id"):  # a meaning that rested on this link goes back
+            from gaia.services.link_meanings import follow_links
+
+            try:
+                follow_links(self.g.store, [str(row["asset_id"])])
+            except Exception as e:  # the rejection is saved; the next read of the tables does this too
+                log.warning("meanings that rest on a rejected link weren't put back: %s", scrub_error(e))
+        return row
 
     # -- after a decision (D-075) --------------------------------------------------------------------
     def change_item(self, item_type: str, item_id: str, edits: Row, note: str | None = None) -> Row:
