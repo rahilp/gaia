@@ -367,13 +367,15 @@ def rule_words(r: Any) -> str:
     return " and ".join(says)
 
 
-def _result(s: dict[str, Any]) -> None:
+def _result(s: dict[str, Any], *, asking: bool = False) -> None:
     """What the rules do to this company's records. Everything is counted in records, so it adds up."""
     checks = s["checks"]
     g, sources = checks.get("groups") or {}, checks.get("sources") or []
     if not g:
         return
     n, matched = sum(int(x["records"]) for x in sources), int(g.get("records_across") or 0)
+    if asking and not matched:  # what they do depends on the answer
+        return
     st.markdown('<div class="match-sum">What they do on your data</div>', unsafe_allow_html=True)
     lines(
         [
@@ -382,7 +384,7 @@ def _result(s: dict[str, Any]) -> None:
             ("Match nothing in another table", max(0, n - matched)),
         ]
     )
-    if s["open"]:
+    if s["open"] and not asking:
         one = s["open"] == 1
         text(
             f"Gaia isn't sure about <b>{_count(s['open'], 'more pair')}</b> of records. "
@@ -396,7 +398,7 @@ def _rule_lines(s: dict[str, Any], asked: Sequence[str] = ()) -> None:
         c = counted.get(r.label(), {})
         found = ""
         if r.label() in asked:
-            does, tone = "Gaia asks you below", "mid"
+            does, tone = "Gaia asks you above", "mid"
         elif r.outcome == "same":
             does, tone = "Gaia matches them", "hi"
         else:
@@ -431,9 +433,14 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             _ask_about_rules(m, s, row, problem, unchecked)
         else:
             title("How Gaia tells that two records are the same" if plan.rules else "There are no rules yet")
+        settled = not doubts or _ask_doubts(
+            m, s, doubts
+        )  # the question first: the numbers below depend on it
+        if doubts and settled:
+            _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None)
         if plan.rules:
             _rule_lines(s, [r.label() for _, r, _ in doubts])
-            _result(s)
+            _result(s, asking=bool(doubts))
         if waiting and plan.rules and not problem:
             after = (
                 f"After approval, Gaia writes the matches to a new table, {mono(ui._short(target))}, and keeps it up to date."
@@ -441,7 +448,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 else "Until these are approved, the table of matches keeps using the rules approved before."
             )
             text(f"{after} Your own tables never change. You can change the rules or stop using them later.")
-        if decides and plan.rules and (not doubts or _ask_doubts(m, s, doubts)):
+        if decides and plan.rules and not doubts:
             _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None)
         elif waiting and not ro and not s["may"]:
             meta("Someone with the owner or engineer role on all of these tables decides.")
@@ -459,7 +466,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 title("Change the rules" if plan.rules else "Write the rules")
                 _editor(m, row, plan, sid)
     if plan.rules and waiting and not problem:
-        _example(m, s, sid)
+        _example(m, s, sid, doubts[0][1].label() if doubts else "")
     _about(m, s, sid)
     if not ro and s["may"] and row["status"] in DONE:
         with st.container(key=f"fold_mstop_{sid}"), st.expander("Stop using these rules"):
@@ -480,15 +487,23 @@ def _ask_about_rules(
             "What two records have in common when they are the same thing. Fill it in below, then press <b>Save and check</b>.",
         )
     elif unchecked:
-        title("These rules aren't checked yet")
+        busy = job_status.state(m, MATCH_JOB, {"project": str(row["set_id"])}).busy
+        title("Gaia is checking these rules" if busy else "These rules aren't checked yet")
         now = (
-            "Nothing yet. Press <b>Check the rules now</b>."
-            if m.can_run_jobs()
-            else "Nothing yet. Gaia checks them by itself."
+            "Nothing now."
+            if busy
+            else (
+                "Nothing yet. Press <b>Check the rules now</b>."
+                if m.can_run_jobs()
+                else "Nothing yet. Gaia checks them by itself."
+            )
         )
         _brief(
-            "Gaia hasn't tried these rules on your data, so nobody can tell what they would match.",
-            f"{now} It takes a few minutes. Then you can approve them.",
+            "Gaia is trying the rules on your data, to see what they match."
+            if busy
+            else "Gaia hasn't tried these rules on your data, so nobody can tell what they would match.",
+            f"{now} It takes a few minutes. Then you can approve them"
+            + (", and this page changes by itself." if busy else "."),
         )
     elif problem:
         title("These rules need a change")
@@ -562,8 +577,10 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
     job = job_status.state(m, MATCH_JOB, {"project": sid})
     bar = button_row(f"match_{sid}")
     if unchecked:
-        if m.can_run_jobs() and bar.button(
-            "Check the rules now", type="primary", key=f"mchk_{sid}", disabled=job.busy
+        if (
+            m.can_run_jobs()
+            and not job.busy
+            and bar.button("Check the rules now", type="primary", key=f"mchk_{sid}")
         ):
             _run_for(m, sid, "Check the rules")
     elif not problem and bar.button("Approve the rules", type="primary", key=f"mok_{sid}"):
@@ -587,19 +604,35 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
         ):
             st.session_state.pop(f"medit_{sid}", None)
             _refresh()
-    job_status.busy_note(job)
+    if unchecked and job.busy:
+        meta('<span class="cc-spin"></span> You can leave this page. Gaia keeps going.')
+    else:
+        job_status.busy_note(job)
 
 
-def _example(m: AppModel, s: dict[str, Any], sid: str) -> None:
-    """Records the rules would join, least convincing first: what an approval really does."""
-    rows = m.match_pairs(sid, "joined")[::-1]
+def _example(m: AppModel, s: dict[str, Any], sid: str, asked: str = "") -> None:
+    """Records the rules would join, least convincing first: what an approval really does. ``asked``: the rule Gaia
+    asks about, whose pairs are what a yes would join."""
+    if asked:
+        rows = [p for p in m.match_pairs(sid, "open") if p["reason"] == asked]
+    else:
+        rows = m.match_pairs(sid, "joined")[::-1]
     if not rows:
         return
     at = int(st.session_state.get(f"mex_{sid}", 0)) % len(rows)
     with st.container(key="panel_match_example"):
-        title("Example: two records these rules match")
+        title(
+            "Example: two records the question is about"
+            if asked
+            else "Example: two records these rules match"
+        )
         meta(
-            f"Example {at + 1:,} of {len(rows):,}. It only shows what the rules do. There is nothing to answer here."
+            f"Example {at + 1:,} of {len(rows):,}. "
+            + (
+                "Your answer above counts for all of them."
+                if asked
+                else "It only shows what the rules do. There is nothing to answer here."
+            )
         )
         hidden = _pair(m, s, rows[at], ask=False, show=0)
         if len(rows) > 1 and st.button("Next example", key=f"mexn_{sid}"):
