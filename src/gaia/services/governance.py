@@ -661,6 +661,11 @@ def _scan_table(
             not v.sensitive or v.unchecked
         ):  # "can't tell" hides values in Gaia; it's no reason to mask a table
             continue
+        if sens.name_alone(st.asset_id, name, v):
+            _skip(
+                stats, "Only the column's name looks like a person's, and its meaning says it isn't personal"
+            )
+            continue
         n_sensitive += 1
         live = st.masks.get(name.lower())
         covered = live is not None or (bool(cfg.policy_tag_key) and cfg.policy_tag_key in tags)
@@ -672,9 +677,12 @@ def _scan_table(
         open_columns += 1
         category = gov.category_of(v.reasons, name_category(name))
         kind = str(category or "personal data").replace("_", " ")
-        sure = any(r.startswith(("tag:", "meaning:")) and "proposed" not in r for r in v.reasons)
+        sure = any(
+            r.startswith(("tag:", "meaning:")) and "proposed" not in r and "=possible" not in r
+            for r in v.reasons
+        )
         evidence = [f"Looks like {kind}", *(_reason(r) for r in v.reasons)]
-        why = f"{name} looks like {kind} and everyone who can read the table sees it."
+        why = f"{name} {'looks like' if sure else 'may be'} {kind}, and everyone who can read the table sees it."
         if cfg.protect_with == "policy_tags":
             draft(
                 policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
@@ -701,7 +709,11 @@ def _reason(r: str) -> str:
     kind, _, what = r.partition(":")
     return {
         "tag": f"Tagged {what} in the catalog",
-        "meaning": f"Its meaning says so ({what})",
+        "meaning": "Its meaning says it may be personal"
+        if what == "pii=possible"
+        else "Its meaning says it is personal"
+        if "pii=" in what
+        else f"Its meaning says it holds {what.rpartition('=')[2].replace('_', ' ')}",
         "name": f"Its name matches {what.replace('_', ' ')}",
         "field": f"A field inside it matches {what.replace('_', ' ')}",
     }.get(kind, "Its profile was marked sensitive")

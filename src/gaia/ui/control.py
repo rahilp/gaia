@@ -9,11 +9,12 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.domain.config import is_group
 from gaia.ui import asks, connect, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
-from gaia.ui.model import DONE, WAITING, AppModel
+from gaia.ui.model import DONE, WAITING, AppModel, unmasked
 from gaia.ui.steps import (
     job_and_numbers,
     job_panel,
@@ -60,7 +61,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 gov["approvers"],
                 key="gw_approvers",
                 accept_new_options=True,
-                placeholder="A Databricks group",
+                placeholder="A person or a Databricks group",
             )
             a.markdown(
                 '<div class="gaia-meta">They get every proposal in Review changes. Nobody approves their own.</div>',
@@ -68,7 +69,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             )
             clear = b.multiselect(
                 "Groups that see real values",
-                list(dict.fromkeys([*gov["sees_values"], *cfg.clear_groups, *roles])),
+                list(dict.fromkeys([*gov["sees_values"], *cfg.clear_groups, *filter(is_group, roles)])),
                 cfg.clear_groups or gov["sees_values"],
                 key="gw_clear",
                 accept_new_options=True,
@@ -125,6 +126,8 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         ) and _save_who(m, added, gone, changed, note):
             st.toast("Saved.", icon=":material/check_circle:")
             redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
+            if unmasked(gov["scan"]) and schema and clear and m.can_approve_access():
+                ui._start(m, "gaia-gov-scan", "Find what's exposed")  # now it can suggest the masks
             if changed:
                 ui._reload()
             refresh()
@@ -207,9 +210,7 @@ def _who_read_only(gov: dict[str, Any], tags: bool) -> None:
 def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
     scan = gov["scan"] or {}
     # without the choices of step 1 nothing can be masked, and "0 to decide" would read as all is well
-    if held := sum(
-        n for why, n in (scan.get("skipped") or {}).items() if "(Settings → Modules → Governance)" in why
-    ):
+    if held := unmasked(scan):
         cfg = m.g.cfg.governance
         bar = strip(
             "unprotected",

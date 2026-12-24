@@ -343,13 +343,20 @@ class OwnerRule(BaseModel):
         return check_group(v)
 
 
+def is_group(name: str) -> bool:
+    try:
+        return bool(check_group(name))
+    except ValueError:
+        return False
+
+
 def check_group(name: str) -> str:
     """A group's name, never one person or a service principal: access is given to groups (D-172)."""
     v = str(name or "").strip()
     if not v or "`" in v or "\n" in v:
         raise ValueError("Give a group name, without backticks.")
     if "@" in v or re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
-        raise ValueError(f"{v} is a person or service principal. Gaia gives access to groups only.")
+        raise ValueError("Choose groups only. Gaia doesn't give access to one person or a service principal.")
     return v
 
 

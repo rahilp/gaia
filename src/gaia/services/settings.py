@@ -97,7 +97,9 @@ def plain_errors(e: ValidationError, section: str) -> dict[str, str]:
             msg = f"must be one of {msg}"
         elif err.get("type", "").endswith("_parsing") or err.get("type", "").endswith("_type"):
             msg = f"must be {msg}"
-        out[field] = f"{field.replace('_', ' ').capitalize()} {msg}."
+        # our own checks write whole sentences; pydantic's start after the field's name
+        whole = err.get("type") == "value_error" and msg.endswith(".")
+        out[field] = msg if whole else f"{field.replace('_', ' ').capitalize()} {msg.rstrip('.')}."
     return out
 
 

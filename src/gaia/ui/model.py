@@ -1079,6 +1079,15 @@ def _on_behalf(d: dict[str, str] | None) -> Any:
     )
 
 
+def unmasked(scan: dict[str, Any] | None) -> int:
+    """Columns the last check left without a mask because nobody had chosen who decides or where masks live."""
+    return sum(
+        int(n)
+        for why, n in ((scan or {}).get("skipped") or {}).items()
+        if "(Settings → Modules → Governance)" in why
+    )
+
+
 @_audited_actions
 @dataclass
 class AppModel:
@@ -4868,7 +4877,9 @@ class AppModel:
             ready = bool(gov.policy_schema or gov.protect_with == "policy_tags") and bool(
                 self.access_approvers()
             )
-            checked = ran("gaia-gov-scan")
+            # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
+            again = ready and unmasked(self._last_scan()) > 0
+            checked = ran("gaia-gov-scan") and not again
             changed = sum(
                 1
                 for r in self._controls()
@@ -4881,7 +4892,11 @@ class AppModel:
                     "find",
                     "Find what's exposed",
                     checked,
-                    self._checked_when("gaia-gov-scan") if checked else not_yet("gaia-gov-scan"),
+                    "Check again"
+                    if again and ran("gaia-gov-scan")
+                    else self._checked_when("gaia-gov-scan")
+                    if checked
+                    else not_yet("gaia-gov-scan"),
                 ),
                 Step(
                     "review",
@@ -4915,20 +4930,23 @@ class AppModel:
 
         return governance.controls(self.g)
 
-    def governance(self) -> dict[str, Any]:
-        """Everything the Governance page shows: controls by stage and the last check's numbers."""
-        rows = self._controls()
+    def _last_scan(self) -> dict[str, Any] | None:
         last = self.g.store.select(
             "gaia_runs",
             {"job": "gaia-gov-scan", "status": "succeeded"},
             order_by="started_at DESC",
             limit=1,
         )
+        return _loads(last[0].get("stats_json"), {}) if last else None
+
+    def governance(self) -> dict[str, Any]:
+        """Everything the Governance page shows: controls by stage and the last check's numbers."""
+        rows = self._controls()
         return {
             "cfg": self.g.cfg.governance,
             "sees_values": self._clear_groups(),
             "approvers": self.access_approvers(),
-            "scan": _loads(last[0].get("stats_json"), {}) if last else None,
+            "scan": self._last_scan(),
             "waiting": [r for r in rows if r["status"] in WAITING],
             "applying": [r for r in rows if r["status"] == "approved"],
             "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
