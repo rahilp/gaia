@@ -99,8 +99,9 @@ def single_keys(
 def combined_keys(
     g: Gaia, schema: TableSchema, prof: TableProfile | None, meanings: dict[str, Row], near: float
 ) -> list[list[str]]:
-    """Two or three columns that together look unique, the tightest first: the fewer combinations there could
-    be, the less uniqueness is luck. One approximate count over the table decides which are worth an exact one."""
+    """Two or three columns that together look unique. First the ones other tables use too: of two ids for the
+    same team, the key is the one the rest of the schema knows (D-221). Then the tightest: the fewer combinations
+    there could be, the less uniqueness is luck. One approximate count over the table decides which are worth an exact one."""
     if prof is None or prof.row_count < MIN_ROWS:
         return []
     n = seen = prof.row_count
@@ -114,24 +115,36 @@ def combined_keys(
             ranked.append((not key_name(c.name), family(c.data_type) == "number", i, c.name))
     parts = [name for *_, name in sorted(ranked)[:PARTS]]
     parts.sort(key=[c.name for c in schema.columns].index)
-    options: list[tuple[int, int, tuple[str, ...]]] = []
+    known = _named_elsewhere(g, schema.asset, [c for c in parts if key_name(c)])
+    options: list[tuple[int, int, int, tuple[str, ...]]] = []
     for size in (2, 3):
         for combo in combinations(parts, size):
             space = math.prod(own[c] for c in combo)
             # rows alike in one column that the others would leave alike too, if they had nothing to do with it
             luck = min(seen * (seen / own[c] - 1) / 2 / (space / own[c]) for c in combo)
             if space >= near * seen and luck >= BY_CHANCE:
-                options.append((size, space, combo))
+                options.append((size, -sum(c in known for c in combo), space, combo))
     options = sorted(options)[:COMBOS]
     if not options:
         return []
     counts = ", ".join(
         f"approx_count_distinct(struct({', '.join(map(_q, combo))})) AS d{i}"
-        for i, (_, _, combo) in enumerate(options)
+        for i, (*_, combo) in enumerate(options)
     )
     row = g.engine.sql(f"SELECT {counts} FROM {g.engine.table_name(schema.asset)}")[0]
     good = [o for i, o in enumerate(options) if int(row[f"d{i}"] or 0) >= (near - APPROX) * n]
-    return [list(combo) for _, _, combo in good]
+    return [list(combo) for *_, combo in good]
+
+
+def _named_elsewhere(g: Gaia, asset: AssetRef, columns: list[str]) -> set[str]:
+    """The columns whose name is in another table of the same schema."""
+    here, schema = asset.asset_id.lower(), asset.asset_id.rsplit(".", 1)[0].lower() + "."
+    out = set()
+    for c in columns:
+        others = (str(r["asset_id"]).lower() for r in g.store.select("gaia_profiles", {"column_name": c}))
+        if any(a != here and a.startswith(schema) for a in others):
+            out.add(c)
+    return out
 
 
 # --- what a column points to -----------------------------------------------------------------------------

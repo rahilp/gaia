@@ -433,6 +433,25 @@ def _recent(p: ColumnProfile, today: date) -> bool:
     return bool(year) and int(year.group(0)) > today.year - BIRTH_YEARS  # type: ignore[union-attr]
 
 
+_DECIMAL = re.compile(r"[-+]?\d{1,4}[.,](\d+)")
+
+
+def _measured(seen: list[str]) -> bool:
+    """Small numbers with a different count of decimals from one to the next: something was measured or worked
+    out (a wind speed, a latitude). A number that stands for a person is written the same way every time."""
+    decimals = {len(m.group(1)) if (m := _DECIMAL.fullmatch(v)) else 0 for v in seen}
+    small = all(_DECIMAL.fullmatch(v) or re.fullmatch(r"[-+]?\d{1,4}", v) for v in seen)
+    return small and len(decimals - {0}) > 1
+
+
+def is_measured(p: ColumnProfile) -> bool:
+    """Whether a column holds measurements: a type with fractions, or text that reads like them."""
+    if _is(p.data_type, _FRACTION):
+        return True
+    seen = [str(v) for v in (*(x.value for x in p.top_values), p.min_value, p.max_value) if v is not None]
+    return _measured([v for v in seen if not is_blank(v)])
+
+
 def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
     """Why Gaia can't tell whether this column is personal, or None when its name or its values show it isn't.
     ``p`` must hold the values as read, before masking."""
@@ -462,6 +481,8 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
         digits = {len(str(int(v))) for v in ends}
         return f"{UNCHECKED}number" if len(digits) == 1 and min(digits) >= ID_DIGITS else None
     if text:
+        if _measured(seen):
+            return None
         if all(_MEASURE.fullmatch(v) for v in seen):
             same = p.min_length is not None and p.min_length == p.max_length and p.min_length >= ID_DIGITS
             long = (p.max_length or 0) > 15
@@ -470,3 +491,20 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
         if (p.max_length or 99) <= SHORT_CODE and all(_CODES.fullmatch(v) for v in seen):
             return None
     return f"{UNCHECKED}name"
+
+
+CHECK = "Check this: "  # how a line starts that says the values speak against the draft
+FLAG_VALUES = 4  # yes, no, unknown and not asked: a flag with more different values isn't one
+
+
+def misfit(semantic_type: str, p: ColumnProfile) -> str | None:
+    """What the values say against the kind of column a draft claims, whatever model wrote it (D-221). Only what
+    can't be read another way: a flag with hundreds of values, a measure without a single digit."""
+    distinct = p.distinct_count - len(p.blank_texts)
+    if semantic_type == "flag" and distinct > FLAG_VALUES:
+        return f"{CHECK}the guess says yes or no, but the column holds {distinct:,} different values"
+    seen = [str(v.value) for v in p.top_values if v.value and str(v.value) not in p.blank_texts]
+    measure = semantic_type in ("amount", "quantity", "percentage")
+    if measure and seen and not any(c.isdigit() for v in seen for c in v):
+        return f"{CHECK}the guess is a number, but none of the values Gaia saw have a digit"
+    return None

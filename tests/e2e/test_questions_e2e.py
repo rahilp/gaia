@@ -118,10 +118,18 @@ def _screen() -> None:
     workbench.meanings_review(screens._model(), "t")
 
 
-def _app(g: Any, monkeypatch: Any, who: str) -> Any:
+def _app(g: Any, monkeypatch: Any, who: str, *, opened: bool = True) -> Any:
+    """``opened``: every question is open, so all of them can be read at once. Otherwise only the first is."""
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
 
+    from gaia.ui import questions as panel
     from gaia.ui import screens
+
+    if opened:
+        monkeypatch.setattr(
+            panel, "_fold", lambda label, first, k: (st.expander(label, expanded=first), True)
+        )
 
     def get() -> Any:
         return g
@@ -145,6 +153,16 @@ def _folds(at: Any) -> list[str]:
 
 def _button(at: Any, label: str) -> Any:
     return next(b for b in at.button if b.label == label)
+
+
+def _group(b: Any) -> bool:
+    """A button for the columns picked, not a row's own."""
+    return "_a0" in b.key or "_a1" in b.key or (b.key.endswith("_ok") and not b.help)
+
+
+def _own(at: Any, label: str, col: str) -> Any:
+    """The button of one row. Its help names the column."""
+    return next(b for b in at.button if b.label == label and str(b.help).endswith(col))
 
 
 def _now(g: Any, col: str) -> dict[str, Any]:
@@ -172,10 +190,8 @@ def test_one_question_for_the_columns_asked_the_same_thing(g, monkeypatch) -> No
     # nothing is picked for a guess or for personal data until the person picks it
     picks = {m.label: m.value for m in at.multiselect}
     assert picks["Which guesses are right?"] == []
-    assert [b.disabled for b in at.button if b.label in ("These guesses are right", "Not personal")] == [
-        True,
-        True,
-    ]
+    several = [b for b in at.button if b.label in ("These guesses are right", "Not personal") and _group(b)]
+    assert [b.disabled for b in several] == [True, True]
 
 
 def test_answer_some_stop_and_a_second_person_goes_on(g, monkeypatch) -> None:
@@ -193,7 +209,7 @@ def test_answer_some_stop_and_a_second_person_goes_on(g, monkeypatch) -> None:
     hidden = next(m for m in at.multiselect if m.label == "Which ones is your answer for?")
     assert hidden.value == []  # "not personal" is never the answer by default
     hidden.set_value(["nota"]).run()
-    _button(at, "Not personal").click().run()
+    next(b for b in at.button if b.label == "Not personal" and _group(b)).click().run()
     assert _now(g, "nota")["question_for_owner"] is None and _now(g, "nota")["status"] == "proposed"
     assert q.HIDDEN_QUESTION in _now(g, "apellidos")["question_for_owner"]  # not picked: still asked
 
@@ -262,3 +278,92 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
             rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER), edits=said)
     at = _app(g, monkeypatch, OWNER)
     assert "Every question is answered" in _words(at) and "Answered for 7 of 7 columns" in _words(at)
+
+
+def test_each_question_says_what_is_wrong_why_it_matters_and_what_to_do(g, monkeypatch) -> None:
+    words = _words(_app(g, monkeypatch, OWNER))
+    for said in ("The problem", "Why it matters", "What to do"):
+        assert words.count(said) == 3
+    assert "choose <b>Personal</b> if it holds anything about a person" in words
+    assert "Choose <b>Approve</b> if it is right" in words
+    assert "choose <b>No value</b> if NA means nothing was filled in" in words
+
+
+def test_each_column_is_approved_edited_or_rejected_on_its_own(g, monkeypatch) -> None:
+    at = _app(g, monkeypatch, OWNER)
+    done = ("approved", "published")
+    _own(at, "Approve", "mdvis").click().run()
+    assert not at.exception, at.exception
+    assert _now(g, "mdvis")["status"] in done and "Approved: mdvis." in _words(at)
+    assert _now(g, "lfam")["status"] == _now(g, "idp")["status"] == "needs_owner"  # nothing else was decided
+    _button(at, "Undo").click().run()
+    assert _now(g, "mdvis")["status"] == "needs_owner"
+
+    _own(at, "Edit", "lfam").click().run()
+    next(x for x in at.text_input if x.label == "What is lfam called?").set_value("Family size")
+    next(x for x in at.text_area if x.label == "What does it hold?").set_value("Its logarithm")
+    at.run()
+    _button(at, "Save and approve").click().run()
+    assert not at.exception, at.exception
+    now = _now(g, "lfam")
+    assert (
+        now["status"] in done
+        and now["business_name"] == "Family size"
+        and now["description"] == "Its logarithm"
+    )
+    assert now["semantic_type"] == "other"  # nothing of the guess stays
+
+    _own(at, "Reject", "idp").click().run()
+    assert _button(at, "Reject it").disabled  # a reason first
+    next(x for x in at.text_input if x.label == "Why is the guess for idp wrong?").set_value("No idea").run()
+    _button(at, "Reject it").click().run()
+    assert not at.exception, at.exception
+    assert _now(g, "idp")["status"] == "rejected" and "Rejected: idp." in _words(at)
+    _button(at, "Undo").click().run()
+    assert _now(g, "idp")["status"] == "needs_owner"
+
+
+def test_each_column_is_personal_or_not_and_empty_or_not_on_its_own(g, monkeypatch) -> None:
+    at = _app(g, monkeypatch, OWNER)
+    _own(at, "Personal", "apellidos").click().run()
+    assert not at.exception, at.exception
+    assert _now(g, "apellidos")["pii"] == "likely" and "Marked as personal: apellidos." in _words(at)
+    assert q.HIDDEN_QUESTION in _now(g, "nota")["question_for_owner"]
+    _own(at, "Real value", "lg").click().run()
+    assert f"{OWNER} said NA is a real value here" in items.loads(_now(g, "lg")["evidence_json"])
+    assert _now(g, "dep_delay")["question_for_owner"]
+
+
+def test_a_guess_for_a_hidden_column_takes_the_personal_answer_first_on_its_own_row(g, monkeypatch) -> None:
+    _draft(g, "zper", unclear=True, hidden=True)
+    at = _app(g, monkeypatch, OWNER)
+    assert not [b for b in at.button if b.label == "Approve" and str(b.help).endswith("zper")]
+    _own(at, "Not personal", "zper").click().run()
+    assert not at.exception, at.exception
+    assert q.HIDDEN_QUESTION not in _now(g, "zper")["question_for_owner"]
+    _own(at, "Approve", "zper").click().run()
+    assert _now(g, "zper")["status"] in ("approved", "published")
+
+
+def test_a_question_that_is_closed_draws_none_of_its_buttons(g, monkeypatch) -> None:
+    at = _app(g, monkeypatch, OWNER, opened=False)
+    assert len(_folds(at)) == 3
+    assert {b.label for b in at.button} >= {"Personal", "Not personal"}
+    assert "Approve" not in {b.label for b in at.button}
+
+
+def test_a_long_question_shows_its_columns_a_part_at_a_time(g, monkeypatch) -> None:
+    for n in range(30):
+        _draft(g, f"q{n:02}x", unclear=True)
+    at = _app(g, monkeypatch, OWNER)
+    assert sum(b.label == "Approve" for b in at.button) == 25
+    _button(at, "Show 8 more of 8").click().run()
+    assert sum(b.label == "Approve" for b in at.button) == 33
+
+
+def test_only_an_engineer_can_send_a_question_on(g, monkeypatch) -> None:
+    g.store.update("gaia_column_meanings", {"assigned_to": ENGINEER}, {"asset_id": T, "is_current": True})
+    at = _app(g, monkeypatch, ENGINEER)
+    assert any(b.label == "Send" for b in at.button)
+    at = _app(g, monkeypatch, OWNER)
+    assert not any(b.label == "Send" for b in at.button)

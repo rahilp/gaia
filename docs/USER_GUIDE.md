@@ -64,12 +64,23 @@ all of these at once: add it and draft again. Gaia also asks whether a text such
 asks once, above the list on To review and Meanings: "What do 23 column names in pitching mean?", "Are 7 columns
 personal data?", "Does NA mean no value in 3 columns?". A column that is in several tables of a schema is asked
 about once too, with the tables listed ("Is playerID personal data? It is in 3 tables of baseball"), unless its
-name says nothing (`id`, `name`, `_c0`). Each question says why Gaia asks and what your answer is for, and shows
-every column with Gaia's guess and the values it saw, never the values of a column it hides. Pick the columns or
-tables your answer is for and answer. The others stay open, so you can answer some now and the rest later, or
-leave them with **I don't know**, which decides nothing and moves the question to the end of your list. Engineers
-and admins can also send a question on with **Ask someone else**. For names, mark the guesses that are right, or paste a list of what the names mean, one column a line
-(`mdvis: visits to a doctor`). Nothing is picked for you where a wrong answer would matter: no guess is marked
+name says nothing (`id`, `name`, `_c0`). Each question says what the problem is, why it matters and what to do,
+and shows every column with Gaia's guess and the values it saw, never the values of a column it hides.
+
+You decide each column on its own row: **Approve**, **Edit** or **Reject** for a guess, **Personal** or **Not
+personal**, **No value** or **Real value**. Edit opens the name and the description under the row and approves what
+you wrote. Reject asks for a reason. Approvals and rejections can be undone right away. To answer for several at once,
+pick the columns or tables below the list. For names you can also paste a list of what they mean, one column a line
+(`mdvis: visits to a doctor`). The columns you don't answer stay open, so you can do some now and the rest later,
+or leave them with **I don't know**, which decides nothing and moves the question to the end of your list.
+Engineers and admins can also send a question on with **Ask someone else**.
+
+Gaia checks each guess against the data. When a column's values are the ids of another table, a guess that says
+something else ("Distance") becomes "Link to airports", and the row says what the AI guessed first. When the values
+speak against a guess and Gaia can't tell what is right, the row says **Check this**: a yes or no guess for a column
+with 345 different values, or a table's own key described as something from another table.
+
+ Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
 can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
 the values. Every answer is saved as you give it and written to the audit log for each column. The line at the

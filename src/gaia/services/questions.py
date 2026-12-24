@@ -17,6 +17,7 @@ from gaia.domain.nested import parts_of
 from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.access import PermissionDenied
+from gaia.services.link_meanings import targets
 from gaia.services.review import ReviewService
 
 ITEM = "column_meaning"
@@ -69,18 +70,7 @@ def needed(store: StateStore) -> dict[tuple[str, str], str]:
 def points_to(store: StateStore) -> dict[tuple[str, str], str]:
     """(table, column) in lower case -> the other table whose key holds the same values, for one-column links.
     It is read from the data, so it can contradict a guess: a "flight number" whose values are airlines."""
-    if not store.table_exists("gaia_table_keys"):
-        return {}
-    out: dict[tuple[str, str], str] = {}
-    for k in store.select("gaia_table_keys", {"is_current": True, "kind": "foreign"}):
-        cols = items.loads(k.get("columns_json"), []) or []
-        checks = items.loads(k.get("checks_json"), {}) or {}
-        if k.get("status") in (Status.REJECTED.value, Status.RETIRED.value) or len(cols) != 1:
-            continue
-        if checks.get("problem") and not checks.get("joinable") and not checks.get("by_value"):
-            continue  # shown to people as a link that can't be used, and the values weren't found there
-        out[str(k["asset_id"]).lower(), str(cols[0]).lower()] = str(k.get("ref_asset") or "")
-    return out
+    return {col: to[0].asset for col, to in targets(store).items()}
 
 
 def progress(rows: Iterable[Mapping[str, Any]]) -> tuple[int, int]:

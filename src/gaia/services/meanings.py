@@ -24,7 +24,7 @@ from gaia.domain.questions import (
 )
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
-from gaia.domain.unfamiliar import nameless, readable, shares_a_word, unclear_name, words
+from gaia.domain.unfamiliar import misfit, nameless, readable, shares_a_word, unclear_name, words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
@@ -63,6 +63,7 @@ class InferStats:
     description_calls: int = 0  # kept apart from llm_calls, which counts column meaning calls
     keys_proposed: int = 0
     relationships_proposed: int = 0
+    links_followed: int = 0  # guesses replaced by what a link between tables shows
     second_opinions: int = 0  # drafts a second model checked (D-187)
     second_opinion_calls: int = 0
     second_disagreed: int = 0
@@ -590,6 +591,9 @@ def _proposal_row(
     if prof is not None and prof.blank_text_count:
         note, ask = blank_note(prof)
         evidence.append(note)
+    if prof is not None and (against := misfit(p.semantic_type.value, prof)):  # D-221
+        evidence.append(against)
+        confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     unit = p.unit or _unit_in(p.description)
     if not unit_shown(packet, col, unit):
         evidence.append(UNIT_NOTE.format(unit=unit))
@@ -710,6 +714,15 @@ def infer_meanings(
     except Exception as e:  # keys must not fail the meanings run
         log.exception("working out keys failed")
         stats.errors.append(f"keys: {e}")
+    try:
+        from gaia.services.link_meanings import follow_links
+
+        stats.links_followed = follow_links(
+            g.store, asset_ids
+        )  # a guess the links contradict gives way (D-221)
+    except Exception as e:
+        log.exception("comparing the drafts with the links failed")
+        stats.errors.append(f"links: {e}")
     _second_opinions(g, gateway, asset_ids, stats, run_id)
     return stats
 
