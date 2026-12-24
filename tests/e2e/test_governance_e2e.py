@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -225,6 +226,14 @@ def test_request_that_cannot_be_done_says_why(g) -> None:
     assert r["status"] == "rejected" and "no column nope" in r["review_note"]
 
 
+def _ran(g, at: str, stats: dict) -> None:
+    row = g.store.select("gaia_runs", {"job": "gaia-gov-scan"}, limit=1)[0]
+    g.store.insert(
+        "gaia_runs",
+        [{**row, "run_id": at, "started_at": at, "ended_at": at, "stats_json": json.dumps(stats)}],
+    )
+
+
 def _screen(name: str) -> None:
     from gaia.ui.screens import render
 
@@ -253,6 +262,10 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
     assert not find.done and "Check again" in str(find)
     job_scan(g)
     assert admin.steps("governance")[1].done and not unmasked(admin.governance()["scan"])
+    # the nightly run while the module was off checked nothing: the page keeps to the last real check (D-228)
+    before = admin.governance()["scan"]
+    _ran(g, "2099-01-01T00:00:00.000Z", {"skipped": "governance isn't installed"})
+    assert admin.governance()["scan"] == before and admin.steps("governance")[1].done
     r = _row(g, "mask", "C_EML")
     monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
     monkeypatch.setenv("GAIA_DATA_DIR", str(demo_data))
@@ -273,5 +286,16 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
             assert not at.error, (name, [e.value for e in at.error])
             if name == "Review item":
                 assert any("SET MASK" in c.value for c in at.code)
+        # a check that couldn't read a table says so on top, without a stack trace
+        why = "[UNRESOLVED_COLUMN] A column with name `x` cannot be resolved. SQLSTATE: 42703; JVM stacktrace: org"
+        _ran(g, "2099-01-02T00:00:00.000Z", {"tables": 0, "errors": [f"{CUST}: {why}"]})
+        at = AppTest.from_function(_screen, args=("Governance",), default_timeout=180)
+        at.session_state["wizard_governance"] = 1
+        at.run()
+        said = " ".join(m.value for m in at.markdown)
+        assert not at.exception and "couldn't check 1 table, so this page can't say yet" in said.replace(
+            "&#x27;", "'"
+        )
+        assert "cannot be resolved" in said and "stacktrace" not in said
     finally:
         screens._gaia.clear()

@@ -667,6 +667,7 @@ def _demo_page(kind: str) -> None:
             can_finish_setup=lambda: True,
             continue_demo_reset=lambda: "9",
             setup_done=lambda: False,
+            no_answer="",
             job_busy=lambda job: state == "running",
             setup_state=lambda: {"what": "reset", "state": state, "job": "gaia-demo-reset", "detail": "gone"},
         )

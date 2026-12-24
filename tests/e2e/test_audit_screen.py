@@ -141,8 +141,8 @@ def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path
     assert "Check the log now" in labels and "Archive now" in labels
     at.button(key="btn_gaia-core-audit-verify").click().run()
     assert screens._gaia().runtime.triggered[-1] == ("gaia-core-audit-verify", None)
-    accept = at.button(key="ack_go")
-    assert accept.disabled  # no reason yet
+    at.button(key="ack_go").click().run()  # no reason yet: it says so, and accepts nothing
+    assert any("Say why first" in w.value for w in at.warning) and not at.toast
     at.text_area(key="ack_reason").input("Deleted by a test; ticket 7").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
@@ -186,7 +186,7 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     assert [t.value for t in at.toast] == ["Accepted. 1 left to look at."] and not started()
     assert "found 2 problems" in says(at) and "1 is accepted since" in says(at)
 
-    assert at.text_area(key="ack_reason").value == "" and at.button(key="ack_go").disabled
+    assert at.text_area(key="ack_reason").value == ""
     at.text_area(key="ack_reason").input("The same bug").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception

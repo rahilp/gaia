@@ -156,12 +156,13 @@ class _Runner:
 
 def _catalog(**extra) -> dict[str, object]:
     key = {"s_": "crm", "t_": "MBR_MSTR"}
+    on = {"table_catalog": "main", "table_schema": "crm", "table_name": "MBR_MSTR"}
     return {
         ".tables ": [{**key, "table_type": "MANAGED", "table_owner": "ana"}],
         ".columns ": [{**key, "column_name": "EMAIL", "full_data_type": "string"}],
-        ".column_masks ": [
-            {**key, "column_name": "EMAIL", "mask_catalog": "main", "mask_schema": "policies",
-             "mask_name": "gaia_mask_x", "mask_col_usage": None}
+        ".column_masks": [
+            {**on, "column_name": "EMAIL", "mask_name": "main.policies.gaia_mask_x", "using_columns": ""},
+            {**on, "table_name": "OTHER", "column_name": "EMAIL", "mask_name": "a.b.c", "using_columns": ""},
         ],
         ".routines ": [{"routine_name": "gaia_mask_x", "routine_definition": "BODY"}],
         ".column_tags ": [{**key, "column_name": "EMAIL", "tag_name": "pii", "tag_value": "email"}],
@@ -177,8 +178,27 @@ def test_databricks_state_is_read_from_the_catalog() -> None:
     assert st.tags == {"email": {"pii": "email"}} and st.policies == []
 
 
+def test_masks_and_filters_under_the_documented_names() -> None:
+    """A workspace names the columns of these two views differently from the documentation; both are read."""
+    on = {"catalog_name": "main", "schema_name": "crm", "table_name": "MBR_MSTR"}
+    fn = {"mask_catalog": "main", "mask_schema": "policies", "mask_name": "gaia_mask_x"}
+    filtered = {"filter_catalog": "main", "filter_schema": "policies", "filter_name": "f"}
+    documented = {
+        ".column_masks": [{**on, **fn, "column_name": "EMAIL", "mask_col_usage": "REGION"}],
+        ".row_filters": [{**on, **filtered, "filter_col_usage": "REGION, `CITY`"}],
+    }
+    st = DatabricksGovernanceOps(_Runner(_catalog(**documented))).states([AssetRef.parse(T)])[0][T]
+    assert st.masks["email"].function == FN and st.masks["email"].using == "REGION"
+    assert st.row_filter and st.row_filter.function == "main.policies.f"
+    assert st.row_filter.columns == ["REGION", "CITY"]
+    on = {"table_catalog": "main", "table_schema": "crm", "table_name": "MBR_MSTR"}
+    real = {".row_filters": [{**on, "filter_name": "main.policies.f", "target_columns": "REGION,CITY"}]}
+    again = DatabricksGovernanceOps(_Runner(_catalog(**real))).states([AssetRef.parse(T)])[0][T]
+    assert again.row_filter == st.row_filter and again.masks["email"].using is None
+
+
 def test_unreadable_is_an_error_not_unprotected() -> None:
-    boom = _Runner(_catalog(**{".column_masks ": RuntimeError("no permission")}))
+    boom = _Runner(_catalog(**{".column_masks": RuntimeError("no permission")}))
     states, errors = DatabricksGovernanceOps(boom).states([AssetRef.parse(T)])
     assert not states and T in errors
     ops = DatabricksGovernanceOps(_Runner(_catalog(**{"abac_policy_definitions": RuntimeError("x")})))

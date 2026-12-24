@@ -165,6 +165,23 @@ def test_a_summary_starts_from_the_table_it_adds_up() -> None:
     assert driving_source(plain, cands) == "c.s.stores"
 
 
+def test_one_row_for_each_store_and_day_starts_from_the_tickets() -> None:
+    """The stores have a date too, the day each opened, and its name can fit better than the tickets' date."""
+    no, opened = _col("stores", "no", 30, 30), _col("stores", "open_dt", 12, 30)
+    store, day = _col("tickets", "store", 30, 6000), _col("tickets", "c_o_d", 90, 6000)
+    cands = {
+        "store_no": [Candidate(no, 0.9, {}), Candidate(store, 0.6, {})],
+        "day": [Candidate(opened, 0.6, {}), Candidate(day, 0.5, {})],
+        "total_sales": [Candidate(_col("tickets", "amt", 5000, 6000), 0.8, {})],
+        "store_name": [Candidate(_col("stores", "nm", 30, 30), 0.9, {})],
+    }
+    both = [KEY, {"name": "day", "type": "date", "business_key": True}]
+    summary = _project([*both, {"name": "total_sales", "type": "decimal(12,2)"}])
+    assert driving_source(summary, cands) == "c.s.tickets"
+    # nothing to add up: the stores with the day they opened
+    assert driving_source(_project([*both, {"name": "store_name", "type": "string"}]), cands) == "c.s.stores"
+
+
 def test_a_full_table_name_in_the_sql_becomes_its_alias_but_not_in_text() -> None:
     src = [_col("tickets", "store", 3, 9)]
     assert by_alias("SUM(c.s.tickets.amt)", src) == "SUM(tickets.amt)"

@@ -67,5 +67,4 @@ def test_times_shown_in_utc() -> None:
 
     assert screens._when("2026-12-18T11:03:27.123456+02:00") == "2026-12-18 09:03 UTC"
     assert screens._when("2026-12-18T11:03:27Z", suffix=False) == "2026-12-18 11:03"
-    assert screens._day("2026-12-18T23:30:00-02:00") == "2026-12-19 (UTC)"
     assert screens._when("not a time") == "not a time"

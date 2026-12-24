@@ -540,3 +540,14 @@ def test_last_run_prefers_the_run_that_is_going(monkeypatch) -> None:
     assert now is not None and (now["state"], now["detail"]) == ("failed", "why")
     runs.clear()
     assert DatabricksRuntime(w).last_run("gaia-core-setup") is None
+
+
+def test_a_paused_account_says_so_when_a_job_is_started() -> None:
+    def run_now(**_: object) -> None:
+        raise RuntimeError("Triggering new runs for organization 123 is currently disabled temporarily.")
+
+    jobs = SimpleNamespace(list=lambda name=None: [SimpleNamespace(job_id=7, settings=None)], run_now=run_now)
+    from gaia.adapters.databricks.runtime import JobsPaused
+
+    with pytest.raises(JobsPaused, match="isn't starting new jobs"):
+        DatabricksRuntime(SimpleNamespace(jobs=jobs)).trigger_job("gaia-dq-run")

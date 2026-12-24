@@ -39,6 +39,14 @@ def _table(asset_id: str) -> str:
     return quote_name(a.catalog, a.schema_, a.table)
 
 
+def _function(r: dict[str, Any], what: str) -> str:
+    """catalog.schema.function, from one full name or from its three parts."""
+    name = str(r[f"{what}_name"]).replace("`", "")
+    if name.count(".") < 2:
+        name = f"{r[f'{what}_catalog']}.{r[f'{what}_schema']}.{name}"
+    return name.lower()
+
+
 def _sees(groups: Any, exempt: Any) -> str:
     """True for a member of ``groups`` or one of GAIA's own principals; no group at all sees nothing."""
     parts = [f"is_account_group_member({string_literal(str(g))})" for g in groups or []]
@@ -215,29 +223,17 @@ class DatabricksGovernanceOps:
             if aid in out:
                 out[aid].columns[str(r["column_name"])] = str(r["full_data_type"])
         fns: set[str] = set()
-        for aid, r in rows(
-            "column_name, mask_catalog, mask_schema, mask_name, mask_col_usage",
-            "column_masks",
-            "schema_name",
-            "table_name",
-        ):
-            fn = f"{r['mask_catalog']}.{r['mask_schema']}.{r['mask_name']}".lower()
+        for aid, r in self._attached(info, "column_masks", only):
+            fn = _function(r, "mask")
             fns.add(fn)
             if aid in out:
-                out[aid].masks[str(r["column_name"]).lower()] = MaskState(
-                    function=fn, using=r.get("mask_col_usage")
-                )
-        for aid, r in rows(
-            "filter_catalog, filter_schema, filter_name, filter_col_usage",
-            "row_filters",
-            "schema_name",
-            "table_name",
-        ):
-            fn = f"{r['filter_catalog']}.{r['filter_schema']}.{r['filter_name']}".lower()
+                using = r.get("using_columns") or r.get("mask_col_usage")
+                out[aid].masks[str(r["column_name"]).lower()] = MaskState(function=fn, using=using or None)
+        for aid, r in self._attached(info, "row_filters", only):
+            fn = _function(r, "filter")
             fns.add(fn)
-            cols = [
-                c.strip().strip("`") for c in str(r.get("filter_col_usage") or "").split(",") if c.strip()
-            ]
+            on = str(r.get("target_columns") or r.get("filter_col_usage") or "")
+            cols = [c.strip().strip("`") for c in on.split(",") if c.strip()]
             if aid in out:
                 out[aid].row_filter = FilterState(function=fn, columns=cols)
         for aid, r in rows("column_name, tag_name, tag_value", "column_tags", "schema_name", "table_name"):
@@ -247,6 +243,20 @@ class DatabricksGovernanceOps:
                 )
         self._bodies(out, fns)
         self._policies(info, catalog, out)
+        return out
+
+    def _attached(
+        self, info: str, view: str, only: dict[tuple[str, str], AssetRef]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """The masks or filters on these tables. Databricks documents one set of column names for the two views
+        (``schema_name``, ``mask_catalog``) and workspaces have another (``table_schema``, one full
+        ``mask_name``), so all columns are read and either set is understood (D-228)."""
+        out = []
+        for raw in self.runner.query(f"SELECT * FROM {info}.{view}"):
+            r = {str(k).lower(): v for k, v in raw.items()}
+            schema = r["table_schema"] if "table_schema" in r else r["schema_name"]
+            if a := only.get((str(schema).lower(), str(r["table_name"]).lower())):
+                out.append((a.asset_id.lower(), r))
         return out
 
     def _bodies(self, states: dict[str, TableState], fns: set[str]) -> None:

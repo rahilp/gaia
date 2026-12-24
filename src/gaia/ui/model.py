@@ -31,7 +31,7 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
-from gaia.domain.scrub import has_code_literals, redact_code_literals, scrub_error
+from gaia.domain.scrub import has_code_literals, no_access, plain_error, redact_code_literals, scrub_error
 from gaia.domain.sensitivity import Verdict
 from gaia.services import access, access_log, items, job_state, module_setup, snapshot
 from gaia.services import settings as settings_svc
@@ -575,12 +575,19 @@ def remask_on_approvals(g: Gaia, item_type: str, rows: list[Row]) -> None:
             log.warning("couldn't mask a column after its approval: %s", scrub_error(e, 200))
 
 
+_TABLE_GONE = re.compile(r"(TABLE_OR_VIEW|SCHEMA)_NOT_FOUND|no such table", re.I)
+
+
 class PublishTrigger:
     """On Databricks the app has no rights on customer tables: approvals start the publish job, at most
-    once per ``min_interval_s`` (the job publishes everything pending; spec 8.10)."""
+    once per ``min_interval_s`` (the job publishes everything pending; spec 8.10).
 
-    def __init__(self, g: Gaia, min_interval_s: float = 20.0) -> None:
+    ``aside``: the page doesn't wait for it (D-228). Masking the profile, looking for a waiting run and starting
+    one took five of the twelve seconds an approval took, and the approval is already saved by then."""
+
+    def __init__(self, g: Gaia, min_interval_s: float = 20.0, *, aside: bool = False) -> None:
         self.g = g
+        self.aside = aside
         self.min_interval_s = min_interval_s
         self._last = 0.0
         self._lock = threading.Lock()
@@ -600,6 +607,18 @@ class PublishTrigger:
         """Items approved together (D-227): their tables are read once, and one run publishes them all."""
         if self.g.cfg.publish.mode != "auto_on_approve" or not rows:
             return
+        if self.aside:
+            snapshot.aside(lambda: self._quietly(lambda: self._publish(item_type, rows)), "gaia-publish")
+        else:
+            self._publish(item_type, rows)
+
+    def _quietly(self, do: Callable[[], None]) -> None:
+        try:
+            do()
+        except Exception as e:  # the next approval or the job's schedule publishes them
+            log.warning("couldn't start publishing: %s", scrub_error(e, 200))
+
+    def _publish(self, item_type: str, rows: list[Row]) -> None:
         remask_on_approvals(self.g, item_type, rows)
         with self._lock:
             wait = self.min_interval_s - (time.monotonic() - self._last) if self._last else 0.0
@@ -627,8 +646,17 @@ class PublishTrigger:
     def withdraw(self, item_type: str, row: Row) -> None:
         """Not skipped for being soon after another: the run an approval started a moment ago may already have
         read what is undone now. Skipped only when a run is still waiting to start, which reads it afresh."""
-        if self.g.cfg.publish.mode == "auto_on_approve" and not self._waiting():
-            self._start(PUBLISH_JOB, item_type, row)
+        if self.g.cfg.publish.mode != "auto_on_approve":
+            return
+
+        def go() -> None:
+            if not self._waiting():
+                self._start(PUBLISH_JOB, item_type, row)
+
+        if self.aside:
+            snapshot.aside(lambda: self._quietly(go), "gaia-withdraw")
+        else:
+            go()
 
     def _waiting(self) -> bool:
         """A publish run is already waiting to start (D-197). Sixty approvals in a few minutes used to start
@@ -666,7 +694,7 @@ class PublishTrigger:
 
 def on_approved_hook(g: Gaia) -> Any:
     if g.cfg.adapter == "databricks":
-        return PublishTrigger(g)
+        return PublishTrigger(g, aside=True)
     publish = auto_publish_hook(g)
 
     def hook(item_type: str, row: Row) -> None:
@@ -1003,6 +1031,8 @@ READ_ACTIONS = frozenset(
         "kpis_in_use",
         "kpi_tables",
         "last_run",
+        "last_finished",
+        "failing_rules",
         "last_stats",
         "release_ask",
         "in_catalog",
@@ -1139,6 +1169,7 @@ class AppModel:
     review: ReviewService = field(init=False)
     auth_method: str = ""  # how the actor was identified; set by the app on Databricks (D-110)
     session_id: str = ""
+    no_answer: str = field(default="", init=False)  # why Gaia's own tables can't be read, from setup_done
 
     def __post_init__(self) -> None:
         if not self.auth_method:
@@ -1290,6 +1321,7 @@ class AppModel:
         out["ai_budget_month"] = self.g.cfg.llm.max_tokens_per_month
         if "quality" in self.installed():
             out["open_incidents"] = len(s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"]}))
+            out["failing_rules"] = self.failing_rules()
             out["quality_trend"] = self.quality_trend()
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
         return out
@@ -2476,7 +2508,7 @@ class AppModel:
 
     def reject(self, item_type: str, item_id: str, reason: str) -> Row:
         if not reason.strip():
-            raise ValueError("a reason is required to reject")
+            raise ValueError("Say why it is wrong before you reject it.")
         row = self.review.reject(item_type, item_id, self.actor, reason=reason)
         self._redraft(item_type, row)
         if item_type == "table_key" and row.get("asset_id"):  # a meaning that rested on this link goes back
@@ -3238,6 +3270,13 @@ class AppModel:
             ),
             "incidents": s.select("gaia_dq_incidents", order_by="opened_at DESC"),
         }
+
+    def failing_rules(self) -> int:
+        """Rules that failed in the last check, whether or not a problem was opened for them."""
+        s = self.g.store
+        latest = s.select("gaia_dq_results", order_by="evaluated_at DESC", limit=1)
+        rows = s.select("gaia_dq_results", {"run_id": latest[0]["run_id"]}) if latest else []
+        return sum(1 for r in rows if not r["passed"] and not str(r["rule_id"]).startswith("stat:"))
 
     def set_incident(self, incident_id: str, status: str, reason: str | None = None) -> None:
         from gaia.services.quality.monitor import set_incident_status
@@ -4557,12 +4596,23 @@ class AppModel:
         rows = self.g.store.select("gaia_runs", {"job": job}, order_by="started_at DESC", limit=1)
         return rows[0] if rows else None
 
+    def last_finished(self, job: str) -> Row | None:
+        """The job's last run that did its work. One that found its module off, or setup unfinished, ends well
+        too, but it checked nothing: it only says why it was skipped (D-228)."""
+        rows = self.g.store.select(
+            "gaia_runs", {"job": job, "status": "succeeded"}, order_by="started_at DESC", limit=20
+        )
+
+        def skipped(r: Row) -> bool:
+            got = _loads(r.get("stats_json"), {})
+            return isinstance(got, dict) and isinstance(got.get("skipped"), str)
+
+        return next((r for r in rows if not skipped(r)), None)
+
     def last_stats(self, job: str) -> dict[str, Any]:
         """What the job's last finished run counted; empty when it never finished one."""
-        rows = self.g.store.select(
-            "gaia_runs", {"job": job, "status": "succeeded"}, order_by="started_at DESC", limit=1
-        )
-        got = _loads(rows[0].get("stats_json"), {}) if rows else {}
+        last = self.last_finished(job)
+        got = _loads(last.get("stats_json"), {}) if last else {}
         return got if isinstance(got, dict) else {}
 
     def in_catalog(self, item_type: str = "column_meaning") -> dict[str, list[Row]]:
@@ -4593,7 +4643,7 @@ class AppModel:
         """ "Checked today", or the day of the last run, as the reader's own day."""
         from gaia.ui.job_status import clock
 
-        run = self.last_run(job) or {}
+        run = self.last_finished(job) or self.last_run(job) or {}
         at = canonical_time(run.get("ended_at") or run.get("started_at"))
         try:
             return f"Checked {clock(datetime.fromisoformat(str(at))).split(',')[0]}" if at else "Checked"
@@ -4810,13 +4860,19 @@ class AppModel:
             going = {r["state"] for r in job_state.active(self.g) or [] if r["job"] == job}
             return "Running" if "running" in going else "Queued" if going else "Not run yet"
 
+        def none_yet(job: str) -> str:
+            """Under a review step without drafts: there may be some in a minute."""
+            on = not_yet(job)
+            return "Nothing to review yet" if on == "Not run yet" else "Drafts are on their way"
+
         def ran(job: str) -> bool:
             r = self.last_run(job)
-            return bool(r and r["status"] == "succeeded")
+            return bool(r and r["status"] == "succeeded" and self.last_finished(job))
 
         if module == "core":
             assets = len(s.select("gaia_assets", {"in_scope": True}))
             c = self.item_counts("column_meaning")
+            stuck = min(len(self.in_catalog()["failed"]), c["approved"]) if c["approved"] else 0
             drift = (
                 len(s.select("gaia_drift_events", {"status": "open"}))
                 if s.table_exists("gaia_drift_events")
@@ -4843,13 +4899,15 @@ class AppModel:
                     c["total"] > 0 and c["waiting"] == 0,
                     f"{c['waiting']:,} waiting, {c['approved'] + c['published']:,} approved"
                     if c["total"]
-                    else "Nothing to review yet",
+                    else none_yet("gaia-core-discover"),
                 ),
                 Step(
                     "publish",
                     "Publish to the catalog",
                     c["published"] > 0 and c["approved"] == 0,
-                    f"{c['published']} published, {c['approved']} ready",
+                    f"{c['published']} published"
+                    + (f", {c['approved'] - stuck} ready" if c["approved"] > stuck else "")
+                    + (f", {stuck} couldn't publish" if stuck else ""),
                 ),
                 Step(
                     "sync",
@@ -4879,7 +4937,7 @@ class AppModel:
                     c["total"] > 0 and c["waiting"] == 0,
                     f"{c['waiting']:,} waiting, {c['approved'] + c['published']:,} approved"
                     if c["total"]
-                    else "Nothing to review yet",
+                    else none_yet("gaia-dq-draft"),
                 ),
                 Step(
                     "run",
@@ -4927,7 +4985,7 @@ class AppModel:
                     "review",
                     "Review mappings",
                     mp["total"] > 0 and waiting == 0,
-                    f"{waiting} waiting" if mp["total"] else "Nothing to review yet",
+                    f"{waiting} waiting" if mp["total"] else none_yet("gaia-map-propose"),
                 ),
                 Step(
                     "code",
@@ -4987,7 +5045,7 @@ class AppModel:
                     "review",
                     "Review code",
                     bool(pls) and waiting == 0 and art["approved"] + art["published"] > 0,
-                    f"{waiting} waiting" if pls else "Nothing to review yet",
+                    f"{waiting} waiting" if pls else none_yet("gaia-pipe-draft"),
                 ),
                 Step(
                     "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} tested"
@@ -5087,13 +5145,8 @@ class AppModel:
         return governance.controls(self.g)
 
     def _last_scan(self) -> dict[str, Any] | None:
-        last = self.g.store.select(
-            "gaia_runs",
-            {"job": "gaia-gov-scan", "status": "succeeded"},
-            order_by="started_at DESC",
-            limit=1,
-        )
-        return _loads(last[0].get("stats_json"), {}) if last else None
+        last = self.last_finished("gaia-gov-scan")
+        return _loads(last.get("stats_json"), {}) if last else None
 
     def governance(self) -> dict[str, Any]:
         """Everything the Governance page shows: controls by stage and the last check's numbers."""
@@ -5200,10 +5253,15 @@ class AppModel:
             raise self._deny(action, "admin", "only admins see and change settings")
 
     def setup_done(self) -> bool:
-        """Core setup has run: Gaia's own tables exist."""
+        """Core setup has run: Gaia's own tables exist. False too when Databricks doesn't answer, and then
+        ``no_answer`` says so: a stopped warehouse must not read as a Gaia that was never set up (D-228)."""
+        self.no_answer = ""
         try:
             rows = self.g.store.select("gaia_install") if self.g.store.table_exists("gaia_install") else []
-        except Exception:
+        except Exception as e:
+            if not _TABLE_GONE.search(str(e)):  # gone between the two reads: a reset is replacing the tables
+                self.no_answer = no_access(e) or plain_error(e) or type(e).__name__
+                log.warning("couldn't read Gaia's own tables: %s", scrub_error(e, 300))
             return False
         if not rows:
             return False
@@ -5215,11 +5273,16 @@ class AppModel:
         table list it holds from before."""
         seen = self.g.extras.get("installed_at")
         self.g.extras["installed_at"] = since
-        if seen in (None, since):
+        unread = self.g.extras.pop(
+            "settings_unread", None
+        )  # the app started while they couldn't be read (D-228)
+        if seen in (None, since) and not unread:
             return
         if callable(forget := getattr(self.g.store, "forget_tables", None)):
             forget()
-        self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
+        again: list[str] = []
+        self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store, again)
+        self.g.extras["settings_unread"] = again
 
     def settings(self) -> dict[str, Any]:
         self._admin("settings")
@@ -5901,6 +5964,10 @@ class AppModel:
             raise self._deny("finish_setup", "admin", "only a Gaia admin can finish setup", "module", "core")
         if self.setup_done():
             raise ValueError("Gaia is already set up; updates are in Settings → Updates")
+        if self.no_answer:
+            raise ValueError(
+                "Databricks doesn't answer, so Gaia can't tell whether it is set up. Try again later."
+            )
         now = self.setup_state()
         if now["what"] == "reset":  # two jobs making the same tables get in each other's way
             raise ValueError("The demo is being reset. Gaia makes its tables again by itself.")

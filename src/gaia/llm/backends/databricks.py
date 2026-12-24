@@ -6,8 +6,13 @@ authenticated client, so the job's or app's own identity is used and no key is s
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import queue
+import threading
 import time
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from gaia.llm.backends.base import ChatResult, estimate_tokens
@@ -16,6 +21,32 @@ log = logging.getLogger(__name__)
 
 RETRY_STATUS = ("429", "503", "504", "REQUEST_LIMIT_EXCEEDED", "TEMPORARILY_UNAVAILABLE")
 EMBED_BATCH = 64
+
+
+# Embeddings only help rank: every caller carries on without them, so a job doesn't wait out the SDK's own five
+# minutes of retries for an endpoint that doesn't answer (D-228).
+EMBED_WAIT_S = 60.0
+
+
+def _within(seconds: float, call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """The call's answer, or ``TimeoutError``. The call itself can't be stopped, so it is left behind."""
+    got: queue.Queue[tuple[bool, Any]] = queue.Queue()
+    ctx = contextvars.copy_context()
+
+    def run() -> None:
+        try:
+            got.put((True, ctx.run(call)))
+        except Exception as e:
+            got.put((False, e))
+
+    threading.Thread(target=run, daemon=True, name="gaia-embed").start()
+    try:
+        ok, value = got.get(timeout=seconds)
+    except queue.Empty:
+        raise TimeoutError(f"no answer in {seconds:.0f} seconds") from None
+    if not ok:
+        raise value
+    return dict(value)
 
 
 class DatabricksBackend:
@@ -115,7 +146,7 @@ class DatabricksBackend:
         out: list[list[float]] = []
         for start in range(0, len(texts), EMBED_BATCH):
             batch = texts[start : start + EMBED_BATCH]
-            res = self._invoke(self.embed_endpoint, {"input": batch})
+            res = _within(EMBED_WAIT_S, partial(self._invoke, self.embed_endpoint, {"input": batch}))
             data = sorted(res.get("data") or [], key=lambda d: int(d.get("index", 0)))
             if len(data) != len(batch):
                 raise RuntimeError(

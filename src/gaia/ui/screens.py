@@ -32,7 +32,7 @@ from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
 from gaia.services.semantics.brief import without_ids
-from gaia.ui import asks, brand, desk, first_reads, redraw, shell
+from gaia.ui import asks, brand, desk, first_reads, need, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
@@ -302,12 +302,6 @@ def _near(v: Any) -> str:
 
     t = _utc(v)
     return clock(pd.Timestamp(t).to_pydatetime()) if t else ""
-
-
-def _day(v: Any) -> str:
-    """A time as ``2026-12-18 (UTC)``."""
-    t = _utc(v)
-    return f"{t[:10]} (UTC)" if t else str(v or "")
 
 
 def _trend(series: dict[str, list[tuple[str, float | None]]], height: int = 240) -> None:
@@ -864,9 +858,10 @@ def _home_totals(c: dict[str, Any]) -> None:
         ),
     ]
     if "open_incidents" in c:
-        cells.insert(
-            2, ("Data quality", f"{problems:,}", f"problem{'' if problems == 1 else 's'} to look at", "")
-        )
+        failing = int(c.get("failing_rules") or 0)
+        n, word = (failing, "rule") if failing and not problems else (problems, "problem")
+        what = "failing" if word == "rule" else "to look at"
+        cells.insert(2, ("Data quality", f"{n:,}", f"{word}{'' if n == 1 else 's'} {what}", ""))
     st.html(
         f'<div class="home-totals" style="grid-template-columns:repeat({len(cells)},minmax(0,1fr))">'
         + "".join(
@@ -1015,6 +1010,7 @@ def _home_numbers(c: dict[str, Any]) -> None:
 JOB_TITLES = {
     **{j.job: j.label for j in RUNNABLE_JOBS},
     "gaia-core-setup": "Set up Core",
+    "gaia-core-schedules": "Apply the schedules",
     "gaia-core-profile": "Profile tables",
     "gaia-quality-setup": "Set up Data quality",
     "gaia-mapping-setup": "Set up Mapping",
@@ -1754,10 +1750,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 def _retire(m: Any, item_type: str, item_id: str) -> None:
     st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
     reason = st.text_input("Why", key=f"ret_{item_id}")
-    if (
-        st.button("Retire", disabled=not reason.strip())
-        and _guard(m.retire_item, item_type, item_id, reason) is not None
-    ):
+    if need.button("Retire", needs=reason) and _guard(m.retire_item, item_type, item_id, reason) is not None:
         _run().clear()
         st.rerun()
 
@@ -2325,7 +2318,7 @@ def _decide(
             with st.popover("Withdraw it", width="stretch"):
                 why = st.text_input("Why?", key=f"wd_{item_id}")
                 if (
-                    st.button("Withdraw", key=f"wdb_{item_id}", disabled=not why.strip())
+                    need.button("Withdraw", key=f"wdb_{item_id}", needs=why)
                     and _guard(m.reject, item_type, item_id, why) is not None
                 ):
                     st.rerun()
@@ -2396,8 +2389,11 @@ def _decide(
             ):
                 _after_decision(m, item_type, item_id, _approved_words(res, True))
     with a.popover("Reject"):
-        reason = st.text_input("Reason (required)", key="reason")
-        if st.button("Reject item") and _guard(m.reject, item_type, item_id, reason) is not None:
+        reason = st.text_input("Why is it wrong?", key="reason")
+        if (
+            need.button("Reject item", needs=reason)
+            and _guard(m.reject, item_type, item_id, reason) is not None
+        ):
             _after_decision(m, item_type, item_id, "Rejected.")
     _ask_someone(m, d2, item_type, item_id, row, own, note)
 
@@ -2731,7 +2727,7 @@ RULE_ORIGIN = {
 def _rule_halves(r: dict[str, Any]) -> str:
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
-            return f"✅ {label} approved by {who} ({_day(when)})"
+            return f"✅ {label} approved by {who} on {_when(when)}"
         return f"⏳ {label}: waiting for {waiting}"
 
     return "  \n".join(
@@ -2997,9 +2993,9 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     st.rerun()
         if decides and waiting:
             with bar.popover("Dismiss", icon=":material/close:"):
-                reason = st.text_input("Why (required)", key=f"desc_why_{aid}")
+                reason = st.text_input("Why is it wrong?", key=f"desc_why_{aid}")
                 if (
-                    st.button("Dismiss the draft", key=f"desc_no_{aid}")
+                    need.button("Dismiss the draft", key=f"desc_no_{aid}", needs=reason)
                     and _guard(m.reject, "table_description", aid, reason) is not None
                 ):
                     st.rerun()
@@ -3101,7 +3097,7 @@ NP_KEYS = (
 def _clear_project_form(*, blank: bool = False) -> None:
     if blank:
         redraw.forget(k for k in NP_KEYS if k != "np_rows")
-    for k in NP_KEYS:
+    for k in (*NP_KEYS, "np_kept"):
         st.session_state.pop(k, None)
     st.session_state["np_grid"] = st.session_state.get("np_grid", 0) + 1
 
@@ -3848,7 +3844,9 @@ def _review_list(
                     st.rerun()
                 with act.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
-                    if st.button("Reject", key=f"{key}_no_{iid}") and _guard(m.reject, t, iid, reason):
+                    if need.button("Reject", key=f"{key}_no_{iid}", needs=reason) and _guard(
+                        m.reject, t, iid, reason
+                    ):
                         _remember_rejected(key, r)
                         st.rerun()
                 if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
@@ -4123,7 +4121,7 @@ def _incident_action(m: AppModel, row: Any, inc: dict[str, Any], status: str, ke
     with row.popover(INCIDENT_ACTION[status]):
         why = st.text_input("Why?", key=f"{key}_why", placeholder="What fixed it, or why it isn't a problem")
         return bool(
-            st.button(INCIDENT_ACTION[status], key=key, disabled=not why.strip())
+            need.button(INCIDENT_ACTION[status], key=key, needs=why)
             and _guard(m.set_incident, inc["incident_id"], status, why) is not None
         )
 
@@ -4462,9 +4460,7 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         )
         if mine:
             why = st.text_input("Why withdraw it", key="reason")
-            if st.button("Withdraw", disabled=not why.strip()) and _guard(
-                m.reject, "gov_control", item_id, why
-            ):
+            if need.button("Withdraw", needs=why) and _guard(m.reject, "gov_control", item_id, why):
                 _run().clear()
                 st.rerun()
         return
@@ -4477,10 +4473,8 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         _run().clear()
         st.rerun()
     with a.popover("Reject"):
-        reason = st.text_input("Reason (required)", key="reason")
-        if st.button("Reject it", disabled=not reason.strip()) and _guard(
-            m.reject, "gov_control", item_id, reason
-        ):
+        reason = st.text_input("Why is it wrong?", key="reason")
+        if need.button("Reject it", needs=reason) and _guard(m.reject, "gov_control", item_id, reason):
             _run().clear()
             st.rerun()
     st.caption("Gaia reads the table again first. If it changed since, this comes back to you instead.")
@@ -4515,7 +4509,7 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
     st.caption("Someone with the security role approves this too.")
     why = st.text_input("Why", key=f"gv_why_{item_id}")
     fn = m.propose_control_removal if removable else m.propose_control_again
-    if st.button(verb, disabled=not why.strip()) and _guard(fn, item_id, why) is not None:
+    if need.button(verb, needs=why) and _guard(fn, item_id, why) is not None:
         _run().clear()
         st.rerun()
 
@@ -4608,7 +4602,7 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
             else:
                 values["value"] = c[1].text_input(f"Value of {cfg.policy_tag_key}", key="gv_tval")
         why = st.text_input("Why", key="gv_reason", help="The approver reads this.")
-        if st.button("Send for approval", type="primary", key="gv_send", disabled=not why.strip()):
+        if need.button("Send for approval", type="primary", key="gv_send", needs=why):
             out = _guard(m.propose_control, kind, asset, values, why)
             if out is not None:
                 _run().clear()
@@ -4765,7 +4759,7 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
             )
             reason = st.text_input("Why", key=f"wd_{kid}")
             if (
-                st.button("Remove KPI", key=f"wdb_{kid}", disabled=not reason.strip())
+                need.button("Remove KPI", key=f"wdb_{kid}", needs=reason)
                 and _guard(m.withdraw_kpi, kid, reason) is not None
             ):
                 _run().clear()

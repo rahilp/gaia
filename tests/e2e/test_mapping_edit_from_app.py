@@ -55,6 +55,8 @@ def test_a_column_the_source_lacks_is_refused_and_old_checks_go(m: AppModel) -> 
     with pytest.raises(ValueError, match="NO_SUCH_COL"):
         m.approve("mapping", mid, edits={"transform_expr": "upper(cust_hdr.NO_SUCH_COL)"})
     assert items.get_current(store, "mapping", mid)["status"] == row["status"], "nothing was saved"
+    with pytest.raises(ValueError, match="turns many rows into one"):
+        m.approve("mapping", mid, edits={"transform_expr": "max(cust_hdr.CUST_NO)"})
     for typed in ('["gaia_demo.erp2.cust_hdr.NOPE"]', "nonsense"):
         with pytest.raises(ValueError, match="come from the SQL"):
             m.approve("mapping", mid, edits={"source_refs_json": typed})

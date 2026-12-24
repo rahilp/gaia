@@ -6,6 +6,7 @@ comments on in-scope schemas: built from ``SHOW GRANTS`` output when it is given
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -14,6 +15,17 @@ from gaia.domain.config import GaiaConfig
 
 # Privileges that let someone change comments or tags on a table in a schema.
 WRITE_PRIVILEGES = ("MODIFY", "ALL PRIVILEGES", "MANAGE")
+
+
+_OUR_NOTES = re.compile(r"(?:, | ?\()(?:DECISIONS )?(?:D-\d+|spec \d+(?:\.\d+)*)(?=\)|$)\)?", re.M)
+
+
+def plain(script: str) -> str:
+    """The script without references to Gaia's own design notes, which a customer's admin doesn't have."""
+    return "\n".join(
+        _OUR_NOTES.sub(lambda m: ")" if m[0].startswith(",") else "", x) if x.lstrip().startswith("--") else x
+        for x in script.split("\n")
+    )
 
 
 def _principal(p: str) -> str:
@@ -196,7 +208,7 @@ def grant_script(
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
     lines += ["", *quarantine_section(cfg, quarantine)]
     lines += governance_section(cfg, principal)
-    return "\n".join(lines) + "\n"
+    return plain("\n".join(lines) + "\n")
 
 
 def _viewer_group(cfg: GaiaConfig) -> str:

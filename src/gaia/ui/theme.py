@@ -282,6 +282,7 @@ CSS = f"""
       overflow: hidden; opacity: 0; cursor: pointer; }}
   [class*="st-key-wizgo_"]:has(button:hover) .gaia-ws {{ background: rgba(255,255,255,.55); }}
   [class*="st-key-wizgo_"]:has(button:focus-visible) .gaia-ws {{ outline: 3px solid {FOCUS}; outline-offset: -1px; }}
+  @media (max-width: 1200px) {{ .gaia-ws {{ min-height: 82px !important; padding: 11px 10px !important; }} }}
   .gaia-ws {{ display: flex; gap: 10px; align-items: flex-start; border-radius: 9px; padding: 11px 14px; min-height: 61px; }}
   .gaia-ws.current {{ background: #fff; box-shadow: 0 1px 3px rgba(23,20,42,.14); }}
   .gaia-ws > div:last-child {{ min-width: 0; }}
@@ -289,10 +290,9 @@ CSS = f"""
       font-weight: 600; font-size: 12px; color: {MUTED}; }}
   .gaia-ws.done .gaia-wn {{ background: {OK_BG}; color: {OK}; }}
   .gaia-ws.current .gaia-wn {{ background: {GRADIENT}; color: #fff; }}
-  .gaia-wt {{ font-weight: 500; color: {INK}; font-size: 13px; line-height: 1.45; white-space: nowrap; overflow: hidden;
-      text-overflow: ellipsis; }}
+  .gaia-wt {{ font-weight: 500; color: {INK}; font-size: 13px; line-height: 1.45; overflow-wrap: break-word; }}
   .gaia-ws.current .gaia-wt {{ font-weight: 600; }}
-  .gaia-wd {{ color: {MUTED}; font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .gaia-wd {{ color: {MUTED}; font-size: 12px; line-height: 1.5; overflow-wrap: break-word; }}
   .gaia-stepno {{ color: {MUTED}; font-weight: 500; font-size: 13px; }}
   .match-brief {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px 28px; padding: 14px 16px; border-radius: 10px; background: {SELECTED}; }}
   .match-brief span {{ font-size: 13px; font-weight: 600; color: {MUTED}; }}

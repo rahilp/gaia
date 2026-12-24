@@ -10,6 +10,7 @@ import pytest
 from gaia.domain import Actor
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.jobs.quality import job_draft, job_run
+from gaia.services import snapshot
 from gaia.ui.model import AppModel, PublishTrigger, on_approved_hook
 from gaia.ui.session import databricks_actor
 
@@ -110,10 +111,11 @@ def test_asset_quality_settings_roles(demo) -> None:
     assert not any(r["principal"] == "new@x.example" for r in admin.settings()["roles"])
 
 
-def test_databricks_hook_triggers_publish_job_once(demo) -> None:
+def test_databricks_hook_triggers_publish_job_once(demo, monkeypatch) -> None:
     demo.cfg.adapter = "databricks"
     hook = on_approved_hook(demo)
-    assert isinstance(hook, PublishTrigger)
+    assert isinstance(hook, PublishTrigger) and hook.aside
+    monkeypatch.setattr(snapshot, "aside", lambda run, name: run())  # beside the page (D-228); here in turn
     hook("column_meaning", {})
     hook("column_meaning", {})  # debounced
     assert demo.runtime.triggered == [("gaia-core-publish", None)]
@@ -397,3 +399,65 @@ def test_home_tells_admins_about_a_pending_update(demo, tmp_path, monkeypatch, c
     assert not at.exception, at.exception
     assert any("Settings → Updates" in i.value for i in at.info)
     screens._gaia.clear()
+
+
+def test_a_stopped_warehouse_is_not_a_first_setup(demo, monkeypatch) -> None:
+    """Live, the app offered "Finish setup" on a workspace full of decisions (D-228)."""
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    monkeypatch.setattr(screens, "_gaia", lambda: demo)
+    monkeypatch.setattr(screens, "_actor", lambda g: admin.actor)
+    store = demo.store
+    admin = AppModel(demo, Actor(name=demo.admin_principal()))
+    assert admin.setup_done() and not admin.no_answer
+
+    def refuse(*_: object, **__: object) -> None:
+        raise RuntimeError("The request could not be processed by the warehouse.")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(store, "table_exists", refuse)
+        assert not admin.setup_done() and "could not be processed by the warehouse" in admin.no_answer
+        with pytest.raises(ValueError, match="doesn't answer"):
+            admin.finish_setup()
+        at = AppTest.from_function(_main, default_timeout=60)
+        at.run()
+        assert not at.exception, at.exception
+        page = " ".join(x.value for x in at.markdown)
+        assert "reach its data right now" in page and "Finish setting up" not in page
+        assert [b.key for b in at.button] == ["entry_retry"]
+    assert admin.setup_done() and not admin.no_answer
+
+
+def test_settings_an_app_could_not_read_when_it_started_are_read_later(demo) -> None:
+    """The app starts while the warehouse is stopped: what admins saved must count once it answers (D-228)."""
+    from gaia.services import settings as svc
+
+    admin = AppModel(demo, Actor(name=demo.admin_principal()))
+    file_cfg = demo.cfg.model_copy(deep=True)
+    hours = file_cfg.quality.default_freshness_hours + 7
+    admin.save_settings("quality", {"default_freshness_hours": hours}, "slower loads")
+    real, unread = demo.store, []
+
+    class Down:
+        def __getattr__(self, name: str) -> object:
+            raise RuntimeError("The request could not be processed by the warehouse.")
+
+    demo.cfg = svc.effective(file_cfg, Down(), unread)
+    assert unread and demo.cfg.quality.default_freshness_hours != hours
+    demo.store = real
+    demo.extras.update({"file_cfg": file_cfg, "settings_unread": unread})
+    demo.extras.pop("installed_at", None)
+    assert admin.setup_done()
+    assert demo.cfg.quality.default_freshness_hours == hours and not demo.extras["settings_unread"]
+
+
+def test_a_table_gone_between_two_reads_is_a_reset(demo, monkeypatch) -> None:
+    admin = AppModel(demo, Actor(name=demo.admin_principal()))
+
+    def gone(*_: object, **__: object) -> None:
+        raise RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] The table or view `gaia_install` cannot be found.")
+
+    monkeypatch.setattr(demo.store, "select", gone)
+    assert not admin.setup_done() and not admin.no_answer

@@ -115,3 +115,39 @@ def test_a_list_in_a_source_can_be_chosen_for_the_rows(app_env) -> None:
     box.select_index(0).run()
     assert not at.exception, at.exception
     assert at.session_state["np_list"] == f"{TABLE}.calls"
+
+
+def _either() -> None:
+    import streamlit as st
+
+    from gaia.ui.screens import render
+
+    render(st.session_state.get("which", "Mapping workbench"))
+
+
+@pytest.mark.spark
+def test_a_new_table_keeps_what_was_typed_while_another_page_is_open(app_env) -> None:
+    """Drafting its columns takes a while and says you can leave: what you typed is there when you come back."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_either, default_timeout=180)
+    at.session_state["act_as"] = "data-engineers@crunchyfit.example"
+    at.session_state["np_open"] = True
+    at.session_state["wizard_mapping"] = 0
+    at.run()
+    assert not at.exception, at.exception
+    at.text_input(key="np_name").input("Sales by store")
+    at.text_input(key="np_target").input("daily_store_sales")
+    at.text_input(key="np_desc").input("One store on one day")
+    at.multiselect(key="np_sources").select(TABLE)
+    at.run()
+    at.session_state["which"] = "Review queue"
+    at.run()
+    assert not at.exception and "np_name" not in at.session_state
+    at.session_state["which"] = "Mapping workbench"
+    at.run()
+    assert not at.exception, at.exception
+    assert at.text_input(key="np_name").value == "Sales by store"
+    assert at.text_input(key="np_target").value == "daily_store_sales"
+    assert at.text_input(key="np_desc").value == "One store on one day"
+    assert at.multiselect(key="np_sources").value == [TABLE]

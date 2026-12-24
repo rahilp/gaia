@@ -11,7 +11,7 @@ import streamlit as st
 
 from gaia.domain.config import is_group
 from gaia.services import items, job_state
-from gaia.ui import asks, connect, desk, job_status, redraw
+from gaia.ui import asks, connect, desk, job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -121,12 +121,13 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         if clear != (cfg.clear_groups or gov["sees_values"]):
             new["clear_groups"] = clear
         changed = {k: v for k, v in new.items() if v != getattr(cfg, k)}
-        if st.button(
+        if need.button(
             "Save",
             type="primary",
             key="gw_save",
             width="stretch",
-            disabled=not note.strip() or not (added or gone or changed),
+            disabled=not (added or gone or changed),
+            needs=note,
         ) and _save_who(m, added, gone, changed, note):
             st.toast("Saved.", icon=":material/check_circle:")
             redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
@@ -230,6 +231,15 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
         ):
             st.session_state["wizard_governance"] = 0
             st.rerun()
+    # "0 to decide" after a check that couldn't read the tables would read as all is well too (D-228)
+    if errors := scan.get("errors"):
+        n, read = len(errors), int(scan.get("tables") or 0)
+        strip(
+            "unread",
+            f"Gaia couldn't check {_count(n, 'table')}"
+            + (f" and checked {read:,}. " if read else ", so this page can't say yet what is exposed. ")
+            + "The reason is below, under Couldn't check.",
+        )
     left, right = job_and_numbers()
     with left:
         who = ", ".join(gov["approvers"])
@@ -273,9 +283,14 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
         with st.expander(f"Left as they are ({sum(skipped.values())})"):
             for why, n in skipped.items():
                 st.markdown(f"- {e(str(why))} ({n})")
-    if errors := scan.get("errors"):
+    if errors:
+        reasons: dict[str, list[str]] = {}
+        for x in errors:
+            table, _, said = str(x).partition(": ")
+            reasons.setdefault(ui._err(said) if said else "", []).append(ui._short(table))
         with st.expander(f"Couldn't check ({len(errors)})"):
-            st.code("\n".join(errors), language=None, wrap_lines=True)
+            for said, names in reasons.items():
+                text(f"<b>{e(', '.join(names))}</b>: {e(said)}" if said else e(", ".join(names)))
 
 
 BACK = {
@@ -390,7 +405,7 @@ def _outside(m: AppModel, r: dict[str, Any]) -> None:
                 meta("Gaia stops keeping this in place.")
                 why = st.text_input("Why", key=f"out_why_{cid}")
                 if (
-                    st.button("Accept it", key=f"out_no_{cid}", disabled=not why.strip())
+                    need.button("Accept it", key=f"out_no_{cid}", needs=why)
                     and ui._guard(m.reject, "gov_control", cid, why) is not None
                 ):
                     ui._run().clear()
@@ -692,7 +707,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 with st.popover("Reject"):
                     why = st.text_input("Why", key=f"pexp_why_{xid}")
                     if (
-                        st.button("Reject it", key=f"pexp_no_{xid}", disabled=not why.strip())
+                        need.button("Reject it", key=f"pexp_no_{xid}", needs=why)
                         and ui._guard(m.reject, "pipeline_expectation", xid, why) is not None
                     ):
                         refresh()
@@ -839,7 +854,7 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     with st.popover("Reject", width="stretch"):
         why = st.text_input("What is wrong", key=f"preason_{pid}")
         if (
-            st.button("Reject it", key=f"preject_{pid}", disabled=not why.strip())
+            need.button("Reject it", key=f"preject_{pid}", needs=why)
             and ui._guard(m.reject, "pipeline_artifact", aid, why) is not None
         ):
             ui._run().clear()
@@ -1292,9 +1307,15 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     )
     note = st.text_input("Why", key=f"fr_note_{pid}")
     losing = sorted(set(pick) & locked)
-    ready = bool(pick and note.strip())
     row = st.container(horizontal=True)
-    if m.can_run_jobs() and row.button("Rebuild", key=f"fr_run_{pid}", type="primary", disabled=not ready):
+    if m.can_run_jobs() and need.button(
+        "Rebuild",
+        key=f"fr_run_{pid}",
+        type="primary",
+        needs=pick and note.strip(),
+        say="Pick the tables and say why.",
+        on=row,
+    ):
         ui._run().clear()
         ui._pipe_request(
             m,
@@ -1306,10 +1327,11 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     if (
         losing
         and m.can_approve_history_loss()
-        and row.button(
+        and need.button(
             f"Accept losing history in {_count(len(losing), 'table')}",
             key=f"fr_owner_{pid}",
-            disabled=not note.strip(),
+            needs=note,
+            on=row,
         )
     ):
         try:

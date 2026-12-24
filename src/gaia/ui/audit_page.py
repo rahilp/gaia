@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.services.audit_view import AUTH_LABELS
-from gaia.ui import job_status, redraw
+from gaia.ui import job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
 from gaia.ui.steps import lines, meta, title
@@ -793,7 +793,7 @@ def _accept(m: AppModel, found: list[Row]) -> None:
             if len(found) == 1
             else "Once the last one is accepted, Gaia checks the whole log again by itself."
         )
-        if st.button("Accept finding", type="primary", key="ack_go", disabled=not reason.strip()):
+        if need.button("Accept finding", type="primary", key="ack_go", needs=reason):
             try:
                 with st.spinner("Making sure it's still there, then saving. This can take a minute…"):
                     left = m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)["left"]
