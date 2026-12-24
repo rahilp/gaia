@@ -142,6 +142,18 @@ def test_a_run_from_before_the_first_record_is_not_missing(g) -> None:
     assert [f.subject for f in res.findings] == ["quality_scan:902"]
 
 
+def test_deleting_the_oldest_run_record_doesnt_hide_the_run(g) -> None:
+    """The audit log opened before both runs, so the one whose record is gone is still reported."""
+    now = items.now() + timedelta(hours=12)
+    _run(g, "r2", "901", hours_ago=-3)
+    runs = [("900", items.now() + timedelta(hours=1)), ("901", items.now() + timedelta(hours=3))]
+    g.extras["runner"] = Runner(
+        [("runSucceeded", [{"run_id": r, "job_id": "102", "at": t} for r, t in runs])]
+    )
+    res = platform_audit.check(g, now=now)
+    assert [f.subject for f in res.findings] == ["quality_scan:900"]
+
+
 def test_run_record_missing_on_platform(g) -> None:
     _run(g, "r1", "900")
     _run(g, "r2", "903", hours_ago=0.5)  # too young to be in the system tables
