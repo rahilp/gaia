@@ -114,7 +114,7 @@ def seen() -> list[str]:
 
 
 @pytest.fixture()
-def g(cfg, world, seen):
+def g(cfg, world, seen, tmp_path):
     from gaia.factory import build_local
 
     cfg = cfg.model_copy(
@@ -140,7 +140,7 @@ def g(cfg, world, seen):
         return _answer(PLANS[ctx["thing"]])
 
     backend = FakeBackend(responders={**DEFAULT_RESPONDERS, "match_things": things, "match_plan": plan})
-    g = dataclasses.replace(build_local(cfg, world), llm_backend=backend)
+    g = dataclasses.replace(build_local(cfg, world, tmp_path / "state.db"), llm_backend=backend)
     job_setup(g, "core")
     job_discover(g)
     job_profile(g)
@@ -362,3 +362,90 @@ def test_a_person_adds_what_gaia_missed(g):
     assert s["row"]["name"] == "Suppliers" and s["checks"]["groups"]["across"] == 2
     job_match(g, force=True)  # a look at everything keeps what the person added
     assert {x["row"]["name"] for x in m.matches()["sets"]} == {"Suppliers", "Parts"}
+
+
+def _match_page() -> None:
+    from gaia.ui.screens import render
+
+    render("Match records")
+
+
+@pytest.fixture()
+def page(g, world, tmp_path, monkeypatch):
+    """The page of the one set of rules Gaia drafts, as an admin sees it."""
+    import yaml
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    config = tmp_path / "gaia.yaml"
+    config.write_text(yaml.safe_dump(g.cfg.model_dump(mode="json", by_alias=True)))
+    monkeypatch.setenv("GAIA_CONFIG", str(config))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(world))
+    monkeypatch.setenv("GAIA_STATE", str(tmp_path / "state.db"))
+    screens._gaia.clear()
+    job_match(g)
+    at = AppTest.from_function(_match_page, default_timeout=300)
+    at.session_state["match_set"] = AppModel(g, ADMIN).matches()["sets"][0]["row"]["set_id"]
+    at.session_state["act_as"] = g.admin_principal()
+    yield at.run()
+    screens._gaia.clear()
+
+
+def _main(at) -> list[str]:
+    """The buttons that stand out: there is never more than one thing to do."""
+    assert not at.exception, at.exception
+    return [b.label for b in at.button if b.proto.type == "primary"]
+
+
+def _says(at) -> str:
+    return " ".join(x.value for x in at.markdown)
+
+
+def test_the_page_asks_for_one_thing_at_a_time(g, page):
+    # The rules first: what is wrong, what to decide, and one button. The pairs are another step's question.
+    assert _main(page) == ["Approve the rules"]
+    assert not {"Same", "Different"} & {b.label for b in page.button}
+    assert "Werk and ERP each keep their own records of Parts" in _says(page)
+    assert "The issue" in _says(page) and "What you decide" in _says(page)
+
+    next(b for b in page.button if b.label == "Approve the rules").click().run()
+    # Then the pair. Its values are hidden until someone says they aren't personal, so that comes first, and
+    # neither answer is suggested.
+    assert _main(page) == ["Say if Description in Werk is personal"]
+    assert {"Same", "Different"} <= {b.label for b in page.button}
+    assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
+    assert ">Hidden<" in _says(page) and "Aaaa" not in _says(page)
+
+    m = AppModel(g, ADMIN)
+    sid = page.session_state["match_set"]
+    (p,) = m.match_pairs(sid, "open")
+    for c in m.match_pair_values(sid, p["pair_id"])["unsure"]:
+        m.approve("column_meaning", c["meaning_id"], edits={"pii": "none"})
+    page.run()
+    assert _main(page) == [] and "Schraube M8 verzinkt" in _says(page)
+
+    # With nothing left to answer it moves on to the table, and says so while it isn't there
+    next(b for b in page.button if b.label == "Same").click().run()
+    assert "Gaia is writing the matches" in _says(page)
+    assert "are in one table only" not in _says(page)
+    job_match(g, target=sid)
+    page.run()
+    assert _main(page) == ["Combine them into one table"] and "Your matches are ready" in _says(page)
+
+
+def test_the_page_asks_nothing_of_someone_who_may_not_decide(page):
+    page.session_state["act_as"] = "crm-stewards@crunchyfit.example"  # owns other tables
+    page.run()
+    assert _main(page) == [] and "What you decide" not in _says(page)
+    assert "Someone with the owner or engineer role on all of these tables decides" in _says(page)
+
+
+def test_the_page_says_why_rules_cannot_be_approved(g, page):
+    sid = page.session_state["match_set"]
+    row = items.get_current(g.store, "match_set", sid)
+    checks = json.loads(row["checks_json"]) | {"problems": ["These rules join 900 records into one."]}
+    g.store.update("gaia_match_sets", {"checks_json": json.dumps(checks)}, {"set_id": sid})
+    page.run()
+    assert "Approve the rules" not in _main(page)
+    assert "These rules need a change" in _says(page) and "join 900 records into one" in _says(page)

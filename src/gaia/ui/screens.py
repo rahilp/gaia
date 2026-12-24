@@ -449,9 +449,17 @@ def _try(fn: Any, *args: Any) -> bool:
     return True
 
 
-def _open_item(item_type: str, item_id: str) -> None:
+def _open_item(item_type: str, item_id: str, back: tuple[str, str] | None = None) -> None:
+    """``back``: (page, its button's words) for a decision another page needs. That page opens again after it."""
     st.session_state["item"] = (item_type, item_id)
+    st.session_state["item_back"] = (item_id, *back) if back else None
     st.switch_page(_pages()["Review item"])
+
+
+def _item_back(item_id: str) -> tuple[str, str] | None:
+    """Where this item was opened from, when its decision is one step of something else."""
+    back = st.session_state.get("item_back")
+    return (back[1], back[2]) if back and back[0] == item_id and back[1] in _pages() else None
 
 
 def _open_picker(
@@ -1755,7 +1763,12 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         unsafe_allow_html=True,
         width="content",
     )
-    if not ro and (nxt := m.next_waiting(item_type, item_id)) and right.button("Next item", key="item_next"):
+    if back := _item_back(item_id):
+        if right.button(back[1], key="item_back_go", icon=":material/arrow_back:"):
+            st.switch_page(_pages()[back[0]])
+    elif (
+        not ro and (nxt := m.next_waiting(item_type, item_id)) and right.button("Next item", key="item_next")
+    ):
         st.session_state["item"] = nxt
         st.rerun()
     if item_type == "gov_control":
@@ -2001,6 +2014,9 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     nxt = m.next_waiting(item_type, item_id)
     _run().clear()
     st.toast(msg, icon=":material/check_circle:")
+    if back := _item_back(item_id):
+        st.session_state.pop("item", None)
+        st.switch_page(_pages()[back[0]])
     if nxt:
         st.session_state["item"] = nxt
         st.rerun()
@@ -3575,9 +3591,11 @@ def _wizard(
     *,
     right: Any = None,
     open_: frozenset[str] = frozenset(),
+    moves: bool = True,
 ) -> None:
     """The steps in one slim bar, each a button, and the open one below it. ``right``: where "Next" goes, the
-    end of the page's title. ``open_``: steps that draw their own panels; the others get one (D-176)."""
+    end of the page's title. ``open_``: steps that draw their own panels; the others get one (D-176).
+    ``moves``: whether there is a Back button too, for a page that has one of its own."""
     _just_started()
     key = f"wizard_{module}"
     first_open = next((i for i, s in enumerate(steps) if not s.done), len(steps) - 1)
@@ -3611,7 +3629,7 @@ def _wizard(
                     )
     step = steps[idx]
     _crumb(step.title)
-    if idx > 0:
+    if idx > 0 and moves:
         (right or st).button("Back", key=f"{key}_back", on_click=go, args=(idx - 1,), type="tertiary")
     if right is not None and idx < len(steps) - 1:
         right.button(f"Next: {steps[idx + 1].title}", key=f"{key}_fwd", on_click=go, args=(idx + 1,))

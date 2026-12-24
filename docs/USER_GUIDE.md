@@ -529,27 +529,31 @@ What the things are depends on your business. Gaia reads it from your tables, in
 1. **Gaia looks.** Once your tables are described, it lists what they track and which systems have it. For each
    thing in more than one place it drafts rules and tries them on your data. **Look now** does this again. When only
    one system has something, or both already use the same IDs, Gaia says that there is nothing to match.
-2. **Your team decides the rules.** Each rule says when two records are the same, for example "the part number is the
-   same". **Same** joins records without asking. **Ask a person** only suggests them: similar names never join records
-   by themselves. Gaia shows how many records a rule joins and how many of those agree on something else too, and
-   leaves out a rule whose records differ in everything else. That catches two systems that both count from 1. When
-   nothing else in the tables can confirm a rule, it only asks, and Gaia puts the question to an owner. Only long
-   codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
+Open one of them and the page takes you through three steps, one at a time. Each says what the issue is, what you
+decide, and has at most one main button.
+
+2. **Step 1, approve the rules.** Each rule says when two records are the same, for example "If the part number is the
+   same, Gaia matches them". Other rules only ask: similar names never match records by themselves. Below them you see
+   how many records there are, how many match a record in another table and how many match nothing, and an example of
+   two records the rules match. Gaia leaves out a rule whose records differ in everything else. That catches two
+   systems that both count from 1. When nothing else in the tables can confirm a rule, the page says so and asks you
+   the question. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
    Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
    that to tell two records apart. Then they have to be spelled the same.
-   **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can
-   approve it. An owner or engineer of every table in the rules approves.
-3. **People decide the unclear ones.** Gaia shows two records side by side and you answer **Same** or **Different**.
-   Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Joined by
-   the rules** shows the least convincing matches first, so you can take a wrong one apart. Personal
-   data stays masked. When Gaia only can't tell whether a column is personal, it hides the values and links to the
-   column's meaning: choose **Not personal** there and approve it, and they show.
-4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
-   `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
-   on `source_key` to use it. Your own tables never change.
-
-**Combine them into one table** starts a mapping with the matched tables and the table of matches already chosen, so
-one row per customer, supplier or product is a few steps away.
+   **Change the rules** opens a form for all of it. Gaia checks a change on your data before anyone can approve it. An
+   owner or engineer of every table in the rules approves. Approved rules can be changed later, or stopped with **Stop
+   using these rules**.
+3. **Step 2, answer unclear pairs.** Gaia shows two records side by side, says what agrees and what differs, and you
+   answer **Same** or **Different**. Your answer counts more than a rule, and is kept when the table is updated. You can
+   answer before or after the rules are approved. A pair nobody answers stays separate. **Look at other pairs** shows
+   what the rules matched, the least convincing ones first, so you can separate a wrong one, and what people answered,
+   so you can take an answer back.
+   Personal data says **Hidden**. Gaia also hides a column when it can't tell whether it is personal. Then the first
+   thing to do is to say so: the button opens that column, and you come back to the pair after your decision.
+4. **Step 3, use the matches.** Gaia writes a table with one row per record: the system, the table, the record's own key
+   and a `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next.
+   **Combine them into one table** starts a mapping with your tables and the matches. **For your data team** says how
+   to query it: join on `source_key`. Your own tables never change.
 
 After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
 keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.

@@ -7,7 +7,7 @@ from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain.matching import MatchPlan
-from gaia.domain.sensitivity import name_category
+from gaia.domain.sensitivity import is_sensitive_value, name_category
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import mask_value
@@ -40,6 +40,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
     out = verdicts(row, pair)
     shown: dict[str, list[tuple[str, bool]]] = {}
     keys: list[str] = []
+    covers: list[bool] = []
     for side in SIDES:
         s = _source(plan, str(pair[f"{side}_asset"]))
         if s is None:
@@ -59,7 +60,12 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
         def text(v: Any, hide: bool) -> str:
             return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
 
+        def covered(v: Any, hide: bool) -> bool:
+            """Whether ``text`` hides this value: by its column, or by what it looks like itself."""
+            return g.cfg.privacy.mask_pii and (hide or is_sensitive_value(str(v)))
+
         shown[side] = [(c, hidden([c])) for c in s.key]
+        covers.append(any(covered(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
         keys.append(" / ".join(text(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
         for j, f in enumerate(plan.fields):
             cols = f.columns.get(s.asset) or []
@@ -67,8 +73,12 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
             contact = f.kind in ("email", "phone")
             found = [text(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")]
             out["fields"][j][side] = found
+            # the page says that a value is hidden instead of showing its shape, which reads like a value
+            out["fields"][j].setdefault("hidden", {})[side] = any(
+                covered(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")
+            )
             if contact or hidden(cols):
                 out["fields"][j]["masked"] = True
             shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
         out[f"{side}_rows"] = n
-    return {**out, "keys": keys, "shown": shown}
+    return {**out, "keys": keys, "keys_hidden": covers, "shown": shown}

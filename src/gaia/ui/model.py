@@ -1637,6 +1637,8 @@ class AppModel:
         got = show.values(self.g, row, pair, hide)
         got["unsure"] = [
             {
+                "asset": asset,
+                "name": column,
                 "column": f"{asset.split('.', 1)[-1]}.{column}",
                 "meaning_id": (sens._meaning(asset, column) or {}).get("meaning_id"),
             }
@@ -4367,7 +4369,23 @@ class AppModel:
             rows = self._asking_me(rows)
         own = {"business_rule": "Business rules", "match_set": "Match records"}
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
-        return {"Review queue": len(rows), **by}
+        by["Match records"] += self._sets_with_pairs()
+        return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
+
+    def _sets_with_pairs(self) -> int:
+        """Approved matches that still have unclear pairs this person may answer; Home has a line for each."""
+        from gaia.services.matching import sets
+
+        if not sets.installed(self.g):
+            return 0
+        asking = {str(r["set_id"]) for r in self.g.store.select(sets.PAIRS, {"status": sets.OPEN})}
+        return sum(
+            1
+            for row in (sets.current(self.g) if asking else [])
+            if str(row["set_id"]) in asking
+            and row["status"] in DONE
+            and sets.may_decide(self.review, self.actor, [x.asset for x in sets.plan_of(row).sources])
+        )
 
     def search_index(self) -> list[Any]:
         """Names the search in the top bar can find. An auditor sees the audit log only."""
