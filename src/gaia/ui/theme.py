@@ -287,6 +287,16 @@ CSS = f"""
   .gaia-ws.current .gaia-wt {{ font-weight: 600; }}
   .gaia-wd {{ color: {MUTED}; font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .gaia-stepno {{ color: {MUTED}; font-weight: 500; font-size: 13px; }}
+  .match-brief {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px 28px; padding: 14px 16px; border-radius: 10px; background: {SELECTED}; }}
+  .match-brief span {{ font-size: 13px; font-weight: 600; color: {MUTED}; }}
+  .match-sum {{ font-size: 13px; font-weight: 600; color: {INK}; }}
+  .st-key-panel_match_rules .sumrows {{ max-width: 520px; }}
+  .match-brief p {{ margin: 2px 0 0; font-size: 14px; line-height: 1.55; color: {INK}; }}
+  [class*="st-key-panel_match_"] .panel-text {{ max-width: 90ch; text-wrap: pretty; }}
+  @container page (max-width: 700px) {{
+    .match-brief {{ grid-template-columns: 1fr; }}
+    [class*="st-key-panel_match_"] .gt :is(th, td) {{ padding: 10px 7px !important; }}
+  }}
   .gaia-steptitle {{ font-size: 16px; font-weight: 600; color: {INK}; }}
   .gaia-why {{ color: {MUTED}; font-size: 14px; line-height: 1.55; max-width: 76ch; }}
   .gaia-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); background: #fff;

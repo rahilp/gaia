@@ -669,7 +669,7 @@ class _Planner:
                 f"{len(waiting)} set{'' if len(waiting) == 1 else 's'} of rules waiting" if waiting else "Gaia tries every rule on your data first",
                 "Owners and engineers",
                 (ENGINEER, OWNER),
-                Action("Match records", "Review the rules", one),
+                Action("Match records", "Review the rules", {**one, "match_step": 0}),
                 needs=[] if sets else ["Find what your systems have in common"],
             ),
             PlanStep(
@@ -679,7 +679,7 @@ class _Planner:
                 f"{unclear} pair{'' if unclear == 1 else 's'} for someone who knows them" if unclear else "Nothing unclear",
                 "Owners and engineers",
                 (ENGINEER, OWNER),
-                Action("Match records", "Decide", one),
+                Action("Match records", "Decide", {**one, "match_step": 1}),
             ),
             PlanStep(
                 "match_use",
@@ -687,7 +687,7 @@ class _Planner:
                 "done" if used else "ready" if written else "optional" if none else "needs",
                 "A mapping uses the matches" if used else "A mapping can use the matches as a source",
                 "Engineers",
-                action=Action("Match records", "Combine them", one),
+                action=Action("Match records", "Combine them", {**one, "match_step": 2}),
                 needs=[] if written else ["Agree when two records are the same"],
             ),
         ]  # fmt: skip

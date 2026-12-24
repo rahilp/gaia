@@ -114,7 +114,7 @@ def seen() -> list[str]:
 
 
 @pytest.fixture()
-def g(cfg, world, seen):
+def g(cfg, world, seen, tmp_path):
     from gaia.factory import build_local
 
     cfg = cfg.model_copy(
@@ -140,7 +140,7 @@ def g(cfg, world, seen):
         return _answer(PLANS[ctx["thing"]])
 
     backend = FakeBackend(responders={**DEFAULT_RESPONDERS, "match_things": things, "match_plan": plan})
-    g = dataclasses.replace(build_local(cfg, world), llm_backend=backend)
+    g = dataclasses.replace(build_local(cfg, world, tmp_path / "state.db"), llm_backend=backend)
     job_setup(g, "core")
     job_discover(g)
     job_profile(g)
@@ -177,7 +177,7 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert s["checks"]["groups"]["across"] == 2 and s["open"] == 1
     assert not g.engine.table_exists(AssetRef.parse(target))
     todo = m.needs_you(m.command())
-    assert any((t["ctx"] or {}).get("match_set") == sid for t in todo), todo
+    assert any((t["ctx"] or {}).get("match_set") == sid and t["ctx"]["match_step"] == 0 for t in todo), todo
 
     m.approve("match_set", sid)
     job_match(g, target=sid)
@@ -362,3 +362,133 @@ def test_a_person_adds_what_gaia_missed(g):
     assert s["row"]["name"] == "Suppliers" and s["checks"]["groups"]["across"] == 2
     job_match(g, force=True)  # a look at everything keeps what the person added
     assert {x["row"]["name"] for x in m.matches()["sets"]} == {"Suppliers", "Parts"}
+
+
+def _match_page() -> None:
+    from gaia.ui.screens import render
+
+    render("Match records")
+
+
+@pytest.fixture()
+def page(g, world, tmp_path, monkeypatch):
+    """The page of the one set of rules Gaia drafts, as an admin sees it."""
+    import yaml
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    config = tmp_path / "gaia.yaml"
+    config.write_text(yaml.safe_dump(g.cfg.model_dump(mode="json", by_alias=True)))
+    monkeypatch.setenv("GAIA_CONFIG", str(config))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(world))
+    monkeypatch.setenv("GAIA_STATE", str(tmp_path / "state.db"))
+    screens._gaia.clear()
+    job_match(g)
+    at = AppTest.from_function(_match_page, default_timeout=300)
+    at.session_state["match_set"] = AppModel(g, ADMIN).matches()["sets"][0]["row"]["set_id"]
+    at.session_state["act_as"] = g.admin_principal()
+    yield at.run()
+    screens._gaia.clear()
+
+
+def _main(at) -> list[str]:
+    """The buttons that stand out: there is never more than one thing to do."""
+    assert not at.exception, at.exception
+    return [b.label for b in at.button if b.proto.type == "primary"]
+
+
+def _says(at) -> str:
+    return " ".join(x.value for x in at.markdown)
+
+
+def test_the_page_asks_for_one_thing_at_a_time(g, page):
+    # The rules first: what is wrong, what to decide, and one button. The pairs are another step's question.
+    assert _main(page) == ["Approve the rules"]
+    assert not {"Same", "Different"} & {b.label for b in page.button}
+    assert "Werk and ERP each keep their own records of Parts" in _says(page)
+    assert "The issue" in _says(page) and "What you decide" in _says(page)
+
+    next(b for b in page.button if b.label == "Approve the rules").click().run()
+    # Then the pair. Neither answer is suggested, and saying whether a hidden column is personal is optional.
+    assert _main(page) == [] and "Look both records up in your systems" in _says(page)
+    assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
+    assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
+    assert ">Hidden<" in _says(page) and "Aaaa" not in _says(page)
+
+    m = AppModel(g, ADMIN)
+    sid = page.session_state["match_set"]
+    (p,) = m.match_pairs(sid, "open")
+    for c in m.match_pair_values(sid, p["pair_id"])["unsure"]:
+        m.approve("column_meaning", c["meaning_id"], edits={"pii": "none"})
+    page.run()
+    assert _main(page) == [] and "Schraube M8 verzinkt" in _says(page)
+
+    # With nothing left to answer it moves on to the table, and says so while it isn't there
+    next(b for b in page.button if b.label == "Same").click().run()
+    assert "Gaia is writing the matches" in _says(page)
+    assert "are in one table only" not in _says(page)
+    job_match(g, target=sid)
+    page.run()
+    assert _main(page) == ["Combine them into one table"] and "Your matches are ready" in _says(page)
+
+
+def test_the_page_asks_nothing_of_someone_who_may_not_decide(page):
+    page.session_state["act_as"] = "crm-stewards@crunchyfit.example"  # owns other tables
+    page.run()
+    assert _main(page) == [] and "What you decide" not in _says(page)
+    assert "Someone with the owner or engineer role on all of these tables decides" in _says(page)
+
+
+def test_the_page_says_why_rules_cannot_be_approved(g, page):
+    sid = page.session_state["match_set"]
+    row = items.get_current(g.store, "match_set", sid)
+    checks = json.loads(row["checks_json"]) | {"problems": ["These rules join 900 records into one."]}
+    g.store.update("gaia_match_sets", {"checks_json": json.dumps(checks)}, {"set_id": sid})
+    page.run()
+    assert "Approve the rules" not in _main(page)
+    assert "These rules need a change" in _says(page) and "join 900 records into one" in _says(page)
+
+
+def test_a_long_record_id_is_shown_unless_it_is_an_email(g, monkeypatch):
+    """Nobody can look a record up by "Hidden", and many systems number their records like 1234567890."""
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    sid = m.matches()["sets"][0]["row"]["set_id"]
+    (p,) = m.match_pairs(sid, "open")
+    real, key = g.engine.sql, "1234567890"
+
+    def sql(q, *a, **k):
+        return [{**r, "k0": key} if "k0" in r else r for r in real(q, *a, **k)]
+
+    monkeypatch.setattr(g.engine, "sql", sql)
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert key in shown["keys"] and shown["keys_hidden"].count(True) < 2
+    key = "info@tb.example"
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert shown["keys_hidden"] == [True, True] and key not in str(shown)
+
+
+def test_a_button_elsewhere_opens_the_step_it_names(g, page):
+    sid = page.session_state["match_set"]
+    page.session_state[f"wizard_match_{sid}"] = 2
+    page.run()
+    assert "Nothing to use yet" in _says(page)
+    page.session_state["_handoff"] = {
+        "screen": "Match records",
+        "kw": {"match_set": sid, "match_step": 1, "quiet": True},
+    }
+    page.run()
+    assert "Are these two records the same thing?" in _says(page)
+
+
+def test_other_pairs_are_read_only_when_someone_looks(g, page):
+    sid = page.session_state["match_set"]
+    page.session_state[f"wizard_match_{sid}"] = 1
+
+    (p,) = sets.pairs(g, sid, "open")
+    before = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
+    page.run()
+    after = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
+    assert after - before == {p["pair_id"]} and "Look at other pairs" in [x.label for x in page.expander]
+    assert "Which pairs" not in [x.label for x in page.segmented_control]
