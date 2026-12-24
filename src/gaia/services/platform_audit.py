@@ -274,6 +274,8 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
         rid = str(r.get("run_id") or "")
         if not rid or rid in have or rid in flagged or _ts(r.get("at")) >= settled:
             continue
+        if _ts(r.get("at")) < first:  # earlier that day: Gaia, or the demo reset, hadn't started this log yet
+            continue
         flagged.add(rid)
         job = jobs.get(str(r.get("job_id")), str(r.get("job_id")))
         failed = str(r.get("action") or "runSucceeded") == "runFailed"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -126,6 +126,20 @@ def test_platform_run_with_no_record(g) -> None:
     )
     res = platform_audit.check(g)
     assert [(f.kind, f.subject) for f in res.findings] == [("platform_run_unrecorded", "quality_scan:901")]
+
+
+def test_a_run_from_before_the_first_record_is_not_missing(g) -> None:
+    """The demo reset clears the records. The runs earlier that day failed the check every night after it."""
+    now = datetime(2026, 12, 24, 5, 30, tzinfo=UTC)
+    first = datetime(2026, 12, 23, 10, 52, tzinfo=UTC)
+    g.store.insert("gaia_runs", [{"run_id": "r1", "module": "quality", "job": "quality_scan", "status": "succeeded",
+                                  "started_at": first, "ended_at": first, "platform_run_id": "900"}])  # fmt: skip
+    runs = [("900", first), ("901", first - timedelta(minutes=34)), ("902", first + timedelta(minutes=5))]
+    g.extras["runner"] = Runner(
+        [("runSucceeded", [{"run_id": r, "job_id": "102", "at": t} for r, t in runs])]
+    )
+    res = platform_audit.check(g, now=now)
+    assert [f.subject for f in res.findings] == ["quality_scan:902"]
 
 
 def test_run_record_missing_on_platform(g) -> None:
