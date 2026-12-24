@@ -163,6 +163,28 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
     billing_origin_product = 'PREDICTIVE_OPTIMIZATION'`. A display name proves nothing: anyone can give a
     service principal that name. (The query is from Databricks' documentation and was not run on the test
     workspace.)
+- **Where the run comparison starts (D-223).** `platform_run_unrecorded` compares Databricks' list of job runs
+  with GAIA's run records from where those records begin: the first run record or the first audit row,
+  whichever is earlier. A run Databricks ended before that has no record to be compared with. It isn't a
+  finding, and all such runs are counted in one notice, `platform_runs_before_records` (Audit → Is the log
+  intact? → Notices from the last check), which stays for as long as the check still reads those days
+  (`audit.platform_lookback_days`). What to do:
+  - *The notice after a first install:* expected when the setup job failed before it worked; the notice names
+    the jobs.
+  - *The notice after a demo reset:* expected, and it says "The demo was started over". A reset clears GAIA's
+    records and stops its other jobs, so the comparison starts where the reset closed. The check takes a
+    reset's word only on evidence: its closing row in the audit log must name a run record of
+    `gaia-demo-reset` that succeeded, Databricks' own audit log must list that run as succeeded, and GAIA's
+    schema must be marked dev. If one of these is missing, the comparison starts at the first record as
+    usual, and a job that failed or was stopped during the reset is a finding to look at and accept. The
+    start is never later than the time Databricks gives for the end of the reset's run. And GAIA's records
+    must begin with that reset: if any run record or audit row is more than four hours older than the end of
+    the reset's run, nothing was cleared, and the reset doesn't count.
+  - *The notice on an install nobody set up again:* GAIA's own tables were replaced, or its oldest records
+    removed. The notice gives the time the records now begin and when the earlier runs ended. Look in
+    `system.access.audit` for who dropped or created GAIA's tables then (`service_name = 'unityCatalog'`,
+    `action_name IN ('deleteTable', 'createTable')`), and compare the log with the seal anchor and the
+    archive if they are kept outside GAIA's schema (`audit.anchor_path`, `audit.audit_schema`).
 - **Stuck runs.** A run still running after `audit.run_timeout_hours` is listed as a notice; cancel it on the
   Jobs screen (only that run is cancelled).
 - **Roles.** Grant and revoke need a reason; who held which role when is in `gaia_role_history` (D-115).

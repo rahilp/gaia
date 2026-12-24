@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from slice2_fakes import FakeDatabricksRuntime, gaia
 
+from gaia.demo import reset
 from gaia.jobs.core import job_audit_verify, job_setup
 from gaia.services import audit_chain, items, platform_audit
 
@@ -152,6 +153,181 @@ def test_deleting_the_oldest_run_record_doesnt_hide_the_run(g) -> None:
     )
     res = platform_audit.check(g, now=now)
     assert [f.subject for f in res.findings] == ["quality_scan:900"]
+
+
+# ---- where the comparison starts (D-223) ------------------------------------------------------------
+
+DEV = ("DESCRIBE SCHEMA EXTENDED", [{"database_description_value": "((gaia.env,dev), (gaia.reset,done))"}])
+RESET_JOB = "109"
+
+
+def _a_reset(g: Any, monkeypatch: Any, *, run: str = "reset-1", job: str = reset.JOB, status: str = "succeeded",
+             outcome: str = "done", names: str | None = None) -> Any:  # fmt: skip
+    """A demo reset as it stands in GAIA's records ten minutes from now: its run record (Databricks run 700) and
+    the row that closes it. Returns when it closed."""
+    closed = items.now() + timedelta(minutes=10)
+    g.runtime.gaia_jobs = lambda: {"102": "quality_scan", RESET_JOB: reset.JOB}
+    g.store.insert("gaia_runs", [{"run_id": run, "module": "demo", "job": job, "status": status,
+                                  "started_at": closed - timedelta(minutes=8), "ended_at": closed,
+                                  "platform_run_id": "700"}])  # fmt: skip
+    _closes(g, monkeypatch, closed, names or run, outcome)
+    return closed
+
+
+def _closes(g: Any, monkeypatch: Any, at: Any, run: str = "reset-1", outcome: str = "done") -> None:
+    """The row a reset writes when it is done, dated ``at`` and naming that run."""
+    from gaia.domain import audit_context as ac
+
+    with monkeypatch.context() as m, ac.bind(run_id=run):
+        m.setattr(items, "now", lambda: at)
+        items.audit(g.store, actor=GAIA_SP, actor_type="service", entity_type=reset.ENTITY,
+                    entity_id=reset.ENTITY_ID, action=reset.CLOSED, outcome=outcome,
+                    after={"old_audit_rows": 12})  # fmt: skip
+
+
+def _around(closed: Any, reset_run: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """What Databricks lists: a run from before GAIA's records, one the reset stopped, the reset's own run, and
+    one that ran afterwards. Only the reset's has a run record."""
+    return [
+        {"run_id": "800", "job_id": "102", "action": "runSucceeded", "at": closed - timedelta(hours=3)},
+        {"run_id": "801", "job_id": "102", "action": "runFailed", "at": closed - timedelta(minutes=2)},
+        {"run_id": "700", "job_id": RESET_JOB, "action": "runSucceeded", "at": closed + timedelta(seconds=15),
+         **(reset_run or {})},
+        {"run_id": "802", "job_id": "102", "action": "runSucceeded", "at": closed + timedelta(minutes=30)},
+    ]  # fmt: skip
+
+
+def test_after_a_demo_reset_the_comparison_starts_where_the_reset_closed(g, monkeypatch) -> None:
+    """Found on the live workspace: a setup run that failed while the demo was being reset stayed a problem
+    someone had to accept, and so would every job a reset stops (Databricks logs runFailed for a cancel)."""
+    closed = _a_reset(g, monkeypatch)
+    g.extras["runner"] = Runner([("runSucceeded", _around(closed)), DEV])
+    res = platform_audit.check(g, now=closed + timedelta(hours=12))
+    assert [f.subject for f in res.findings] == [
+        "quality_scan:802"
+    ]  # a run after the reset is still reported
+    (note,) = res.notices
+    assert (note.kind, note.subject) == ("platform_runs_before_records", "gaia_runs")
+    assert note.detail.startswith("Databricks ended 2 runs (quality_scan) between ")
+    assert "The demo was started over then" in note.detail and "reset's run" in note.detail
+    again = platform_audit.check(g, now=closed + timedelta(hours=36))
+    assert [n.finding_id for n in again.notices] == [note.finding_id]  # the same notice the next night
+
+
+FORGED: list[tuple[str, dict[str, Any], dict[str, Any] | None, Any]] = [
+    ("the row names a run Gaia has no record of", {"names": "nobody"}, None, DEV),
+    ("the run it names isn't the reset job's", {"job": "quality_scan"}, None, DEV),
+    ("the reset's run record didn't succeed", {"status": "failed"}, None, DEV),
+    ("the row doesn't say the reset was done", {"outcome": "attempt"}, None, DEV),
+    ("Databricks doesn't list the reset's run", {}, {"run_id": "999"}, DEV),
+    ("Databricks lists the reset's run as failed", {}, {"action": "runFailed"}, DEV),
+    ("Databricks ran that run for another job", {}, {"job_id": "102"}, DEV),
+    (
+        "Gaia's schema isn't marked dev",
+        {},
+        None,
+        ("DESCRIBE SCHEMA EXTENDED", [{"v": "((gaia.reset,done))"}]),
+    ),
+    ("the dev mark can't be read", {}, None, ("DESCRIBE SCHEMA EXTENDED", RuntimeError("PERMISSION_DENIED"))),
+]
+
+
+@pytest.mark.parametrize(("why", "records", "platform", "schema"), FORGED, ids=[f[0] for f in FORGED])
+def test_a_reset_the_evidence_doesnt_bear_out_hides_nothing(
+    g, monkeypatch, why: str, records: dict[str, Any], platform: dict[str, Any] | None, schema: Any
+) -> None:
+    """A closing row by itself would let a forged one hide every run before it. Without a succeeded run record
+    of the reset job, Databricks' own record of that run and the dev mark, the comparison starts where it does
+    without a reset: at the first row of Gaia's records."""
+    closed = _a_reset(g, monkeypatch, **records)
+    g.extras["runner"] = Runner([("runSucceeded", _around(closed, platform)), schema])
+    res = platform_audit.check(g, now=closed + timedelta(hours=12))
+    kinds = {f.subject: f.kind for f in res.findings}
+    assert kinds.get("quality_scan:801") == "platform_run_unrecorded", why  # the run a real reset would cover
+    assert kinds.get("quality_scan:802") == "platform_run_unrecorded"
+    assert "quality_scan:800" not in kinds  # from before Gaia's first record: never compared
+    (note,) = res.notices
+    assert note.detail.startswith("Databricks ended 1 run (quality_scan) at ")
+    assert "It isn't compared" in note.detail and "find out who replaced Gaia's own tables" in note.detail
+    assert "started over" not in note.detail
+
+
+def test_a_later_row_that_names_a_real_reset_moves_nothing(g, monkeypatch) -> None:
+    """The start is also bound by Databricks' record of when the reset's run ended. A second closing row, written
+    hours later and naming that same run, would otherwise hide whatever ran in between."""
+    closed = _a_reset(g, monkeypatch)
+    _closes(g, monkeypatch, closed + timedelta(hours=6))
+    g.extras["runner"] = Runner([("runSucceeded", _around(closed)), DEV])
+    res = platform_audit.check(g, now=closed + timedelta(hours=12))
+    assert [f.subject for f in res.findings] == ["quality_scan:802"]  # ended half an hour after the reset
+    (note,) = res.notices
+    assert note.detail.startswith("Databricks ended 2 runs (quality_scan) between ")
+
+
+def test_a_reset_that_cleared_nothing_doesnt_count(g, monkeypatch) -> None:
+    """A reset leaves no record older than its own request. Where older ones stand, nothing was cleared: rows that
+    say otherwise, a job of the right name that ran and the dev mark would hide every run before them at once."""
+    _run(g, "old", "650", hours_ago=30)
+    closed = _a_reset(g, monkeypatch)
+    listed = [
+        {"run_id": "650", "job_id": "102", "action": "runSucceeded", "at": closed - timedelta(hours=29)},
+        *_around(closed),
+    ]
+    g.extras["runner"] = Runner([("runSucceeded", listed), DEV])
+    res = platform_audit.check(g, now=closed + timedelta(hours=12))
+    assert sorted(f.subject for f in res.findings) == [
+        "quality_scan:800",
+        "quality_scan:801",
+        "quality_scan:802",
+    ]
+    assert res.notices == []  # nothing ran before these records
+
+
+def test_nothing_before_the_records_means_no_notice(g) -> None:
+    _run(g, "r1", "900")
+    old = items.now() + timedelta(hours=1)
+    g.extras["runner"] = Runner([("runSucceeded", [{"run_id": "900", "job_id": "102", "at": old}])])
+    res = platform_audit.check(g, now=items.now() + timedelta(hours=12))
+    assert not res.findings and not res.notices
+
+
+def test_a_run_tried_again_counts_by_its_last_outcome(g) -> None:
+    """Databricks lists a failed first try and the try that worked as two rows of one run. The run was over
+    after Gaia's records began, so it is compared, not passed over with the runs from before."""
+    _run(g, "r1", "900", hours_ago=-1)
+    rows = [
+        {"run_id": "900", "job_id": "102", "action": "runSucceeded", "at": items.now() + timedelta(hours=1)},
+        {"run_id": "901", "job_id": "102", "action": "runFailed", "at": items.now() - timedelta(hours=2)},
+        {"run_id": "901", "job_id": "102", "action": "runSucceeded", "at": items.now() + timedelta(hours=2)},
+    ]
+    g.extras["runner"] = Runner([("runSucceeded", rows)])
+    res = platform_audit.check(g, now=items.now() + timedelta(hours=12))
+    assert [f.subject for f in res.findings] == ["quality_scan:901"] and not res.notices
+
+
+def test_the_notice_counts_every_day_the_check_covers(g) -> None:
+    """Not only the first record's day: runs from days before it are part of what wasn't compared."""
+    asked: list[dict[str, Any]] = []
+
+    class Asked(Runner):
+        def query(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+            if "runSucceeded" in sql:
+                asked.append(dict(params or {}))
+            return super().query(sql, params)
+
+    _run(g, "r1", "5000", hours_ago=-1)
+    rows = [
+        {"run_id": str(n), "job_id": "101" if n % 2 else "102", "at": items.now() - timedelta(hours=n)}
+        for n in range(1, 1201)
+    ]
+    rows.append({"run_id": "5000", "job_id": "102", "at": items.now() + timedelta(hours=1)})
+    g.extras["runner"] = Asked([("runSucceeded", rows)])
+    now = items.now() + timedelta(hours=12)
+    res = platform_audit.check(g, now=now)
+    (note,) = res.notices
+    assert note.detail.startswith("Databricks ended 1,200 runs (core_audit_verify, quality_scan) between ")
+    assert not res.findings
+    assert asked[0]["since"] == str((now - timedelta(days=g.cfg.audit.platform_lookback_days)).date())
 
 
 def test_run_record_missing_on_platform(g) -> None:

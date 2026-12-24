@@ -6,6 +6,9 @@ Two sources, both best effort:
   and Unity Catalog changes to the evidence tables by unknown principals. Credential events that carry only a
   table id are missed. Free Edition and workspaces without the system schema are recorded as skipped.
 
+Runs are compared from where GAIA's records begin: its first run record or audit row, or the close of a demo
+reset that Databricks itself confirms. What Databricks ran before that is a notice, not a finding (D-223).
+
 Databricks maintains managed tables itself (predictive optimization: ANALYZE, OPTIMIZE, VACUUM), as a service
 principal that Databricks creates in each account, so no install can name it in advance. Its own record of that
 work, ``system.storage.predictive_optimization_operations_history``, is the evidence: a write of the kind
@@ -22,6 +25,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from gaia.adapters.base import Row
 from gaia.domain import audit_context
 from gaia.domain.evidence import RETAINED_TABLES, canonical_time
 from gaia.services import items
@@ -196,10 +200,12 @@ def check(g: Gaia, *, now: datetime | None = None) -> CheckOutcome:
             notes.append(note)
         return found
 
-    parts = (
-        ("runs", lambda: _runs(g, runner, now, since)),
-        ("writes", writes),
-    )
+    def runs() -> list[Finding]:
+        found, earlier = _runs(g, runner, now, since)
+        notices.extend(earlier)
+        return found
+
+    parts = (("runs", runs), ("writes", writes))
     for label, part in parts:
         try:
             findings += part()
@@ -244,7 +250,96 @@ class _Skip(Exception):
     pass
 
 
-def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
+def _started_over(g: Gaia, recorded: list[Row], rows: list[Row], jobs: dict[str, str], first: str) -> str:
+    """When the newest demo reset closed (D-195), or "" when there is none this check may count.
+
+    A reset clears GAIA's records and stops its other jobs, so a run that ended before the reset closed has no
+    record to be compared with. The reset's closing row in the audit log isn't enough by itself: a forged one
+    would hide every run before it. It counts only when it names a run record of the reset job that succeeded,
+    Databricks itself lists that run as finished, and GAIA's schema is marked dev, which is the only place a
+    reset runs. If any of that is missing, the comparison starts where the records begin, as without a reset.
+    And it counts no later than Databricks says that run ended, so a row written afterwards that names a real
+    reset can't move the start forward.
+
+    Last, the records must really begin with that reset. A reset leaves nothing older than its request, which is
+    good for ``REQUEST_VALID`` before a run of at most ``TIMEOUT``. Records from before that (``first``) mean
+    that nothing was cleared, whatever the rows say, and rows can only be added to make them older."""
+    from gaia.demo import reset
+
+    closed = [
+        r
+        for r in g.store.select(
+            "gaia_audit_log",
+            {"entity_type": reset.ENTITY, "entity_id": reset.ENTITY_ID, "action": reset.CLOSED},
+        )
+        if r.get("outcome") == "done" and r.get("run_id")
+    ]
+    if not closed:
+        return ""
+    finished = {  # the reset job's runs that Databricks lists as succeeded, and when each ended
+        str(r.get("run_id")): _ts(r.get("at"))
+        for r in rows
+        if str(r.get("action") or "") == "runSucceeded" and jobs.get(str(r.get("job_id"))) == reset.JOB
+    }
+    resets = {  # GAIA's run id of each such run it recorded as succeeded
+        str(r["run_id"]): finished[str(r["platform_run_id"])]
+        for r in recorded
+        if r.get("job") == reset.JOB
+        and r.get("status") == "succeeded"
+        and str(r["platform_run_id"]) in finished
+    }
+    span = reset.REQUEST_VALID + reset.TIMEOUT
+
+    def cleared(ended: str) -> bool:
+        at = _when(ended)
+        return at is not None and first >= _ts(at - span)
+
+    times = [
+        min(_ts(r.get("event_at")), resets[str(r["run_id"])])
+        for r in closed
+        if str(r["run_id"]) in resets and cleared(resets[str(r["run_id"])])
+    ]
+    if not times:
+        return ""
+    try:
+        from gaia.demo.prep import DatabricksMarkers
+
+        dev = DatabricksMarkers(g).dev_marked()
+    except Exception as e:  # can't tell: the reset doesn't count
+        log.warning("couldn't read whether GAIA's schema is marked dev: %s", e)
+        dev = False
+    return max(times) if dev else ""
+
+
+def _earlier(begin: str, ended: dict[str, tuple[str, str]], reset: bool) -> Finding:
+    """One notice for every run Databricks ended before GAIA's records begin: said, not hidden."""
+    times = sorted(at for at, _ in ended.values())
+    names = sorted({job for _, job in ended.values()})
+    n = len(times)
+    what = f"{n:,} run{'s' if n != 1 else ''}"
+    what += f" ({', '.join(names)})" if len(names) <= 3 else f" of {len(names)} of Gaia's jobs"
+    when = f"at {_brief(times[0])}" if n == 1 else f"between {_brief(times[0])} and {_brief(times[-1])}"
+    it = "It isn't" if n == 1 else "They aren't"
+    return _finding(
+        "platform_runs_before_records",
+        "gaia_runs",
+        "gaia_runs",
+        begin,
+        f"Databricks ended {what} {when}, before Gaia's records begin ({_brief(begin)}). {it} compared with "
+        "Gaia's run records. "
+        + (
+            "The demo was started over then, which clears Gaia's records, and Databricks' own record shows the "
+            "reset's run."
+            if reset
+            else "Gaia has no records from before then. That is expected when setup failed before a first "
+            "install, or when Gaia was installed again on purpose. If neither happened, find out who replaced "
+            "Gaia's own tables."
+        ),
+    )
+
+
+def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> tuple[list[Finding], list[Finding]]:
+    """Findings and notices."""
     recorded = [r for r in g.store.select("gaia_runs") if r.get("platform_run_id")]
     if not recorded:
         raise _Skip("no recorded platform runs yet")
@@ -252,7 +347,7 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
     # reset opens both anew.
     opened = g.store.select("gaia_audit_log", order_by="event_at", limit=1)
     first = min(_ts(r) for r in [*(r.get("started_at") for r in recorded), *(r["event_at"] for r in opened)])
-    start = max(str(since), first[:10])
+    start = str(since)  # every day the check covers: what ran before the records begin is said in a notice
     jobs = gaia_jobs(g)
     if not jobs:
         raise _Skip("no GAIA jobs found")
@@ -271,16 +366,24 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
     settled = _ts(now - SETTLE)
     have = {str(r["platform_run_id"]) for r in recorded}
     seen = {str(r.get("run_id")) for r in rows if r.get("run_id")}
-    out: list[Finding] = []
-    flagged: set[str] = set()
+    closed = _started_over(g, recorded, rows, jobs, first)
+    begin = max(first, closed)
+    ended: dict[str, str] = {}  # a run that was tried again has a row for each outcome: the last one counts
     for r in rows:
         rid = str(r.get("run_id") or "")
-        if not rid or rid in have or rid in flagged or _ts(r.get("at")) >= settled:
+        ended[rid] = max(ended.get(rid, ""), _ts(r.get("at")))
+    out: list[Finding] = []
+    flagged: set[str] = set()
+    before: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        rid = str(r.get("run_id") or "")
+        if not rid or rid in have or rid in flagged or rid in before or _ts(r.get("at")) >= settled:
             continue
-        if _ts(r.get("at")) < first:  # earlier that day, before these records were opened
+        job = jobs.get(str(r.get("job_id")), str(r.get("job_id")))
+        if ended[rid] < begin:  # over before these records were opened: nothing to compare it with
+            before[rid] = (ended[rid], job)
             continue
         flagged.add(rid)
-        job = jobs.get(str(r.get("job_id")), str(r.get("job_id")))
         failed = str(r.get("action") or "runSucceeded") == "runFailed"
         out.append(
             _finding(
@@ -312,7 +415,7 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
                     "Databricks has no record of finishing: the record may be forged or misattributed.",
                 )
             )
-    return out
+    return out, [_earlier(begin, before, reset=bool(closed) and begin == closed)] if before else []
 
 
 def _when(v: Any) -> datetime | None:
