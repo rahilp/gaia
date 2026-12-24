@@ -939,7 +939,6 @@ READ_ACTIONS = frozenset(
         "audit_download_all",
         "can_finish_setup",
         "get_started",
-        "closed_schemas",
         "scope_catalog",
         "schedules",
         "secret_scope",

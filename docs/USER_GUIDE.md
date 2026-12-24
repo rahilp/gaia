@@ -633,7 +633,9 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
 4. **Release**: what happens depends on how your team releases code. With Git, **Approve and open
    the pull request** opens a pull request with the approvals, test results and cost in its description, and your
    CI/CD releases it (or Gaia deploys the merged commit, if set up that way, and only if it is the approved
-   code). Without Git, **Approve and deploy to prod** deploys it. The table lists every deployment and pull
+   code). Without Git, **Approve and deploy to prod** deploys it. Decide the checks and the schedule first: until
+   then the button is off and says what is waiting. If an approved release hasn't started after 20 minutes,
+   **Carry it out now** starts it. The table lists every deployment and pull
    request.
 5. **Run and watch**: runs (rows loaded, kept aside and dropped, cost, errors), incidents for failed runs and the
    cost alert (at 80% and 100% of the monthly cap; Gaia never stops a pipeline over cost), and code changed
