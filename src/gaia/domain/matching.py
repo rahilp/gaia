@@ -70,7 +70,9 @@ def one_of(name: str) -> str:
         last = last[:-3] + "y"
     elif low.endswith(("sses", "xes", "ches", "shes")):
         last = last[:-2]
-    elif low.endswith("s") and not low.endswith(("ss", "us", "is")):
+    elif low.endswith("s") and (
+        last[-2:] == last[-2:-1].upper() + "s" or not low.endswith(("ss", "us", "is"))
+    ):
         last = last[:-1]
     return " ".join([*words[:-1], last])
 

@@ -349,5 +349,12 @@ def test_a_question_names_one_of_the_things():
     from gaia.domain.matching import one_of
 
     said = {"Members": "member", "store locations": "store location", "Companies": "company", "SKUs": "SKU"}
-    said |= {"Addresses": "address", "people": "person", "Campus": "campus", "Stock": "stock", "": "thing"}
+    said |= {
+        "Addresses": "address",
+        "people": "person",
+        "Campus": "campus",
+        "Stock": "stock",
+        "": "thing",
+        "BUS": "BUS",
+    }
     assert {k: one_of(k) for k in said} == said
