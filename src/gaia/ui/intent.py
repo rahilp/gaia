@@ -96,7 +96,8 @@ def _set_text(text: str) -> None:
     )  # the editor takes the new text
 
 
-def _examples(cat: Catalog) -> list[str]:
+def _examples(cat: Catalog, builds: bool) -> list[str]:
+    """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do."""
     schemas = [o for o in cat.objects if o.kind == "schema" and o.in_scope]
     tables = [o for o in cat.objects if o.kind == "table" and o.in_scope]
     out: list[str] = []
@@ -104,6 +105,8 @@ def _examples(cat: Catalog) -> list[str]:
         out.append(f"Document what the tables in @{schemas[0].label} mean")
     if tables:
         out.append(f"Check data quality on @{tables[0].label}")
+    if not builds:
+        return out
     if len({t.group for t in tables}) > 1:
         out.append("Match the same records across our systems")
     elif len(tables) >= 2:
@@ -141,7 +144,7 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        ex = _examples(cat)
+        ex = _examples(cat, m.can_run_jobs())
         if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):

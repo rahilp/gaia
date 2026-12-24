@@ -29,7 +29,7 @@ from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import variant_sql
+from gaia.services.semantics.sql import read_from, variant_sql
 from gaia.services.semantics.words import is_plain, version_words
 
 MAX_VERSIONS = 6  # what fits one page; the rest are counted, not dropped in silence
@@ -160,7 +160,9 @@ def work_out(g: Gaia, cand: Row) -> dict[str, Any]:
             exprs[str(v["variant_id"])] = sql
         else:
             out["why"][str(v["variant_id"])] = why
-    table = f"{g.engine.table_name(AssetRef.parse(asset))} AS source"
+    ref = read_from(g, asset)  # the same data as the published KPIs of this table (D-218)
+    table = f"{g.engine.table_name(ref)} AS source"
+    out["corrected"] = ref.asset_id.lower() != asset.lower()
     got, failed = _run(g, exprs, lambda cols: f"SELECT COUNT(*) AS gaia_rows, {cols} FROM {table}")
     out["why"].update(failed)
     for vids, rows in got:
@@ -356,6 +358,8 @@ def build(
     notes: list[str] = []
     if numbers is not None:
         pct = bool(hidden_columns)
+        if numbers.get("corrected"):
+            notes.append("Worked out on the corrected data, like this table's other KPIs.")
         all_rows = _column_of_numbers(ids, numbers["all"], numbers["why"], pct)
         if numbers.get("month"):
             why = {**numbers["month_why"], **numbers["why"]}

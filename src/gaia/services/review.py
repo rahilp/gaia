@@ -86,6 +86,18 @@ def asks_if_personal(item_type: str, row: Row) -> bool:
     )
 
 
+def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool:
+    """Whether "Approve all" takes this waiting draft: Gaia is sure of it and asks nobody anything. The figures
+    that say how many Gaia is sure about count the same drafts, so the button does what it says."""
+    return (
+        item_type not in NO_BULK
+        and row.get("status") == Status.PROPOSED.value
+        and row.get("assigned_role") == Role.ENGINEER.value
+        and float(row.get("confidence") or 0) >= min_confidence
+        and not asks_if_personal(item_type, row)
+    )
+
+
 def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
     """What approving with an answer changes: the question is gone and the evidence says who answered it, in the
     words ``answer`` uses."""

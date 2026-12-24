@@ -82,9 +82,24 @@ def set_use(g: Gaia, reader_type: str, reader_id: str, asset_id: str, on: bool, 
     return True
 
 
+def kpis_on(g: Gaia, asset: str) -> bool:
+    """This table's KPIs are calculated on its corrected copy."""
+    return asset.lower() in used(g, KPIS, asset)
+
+
+def in_use(g: Gaia) -> list[str]:
+    """The mappings and tables with KPIs that read a corrected copy now, by name."""
+    out = []
+    for t in readers(g):
+        out += [f"the mapping {p['name']}" for p in t["projects"] if p["reads"] == CORRECTED]
+        if t["kpis"] and t["kpis_read"] == CORRECTED:
+            out.append(f"the KPIs on {t['asset']}")
+    return list(dict.fromkeys(out))
+
+
 def readers(g: Gaia) -> list[dict[str, Any]]:
     """Every corrected copy with corrections in it, and the mappings and KPIs that read the loaded table or the
-    copy: ``{asset, target, projects: [{id, name, reads}], kpis: [rows], kpis_read}``. ``reads`` is "" until
+    copy: ``{asset, target, projects: [{id, name, reads, why_not}], kpis: [rows], kpis_read}``. ``reads`` is "" until
     someone decides."""
     if not installed(g):
         return []

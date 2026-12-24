@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import html
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import streamlit as st
@@ -34,6 +35,16 @@ def account(name: str) -> Any:
         unsafe_allow_html=True,
     )
     return card
+
+
+def modules_off(names: list[str], turn_on: Callable[[], None]) -> None:
+    """For an admin: why the menu is shorter than it can be, and the way to change it (D-222)."""
+    with st.sidebar.container(key="modules_off"):
+        st.markdown(
+            f'<div class="off-head">Turned off</div><div class="off-names">{html.escape(", ".join(names))}</div>',
+            unsafe_allow_html=True,
+        )
+        st.button("Turn on in Settings", key="modules_off_go", on_click=turn_on, type="tertiary")
 
 
 def _plain(text: str) -> str:
