@@ -164,8 +164,13 @@ def _subject(table: str, row: Row) -> str:
 def _row_name(table: str, row: Row) -> str:
     """The row as shown to a person. Only for reading: finding ids are made from ``_subject``."""
     if table == "gaia_archive_log" and row.get("table_name"):
-        day = (canonical_time(row.get("archived_at")) or "")[:10]
-        return f"the archive of {row['table_name']}" + (f" on {day}" if day else "")
+        at = (
+            canonical_time(row.get("archived_at")) or ""
+        )  # to the minute: a table can be archived twice a day
+        when = f" on {at[:10]} at {at[11:16]} UTC" if at else ""
+        if row["table_name"] == "*":  # a run that failed before it reached a table
+            return f"the failed archive run{when}"
+        return f"the archive of {row['table_name']}{when}"
     return str(row.get(_NAME_COLS.get(table, "")) or _subject(table, row))
 
 
@@ -1580,7 +1585,8 @@ def record(store: StateStore, result: VerifyResult, *, actor: str) -> None:
                 {"finding_id": f.finding_id, "kind": f.kind, "by": f.acked_by, "at": f.acked_at}
                 for f in result.acknowledged[:MAX_RECORDED_FINDINGS]
             ],
-            "findings": [asdict(f) for f in result.findings[:MAX_RECORDED_FINDINGS]],
+            # The open ones first: past the limit, one that is left out couldn't be accepted.
+            "findings": [asdict(f) for f in [*result.failures, *result.acknowledged][:MAX_RECORDED_FINDINGS]],
             "notices": [asdict(f) for f in result.notices[:MAX_RECORDED_FINDINGS]],
             "checks": result.checks,
         },

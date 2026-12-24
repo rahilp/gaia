@@ -186,11 +186,13 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     assert [t.value for t in at.toast] == ["Accepted. 1 left to look at."] and not started()
     assert "found 2 problems" in says(at) and "1 is accepted since" in says(at)
 
+    assert at.text_area(key="ack_reason").value == "" and at.button(key="ack_go").disabled
+    at.text_area(key="ack_reason").input("The same bug").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert len(started()) == 1  # nobody has to press Check the log now
     assert "Gaia is checking the whole log now" in at.toast[0].value
-    assert "All are accepted now. The log is sealed once the next check passes." in says(at)
+    assert "All are accepted now. Once the next check passes, Gaia seals what is due." in says(at)
     assert "The log matches its seals" not in says(at) and "The log is intact" not in says(at)
     assert not [b for b in at.button if b.key == "ack_go"]
     assert len(app_env.store.select("gaia_audit_log", {"action": "acknowledge"})) == 2
@@ -218,6 +220,7 @@ def test_when_the_check_cant_start_the_page_says_what_to_press(app_env, monkeypa
     at = _integrity(app_env.admin_principal())
     at.text_area(key="ack_reason").input("Known save bug").run()
     at.button(key="ack_go").click().run()
+    at.text_area(key="ack_reason").input("The same bug").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert at.toast[0].value == "Accepted. Press Check the log now to check the whole log again."

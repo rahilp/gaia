@@ -6041,7 +6041,7 @@ class AppModel:
     def acknowledge_finding(self, finding_id: str, reason: str) -> dict[str, Any]:
         """Accept an open audit finding with a reason. Gaia checks again first; it's never accepted blind."""
         from gaia.jobs.core import audit_checks
-        from gaia.services import audit_chain
+        from gaia.services import audit_chain, audit_view
 
         self._admin("audit_ack")
         if not reason.strip():
@@ -6059,7 +6059,9 @@ class AppModel:
             run_timeout=timedelta(hours=a.run_timeout_hours),
             reconcile_since=a.reconcile_since,
         )
-        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject}
+        # counted again: another admin may have accepted one meanwhile, and one acceptance can cover two rows
+        left = len(audit_view.integrity(self.g.store, self.g).get("open_findings") or [])
+        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject, "left": left}
 
     def archive_manifests(self) -> dict[str, Any]:
         """The archive's manifests, newest first, or why the app can't read it."""

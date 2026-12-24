@@ -89,7 +89,7 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   that GAIA's job can append to (the first seal writes the whole chain).
 - **Findings.** Only an admin can accept one: Audit → Is the log intact? → **Accept a finding**, with a reason. Gaia
   looks for it again first; a finding that doesn't show up again isn't accepted. An accepted finding leaves the open
-  list at once, and accepting the last one starts `gaia-core-audit-verify`, which seals the log if it passes (D-225).
+  list at once, and accepting the last one starts `gaia-core-audit-verify`, which seals the entries that are due if it passes (D-225).
   Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
   once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
   two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.

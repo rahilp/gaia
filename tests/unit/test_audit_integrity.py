@@ -257,11 +257,41 @@ def test_a_named_archive_row_keeps_the_id_it_was_accepted_under(sealed) -> None:
     )
     (f,) = audit_chain.verify(store, lag=LAG, now=t).failures
     assert f.finding_id == old
-    assert f.subject == f"the archive of gaia_profile_history on {t:%Y-%m-%d}" and f.subject in f.detail
+    assert (
+        f.subject == f"the archive of gaia_profile_history on {t:%Y-%m-%d at %H:%M} UTC"
+        and f.subject in f.detail
+    )
     audit_chain.acknowledge(store, old, actor=ADMIN, reason="known")
     audit_chain.acknowledge(store, old, actor=ADMIN, reason="known, again")
     assert len(store.select("gaia_audit_log", {"action": "acknowledge"})) == 1  # once is enough
     assert audit_chain.verify(store, lag=LAG, now=t).ok
+
+
+def test_open_findings_are_recorded_first_and_a_lost_acceptance_opens_one_again(sealed, monkeypatch) -> None:
+    from gaia.services import audit_view
+
+    store, t, _ = sealed
+    _admin_role(store)
+    for i in range(3):
+        row = {
+            "archive_id": f"a{i}",
+            "archived_at": t - timedelta(minutes=i),
+            "table_name": "*",
+            "row_hash": "x",
+        }
+        store.insert("gaia_archive_log", [row])
+    first, *_ = audit_chain.verify(store, lag=LAG, now=t).failures
+    assert "the failed archive run on" in first.subject
+    audit_chain.acknowledge(store, first.finding_id, actor=ADMIN, reason="known")
+    monkeypatch.setattr(audit_chain, "MAX_RECORDED_FINDINGS", 2)
+    audit_chain.record(store, audit_chain.verify(store, lag=LAG, now=t), actor="test")
+    seen = audit_view.integrity(store)
+    assert len(seen["open_findings"]) == 2 and not seen["accepted"]  # the accepted one didn't take a place
+    monkeypatch.setattr(audit_chain, "MAX_RECORDED_FINDINGS", 200)
+    audit_chain.record(store, audit_chain.verify(store, lag=LAG, now=t), actor="test")
+    assert len(audit_view.integrity(store)["accepted"]) == 1
+    monkeypatch.setattr(audit_chain, "accepted_now", lambda *_a, **_k: {})  # e.g. no longer an admin
+    assert len(audit_view.integrity(store)["open_findings"]) == 3
 
 
 def test_only_an_admins_acceptance_counts_before_the_next_check(sealed) -> None:

@@ -675,9 +675,10 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row]) -> None:
         says = f"The last check found {n} problem{'' if n == 1 else 's'}, {when}. "
         if since and since >= n:  # nothing is sealed until a check has passed, so this isn't "intact" yet
             icon = "schedule"
-            says += f"{'It is' if n == 1 else 'All are'} accepted now. The log is sealed once the next check passes."
+            says += f"{'It is' if n == 1 else 'All are'} accepted now. Once the next check passes, Gaia seals what is due."
         elif since:
-            says += f"{since} {'is' if since == 1 else 'are'} accepted since. Look at the rest below."
+            says += f"{since} {'is' if since == 1 else 'are'} accepted since. "
+            says += "Look at the rest below." if found else "The next check lists the rest."
         else:
             says += "Look at each one below."
     with st.container(key=key):
@@ -772,12 +773,12 @@ def _accept(m: AppModel, found: list[Row]) -> None:
         if st.button("Accept finding", type="primary", key="ack_go", disabled=not reason.strip()):
             try:
                 with st.spinner("Making sure it's still there, then saving. This can take a minute…"):
-                    m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)
+                    left = m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)["left"]
             except (ui.PermissionDenied, PermissionError, ValueError) as x:
                 st.error(ui._err(x))
             else:
-                left = len(found) - 1
                 says = f"Accepted. {left} left to look at." if left else _check_again(m)
+                redraw.forget(("ack_reason",))  # the next finding needs a reason of its own
                 ui._run().clear()
                 ui._done(says)
 
@@ -788,7 +789,7 @@ def _finding_name(f: Row) -> str:
 
 
 def _check_again(m: AppModel) -> str:
-    """The last open finding was accepted: start the check that seals the log. ``again``: a check already
+    """The last open finding was accepted: start the check, which seals what is due. ``again``: a check already
     running may have read the log before this acceptance. Returns what to tell the person."""
     try:
         run = m.start_job(VERIFY, again=True)
