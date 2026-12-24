@@ -7,15 +7,29 @@ from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain.matching import MatchPlan
-from gaia.domain.sensitivity import name_category
+from gaia.domain.sensitivity import SENSITIVE_VALUE_PATTERNS, is_sensitive_value, name_category
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import mask_value
 from gaia.services.matching.check import matcher
-from gaia.services.matching.paths import resolve
+from gaia.services.matching.paths import leaves, resolve
 from gaia.services.matching.sets import plan_of
 
 SIDES = ("left", "right")
+# A number or code is often as long as a phone or card number (1234567890). In a column that isn't personal it is
+# shown, as nobody can look a record up without it (D-219). These two are still what they look like.
+IN_CODES = ("email", "ssn")
+MORE = 6  # other columns of a record that help to recognize it
+
+
+def nearly(a: list[str], b: list[str]) -> bool:
+    """Two numbers less than 1% apart: rounding, or two measurements of one thing. Only said, never counted: 1998
+    and 2001 are as close."""
+    try:
+        x, y = float(a[0]), float(b[0])
+    except (ValueError, IndexError):
+        return False
+    return len(a) == len(b) == 1 and abs(x - y) <= 0.01 * max(abs(x), abs(y))
 
 
 def _source(plan: MatchPlan, asset: str) -> Any:
@@ -33,18 +47,29 @@ def verdicts(row: Row, pair: Row) -> dict[str, Any]:
     }
 
 
-def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) -> dict[str, Any]:
-    """The records as their tables have them now. ``sensitive`` judges one column of one table."""
+def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict[str, Any]:
+    """The records as their tables have them now. ``sensitive`` judges one column of one table;
+    with ``ask=False`` nobody is asked about a column it isn't sure of."""
     plan = plan_of(row)
     m = matcher(g, str(row["set_id"]), plan)
     out = verdicts(row, pair)
     shown: dict[str, list[tuple[str, bool]]] = {}
     keys: list[str] = []
+    covers: list[bool] = []
     for side in SIDES:
         s = _source(plan, str(pair[f"{side}_asset"]))
         if s is None:
             raise KeyError("The rules don't use this table any more.")
-        got = g.engine.sql(m.show(s, str(pair[f"{side}_rid"])))[0]
+        used = {c.lower() for c in [*s.key, *(c for f in plan.fields for c in f.columns.get(s.asset) or [])]}
+        more = [
+            c
+            for c, _ in leaves(m.columns[s.asset])
+            if c.lower() not in used
+            and not (steps := resolve(m.columns[s.asset], c)).listed
+            and not name_category([*steps.row, *steps.item][-1])
+            and not sensitive(s.asset, steps.row[0], ask=False)
+        ][:MORE]
+        got = g.engine.sql(m.show(s, str(pair[f"{side}_rid"]), more))[0]
         n = int(got["n"] or 0)
         if not n:
             raise KeyError("One of these records isn't in its table any more.")
@@ -56,19 +81,47 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
                 sensitive(asset, x.row[0]) or bool(name_category([*x.row, *x.item][-1])) for x in steps
             )
 
-        def text(v: Any, hide: bool) -> str:
+        def covered(v: Any, hide: bool, code: bool) -> bool:
+            """Whether ``text`` hides this value: by its column, or by what it looks like itself."""
+            looks = (
+                any(SENSITIVE_VALUE_PATTERNS[p].search(str(v)) for p in IN_CODES)
+                if code
+                else is_sensitive_value(str(v))
+            )
+            return g.cfg.privacy.mask_pii and (hide or looks)
+
+        def text(v: Any, hide: bool, code: bool) -> str:
+            if code and not covered(v, hide, code):
+                return str(v)[: g.cfg.privacy.max_value_chars]
             return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
 
         shown[side] = [(c, hidden([c])) for c in s.key]
-        keys.append(" / ".join(text(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
+        covers.append(any(covered(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
+        keys.append(" / ".join(text(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
         for j, f in enumerate(plan.fields):
             cols = f.columns.get(s.asset) or []
             # what the rules call an email or a phone number is one, whatever its column is named
-            contact = f.kind in ("email", "phone")
-            found = [text(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")]
+            contact, code = f.kind in ("email", "phone"), f.kind == "id"
+            found = [
+                text(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
+            ]
             out["fields"][j][side] = found
+            # the page says that a value is hidden instead of showing its shape, which reads like a value
+            out["fields"][j].setdefault("hidden", {})[side] = any(
+                covered(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
+            )
             if contact or hidden(cols):
                 out["fields"][j]["masked"] = True
             shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
+        others = []
+        for j, c in enumerate(more, len(plan.fields)):
+            vals = [str(v) for v in got[f"f{j}"] or [] if str(v or "").strip()]
+            if vals and not any(covered(v, False, False) for v in vals):
+                others.append((c, text(vals[0], False, False)))
+                shown[side].append((c, False))
+        out.setdefault("more", []).append(others)
         out[f"{side}_rows"] = n
-    return {**out, "keys": keys, "shown": shown}
+    for f, x in zip(plan.fields, out["fields"], strict=True):
+        if x["verdict"] == "different" and f.kind == "number" and not any(x["hidden"].values()):
+            x["verdict"] = "near" if nearly(x["left"], x["right"]) else "different"
+    return {**out, "keys": keys, "keys_hidden": covers, "shown": shown}

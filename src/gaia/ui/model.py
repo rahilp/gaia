@@ -1532,12 +1532,12 @@ class AppModel:
         if n := max(0, len(waiting) - said):
             what = str(waiting[0]["row"]["name"]) if n == 1 else f"{n} kinds of records"
             add(2, f"Review how to match {what}", "Gaia tried the rules on your data and shows what they would join.",
-                "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None)  # fmt: skip
+                "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
                 add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
                     "Gaia can't tell whether these are the same. Someone who knows them can.",
-                    "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"])  # fmt: skip
+                    "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"], match_step=1)  # fmt: skip
 
     # -- Matching records across systems (D-211) -----------------------------------------------------
     def matches(self) -> dict[str, Any]:
@@ -1636,17 +1636,19 @@ class AppModel:
             return {**show.verdicts(row, pair), "withheld": VALUES_WITHHELD}
         unsure: dict[tuple[str, str], None] = {}
 
-        def hide(asset: str, column: str) -> bool:
+        def hide(asset: str, column: str, ask: bool = True) -> bool:
             v = self._display_verdict(sens, asset, column)
             if not v.sensitive or live_values_cleared(sens, asset, column):
                 return False
-            if v.unchecked and mask.on:
+            if ask and v.unchecked and mask.on:
                 unsure[asset, column] = None
             return True
 
         got = show.values(self.g, row, pair, hide)
         got["unsure"] = [
             {
+                "asset": asset,
+                "name": column,
                 "column": f"{asset.split('.', 1)[-1]}.{column}",
                 "meaning_id": (sens._meaning(asset, column) or {}).get("meaning_id"),
             }
@@ -4410,7 +4412,23 @@ class AppModel:
             rows = self._asking_me(rows)
         own = {"business_rule": "Business rules", "match_set": "Match records"}
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
-        return {"Review queue": len(rows), **by}
+        by["Match records"] += self._sets_with_pairs()
+        return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
+
+    def _sets_with_pairs(self) -> int:
+        """Approved matches that still have unclear pairs this person may answer; Home has a line for each."""
+        from gaia.services.matching import sets
+
+        if not sets.installed(self.g):
+            return 0
+        asking = {str(r["set_id"]) for r in self.g.store.select(sets.PAIRS, {"status": sets.OPEN})}
+        return sum(
+            1
+            for row in (sets.current(self.g) if asking else [])
+            if str(row["set_id"]) in asking
+            and row["status"] in DONE
+            and sets.may_decide(self.review, self.actor, [x.asset for x in sets.plan_of(row).sources])
+        )
 
     def search_index(self) -> list[Any]:
         """Names the search in the top bar can find. An auditor sees the audit log only."""
