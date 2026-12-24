@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
-from gaia.domain import audit_context, evidence
+from gaia.domain import audit_context, evidence, rule_words
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
@@ -3164,7 +3164,7 @@ class AppModel:
                 o = {**o, "detail_json": items.dumps(detail)} if o else None
             values = [] if hide else [v for c in mine for v in c["preview"]]
             rule = rules.get(rid) or {}
-            said = str(rule.get("description") or rule.get("rule_type") or rid)
+            said = rule_words.said(rule) if rule else rid
             home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
             out[rid] = {
                 "waiting": [c for c in mine if c["status"] in items.WAITING],

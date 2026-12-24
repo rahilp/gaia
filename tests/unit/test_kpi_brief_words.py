@@ -81,8 +81,8 @@ def test_people_apps_and_dashboards_are_told_apart_and_names_stay_out_of_the_pro
 
 
 def test_version_ids_read_as_the_page_numbers_them() -> None:
-    assert brief._without_ids("V1 is used most, variant v2 less") == "Version 1 is used most, version 2 less"
-    assert brief._without_ids(None) is None
+    assert brief.without_ids("V1 is used most, variant v2 less") == "Version 1 is used most, version 2 less"
+    assert brief.without_ids(None) is None
 
 
 def test_a_long_formula_is_shown_whole_and_once() -> None:

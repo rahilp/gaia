@@ -204,6 +204,8 @@ def said(r: Row) -> str:
         return f"Answered Gaia's question about {noun} ({ANSWERED.get(tail, humanize(tail).lower())})" + end
     if head == "ask_again":
         return f"Opened Gaia's question again about {noun}" + end
+    if action == "roles_config_reload":
+        return "Updated who has which role from the settings" + end
     if verb := VERB.get(action):
         return f"{verb} {noun}" + end
     return f"{humanize(action)}: {noun}" + end

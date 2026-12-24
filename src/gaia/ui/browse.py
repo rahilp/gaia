@@ -9,6 +9,7 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.domain import rule_words
 from gaia.services.meanings import NOT_READ
 from gaia.ui import desk
 from gaia.ui import screens as ui
@@ -278,7 +279,7 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
     st.markdown(
         html_table(
             ["Rule", "Result", "Rows failing", "Rows checked"],
-            [(e(str(r.get("description") or r.get("rule_type") or "")), *result(r)) for r in rules],
+            [(e(rule_words.said(r)), *result(r)) for r in rules],
             right=(2, 3),
         ),
         unsafe_allow_html=True,
@@ -289,7 +290,7 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
             "dq_rule",
             rules,
             "rule_id",
-            lambda r: str(r.get("description") or r.get("rule_type") or ""),
+            lambda r: rule_words.said(r),
             f"rule_{aid}",
         )
         for x in [i for i in a["incidents"] if i.get("status") not in ("resolved", "dismissed")]:

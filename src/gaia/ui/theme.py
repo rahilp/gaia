@@ -676,6 +676,14 @@ def review_css() -> str:
   .side-title {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }}
   .qrow .gaia-chip {{ white-space: normal; overflow-wrap: anywhere; }}
   .side-title .gaia-chip {{ flex: none; }}
+  .gaia-card-ask {{ font-size: 13px; color: {MUTED}; margin-bottom: 2px; }}
+  .gaia-ask {{ display: grid; gap: 4px; padding: 12px 14px; border-radius: 8px; background: {SURFACE};
+      border-left: 3px solid {PRIMARY}; }}
+  .gaia-ask b {{ font-size: 15px; font-weight: 600; line-height: 1.4; color: {INK}; overflow-wrap: anywhere; }}
+  .gaia-ask span {{ font-size: 13px; line-height: 1.5; color: {BODY}; overflow-wrap: anywhere; }}
+  .gaia-ask-then {{ display: grid; gap: 6px; font-size: 13px; line-height: 1.5; color: {BODY}; }}
+  .gaia-ask-then > div {{ display: grid; grid-template-columns: 64px 1fr; gap: 8px; }}
+  .gaia-ask-then b {{ font-weight: 600; color: {INK}; }}
   .side-title b {{ min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
   .side-title.big b {{ font-size: 20px; }}
   .side-text {{ font-size: 13px; line-height: 1.55; color: {BODY}; margin-top: 4px; overflow-wrap: anywhere; }}

@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys, matching, questions
+from gaia.domain import audit_context, keys, matching, questions, rule_words
 from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
@@ -171,6 +171,14 @@ def kpi_owner(actor: Actor, row: Row, roles: set[Role], on_behalf: OnBehalf | No
     return assigned
 
 
+NEEDS = {
+    "owner": "the business owner of this table",
+    "engineer": "an engineer",
+    "admin": "a Gaia admin",
+    "security": "someone with the security role",
+}
+
+
 class ReviewService:
     def __init__(
         self,
@@ -258,12 +266,12 @@ class ReviewService:
         ok, need, roles = self._roles_ok(actor, row, item_type, action)
         if not ok:
             t = ITEM_TYPES[item_type]
-            asset = row.get(t.asset_sql) if t.asset_sql in row else None
+            who = f": {row['assigned_to']}" if row.get("assigned_to") and need == Role.OWNER.value else ""
             raise self._deny(
                 actor,
                 action,
                 f"{need} role",
-                f"{actor.name} can't {action} {item_type} {row[t.id_col]} on {asset}: needs the {need} role for it",
+                f"You can't {action} this. It takes {NEEDS.get(str(need), f'the {need} role')}{who}.",
                 item_type,
                 str(row[t.id_col]),
             )
@@ -421,6 +429,8 @@ class ReviewService:
         if edits:
             new = {k: v for k, v in row.items()}
             new.update(edits)
+            if item_type == "dq_rule":
+                new["description"] = rule_words.after_edit(row, new)
             if asked:
                 new.update(_personal_answered(row, edits, actor))
             new.update(stamp)

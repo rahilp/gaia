@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.ui import connect, desk, job_status, redraw
+from gaia.ui import asks, connect, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -743,6 +743,14 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if m.read_only():
         return
     aid = str(art["artifact_id"])
+    ask = asks.ask_for("pipeline_artifact", art)
+    if ask:
+        st.markdown(asks.head(ask), unsafe_allow_html=True)
+    if not m.review.may(m.actor, art, "pipeline_artifact", "approve"):
+        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
+        return
+    if ask:
+        st.markdown(asks.outcome(ask), unsafe_allow_html=True)
     note = st.text_area("Note (optional)", key=f"pnote_{pid}", height=80)
     if (
         st.button(
@@ -760,7 +768,6 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
         ):
             ui._run().clear()
             ui._done("Rejected.")
-    meta("Approving lets engineers test it in dev. It does not go live.")
 
 
 def _go(step: int) -> None:

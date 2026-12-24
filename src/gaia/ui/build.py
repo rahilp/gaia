@@ -8,8 +8,9 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
-from gaia.ui import desk, job_status, redraw
+from gaia.ui import asks, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -316,7 +317,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             for w, ok in (
                 ("a project name", bool(name.strip())),
                 ("at least one source table", bool(sources)),
-                ("a valid table", chk.ok),
+                ("the target table's columns", chk.ok),
             )
             if not ok
         ]
@@ -722,6 +723,12 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
         return
     if m.read_only():
         return
+    ask = asks.ask_for("map_artifact", art)
+    if ask:
+        st.markdown(asks.head(ask), unsafe_allow_html=True)
+    if not m.review.may(m.actor, art, "map_artifact", "approve"):
+        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
+        return
     failed = art.get("validation_status") != "passed"  # the writer never builds code whose checks failed
     if failed:
         who = art.get("assigned_to") or "the table's owner"
@@ -864,7 +871,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
             with st.container(key=f"pick_{'on_' if on else ''}kv_{vid}"):
                 st.markdown(
                     f'<div class="rowv"><i class="dot{" on" if on else ""}"></i><div>'
-                    f"<b>{e(version_words(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
+                    f"<b>{e(f'{version_name(vid)}: ' if n > 1 else '')}{e(version_words(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
                     f"{mono(v.get('sql') or v.get('expression'))}</div>"
                     f"<div class='uses'><b>{uses:,}</b> use{'' if uses == 1 else 's'}<br>"
                     f"{people:,} {'person' if people == 1 else 'people'}</div></div>",
@@ -875,7 +882,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
                 )
         if cand.get("diff_summary"):
             with st.container(key="tfoot_versions"):
-                meta(e(str(cand["diff_summary"])))
+                meta(e(without_ids(cand["diff_summary"]) or ""))
     if len(found) > 1:
         with left:
             _brief(m, cand)
@@ -949,6 +956,32 @@ def _official(
     cid = str(cand["candidate_id"])
     by = {str(v["variant_id"]): v for v in found}
     title("Your decision")
+    kpi, n = str(cand["kpi_name"]), len(found)
+    st.markdown(
+        asks.head(
+            asks.Ask(
+                f"Which of these {n} ways is the official one for {kpi}?",
+                "People use all of them today, so their reports show different numbers. Pick one on the left, "
+                "check its name and definition, then make it official.",
+                "",
+                "",
+            )
+            if n > 1
+            else asks.Ask(
+                f"Is this the official way to calculate {kpi}?",
+                "Gaia found it in your queries. Once it is official, every report can use the same number.",
+                "",
+                "",
+            )
+        ),
+        unsafe_allow_html=True,
+    )
+    if not m.read_only() and not m.review.may(m.actor, cand, "kpi_candidate", "approve"):
+        st.markdown(asks.waits_for(cand), unsafe_allow_html=True)
+        lines([("Definition", e(str(cand.get("proposed_definition") or "").split(": ", 1)[-1]))])
+        if m.review.may(m.actor, cand, "kpi_candidate", "send_to_owner"):
+            _ask_someone(m, cand, st)
+        return
     several = len(found) > 1 and st.toggle(
         "Keep more than one version",
         key=f"kmany_{cid}",
@@ -1009,25 +1042,30 @@ def _official(
             ):
                 ui._run().clear()
                 ui._done("Turned down. You can reopen it below.")
-        with b.popover("Ask someone", width="stretch"):
-            who = st.selectbox(
-                "Who decides",
-                m.reviewers(),
-                index=None,
-                accept_new_options=True,
-                placeholder="A Databricks user or group",
-                key=f"kask_{cid}",
-            )
-            if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
-                send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
-                if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
-                    ui._run().clear()
-                    ui._done(f"Assigned to {who}.")
+        _ask_someone(m, cand, b)
     rest = len(found) - len(chosen)
     if rest and chosen:
         meta(
             f"The other {f'{rest} versions stay' if rest > 1 else 'version stays'} on record as not official."
         )
+
+
+def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
+    cid = str(cand["candidate_id"])
+    with place.popover("Ask someone", width="stretch"):
+        who = st.selectbox(
+            "Who decides",
+            m.reviewers(),
+            index=None,
+            accept_new_options=True,
+            placeholder="A Databricks user or group",
+            key=f"kask_{cid}",
+        )
+        if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
+            send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
+            if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
+                ui._run().clear()
+                ui._done(f"Assigned to {who}.")
 
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:

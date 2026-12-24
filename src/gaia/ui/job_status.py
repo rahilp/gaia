@@ -211,7 +211,7 @@ def by_itself(m: AppModel, job: str) -> str:
     if job in plans:
         s = plans[job]
         if s is None:
-            out.append("On its own schedule")
+            out.append("On a schedule")
         elif s.get("paused"):
             out.append(OFF)
         elif (at := schedules.next_run(s)) is not None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -32,6 +33,9 @@ def default_rule_slug(rule: RuleSpec) -> str:
         )
     if rule.type == "unique_combination":
         return slug("unique_" + "_".join(p.get("columns") or []))
+    if rule.type == "custom_sql":
+        text = str(p.get("row_condition") or p.get("dataset_sql") or "")
+        return f"custom_sql_{hashlib.sha256(text.encode()).hexdigest()[:8]}"
     if rule.type == "freshness":
         return slug(f"fresh_{p.get('timestamp_column') or rule.column or ''}")
     return slug(f"{rule.type}_{rule.column or ''}")

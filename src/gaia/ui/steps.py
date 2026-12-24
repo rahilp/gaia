@@ -80,7 +80,9 @@ def nothing(key: str, says: str) -> None:
 def schedule(m: AppModel, job: str) -> str:
     """When the job runs without anyone starting it. Nothing to say for one that only its button starts."""
     said = job_status.by_itself(m, job)
-    return f"Also runs by itself: {said[0].lower()}{said[1:]}" if said else ""
+    if not said:
+        return ""
+    return "Also runs by itself: " + ", ".join(x[:1].lower() + x[1:] for x in said.split(". ") if x)
 
 
 def runs_when(m: AppModel, job: str) -> str:

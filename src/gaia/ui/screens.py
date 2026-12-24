@@ -19,7 +19,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from gaia.domain import audit_context
+from gaia.domain import audit_context, rule_words
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
@@ -30,7 +30,8 @@ from gaia.domain.scrub import plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied, asks_if_personal
-from gaia.ui import brand, desk, first_reads, redraw, shell
+from gaia.services.semantics.brief import without_ids
+from gaia.ui import asks, brand, desk, first_reads, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
@@ -753,13 +754,15 @@ def _home_head(
         if len(todo) == 1
         else f"{len(todo)} things need you"
     )
-    busy = [JOB_TITLES.get(str(r["job"]), "") for r in c["recent_runs"] if r["status"] == "running"]
+    # "Re-run column meanings" is the button's name: on a first run nothing is run again
+    titles = {**JOB_TITLES, "gaia-core-infer-meanings": "Describe columns"}
+    busy = [titles.get(str(r["job"]), "") for r in c["recent_runs"] if r["status"] == "running"]
     with contextlib.suppress(Exception):  # queued ones too; never breaks Home
-        busy += [JOB_TITLES.get(str(r["job"]), "") for r in _model().active_jobs() or []]
-    busy += [JOB_TITLES.get(j, "") for j in started]
+        busy += [titles.get(str(r["job"]), "") for r in _model().active_jobs() or []]
+    busy += [titles.get(j, "") for j in started]
     names = list(dict.fromkeys(x for x in busy if x))
     sub = (
-        f'<span class="cc-spin"></span> Gaia is working on: {html.escape(", ".join(names[:3]).lower())}.'
+        f'<span class="cc-spin"></span> Running now: {html.escape(", ".join(names[:3]).lower())}.'
         if names
         else "Your questions show up here once an admin has chosen tables and Gaia has read them."
         if not todo and not c["assets_in_scope"]
@@ -1700,7 +1703,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
     name = {
         "column_meaning": row.get("business_name") or row.get("column_name"),
         "table_meaning": row.get("business_name"),
-        "dq_rule": row.get("description"),
+        "dq_rule": rule_words.said(row) if item_type == "dq_rule" else None,
         "kpi": row.get("name"),
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
@@ -1837,8 +1840,6 @@ def _item_details(
     m: AppModel, ro: bool, item_type: str, item_id: str, row: dict[str, Any], d: dict[str, Any]
 ) -> None:
     """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
-    if asked := question(item_type, row):
-        st.warning(f"Question: {asked}")
     if row.get("rationale"):
         st.markdown(f"**Why:** {row['rationale']}")
     if d.get("values_withheld"):
@@ -2025,6 +2026,9 @@ def _decide(
     ``in_place``: the fields are open on the page, so there is no separate edit form."""
     from gaia.ui.workbench import PERSONAL, _note, personal_answer
 
+    ask = asks.ask_for(item_type, row, question(item_type, row))
+    if ask:
+        st.markdown(asks.head(ask), unsafe_allow_html=True)
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
@@ -2054,12 +2058,21 @@ def _decide(
             ),
             unsafe_allow_html=True,
         )
+    if not m.review.may(m.actor, row, item_type, "approve"):
+        st.markdown(asks.waits_for(row), unsafe_allow_html=True)
+        if m.review.may(m.actor, row, item_type, "send_to_owner"):
+            _ask_someone(
+                m, st.container(horizontal=True, key="decide_more"), item_type, item_id, row, own, None
+            )
+        return
     changed, unanswered = bool(inline), False
     if asks_if_personal(item_type, row):
         pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
         unanswered = pii is None
         if inline is not None and pii is not None:
             inline = {**inline, "pii": pii}
+    if ask:
+        st.markdown(asks.outcome(ask), unsafe_allow_html=True)
     note = st.text_input("Note (optional)")
     foot = st.container(key="decide_buttons")
     st.divider()
@@ -2110,7 +2123,13 @@ def _decide(
         reason = st.text_input("Reason (required)", key="reason")
         if st.button("Reject item") and _guard(m.reject, item_type, item_id, reason) is not None:
             _after_decision(m, item_type, item_id, "Rejected.")
-    with d2.popover("Ask someone else"):
+    _ask_someone(m, d2, item_type, item_id, row, own, note)
+
+
+def _ask_someone(
+    m: AppModel, place: Any, item_type: str, item_id: str, row: dict[str, Any], own: Any, note: str | None
+) -> None:
+    with place.popover("Ask someone else"):
         options = list(dict.fromkeys([own.reviewer, *m.reviewers()]))
         pick = st.selectbox(
             "Who decides",
@@ -2485,6 +2504,8 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     if r["status"] in ("proposed", "needs_owner"):
         ap = m.rule_approvals(r)
         if ap["can_approve"]:
+            if ask := asks.ask_for("business_rule", r):
+                st.markdown(asks.head(ask) + asks.outcome(ask), unsafe_allow_html=True)
             label = "Approve the statement" if ap["pending"] == "statement" else "Approve the SQL"
             if (
                 st.button(label, key=f"br_ok_{rid}", type="primary")
@@ -2617,7 +2638,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
             st.caption(
                 ("The last draft was dismissed. " if status == "rejected" else "No description yet. ")
                 + (
-                    "Regenerate for a new AI suggestion, or write one."
+                    f"{'Regenerate' if row else 'Draft it with AI'} for a new suggestion, or write one."
                     if d["drafting"]
                     else "AI drafting is turned off in Settings, so write one."
                 )
@@ -2687,7 +2708,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     st.rerun()
         work = f"describe_{aid}"
         if d["drafting"] and bar.button(
-            "Regenerate",
+            "Regenerate" if row else "Draft it with AI",
             icon=":material/auto_awesome:",
             key=f"desc_ai_{aid}",
             disabled=desk.going(m, work),
@@ -2975,7 +2996,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
             sub = ["Relationship", _raw(f"{table}.{cols}"), _raw(ref)]
             body = e(key_problem(r) or orphan_note(checks))
     elif t == "dq_rule":
-        title = e(str(r.get("description") or r.get("rule_type") or ""))
+        title = e(rule_words.said(r))
         kind = RULE_KIND.get(
             str(r.get("rule_type")), str(r.get("rule_type") or "").replace("_", " ").capitalize()
         )
@@ -3073,7 +3094,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
     elif t == "kpi_candidate":
         title = e(str(r.get("kpi_name") or ""))
         sub = [e(table)]
-        body = e(str(r.get("diff_summary") or ""))
+        body = e(without_ids(r.get("diff_summary")) or "")
     elif t == "pipeline_expectation":
         title = e(str(r.get("description") or r.get("expectation_name") or ""))
         sub = [_raw(r.get("expectation_name")), e(str(r.get("dataset") or ""))]
@@ -3146,9 +3167,12 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
 def _card(r: dict[str, Any], sure: float = 0.9) -> str:
     title, sub, body, meta = _card_parts(r)
     dot = " &nbsp;·&nbsp; "
+    # the page that asks Gaia's own question shows it in the meta line; here is what Approve would answer
+    ask = asks.ask_for(str(r["item_type"]), r) if r.get("status") in WAITING else None
     return (
         "<div class='gaia-card'>"
-        f"<div class='gaia-card-title'>{title}</div>"
+        + (f"<div class='gaia-card-ask'>{html.escape(ask.question)}</div>" if ask else "")
+        + f"<div class='gaia-card-title'>{title}</div>"
         + (f"<div class='gaia-card-sub'>{dot.join(sub)}</div>" if sub else "")
         + (f"<div class='gaia-card-main'>{body}</div>" if body else "")
         + f"<div class='gaia-card-meta'>{_sure_chip(r, sure)}"
@@ -3390,8 +3414,9 @@ def _sure_banner(
             '<div class="gaia-lead"><span class="gaia-tile ok"><span class="gmi" aria-hidden="true">'
             'check_circle</span></span><div><div class="need-title">'
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
-            f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} You can change any of them '
-            "later.</div>"
+            f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} '
+            f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or look first. "
+            "You can change any of them later.</div>"
             "</div></div>",
             unsafe_allow_html=True,
             width="content",
@@ -3468,7 +3493,11 @@ def _review_list(
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
-            if t in INLINE_APPROVE and not asks_if_personal(t, r):
+            if t in INLINE_APPROVE and not m.review.may(m.actor, r, t, "approve"):
+                c[0].markdown(asks.waits_for(r), unsafe_allow_html=True)
+                if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
+                    _open_item(t, iid)
+            elif t in INLINE_APPROVE and not asks_if_personal(t, r):
                 if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
                     if m.can_run_jobs() and act.button(
                         "Fix it for me",

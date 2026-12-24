@@ -68,9 +68,32 @@ def _approved(g: Gaia, pid: str) -> dict[str, Any]:
             "An engineer approves it before anything is deployed."
         )
     files = items.loads(art["files_json"], {})
+    if refused := _refused(g, pid, files):
+        raise ReleaseError(
+            f"Someone rejected {refused} of {pid}, and the code still has it. Reopen it, or change it and draft "
+            "the pipeline again."
+        )
     if content_hash(files) != art["code_hash"]:
         raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
     return art
+
+
+PARTS = (  # table, what a person calls it, the field that names it in the code
+    ("gaia_pipelines", "the schedule", ""),
+    ("gaia_pipeline_sources", "how a source is loaded", "asset_id"),
+    ("gaia_pipeline_expectations", "a check", "expectation_name"),
+)
+
+
+def _refused(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
+    """A part of the pipeline a person said no to and that this code still has: it can't be released (D-222)."""
+    code = "\n".join(files.values()).lower()
+    for table, what, named in PARTS:
+        where = {"pipeline_id": pid, "is_current": True, "status": Status.REJECTED.value}
+        for r in g.store.select(table, where):
+            if not named or str(r.get(named) or "").rsplit(".", 1)[-1].lower() in code:
+                return what
+    return None
 
 
 def content_hash(files: dict[str, str]) -> str:

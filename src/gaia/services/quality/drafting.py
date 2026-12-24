@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain import ai_lineage
-from gaia.domain.assets import AssetRef, ContextPacket, TableSchema
+from gaia.domain.assets import AssetRef, ContextPacket, TableProfile, TableSchema
 from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleFromWordsResponse, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
+from gaia.domain.rule_words import rule_words
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render, versioned
@@ -25,11 +26,20 @@ from gaia.services.profiling import profile_from_rows
 from gaia.services.quality.baseline import Draft, baseline_rules
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
-from gaia.services.quality.rules import default_rule_slug, rule_id_for, signature, slug, spec_from_row
+from gaia.services.quality.rules import (
+    default_rule_slug,
+    rule_id_for,
+    signature,
+    slug,
+    slug_of,
+    spec_from_row,
+)
 
 log = logging.getLogger(__name__)
 
 PURPOSE = "dq_rules"
+PEOPLE = {"import", "manual"}  # origins whose description a person wrote
+MAX_DOUBTED_CONFIDENCE = 0.6
 FLAG_LABEL = "likely data issue or wrong rule"
 # Re-drafting never replaces a rule people already decided on with the same check.
 DECIDED = {Status.APPROVED.value, Status.PUBLISHED.value, Status.RETIRED.value}  # never redrafted
@@ -51,6 +61,8 @@ class DraftStats:
     proposed: int = 0
     unchanged: int = 0
     kept_decided: int = 0
+    dropped: int = 0  # drafts today's data already shows to be wrong: nobody is asked about them (D-222)
+    withdrawn: int = 0  # the same, for a draft that was already waiting
     flagged_high_fail: int = 0
     llm_calls: int = 0
     budget_exhausted: bool = False
@@ -124,13 +136,75 @@ def dryrun_evidence(res: RuleResult, max_rate: float) -> list[str]:
     if res.error:
         return [f"dry run: could not run ({res.error})"]
     if res.spec.type == "freshness":
-        age = "no data" if res.metric_value is None else f"latest value {res.metric_value:.1f} hours old"
+        age = (
+            "no data"
+            if res.metric_value is None
+            else "the newest value is later than now"
+            if res.metric_value < 0
+            else f"the newest value is {res.metric_value:,.1f} hours old"
+        )
         out = [f"dry run: {'fails' if res.rows_failed else 'passes'} today ({age})"]
     else:
         out = [f"dry run: this rule would fail {res.fail_rate:.1%} of rows today ({res.rows_failed:,} rows)"]
     if res.fail_rate > max_rate:
         out.append(f"{FLAG_LABEL}: fails more than {max_rate:.0%} of rows")
     return out
+
+
+CHECKED_BY_ROW = {"freshness", "row_count_change"}  # these pass or fail as a whole: late data is worth a rule
+MOST_ROWS = 0.5  # a rule more than half the rows break isn't how the data works
+
+
+def cannot_be_right(d: Draft, res: RuleResult, max_rate: float) -> str | None:
+    """Why a rule Gaia drafted isn't worth a person's time, from its own test run. A rule a person wrote is
+    always shown to them, with what the test run found."""
+    if d.origin not in ("baseline", "ai"):
+        return None
+    if res.error:
+        return f"it can't run ({scrub_error(res.error, 160)})"
+    if d.rule.type not in CHECKED_BY_ROW and res.fail_rate > MOST_ROWS:
+        return f"{res.fail_rate:.0%} of today's rows break it, so the rule is wrong, not the rows"
+    if d.rule.type == "referential" and res.fail_rate > max_rate:
+        return f"{res.fail_rate:.0%} of today's rows have no match there, so it doesn't point to that table"
+    return None
+
+
+def _withdraw(g: Gaia, cur: dict[str, Any], why: str, by: str) -> None:
+    """Take back a draft that is waiting. It isn't a person's "no": the rule can be drafted again later."""
+    items.set_status(
+        g.store,
+        "dq_rule",
+        cur,
+        Status.SUPERSEDED,
+        actor=by,
+        actor_type=ActorType.SERVICE,
+        extra={"review_note": f"Gaia took this draft back: {why}."},
+        check=False,
+    )
+
+
+def _told(rule: RuleSpec, names: dict[str, str]) -> str:
+    """The same sentence is the same question to a person: ``[0-9]{5}`` and ``\\d{5}`` are one rule."""
+    words = None if rule.type == "accepted_values" else rule_words(rule.type, rule.column, rule.params, names)
+    return f"{rule.type}: {words}" if words else signature(rule)
+
+
+def _names(g: Gaia, asset_id: str) -> dict[str, str]:
+    return {
+        c: str(m["business_name"]) for c, m in current_meanings(g, asset_id).items() if m.get("business_name")
+    }
+
+
+def _table_names(g: Gaia, drafts: list[Draft]) -> dict[str, str]:
+    refs = {str(d.rule.params.get("ref_asset") or "") for d in drafts if d.rule.type == "referential"}
+    if not refs:
+        return {}
+    rows = g.store.select("gaia_table_meanings", {"is_current": True})
+    return {
+        str(r["asset_id"]).lower(): str(r["business_name"])
+        for r in rows
+        if r.get("business_name") and r["status"] in APPROVED
+    }
 
 
 def propose(
@@ -149,21 +223,58 @@ def propose(
         return []
     results = dry_run(g, asset, schema, drafts)
     written = []
+    # the same check under another id: decided, or already waiting
+    known = {
+        signature(spec_from_row(r)): r
+        for r in g.store.select("gaia_dq_rules", {"asset_id": asset.asset_id, "is_current": True})
+        if r["status"] != Status.SUPERSEDED.value
+    }
+    names = _names(g, asset.asset_id)
+    for r in list(known.values()):
+        known.setdefault(_told(spec_from_row(r), names), r)
+    tables, sens = _table_names(g, drafts), Sensitivity(g)
     rv = g.cfg.review
     for d in drafts:
         rid = rule_id_for(asset.asset_id, d.rule.id)
         cur = items.get_current(g.store, "dq_rule", rid)
+        twin = known.get(signature(d.rule)) or known.get(_told(d.rule, names))
+        if d.origin in ("ai", "baseline") and twin is not None and twin["rule_id"] != rid:
+            stats.unchanged += twin["status"] in REPLACEABLE
+            stats.kept_decided += twin["status"] not in REPLACEABLE
+            continue
         if cur is not None:
             same = signature(spec_from_row(cur)) == signature(d.rule)
             if cur["status"] in DECIDED or (same and cur["status"] == Status.REJECTED.value):
                 stats.kept_decided += 1
                 continue
-            if same and cur["status"] in REPLACEABLE:
-                stats.unchanged += 1
-                continue
         res = results[rid]
+        if why := cannot_be_right(d, res, g.cfg.quality.max_dryrun_fail_rate):
+            stats.dropped += 1
+            log.info("dropped draft rule %s: %s", rid, why)
+            if cur is not None and same and cur["status"] in REPLACEABLE:
+                _withdraw(g, cur, why, proposed_by)
+                stats.withdrawn += 1
+            continue
+        if cur is not None and same and cur["status"] in REPLACEABLE:
+            stats.unchanged += 1
+            continue
+        doubtful = bool(res.error) or res.fail_rate > g.cfg.quality.max_dryrun_fail_rate
+        # a rule today's rows break is never "sure": a person looks at it before "approve all" can take it
+        confidence = min(d.rule.confidence, MAX_DOUBTED_CONFIDENCE) if doubtful else d.rule.confidence
+        col = schema.column(d.rule.column) if d.rule.column else None
+        words = rule_words(
+            d.rule.type,
+            d.rule.column,
+            d.rule.params,
+            names,
+            sensitive=bool(col is not None and sens.verdict(asset.asset_id, col).sensitive),
+            tables=tables,
+            usual=d.origin == "baseline",
+        )
+        # what a person reads is what the rule checks; someone's own words on an imported rule stay
+        said = d.rule.description if d.origin in PEOPLE and d.rule.description else words
         routing = route_proposal(
-            d.rule.confidence,
+            confidence,
             [],
             None,
             high_confidence=rv.high_confidence,
@@ -172,7 +283,7 @@ def propose(
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
         ev = dryrun_evidence(res, g.cfg.quality.max_dryrun_fail_rate)
-        if res.fail_rate > g.cfg.quality.max_dryrun_fail_rate:
+        if doubtful:
             stats.flagged_high_fail += 1
         row: dict[str, Any] = {
             "rule_id": rid,
@@ -181,14 +292,14 @@ def propose(
             "rule_type": d.rule.type,
             "params_json": items.dumps(d.rule.params),
             "severity": d.rule.severity,
-            "description": d.rule.description,
+            "description": said or d.rule.description,
             "origin": d.origin,
             "dryrun_rows_checked": res.rows_checked,
             "dryrun_rows_failed": res.rows_failed,
             "dryrun_fail_rate": round(res.fail_rate, 6),
             "dryrun_samples_json": items.dumps(res.samples),
             "status": routing.status.value,
-            "confidence": d.rule.confidence,
+            "confidence": confidence,
             "evidence_json": items.dumps(d.evidence[: 5 - len(ev)] + ev),
             "rationale": d.rule.rationale,
             "proposed_by": proposed_by,
@@ -230,6 +341,60 @@ def _valid(rule: RuleSpec, schema: TableSchema, g: Gaia) -> str | None:
     return None
 
 
+MEASURES = {"amount", "quantity", "percentage"}
+NATURAL = {0.0, 1.0, 100.0}  # bounds a meaning gives: not negative, at least one, at most 100%
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def todays_extremes(
+    rule: DraftedRule, profile: TableProfile | None, meanings: dict[str, dict[str, Any]]
+) -> str | None:
+    """Drops from the model's rule a bound that only repeats today's smallest or largest value: tomorrow's
+    first new store or longer name would break it. Returns why the whole rule goes, when nothing is left."""
+    p = profile.column(rule.column) if profile and rule.column else None
+    if p is None:
+        return None
+    kind = str((meanings.get(p.column_name.lower()) or {}).get("semantic_type") or "")
+    if rule.type == "max_length":
+        return "nothing in the evidence gives a longest length"
+    if rule.type == "accepted_values" and kind in MEASURES:
+        return "a number people measure has no list of allowed values"
+    if rule.type != "range":
+        return None
+    gone = []
+    lo, hi = _num(p.min_value), _num(p.max_value)
+    b, top = _num(rule.params.get("min")), _num(rule.params.get("max"))
+    if b is not None and b == lo and b not in NATURAL:
+        gone.append("min")
+    if top is not None and hi is not None and hi <= top <= hi + abs(hi) * 0.25 and top not in NATURAL:
+        gone.append("max")  # 90 for a highest price of 89 is today's highest price too
+    if not gone:
+        return None
+    left = {k: v for k, v in rule.params.items() if k not in gone and v is not None}
+    if not left or kind not in MEASURES:
+        return "its bounds only repeat the smallest and largest value today"
+    rule.params = left
+    rule.id = default_rule_slug(rule)
+    return None
+
+
+def _same_ground(drafts: list[Draft]) -> list[Draft]:
+    """One question per column about what its values look like: an allowed list already says the shape, the
+    length and the range."""
+    listed = {str(d.rule.column).lower() for d in drafts if d.rule.type == "accepted_values"}
+    return [
+        d
+        for d in drafts
+        if d.rule.type not in ("pattern", "range", "max_length") or str(d.rule.column).lower() not in listed
+    ]
+
+
 def draft_table(
     g: Gaia, gateway: Gateway, asset_row: dict[str, Any], *, schemas: SchemaCache, stats: DraftStats
 ) -> None:
@@ -245,6 +410,7 @@ def draft_table(
         verdicts=Sensitivity(g).for_schema(schema),
     )
     stats.tables += 1
+    take_back(g, asset, schema, profile, meanings, stats)
     ai: list[Draft] = []
     by_call: dict[int, Any] = {}  # a draft's id() -> the model call that wrote it (D-132)
     packet = build_packet(g, asset, schemas)
@@ -260,13 +426,18 @@ def draft_table(
                 stats.invalid += dropped
                 stats.errors.append(f"{asset.asset_id}: dropped {dropped} AI rules that were incomplete")
             for r in resp.rules:
-                r.id = slug(r.id) if r.id and r.id != "x" else default_rule_slug(r)
+                # never the model's own id: it numbers its rules, so another run's "r2" would be another rule
+                r.id = default_rule_slug(r)
                 err = _valid(r, schema, g)
                 if err:
                     stats.invalid += 1
                     stats.errors.append(f"{asset.asset_id}: dropped AI rule {r.id}: {err}")
                     continue
-                ai.append(Draft(r, [f"model: {r.rationale}"], "ai"))
+                if why := todays_extremes(r, profile, meanings):
+                    stats.dropped += 1
+                    log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
+                    continue
+                ai.append(Draft(r, [], "ai"))
                 by_call[id(ai[-1])] = getattr(gateway, "last_call", None)
         except BudgetExceeded as e:
             stats.budget_exhausted = True
@@ -274,6 +445,19 @@ def draft_table(
         except AIFailed as e:
             stats.errors.append(f"{asset.asset_id}: {e}; baseline rules only")
     # an AI rule of the same type on the same column replaces the baseline one
+    ours = {_key(d.rule) for d in baseline}
+    if contested := [d for d in ai if _key(d.rule) in ours]:
+        # only when it holds: a wrong guess from the model must not cost the table a good baseline rule
+        tried = dry_run(g, asset, schema, contested)
+        wrong = {
+            id(d)
+            for d in contested
+            if cannot_be_right(
+                d, tried[rule_id_for(asset.asset_id, d.rule.id)], g.cfg.quality.max_dryrun_fail_rate
+            )
+        }
+        ai = [d for d in ai if id(d) not in wrong]
+        stats.dropped += len(wrong)
     ai_keys = {_key(d.rule) for d in ai}
     kept = []
     for d in baseline:
@@ -282,7 +466,11 @@ def draft_table(
         else:
             kept.append(d)
     drafts, seen = [], set()
-    for d in kept + ai:
+    before = len(kept) + len(ai)
+    together = _same_ground(kept + ai)
+    stats.dropped += before - len(together)
+    kept, ai = [d for d in together if d.origin != "ai"], [d for d in together if d.origin == "ai"]
+    for d in together:
         sig = signature(d.rule)
         if sig in seen:
             continue
@@ -313,6 +501,47 @@ def draft_table(
                 stats=stats,
                 actor_type=ActorType.AI,
             )
+
+
+def take_back(
+    g: Gaia,
+    asset: AssetRef,
+    schema: TableSchema,
+    profile: TableProfile | None,
+    meanings: dict[str, dict[str, Any]],
+    stats: DraftStats,
+) -> None:
+    """Drafts still waiting from an earlier run go through the same checks as new ones, so nobody is left with
+    a question Gaia would no longer ask."""
+    waiting = [
+        r
+        for r in g.store.select("gaia_dq_rules", {"asset_id": asset.asset_id, "is_current": True})
+        if r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        and r["origin"] in ("ai", "baseline")
+    ]
+    drafts: dict[str, Draft] = {}
+    for r in waiting:
+        rule = DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
+        before = dict(rule.params)
+        why = todays_extremes(rule, profile, meanings) if r["origin"] == "ai" else None
+        if why is None and rule.params != before:
+            why = "one of its bounds only repeats the smallest or largest value today"
+        if why is None and _valid(rule, schema, g):
+            why = "the table changed and the rule can't run on it"
+        if why:
+            _withdraw(g, r, why, "rule:baseline")
+            stats.withdrawn += 1
+            continue
+        rule.id = slug_of(str(r["rule_id"]))
+        drafts[str(r["rule_id"])] = Draft(rule, [], str(r["origin"]))
+    results = dry_run(g, asset, schema, list(drafts.values())) if drafts else {}
+    for r in waiting:
+        rid = str(r["rule_id"])
+        if rid in results and (
+            why := cannot_be_right(drafts[rid], results[rid], g.cfg.quality.max_dryrun_fail_rate)
+        ):
+            _withdraw(g, r, why, "rule:baseline")
+            stats.withdrawn += 1
 
 
 def _parts(schema: TableSchema, size: int) -> list[list[str] | None]:
