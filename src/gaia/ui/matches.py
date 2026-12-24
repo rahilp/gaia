@@ -410,7 +410,8 @@ def _ask_about_rules(
         title("These rules need a change")
         _brief(
             e(problem),
-            "How to change the rules, in the form below. They can't be approved as they are.",
+            f"How to change them. The simplest way: under <b>Rules</b> below, choose <b>{ASK_RULE}</b> for the rule in "
+            "question, then press <b>Save and check</b> at the end of the form.",
         )
     elif row.get("question_for_owner") or doubts:
         title("Are these the right rules?")
@@ -477,10 +478,12 @@ def _example(m: AppModel, s: dict[str, Any], sid: str) -> None:
         meta(
             f"Example {at + 1:,} of {len(rows):,}. It only shows what the rules do. There is nothing to answer here."
         )
-        _pair(m, s, rows[at], ask=False, show=0)
+        hidden = _pair(m, s, rows[at], ask=False, show=0)
         if len(rows) > 1 and st.button("Next example", key=f"mexn_{sid}"):
             st.session_state[f"mex_{sid}"] = at + 1
             st.rerun()
+        if hidden:
+            _unsure(s, str(rows[at]["pair_id"]), hidden, 0)
 
 
 def _about(m: AppModel, s: dict[str, Any], sid: str) -> None:
@@ -510,10 +513,13 @@ def _about(m: AppModel, s: dict[str, Any], sid: str) -> None:
 def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None:
     key = f"me_{sid}_{row['version']}"
     new: dict[str, Any] = {"sources": [], "fields": [], "rules": []}
-    st.markdown("**Columns that tell records apart, in each table**")
+    # The rules come first, as they are what people change most. Without any, what they are made of comes first.
+    top = st.container() if plan.rules else None
     options: dict[str, list[str]] = {}
     used = {x.asset for x in plan.sources}
     others = [a for a in m.match_tables() if a not in used]
+    common = st.container()
+    st.markdown("**The column that identifies each record**")
     rows, below = st.container(), st.container()  # the tables they have come first, and one more below them
     more = (
         below.multiselect("Add a table", others, format_func=ui._short, key=f"{key}_more", placeholder="None")
@@ -527,57 +533,66 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         system = a.text_input(
             ui._short(x.asset), x.system, key=f"{key}_s{i}", help="What people call the system"
         )
-        cols = b.multiselect("Key", options[x.asset], x.key, key=f"{key}_k{i}", max_selections=4)
+        cols = b.multiselect("ID column", options[x.asset], x.key, key=f"{key}_k{i}", max_selections=4)
         if not c.checkbox("Leave out", key=f"{key}_x{i}"):
             new["sources"].append({"asset": x.asset, "system": system, "key": cols})
     kept = {x["asset"] for x in new["sources"]}
-    st.markdown("**What they have in common**")
-    n_fields = len(plan.fields) + int(st.session_state.get(f"{key}_nf", 0))
-    for i in range(n_fields):
-        f = plan.fields[i] if i < len(plan.fields) else None
-        with st.container(border=True):
-            a, b = st.columns([2, 1])
-            name = a.text_input("Name", f.name if f else "", key=f"{key}_fn{i}")
-            kind = b.selectbox(
-                "Kind", list(KINDS), list(KINDS).index(f.kind if f else "text"),
-                format_func=lambda k: KINDS[k], key=f"{key}_fk{i}",
-            )  # fmt: skip
-            cols_by = {}
-            for col, x in zip(st.columns(min(3, len(sources))) * len(sources), sources, strict=False):  # fmt: skip
-                was = (f.columns.get(x.asset) if f else None) or []
-                got = col.multiselect(
-                    ui._short(x.asset), list(dict.fromkeys([*was, *options[x.asset]])), was,
-                    key=f"{key}_fc{i}_{x.asset}", placeholder="Not in this table",
-                    help="Several columns are read as one value, like a first and a last name.",
+    with common:
+        st.markdown("**What they have in common**")
+        n_fields = len(plan.fields) + int(st.session_state.get(f"{key}_nf", 0))
+        for i in range(n_fields):
+            f = plan.fields[i] if i < len(plan.fields) else None
+            with st.container(border=True):
+                a, b = st.columns([2, 1])
+                name = a.text_input("Name", f.name if f else "", key=f"{key}_fn{i}")
+                kind = b.selectbox(
+                    "Kind", list(KINDS), list(KINDS).index(f.kind if f else "text"),
+                    format_func=lambda k: KINDS[k], key=f"{key}_fk{i}",
                 )  # fmt: skip
-                if got and x.asset in kept:
-                    cols_by[x.asset] = got
-        if name.strip() and cols_by:
-            new["fields"].append({"name": " ".join(name.split()), "kind": kind, "columns": cols_by})
-    if st.button("Add something they have in common", key=f"{key}_addf"):
-        st.session_state[f"{key}_nf"] = int(st.session_state.get(f"{key}_nf", 0)) + 1
-        st.rerun()
-    st.markdown("**Rules**")
-    conditions: dict[str, dict[str, str]] = {}
-    for x in new["fields"]:
-        conditions[f"{x['name']} is the same"] = {"field": x["name"], "how": "exact"}
-        if x["kind"] in SIMILAR_KINDS:
-            conditions[f"{x['name']} is similar"] = {"field": x["name"], "how": "similar"}
-    for i in range(len(plan.rules) + 1):
-        r = plan.rules[i] if i < len(plan.rules) else None
-        was = [f"{p.field} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts] if r else []
-        a, b = st.columns([3, 1.2], vertical_alignment="bottom")
-        picked = a.multiselect(
-            f"Rule {i + 1}" if r else "Another rule", list(conditions), [w for w in was if w in conditions],
-            key=f"{key}_r{i}", placeholder="Choose what has to agree", max_selections=4,
-        )  # fmt: skip
-        says = b.selectbox(
-            "Then", [SAME_RULE, ASK_RULE], 0 if r and r.outcome == "same" else 1, key=f"{key}_ro{i}"
-        )
-        if picked:
-            new["rules"].append(
-                {"parts": [conditions[p] for p in picked], "outcome": "same" if says == SAME_RULE else "ask"}
+                cols_by = {}
+                for col, x in zip(st.columns(min(3, len(sources))) * len(sources), sources, strict=False):  # fmt: skip
+                    was = (f.columns.get(x.asset) if f else None) or []
+                    got = col.multiselect(
+                        ui._short(x.asset), list(dict.fromkeys([*was, *options[x.asset]])), was,
+                        key=f"{key}_fc{i}_{x.asset}", placeholder="Not in this table",
+                        help="Several columns are read as one value, like a first and a last name.",
+                    )  # fmt: skip
+                    if got and x.asset in kept:
+                        cols_by[x.asset] = got
+            if name.strip() and cols_by:
+                new["fields"].append({"name": " ".join(name.split()), "kind": kind, "columns": cols_by})
+        if st.button("Add something they have in common", key=f"{key}_addf"):
+            st.session_state[f"{key}_nf"] = int(st.session_state.get(f"{key}_nf", 0)) + 1
+            st.rerun()
+    with top or common:
+        st.markdown("**Rules**")
+        conditions: dict[str, dict[str, str]] = {}
+        for x in new["fields"]:
+            conditions[f"{x['name']} is the same"] = {"field": x["name"], "how": "exact"}
+            if x["kind"] in SIMILAR_KINDS:
+                conditions[f"{x['name']} is similar"] = {"field": x["name"], "how": "similar"}
+        for i in range(len(plan.rules) + 1):
+            r = plan.rules[i] if i < len(plan.rules) else None
+            was = (
+                [f"{p.field} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
+                if r
+                else []
             )
+            a, b = st.columns([3, 1.2], vertical_alignment="bottom")
+            picked = a.multiselect(
+                f"Rule {i + 1}" if r else "Another rule", list(conditions), [w for w in was if w in conditions],
+                key=f"{key}_r{i}", placeholder="Choose what has to agree", max_selections=4,
+            )  # fmt: skip
+            says = b.selectbox(
+                "Then", [SAME_RULE, ASK_RULE], 0 if r and r.outcome == "same" else 1, key=f"{key}_ro{i}"
+            )
+            if picked:
+                new["rules"].append(
+                    {
+                        "parts": [conditions[p] for p in picked],
+                        "outcome": "same" if says == SAME_RULE else "ask",
+                    }
+                )
     ignore = st.text_input(
         "Words that mean there is no value",
         ", ".join(plan.ignore),
@@ -592,7 +607,7 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
     meta("Gaia tries the new rules on your data. Then someone approves them.")
     if st.button("Save and check", type="primary", key=f"{key}_save"):
         if any(not x["key"] for x in new["sources"]):
-            st.error("Choose at least one column that tells records apart in every table.")
+            st.error("Choose the column that identifies each record, in every table.")
         elif ui._guard(m.save_match_plan, sid, new, target=target, note=note or None) is not None:
             if m.can_run_jobs():
                 ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
@@ -624,12 +639,8 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 meta(
                     "The rules aren't approved yet. You can answer now, and Gaia uses your answer once they are."
                 )
-            covered = _pair(m, s, p, ask=answers, show=1)
+            hidden = _pair(m, s, p, ask=answers, show=1)
             if answers:
-                if covered:
-                    text(
-                        "<b>2. Answer.</b> If you already know these two records, you can do this right away."
-                    )
                 bar = button_row(f"mpair_{sid}")  # neither answer is suggested, so neither stands out
                 if bar.button("Same", key=f"msame_{pid}"):
                     _answer(m, pid, "same")
@@ -642,6 +653,8 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     "Your answer counts more than the rules. You can take it back later, under Look at other pairs. "
                     + ("If you aren't sure, leave it: the two stay separate." if len(rows) == 1 else "A pair nobody answers stays separate.")
                 )  # fmt: skip
+                if hidden:
+                    _unsure(s, pid, hidden, 1)
             else:
                 meta("An owner or engineer of both tables answers this.")
                 if len(rows) > 1 and st.button("Next pair", key=f"mnext_{sid}"):
@@ -747,25 +760,22 @@ def _why(s: dict[str, Any], p: dict[str, Any], fields: list[dict[str, Any]]) -> 
     return f"{', '.join(says[:-1])}{', but ' if len(says) > 1 else ''}{says[-1]}. That isn't enough for Gaia to be sure."
 
 
-def _pair(m: AppModel, s: dict[str, Any], p: dict[str, Any], *, ask: bool, show: int | None = None) -> bool:
+def _pair(
+    m: AppModel, s: dict[str, Any], p: dict[str, Any], *, ask: bool, show: int | None = None
+) -> list[tuple[str, str]]:
     """Two records side by side. ``ask``: this person is being asked, so they hear what the issue is and what to do.
     ``show``: the step to come back to from saying whether hidden values are personal data.
-    True when they first have to say whether hidden values are personal data."""
+    Returns the hidden columns this person can settle, for ``_unsure``."""
     try:
         d = m.match_pair_values(str(s["row"]["set_id"]), str(p["pair_id"]))
     except (KeyError, ValueError) as err:
         st.info(ui._err(err))
-        return False
+        return []
     first = _to_check(s, d) if show is not None and s["may"] and not m.read_only() else []
     if ask:
         _brief(
             _why(s, p, d["fields"]),
-            (
-                "First say whether the hidden values are personal data. If they aren't, you see them here. Then choose "
-                if first
-                else "Look at both records. Choose "
-            )
-            + "<b>Same</b> if they are one and the same thing, and Gaia matches them, or <b>Different</b> if they aren't, "
+            "Choose <b>Same</b> if they are one and the same thing, and Gaia matches them, or <b>Different</b> if they aren't, "
             "and Gaia keeps them separate.",
         )
     else:
@@ -799,22 +809,15 @@ def _pair(m: AppModel, s: dict[str, Any], p: dict[str, Any], *, ask: bool, show:
     if withheld:
         meta(e(str(withheld)))
     elif any(any((f.get("hidden") or {}).values()) for f in d["fields"]):
-        if first:
-            _unsure(s, str(p["pair_id"]), first, int(show or 0), ask)
-        elif d.get("unsure"):
-            meta(
-                "Gaia compared the hidden values too. It hides them until someone says whether they are personal data."
-            )
-        else:
-            meta(
-                "Gaia compared the hidden values too. It doesn't show them, because their columns hold personal data."
-                + (
-                    " To see them, look both records up in your systems by their record ID."
-                    if ask and not any(d["keys_hidden"])
-                    else ""
-                )
-            )
-    return bool(first)
+        why = (
+            " It hides them until someone says whether they are personal data."
+            if d.get("unsure")
+            else " It doesn't show them, because their columns hold personal data."
+        )
+        meta("Gaia compared the hidden values too." + ("" if first else why))
+        if ask and not any(d["keys_hidden"]):
+            text("<b>Not sure?</b> Look both records up in your systems by their record ID.")
+    return first
 
 
 def _to_check(s: dict[str, Any], d: dict[str, Any]) -> list[tuple[str, str]]:
@@ -840,17 +843,16 @@ def _to_check(s: dict[str, Any], d: dict[str, Any]) -> list[tuple[str, str]]:
     return [(name, meaning) for meaning, name in out.items()]
 
 
-def _unsure(s: dict[str, Any], pid: str, columns: list[tuple[str, str]], step: int, ask: bool) -> None:
-    """Values hidden only because nobody has said whether the column is personal: a person can settle that."""
+def _unsure(s: dict[str, Any], pid: str, columns: list[tuple[str, str]], step: int) -> None:
+    """Values hidden only because nobody has said whether the column is personal: a person can settle that. It is
+    never the way to answer, as the other values may stay hidden."""
     text(
-        ("<b>1. See the hidden values.</b> " if ask else "")
-        + "Gaia hides a column until someone says whether it is personal data. You come back here after that. If it is "
-        "personal, it stays hidden. Gaia compared the hidden values either way."
+        "<b>Optional: show hidden values.</b> Gaia hides a column until someone says whether it is personal data. If "
+        "you say it isn't, its values appear here. If it is, they stay hidden. You come back here either way."
     )
     bar = button_row(f"unsure_{pid}")
-    for i, (name, meaning) in enumerate(columns):
-        kind: Any = "primary" if ask and i == 0 else "secondary"
-        if bar.button(f"Say if {name} is personal", type=kind, key=f"unsure_{pid}_{meaning}"):
+    for name, meaning in columns:
+        if bar.button(f"Say if {name} is personal", key=f"unsure_{pid}_{meaning}"):
             sid = str(s["row"]["set_id"])
             st.session_state["match_set"] = sid
             _go(sid, step)
@@ -882,10 +884,14 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             title("Your matches are ready")
             g = s["checks"].get("groups") or {}
             if s["in_use"] is row and g:
-                both = int(g["across"])
+                things, matched = int(g["across"]), int(g.get("records_across") or 0)
+                rest = max(0, sum(int(x["records"]) for x in s["checks"].get("sources") or []) - matched)
                 text(
-                    f"Gaia found <b>{both:,}</b> of the {e(str(row['name']))} in more than one table and gave the "
-                    f"records of each one the same ID. The other {max(0, int(g['things']) - both):,} are in one table only."
+                    f"<b>{_count(matched, 'record')}</b> turned out to be <b>{_count(things, 'thing')}</b> kept in more "
+                    f"than one table. The records of each one now share an ID. The other {_count(rest, 'record')} "
+                    f"{'matches' if rest == 1 else 'match'} nothing in another table."
+                    if things
+                    else "No record matches one in another table."
                 )
             text(f"The result is in the table {mono(ui._short(target))}.")
             if s["open"]:

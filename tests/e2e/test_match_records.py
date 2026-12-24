@@ -410,10 +410,9 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     assert "The issue" in _says(page) and "What you decide" in _says(page)
 
     next(b for b in page.button if b.label == "Approve the rules").click().run()
-    # Then the pair. Its values are hidden until someone says they aren't personal, so that comes first, and
-    # neither answer is suggested.
-    assert _main(page) == ["Say if Description in Werk is personal"]
-    assert {"Same", "Different"} <= {b.label for b in page.button}
+    # Then the pair. Neither answer is suggested, and saying whether a hidden column is personal is optional.
+    assert _main(page) == [] and "Look both records up in your systems" in _says(page)
+    assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
     assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
     assert ">Hidden<" in _says(page) and "Aaaa" not in _says(page)
 

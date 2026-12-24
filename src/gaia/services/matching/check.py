@@ -301,7 +301,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             if comparable >= ENOUGH and off / comparable > 0.5 and not row["sure"]:
                 problems.append(
                     f"Records with the same {r.label()} mostly differ in everything else "
-                    f"({off:,} of {comparable:,}). The systems probably reuse the same values for different "
+                    f"({off:,} of {comparable:,} pairs). The systems probably reuse the same values for different "
                     "things. Let a person decide these, or use another rule."
                 )
             elif not row["sure"]:

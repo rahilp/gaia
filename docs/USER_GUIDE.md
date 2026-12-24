@@ -548,8 +548,9 @@ decide, and has at most one main button.
    answer before or after the rules are approved. A pair nobody answers stays separate. **Look at other pairs** shows
    what the rules matched, the least convincing ones first, so you can separate a wrong one, and what people answered,
    so you can take an answer back.
-   Personal data says **Hidden**. Gaia also hides a column when it can't tell whether it is personal. Then the first
-   thing to do is to say so: the button opens that column, and you come back to the pair after your decision.
+   Personal data says **Hidden**. When you aren't sure, look both records up in your systems by their record ID. Gaia
+   also hides a column when it can't tell whether it is personal. You can say so from the pair if you want to see the
+   values: the button opens that column, and you come back to the pair after your decision.
 4. **Step 3, use the matches.** Gaia writes a table with one row per record: the system, the table, the record's own key
    and a `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next.
    **Combine them into one table** starts a mapping with your tables and the matches. **For your data team** says how
