@@ -16,7 +16,7 @@ from gaia.domain.enums import Role
 from gaia.services import module_setup
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
-from gaia.ui import job_status, journey, redraw
+from gaia.ui import job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
@@ -36,9 +36,11 @@ class Draft:
         self.m, self.cfg, self.saved = m, cfg, saved
         self.values: dict[str, dict[str, Any]] = {}
         self.secrets: list[tuple[str, str, str, str]] = []  # section, field, secret's name, typed value
+        self.first: dict[tuple[str, str], Any] = {}  # asked for beside the module's switch
 
     def put(self, section: str, **values: Any) -> None:
-        self.values.setdefault(section, {}).update(values)
+        given = {k: v for (s, k), v in self.first.items() if s == section}
+        self.values.setdefault(section, {}).update({**values, **given})
 
     def changes(self) -> dict[str, dict[str, Any]]:
         out = {}
@@ -575,7 +577,12 @@ def _masking(m: AppModel, ms: dict[str, Any], masked: bool) -> None:
             help="Someone other than you. The audit log keeps the name and lists this as an exception.",
         )
         if (
-            st.button("Turn masking off", key="mk_go_off", disabled=not (who.strip() and reason.strip()))
+            need.button(
+                "Turn masking off",
+                key="mk_go_off",
+                needs=who.strip() and reason.strip(),
+                say="Say why, and who approved it.",
+            )
             and ui._guard(m.turn_masking_off, reason, float(hours), who) is not None
         ):
             _saved("Masking is off. It comes back on by itself.", "mk_")
@@ -796,6 +803,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             key = f"mod_{mod}{'_busy' if busy else ''}"
             want = switch(label, mod in on, key, line, disabled=busy, note=update)
             if want and mod not in on:
+                _where_first(d, mod)
                 todo.append((mod, "install", False, "", ""))
             elif not want and mod in on:
                 ok, purge, confirm, why = _turn_off(m, mod, label)
@@ -841,10 +849,35 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     save_bar(
         d,
         "modules",
-        ("ql_", "qw_", "mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_"),
+        ("first_", "ql_", "qw_", "mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_"),
         also=bool(todo),
         then=carry_out,
     )
+
+
+# Where a module writes, asked beside its switch: it can't be turned on without one (D-228).
+FIRST = {
+    "mapping": ("target_schema", "Write mapped tables to", "curated"),
+    "semantics": ("metric_view_schema", "Publish metric views to", "metrics"),
+    "pipelines": ("prod_schema", "Production tables go to", "curated_prod"),
+    "governance": ("policy_schema", "Where mask functions live", "governance"),
+}
+
+
+def _where_first(d: Draft, mod: str) -> None:
+    if mod not in FIRST:
+        return
+    field, label, name = FIRST[mod]
+    conf = getattr(d.cfg, mod)
+    if getattr(conf, field) or (mod == "governance" and conf.protect_with == "policy_tags"):
+        return
+    catalogs = sorted({a.split(".")[0] for a in d.m.assets()})
+    like = f"{catalogs[0]}.{name}" if catalogs else f"catalog.{name}"
+    with st.container(key=f"g-inset-first-{mod}"):
+        got = ui._pick(label, "schemas", "", f"first_{mod}", blank="Pick a schema or type a new name")
+        meta(f"{e(MODULES[mod][0])} needs this first. For example {mono(like)}.")
+    if got:
+        d.first[mod, field] = got
 
 
 def _module_said(mod: str, action: str, out: Any) -> str:
@@ -1651,9 +1684,9 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "For these tables", "*", key="role_scope", help="Like sales.*.*, or * for everything."
         )
         why = b.text_input("Why", key="role_why", placeholder="Goes in the audit log")
-        if st.button("Add", key="role_add", disabled=not (who and why.strip())) and ui._try(
-            m.add_role, who, role, where, why
-        ):
+        if need.button(
+            "Add", key="role_add", needs=who and why.strip(), say="Say who gets the role, and why."
+        ) and ui._try(m.add_role, who, role, where, why):
             _saved(f"{who} is now {ROLES[Role(role)][0].lower()}.", "role_")
 
 
@@ -1673,7 +1706,7 @@ def _take_away(m: AppModel, role: str, name: str, held: list[dict[str, Any]]) ->
             format_func=lambda i: f"{mine[i]['principal']}{_where(mine[i]['scope_pattern'])}",
         )
         why = st.text_input("Why", key=f"rolewhy_{role}", placeholder="Goes in the audit log")
-        if st.button("Take it away", key=f"rolego_{role}", disabled=not why.strip()) and ui._try(
+        if need.button("Take it away", key=f"rolego_{role}", needs=why) and ui._try(
             m.remove_role, mine[i]["principal"], role, mine[i]["scope_pattern"], why
         ):
             _saved("Done.", "role")

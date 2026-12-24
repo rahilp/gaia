@@ -114,19 +114,48 @@ def driving_source(
                     return p.distinct_count < (1 - REPEAT_SHARE) * (p.row_count - p.null_count)
         return False
 
+    summed: dict[str, int] = {}
+    for c in project.model.columns:
+        lst = cands.get(c.name)
+        if lst and not c.business_key and adds_up(c):
+            summed[lst[0].source.asset_id] = summed.get(lst[0].source.asset_id, 0) + 1
+    if len(project.model.business_keys) > 1 and summed:
+        # One row for each store and day can't come from the list of stores, although it has a date (the day a
+        # store opened) that looks like the day: one of its keys alone already tells its rows apart (D-228).
+        fits = [
+            a
+            for a in project.sources
+            if not _one_key_is_enough(project, cands, a)
+            and all(
+                any(x.source.asset_id == a for x in cands.get(k.name) or [])
+                or any(
+                    r.startswith(f"{a.lower()}.")
+                    for x in (cands.get(k.name) or [])[:1]
+                    for r in same.get(x.source.ref.lower(), ())
+                )
+                for k in project.model.business_keys
+            )
+        ]
+        if fits and first not in fits:
+            return max(fits, key=lambda a: (summed.get(a, 0), supplies(a), -project.sources.index(a)))
     have = {a: supplies(a) for a in project.sources}
     most = max(have.values())
     if have[first] < most:
         return max((a for a in project.sources if have[a] == most), key=lambda a: -project.sources.index(a))
     if len(project.model.business_keys) != 1 or repeats(first):
         return first
-    summed: dict[str, int] = {}
-    for c in project.model.columns:
-        lst = cands.get(c.name)
-        if lst and not c.business_key and adds_up(c):
-            summed[lst[0].source.asset_id] = summed.get(lst[0].source.asset_id, 0) + 1
     many = [a for a in summed if a != first and have[a] == most and repeats(a)]
     return max(many, key=lambda a: (summed[a], -project.sources.index(a))) if many else first
+
+
+def _one_key_is_enough(project: Project, cands: dict[str, list[Candidate]], asset: str) -> bool:
+    """The table's best column for one of the business keys is different in every row."""
+    for k in project.model.business_keys:
+        best = next((x for x in cands.get(k.name) or [] if x.source.asset_id == asset), None)
+        p = best.source.profile if best else None
+        if p is not None and p.row_count > 1 and p.distinct_count >= p.row_count - p.null_count > 0:
+            return True
+    return False
 
 
 def _first_choice(project: Project, cands: dict[str, list[Candidate]]) -> str:

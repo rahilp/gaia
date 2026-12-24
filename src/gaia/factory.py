@@ -105,7 +105,11 @@ def build_databricks(
     )
     if wrap is not None:
         store = wrap(store)
-    file_cfg, cfg = cfg, settings.effective(cfg, store)  # settings changed in the app win (D-059, D-071)
+    unread: list[str] = []
+    file_cfg, cfg = (
+        cfg,
+        settings.effective(cfg, store, unread),
+    )  # settings changed in the app win (D-059, D-071)
     return Gaia(
         cfg=cfg,
         store=store,
@@ -130,6 +134,7 @@ def build_databricks(
         ),
         llm_backend=backend or make_backend(cfg, w),
         extras={
+            "settings_unread": unread,  # the app reads them once Databricks answers (D-228)
             "runner": runner,
             "workspace": w,
             "bi_sources": databricks_bi_sources(cfg, w),

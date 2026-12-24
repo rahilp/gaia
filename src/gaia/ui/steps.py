@@ -15,7 +15,7 @@ from gaia.domain import rule_words
 from gaia.domain.scrub import plain_error
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
-from gaia.ui import desk, handoff, job_status
+from gaia.ui import desk, handoff, job_status, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -278,7 +278,9 @@ def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
                 help="A group's name as Databricks has it, or the email address a person signs in with. "
                 "Separate several with commas.",
             )
-            if st.button("Share", key="genie_share", type="primary", disabled=not who.strip()):
+            if need.button(
+                "Share", key="genie_share", type="primary", needs=who, say="Say who to share it with first."
+            ):
                 added = ui._guard(m.genie_share, who)
                 if added:
                     ui._done("Gaia is adding " + ", ".join(added) + ". It takes a minute or two.")
@@ -537,7 +539,14 @@ def _own_rule(m: AppModel) -> None:
             "What must be true", key="own_words", placeholder="An order never ships before it was placed"
         )
         row = st.container(horizontal=True, vertical_alignment="center")
-        go = row.button("Draft it", key="own_go", disabled=not words.strip() or desk.going(m, "own_rule"))
+        go = need.button(
+            "Draft it",
+            key="own_go",
+            disabled=desk.going(m, "own_rule"),
+            needs=words,
+            say="Say what the rule checks first.",
+            on=row,
+        )
         row.markdown(
             '<div class="gaia-meta">Gaia turns your sentence into a check for you to approve.</div>',
             unsafe_allow_html=True,
@@ -721,7 +730,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
         why = b.text_input("What fixed it", key=f"{iid}_resolved_why", placeholder="Needed to resolve")
         bar = st.container(horizontal=True)
         if (
-            bar.button("Resolve", key=f"{iid}_resolved", type="primary", disabled=not why.strip())
+            need.button("Resolve", key=f"{iid}_resolved", type="primary", needs=why, on=bar)
             and ui._guard(m.set_incident, iid, "resolved", why) is not None
         ):
             ui._run().clear()
@@ -735,7 +744,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
         with bar.popover("Not a problem", type="tertiary"):
             reason = st.text_input("Why?", key=f"{iid}_dismissed_why")
             if (
-                st.button("Dismiss", key=f"{iid}_dismissed", disabled=not reason.strip())
+                need.button("Dismiss", key=f"{iid}_dismissed", needs=reason)
                 and ui._guard(m.set_incident, iid, "dismissed", reason) is not None
             ):
                 st.rerun()
@@ -885,7 +894,7 @@ def correction_values(preview: list[dict[str, Any]]) -> None:
             "Each digit shows as 9 here, because such a number can be personal. The real digits are kept."
         )
     if len(preview) >= PREVIEW:
-        notes.append(f"These are the {PREVIEW} values with the most rows.")
+        notes.append("Only the values with the most rows are shown.")
     if notes:
         meta(" ".join(notes))
 
@@ -935,7 +944,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
                     ui._done("Approved. The corrected table is being updated.")
                 with st.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"cor_why_{cid}")
-                    if st.button("Reject it", key=f"cor_no_{cid}") and (
+                    if need.button("Reject it", key=f"cor_no_{cid}", needs=reason) and (
                         ui._guard(m.reject, "dq_correction", cid, reason) is not None
                     ):
                         ui._run().clear()
@@ -956,7 +965,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
         with st.container(key=f"small_more_{rule_id}", horizontal=True, vertical_alignment="center"):
             if c["note"]:
                 with st.popover("Message for the owner"):
-                    who = f" to {e(c['owner'])}, who looks after that table" if c["owner"] else ""
+                    who = f" to whoever looks after that table: {e(c['owner'])}" if c["owner"] else ""
                     meta(f"Copy this and send it{who}. Gaia doesn't send it.")
                     st.code(c["note"], language=None, wrap_lines=True)
             if c["may_write"] and st.button("Correct it yourself", key=f"cor_own_{rule_id}", type="tertiary"):

@@ -11,7 +11,7 @@ import streamlit as st
 
 from gaia.domain import rule_words
 from gaia.services.meanings import NOT_READ
-from gaia.ui import desk
+from gaia.ui import desk, need
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -650,11 +650,13 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             label_visibility="collapsed",
         )
         with st.container(horizontal=True, vertical_alignment="center"):
-            go = st.button(
+            go = need.button(
                 "Draft rules",
                 type="primary",
                 key="br_draft",
-                disabled=not text.strip() or desk.going(m, "business_rules"),
+                disabled=desk.going(m, "business_rules"),
+                needs=text,
+                say="Type or paste something first.",
             )
             kind = st.radio(
                 "What is it?",

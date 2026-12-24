@@ -7,7 +7,6 @@ version of each section is merged over the file whenever a job, the CLI or the a
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 from typing import Any
@@ -17,6 +16,7 @@ from pydantic import ValidationError
 from gaia.adapters.base import StateStore
 from gaia.domain import ActorType, evidence
 from gaia.domain.config import EDITABLE, SECRET_FIELDS, GaiaConfig, with_overrides
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 
 TABLE = "gaia_settings"
@@ -59,13 +59,16 @@ def saved(store: StateStore) -> dict[str, dict[str, Any]]:
     return out
 
 
-def effective(cfg: GaiaConfig, store: StateStore) -> GaiaConfig:
+def effective(cfg: GaiaConfig, store: StateStore, unread: list[str] | None = None) -> GaiaConfig:
     """``cfg`` with the app's saved settings applied, and masking from the masking-off windows (D-150). A store
-    that can't be read yet leaves ``cfg`` as is."""
+    that can't be read yet leaves ``cfg`` as is, and ``unread`` gets the reason."""
     from gaia.services import masking_window
 
-    with contextlib.suppress(Exception):  # before setup, or unreadable: the file's settings still work
+    try:
         cfg = with_overrides(cfg, saved(store))
+    except Exception as e:  # before setup, or unreadable: the file's settings still work
+        if unread is not None:
+            unread.append(scrub_error(e, 200))
     try:
         return masking_window.apply(cfg, store)
     except Exception:  # masking stays on (fail closed)

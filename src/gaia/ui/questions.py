@@ -18,6 +18,7 @@ import streamlit as st
 from gaia.domain import questions as q
 from gaia.domain.unfamiliar import CHECK, shares_a_word
 from gaia.services.link_meanings import FIRST_GUESS, shown_by
+from gaia.ui import need
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -324,7 +325,7 @@ def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None
             help="The column is left without a meaning. If you know what it holds, use Edit instead.",
         )
         with st.container(horizontal=True, key=f"small_{rk}_reject"):
-            go = st.button("Reject it", key=f"{rk}_reject", type="primary", disabled=not why.strip())
+            go = need.button("Reject it", key=f"{rk}_reject", type="primary", needs=why)
             st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=act, args=("",))
         if go and ui._guard(m.reject, "column_meaning", str(r["meaning_id"]), why.strip()):
             act("")
@@ -453,7 +454,13 @@ def _answers(m: AppModel, key: str, k: str, f: q.Family, chosen: list[str], ever
                 placeholder="mdvis: visits to a doctor\nlfam: family size, as a logarithm",
                 help="The column name first, then what it means. Columns the list doesn't name stay open.",
             )
-            if st.button("Use my list", key=f"{k}_usedict", type="primary", disabled=not text.strip()):
+            if need.button(
+                "Use my list",
+                key=f"{k}_usedict",
+                type="primary",
+                needs=text,
+                say="Type or paste something first.",
+            ):
                 out = ui._guard(m.use_dictionary, every, text)
                 if out is not None:
                     said = out.say("Saved your meaning for")

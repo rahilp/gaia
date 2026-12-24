@@ -373,11 +373,14 @@ def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = ()) -> str:
         "",
         f"Could you correct it where the data comes from: {where}{system}?",
     ]
-    if shown := [v for v in values if v.get("was") is not None]:
+    shown: dict[tuple[Any, Any], int] = {}  # hidden digits make many values look the same: one line for them
+    for v in values:
+        if v.get("was") is not None:
+            shown[v["was"], v["now"]] = shown.get((v["was"], v["now"]), 0) + int(v["rows"])
+    if shown:
         out += ["", "For example:"]
         out += [
-            f"- '{v['was']}' should be {'blank' if v['now'] is None else repr(v['now'])} "
-            f"({int(v['rows']):,} {'row' if int(v['rows']) == 1 else 'rows'})"
-            for v in shown
+            f"- '{was}' should be {'blank' if now is None else repr(now)} ({k:,} {'row' if k == 1 else 'rows'})"
+            for (was, now), k in shown.items()
         ]
     return "\n".join(out)

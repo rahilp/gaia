@@ -887,6 +887,9 @@ Audit page, **Download everything** and the evidence pack. Each is recorded in t
   Home → Numbers and activity for a failed publish job.
 - **A button says the job couldn't start.** The module's job isn't deployed or the app isn't allowed to run
   it. Whoever installed Gaia runs `make upgrade` once.
+- **"Gaia can't reach its data right now".** Databricks isn't answering: the SQL warehouse can't start, or the
+  account reached its usage limit. Nothing you saved is lost. Press **Try again** later, or ask whoever manages
+  Databricks. An account at its limit also refuses new jobs, and Gaia says so when you start one.
 - **I don't see a screen.** It belongs to a module that isn't installed, or your role can't use it.
 - **Gaia learned nothing from past queries.** Query history may be hidden from Gaia's service principal. See
   "Query history" in the install guide.

@@ -100,7 +100,7 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
     """A page by its title in the menu. What depends on what is open there is read by the page itself."""
 
     def last_run(**where: str) -> Read:
-        return read("gaia_runs", dict(where), order_by=NEWEST, limit=1)
+        return read("gaia_runs", dict(where), order_by=NEWEST, limit=20 if "status" in where else 1)
 
     lists: dict[str, list[Read]] = {
         "Meanings": [

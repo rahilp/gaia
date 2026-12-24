@@ -16,6 +16,7 @@ checked against what is stored now.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import threading
 from collections import OrderedDict
@@ -102,6 +103,19 @@ def fresh() -> Iterator[None]:
     finally:
         _PAGE.reset(token)
         page.answers.clear()
+
+
+def aside(run: Callable[[], None], name: str) -> threading.Thread:
+    """Do ``run`` beside the page, as the same person, reading what is stored now. The page doesn't wait for it,
+    so it is for what a decision sets off, never for the decision itself."""
+
+    def alone() -> None:
+        _PAGE.set(None)
+        run()
+
+    t = threading.Thread(target=contextvars.copy_context().run, args=(alone,), name=name)
+    t.start()
+    return t
 
 
 class SnapshotStore:

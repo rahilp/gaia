@@ -21,6 +21,13 @@ _UNRECORDED = {
 WAITING_STATES = {"QUEUED", "PENDING", "BLOCKED", "WAITING_FOR_RETRY"}  # a run that hasn't started its task
 
 
+_PAUSED = re.compile(r"new runs .{0,120}disabled|quota .{0,40}exceeded|exceeded .{0,40}quota", re.I | re.S)
+
+
+class JobsPaused(ValueError):
+    """Databricks refuses every new run for the account (D-228): said in words, not as a crashed page."""
+
+
 class DatabricksRuntime:
     def __init__(self, workspace: Any) -> None:
         self.w = workspace
@@ -146,6 +153,12 @@ class DatabricksRuntime:
             undefined = "parameter" in msg.lower() and any(
                 k in msg for k in ("not defined", "unknown", "Unknown", "INVALID_PARAMETER_VALUE")
             )
+            if _PAUSED.search(msg):
+                raise JobsPaused(
+                    "Databricks isn't starting new jobs for this account right now, usually because the account "
+                    "has reached its usage limit. Nothing you saved is lost. Try again later, or ask whoever "
+                    "manages the Databricks account to look at its limits."
+                ) from e
             if not undefined or not any(k in merged for k in LINEAGE_KEYS):
                 raise
             # an older job definition without the lineage parameters (D-112): run it without them

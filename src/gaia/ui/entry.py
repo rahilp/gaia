@@ -150,7 +150,29 @@ STARTED_HERE = dt.timedelta(minutes=10)  # how long a run nobody can look up is 
 def not_ready(m: Any) -> None:
     """Gaia's own tables aren't there: first setup, or a demo reset that is putting them back (D-195)."""
     now = _under_way(m)
+    if m.no_answer and now["what"] != "reset":
+        no_answer(m)
+        return
     (resetting if now["what"] == "reset" else finish_setup)(m, now)
+
+
+def no_answer(m: Any) -> None:
+    """Databricks doesn't answer: the warehouse is stopped or gone, or the account reached its limit (D-228).
+    Not asked again by itself, since each question can start a warehouse that someone stopped."""
+    with _card(
+        "Gaia can't reach its data right now",
+        "Gaia keeps its drafts and decisions in Databricks, and Databricks isn't answering. Nothing you saved is "
+        "lost, and Gaia opens as usual once it answers again.",
+    ):
+        st.info(
+            "Wait a few minutes and try again. If it stays like this, ask whoever manages Databricks to check that "
+            "the SQL warehouse Gaia uses can start, and that the account hasn't reached its usage limit."
+        )
+        with st.expander("What Databricks said"):
+            meta(e(m.no_answer))
+        if st.button("Try again", type="primary", key="entry_retry", width="stretch"):
+            ui._run().clear()
+            st.rerun()
 
 
 def _under_way(m: Any) -> dict[str, Any]:

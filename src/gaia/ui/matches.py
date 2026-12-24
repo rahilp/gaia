@@ -15,7 +15,7 @@ import streamlit as st
 from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
 from gaia.domain.scrub import scrub_error
 from gaia.services.matching.draft import FAILED, LATER
-from gaia.ui import handoff, job_status
+from gaia.ui import handoff, job_status, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.layout import button_row
@@ -198,7 +198,12 @@ def _missed(m: AppModel, tables: list[str]) -> None:
         name = st.text_input("What is it?", key="madd_name", placeholder="What your business calls them")
         about = st.text_input("In one sentence (optional)", key="madd_about")
         picked = st.multiselect("Tables that have it", tables, format_func=ui._short, key="madd_tables")
-        if st.button("Draft rules", key="madd_go", disabled=not name.strip() or len(picked) < 2):
+        if need.button(
+            "Draft rules",
+            key="madd_go",
+            needs=name.strip() and len(picked) > 1,
+            say="Say what it is and pick at least two tables.",
+        ):
             tid = ui._guard(m.add_match, name, about, picked)
             if tid is not None:
                 _run_for(m, tid, f"Draft rules for {name.strip()}")
@@ -579,8 +584,8 @@ def _ask_about_rules(
     elif by_person and doubts:
         title("Are these the right rules?")
         _brief(
-            f"{e(by_person)} says that records that meet these rules are the same {e(_one(s))}. Nothing else in your tables "
-            "confirms it.",
+            f"{'You said' if by_person == m.actor.name else e(by_person) + ' says'} that records that meet these "
+            f"rules are the same {e(_one(s))}. Nothing else in your tables confirms it.",
             "Do the numbers and the example below look right? If yes, approve. If no, or if you aren't sure, change the "
             "rules or reject them.",
         )
@@ -594,7 +599,7 @@ def _ask_about_rules(
     else:
         title("Are these the right rules?")
         start = (
-            f"{e(by_person)} wrote the rules below."
+            f"{'You' if by_person == m.actor.name else e(by_person)} wrote the rules below."
             if by_person
             else f"Your systems don't say which of these records are the same {e(_one(s))}, so Gaia suggests the rules below."
         )
@@ -639,7 +644,7 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
         kept = "The table keeps the rules approved before." if in_use else "Nothing is matched."
         meta(f"{kept} You can still change the rules later.")
         if (
-            st.button("Reject the rules", key=f"mno_{sid}", disabled=not note.strip())
+            need.button("Reject the rules", key=f"mno_{sid}", needs=note)
             and ui._guard(m.reject, "match_set", sid, note) is not None
         ):
             st.session_state.pop(f"medit_{sid}", None)

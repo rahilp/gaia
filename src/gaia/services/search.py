@@ -93,6 +93,7 @@ def find(index: list[Hit], query: str, limit: int = LIMIT) -> list[Hit]:
     if not q:
         return []
     words = q.split()
+    solid = "".join(words)
 
     def score(h: Hit) -> int | None:
         best: int | None = None
@@ -101,6 +102,8 @@ def find(index: list[Hit], query: str, limit: int = LIMIT) -> list[Hit]:
                 return 0
             s = 1 if n.startswith(q) else 2 if f" {q}" in n else 3 if q in n else None
             if s is None and all(f" {w}" in f" {n}" for w in words):
+                s = 4
+            if s is None and len(solid) > 3 and solid in n.replace(" ", ""):  # "zipcode" is "ZIP Code"
                 s = 4
             if s is not None and (best is None or s < best):
                 best = s

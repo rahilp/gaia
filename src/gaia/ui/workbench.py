@@ -15,7 +15,7 @@ from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
-from gaia.ui import asks, desk, questions
+from gaia.ui import asks, desk, need, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -494,7 +494,9 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
             )
         with st.popover("Reject", width=116):
             reason = st.text_input("Why is it wrong?", key=f"{key}_why_{t}_{iid}")
-            if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, t, iid, reason):
+            if need.button("Reject it", key=f"{key}_no", needs=reason) and ui._guard(
+                m.reject, t, iid, reason
+            ):
                 _decided(r, key, at, lambda: ui._remember_rejected(key, r))
 
 
@@ -717,7 +719,7 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
             if may:
                 with act.popover("Reject"):
                     why = st.text_input("Why is it wrong?", key=f"{key}_why_{jid}")
-                    if st.button("Reject it", key=f"{key}_no_{jid}") and ui._guard(
+                    if need.button("Reject it", key=f"{key}_no_{jid}", needs=why) and ui._guard(
                         m.reject, "map_join", jid, why
                     ):
                         ui._remember_rejected(key, r)
@@ -1065,7 +1067,9 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         if mine:
             with st.popover("Withdraw it"):
                 why = st.text_input("Why?", key=f"{key}_wd_{cid}")
-                if st.button("Withdraw", key=f"{key}_wdgo") and ui._guard(m.reject, "gov_control", cid, why):
+                if need.button("Withdraw", key=f"{key}_wdgo", needs=why) and ui._guard(
+                    m.reject, "gov_control", cid, why
+                ):
                     decided(f"Withdrawn: {title}.")
         return
     with st.container(horizontal=True, vertical_alignment="center"):
@@ -1078,7 +1082,9 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         )
         with st.popover("Reject"):
             why = st.text_input("Why is it wrong?", key=f"{key}_why_{cid}")
-            if st.button("Reject it", key=f"{key}_no") and ui._guard(m.reject, "gov_control", cid, why):
+            if need.button("Reject it", key=f"{key}_no", needs=why) and ui._guard(
+                m.reject, "gov_control", cid, why
+            ):
                 decided(f"Rejected: {title}.")
         if st.button("Approve and apply", key=f"{key}_ok", type="primary", disabled=c["unchecked"]):
             with st.spinner("Applying…"):

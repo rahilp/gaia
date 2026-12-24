@@ -317,7 +317,8 @@ def test_each_column_is_approved_edited_or_rejected_on_its_own(g, monkeypatch) -
     assert now["semantic_type"] == "other"  # nothing of the guess stays
 
     _own(at, "Reject", "idp").click().run()
-    assert _button(at, "Reject it").disabled  # a reason first
+    _button(at, "Reject it").click().run()  # a reason first
+    assert any("Say why first" in w.value for w in at.warning) and _now(g, "idp")["status"] != "rejected"
     next(x for x in at.text_input if x.label == "Why is this guess wrong?").set_value("No idea").run()
     _button(at, "Reject it").click().run()
     assert not at.exception, at.exception

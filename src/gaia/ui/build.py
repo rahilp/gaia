@@ -12,7 +12,7 @@ from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
 from gaia.services.mapping.checkwords import why as why_failed
 from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
-from gaia.ui import asks, desk, job_status, redraw
+from gaia.ui import asks, desk, job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -171,7 +171,9 @@ def _from_table(m: AppModel) -> None:
         )
         row = st.container(horizontal=True, vertical_alignment="bottom")
         tbl = row.text_input("Table", key="np_existing_in", placeholder="catalog.schema.table", width=420)
-        if row.button("Load its columns", key="np_import", disabled=not tbl.strip()):
+        if need.button(
+            "Load its columns", key="np_import", needs=tbl, say="Type the name of the table first.", on=row
+        ):
             res = ui._guard(m.import_target_yaml, tbl)
             model = check_target(res).model if res else None
             if model is not None:
@@ -198,7 +200,7 @@ def _from_file() -> None:
             "  - { name: customer_id, type: string, required: true, business_key: true }",
         )
         source = up.getvalue().decode("utf-8", "replace") if up is not None else pasted
-        if st.button("Use this file", key="np_load", disabled=not source.strip()):
+        if need.button("Use this file", key="np_load", needs=source, say="Pick a file or paste it first."):
             chk = check_target(source)
             if chk.model is not None and chk.ok:
                 _take(chk.model)
@@ -219,6 +221,10 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         [{"name": "", "type": "string", "required": False, "business_key": False, "description": ""}],
     )
     ss.setdefault("np_grid", 0)
+    if not editing and "np_name" not in ss and (kept := ss.get("np_kept")):
+        # opening another page drops the fields' state: what was typed comes back (D-228)
+        ss.update(kept)
+        ss["np_grid"] += 1
     # before the fields are drawn: a drawn field can't be filled in
     desk.show(m, "draft_target", _take_draft)
     left, right = st.columns([2, 1], gap="medium")
@@ -299,6 +305,12 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         )
         rows = grid.to_dict("records")
         named = [r for r in rows if str(r.get("name") or "").strip()]
+        if not editing:
+            ss["np_kept"] = {
+                **{k: ss[k] for k in ("np_name", "np_target", "np_desc", "np_goal", "np_sources") if k in ss},
+                **({"np_list": ss["np_list"]} if ss.get("np_list") else {}),
+                "np_rows": named or ss["np_rows"],
+            }
         yaml = yaml_from_rows(
             target,
             desc,
@@ -347,7 +359,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 )
             else:
                 with slot_target:
-                    ui._issues(chk.at("target"))
+                    if target.strip():  # an empty name is listed below as still needed
+                        ui._issues(chk.at("target"))
                 ui._issues(chk.at("columns") + chk.at("column"))
                 for w in chk.warnings:
                     st.warning(w.message, icon=":material/key:")
@@ -804,7 +817,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     with st.popover("Send back with a note", width="stretch"):
         why = st.text_area("What should change", key=f"build_why_{aid}", height=80)
         if (
-            st.button("Send back", key=f"build_no_{aid}", disabled=not why.strip())
+            need.button("Send back", key=f"build_no_{aid}", needs=why)
             and ui._guard(m.reject, "map_artifact", aid, why) is not None
         ):
             ui._run().clear()
@@ -1017,7 +1030,7 @@ def _official(
         asks.head(
             asks.Ask(
                 f"Which of these {n} ways is the official one for {kpi}?",
-                "People use all of them today, so their reports show different numbers. Pick one on the left, "
+                "Reports that use different ones show different numbers. Pick one on the left, "
                 "check its name and definition, then make it official.",
                 "",
                 "",
@@ -1094,7 +1107,7 @@ def _official(
         with a.popover("Not a KPI", width="stretch"):
             why = st.text_input("Why not?", key=f"nk_{cid}", placeholder="A one-off query")
             if (
-                st.button("Turn it down", key=f"nkb_{cid}", disabled=not why.strip())
+                need.button("Turn it down", key=f"nkb_{cid}", needs=why)
                 and ui._guard(m.reject, "kpi_candidate", cid, why) is not None
             ):
                 ui._run().clear()
@@ -1222,7 +1235,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                 meta(e(ui.RETIRE_EFFECT["kpi"]))
                 why = st.text_input("Why", key=f"kret_{kid}")
                 if (
-                    st.button("Retire it", key=f"kretb_{kid}", disabled=not why.strip())
+                    need.button("Retire it", key=f"kretb_{kid}", needs=why)
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
                     refresh()
@@ -1269,10 +1282,13 @@ def _by_hand(m: AppModel) -> None:
     )
     opened = ss.get("nkpi_open") == asset
     row = st.container(horizontal=True)
-    if row.button(
+    if need.button(
         "Draft it",
         key="nkpi_draft",
-        disabled=not (name.strip() and words.strip()) or desk.going(m, "draft_kpi"),
+        disabled=desk.going(m, "draft_kpi"),
+        needs=name.strip() and words.strip(),
+        say="Give it a name and say how it is calculated.",
+        on=row,
     ):
         says = "Writing the formula and trying it on the table…"
         desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, asset, words)))

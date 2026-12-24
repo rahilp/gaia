@@ -889,7 +889,7 @@ class ReviewService:
         self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
     ) -> Row:
         if not reason or not reason.strip():
-            raise ValueError("a reason is required to reject")
+            raise ValueError("Say why it is wrong before you reject it.")
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
         with audit_context.bind(reason=reason.strip()):
