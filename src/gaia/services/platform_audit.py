@@ -248,7 +248,10 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
     recorded = [r for r in g.store.select("gaia_runs") if r.get("platform_run_id")]
     if not recorded:
         raise _Skip("no recorded platform runs yet")
-    first = min(_ts(r.get("started_at")) for r in recorded)
+    # The audit log's first row counts too: deleting the oldest run records mustn't hide those runs. The demo
+    # reset opens both anew.
+    opened = g.store.select("gaia_audit_log", order_by="event_at", limit=1)
+    first = min(_ts(r) for r in [*(r.get("started_at") for r in recorded), *(r["event_at"] for r in opened)])
     start = max(str(since), first[:10])
     jobs = gaia_jobs(g)
     if not jobs:
@@ -273,6 +276,8 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> list[Finding]:
     for r in rows:
         rid = str(r.get("run_id") or "")
         if not rid or rid in have or rid in flagged or _ts(r.get("at")) >= settled:
+            continue
+        if _ts(r.get("at")) < first:  # earlier that day, before these records were opened
             continue
         flagged.add(rid)
         job = jobs.get(str(r.get("job_id")), str(r.get("job_id")))
