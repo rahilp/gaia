@@ -257,6 +257,7 @@ def complete(
 
     good = [r for r in shared if strong(r) and tells(r)]
     _sources(g, out, thing, good, t, answered=answered)
+    _wrong_column(out, shared, t)
     _identifiers(out, good, t)
     _kinds(g, out, shared)
     if not out.plan.rules:
@@ -347,6 +348,43 @@ def _tell_apart(g: Gaia, s: MatchSource) -> tuple[int, int] | None:
 
 def _linking(good: list[dict[str, Any]], aid: str) -> list[str]:
     return next(([r[f"column_{s}"]] for r in good for s in "ab" if r[f"table_{s}"] == aid), [])
+
+
+def _wrong_column(out: Drafted, shared: list[dict[str, Any]], t: Tables) -> None:
+    """A number compared by a column that has nothing in common with the other tables, while another column of the
+    same table holds their numbers: a system that numbered everything again usually keeps the old number too."""
+    pairs = [
+        (r, (r[f"table_{x}"], r[f"column_{x}"]), (r[f"table_{y}"], r[f"column_{y}"]))
+        for r in shared
+        if r["codes"]
+        for x, y in ("ab", "ba")
+    ]
+    fields = [f.model_copy(update={"columns": dict(f.columns)}) for f in out.plan.fields]
+    for f in fields:
+        if f.kind != "id":
+            continue
+        for aid, was in list(f.columns.items()):
+            rest = {(a, c[0]) for a, c in f.columns.items() if a != aid and len(c) == 1}
+            if len(was) != 1 or any(mine == (aid, was[0]) and other in rest for _, mine, other in pairs):
+                continue
+            used = {c[0] for x in fields for a, c in x.columns.items() if a == aid and len(c) == 1}
+            for r, (table, column), other in pairs:
+                part = r["shared"] / max(1, min(r["values_a"], r["values_b"]))
+                if (
+                    table == aid
+                    and other in rest
+                    and column not in used
+                    and r["shared"] >= 3
+                    and part >= SHARED
+                    and (t.ratio(table, column) or 0) >= UNIQUE
+                ):
+                    f.columns[aid] = [column]
+                    out.notes.append(
+                        f"Gaia compares {f.name} by {column} in {short(aid)}: {was[0]} has nothing in common with the "
+                        f"other tables, and {column} has {r['shared']:,} values in common with {other[1]} in {short(other[0])}"
+                    )
+                    break
+    out.plan = out.plan.model_copy(update={"fields": fields})
 
 
 def _identifiers(out: Drafted, good: list[dict[str, Any]], t: Tables) -> None:

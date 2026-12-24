@@ -353,6 +353,33 @@ def test_warehouse_runner_uses_user_token() -> None:
     assert seen["params"] == {"x": 1}
 
 
+def test_a_map_from_the_warehouse_is_a_dict_as_in_spark() -> None:
+    """The connector returns a MAP as a list of pairs. DESCRIBE HISTORY has one, read after every table Gaia writes."""
+
+    class Cur:
+        description = (("operation", "string"), ("operationMetrics", "map"), ("tags", "array"))
+
+        def __enter__(self) -> Cur:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any) -> None:
+            return None
+
+        def fetchall(self) -> list[Any]:
+            return [("CTAS", [("numOutputRows", "7")], ["a"]), ("CTAS", None, None)]
+
+    r = WarehouseRunner(
+        "h", "/p", "tok", connect=lambda **kw: SimpleNamespace(cursor=Cur, close=lambda: None)
+    )
+    assert r.query("DESCRIBE HISTORY t") == [
+        {"operation": "CTAS", "operationMetrics": {"numOutputRows": "7"}, "tags": ["a"]},
+        {"operation": "CTAS", "operationMetrics": None, "tags": None},
+    ]
+
+
 # --- local Delta ---------------------------------------------------------------------------------------
 class LocalDeltaRunner:
     """SparkRunner for open-source Delta, which can't ``CREATE OR REPLACE TABLE ... AS`` with Spark's in-memory

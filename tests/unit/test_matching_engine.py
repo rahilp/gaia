@@ -311,3 +311,35 @@ def test_a_plan_says_what_is_wrong_with_it():
     assert "a person has to decide" in bad.problems()[0]
     bad.rules = []
     assert bad.problems() == ["Add at least one rule."]
+
+
+def _links(shared: int) -> list[dict]:
+    """What the data says about three systems of customers: the second numbered everyone again and kept the old number."""
+    a, b, c = "gaia_demo.s_erp.cust", "gaia_demo.s_new.cust", "gaia_demo.s_crm.member"
+    base = {"codes": True, "running": True, "size": 6.0}
+    return [
+        {**base, "table_a": a, "column_a": "NO", "values_a": 1500, "table_b": b, "column_b": "OLD_NO", "values_b": 300, "shared": shared},
+        {**base, "table_a": a, "column_a": "NO", "values_a": 1500, "table_b": c, "column_b": "CUST_NO", "values_b": 900, "shared": 900},
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(("shared", "column"), [(300, "OLD_NO"), (100, "NO")])
+def test_a_column_with_nothing_in_common_gives_way_to_the_one_that_holds_the_numbers(shared, column):
+    from types import SimpleNamespace
+
+    from gaia.services.matching.fromdata import Drafted, _wrong_column
+
+    p = plan(
+        [("s_erp.cust", ["NO"]), ("s_new.cust", ["NO"]), ("s_crm.member", ["CUST_NO"])],
+        [("number", "id", {"s_erp.cust": ["NO"], "s_new.cust": ["NO"], "s_crm.member": ["CUST_NO"]})],
+        [(["number"], "same")],
+    )
+    out = Drafted(p)
+    _wrong_column(out, _links(shared), SimpleNamespace(ratio=lambda aid, path: 1.0))
+    (f,) = out.plan.fields
+    assert f.columns == {
+        "gaia_demo.s_erp.cust": ["NO"],
+        "gaia_demo.s_new.cust": [column],
+        "gaia_demo.s_crm.member": ["CUST_NO"],
+    }
+    assert bool(out.notes) == (column == "OLD_NO")  # people are told what Gaia changed

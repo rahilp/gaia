@@ -276,8 +276,14 @@ class WarehouseRunner:
             if cur.description is None:
                 return []
             names = [d[0] for d in cur.description]
+            maps = {d[0] for d in cur.description if len(d) > 1 and str(d[1]).lower() == "map"}
             return [
-                {k: normalize_value(v) for k, v in zip(names, row, strict=False)} for row in cur.fetchall()
+                {
+                    # the connector returns a MAP as a list of pairs, Spark as a dict
+                    k: dict(v) if k in maps and isinstance(v, list) else normalize_value(v)
+                    for k, v in zip(names, row, strict=False)
+                }
+                for row in cur.fetchall()
             ]
 
     def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:
