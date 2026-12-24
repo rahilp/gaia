@@ -39,6 +39,7 @@ from gaia.services.mapping.sqlbuild import (
     join_type,
     main_table,
     qualify_expr,
+    read_from,
 )
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
@@ -452,7 +453,7 @@ def branch_plan(
     select_sql = "\n".join(lines)
     portable = select_sql
     for a in project.sources:
-        ref = AssetRef.parse(a)
+        ref = read_from(g, project, a)
         canon = ".".join(_q(p) for p in (ref.catalog, ref.schema_, ref.table))
         portable = portable.replace(f"{g.engine.table_name(ref)} AS ", f"{canon} AS ")
     return Plan(
@@ -650,7 +651,7 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         aggs.append(f"COUNT(DISTINCT {key}) AS __keys")
     full = g.engine.sql(f"SELECT {', '.join(aggs)} FROM {view}")[0]
     rows = int(full["__n"] or 0)
-    drv = AssetRef.parse(plan.driving)
+    drv = read_from(g, plan.project, plan.driving)
     drows = int(
         g.engine.sql(plan.expected_rows_sql or f"SELECT COUNT(*) AS n FROM {g.engine.table_name(drv)}")[0][
             "n"

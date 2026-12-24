@@ -14,12 +14,16 @@ MAX_PLAN_ASSETS = 500  # tables a goal may expand to before its plan becomes a s
 
 
 class GoalType(StrEnum):
+    CONNECT = "connect"
     DESCRIBE = "describe"
     QUALITY = "quality"
+    FIX = "fix"
+    MATCH = "match"
     BUILD = "build"
     PIPELINE = "pipeline"
     KPI = "kpi"
     RULE = "rule"
+    PROTECT = "protect"
     EXPLAIN = "explain"
     UNCLEAR = "unclear"
 
@@ -34,6 +38,12 @@ class GoalInfo:
 
 # One entry per goal type; the slash command is the value (`/build`). UNCLEAR has no slash.
 GOALS: dict[GoalType, GoalInfo] = {
+    GoalType.CONNECT: GoalInfo(
+        "Connect a system",
+        "bring in data from a system or application whose tables aren't in Databricks yet",
+        "Connect our Salesforce",
+        ("mapping", "pipelines"),
+    ),
     GoalType.DESCRIBE: GoalInfo(
         "Describe tables", "document what tables and columns mean", "Document @crm", ("core",)
     ),
@@ -42,6 +52,18 @@ GOALS: dict[GoalType, GoalInfo] = {
         "make sure data is valid, complete and fresh",
         "Make sure @pos.txn_hdr has no bad dates",
         ("core", "quality"),
+    ),
+    GoalType.FIX: GoalInfo(
+        "Fix bad data",
+        "correct wrong, misspelled or missing values, in a corrected copy of a table",
+        "Fix the wrong states in @crm.mbr_addr",
+        ("core", "quality"),
+    ),
+    GoalType.MATCH: GoalInfo(
+        "Match records",
+        "recognize records of the same thing (a customer, a part, a supplier, anything) in different systems",
+        "Match the same records across @crm and @erp2",
+        ("core", "mapping"),
     ),
     GoalType.BUILD: GoalInfo(
         "Build a table",
@@ -66,6 +88,12 @@ GOALS: dict[GoalType, GoalInfo] = {
         "capture a reusable business definition or rule",
         "A member is active when status is A or F",
         ("core",),
+    ),
+    GoalType.PROTECT: GoalInfo(
+        "Protect data",
+        "hide sensitive columns or rows, or change who can see a table",
+        "Hide the birth dates in @crm.mbr_mstr",
+        ("core", "governance"),
     ),
     GoalType.EXPLAIN: GoalInfo(
         "Explain a difference",

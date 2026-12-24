@@ -6,6 +6,8 @@ quality rule SQL and KPI formulas.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
@@ -144,6 +146,7 @@ class _Engine:
 class _G:
     def __init__(self) -> None:
         self.engine = _Engine()
+        self.store = SimpleNamespace(table_exists=lambda _t: False)  # no KPI reads a corrected copy
 
 
 def test_measure_value_checks_the_stored_formula_before_running_it() -> None:

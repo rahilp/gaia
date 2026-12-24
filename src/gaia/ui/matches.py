@@ -11,7 +11,7 @@ import streamlit as st
 
 from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem
 from gaia.services.matching.draft import FAILED, LATER
-from gaia.ui import job_status
+from gaia.ui import handoff, job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
 from gaia.ui.layout import button_row
@@ -42,6 +42,9 @@ def page() -> None:
     m = ui._model()
     seen = m.matches()
     by = {str(s["row"]["set_id"]): s for s in seen["sets"]}
+    goal = ui._from_goal("Match records")
+    if goal["_fresh"] and goal.get("match_set"):
+        st.session_state["match_set"] = str(goal["match_set"])
     current = str(st.session_state.get("match_set") or "")
     if current in by:
         s = by[current]
@@ -291,6 +294,10 @@ def _decision(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             text(f"The rules are approved. Gaia is writing the matches to {mono(target)}.")
         if row.get("written_at"):
             meta(f"Updated {e(ui._near(row['written_at']))}. {e(job_status.by_itself(m, MATCH_JOB))}")
+            if m.can_create_mapping_project() and st.button(
+                "Combine them into one table", type="primary", key=f"muse_{sid}", icon=":material/merge:"
+            ):
+                combine(row, s["plan"], target)
         if s["undelivered"]:
             n = s["undelivered"]
             meta(
@@ -303,6 +310,24 @@ def _decision(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             job_status.busy_note(job)
     if not ro:
         ui._decided(m, "match_set", sid, row, [])
+
+
+def combine(row: dict[str, Any], plan: Any, target: str) -> None:
+    """Start a mapping with the matched tables and the matches as its sources (D-218)."""
+    name = str(row["name"])
+    sources = list(dict.fromkeys([*(x.asset for x in plan.sources), target]))
+    handoff.go(
+        "Mapping workbench",
+        {
+            "quiet": True,
+            "new_project": True,
+            "sources": sources,
+            "name": f"One table of {name}"[:80],
+            "goal": f"One row for each of the {name}, whichever system it comes from. Records with the same match_id in "
+            f"{target} are the same one: join each source to it on source_key.",
+        },
+        ui._pages(),
+    )
 
 
 def _result(s: dict[str, Any]) -> str:

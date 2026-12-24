@@ -226,8 +226,9 @@ The grant script is the same one `gaia grants` prints (spec 13.1), so the admin 
 Open the app URL from the summary. Then:
 
 1. **Home → Get started** (admins): approve the AI models, agree that GAIA keeps copies of sensitive data,
-   choose the tables GAIA looks at (Settings → Tables shows the grants your Databricks admin runs), and turn on
-   modules. The card goes away when all four are done.
+   choose the tables GAIA looks at (Settings → Tables shows the grants your Databricks admin runs), say who knows
+   the data and pick what you want help with. The last two can wait. The list goes away when GAIA has read the
+   first tables.
 2. **Settings → Roles**: add your engineers and table owners. GAIA's first admin came from the
    answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
