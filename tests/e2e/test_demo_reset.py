@@ -559,6 +559,7 @@ def test_the_job_is_dev_only_unscheduled_and_in_no_install() -> None:
     assert set(doc["targets"]) == {"dev"} and doc["targets"]["dev"]["mode"] == "development"
     (job,) = doc["resources"]["jobs"].values()
     assert job["name"] == reset.JOB and "schedule" not in job and "trigger" not in job
+    assert job["timeout_seconds"] == reset.TIMEOUT.total_seconds()  # the audit check counts on it (D-223)
     assert {"name": "confirm", "default": ""} in job["parameters"]
     assert {p["name"] for p in job["parameters"]} == {"confirm", "requested_by", "correlation_id"}
     for bundle in ("core", "quality", "mapping", "semantics", "pipelines", "governance"):

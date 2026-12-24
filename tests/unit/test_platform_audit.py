@@ -264,6 +264,25 @@ def test_a_later_row_that_names_a_real_reset_moves_nothing(g, monkeypatch) -> No
     assert note.detail.startswith("Databricks ended 2 runs (quality_scan) between ")
 
 
+def test_a_reset_that_cleared_nothing_doesnt_count(g, monkeypatch) -> None:
+    """A reset leaves no record older than its own request. Where older ones stand, nothing was cleared: rows that
+    say otherwise, a job of the right name that ran and the dev mark would hide every run before them at once."""
+    _run(g, "old", "650", hours_ago=30)
+    closed = _a_reset(g, monkeypatch)
+    listed = [
+        {"run_id": "650", "job_id": "102", "action": "runSucceeded", "at": closed - timedelta(hours=29)},
+        *_around(closed),
+    ]
+    g.extras["runner"] = Runner([("runSucceeded", listed), DEV])
+    res = platform_audit.check(g, now=closed + timedelta(hours=12))
+    assert sorted(f.subject for f in res.findings) == [
+        "quality_scan:800",
+        "quality_scan:801",
+        "quality_scan:802",
+    ]
+    assert res.notices == []  # nothing ran before these records
+
+
 def test_nothing_before_the_records_means_no_notice(g) -> None:
     _run(g, "r1", "900")
     old = items.now() + timedelta(hours=1)

@@ -250,7 +250,7 @@ class _Skip(Exception):
     pass
 
 
-def _started_over(g: Gaia, recorded: list[Row], rows: list[Row], jobs: dict[str, str]) -> str:
+def _started_over(g: Gaia, recorded: list[Row], rows: list[Row], jobs: dict[str, str], first: str) -> str:
     """When the newest demo reset closed (D-195), or "" when there is none this check may count.
 
     A reset clears GAIA's records and stops its other jobs, so a run that ended before the reset closed has no
@@ -259,7 +259,11 @@ def _started_over(g: Gaia, recorded: list[Row], rows: list[Row], jobs: dict[str,
     Databricks itself lists that run as finished, and GAIA's schema is marked dev, which is the only place a
     reset runs. If any of that is missing, the comparison starts where the records begin, as without a reset.
     And it counts no later than Databricks says that run ended, so a row written afterwards that names a real
-    reset can't move the start forward."""
+    reset can't move the start forward.
+
+    Last, the records must really begin with that reset. A reset leaves nothing older than its request, which is
+    good for ``REQUEST_VALID`` before a run of at most ``TIMEOUT``. Records from before that (``first``) mean
+    that nothing was cleared, whatever the rows say, and rows can only be added to make them older."""
     from gaia.demo import reset
 
     closed = [
@@ -284,8 +288,16 @@ def _started_over(g: Gaia, recorded: list[Row], rows: list[Row], jobs: dict[str,
         and r.get("status") == "succeeded"
         and str(r["platform_run_id"]) in finished
     }
+    span = reset.REQUEST_VALID + reset.TIMEOUT
+
+    def cleared(ended: str) -> bool:
+        at = _when(ended)
+        return at is not None and first >= _ts(at - span)
+
     times = [
-        min(_ts(r.get("event_at")), resets[str(r["run_id"])]) for r in closed if str(r["run_id"]) in resets
+        min(_ts(r.get("event_at")), resets[str(r["run_id"])])
+        for r in closed
+        if str(r["run_id"]) in resets and cleared(resets[str(r["run_id"])])
     ]
     if not times:
         return ""
@@ -354,7 +366,7 @@ def _runs(g: Gaia, runner: Any, now: datetime, since: Any) -> tuple[list[Finding
     settled = _ts(now - SETTLE)
     have = {str(r["platform_run_id"]) for r in recorded}
     seen = {str(r.get("run_id")) for r in rows if r.get("run_id")}
-    closed = _started_over(g, recorded, rows, jobs)
+    closed = _started_over(g, recorded, rows, jobs, first)
     begin = max(first, closed)
     ended: dict[str, str] = {}  # a run that was tried again has a row for each outcome: the last one counts
     for r in rows:

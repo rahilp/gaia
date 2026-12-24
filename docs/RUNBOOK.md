@@ -177,7 +177,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
     `gaia-demo-reset` that succeeded, Databricks' own audit log must list that run as succeeded, and GAIA's
     schema must be marked dev. If one of these is missing, the comparison starts at the first record as
     usual, and a job that failed or was stopped during the reset is a finding to look at and accept. The
-    start is never later than the time Databricks gives for the end of the reset's run.
+    start is never later than the time Databricks gives for the end of the reset's run. And GAIA's records
+    must begin with that reset: if any run record or audit row is more than four hours older than the end of
+    the reset's run, nothing was cleared, and the reset doesn't count.
   - *The notice on an install nobody set up again:* GAIA's own tables were replaced, or its oldest records
     removed. The notice gives the time the records now begin and when the earlier runs ended. Look in
     `system.access.audit` for who dropped or created GAIA's tables then (`service_name = 'unityCatalog'`,
