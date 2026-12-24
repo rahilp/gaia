@@ -57,6 +57,29 @@ def test_archive_writes_files_manifest_and_log(g, tmp_path: Path) -> None:
     assert again.archived.get("gaia_audit_log", 0) == 0  # nothing newly sealed
 
 
+def test_the_log_names_each_file_when_the_first_table_has_none(g, tmp_path: Path) -> None:
+    """Found on the live workspace the night after a reset: nothing was sealed yet, so the first table had no
+    file. The log lost the path and checksum of the others, and the audit check called them changed."""
+    now = items.now()
+    g.store.insert(
+        "gaia_profile_history",
+        [
+            {
+                "snapshot_id": "p1",
+                "asset_id": "c.s.t",
+                "column_name": "x",
+                "recorded_at": now - timedelta(hours=3),
+            }
+        ],
+    )
+    res = archive.run(g, actor="test", root=tmp_path, now=now)
+    rows = {r["table_name"]: r for r in g.store.select(archive.LOG, order_by="archived_at")}
+    assert not rows["gaia_audit_seals"]["file_path"] and res.archived["gaia_profile_history"] == 1
+    assert rows["gaia_profile_history"]["file_path"] and rows["gaia_profile_history"]["file_sha256"]
+    assert all(r["row_hash"] == evidence.row_hash(archive.LOG, r) for r in rows.values())
+    assert archive.verify_archive(tmp_path, g.store)["ok"]
+
+
 def test_verify_finds_a_changed_file(g, tmp_path: Path) -> None:
     res = archive.run(g, actor="test", root=tmp_path, now=_sealed(g))
     m = json.loads(Path(res.manifest_path or "").read_bytes())

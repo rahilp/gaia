@@ -89,6 +89,15 @@ def test_crud_roundtrip(fresh_store: StateStore) -> None:
     assert fresh_store.select("gaia_runs", {"run_id": []}) == []
 
 
+def test_a_row_may_leave_out_what_the_first_one_has_no_value_for(fresh_store: StateStore) -> None:
+    """The columns came from the first row, so what only a later row had was dropped without a word."""
+    apply_migrations(fresh_store, "core")
+    base = {"module": "core", "job": "j", "status": "failed", "started_at": datetime.now(UTC)}
+    fresh_store.insert("gaia_runs", [{"run_id": "a", **base}, {"run_id": "b", **base, "error": "why"}])
+    got = fresh_store.select("gaia_runs", order_by="run_id")
+    assert [(r["run_id"], r["error"]) for r in got] == [("a", None), ("b", "why")]
+
+
 @pytest.mark.spark
 def test_audit_log_is_append_only_on_delta() -> None:
     """D-102: Delta refuses changes to the audit log through GAIA's own store."""

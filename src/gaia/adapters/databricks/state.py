@@ -137,7 +137,7 @@ class DeltaStateStore:
     def insert(self, table: str, rows: Sequence[Row]) -> None:
         if not rows:
             return
-        cols = list(rows[0].keys())
+        cols = list(dict.fromkeys(c for r in rows for c in r))  # a row may leave out what it has no value for
         for c in cols:
             plain_ident(c)
         for start in range(0, len(rows), INSERT_BATCH):
