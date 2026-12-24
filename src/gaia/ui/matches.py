@@ -43,9 +43,8 @@ def page() -> None:
     seen = m.matches()
     by = {str(s["row"]["set_id"]): s for s in seen["sets"]}
     goal = ui._from_goal("Match records")
-    if goal["_fresh"] and goal.get("match_set"):
-        st.session_state["match_set"] = str(goal["match_set"])
-        _go(str(goal["match_set"]), None)
+    if goal["_fresh"]:
+        show(goal.get("match_set"), goal.get("match_step"))
     current = str(st.session_state.get("match_set") or "")
     if current in by:
         s = by[current]
@@ -186,6 +185,15 @@ def _run_for(m: AppModel, target: str, label: str) -> None:
 
 
 # --- one set of rules, one step at a time (D-219) ----------------------------------------------------------
+def show(sid: str | None, step: int | None = None) -> None:
+    """What the page opens on, for a button somewhere else: one match at a step, or the list."""
+    if not sid:
+        st.session_state.pop("match_set", None)
+        return
+    st.session_state["match_set"] = str(sid)
+    _go(str(sid), step)
+
+
 def _go(sid: str, step: int | None) -> None:
     """Open one step, or with None the first that still needs someone."""
     if step is None:
@@ -249,7 +257,7 @@ def _steps(s: dict[str, Any]) -> list[Step]:
 
 def _write_error(s: dict[str, Any]) -> str:
     """Why the last write failed. It is kept with the rules the table is built from, not with a change that waits."""
-    return str((s["in_use"] or s["row"]).get("publish_error") or "")
+    return str((s["in_use"] or {}).get("publish_error") or "")
 
 
 def _detail(m: AppModel, s: dict[str, Any]) -> None:
@@ -361,13 +369,14 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             )
             text(f"{after} Your own tables never change. You can change the rules or stop using them later.")
         if decides and plan.rules:
-            _decide_rules(m, sid, problem, unchecked)
+            _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None)
         elif waiting and not ro and not s["may"]:
             meta("Someone with the owner or engineer role on all of these tables decides.")
         elif not waiting and not ro and row["status"] not in DONE:
             ui._decided(m, "match_set", sid, row, [])
         elif not waiting and row.get("reviewer"):
-            meta(f"Approved by {e(str(row['reviewer']))} on {e(ui._when(row.get('reviewed_at')))}.")
+            did = {"rejected": "Rejected", "retired": "Retired"}.get(str(row["status"]), "Approved")
+            meta(f"{did} by {e(str(row['reviewer']))} on {e(ui._when(row.get('reviewed_at')))}.")
         if not waiting and not ro and s["may"]:
             _change_button(st, sid)
     if not ro and s["may"]:
@@ -410,8 +419,13 @@ def _ask_about_rules(
         title("These rules need a change")
         _brief(
             e(problem),
-            f"How to change them. The simplest way: under <b>Rules</b> below, choose <b>{ASK_RULE}</b> for the rule in "
-            "question, then press <b>Save and check</b> at the end of the form.",
+            "What to change in the form below. "
+            + (
+                f"The simplest way: under <b>Rules</b>, choose <b>{ASK_RULE}</b> for that rule. "
+                if "Let a person decide" in problem
+                else ""
+            )
+            + "Then press <b>Save and check</b> at the end of the form. They can't be approved as they are.",
         )
     elif row.get("question_for_owner") or doubts:
         title("Are these the right rules?")
@@ -422,9 +436,14 @@ def _ask_about_rules(
         )
     else:
         title("Are these the right rules?")
+        by = str(row.get("proposed_by") or "")
+        start = (
+            f"{e(by.removeprefix('user:'))} wrote the rules below."
+            if by.startswith("user:")
+            else "Your systems don't say which of these records are the same thing, so Gaia suggests the rules below."
+        )
         _brief(
-            "Nothing in your data says which of these records are the same thing, so Gaia suggests the rules below. "
-            "If they are wrong, different things would be counted as one.",
+            f"{start} If they are wrong, different things would be counted as one.",
             "Do records that meet these rules always mean the same thing? If yes, approve the rules. If no, or if you "
             "aren't sure, change or reject them.",
         )
@@ -438,7 +457,7 @@ def _change_button(where: Any, sid: str) -> None:
         st.rerun()
 
 
-def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool) -> None:
+def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, in_use: bool) -> None:
     job = job_status.state(m, MATCH_JOB, {"project": sid})
     bar = button_row(f"match_{sid}")
     if unchecked:
@@ -452,17 +471,20 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool) -
         if m.can_run_jobs():  # the job starts by itself anyway; this only makes it sooner
             ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
         _go(sid, None)
+        st.session_state.pop(f"medit_{sid}", None)
         st.toast("Rules approved. Gaia is writing the matches.", icon=":material/check:")
         _refresh()
     if unchecked or not problem:  # with a problem the form is open already
         _change_button(bar, sid)
     with bar.popover("Reject"):
         note = st.text_input("What is wrong with them?", key=f"mnote_{sid}")
-        meta("Nothing is matched. You can still change the rules later.")
+        kept = "The table keeps the rules approved before." if in_use else "Nothing is matched."
+        meta(f"{kept} You can still change the rules later.")
         if (
             st.button("Reject the rules", key=f"mno_{sid}", disabled=not note.strip())
             and ui._guard(m.reject, "match_set", sid, note) is not None
         ):
+            st.session_state.pop(f"medit_{sid}", None)
             _refresh()
     job_status.busy_note(job)
 
@@ -611,8 +633,8 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         elif ui._guard(m.save_match_plan, sid, new, target=target, note=note or None) is not None:
             if m.can_run_jobs():
                 ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
-            ui._run().clear()
-            st.rerun()
+            st.session_state.pop(f"medit_{sid}", None)
+            _refresh()
 
 
 # --- step 2: the pairs -------------------------------------------------------------------------------------
@@ -680,8 +702,10 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
     kinds = {"joined": "Matched by the rules", "decided": f"Answered by people ({s['decided']:,})"}
     with (
         st.container(key=f"fold_mother_{sid}"),
-        st.expander("Look at other pairs", key=f"mother_{sid}"),
+        st.expander("Look at other pairs", key=f"mother_{sid}", on_change="rerun") as box,
     ):
+        if not box.open:  # reading two records is logged as a view, so nothing is read until someone looks
+            return
         which = st.segmented_control(
             "Which pairs", list(kinds), default="joined", format_func=lambda k: kinds[k], key=f"mwhich_{sid}",
             label_visibility="collapsed",
@@ -808,13 +832,10 @@ def _pair(
     )
     if withheld:
         meta(e(str(withheld)))
-    elif any(any((f.get("hidden") or {}).values()) for f in d["fields"]):
-        why = (
-            " It hides them until someone says whether they are personal data."
-            if d.get("unsure")
-            else " It doesn't show them, because their columns hold personal data."
+    elif any(d["keys_hidden"]) or any(any((f.get("hidden") or {}).values()) for f in d["fields"]):
+        meta(
+            "Gaia compared the hidden values too. It hides personal data, and what looks like it or could be."
         )
-        meta("Gaia compared the hidden values too." + ("" if first else why))
         if ask and not any(d["keys_hidden"]):
             text("<b>Not sure?</b> Look both records up in your systems by their record ID.")
     return first
@@ -848,7 +869,8 @@ def _unsure(s: dict[str, Any], pid: str, columns: list[tuple[str, str]], step: i
     never the way to answer, as the other values may stay hidden."""
     text(
         "<b>Optional: show hidden values.</b> Gaia hides a column until someone says whether it is personal data. If "
-        "you say it isn't, its values appear here. If it is, they stay hidden. You come back here either way."
+        "you say it isn't, its values appear here, except any that look like a phone number or an email. You come back "
+        "here either way."
     )
     bar = button_row(f"unsure_{pid}")
     for name, meaning in columns:
@@ -876,7 +898,8 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         job = job_status.state(m, MATCH_JOB, {"project": sid})
         if not written and _write_error(s):
             title("Gaia couldn't write the matches")
-            text(f"They should go to {mono(target)}. Fix what the message above says, then press Try again.")
+            who = "press Try again" if m.can_run_jobs() and not ro else "an engineer can try again"
+            text(f"They should go to {mono(target)}. Once what the message above says is fixed, {who}.")
         elif not written:
             title("Gaia is writing the matches")
             text(f"They go to {mono(target)}. This page changes when they are ready.")

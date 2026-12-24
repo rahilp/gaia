@@ -7,7 +7,7 @@ from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain.matching import MatchPlan
-from gaia.domain.sensitivity import is_sensitive_value, name_category
+from gaia.domain.sensitivity import SENSITIVE_VALUE_PATTERNS, is_sensitive_value, name_category
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import mask_value
@@ -16,6 +16,9 @@ from gaia.services.matching.paths import resolve
 from gaia.services.matching.sets import plan_of
 
 SIDES = ("left", "right")
+# A number or code is often as long as a phone or card number (1234567890). In a column that isn't personal it is
+# shown, as nobody can look a record up without it (D-219). These two are still what they look like.
+IN_CODES = ("email", "ssn")
 
 
 def _source(plan: MatchPlan, asset: str) -> Any:
@@ -57,25 +60,34 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[[str, str], bool]) 
                 sensitive(asset, x.row[0]) or bool(name_category([*x.row, *x.item][-1])) for x in steps
             )
 
-        def text(v: Any, hide: bool) -> str:
+        def covered(v: Any, hide: bool, code: bool) -> bool:
+            """Whether ``text`` hides this value: by its column, or by what it looks like itself."""
+            looks = (
+                any(SENSITIVE_VALUE_PATTERNS[p].search(str(v)) for p in IN_CODES)
+                if code
+                else is_sensitive_value(str(v))
+            )
+            return g.cfg.privacy.mask_pii and (hide or looks)
+
+        def text(v: Any, hide: bool, code: bool) -> str:
+            if code and not covered(v, hide, code):
+                return str(v)[: g.cfg.privacy.max_value_chars]
             return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
 
-        def covered(v: Any, hide: bool) -> bool:
-            """Whether ``text`` hides this value: by its column, or by what it looks like itself."""
-            return g.cfg.privacy.mask_pii and (hide or is_sensitive_value(str(v)))
-
         shown[side] = [(c, hidden([c])) for c in s.key]
-        covers.append(any(covered(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
-        keys.append(" / ".join(text(got[f"k{j}"], hidden([k])) for j, k in enumerate(s.key)))
+        covers.append(any(covered(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
+        keys.append(" / ".join(text(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
         for j, f in enumerate(plan.fields):
             cols = f.columns.get(s.asset) or []
             # what the rules call an email or a phone number is one, whatever its column is named
-            contact = f.kind in ("email", "phone")
-            found = [text(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")]
+            contact, code = f.kind in ("email", "phone"), f.kind == "id"
+            found = [
+                text(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
+            ]
             out["fields"][j][side] = found
             # the page says that a value is hidden instead of showing its shape, which reads like a value
             out["fields"][j].setdefault("hidden", {})[side] = any(
-                covered(v, contact or hidden(cols)) for v in got[f"f{j}"] or [] if v not in (None, "")
+                covered(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
             )
             if contact or hidden(cols):
                 out["fields"][j]["masked"] = True

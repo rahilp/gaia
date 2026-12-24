@@ -177,7 +177,7 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert s["checks"]["groups"]["across"] == 2 and s["open"] == 1
     assert not g.engine.table_exists(AssetRef.parse(target))
     todo = m.needs_you(m.command())
-    assert any((t["ctx"] or {}).get("match_set") == sid for t in todo), todo
+    assert any((t["ctx"] or {}).get("match_set") == sid and t["ctx"]["match_step"] == 0 for t in todo), todo
 
     m.approve("match_set", sid)
     job_match(g, target=sid)
@@ -448,3 +448,47 @@ def test_the_page_says_why_rules_cannot_be_approved(g, page):
     page.run()
     assert "Approve the rules" not in _main(page)
     assert "These rules need a change" in _says(page) and "join 900 records into one" in _says(page)
+
+
+def test_a_long_record_id_is_shown_unless_it_is_an_email(g, monkeypatch):
+    """Nobody can look a record up by "Hidden", and many systems number their records like 1234567890."""
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    sid = m.matches()["sets"][0]["row"]["set_id"]
+    (p,) = m.match_pairs(sid, "open")
+    real, key = g.engine.sql, "1234567890"
+
+    def sql(q, *a, **k):
+        return [{**r, "k0": key} if "k0" in r else r for r in real(q, *a, **k)]
+
+    monkeypatch.setattr(g.engine, "sql", sql)
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert key in shown["keys"] and shown["keys_hidden"].count(True) < 2
+    key = "info@tb.example"
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert shown["keys_hidden"] == [True, True] and key not in str(shown)
+
+
+def test_a_button_elsewhere_opens_the_step_it_names(g, page):
+    sid = page.session_state["match_set"]
+    page.session_state[f"wizard_match_{sid}"] = 2
+    page.run()
+    assert "Nothing to use yet" in _says(page)
+    page.session_state["_handoff"] = {
+        "screen": "Match records",
+        "kw": {"match_set": sid, "match_step": 1, "quiet": True},
+    }
+    page.run()
+    assert "Are these two records the same thing?" in _says(page)
+
+
+def test_other_pairs_are_read_only_when_someone_looks(g, page):
+    sid = page.session_state["match_set"]
+    page.session_state[f"wizard_match_{sid}"] = 1
+
+    (p,) = sets.pairs(g, sid, "open")
+    before = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
+    page.run()
+    after = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
+    assert after - before == {p["pair_id"]} and "Look at other pairs" in [x.label for x in page.expander]
+    assert "Which pairs" not in [x.label for x in page.segmented_control]

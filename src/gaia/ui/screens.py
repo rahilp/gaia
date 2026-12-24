@@ -871,8 +871,10 @@ def _need_row(t: dict[str, Any], i: int) -> None:
         ):
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
-            if t["ctx"].get("match_set"):
-                st.session_state["match_set"] = str(t["ctx"]["match_set"])
+            if t["screen"] == "Match records":
+                from gaia.ui import matches
+
+                matches.show(t["ctx"].get("match_set"), t["ctx"].get("match_step"))
             if section := t["ctx"].get("section"):
                 handoff.go(
                     "Settings",
@@ -1668,6 +1670,7 @@ def review_item() -> None:
                 )
                 if st.button("Review the next item", type="primary", icon=":material/arrow_forward:"):
                     st.session_state["item"] = (nxt[0]["item_type"], nxt[0]["item_id"])
+                    st.session_state.pop("item_back", None)
                     st.rerun()
             else:
                 st.markdown(
@@ -1692,6 +1695,7 @@ def _open_by_id(current: tuple[str, str] | None) -> None:
         i = st.text_input("Item id", current[1] if current else "")
         if st.button("Open") and i:
             st.session_state["item"] = (t, i.strip())
+            st.session_state.pop("item_back", None)
             st.rerun()
 
 
@@ -2016,6 +2020,7 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     st.toast(msg, icon=":material/check_circle:")
     if back := _item_back(item_id):
         st.session_state.pop("item", None)
+        st.session_state.pop("item_back", None)
         st.switch_page(_pages()[back[0]])
     if nxt:
         st.session_state["item"] = nxt

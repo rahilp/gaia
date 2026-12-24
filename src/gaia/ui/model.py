@@ -1522,12 +1522,12 @@ class AppModel:
         if n := max(0, len(waiting) - said):
             what = str(waiting[0]["row"]["name"]) if n == 1 else f"{n} kinds of records"
             add(2, f"Review how to match {what}", "Gaia tried the rules on your data and shows what they would join.",
-                "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None)  # fmt: skip
+                "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
                 add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
                     "Gaia can't tell whether these are the same. Someone who knows them can.",
-                    "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"])  # fmt: skip
+                    "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"], match_step=1)  # fmt: skip
 
     # -- Matching records across systems (D-211) -----------------------------------------------------
     def matches(self) -> dict[str, Any]:
