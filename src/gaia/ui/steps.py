@@ -632,7 +632,9 @@ def quality_fix(m: AppModel) -> None:
     if len(todo) > 10:
         meta(f"{len(todo) - 10} more problems. They show here as you close these.")
     failing = [r for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")]
-    _corrected_tables(m, _failing(m, failing, bool(q["results"]), bool(todo)))
+    shown = _failing(m, failing, bool(q["results"]), bool(todo))
+    corrected_readers(m)
+    _corrected_tables(m, shown)
     done = [i for i in q["incidents"] if i not in todo]
     if done:
         with st.expander(f"Closed problems ({len(done)})"):
@@ -937,6 +939,104 @@ def _corrected_tables(m: AppModel, shown: set[str]) -> None:
             for c in t["corrections"]:
                 if str(c["correction_id"]) not in shown:
                     _used(m, c, str(t["target"]))
+
+
+def _several(names: list[str]) -> str:
+    return ", ".join(e(x) for x in names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+
+
+def corrected_readers(m: AppModel) -> None:
+    """Corrections are only worth making when something uses them (D-218): each corrected copy, and what reads it."""
+    try:
+        got = [t for t in m.corrected_readers() if t["projects"] or t["kpis"]]
+    except Exception:  # before the update that adds this has run
+        return
+    if not got:
+        return
+    with st.container(key="panel_rows_corrected"):
+        panel_head(
+            "corrected", "Use the corrected data", "Mappings and KPIs read the loaded table until you choose"
+        )
+        for i, t in enumerate(got):
+            asset, name = str(t["asset"]), ui._short(t["asset"])
+            for p in t["projects"]:
+                what = f"Mapping {e(p['name'])} · reads {mono(name)}"
+                if p["why_not"]:
+                    _reader(what, f"Stays on the loaded data: {p['why_not']}.", f"{i}_{p['id']}")
+                    continue
+                on = p["reads"] == "corrected"
+                if _reader(
+                    what,
+                    "Uses the corrected data. Pipelines built from this mapping do too."
+                    if on
+                    else "Gaia writes the code again, and you approve it before anything changes.",
+                    f"{i}_{p['id']}",
+                    on,
+                    m.can_run_jobs(),
+                    p["reads"] == "",
+                ) and ui._try(m.use_corrected, p["id"], asset, not on):
+                    ui._run().clear()
+                    st.rerun()
+            if t["kpis"]:
+                on = t["kpis_read"] == "corrected"
+                n = len(t["kpis"])
+                says = (
+                    f"Decide {_several(t['kpis_wait'])} first: a change to it is waiting for review."
+                    if t["kpis_wait"]
+                    else "Calculated on the corrected data."
+                    if on
+                    else "You see each number before and after first. They change together."
+                )
+                if _reader(
+                    f"{'KPI' if n == 1 else f'{n} KPIs'} on {mono(name)} · {_several([str(k['name']) for k in t['kpis']])}",
+                    says,
+                    f"{i}_kpis",
+                    on,
+                    bool(t["kpis_may"]),
+                    t["kpis_read"] == "",
+                ):
+                    st.session_state.pop("kpis_corrected", None)
+                    _kpis_corrected(m, asset, not on)
+
+
+def _reader(what: str, says: str, key: str, on: bool = False, may: bool = False, new: bool = False) -> bool:
+    with st.container(key=f"prow_reads_{key}", horizontal=True, vertical_alignment="center"):
+        st.markdown(f"{what}<div class='gaia-meta'>{says}</div>", unsafe_allow_html=True, width="stretch")
+        if not may:
+            return False
+        return st.button(
+            "Use the loaded data" if on else "Use the corrected data",
+            key=f"reads_{key}",
+            type="primary" if new else "secondary",
+        )
+
+
+@st.dialog("Change what these KPIs are calculated on")
+def _kpis_corrected(m: AppModel, asset: str, on: bool) -> None:
+    held = st.session_state.get("kpis_corrected") or {}
+    if held.get("asset") != asset:
+        with st.spinner("Calculating both…"):
+            held = {"asset": asset, "rows": m.kpis_on_corrected(asset)}
+        st.session_state["kpis_corrected"] = held
+    now, then = ("loaded", "corrected") if on else ("corrected", "loaded")
+
+    def shown(v: Any) -> str:
+        if isinstance(v, int | float) and not isinstance(v, bool):
+            return f"{v:,.2f}".rstrip("0").rstrip(".") if isinstance(v, float) else f"{v:,}"
+        return "Couldn't calculate" if v is None else str(v)
+
+    st.markdown(
+        html_table(
+            ["KPI", "Now", "After"], [(e(r["name"]), shown(r[now]), shown(r[then])) for r in held["rows"]]
+        ),
+        unsafe_allow_html=True,
+    )
+    meta("The formulas stay the same. Your name goes on each new version, and Gaia publishes them again.")
+    if st.button(f"Use the {then} data", type="primary", key="kpis_corrected_go") and ui._try(
+        m.use_corrected_kpis, asset, on
+    ):
+        ui._run().clear()
+        st.rerun()
 
 
 OWN = {

@@ -36,7 +36,8 @@ COLLECTOR = SimpleNamespace(
         columns=[ColumnSchema(name=n, data_type="string") for n in ("MBR_ID", "STS", "CITY")],
     )
 )
-G: Any = SimpleNamespace(engine=ENGINE, collector=COLLECTOR)
+NO_TABLES = SimpleNamespace(table_exists=lambda _t: False)  # nothing is read from a corrected copy
+G: Any = SimpleNamespace(engine=ENGINE, collector=COLLECTOR, store=NO_TABLES)
 JOIN = {"left_asset": M, "right_asset": A, "join_type": "left", "condition_sql": "m.MBR_ID = a.MBR_ID"}
 ACTIVE = {A: ["(a.STS = 'A')"]}
 

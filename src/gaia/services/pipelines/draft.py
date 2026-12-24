@@ -31,6 +31,7 @@ from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
 from gaia.services.pipelines import change, governance, ingest, render
 from gaia.services.profiling import _q
+from gaia.services.quality import corrected_use
 
 DELETE_HINT = re.compile(r"delet|purg|remov|active", re.I)  # a filter that leaves deleted rows out
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -116,6 +117,8 @@ def shape_for(g: Gaia, t: Target) -> Shape | list[str]:
     if t.mode == "table":
         return Shape("materialized_view")
     if t.mode == "append":
+        if corrected_use.used(g, corrected_use.PROJECT, t.project.project_id):
+            return [f"{t.project.name}: {corrected_use.ONLY_NEW}"]
         if union:
             return [f"{t.project.name}: an append load into a union target isn't drafted; load it with merge"]
         names = {n.lower() for n, _, _ in t.plan.columns}

@@ -533,33 +533,8 @@ LIGHT = {
 }
 
 
-def _get_started(m: Any) -> None:
-    """After an install, the admin's remaining steps (D-157): approvals, scope and modules."""
-    steps = m.get_started()
-    if not steps:
-        return
-    left = sum(1 for x in steps if not x["done"])
-    with st.container(border=True):
-        st.markdown(f"**Get started** · {left} of {len(steps)} steps left")
-        if not all(x["done"] for x in steps if x["key"] in ("models", "sensitive")):
-            st.caption("Gaia's jobs wait until the first two steps are done.")
-        for x in steps:
-            c = st.columns([4, 2], vertical_alignment="center")
-            c[0].markdown(f"{'✅' if x['done'] else '⬜'} **{x['title']}**")
-            c[0].caption(x["detail"])
-            if x["done"]:
-                continue
-            if x["key"] == "models" and c[1].button("Approve", key="gs_models", type="primary"):
-                if _guard(m.approve_models) is not None:
-                    _reload()
-            elif x["key"] == "sensitive" and c[1].button("I agree", key="gs_sensitive", type="primary"):
-                if _guard(m.acknowledge_sensitive_copies) is not None:
-                    _reload()
-            elif x["key"] in ("scope", "modules") and "Settings" in _pages():
-                c[1].page_link(_pages()["Settings"], label="Open Settings", icon=":material/settings:")
-
-
 def home() -> None:
+    from gaia.ui import journey
     from gaia.ui.intent import goal_page
 
     m = _model()
@@ -571,9 +546,14 @@ def home() -> None:
                 "A new Gaia version is deployed. Apply it in Settings → Updates.",
                 icon=":material/upgrade:",
             )
-    with contextlib.suppress(Exception):  # never breaks Home
-        _get_started(m)
     started = _just_started()
+    if steps := m.get_started():
+        journey.setup(m, steps)
+        with contextlib.suppress(Exception):  # reading starts by itself once the first steps are done
+            st.session_state["_due_started"] = _start_due(m)
+        if st.session_state.get("_due_started"):
+            st.rerun()
+        return
     _home(m, started)
     # Looking for the next job to start asks as much as the page itself, so the page is drawn first (D-204)
     with contextlib.suppress(Exception):  # never breaks Home
@@ -583,6 +563,7 @@ def home() -> None:
 
 
 def _home(m: AppModel, started: list[str]) -> None:
+    from gaia.ui import journey
     from gaia.ui.intent import intent_panel
 
     c = m.command()
@@ -590,11 +571,18 @@ def _home(m: AppModel, started: list[str]) -> None:
     if not todo and c["columns_approved"] and not started and not c["running"]:
         _caught_up(m, c)
         return
+    if not c["assets_in_scope"]:  # an admin is still setting up: no zeros and no empty lists meanwhile
+        _home_head(todo, c, started)
+        journey.path(m, c)
+        return
     owns = m.my_tables() if not m.can_run_jobs() and Role.OWNER in m.roles() else []
     _home_head(todo, c, started, owner=bool(owns))
     if not owns:
-        intent_panel(m)
-        _home_totals(c)
+        with st.container(
+            key="home_ask"
+        ):  # on a phone this comes after what waits for the person (theme.css)
+            intent_panel(m)
+            _home_totals(c)
     left, right = st.columns([7, 4.8], gap="medium")
     with left:
         _needs_you(todo, m.waiting_counts().get("Review queue", 0), read=bool(c["assets_in_scope"]))
@@ -602,13 +590,16 @@ def _home(m: AppModel, started: list[str]) -> None:
         if owns:
             _your_tables(owns)
         else:
-            _where_things_stand(m, c)
+            journey.path(m, c)
         if url := _genie_url(m):
             st.link_button("Ask in Genie", url, icon=":material/forum:", width="stretch")
     if owns:
         _off_menu_note(m)
         intent_panel(m)
-    with st.expander("Numbers and activity", icon=":material/monitoring:"):
+    with (
+        st.container(key="home_numbers"),
+        st.expander("Numbers and activity", icon=":material/monitoring:"),
+    ):
         _home_numbers(c)
 
 
@@ -853,6 +844,8 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int, *, read: bool = True) -
 
 
 def _need_row(t: dict[str, Any], i: int) -> None:
+    from gaia.ui import handoff
+
     with st.container(
         horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key=f"prow_need_{i}"
     ):
@@ -862,6 +855,7 @@ def _need_row(t: dict[str, Any], i: int) -> None:
             f'<div><div class="need-title">{html.escape(t["title"])}</div>'
             f'<div class="gaia-meta">{html.escape(t["detail"])}</div></div></div>',
             unsafe_allow_html=True,
+            width="stretch",
         )
         if (
             st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=92)
@@ -871,6 +865,12 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 st.session_state["queue_mine"] = True
             if t["ctx"].get("match_set"):
                 st.session_state["match_set"] = str(t["ctx"]["match_set"])
+            if section := t["ctx"].get("section"):
+                handoff.go(
+                    "Settings",
+                    {"section": section, "include": t["ctx"].get("include"), "quiet": True},
+                    _pages(),
+                )
             _open_step(t["screen"], t["ctx"].get("module"), t["ctx"].get("step"))
 
 
@@ -881,34 +881,6 @@ def _open_step(screen: str, module: str | None = None, step: str | None = None) 
         if step in keys:
             st.session_state[f"wizard_{module}"] = keys.index(step)
     st.switch_page(_pages()[screen])
-
-
-def _where_things_stand(m: AppModel, c: dict[str, Any]) -> None:
-    """Each module's steps as one segmented bar: done, the open one, still to come."""
-    waiting = m.waiting_counts()
-    menu = _menu(m)
-    rows = []
-    for x in c["modules"]:
-        if x["state"] == "off" or x["screen"] not in menu:
-            continue
-        n = waiting.get(x["screen"], 0)
-        bad = x["state"] == "alert"
-        line = x["line"] if bad or not n else f"{n:,} waiting"
-        at = next((i for i, done in enumerate(x["steps"]) if not done), None)
-        bar = "".join(
-            f'<i class="{("bad" if bad else "current") if i == at or (bad and at is None and i == len(x["steps"]) - 1) else "done" if done else ""}"></i>'
-            for i, done in enumerate(x["steps"])
-        )
-        done = sum(x["steps"])
-        rows.append(
-            f'<a href="./{_URLS[x["screen"]]}" target="_self"><div class="stand-top"><b>{html.escape(x["name"])}</b>'
-            f'<span class="{"bad" if bad else ""}">{html.escape(line)}</span></div>'
-            f'<div class="stand-bar" role="img" aria-label="{done} of {len(x["steps"])} steps done">{bar}</div></a>'
-        )
-    if rows:
-        st.html(
-            '<div class="stand"><div class="panel-title">Where things stand</div>' + "".join(rows) + "</div>"
-        )
 
 
 def _home_numbers(c: dict[str, Any]) -> None:
@@ -1732,9 +1704,9 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "kpi": row.get("name"),
         "business_rule": row.get("name"),
         "gov_control": row.get("title"),
-        "match_set": f"Match {row.get('name')}",
         "dq_correction": row.get("title"),
         "source_system": row.get("name"),
+        "match_set": f"Match {row.get('name')}",
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
     if item_type == "column_meaning":
@@ -3537,11 +3509,11 @@ def _review_list(
 
 GOAL_STEPS = {  # the Home plan's step names -> each wizard's step keys
     "core": {"find": "find", "publish": "publish"},
-    "quality": {"draft": "draft", "run": "run"},
+    "quality": {"draft": "draft", "run": "run", "fix": "fix"},
     "mapping": {"propose": "propose", "review": "review", "code": "code"},
     "pipelines": {"draft": "build", "review": "review", "test": "dev", "release": "release"},
     "semantics": {"find": "find", "certify": "choose", "publish": "publish"},
-    "governance": {"find": "find", "review": "review"},
+    "governance": {"find": "find", "review": "review", "watch": "watch"},
 }
 
 
@@ -3558,6 +3530,9 @@ def _from_goal(screen: str, module: str | None = None) -> dict[str, Any]:
             ss[f"wizard_{module}"] = keys.index(sid)
         known = set(_model().assets())
         kw["assets"] = [a for a in kw.get("assets") or [] if a in known]
+        if kw.get("quiet"):  # a button on another page, not a goal's plan: nothing to say about a goal
+            ss.pop(f"_goal_ctx_{screen}", None)
+            return {**kw, "_fresh": True}
         ss[f"_goal_ctx_{screen}"] = kw
     ctx: dict[str, Any] = ss.get(f"_goal_ctx_{screen}") or {}
     tables = ctx.get("assets") or []
@@ -3618,9 +3593,14 @@ def _wizard(
             cls = "current" if i == idx else "done" if s.done else "todo"
             mark = "&#10003;" if s.done and i != idx else str(i + 1)
             aria = ' aria-current="step"' if i == idx else ""
+            # a phone shows only the open step's words, so it also says where that step is (D-218)
+            where = f"Step {i + 1} of {len(steps)}" + (
+                f" · Next: {steps[i + 1].title}" if i == idx and i + 1 < len(steps) else ""
+            )
             with col.container(key=f"wizgo_{module}_{s.key}"):
                 st.markdown(
                     f'<div class="gaia-ws {cls}"{aria}><div class="gaia-wn">{mark}</div><div>'
+                    f'<div class="gaia-wk">{html.escape(where)}</div>'
                     f'<div class="gaia-wt" title="{html.escape(s.title)}">{html.escape(s.title)}</div>'
                     f'<div class="gaia-wd" title="{html.escape(s.status)}">{html.escape(s.status)}</div></div></div>',
                     unsafe_allow_html=True,
@@ -4780,12 +4760,15 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
 
 def _scope_tab(m: Any, s: dict[str, Any]) -> None:
     """The picker beside its Save, as a step of Meanings. Settings draws the same picker on its own page."""
+    from gaia.ui import journey
+
     cfg = s["cfg"]
     _scope_waiting(m, s["waiting_grants"])
     left, right = st.columns([2.1, 1], gap="medium")
     save = right.container()
     with left:
         inc, exc = _scope_picker(m, cfg, right)
+        journey.not_here(m)
     with save.container(key="panel_side"):
         st.markdown(
             '<div class="panel-title">When you save</div><div class="panel-text">Gaia reads these tables and drafts '
@@ -5092,6 +5075,8 @@ def pipelines_screen() -> None:
         "Turn approved mappings into pipelines that keep your new tables up to date.",
     )
     goal = _from_goal("Pipelines", "pipelines")
+    if goal["_fresh"] and goal.get("connect"):
+        st.session_state["connect_open"] = str(goal.get("system") or "")
     pls = m.pipelines()
     pid: str | None = None
     if pls:

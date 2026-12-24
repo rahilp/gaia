@@ -30,9 +30,9 @@ NO_BULK = {
     "ref_table",
     "table_key",
     "gov_control",
-    "match_set",
     "dq_correction",
     "source_system",
+    "match_set",
 }
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.

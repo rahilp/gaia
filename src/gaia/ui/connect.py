@@ -34,6 +34,9 @@ SHOWN = {  # what each kind of system needs to know about a table
 
 def panel(m: AppModel) -> None:
     rows = m.systems()
+    asked = st.session_state.pop("connect_open", None)
+    if asked is not None and m.can_connect():  # opened from a goal or from choosing tables (D-218)
+        _open(m, None, asked)
     with st.container(key="panel_rows_systems"):
         head = panel_head("systems", "Systems to connect", "Data that isn't in Databricks yet")
         if m.can_connect() and head.button("Connect a system", key="sys_new", icon=":material/add:"):
@@ -110,7 +113,7 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
 
 
 # -- the form ------------------------------------------------------------------------------------------------
-def _open(m: AppModel, row: dict[str, Any] | None) -> None:
+def _open(m: AppModel, row: dict[str, Any] | None, system: str = "") -> None:
     ss = st.session_state
     for k in [k for k in ss if str(k).startswith("sf_")]:
         del ss[k]
@@ -120,6 +123,8 @@ def _open(m: AppModel, row: dict[str, Any] | None) -> None:
         {**t, "keys": ", ".join(t.get("keys") or []), "keep": words.get(t.get("keep"), "Latest rows")}
         for t in req.get("tables") or []
     ]
+    if system:
+        ss["sf_system"] = system
     _form(m, req)
 
 

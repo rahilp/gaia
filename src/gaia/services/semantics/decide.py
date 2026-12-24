@@ -442,6 +442,50 @@ def fix_kpi(
     return items.get_current(g.store, "kpi", kpi) or new
 
 
+def read_corrected(g: Gaia, rv: ReviewService, asset: str, on: bool, actor: Actor) -> list[Row]:
+    """Calculate a table's KPIs on its corrected copy, or on the loaded table again (D-218). They share one metric
+    view, so they change together, and each is certified again by the person who decides: their numbers change
+    though no formula does. Only someone who may approve every one of them can."""
+    from gaia.services.quality import corrected_use
+
+    rows = [
+        r
+        for r in g.store.select("gaia_kpis", {"source_asset": asset, "is_current": True}, order_by="name")
+        if r["status"] not in (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
+    ]
+    if open_ := [str(r["name"]) for r in rows if r["status"] in items.WAITING]:
+        raise ValueError(f"Decide {', '.join(open_[:3])} first: a change to it is waiting for review.")
+    for r in rows:
+        rv._require(actor, r, "kpi", action="approve")
+    if not corrected_use.set_use(g, corrected_use.KPIS, asset, asset, on, actor.name):
+        return []
+    out = []
+    for r in rows:
+        new = items.add_version(
+            g.store,
+            "kpi",
+            r,
+            {
+                **r,
+                "status": Status.APPROVED.value,
+                "reviewer": actor.name,
+                "reviewed_at": items.now(),
+                "review_note": f"calculated on the {'corrected' if on else 'loaded'} data",
+                "published_at": None,
+                "published_hash": None,
+                "publish_error": None,
+            },
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            action="use_corrected" if on else "use_loaded",
+            approval=rv._approval(actor, r, "kpi", "fix"),
+        )
+        if rv.on_approved:
+            rv.on_approved("kpi", new)
+        out.append(new)
+    return out
+
+
 def _gaias_fix(current: Row, sql: str) -> bool:
     """The formula is the one Gaia found for this version's failed publish (D-164)."""
     from gaia.services.semantics.kpifix import stored_fix

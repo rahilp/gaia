@@ -2,12 +2,16 @@
   "$defs": {
     "GoalType": {
       "enum": [
+        "connect",
         "describe",
         "quality",
+        "fix",
+        "match",
         "build",
         "pipeline",
         "kpi",
         "rule",
+        "protect",
         "explain",
         "unclear"
       ],
