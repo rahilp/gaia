@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from gaia.adapters.base import ContextCollector, Engine, Publisher, Runtime, StateStore
@@ -351,6 +353,49 @@ def test_warehouse_runner_uses_user_token() -> None:
     assert r.query("SELECT :x AS v", {"x": 1}) == [{"v": 1}]
     assert seen["server_hostname"] == "adb-1.azuredatabricks.net" and seen["access_token"] == "user-tok"
     assert seen["params"] == {"x": 1}
+
+
+def test_maps_and_lists_from_the_warehouse_are_as_in_spark() -> None:
+    """The connector returns a MAP as a list of pairs and an ARRAY as a numpy array. DESCRIBE HISTORY has one, read after every table Gaia writes."""
+
+    class Cur:
+        description = (
+            ("operation", "string"),
+            ("operationMetrics", "map"),
+            ("tags", "array"),
+            ("s", "struct"),
+        )
+
+        def __enter__(self) -> Cur:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any) -> None:
+            return None
+
+        def fetchall(self) -> list[Any]:
+            def arr(*x: Any) -> Any:
+                return np.array(x, dtype=object)
+
+            return [
+                ("CTAS", [("numOutputRows", "7")], arr("a", None, date(2024, 1, 2)), {"in": arr("x", "y")}),
+                ("CTAS", None, None, None),
+            ]
+
+    r = WarehouseRunner(
+        "h", "/p", "tok", connect=lambda **kw: SimpleNamespace(cursor=Cur, close=lambda: None)
+    )
+    assert r.query("DESCRIBE HISTORY t") == [
+        {
+            "operation": "CTAS",
+            "operationMetrics": {"numOutputRows": "7"},
+            "tags": ["a", None, "2024-01-02"],
+            "s": {"in": ["x", "y"]},
+        },
+        {"operation": "CTAS", "operationMetrics": None, "tags": None, "s": None},
+    ]
 
 
 # --- local Delta ---------------------------------------------------------------------------------------

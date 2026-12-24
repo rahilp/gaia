@@ -103,6 +103,11 @@ def normalize_value(v: Any) -> Any:
         return v.isoformat()
     if isinstance(v, Decimal):
         return float(v)
+    if hasattr(v, "tolist"):  # the warehouse connector returns an ARRAY as a numpy array, Spark as a list
+        v = v.tolist()
+        return [normalize_value(x) for x in v] if isinstance(v, list) else v
+    if isinstance(v, dict):  # a STRUCT, which can hold one
+        return {k: normalize_value(x) for k, x in v.items()}
     return v
 
 
@@ -276,8 +281,14 @@ class WarehouseRunner:
             if cur.description is None:
                 return []
             names = [d[0] for d in cur.description]
+            maps = {d[0] for d in cur.description if len(d) > 1 and str(d[1]).lower() == "map"}
             return [
-                {k: normalize_value(v) for k, v in zip(names, row, strict=False)} for row in cur.fetchall()
+                {
+                    # the connector returns a MAP as a list of pairs, Spark as a dict
+                    k: dict(v) if k in maps and isinstance(v, list) else normalize_value(v)
+                    for k, v in zip(names, row, strict=False)
+                }
+                for row in cur.fetchall()
             ]
 
     def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:

@@ -3237,6 +3237,14 @@ class AppModel:
                 str((o or mine[0])["asset_id"])
             )
             why_not = (o or {}).get("no_draft_reason") or ""
+            # the last check wrote it before the correction that settles every row was approved
+            if o and any(
+                c["status"] in correct.APPROVED
+                and int(c["after_failed"] or 0) == 0
+                and str(c.get("reviewed_at") or "") > str(o["created_at"])
+                for c in mine
+            ):
+                why_not = ""
             if hide:  # these can name values
                 if detail.get("leftover"):
                     why_not = "Gaia can't tell what some of the values should be."
