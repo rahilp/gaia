@@ -87,8 +87,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   history, table properties and archives (D-103, D-104); `gaia audit-seal` seals without checking (expert use). Keep the latest seal hash from the job output
   or webhook. For an outside copy GAIA checks itself, set `audit.anchor_path` to a file in an admin-owned volume
   that GAIA's job can append to (the first seal writes the whole chain).
-- **Findings.** Only an admin can accept one: Audit → Is the log intact? → **Accept…**, with a reason. Gaia checks again
-  first; a finding that doesn't show up again isn't accepted.
+- **Findings.** Only an admin can accept one: Audit → Is the log intact? → **Accept a finding**, with a reason. Gaia
+  looks for it again first; a finding that doesn't show up again isn't accepted. An accepted finding leaves the open
+  list at once, and accepting the last one starts `gaia-core-audit-verify`, which seals the log if it passes (D-225).
   Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
   once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
   two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.

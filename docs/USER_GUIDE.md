@@ -858,7 +858,9 @@ and a half later, it is reported as a problem), and job runs that Databricks end
 can't compare with anything (expected after a first install or after the demo is started over; the notice
 says which). **Check files** re-checks one day of the archive against its
 manifest and seal. Admins also get **Check the log now**, **Archive now** and **Accept a finding** (with a reason;
-Gaia checks again first, and the acceptance goes to the review webhook).
+Gaia first makes sure the finding is still there, and the acceptance goes to the review webhook). An accepted
+finding leaves the open list right away. When the last one is accepted, Gaia starts the check by itself; the log
+is sealed once that check passes.
 
 **Download everything** gives every source and the integrity report for the dates and filters on the page, with a
 `manifest.json` of each file's fingerprint (sha256).

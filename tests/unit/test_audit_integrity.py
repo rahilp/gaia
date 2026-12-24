@@ -243,6 +243,36 @@ def test_acknowledged_finding_passes_until_more_tampering(sealed) -> None:
     assert not audit_chain.verify(store, lag=LAG, now=t).ok  # more tampering: a new finding
 
 
+def test_a_named_archive_row_keeps_the_id_it_was_accepted_under(sealed) -> None:
+    """The row has a name now (D-225), but an acceptance made when it read "?" must still hold."""
+    from gaia.domain import evidence
+
+    store, t, _ = sealed
+    _admin_role(store)
+    row = {"archive_id": "a1", "archived_at": t, "table_name": "gaia_profile_history", "row_hash": "wrong"}
+    store.insert("gaia_archive_log", [row])
+    (kept,) = store.select("gaia_archive_log")
+    old = audit_chain.finding_id(
+        "row_changed", "gaia_archive_log", "?", evidence.row_hash("gaia_archive_log", kept)
+    )
+    (f,) = audit_chain.verify(store, lag=LAG, now=t).failures
+    assert f.finding_id == old
+    assert f.subject == f"the archive of gaia_profile_history on {t:%Y-%m-%d}" and f.subject in f.detail
+    audit_chain.acknowledge(store, old, actor=ADMIN, reason="known")
+    audit_chain.acknowledge(store, old, actor=ADMIN, reason="known, again")
+    assert len(store.select("gaia_audit_log", {"action": "acknowledge"})) == 1  # once is enough
+    assert audit_chain.verify(store, lag=LAG, now=t).ok
+
+
+def test_only_an_admins_acceptance_counts_before_the_next_check(sealed) -> None:
+    store, _, _ = sealed
+    _admin_role(store)
+    for who, groups, fid in (("evil", ["nobody"], "f1"), ("ann@x", ["gaia-admins"], "f2")):
+        items.audit(store, actor=who, actor_type="user", entity_type="audit_finding", entity_id=fid,
+                    action="acknowledge", after={"groups": groups})  # fmt: skip
+    assert set(audit_chain.accepted_now(store)) == {"f2"}
+
+
 def test_hand_written_ack_by_non_admin_is_ignored_and_flagged(sealed) -> None:
     store, t, _ = sealed
     _admin_role(store)

@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import html
 import json
+import logging
 import re
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -24,8 +25,10 @@ from gaia.ui.steps import lines, meta, title
 if TYPE_CHECKING:
     from gaia.ui.model import AppModel
 
+log = logging.getLogger(__name__)
 e = html.escape
 Row = dict[str, Any]
+VERIFY = "gaia-core-audit-verify"
 TABS = ("What happened", "Is the log intact?")
 CHANNEL_WORD = {"app": "App", "cli": "Command line", "job": "Job", "system": "System"}
 SHORT = {"exceptions": "Exceptions"}
@@ -604,7 +607,9 @@ def _integrity(m: AppModel) -> None:
     left, right = st.columns(2, gap="medium")
     with left, st.container(key="panel_log_checks"):
         title("Checks")
-        seal = str(last.get("last_seal_hash") or seals.get("seal_hash") or "")
+        # From the seals themselves: a check notes the seal it began from, and seals after that. The first check
+        # that sealed anything showed the chain's fixed starting value here (D-225).
+        seal = str(seals.get("seal_hash") or "")
         windows = mask.get("windows") or []
         lines(
             [
@@ -618,7 +623,7 @@ def _integrity(m: AppModel) -> None:
             ]
         )
         if admin:
-            _job(m, "gaia-core-audit-verify", "Check the log now", primary=True)
+            _job(m, VERIFY, "Check the log now", primary=True)
     with right, st.container(key="panel_log_archive"):
         _archive(m, d.get("archive") or [], admin)
     if found:
@@ -665,9 +670,16 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row]) -> None:
         if accepted:
             says = f"The log matches its seals, apart from {len(accepted)} accepted finding{'' if len(accepted) == 1 else 's'}, checked {when}."
     else:
-        n = len(found) or int(last.get("problems") or 0)
+        n, since = int(last.get("problems") or 0) or len(found), int(last.get("accepted_since") or 0)
         key, icon = "warnstrip_log", "warning"
-        says = f"The last check found {n} problem{'' if n == 1 else 's'}, {when}. Look at each one below."
+        says = f"The last check found {n} problem{'' if n == 1 else 's'}, {when}. "
+        if since and since >= n:  # nothing is sealed until a check has passed, so this isn't "intact" yet
+            icon = "schedule"
+            says += f"{'It is' if n == 1 else 'All are'} accepted now. The log is sealed once the next check passes."
+        elif since:
+            says += f"{since} {'is' if since == 1 else 'are'} accepted since. Look at the rest below."
+        else:
+            says += "Look at each one below."
     with st.container(key=key):
         st.markdown(f'<span class="gmi" aria-hidden="true">{icon}</span> {e(says)}', unsafe_allow_html=True)
 
@@ -748,17 +760,41 @@ def _accept(m: AppModel, found: list[Row]) -> None:
         pick = st.selectbox(
             "Finding",
             found,
-            format_func=lambda f: f"{humanize(f.get('kind'))} · {f.get('subject') or f.get('table')}",
+            format_func=_finding_name,
             key="ack_pick",
         )
         reason = st.text_area("Why is it accepted? This goes in the audit log.", key="ack_reason", height=80)
+        meta(
+            "Gaia then checks the whole log again by itself."
+            if len(found) == 1
+            else "Once the last one is accepted, Gaia checks the whole log again by itself."
+        )
         if st.button("Accept finding", type="primary", key="ack_go", disabled=not reason.strip()):
             try:
-                with st.spinner("Checking the audit log again…"):
+                with st.spinner("Making sure it's still there, then saving. This can take a minute…"):
                     m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)
             except (ui.PermissionDenied, PermissionError, ValueError) as x:
                 st.error(ui._err(x))
             else:
-                st.toast("Finding accepted.", icon=":material/check_circle:")
+                left = len(found) - 1
+                says = f"Accepted. {left} left to look at." if left else _check_again(m)
                 ui._run().clear()
-                st.rerun()
+                ui._done(says)
+
+
+def _finding_name(f: Row) -> str:
+    what = str(f.get("subject") or "")
+    return f"{humanize(f.get('kind'))} · {f.get('table') if what in ('', '?') else what}"
+
+
+def _check_again(m: AppModel) -> str:
+    """The last open finding was accepted: start the check that seals the log. ``again``: a check already
+    running may have read the log before this acceptance. Returns what to tell the person."""
+    try:
+        run = m.start_job(VERIFY, again=True)
+    except Exception as x:  # the acceptance is saved whatever happens to the check
+        log.warning("couldn't start the audit check after an acceptance: %s", x)
+        run = None
+    if run:
+        return "Accepted. Gaia is checking the whole log now, which takes a few minutes. You can leave this page."
+    return "Accepted. Press Check the log now to check the whole log again."
