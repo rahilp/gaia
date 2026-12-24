@@ -1,0 +1,192 @@
+{
+  "$defs": {
+    "DraftColumns": {
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "columns"
+      ],
+      "title": "DraftColumns",
+      "type": "object"
+    },
+    "DraftField": {
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/DraftColumns"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "kind": {
+          "default": "text",
+          "enum": [
+            "id",
+            "name",
+            "email",
+            "phone",
+            "date",
+            "number",
+            "text"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "columns"
+      ],
+      "title": "DraftField",
+      "type": "object"
+    },
+    "DraftPart": {
+      "properties": {
+        "field": {
+          "title": "Field",
+          "type": "string"
+        },
+        "how": {
+          "default": "exact",
+          "enum": [
+            "exact",
+            "similar"
+          ],
+          "title": "How",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "DraftPart",
+      "type": "object"
+    },
+    "DraftRule": {
+      "properties": {
+        "outcome": {
+          "default": "ask",
+          "enum": [
+            "same",
+            "ask"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/DraftPart"
+          },
+          "title": "Parts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "title": "DraftRule",
+      "type": "object"
+    },
+    "DraftSource": {
+      "properties": {
+        "key_columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "title": "Key Columns",
+          "type": "array"
+        },
+        "system": {
+          "default": "",
+          "title": "System",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "key_columns"
+      ],
+      "title": "DraftSource",
+      "type": "object"
+    }
+  },
+  "description": "Output of prompt ``match_plan.v1``.",
+  "properties": {
+    "confidence": {
+      "default": 0.5,
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "evidence": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "fields": {
+      "items": {
+        "$ref": "#/$defs/DraftField"
+      },
+      "title": "Fields",
+      "type": "array"
+    },
+    "question_for_owner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Question For Owner"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/DraftRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/DraftSource"
+      },
+      "title": "Sources",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources",
+    "fields",
+    "rules"
+  ],
+  "title": "MatchPlanResponse",
+  "type": "object"
+}

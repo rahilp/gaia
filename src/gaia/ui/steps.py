@@ -99,7 +99,14 @@ def runs_when(m: AppModel, job: str) -> str:
 
 
 def start(
-    m: AppModel, job: str, label: str, where: Any = None, *, primary: bool = True, wide: bool = False
+    m: AppModel,
+    job: str,
+    label: str,
+    where: Any = None,
+    *,
+    primary: bool = True,
+    wide: bool = False,
+    params: dict[str, str] | None = None,
 ) -> None:
     """The button that starts a job; off while it is queued or running."""
     if job_status.button(
@@ -112,7 +119,7 @@ def start(
         icon=":material/play_circle:" if primary else None,
         width="stretch" if wide else "content",
     ):
-        ui._start(m, job, label)
+        ui._start(m, job, label, params)
 
 
 def job_panel(
@@ -125,6 +132,7 @@ def job_panel(
     *,
     allowed: bool = False,
     extra: Any = None,
+    params: dict[str, str] | None = None,
 ) -> None:
     """A step whose action is a job: what it does, its button, where it stands, and when it runs alone."""
     with st.container(key=f"panel_job_{job}"):
@@ -133,7 +141,7 @@ def job_panel(
         may = allowed or m.can_run_jobs()
         row = st.container(horizontal=True, vertical_alignment="center", key=f"jobrow_{job}")
         if may:
-            start(m, job, label, row)
+            start(m, job, label, row, params=params)
         s = job_status.line(m, job, row)
         job_status.went_wrong(m, s)
         if s.busy:

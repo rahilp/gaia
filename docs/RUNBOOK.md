@@ -37,6 +37,7 @@ error-severity rule fails. Incidents: on the Data quality screen (acknowledge, r
 |---|---|---|
 | `gaia-map-propose` | After a project is created or its target model or sources change | Sources with no meanings are profiled and inferred first. If the model call fails, every column is marked `ai_failed` (or `pending_ai` when the budget ran out) and the next run retries. An expression that doesn't run on the sample goes back to the model with its error, up to three times; if none runs it is kept with confidence 0.4 and a question for the owner. |
 | `gaia-map-codegen` | After mappings and joins are approved | Waits (listed under `waiting`) until every required column and the join path are approved. Unchanged inputs are skipped. A failed validation goes to the model first: if changed mappings pass more checks they wait for approval (`repaired`, D-165) and the next run writes the code. Otherwise it is saved as `needs_owner` with the report; nothing is written. |
+| `gaia-map-match` | Daily (04:00 UTC), and from Match records | Finds what several tables list, drafts and counts matching rules, and updates the match tables of approved rules (D-211). One set that fails doesn't stop the others: its reason is on the page, and its table stays as it was. Tables are asked about again only when a table or column comes or goes. `--project <set or thing id>` does one; `--force-flag true` looks at everything again. |
 
 The target is written only when a person approves the artifact (never in bulk). Set Settings → Modules → Mapping →
 Write mapped tables to first. Projects are created and reviewed on the Mapping screen.
@@ -645,3 +646,25 @@ and needs no entry: the check matches it against Databricks' record of that main
 
 `llm.max_tokens_per_run` and `llm.max_tokens_per_month` stop runs cleanly. Raise them in Settings → Models and budget
 (a note is required) and re-run inference; `pending_ai` columns pick up where they stopped.
+
+## Upgrading to matching records (D-211)
+
+Deploy Core and Mapping, then run `gaia-mapping-setup` (mapping migration 0006 adds `gaia_match_things`,
+`gaia_match_sets` and `gaia_match_pairs`). The first look starts by itself once tables are described: one model call
+per 60 tables, then one for each thing in more than one table, at most `mapping.match_max_drafts` (10) in a run. The
+rest wait on the page with a **Draft rules** button. Nothing is written before a person approves the rules, and
+then only to the table named on the page, in `mapping.target_schema`.
+
+- **Cost.** Counting compares only records that share a value, in the warehouse or job compute. A daily run counts
+  every approved set again.
+- **Too many or too few matches.** `mapping.match_max_shared` (50) is how many records may share a value before it
+  says nothing. `match_max_repeated` (5) is the same inside one table. `match_max_group` (200) stops the update when one
+  match grows larger, because a wrong rule chains records together.
+- **When the model can't answer.** Gaia tries tables it gave no answer for on three runs, then waits for **Look now**.
+  They are listed on the page, and `gaia_match_things.tries` counts the attempts. A larger model on the serving
+  endpoint finds more things by name; the rules are checked on the data either way.
+- **Who writes the tables.** Only `gaia-map-match`, one run at a time. `gaia-core-publish` leaves them alone.
+- **Keys and personal data.** The table holds each record's own key. `record_id` is a hash of the table and that key,
+  so someone who can guess keys can check a guess. Both are marked as personal when the key is.
+- **What people decided:** `SELECT * FROM gaia_match_pairs WHERE decided_by IS NOT NULL ORDER BY decided_at DESC`.
+- **To stop:** retire the rules on the page. The table stays as it is and isn't updated.

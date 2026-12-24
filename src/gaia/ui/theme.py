@@ -212,7 +212,7 @@ CSS = f"""
   [data-testid="stSidebarNavLinkContainer"] {{ margin: 0; }}
   [data-testid="stSidebarNavLink"] {{ height: 38px; margin: 0 0 2px; padding: 0 12px; gap: 11px; border-radius: 8px;
     color: #CFCBE0; }}
-  [data-testid="stSidebarNavLink"] p {{ font-size: 14px; color: inherit; }}
+  [data-testid="stSidebarNavLink"] p {{ font-size: 14px; color: #CFCBE0; }}
   [data-testid="stSidebarNavLink"] [data-testid="stIconMaterial"] {{ font-size: 19px; color: #CFCBE0; }}
   [data-testid="stSidebarNavLink"]::after {{ margin-left: auto; font-size: 12px; color: #B9B4D0;
     font-variant-numeric: tabular-nums; }}
@@ -673,7 +673,11 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
-  @container page (min-width: 901px) {{ [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }} }}
+  @container page (min-width: 901px) {{
+    [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-panel_side) {{ flex-wrap: nowrap; }}
+    [data-testid="stColumn"]:has(+ [data-testid="stColumn"] .st-key-panel_side) {{ min-width: 0; }}
+  }}
   /* the target table: four columns of text, then the row's buttons */
   [class*="st-key-trow_"] {{ padding: 12px 16px; border-top: 1px solid {BORDER}; min-height: 61px; flex-wrap: nowrap; }}
   .row5 {{ display: grid; grid-template-columns: 1.1fr 1.35fr 1.35fr 110px; gap: 16px; align-items: center; font-size: 13px;

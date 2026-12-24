@@ -1,0 +1,393 @@
+{
+ "purpose": "match_plan",
+ "source": "public data Gaia was not built around (nycflights13, OpenFlights, mledoze/countries, Our World in Data, Johns Hopkins)",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "faa",
+   "_c4"
+  ],
+  "grounded": [
+   "table",
+   "key_columns"
+  ],
+  "note": "The three-letter code (faa, _c4) means the same airport. _c0 is a number one system hands out, so nothing is the same because of it."
+ },
+ "context": {
+  "thing": "airports",
+  "about": "",
+  "tables": [
+   {
+    "table": "unseen.flights.airports",
+    "called": null,
+    "about": null,
+    "rows": 1458,
+    "system": "flights",
+    "identified_by": [
+     "faa"
+    ],
+    "columns": [
+     {
+      "column": "faa",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 1.0,
+      "looks_like": [
+       "AAA",
+       "9A9"
+      ]
+     },
+     {
+      "column": "name",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.988
+     },
+     {
+      "column": "lat",
+      "type": "double",
+      "blank_share": 0.0,
+      "own_value_share": 0.999,
+      "looks_like": [
+       "99.999999",
+       "99.9999999"
+      ]
+     },
+     {
+      "column": "lon",
+      "type": "double",
+      "blank_share": 0.0,
+      "own_value_share": 1.0,
+      "looks_like": [
+       "-99.999999",
+       "-999.999999"
+      ]
+     },
+     {
+      "column": "alt",
+      "type": "int",
+      "blank_share": 0.0,
+      "own_value_share": 0.625,
+      "looks_like": [
+       "999",
+       "9999"
+      ]
+     },
+     {
+      "column": "tz",
+      "type": "int",
+      "blank_share": 0.0,
+      "own_value_share": 0.005,
+      "looks_like": [
+       "-9",
+       "-99"
+      ]
+     },
+     {
+      "column": "dst",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.002,
+      "looks_like": [
+       "A"
+      ]
+     },
+     {
+      "column": "tzone",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.007,
+      "looks_like": [
+       "Aaaaaaa/Aaa_Aaaa",
+       "Aaaaaaa/Aaaaaaa"
+      ]
+     }
+    ]
+   },
+   {
+    "table": "unseen.routes.airports",
+    "called": null,
+    "about": null,
+    "rows": 7698,
+    "system": "routes",
+    "columns": [
+     {
+      "column": "_c0",
+      "type": "int",
+      "blank_share": 0.0,
+      "own_value_share": 1.0,
+      "looks_like": [
+       "9999",
+       "99999"
+      ]
+     },
+     {
+      "column": "_c1",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.995,
+      "looks_like": [
+       "Aaaaaa Aaaaaaa",
+       "Aaaaaaa Aaaaaaa"
+      ]
+     },
+     {
+      "column": "_c2",
+      "type": "string",
+      "blank_share": 0.006,
+      "own_value_share": 0.909,
+      "looks_like": [
+       "Aaaaaa",
+       "Aaaaaaa"
+      ]
+     },
+     {
+      "column": "_c3",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.031,
+      "looks_like": [
+       "Aaaaaa",
+       "Aaaaaa Aaaaaa"
+      ]
+     },
+     {
+      "column": "_c4",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.789,
+      "looks_like": [
+       "AAA",
+       "\\A"
+      ]
+     },
+     {
+      "column": "_c5",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 1.0,
+      "looks_like": [
+       "AAAA",
+       "AAA9"
+      ]
+     },
+     {
+      "column": "_c6",
+      "type": "double",
+      "blank_share": 0.0,
+      "own_value_share": 0.998,
+      "looks_like": [
+       "99.999999999999999",
+       "99.99999999999999"
+      ]
+     },
+     {
+      "column": "_c7",
+      "type": "double",
+      "blank_share": 0.0,
+      "own_value_share": 0.998,
+      "looks_like": [
+       "-99.99999999999999",
+       "99.99999999999999"
+      ]
+     },
+     {
+      "column": "_c8",
+      "type": "int",
+      "blank_share": 0.0,
+      "own_value_share": 0.328,
+      "looks_like": [
+       "999",
+       "9999"
+      ]
+     },
+     {
+      "column": "_c9",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.005,
+      "looks_like": [
+       "9",
+       "-9"
+      ]
+     },
+     {
+      "column": "_c10",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.001,
+      "looks_like": [
+       "A",
+       "\\A"
+      ]
+     },
+     {
+      "column": "_c11",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.04,
+      "looks_like": [
+       "\\A",
+       "Aaaaaa/Aaaaaa"
+      ]
+     },
+     {
+      "column": "_c12",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.0,
+      "looks_like": [
+       "aaaaaaa"
+      ]
+     },
+     {
+      "column": "_c13",
+      "type": "string",
+      "blank_share": 0.0,
+      "own_value_share": 0.0,
+      "looks_like": [
+       "AaaAaaaaaaa"
+      ]
+     }
+    ]
+   }
+  ],
+  "shared_values": [
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "alt",
+    "values_a": 909,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c0",
+    "values_b": 7698,
+    "shared": 836
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "faa",
+    "values_a": 1458,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c4",
+    "values_b": 6073,
+    "shared": 1085
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "alt",
+    "values_a": 909,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c8",
+    "values_b": 2506,
+    "shared": 843
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "name",
+    "values_a": 1440,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c1",
+    "values_b": 7651,
+    "shared": 438
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "tz",
+    "values_a": 6,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c0",
+    "values_b": 7698,
+    "shared": 6
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "name",
+    "values_a": 1440,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c2",
+    "values_b": 6932,
+    "shared": 74
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "alt",
+    "values_a": 909,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c9",
+    "values_b": 27,
+    "shared": 23
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "tz",
+    "values_a": 6,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c8",
+    "values_b": 2506,
+    "shared": 6
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "dst",
+    "values_a": 3,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c5",
+    "values_b": 7698,
+    "shared": 1
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "dst",
+    "values_a": 3,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c4",
+    "values_b": 6073,
+    "shared": 1
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "tzone",
+    "values_a": 10,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c11",
+    "values_b": 308,
+    "shared": 8
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "tz",
+    "values_a": 6,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c9",
+    "values_b": 27,
+    "shared": 6
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "dst",
+    "values_a": 3,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c11",
+    "values_b": 308,
+    "shared": 1
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "dst",
+    "values_a": 3,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c10",
+    "values_b": 7,
+    "shared": 3
+   },
+   {
+    "table_a": "unseen.flights.airports",
+    "column_a": "dst",
+    "values_a": 3,
+    "table_b": "unseen.routes.airports",
+    "column_b": "_c9",
+    "values_b": 27,
+    "shared": 1
+   }
+  ]
+ }
+}

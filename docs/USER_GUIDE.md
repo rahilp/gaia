@@ -24,15 +24,15 @@ The numbers in the menu are the decisions waiting on each page. For a business o
 | Menu | Pages |
 |---|---|
 | Top | **Home**, **To review** (everything waiting for a decision), **Tables**, **Definitions** (business rules and the glossary) |
-| **Build** | **Meanings**, **Mapping**, **Data quality**, **Pipelines**, **KPIs**, in the order an engagement usually goes |
+| **Build** | **Meanings**, **Mapping**, **Match records**, **Data quality**, **Pipelines**, **KPIs**, in the order an engagement usually goes |
 | **Manage** | **Jobs**, **Audit** (admins and auditors), **Settings** (admins only), **Help** |
 
-Business owners get a shorter menu: Meanings, Mapping, Pipelines and Jobs are for engineers and admins. Links to
-those pages still work.
+Business owners get a shorter menu: Meanings, Mapping, Match records, Pipelines and Jobs are for engineers and
+admins. Links to those pages still work, and Home sends an owner to the matches that need their answer.
 
 **Gaia moves on by itself.** When everything a draft needs is ready, Gaia starts it: it looks at new tables as
 soon as you save them, drafts quality rules for tables it has just described, runs approved rules for the first
-time, looks for KPIs when you turn that module on, writes the mapping code once the last mapping is approved, and
+time, looks for records to match once your tables are described, looks for KPIs when you turn that module on, writes the mapping code once the last mapping is approved, and
 drafts the pipeline once the code is approved. These are drafts and checks only. Nothing is approved, built,
 deployed or published without a person. Gaia looks every 15 minutes, and whenever an engineer or admin opens
 Home. Each start is in the audit log.
@@ -502,6 +502,53 @@ table), `parse` (a field from JSON or a delimited string) and `code_map` (a refe
 **Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
 what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
 generation to one project.
+
+## Match records
+
+The same thing is often recorded differently in each system: one part number with dashes and one without, or a
+supplier under two spellings. **Match records** works out which records are the same and saves the answer as a table.
+What the things are depends on your business. Gaia reads it from your tables, in any language, and assumes nothing.
+
+1. **Gaia looks.** Once your tables are described, it lists what they track and which systems have it. For each
+   thing in more than one place it drafts rules and tries them on your data. **Look now** does this again. When only
+   one system has something, or both already use the same IDs, Gaia says that there is nothing to match.
+2. **Your team decides the rules.** Each rule says when two records are the same, for example "the part number is the
+   same". **Same** joins records without asking. **Ask a person** only suggests them: similar names never join records
+   by themselves. Gaia shows how many records a rule joins and how many of those agree on something else too, and
+   leaves out a rule whose records differ in everything else. That catches two systems that both count from 1. When
+   nothing else in the tables can confirm a rule, it only asks, and Gaia puts the question to an owner. Only long
+   codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
+   Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
+   that to tell two records apart. Then they have to be spelled the same.
+   **Change the rules or columns** lets you edit all of it. Gaia checks a change on your data before anyone can
+   approve it. An owner or engineer of every table in the rules approves.
+3. **People decide the unclear ones.** Gaia shows two records side by side and you answer **Same** or **Different**.
+   Your answer always wins over a rule, is kept when the table is updated, and can be taken back. **Joined by
+   the rules** shows the least convincing matches first, so you can take a wrong one apart. Personal
+   data stays masked. When Gaia only can't tell whether a column is personal, it hides the values and links to the
+   column's meaning: choose **Not personal** there and approve it, and they show.
+4. **Gaia writes the table.** It has one row per record: the system, the table, the record's own key and a
+   `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. Join
+   on `source_key` to use it. Your own tables never change.
+
+After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
+keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.
+
+**When the AI gets it wrong.** Gaia checks each draft against your data, whichever model you use. It adds numbers and
+codes that two tables share and the draft missed, replaces a key that repeats, and says so next to the rules. How sure
+a draft is comes from what the rules do on your data, not from what the AI says about itself. If the AI gives no
+usable answer, Gaia drafts the rules from the data alone, or lists the tables it couldn't work out.
+
+**Did Gaia miss something?** Name it, choose the tables that have it, and Gaia drafts the rules. If you know better,
+**Write the rules** starts with the tables and leaves the rest to you, and **Add a table** adds one to rules you have.
+
+**Personal data.** The AI sees names, meanings and counts, never a value. The comparison runs inside Databricks, and
+Gaia keeps only IDs that say nothing about the record. Side by side, personal data is masked, so you may see two
+masked emails that look alike and are marked **Different**, with "The hidden parts differ" next to them. Each view is in the audit log. The table does hold each record's own key, so treat
+it like the tables it comes from.
+
+**What it can't match on yet:** maps, text that holds JSON, and lists inside other lists. A value that more than 50
+records share, or a word such as "unknown", is ignored. The limits are in **Settings → Modules → Mapping**.
 
 ## Pipelines
 
