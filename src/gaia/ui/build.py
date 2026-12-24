@@ -932,9 +932,13 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
                 st.button(
                     f"Pick {version_words(v, names)}", key=f"kv_{cid}_{vid}", on_click=pick, args=(vid,)
                 )
-        if cand.get("diff_summary"):
+        why = without_ids(cand.get("rationale")) if best in ids and n > 1 else None
+        if cand.get("diff_summary") or why:
             with st.container(key="tfoot_versions"):
-                meta(e(without_ids(cand["diff_summary"]) or ""))
+                if why:
+                    meta(f"<b>Why Gaia suggests {e(version_name(best))}:</b> {e(why)}")
+                if cand.get("diff_summary"):
+                    meta(f"<b>How they differ:</b> {e(without_ids(cand['diff_summary']) or '')}")
     if len(found) > 1:
         with left:
             _brief(m, cand)

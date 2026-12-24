@@ -148,7 +148,7 @@ def test_direct_mapping_without_expression_gets_alias_column() -> None:
     )
     assert (
         fill_direct_expr(
-            d(source_refs=["gaia_demo.pos.txn_hdr.AMT"], transform_expr="x"), [src]
+            d(source_refs=["gaia_demo.pos.txn_hdr.AMT"], transform_expr="x"), [src], "double"
         ).transform_expr
         == "x"
     )

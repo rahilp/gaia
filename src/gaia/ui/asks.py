@@ -260,9 +260,10 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "pipeline_expectation":
         return Ask(
             "Should the pipeline check this on every row it loads?",
-            "It comes from an approved quality rule, and keeps bad rows out or counts them.",
+            "It keeps bad rows out, or counts them."
+            + (" It comes from an approved quality rule." if r.get("rule_id") else ""),
             "The check stays in the pipeline, and does what is shown when a row fails.",
-            "The pipeline can't be released with it. To take the check out, retire the quality rule it comes from.",
+            "Gaia takes the check out and writes the code again, for you to approve.",
         )
     if t == "pipeline_artifact":
         if "owner" in _list(r.get("approvals_needed_json")):

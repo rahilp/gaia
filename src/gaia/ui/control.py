@@ -206,6 +206,25 @@ def _who_read_only(gov: dict[str, Any], tags: bool) -> None:
 # Governance: find and keep ----------------------------------------------------------------------------------
 def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
     scan = gov["scan"] or {}
+    # without the choices of step 1 nothing can be masked, and "0 to decide" would read as all is well
+    if held := sum(
+        n for why, n in (scan.get("skipped") or {}).items() if "(Settings → Modules → Governance)" in why
+    ):
+        cfg = m.g.cfg.governance
+        bar = strip(
+            "unprotected",
+            f"{held:,} column{'s' if held != 1 else ''} with personal data {'have' if held != 1 else 'has'} no mask. "
+            + (
+                "The choices are made now, so check again to get suggestions."
+                if cfg.policy_schema and gov["sees_values"]
+                else "Gaia can suggest one after you choose who decides and where mask functions live."
+            ),
+        )
+        if not (cfg.policy_schema and gov["sees_values"]) and bar.button(
+            "Choose who decides", key="gov_choose"
+        ):
+            st.session_state["wizard_governance"] = 0
+            st.rerun()
     left, right = job_and_numbers()
     with left:
         who = ", ".join(gov["approvers"])
@@ -473,7 +492,13 @@ def _sources(m: AppModel, d: dict[str, Any], pid: str) -> None:
     todo = [r for r in rows if r["status"] in WAITING]
     sure = [r for r in todo if float(r.get("confidence") or 0) >= 0.9 and not loads(r.get("gaps_json"), [])]
     with st.container(key="panel_rows_psrc"):
-        head = panel_head("psrc", "Where the data comes from", e(_area(d["row"])))
+        head = panel_head(
+            "psrc",
+            "Where the data comes from",
+            f"{e(_area(d['row']))}. Confirm that each source arrives the way Gaia says."
+            if todo
+            else e(_area(d["row"])),
+        )
         if not rows:
             nothing("psrc", "This pipeline reads tables that are already mapped.")
             return
@@ -519,8 +544,16 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
         none_yet("preview", "No pipeline yet", "Draft pipelines first.")
         return
     art = d["artifact"]
+    with st.container():  # always there, so the tabs under it keep their place when the line comes and goes
+        if art and d["out_of_step"]:
+            strip(
+                "outofstep",
+                "A check was changed, so this code is out of date. Gaia is writing it again, and you approve the new "
+                "version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
+            )
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_pcode"):
+        # the names stay as they are: a tab whose name changes sends the person back to the first one
         changed, code_tab, checks, when = st.tabs(
             ["What changed", "All the code", "Checks", "Schedule and cost"]
         )
@@ -549,6 +582,21 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             _schedule(m, d["row"], pid)
     with right, st.container(key="panel_side"):
         _code_decision(m, d, pid)
+
+
+def _open_parts(d: dict[str, Any]) -> tuple[int, bool]:
+    """How many checks wait for a decision, and whether the schedule is settled."""
+    return sum(r["status"] in WAITING for r in d["expectations"]), d["row"].get("status") not in WAITING
+
+
+def _also_open(d: dict[str, Any]) -> None:
+    n, agreed = _open_parts(d)
+    left = [
+        *([f"{_count(n, 'check')} (under Checks)"] if n else []),
+        *([] if agreed else ["when it runs (under Schedule and cost)"]),
+    ]
+    if left:
+        meta(f"Also to decide: {' and '.join(left)}.")
 
 
 def loads_what(d: dict[str, Any]) -> str:
@@ -583,7 +631,7 @@ def _names(xs: list[str], most: int = 4) -> str:
 
 
 def _checks(m: AppModel, d: dict[str, Any]) -> None:
-    rows = d["expectations"]
+    rows = [r for r in d["expectations"] if r["status"] != "retired"]
     if not rows:
         nothing("pexp", "No checks on this pipeline. Approved quality rules on its tables show here.")
         return
@@ -592,12 +640,13 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
     if todo and may:
         with st.container(key="prow_job_pexp_all", horizontal=True, vertical_alignment="center"):
             st.markdown(
-                f'<div class="gaia-meta">{_count(len(todo), "check")} to approve. Change what happens on any of '
-                "them first if you want.</div>",
+                f'<div class="gaia-meta">{_count(len(todo), "check")} to decide. The pipeline tests every row it '
+                "loads. For each check, choose what happens to a row that fails, then approve it, or reject it to "
+                "leave it out.</div>",
                 unsafe_allow_html=True,
                 width="stretch",
             )
-            if st.button("Approve them all" if len(todo) > 1 else "Approve it", key="pexp_all"):
+            if len(todo) > 1 and st.button("Approve them all", key="pexp_all"):
                 ok = [
                     ui._guard(
                         m.approve, "pipeline_expectation", str(r["expectation_id"]), edits=_fail_edit(r)
@@ -610,24 +659,38 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
     for r in rows:
         xid = str(r["expectation_id"])
         with st.container(key=f"prow_exp_{xid}"):
-            a, b, c = st.columns([1.5, 1.4, 0.6], vertical_alignment="center")
+            a, b, c = st.columns([1.2, 1.1, 1.05], gap="small", vertical_alignment="center")
             name = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
             a.markdown(
                 f"<b>{e(name)}</b><br><span class='gaia-meta'>{e(str(r['dataset']))}: </span>{mono(r['expectation_sql'])}",
                 unsafe_allow_html=True,
             )
-            if r in todo and may:
-                b.selectbox(
-                    f"If {name} fails",
-                    actions,
-                    actions.index(str(r["action"])) if r["action"] in actions else 0,
-                    format_func=lambda x: ui.PIPE_ACTION[x],
-                    key=f"pexp_{xid}",
-                    label_visibility="collapsed",
-                )
-            else:
-                b.markdown(e(ui.PIPE_ACTION.get(str(r["action"]), str(r["action"]))), unsafe_allow_html=True)
-            c.markdown(status_chip(r["status"]), unsafe_allow_html=True)
+            if r not in todo or not may:
+                says = ui.PIPE_ACTION.get(str(r["action"]), str(r["action"]))
+                b.markdown(e("Left out" if r["status"] == "rejected" else says), unsafe_allow_html=True)
+                c.markdown(status_chip(r["status"]), unsafe_allow_html=True)
+                continue
+            b.selectbox(
+                f"If this fails: {name}",
+                actions,
+                actions.index(str(r["action"])) if r["action"] in actions else 0,
+                format_func=lambda x: ui.PIPE_ACTION[x],
+                key=f"pexp_{xid}",
+                label_visibility="collapsed",
+            )
+            with c.container(key=f"small_pexp_{xid}", horizontal=True):
+                if (
+                    st.button("Approve", key=f"pexp_ok_{xid}")
+                    and ui._guard(m.approve, "pipeline_expectation", xid, edits=_fail_edit(r)) is not None
+                ):
+                    refresh()
+                with st.popover("Reject"):
+                    why = st.text_input("Why", key=f"pexp_why_{xid}")
+                    if (
+                        st.button("Reject it", key=f"pexp_no_{xid}", disabled=not why.strip())
+                        and ui._guard(m.reject, "pipeline_expectation", xid, why) is not None
+                    ):
+                        refresh()
 
 
 def _fail_edit(r: dict[str, Any]) -> dict[str, Any] | None:
@@ -644,9 +707,9 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
     may = m.can_run_jobs() and not m.read_only()
     kinds = ["daily", "weekly", *(["custom"] if now["kind"] == "custom" else [])]
     names = {"daily": "Every day", "weekly": "Every week", "custom": "On its own schedule"}
-    cols = st.columns(
-        4 if now["kind"] == "weekly" or st.session_state.get(f"ps_kind_{pid}") == "weekly" else 3
-    )
+    weekly = (st.session_state.get(f"ps_kind_{pid}") or now["kind"]) == "weekly"
+    cols = st.columns([1.2, 0.9, 1, 1.3] if weekly else 3, vertical_alignment="bottom")
+    of, limited = (cols[2], cols[3]) if weekly else (cols[1], cols[2])
     kind = cols[0].selectbox(
         "Runs",
         kinds,
@@ -659,7 +722,7 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
     if kind != "custom":
         day = "MON"
         if kind == "weekly":
-            day = cols[-1].selectbox(
+            day = cols[1].selectbox(
                 "On",
                 ui.DAYS,
                 ui.DAYS.index(now["day"]) if now.get("day") in ui.DAYS else 0,
@@ -667,7 +730,7 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
                 key=f"ps_day_{pid}",
                 disabled=not may,
             )
-        at = cols[1].time_input(
+        at = of.time_input(
             f"At ({zone})",
             dt.time(int(now.get("hh") or 0), int(now.get("mm") or 0)),
             key=f"ps_at_{pid}",
@@ -675,9 +738,9 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
         )
         new = sched.daily(at.hour, at.minute) if kind == "daily" else sched.weekly(day, at.hour, at.minute)
     else:
-        cols[1].text_input("Cron", cron, disabled=True, key=f"ps_cron_{pid}")
-    limit = cols[2].number_input(
-        "Warn above, each month ($)",
+        of.text_input("Cron", cron, disabled=True, key=f"ps_cron_{pid}")
+    limit = limited.number_input(
+        "Warn above ($ a month)",
         0.0,
         None,
         cap,
@@ -704,6 +767,8 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
         )
         if done is not None:
             refresh()
+    if m.pipeline(pid)["schedule_waits"]:
+        meta("Production still runs on the old schedule. Release the pipeline again to use this one.")
     est = loads((m.pipeline(pid)["artifact"] or {}).get("cost_estimate_json"), {})
     if est.get("monthly_estimate") is not None:
         meta(
@@ -731,8 +796,10 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     )
     if not waiting:
         meta(e(str(art.get("review_note") or "")) or "New code comes back here to approve.")
+        _also_open(d)
         if (
             art["status"] in DONE
+            and not d["out_of_step"]
             and not _here(d, "dev")
             and st.button("Test it in dev", key="pdec_dev", width="stretch")
         ):
@@ -741,6 +808,9 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if breaking:
         strip("breaking", "The table's business owner approves this first, then an engineer.")
     if m.read_only():
+        return
+    if d["out_of_step"]:
+        text("Gaia is writing this code again. The new version comes here to approve.")
         return
     aid = str(art["artifact_id"])
     ask = asks.ask_for("pipeline_artifact", art)
@@ -751,6 +821,7 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
         return
     if ask:
         st.markdown(asks.outcome(ask), unsafe_allow_html=True)
+    _also_open(d)
     note = st.text_area("Note (optional)", key=f"pnote_{pid}", height=80)
     if (
         st.button(
@@ -931,27 +1002,44 @@ def _missing(d: dict[str, Any]) -> tuple[str, int, str]:
     return "", 3, ""
 
 
+def _when(d: dict[str, Any]) -> str:
+    from gaia.services import schedules as sched
+
+    return str(sched.words({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")}))
+
+
 def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     art, name = d["artifact"], _area(d["row"])
     approved = bool(art and art["status"] in DONE)
     word, _, when = _test(d)
     tested = approved and _here(d, "dev") and word == "Passed"
-    live = [x for x in d["expectations"] if x["status"] in DONE]
+    n_open, agreed = _open_parts(d)
+    live = [x for x in d["expectations"] if x["status"] in DONE or x["status"] in WAITING]
     reviewer = str((art or {}).get("reviewer") or "")
     two = m.g.cfg.pipelines.promotion_second_person
     mine = approved and two and reviewer.lower() == m.actor.name.lower()
     ask = m.release_ask(pid) if approved else None
-    out = _here(d, "prod")
+    late = bool(d["schedule_waits"])
+    out = _here(d, "prod") and not late
     pr = next(
         (r for r in d["deployments"] if r.get("pr_url") and r.get("release_state") in ("pending", "merged")),
         None,
     )
     asked = next((r for r in d["requests"] if r["kind"] == "promote" and r["status"] == "pending"), None)
-    title(f"{name} is in production" if out else f"Release {name} to production")
+    title(f"{name} is in production" if out or late else f"Release {name} to production")
     steps: list[tuple[bool, str, str]] = [
         (approved, "Code approved", reviewer if approved else "Waiting"),
         (tested, "Test in dev passed", ui._near(when) if tested and when else "" if tested else word),
-        (True, "Checks on every load", _count(len(live), "check") if live else "None"),
+        (
+            not n_open,
+            "Checks on every load",
+            f"{n_open} of {_count(len(live), 'check')} not decided"
+            if n_open
+            else _count(len(live), "check")
+            if live
+            else "None",
+        ),
+        (agreed, "Schedule agreed", _when(d) if agreed else "Not decided"),
     ]
     if two and not out:
         steps.append((False, "Approval from a second engineer", "Asked" if ask else "Waiting"))
@@ -968,6 +1056,8 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if out:
         meta("The version you see here is the one that runs. New code comes through these steps again.")
         return
+    if late and _here(d, "prod"):
+        text("Production still runs on the old schedule. Release it again to use the new one.")
     if asked:
         meta("Approved. Gaia is carrying it out, which takes a few minutes.")
         return

@@ -355,6 +355,8 @@ CSS = f"""
   [class*="st-key-kpihead_"] {{ flex-wrap: nowrap !important; }}
   [class*="st-key-kpihead_"] > [data-testid="stLayoutWrapper"]:last-child {{ flex: none; }}
   [class*="st-key-small_kpi_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-small_pexp_"] {{ flex-wrap: nowrap !important; gap: 8px !important; }}
+  [class*="st-key-small_pexp_"] button {{ padding-inline: 12px !important; }}
   .stMultiSelect [data-tag] {{ background: {SURFACE} !important; color: {INK} !important; }}
   .stMultiSelect [data-tag] * {{ color: {INK} !important; }}
   .stMultiSelect [data-testid="stMultiSelectTagsContainer"], .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]),

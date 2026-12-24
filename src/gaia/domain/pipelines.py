@@ -177,6 +177,7 @@ class DeployedRef(BaseModel):
     job_id: str | None = None
     code_hash: str = ""
     spec_hash: str = ""
+    schedule: str = ""  # what its job was deployed with; empty for deployments from before it was recorded
 
 
 class ValidationResult(BaseModel):

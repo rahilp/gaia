@@ -106,6 +106,26 @@ def _lower_first(s: str) -> str:
     return s[:1].lower() + s[1:]
 
 
+def _signed(n: Any, minus: bool = False) -> tuple[list[Any], list[Any]]:
+    """What a sum adds and what it takes off: ``a - (b + c)`` adds a, and takes off b and c."""
+    n = n.unnest()
+    if isinstance(n, exp.Add | exp.Sub):
+        plus, less = _signed(n.this, minus)
+        more, fewer = _signed(n.expression, minus != isinstance(n, exp.Sub))
+        return plus + more, less + fewer
+    return ([], [n]) if minus else ([n], [])
+
+
+def _sum_words(plus: list[Any], less: list[Any], names: Mapping[str, str]) -> str:
+    if not plus:
+        raise _NoWords
+    added, off = [_value(x, names) for x in plus], [_value(x, names) for x in less]
+    out = " plus ".join(added)
+    if off:
+        out += " less " + (off[0] if len(off) == 1 else f"{', '.join(off[:-1])} and {off[-1]}")
+    return out if off else f"Total {out}"
+
+
 def _formula(n: Any, names: Mapping[str, str]) -> str:
     if isinstance(n, exp.Paren):
         return _formula(n.this, names)
@@ -122,8 +142,8 @@ def _formula(n: Any, names: Mapping[str, str]) -> str:
         return f"Number of rows where {_condition(n.this, names)}"
     if (how := _AGG.get(type(n))) is not None:
         inner = n.this.unnest()
-        if isinstance(inner, exp.Sub) and isinstance(n, exp.Sum):
-            return f"{_value(inner.this, names)} less {_value(inner.expression, names)}"
+        if isinstance(inner, exp.Sub | exp.Add) and isinstance(n, exp.Sum):
+            return _sum_words(*_signed(inner), names)
         if isinstance(inner, exp.Mul):
             return f"{how} of {_value(inner.this, names)} times {_value(inner.expression, names)}"
         return f"{how} {_value(inner, names)}"

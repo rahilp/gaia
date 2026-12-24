@@ -2267,7 +2267,20 @@ class AppModel:
         )
         if before is not None:
             self._regenerate(before)
+        self._redraft(item_type, out)
         return out
+
+    def _redraft(self, item_type: str, row: Row) -> None:
+        """A pipeline check that was changed or rejected isn't what the code does: write the code again (D-222)."""
+        if item_type != "pipeline_expectation" or not self.can_run_jobs():
+            return
+        from gaia.services.pipelines.draft import out_of_step
+
+        try:
+            if out_of_step(self.g, str(row["pipeline_id"])):
+                self.start_job("gaia-pipe-draft", again=True)
+        except Exception as e:  # the decision stands, and the release says what is missing
+            log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
 
     def _regenerate(self, mapping: Row) -> None:
         """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
@@ -2306,7 +2319,9 @@ class AppModel:
     def reject(self, item_type: str, item_id: str, reason: str) -> Row:
         if not reason.strip():
             raise ValueError("a reason is required to reject")
-        return self.review.reject(item_type, item_id, self.actor, reason=reason)
+        row = self.review.reject(item_type, item_id, self.actor, reason=reason)
+        self._redraft(item_type, row)
+        return row
 
     # -- after a decision (D-075) --------------------------------------------------------------------
     def change_item(self, item_type: str, item_id: str, edits: Row, note: str | None = None) -> Row:
@@ -2321,7 +2336,9 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
             )
-        return self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+        row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+        self._redraft(item_type, row)
+        return row
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
@@ -2433,7 +2450,9 @@ class AppModel:
         return added
 
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
-        return self.review.reopen(item_type, item_id, self.actor, note=note)
+        row = self.review.reopen(item_type, item_id, self.actor, note=note)
+        self._redraft(item_type, row)
+        return row
 
     def send_to_owner(self, item_type: str, item_id: str, owner: str, note: str | None = None) -> Row:
         return self.review.send_to_owner(item_type, item_id, self.actor, owner=owner, note=note)
@@ -2775,6 +2794,7 @@ class AppModel:
     def pipeline(self, pid: str) -> dict[str, Any]:
         """Everything the Pipelines screen shows for one pipeline."""
         from gaia.services.pipelines import drift, release, requests
+        from gaia.services.pipelines.draft import out_of_step
 
         s = self.g.store
         row = items.get_current(s, "pipeline", pid) or {}
@@ -2804,10 +2824,16 @@ class AppModel:
             "sources": s.select("gaia_pipeline_sources", cur, order_by="asset_id"),
             "datasets": s.select(
                 "gaia_pipeline_datasets",
-                {"pipeline_id": pid, "pipeline_version": int(row.get("version") or 0)},
+                # the code's version: saving a schedule gives the pipeline a newer one, with the same tables
+                {
+                    "pipeline_id": pid,
+                    "pipeline_version": int((art or {}).get("pipeline_version") or row.get("version") or 0),
+                },
                 order_by="dataset",
             ),
             "deployed": release.deployed(self.g, pid) if row else {},
+            "schedule_waits": bool(row) and release.schedule_waits(self.g, pid),
+            "out_of_step": bool(row) and out_of_step(self.g, pid),
             "deployments": s.select(
                 "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
             ),
@@ -4710,7 +4736,8 @@ class AppModel:
             pls = self.pipelines()
             art = self.item_counts("pipeline_artifact")
             exp = self.item_counts("pipeline_expectation")
-            waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline_source")["waiting"]
+            waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
+            sources = self.item_counts("pipeline_source")["waiting"]
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
@@ -4727,7 +4754,7 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}"
+                    (f"{_n(sources, 'source')} to confirm" if sources else _n(len(pls), "pipeline"))
                     if pls
                     else not_yet("gaia-pipe-draft"),
                 ),
