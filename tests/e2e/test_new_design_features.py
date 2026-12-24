@@ -261,10 +261,10 @@ def test_a_goal_opens_on_its_own_page_and_goes_back(app) -> None:
     next(b for b in at.button if b.label == "Plan it").click().run()
     assert not at.exception, at.exception
     page = _text(at)
-    assert "The plan" in page and "Where things stand" not in page
+    assert "The plan" in page and "Your way through" not in page
     at.button(key="intent_back").click().run()
     assert not at.exception, at.exception
-    assert "Where things stand" in _text(at)
+    assert "Your way through" in _text(at)
 
 
 def test_only_a_narrow_page_moves_the_panel_under_the_list() -> None:

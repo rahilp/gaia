@@ -33,7 +33,7 @@ from gaia.services.semantics.metricview import (
     measure_name,
     view_ref,
 )
-from gaia.services.semantics.sql import SQLCheckError, check_measure, embeddable, measure_value
+from gaia.services.semantics.sql import SQLCheckError, check_measure, embeddable, measure_value, read_from
 
 log = logging.getLogger(__name__)
 PURPOSE = "kpi_fix"
@@ -93,7 +93,7 @@ def _check(g: Gaia, kpi: Row, sql: str, dims: list[Any]) -> str | None:
             g,
             kpi,
             view_ref(g, asset),
-            build_yaml(asset, [trial]),
+            build_yaml(read_from(g, asset).asset_id, [trial]),
             measure_name(str(kpi["name"])),
             measure_value(g, asset, sql),
         )

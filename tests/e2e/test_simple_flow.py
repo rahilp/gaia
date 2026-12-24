@@ -104,14 +104,17 @@ def test_home_names_each_kind_it_asks_about_and_whose_they_are() -> None:
 
 def test_home_keeps_questions_to_answer_apart_from_drafts_to_review(core) -> None:
     """D-203: "answer" is for a draft that asks something, and its page shows the question."""
+    from gaia.domain.questions import count
     from gaia.ui.model import question
 
     asked = core.store.select("gaia_column_meanings", {"is_current": True, "status": "needs_owner"})
     assert asked and all(question("column_meaning", r) for r in asked)
     m = AppModel(core, Actor(name="sam@crunchyfit.example", groups=[OWNER.name]))
     line = m.needs_you({**m.command(), "modules": []})[0]
-    n = sum(1 for r in asked if r["assigned_to"] == OWNER.name)
-    assert line["title"] == f"Gaia has questions about {n} columns" and line["button"] == "Answer"
+    mine = [r for r in asked if r["assigned_to"] == OWNER.name]
+    n = count(mine)  # columns asked the same thing are one question (D-217)
+    said = f"Gaia has {n} question{'' if n == 1 else 's'} about {len(mine)} columns"
+    assert line["title"] == said and line["button"] == "Answer"
 
     row = {"status": "needs_owner", "business_name": "Location Name"}
     names = '[{"business_name": "Store Name", "confidence": 0.85}]'

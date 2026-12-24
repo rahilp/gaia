@@ -62,8 +62,15 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
         raise SQLCheckError(str(e)) from e
 
 
-def measure_value(g: Gaia, asset: str, sql: str) -> Any:
-    """The measure's value over the whole table. ``sql`` is a stored formula, and one can reach the store
+def read_from(g: Gaia, asset: str) -> AssetRef:
+    """The table a table's KPIs are calculated on: its corrected copy when a person chose that (D-218)."""
+    from gaia.services.quality import corrected_use
+
+    return corrected_use.source(g, corrected_use.KPIS, asset, asset)
+
+
+def measure_value(g: Gaia, asset: str, sql: str, *, table: str | None = None) -> Any:
+    """The measure's value over the whole table (``table``: over this copy of it instead). ``sql`` is a stored formula, and one can reach the store
     without ``check_measure`` (an edit made while approving, a change copied from the platform), so it is
     checked again here and what runs is the checked expression."""
     try:
@@ -71,7 +78,6 @@ def measure_value(g: Gaia, asset: str, sql: str) -> Any:
         sqlsafe.check_expression(tree)
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
-    rows = g.engine.sql(
-        f"SELECT {sqlsafe.render(tree)} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source"
-    )
+    ref = AssetRef.parse(table) if table else read_from(g, asset)
+    rows = g.engine.sql(f"SELECT {sqlsafe.render(tree)} AS v FROM {g.engine.table_name(ref)} AS source")
     return rows[0]["v"] if rows else None

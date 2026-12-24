@@ -436,6 +436,13 @@ CSS = f"""
   @container page (max-width: 700px) {{
     .gaia-ws:not(.current) > div:last-child {{ display: none; }}
     .gaia-ws {{ padding: 11px 8px; justify-content: center; }}
+    .gaia-ws.current .gaia-wk {{ display: block; font-size: 12px; line-height: 1.4; color: {MUTED}; }}
+    .gaia-ws.current .gaia-wn {{ display: none; }}
+    :is([data-testid="stLayoutWrapper"], .st-key-home_ask):is(.st-key-home_ask, :has(> .st-key-home_ask)) {{ order: 2; }}
+    :is([data-testid="stLayoutWrapper"], .st-key-home_numbers):is(.st-key-home_numbers, :has(> .st-key-home_numbers)) {{ order: 3; }}
+    /* code is read on a computer: here it stays short and scrolls inside its own box */
+    [data-testid="stCode"] pre {{ max-height: 220px; overflow: auto; }}
+    [data-testid="stCode"] {{ max-width: 100%; overflow: hidden; }}
     [class*="st-key-wizbar_"] [data-testid="stColumn"]:has(.gaia-ws.current) {{ flex: 4 1 0; }}
     .rowjob {{ grid-template-columns: 1fr !important; gap: 4px !important; }}
     [class*="st-key-jobline_"] {{ flex-wrap: wrap !important; }}
@@ -530,6 +537,11 @@ def command_css() -> str:
     letter-spacing: -.01em; font-variant-numeric: tabular-nums; }}
   .home-bar {{ height: 6px; border-radius: 3px; background: {TRACK}; margin-top: 8px; overflow: hidden; }}
   .home-bar i {{ display: block; height: 100%; border-radius: 3px; background: {GRADIENT}; }}
+  .gaia-wk {{ display: none; }}
+  @media (min-width: 769px) {{
+    :is([class*="st-key-prow_setup_"], [class*="st-key-prow_reads_"], .st-key-prow_nothere) {{ flex-wrap: nowrap !important; }}
+    :is([class*="st-key-prow_setup_"], .st-key-prow_nothere) > :first-child {{ flex: 1 1 0 !important; min-width: 0; }}
+  }}
   .goal-step {{ display: flex; gap: 14px; align-items: center; }}
   .goal-step > div {{ flex: 1; min-width: 0; }}
   .goal-n {{ flex: none; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
@@ -565,6 +577,10 @@ def command_css() -> str:
   .entry-steps .gmi {{ font-size: 19px; color: {MUTED}; }}
   .entry-steps .gmi.ok {{ color: {OK}; }}
   .need-title {{ color: {INK}; font-weight: 600; font-size: 14px; line-height: 1.5; }}
+  @media (min-width: 641px) {{
+    [class*="st-key-prow_need_"] {{ flex-wrap: nowrap !important; }}
+    [class*="st-key-prow_need_"] > [data-testid="stElementContainer"]:first-child {{ min-width: 0; flex: 1 1 0% !important; }}
+  }}
   .st-key-panel_rows_needs [data-testid="stExpander"] details {{ border: 0; border-top: 1px solid {BORDER}; border-radius: 0; }}
   .st-key-panel_rows_needs [data-testid="stExpander"] summary {{ padding: 15px 20px; color: {PRIMARY}; }}
   .st-key-panel_rows_needs [data-testid="stExpander"] summary p {{ font-weight: 600; }}
@@ -587,11 +603,13 @@ def command_css() -> str:
   .stand-top b {{ font-size: 14px; font-weight: 600; color: {INK}; }}
   .stand-top span {{ white-space: nowrap; }}
   .stand-top .bad {{ color: {BAD}; }}
-  .stand-bar {{ display: flex; gap: 4px; margin-top: 9px; }}
-  .stand-bar i {{ flex: 1; height: 6px; border-radius: 3px; background: {TRACK}; }}
-  .stand-bar i.done {{ background: {STEP_DONE}; }}
-  .stand-bar i.current {{ background: {GRADIENT}; }}
-  .stand-bar i.bad {{ background: {BAD}; }}
+  .stand > .panel-title > span {{ display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: {MUTED}; }}
+  .stand .way {{ display: flex; gap: 12px; align-items: center; padding: 10px 20px; border-top: 1px solid {BORDER}; }}
+  .stand .way b {{ display: block; font-size: 14px; font-weight: 600; line-height: 1.4; color: {INK}; }}
+  .stand .way > div > span {{ font-size: 13px; line-height: 1.5; color: {MUTED}; }}
+  .stand .way > div > span.bad {{ color: {BAD}; }}
+  .stand .way.off b {{ color: {MUTED}; font-weight: 500; }}
+  .stand .way[aria-current] {{ background: {SELECTED}; }}
   .cc-subhead {{ color: {MUTED}; font-size: 13px; }}
   .cc-spin {{ display: inline-block; width: 10px; height: 10px; border: 2px solid {BORDER}; border-top-color: {PRIMARY};
     border-radius: 50%; animation: cc-spin .8s linear infinite; }}

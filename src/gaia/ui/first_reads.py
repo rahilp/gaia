@@ -64,6 +64,8 @@ def home(installed: Iterable[str]) -> list[Read]:
             read("gaia_dq_scores", order_by="scored_at"),
             read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
             read("gaia_runs", {"job": "gaia-dq-run"}, order_by=NEWEST, limit=1),
+            read("gaia_dq_corrected", order_by="asset_id"),
+            read("gaia_dq_corrected_use"),
         ]
     if "mapping" in on:
         out += [
@@ -78,6 +80,7 @@ def home(installed: Iterable[str]) -> list[Read]:
             read("gaia_pipelines", NOW),
             read("gaia_pipelines", NOW, order_by="subject_area"),
             read("gaia_pipeline_runs", limit=1),
+            read("gaia_source_systems", NOW, order_by="name"),
         ]
     if "semantics" in on:
         out += [
@@ -127,6 +130,7 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
             read("gaia_pipelines", NOW, order_by="subject_area"),
             *(read(f"gaia_pipeline_{t}", NOW) for t in ("artifacts", "expectations", "sources")),
             read("gaia_pipeline_runs", limit=1),
+            read("gaia_source_systems", NOW, order_by="name"),
             last_run(job="gaia-pipe-draft"),
             last_run(job="gaia-pipe-draft", status="succeeded"),
         ],

@@ -305,7 +305,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 
 **Clicks**
 1. Open **Home**.
-2. Point at the card at the top (**N things need you**), then **Where things stand**, then open **Numbers and activity**.
+2. Point at the card at the top (**N things need you**), then **Your way through**, then open **Numbers and activity**.
 
 **Say**
 > "Crunchy Fit has three source systems and a second ERP from an acquisition. The column names are

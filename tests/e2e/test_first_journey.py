@@ -164,7 +164,7 @@ def test_home_counts_what_the_menu_and_to_review_count(g: Any) -> None:
         _ask(g, c)
     m = AppModel(g, OWNER)
     todo = m.needs_you(m.command())
-    assert [t["title"] for t in todo] == ["Gaia has questions about 3 columns"]
+    assert [t["title"] for t in todo] == ["Gaia has 1 question about 3 columns"]
     assert todo[0]["detail"] == "About tables you decide on."
     assert m.waiting_counts()["Review queue"] == len(m.queue(mine=True)) == 3
     assert m.home()["assigned_to_me"]["total"] == 3

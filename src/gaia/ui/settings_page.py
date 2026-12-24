@@ -16,7 +16,7 @@ from gaia.domain.enums import Role
 from gaia.services import module_setup
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
-from gaia.ui import job_status, redraw
+from gaia.ui import job_status, journey, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
@@ -252,6 +252,7 @@ def page() -> None:
     name, says, draw = PAGES[here]
     with right, st.container(key="setbody"):
         ui._header(name, says, leaf=name)
+        journey.back(m)
         draw(m, s, Draft(m, s["cfg"], s["saved"]))
 
 
@@ -731,6 +732,7 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     with st.container(horizontal=True, vertical_alignment="center", key="savebar_scope"):
         go = st.button("Save changes", type="primary", key="scope_save")
         meta(NEXT_RUN)
+    journey.not_here(m)
     if go and preview is None:
         st.toast("Nothing has changed.")
     elif go and preview is not None:
@@ -777,6 +779,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 )
             elif mod in on:
                 line += f" · version {rows[mod].get('version')}"
+                if mod == "quality" and not d.cfg.quality.corrected_schema:
+                    line += " · Say below where corrected copies go, and Gaia can fix bad values too"
             elif run.get("state") in NOT_ON:
                 line += " · " + NOT_ON[run["state"]].format(MODULES[run["after"]][0])
 
@@ -2193,7 +2197,7 @@ ALL_KEYS += ("mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_", "sch_", "
 Drawer = Callable[[AppModel, dict[str, Any], Draft], None]
 PAGES: dict[str, tuple[str, str, Drawer]] = {
     "tables": ("Tables", "The tables Gaia reads. It never changes the data in them.", _tables),
-    "modules": ("Modules", "Turn off what you don't use. Meanings always stays on.", _modules),
+    "modules": ("Modules", "Turn on what you want help with. Meanings always stays on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
     "alerts": ("Alerts", "Where Gaia sends a message when it needs someone.", _alerts),
     "roles": ("Roles", "Who can do what. Use groups, so people come and go without changes here.", _roles),

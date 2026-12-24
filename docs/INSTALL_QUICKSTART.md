@@ -25,7 +25,7 @@ The full technical guide, with every option and every error, is [INSTALL_DATABRI
 6. Do a practice run that changes nothing.
 7. Run the real install.
 8. The customer's admin runs one file, and you press Enter.
-9. Open GAIA and finish the four Get started steps.
+9. Open GAIA and finish the Get started steps.
 
 ---
 
@@ -195,31 +195,36 @@ summary with:
 - Anything still to do. There's usually one small one: a second file for the admin,
   `grants-2-after-setup.sql`, which they run the same way as the first. Nothing is blocked while it waits.
 
-## Step 9. Open GAIA and finish the four Get started steps
+## Step 9. Open GAIA and finish the Get started steps
 
-The admin opens the app's web address. On **Home** there's a **Get started** card with four steps. GAIA does
-nothing with the customer's data until the first two are done.
+The admin opens the app's web address. **Home** shows one list, **Get started**, and nothing else until
+GAIA has read the first tables. GAIA does nothing with the customer's data until the first three steps are done.
 
-![The Get started card on Home, with four steps left](images/install/get-started-card.png)
+![The Get started steps on Home](images/install/get-started-card.png)
 
 1. **Approve the AI models.** Click **Approve**. This says the customer is OK with GAIA using the
    Databricks-hosted AI models it lists. Nothing is sent to a model before this.
 2. **Agree that GAIA keeps copies of sensitive data.** Click **I agree**. GAIA keeps masked samples of data
    in its own schema, so the customer should protect that schema like their other sensitive tables.
 
-   ![The Get started card after both approvals](images/install/get-started-after-approvals.png)
+   ![The Get started steps after both approvals](images/install/get-started-after-approvals.png)
 
-3. **Choose which tables GAIA looks at.** Click **Open Settings**, then the **Scope** tab. Tick whole
+3. **Choose which tables GAIA looks at.** Click **Choose tables**. Tick whole
    catalogs or schemas, or pick single tables. Below the list, GAIA shows the access lines the Databricks
    admin needs to run for those tables. Click **Download grants**, have the admin run them in a SQL editor,
-   then click **Save**.
+   then click **Save**. **Back to Get started** at the top returns to the list. If the data is still in Salesforce, a
+   database or another system, **My data isn't here yet** drafts how to bring it in.
 
    ![Settings, Scope: picking tables, with the grants to run underneath](images/install/scope-picker.png)
 
-4. **Turn on the modules you want.** Click **Open Settings**, then **Modules**, and turn on Data quality,
-   Mapping, KPIs or Pipelines. Some ask which schema to write to first.
+4. **Say who knows the data.** Click **Add people** and name someone for each part of the business. GAIA asks them
+   what it can't work out. This can wait: until then GAIA asks the admin.
+5. **Pick what you want help with.** Click **Choose** and turn on Data quality, Mapping, KPIs, Pipelines or
+   Governance. Some ask which schema to write to first. This can wait too.
+6. **GAIA reads the tables and drafts what they mean.** Nothing to click: it starts once the first three steps are
+   done. If GAIA can't read a table yet, this step says which grants are missing.
 
-When all four are done, the card disappears. That's the install finished.
+When GAIA has read the first tables, the list makes way for **Waiting for you**. That's the install finished.
 
 **What happens next:** GAIA looks at the chosen tables every night at 02:30 UTC, or straight away from
 **Jobs → Find and describe tables**. Its drafts then show up in **To review** for people to approve.
