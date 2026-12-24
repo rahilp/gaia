@@ -102,7 +102,7 @@ def test_only_admins_turn_masking_off(g) -> None:
     with pytest.raises(PermissionError):
         _model(g, ENGINEER).turn_masking_off("r", 1)
     assert g.store.select("gaia_audit_log", {"action": "denied:masking_off"})
-    st = _model(g, ADMIN).turn_masking_off("look at real values", 1)
+    st = _model(g, ADMIN).turn_masking_off("look at real values", 1, "Dana")
     assert st["on"] is False
     assert _model(g, ENGINEER).masking_state()["on"] is False
     _model(g, ADMIN).turn_masking_on("done")
@@ -157,3 +157,18 @@ def test_masking_comes_back_on_mid_job(g) -> None:
     assert cfg.privacy.mask_pii is False
     time.sleep(1.8)  # no further read: the timer turns it back on, in the cfg a job already holds
     assert cfg.privacy.mask_pii is True and g.cfg.privacy.mask_pii is True
+
+
+def test_who_agreed_is_kept_and_listed_as_an_exception(g) -> None:
+    from gaia.services import separation
+
+    with pytest.raises(ValueError, match="someone other than you"):
+        _model(g, ADMIN).turn_masking_off("look", 1, ADMIN.name)
+    with pytest.raises(ValueError, match="someone other than you"):
+        _model(g, ADMIN).turn_masking_off("look", 1)
+    _model(g, ADMIN).turn_masking_off("look at a mismatch", 1, "Dana, privacy office")
+    (row,) = masking_window.windows(g.store)[:1]
+    assert "Approved by Dana, privacy office" in row["reason"]
+    assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
+        "masking_off"
+    ]

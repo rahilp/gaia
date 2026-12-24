@@ -440,6 +440,16 @@ class Matcher:
             f"WHERE {self.record_id(s, names)} = {lit(rid)}"
         )
 
+    def labels(self, s: MatchSource, rids: Sequence[str]) -> str:
+        """The keys of several records, to tell them apart in a list."""
+        keys = self.key_sql(s)
+        names = [f"k{j}" for j in range(len(keys))]
+        return (
+            f"SELECT DISTINCT {self.record_id(s, names)} AS rid, {', '.join(names)} "
+            f"FROM (SELECT {', '.join(f'{k} AS {n}' for k, n in zip(keys, names, strict=True))} "
+            f"FROM {self.rows_from(s)}) WHERE {self.record_id(s, names)} IN ({', '.join(lit(r) for r in rids)})"
+        )
+
     def facts(self) -> str:
         """For each field in each table: how many records and values it has, and whether its numbers could be
         ones a system hands out by counting (``ints`` of the values, from ``lo`` to ``hi``)."""

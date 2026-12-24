@@ -376,7 +376,7 @@ def _earlier(begin: str, ended: dict[str, tuple[str, str]], reset: bool) -> Find
         f"Databricks ended {what} {when}, before Gaia's records begin ({_brief(begin)}). {it} compared with "
         "Gaia's run records. "
         + (
-            "The demo was started over then, which clears Gaia's records, and Databricks' own record shows the "
+            "The demo was started over then, which clears Gaia's records, and the record Databricks keeps shows the "
             "reset's run."
             if reset
             else "Gaia has no records from before then. That is expected when setup failed before a first "

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from gaia.domain import Actor
+from gaia.domain.enums import Role
 from gaia.services import items
 from gaia.services.review import PermissionDenied, ReviewService
 
@@ -176,3 +177,31 @@ def test_queue_view_skips_module_tables_not_created_yet(store) -> None:
 
     sql = items.queue_view_sql(Partial(), ["core", "mapping"])
     assert "gaia_map_branches" not in sql and "gaia_map_joins" in sql
+
+
+def test_an_owner_can_pass_an_item_to_another_owner_but_not_one_that_is_not_theirs(store) -> None:
+    from gaia.services.access import PermissionDenied
+
+    store.insert(
+        "gaia_roles",
+        [{"principal": p, "principal_type": "user", "role": "owner", "scope_pattern": s, "created_by": "t",
+          "created_at": items.now()} for p, s in (("crm@x", "cat.crm.*"), ("erp@x", "cat.erp.*"))],
+    )  # fmt: skip
+    row = {
+        "asset_id": "cat.crm.t", "column_name": "ZIP", "data_type": "string", "business_name": "Zip",
+        "description": "D", "pii": "none", "alternatives_json": "[]", "status": "needs_owner", "confidence": 0.5,
+        "evidence_json": "[]", "proposed_by": "ai:fake", "proposed_at": items.now(), "assigned_role": "owner",
+        "assigned_to": "crm@x",
+    }  # fmt: skip
+    new = items.add_version(store, "column_meaning", None, row, actor="ai", actor_type="ai", action="propose")
+    rv, iid = ReviewService(store), str(new["meaning_id"])
+    with pytest.raises(PermissionDenied):
+        rv.reassign("column_meaning", iid, Actor(name="erp@x"), assigned_to="erp@x", role=Role.OWNER)
+    with pytest.raises(PermissionDenied):
+        rv.reassign("column_meaning", iid, Actor(name="crm@x"), assigned_to="eng@x", role=Role.ENGINEER)
+    assert (
+        rv.reassign("column_meaning", iid, Actor(name="crm@x"), assigned_to="b@x", role=Role.OWNER)[
+            "assigned_to"
+        ]
+        == "b@x"
+    )

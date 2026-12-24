@@ -7,6 +7,7 @@ attributed to the signed-in user; module screens exist only for modules register
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -17,7 +18,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar, cast
@@ -41,7 +42,7 @@ from gaia.services.job_state import JobState
 from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
-from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together
+from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together, formula_author
 from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
@@ -112,6 +113,8 @@ OTHER_WORDS = {
     "match_set": "set of matching rules",
     "gov_control": "access change",
 }
+# More than one of a thing whose name doesn't just take an "s" at the end.
+MANY = {"set of matching rules": "sets of matching rules", "table's code": "tables' code"}
 # Drafts that ask their owner something when they wait for the owner; ``question`` has the words.
 ASKS = (
     "column_meaning",
@@ -199,7 +202,7 @@ TARGET_SETTING = {
 
 
 def _n(n: int, one: str) -> str:
-    return f"{n:,} {one}{'' if n == 1 else 's'}"
+    return f"{n:,} {one if n == 1 else MANY.get(one, one + 's')}"
 
 
 def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
@@ -553,14 +556,23 @@ def _month_start() -> str:
 
 def remask_on_approval(g: Gaia, item_type: str, row: Row) -> None:
     """An approved meaning that makes a column sensitive re-masks its stored profile (D-119)."""
-    if item_type != "column_meaning":
-        return
-    try:
-        from gaia.services.masking import remask_profile_column
+    remask_on_approvals(g, item_type, [row])
 
-        remask_profile_column(g, str(row["asset_id"]), str(row["column_name"]))
-    except Exception:  # never blocks an approval; setup re-masks everything
-        pass
+
+def remask_on_approvals(g: Gaia, item_type: str, rows: list[Row]) -> None:
+    """The same for meanings approved together, which reads each table once instead of once per column."""
+    if item_type != "column_meaning" or not rows:
+        return
+    from gaia.services.masking import Sensitivity, remask_profile_column
+
+    sens, profiles = Sensitivity(g, describe=False), {}  # type: ignore[var-annotated]
+    for row in rows:
+        try:
+            remask_profile_column(
+                g, str(row["asset_id"]), str(row["column_name"]), sens=sens, profiles=profiles
+            )
+        except Exception as e:  # never blocks an approval; setup re-masks everything
+            log.warning("couldn't mask a column after its approval: %s", scrub_error(e, 200))
 
 
 class PublishTrigger:
@@ -572,6 +584,7 @@ class PublishTrigger:
         self.min_interval_s = min_interval_s
         self._last = 0.0
         self._lock = threading.Lock()
+        self._later: threading.Timer | None = None
         self.runs: list[str | None] = []
 
     def __call__(self, item_type: str, row: Row) -> None:
@@ -581,13 +594,35 @@ class PublishTrigger:
             return
         if self.g.cfg.publish.mode != "auto_on_approve":
             return
-        remask_on_approval(self.g, item_type, row)
+        self.many(item_type, [row])
+
+    def many(self, item_type: str, rows: list[Row]) -> None:
+        """Items approved together (D-227): their tables are read once, and one run publishes them all."""
+        if self.g.cfg.publish.mode != "auto_on_approve" or not rows:
+            return
+        remask_on_approvals(self.g, item_type, rows)
         with self._lock:
-            if time.monotonic() - self._last < self.min_interval_s:
+            wait = self.min_interval_s - (time.monotonic() - self._last) if self._last else 0.0
+            if wait > 0:
+                # The run that started may already have read what is approved, so this one needs another
+                if self._later is None:
+                    ctx = contextvars.copy_context()
+                    self._later = threading.Timer(wait, ctx.run, args=(self._catch_up, item_type, rows[-1]))
+                    self._later.daemon = True
+                    self._later.start()
                 return
             self._last = time.monotonic()
         if not self._waiting():
-            self._start(PUBLISH_JOB, item_type, row)
+            self._start(PUBLISH_JOB, item_type, rows[-1])
+
+    def _catch_up(self, item_type: str, row: Row) -> None:
+        with self._lock:
+            self._later, self._last = None, time.monotonic()
+        try:
+            if not self._waiting():
+                self._start(PUBLISH_JOB, item_type, row)
+        except Exception as e:  # the next approval or the job's schedule publishes them
+            log.warning("couldn't start publishing: %s", scrub_error(e, 200))
 
     def withdraw(self, item_type: str, row: Row) -> None:
         """Not skipped for being soon after another: the run an approval started a moment ago may already have
@@ -697,6 +732,8 @@ class _ValueView:
     withhold: Callable[[], None]
     # fields the review editor must not offer: their shown text is masked, saving it would store the masks
     locks: tuple[str, ...] = ()
+    # every table the values can come from, when it isn't one: seeing them needs a role on each (D-227)
+    assets: tuple[str, ...] | None = None
 
 
 def _split(v: Any) -> list[str]:
@@ -861,6 +898,10 @@ READ_ACTIONS = frozenset(
         "setup_state",
         "job_busy",
         "decides",
+        "wrote",
+        "sees_values_as",
+        "can_pass_on",
+        "closed_schemas",
         "approved_by_gaia",
         "genie_space",
         "dq_fixes",
@@ -890,6 +931,7 @@ READ_ACTIONS = frozenset(
         "match_tables",
         "match_pairs",
         "match_pair_values",
+        "match_pair_labels",
         "may_decide_match",
         "approval_exceptions",
         "approved_names",
@@ -897,7 +939,6 @@ READ_ACTIONS = frozenset(
         "audit_download_all",
         "can_finish_setup",
         "get_started",
-        "closed_schemas",
         "scope_catalog",
         "schedules",
         "secret_scope",
@@ -921,6 +962,7 @@ READ_ACTIONS = frozenset(
         "can_define_kpi",
         "can_describe",
         "can_download_values",
+        "can_download_pipeline",
         "can_edit_glossary",
         "can_edit_rules",
         "can_hand_on",
@@ -1109,6 +1151,12 @@ class AppModel:
             on_approved=on_approved_hook(self.g),
             domains=lambda: self.g.cfg.ownership.domains,
         )
+        self.review.mapping_edit = self._mapping_edit
+
+    def _mapping_edit(self, row: Row, sql: str) -> Row:
+        from gaia.services.mapping.reads import after_edit
+
+        return after_edit(self.g, row, sql)
 
     # -- who and what ------------------------------------------------------------------------------
     def audit_context(self, request_id: str | None = None) -> AuditContext:
@@ -1436,6 +1484,10 @@ class AppModel:
         if states.get("mapping", "off") != "off":
             self._matching_to_do(add, mine["by_type"].get("match_set", 0))
         if not self.can_run_jobs():
+            counts = states.get("quality", "off") != "off" and command.get("open_incidents")
+            if n := sum(t["problems"] for t in self.my_tables()) if counts else 0:
+                add(0, f"{_n(n, 'data quality problem')} in your tables", "Each one comes with a likely cause and what to do next.", "Quality",
+                    "Look", module="quality", step="fix")  # fmt: skip
             return out
         for mod in command["modules"]:
             step, key, screen, name = mod.get("step"), mod["key"], mod["screen"], mod["name"]
@@ -1712,6 +1764,56 @@ class AppModel:
             )
         return got
 
+    def sees_values_as(self, assets: Collection[str]) -> str:
+        """What decides which values this person sees now, to keep what was read for them only as long as it holds."""
+        from gaia.services import masking_window
+
+        mask = masking_window.refresh(self.g)
+        may = ",".join(a for a in sorted(assets) if self.can_view_values(a))
+        return f"{self.actor.name}|{may}|{'on' if mask.on else mask.masking_off_id}"
+
+    def match_pair_labels(self, set_id: str, pairs: list[Row]) -> dict[str, tuple[str, str]]:
+        """pair id -> the record IDs of its two sides, "" where they are hidden, for the list to pick from.
+        Looking at them is logged, as looking at the records is."""
+        from gaia.services import masking_window
+        from gaia.services.matching import show
+
+        assets = {str(p[f"{s}_asset"]) for p in pairs for s in show.SIDES}
+        if not pairs or not all(self.can_view_values(a) for a in assets):
+            return {}
+        mask = masking_window.refresh(self.g)
+        sens = Sensitivity(self.g, describe=False)
+
+        def hide(asset: str, column: str, ask: bool = True) -> bool:
+            return bool(
+                self._display_verdict(sens, asset, column).sensitive
+                and not live_values_cleared(sens, asset, column)
+            )
+
+        keys, shown = show.labels(self.g, self.review.get("match_set", set_id), pairs, hide)
+        for asset, (columns, hidden) in shown.items():
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="match_pair_list",
+                entity_type="match_set",
+                entity_id=set_id,
+                asset_id=asset,
+                shown=[Shown(c, masked=hidden and mask.on, sensitive=hidden) for c in columns],
+                row_count=sum(1 for a, _ in keys if a == asset),
+                masking_on=mask.on,
+                masking_off_id=None if mask.on else mask.masking_off_id,
+                detail={"pairs": [str(p["pair_id"]) for p in pairs]},
+                dedupe_extra=(asset, *sorted(str(p["pair_id"]) for p in pairs)),
+            )
+        return {
+            str(p["pair_id"]): (
+                keys.get((str(p["left_asset"]), str(p["left_rid"])), ""),
+                keys.get((str(p["right_asset"]), str(p["right_rid"])), ""),
+            )
+            for p in pairs
+        }
+
     def decide_match(self, pair_id: str, answer: str, note: str | None = None) -> Row:
         from gaia.services.matching import sets
 
@@ -1797,6 +1899,8 @@ class AppModel:
         held: dict[str, set[str]] = {}
 
         def mine(r: Row) -> bool:
+            if self.wrote(str(r.get("item_type") or ""), r):
+                return False  # someone else approves it (D-227)
             if str(r.get("assigned_to") or "").lower() in me:
                 return True
             role = str(r.get("assigned_role") or "")
@@ -1808,6 +1912,16 @@ class AppModel:
             return role in held[asset]
 
         return [r for r in rows if mine(r)]
+
+    def wrote(self, item_type: str, row: Row) -> bool:
+        """A new KPI formula of this person's own, which only someone else can make official (D-135)."""
+        if item_type != "kpi":
+            return False
+        if "expression_sql" not in row or "proposed_by" not in row:
+            row = items.get_current(self.g.store, "kpi", str(row.get("item_id") or row.get("kpi_id"))) or {}
+        if not row or row.get("certified_at"):
+            return False
+        return (formula_author(self.g.store, row) or "").lower() == self.actor.name.lower()
 
     def decides(self) -> bool:
         """Not an engineer or admin, but asked to decide some things: a business owner or access approver."""
@@ -2170,9 +2284,18 @@ class AppModel:
                         [Shown("(code values)", masked=False, sensitive=False)],
                         len(c["files"]),
                         redact_pipeline,
+                        assets=self._pipeline_reads(str(c["pipeline_id"])),
                     )
                 )
         return views
+
+    def can_download_pipeline(self, pid: str) -> bool:
+        return self.can_download_values(self._pipeline_reads(pid))
+
+    def _pipeline_reads(self, pid: str) -> tuple[str, ...]:
+        """The tables a pipeline reads, whose values its code can hold."""
+        rows = self.g.store.select("gaia_pipeline_sources", {"pipeline_id": pid, "is_current": True})
+        return tuple(sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")}))
 
     def _precedence_verdicts(self, sens: Sensitivity, row: Row) -> tuple[bool, bool]:
         """The business key's and the column's verdicts, as propose_precedence masked them. Fails closed."""
@@ -2204,7 +2327,9 @@ class AppModel:
         version = detail["row"].get("version")
         ver = int(version) if version is not None else None
         for v in views:
-            if not self.can_view_values(v.asset):
+            if not (
+                self.can_view_values(v.asset) if v.assets is None else self.can_download_values(v.assets)
+            ):
                 v.withhold()
                 if v.locks:
                     detail["locked_fields"] = sorted({*detail.get("locked_fields", []), *v.locks})
@@ -2516,7 +2641,11 @@ class AppModel:
         }
         try:
             lin = self.g.collector.lineage(AssetRef.parse(asset_id))
-            out["lineage"] = {"upstream": lin.upstream_tables, "downstream": lin.downstream_tables}
+            out["lineage"] = {
+                "upstream": lin.upstream_tables,
+                "downstream": lin.downstream_tables,
+                "unread": lin.unread,
+            }
         except Exception as e:  # lineage is context, never a reason to fail the page
             out["lineage"] = {"error": scrub_error(e)}
         if "quality" in self.installed():
@@ -3613,7 +3742,7 @@ class AppModel:
     def _require_values(self, assets: list[str | None], entity_type: str, entity_id: str) -> None:
         """Files that carry customer values need the data-viewer capability on every table they draw on."""
         for a in assets or [None]:
-            if not self.can_view_values(a):
+            if not (self.can_view_values(a) if assets else self.can_download_values([])):
                 raise self._deny(
                     "export_values",
                     access.VALUES_REQUIRED,
@@ -3623,8 +3752,14 @@ class AppModel:
                     entity_id=entity_id,
                 )
 
-    def can_download_values(self, assets: list[str] | None = None) -> bool:
-        return all(self.can_view_values(a) for a in (assets or [None]))  # type: ignore[list-item]
+    def can_download_values(self, assets: Collection[str] | None = None) -> bool:
+        """None: any role that sees values. Tables: a role on each. No tables where some were expected: Gaia can't
+        tell what the values come from, so only a role on everything will do (D-227)."""
+        if assets is None:
+            return self.can_view_values(None)
+        if not assets:
+            return access.can_view_values(self.review.global_roles(self.actor))
+        return all(self.can_view_values(a) for a in assets)
 
     def project_sources(self, project_id: str) -> list[str]:
         from gaia.services.mapping.project import load_project
@@ -3652,7 +3787,7 @@ class AppModel:
         )
 
     def download_pipeline_bundle(self, pid: str, env: str = "dev") -> bytes:
-        self._require_values([None], "pipeline", pid)
+        self._require_values(list(self._pipeline_reads(pid)), "pipeline", pid)
         data = self._pipeline_export(pid, env=env)
         art = items.get_current(self.g.store, "pipeline_artifact", f"{pid}:code") or {}
         pipe = (
@@ -4455,13 +4590,13 @@ class AppModel:
         return out
 
     def _checked_when(self, job: str) -> str:
-        """ "Checked today", or the day of the last run (UTC)."""
+        """ "Checked today", or the day of the last run, as the reader's own day."""
+        from gaia.ui.job_status import clock
+
         run = self.last_run(job) or {}
-        day = str(run.get("ended_at") or run.get("started_at") or "")[:10]
-        if day == items.now().strftime("%Y-%m-%d"):
-            return "Checked today"
+        at = canonical_time(run.get("ended_at") or run.get("started_at"))
         try:
-            return f"Checked {datetime.fromisoformat(day):%b} {int(day[8:])}"
+            return f"Checked {clock(datetime.fromisoformat(str(at))).split(',')[0]}" if at else "Checked"
         except ValueError:
             return "Checked"
 
@@ -5167,14 +5302,18 @@ class AppModel:
         for r in settings_svc.history(self.g.store):
             default = _dump(getattr(base, r["section"], None))
             for c in r["changes"]:
+                before = default.get(c["field"]) if c["before"] is None else c["before"]
+                after = default.get(c["field"]) if c["after"] is None else c["after"]
+                if before == after:  # the installed value, written down for the first time
+                    continue
                 out.append(
                     {
                         "at": str(r.get("updated_at") or ""),
                         "who": r.get("updated_by"),
                         "section": r["section"],
                         "field": c["field"],
-                        "before": default.get(c["field"]) if c["before"] is None else c["before"],
-                        "after": default.get(c["field"]) if c["after"] is None else c["after"],
+                        "before": before,
+                        "after": after,
                         "note": r.get("note") or "",
                     }
                 )
@@ -5935,10 +6074,21 @@ class AppModel:
         return {"modules": out, "schedules_drift": drift, "pending": any(r["needs_update"] for r in out)}
 
     def last_setup_run(self, module: str = "core") -> dict[str, Any] | None:
-        """The latest setup run started from the app for ``module``, with its platform state when readable."""
+        """The latest setup run for ``module``, with its platform state when readable: one the app started, or a
+        later one that a deployment did."""
         self._admin("updates")
+        ran = self.last_run(CORE_SETUP_JOB) if module == "core" else None
+        by_job = (
+            {
+                "run_id": str(ran["run_id"]),
+                "at": ran.get("started_at"),
+                "state": {"succeeded": "done", "failed": "failed"}.get(str(ran["status"]), "running"),
+            }
+            if ran
+            else None
+        )
         if not self.g.store.table_exists("gaia_audit_log"):
-            return None
+            return by_job
         rs = [
             r
             for r in self.g.store.select(
@@ -5949,11 +6099,12 @@ class AppModel:
             )
             if r.get("action") in ("upgrade", "finish_setup", "install")
         ]
-        if not rs:
-            return None
+        asked = str(canonical_time(rs[0].get("event_at")) or "") if rs else ""
+        if not rs or (by_job and str(canonical_time(by_job["at"]) or "") > asked):
+            return by_job
         run_id = str(json.loads(rs[0].get("after_json") or "{}").get("run_id") or "")
         if not run_id:
-            return None
+            return by_job
         status = getattr(self.g.runtime, "run_status", None)
         state = status(run_id) if callable(status) else None
         return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
@@ -6233,10 +6384,10 @@ class AppModel:
             accepted = after.get("acknowledged")
             n_acc = len(accepted) if isinstance(accepted, list) else 0
             return f"Last check passed on {when}" + (
-                f", with {n_acc} accepted finding(s) still listed." if n_acc else "."
+                f", with {_n(n_acc, 'accepted finding')} still listed." if n_acc else "."
             )
         n = after.get("problems", "some")
-        return f"Last check found {n} problem(s) on {when}."
+        return f"Last check found {_n(n, 'problem')} on {when}."
 
     # -- Audit (auditors and admins, D-144..D-147) ---------------------------------------------------
     def _audit_guard(self, action: str, entity_id: str = "") -> None:
@@ -6285,7 +6436,16 @@ class AppModel:
 
         self._audit_guard("audit_view", source)
         f = audit_view.AuditFilters.from_dict(filters)
-        pg = audit_view.query(self.g.store, source, f, page=page, page_size=page_size, sort=sort, desc=desc)
+        pg = audit_view.query(
+            self.g.store,
+            source,
+            f,
+            page=page,
+            page_size=page_size,
+            sort=sort,
+            desc=desc,
+            names=self.audit_item_names,
+        )
         detail = {
             "source": source,
             "filters": f.to_dict(),
@@ -6354,7 +6514,7 @@ class AppModel:
         else:
             if fmt not in ("csv", "json"):
                 raise ValueError("download as csv or json")
-            rows = audit_view.rows_all(self.g.store, source, f)
+            rows = audit_view.rows_all(self.g.store, source, f, names=self.audit_item_names)
             content = audit_view.SERIALIZERS[fmt](rows)
             n = len(rows)
         return self._export(
@@ -6394,14 +6554,19 @@ class AppModel:
         self._admin("masking_windows")
         return masking_window.windows(self.g.store, limit=limit)
 
-    def turn_masking_off(self, reason: str, hours: float | None = None) -> dict[str, Any]:
+    def turn_masking_off(
+        self, reason: str, hours: float | None = None, approved_by: str = ""
+    ) -> dict[str, Any]:
         from gaia.services import masking_window
 
         if not self.is_admin():
             raise self._deny(
                 "masking_off", "admin", "only admins turn masking off", "settings", "privacy.mask_pii"
             )
-        st = masking_window.turn_off(self.g, self.actor, reason=reason, hours=hours)
+        who, me = approved_by.strip().lower(), self.actor.name.lower()
+        if not who or who in (me, me.split("@")[0]):
+            raise ValueError("Name the person who agreed. It has to be someone other than you.")
+        st = masking_window.turn_off(self.g, self.actor, reason=reason, hours=hours, approved_by=approved_by)
         masking_window.refresh(self.g, force=True)
         return st.as_dict()
 
@@ -6520,6 +6685,14 @@ class AppModel:
                 )
                 moved += 1
         return moved
+
+    def can_pass_on(self, item_type: str, row: Row) -> bool:
+        """Whether this person may ask someone else to decide it."""
+        if self.read_only():
+            return False
+        if row.get("status") == "needs_owner":
+            return self.can_run_jobs() or self.review.may(self.actor, row, item_type, "approve")
+        return self.review.may(self.actor, row, item_type, "send_to_owner")
 
     def reassign(self, item_type: str, item_id: str, to: str) -> Row:
         if not to.strip():

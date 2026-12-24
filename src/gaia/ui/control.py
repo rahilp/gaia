@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.config import is_group
+from gaia.services import items, job_state
 from gaia.ui import asks, connect, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
@@ -41,6 +42,9 @@ KINDS = {
     "person_name": ("Name", "string"),
     "ssn": ("Social security number", "string"),
 }
+
+
+LATE = dt.timedelta(minutes=20)  # an approved release that hasn't moved by then can be started again
 
 
 def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
@@ -131,7 +135,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             if changed:
                 ui._reload()
             refresh()
-        meta("More choices are in Settings, under Governance.")
+        meta("More choices are in Settings → Modules → Governance.")
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
@@ -1047,7 +1051,14 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         (agreed, "Schedule agreed", _when(d) if agreed else "Not decided"),
     ]
     if two and not out:
-        steps.append((False, "Approval from a second engineer", "Asked" if ask else "Waiting"))
+        # whoever may press the button below is that second engineer
+        steps.append(
+            (
+                False,
+                "Approval from a second engineer",
+                ("Asked" if ask else "Waiting") if mine else "Yours, when you deploy it",
+            )
+        )
     st.markdown(
         '<div class="ticks">'
         + "".join(
@@ -1064,7 +1075,12 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if late and _here(d, "prod"):
         text("Production still runs on the old schedule. Release it again to use the new one.")
     if asked:
-        meta("Approved. Gaia is carrying it out, which takes a few minutes.")
+        going = job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
+        if going or items.now() - (job_state.when(asked["requested_at"]) or items.now()) < LATE:
+            meta("Approved. Gaia is carrying it out, which takes a few minutes.")
+        else:
+            text("This was approved, but nothing has happened since. Start it again.")
+            ui._pipe_job(m, "gaia-pipe-act", "Carry it out now", pid)
         return
     if pr:
         st.link_button("Open the pull request", str(pr["pr_url"]), icon=":material/open_in_new:")
@@ -1093,11 +1109,12 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
                 "Asked. It shows on every engineer's Home" + (", and a message went out." if sent else ".")
             )
     git = d["mode"] != "gaia"
+    settled = not n_open and agreed
     if bar.button(
         "Approve and open the pull request" if git else "Deploy to production",
         key=f"promote_{pid}",
         type="secondary" if mine else "primary",
-        disabled=mine or not tested,
+        disabled=mine or not tested or not settled,
     ):
         ui._run().clear()
         ui._pipe_request(m, pid, "promote", {"note": note}, "Approved. Gaia is carrying it out.")
@@ -1106,6 +1123,8 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         if mine
         else "Approve the code and test this version in dev first."
         if not tested
+        else "Decide the checks and the schedule in the steps before this one first."
+        if not settled
         else e(ui.DEPLOY_MODE.get(d["mode"], ""))
     )
 

@@ -143,6 +143,14 @@ def test_review_test_deploy_and_promote_from_the_app(app) -> None:
         m.request_pipeline_action(PID, "promote")
     assert g.store.select("gaia_audit_log", {"action": "denied:promote_same_person"})
     admin = AppModel(g, ADMIN)
+    with pytest.raises(
+        release.ReleaseError, match=r"checks? and the schedule first"
+    ):  # nothing open goes live
+        admin.request_pipeline_action(PID, "promote")
+    for x in g.store.select("gaia_pipeline_expectations", {"pipeline_id": PID, "is_current": True}):
+        if x["status"] in items.WAITING:
+            admin.approve("pipeline_expectation", str(x["expectation_id"]))
+    admin.approve("pipeline", PID)
     assert admin.request_pipeline_action(PID, "promote", {"note": "go"})
     assert g.runtime.triggered[-1] == ("gaia-pipe-act", {"pipeline": PID})
     (req,) = requests.pending(g, PID)
@@ -177,13 +185,15 @@ def test_what_people_decide_about_the_schedule_and_each_check_is_what_runs(app) 
     assert not m.pipeline(PID)["schedule_waits"] and not m.pipeline(PID)["out_of_step"]
     sources = len(m.pipeline(PID)["datasets"])
 
-    m.approve("pipeline", PID, edits={"schedule": "0 0 5 ? * MON"})
+    m.change_item("pipeline", PID, {"schedule": "0 0 5 ? * MON"})
     assert load_spec(g, PID).schedule == "0 0 5 ? * MON"
     assert m.pipeline(PID)["schedule_waits"]  # production still has the one it was released with
     assert len(m.pipeline(PID)["datasets"]) == sources
 
     row = m.pipeline(PID)["expectations"][0]
     kind, eid = "pipeline_expectation", str(row["expectation_id"])
+    if row["status"] in ("approved", "published"):
+        m.review.retire(kind, eid, ENGINEER, reason="not needed")
     if row["status"] != "proposed":
         m.reopen_item(kind, eid, "look again")
     m.reject(kind, eid, "blank keys are fine here")

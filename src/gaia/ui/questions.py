@@ -559,7 +559,7 @@ def panel(
                     else f"{k:,} {more}questions about one column each are"
                 )
                 st.markdown(
-                    f'<div class="gaia-meta">{said} in the list below.</div>',
+                    f'<div class="gaia-meta">{said} in the list below, marked “Needs your answer”.</div>',
                     unsafe_allow_html=True,
                 )
     if one_by_one:

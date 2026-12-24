@@ -160,12 +160,12 @@ def _auditor_rules(store: StateStore, principal: str, role: str, scope: str) -> 
             raise ValueError("The auditor role covers every table: give it with scope *.")
         if held - {Role.AUDITOR.value}:
             raise ValueError(
-                f"{principal} holds other roles ({', '.join(sorted(held))}): remove their other roles first. "
+                f"This person holds other roles ({', '.join(sorted(held))}): remove their other roles first. "
                 "An auditor is read-only, and the auditor role overrides the others."
             )
     elif Role.AUDITOR.value in held:
         raise ValueError(
-            f"{principal} is an auditor: remove their auditor role first. An auditor holds no other role."
+            "This person is an auditor: remove their auditor role first. An auditor holds no other role."
         )
 
 

@@ -87,6 +87,15 @@ def test_a_start_shows_at_once_and_until_gaia_has_its_own_record(g) -> None:
     assert job_state.state(g, job, fresh=True).state == RUNNING
 
 
+def test_a_start_nobody_ever_saw_is_a_failed_one(g) -> None:
+    job = "gaia-dq-run"
+    job_state.note_start(g, job, "78", None, "a@x.example")
+    assert job_state.state(g, job).state == QUEUED
+    job_state.board(g).asked[-1].at -= job_state.ASKED_FOR + timedelta(minutes=1)
+    s = job_state.state(g, job, fresh=True)
+    assert s.state == FAILED and "never started" in s.detail
+
+
 def test_one_project_doesnt_get_in_the_way_of_another(g) -> None:
     job = "gaia-map-propose"
     g.runtime.active = [run(job, project="a")]

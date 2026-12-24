@@ -40,6 +40,7 @@ PART_OF = {
     "gaia-dq-monitor": ("gaia-dq-run",),
 }
 NARROWS = ("asset", "project", "pipeline")  # parameters that make a run cover less than everything
+NEVER_BEGAN = "It was asked for, but it never started. Start it again, or look at the job in Databricks."
 STOPPED = "The run stopped before it could say how it went."
 
 
@@ -234,10 +235,11 @@ def _started_here(
         state = now.get("state")
         if state in (QUEUED, RUNNING) or (state is None and items.now() - a.at < ASKED_FOR):
             return JobState(job, str(state or QUEUED), a.at, by=a.by, run_id=a.run_id)
-        if state != FAILED:
+        if state not in (FAILED, None):
             drop()
             return None
-        a.failed = str(now.get("detail") or STOPPED)
+        # asked for, and after ten minutes neither the platform nor Gaia's own records know it (D-227)
+        a.failed = str(now.get("detail") or (STOPPED if state else NEVER_BEGAN))
     return JobState(job, FAILED, a.at, by=a.by, run_id=a.run_id, detail=a.failed)
 
 

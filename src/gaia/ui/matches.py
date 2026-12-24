@@ -4,6 +4,8 @@ approve, and the pairs only a person can decide."""
 from __future__ import annotations
 
 import html
+import json
+import logging
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -11,14 +13,16 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
+from gaia.domain.scrub import scrub_error
 from gaia.services.matching.draft import FAILED, LATER
 from gaia.ui import handoff, job_status
 from gaia.ui import screens as ui
-from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.layout import button_row
 from gaia.ui.model import DONE, MATCH_JOB, WAITING, AppModel, Step
 from gaia.ui.steps import job_panel, lines, meta, nothing, runs_when, text, title
 
+log = logging.getLogger(__name__)
 e = html.escape
 
 KINDS = {
@@ -52,6 +56,17 @@ def page() -> None:
     if current in by:
         s = by[current]
         head = ui._header(f"Match {s['row']['name']}", _purpose(s), leaf=str(s["row"]["name"]))
+        if len(by) > 1:
+            head.selectbox(
+                "Records",
+                list(by),
+                index=list(by).index(current),
+                format_func=lambda x: f"{by[x]['row']['name']}: {_state(by[x])[0].lower()}",
+                key=f"match_pick_{current}",
+                on_change=lambda: show(st.session_state.get(f"match_pick_{current}")),
+                label_visibility="collapsed",
+                width=260,
+            )
         if head.button("All matches", key="match_back", icon=":material/arrow_back:"):
             st.session_state.pop("match_set", None)
             st.rerun()
@@ -105,7 +120,7 @@ def _said(s: dict[str, Any]) -> str:
     return f"{g['across']:,} are in more than one system"
 
 
-def _sets(m: AppModel, sets: list[dict[str, Any]]) -> None:
+def _sets(m: AppModel, sets: list[dict[str, Any]], *, elsewhere: bool = False) -> None:
     with st.container(key="panel_rows_matchsets"):
         panel_head("matchsets", "Things to match")
         if not sets:
@@ -129,7 +144,15 @@ def _sets(m: AppModel, sets: list[dict[str, Any]]) -> None:
                 if st.button(f"Open {row['name']}", key=f"match_{sid}"):
                     st.session_state["match_set"] = sid
                     _go(sid, None)
+                    if elsewhere:
+                        ui._open_step("Match records")
                     st.rerun()
+
+
+def waiting(m: AppModel, rows: list[dict[str, Any]]) -> None:
+    """To review's tab for them: the same list as on this page, with only the ones that wait."""
+    ids = {str(r["item_id"]) for r in rows}
+    _sets(m, [s for s in m.matches()["sets"] if str(s["row"]["set_id"]) in ids], elsewhere=True)
 
 
 def _rest(m: AppModel, seen: dict[str, Any]) -> None:
@@ -652,9 +675,12 @@ def _example(m: AppModel, s: dict[str, Any], sid: str, asked: str = "") -> None:
             )
         )
         hidden = _pair(m, s, rows[at], ask=False, show=0)
-        if len(rows) > 1 and st.button("Next example", key=f"mexn_{sid}"):
-            st.session_state[f"mex_{sid}"] = at + 1
-            st.rerun()
+        if len(rows) > 1:
+            bar = button_row(f"mex_{sid}")
+            for label, by in (("Previous example", -1), ("Next example", 1)):
+                if bar.button(label, key=f"mexn_{sid}_{by}"):
+                    st.session_state[f"mex_{sid}"] = (at + by) % len(rows)
+                    st.rerun()
         if hidden:
             _unsure(s, str(rows[at]["pair_id"]), hidden, 0)
 
@@ -803,7 +829,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     sid = str(s["row"]["set_id"])
     rows = m.match_pairs(sid, "open") if s["plan"].rules else []
     answers = not ro and s["may"]
-    with st.container(key="panel_match_pairs"):
+    with _pick_pair(m, s, rows, f"mat_{sid}"), st.container(key="panel_match_pairs"):
         if not rows:
             _no_pairs(s, sid)
         else:
@@ -834,6 +860,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     st.rerun()
                 meta(
                     "Your answer counts more than the rules. You can take it back later, under Look at other pairs. "
+                    + ("Answer the pairs in any order you like. " if len(rows) > 1 else "")
                     + ("If you aren't sure, leave it: the two stay separate." if len(rows) == 1 else "A pair nobody answers stays separate.")
                 )  # fmt: skip
                 _all_at_once(m, s, p, rows)
@@ -845,6 +872,69 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     st.session_state[f"mat_{sid}"] = (at + 1) % len(rows)
                     st.rerun()
     _other_pairs(m, s, sid, answers)
+
+
+PAIRS_SHOWN = 8
+
+
+def _pick_pair(m: AppModel, s: dict[str, Any], rows: list[dict[str, Any]], key: str) -> Any:
+    """The pairs to choose from, in any order, next to a place for the one that is open (D-227). The choice is kept
+    in the session under ``key`` as its place in ``rows``."""
+    if len(rows) < 2:
+        return st.container()
+    ss, sid = st.session_state, str(s["row"]["set_id"])
+    at = min(int(ss.get(key, 0)), len(rows) - 1)
+    if ss.get(f"{key}_seen") != at:  # moved on by an answer or a button: turn the list to it
+        ss[f"{key}_seen"], ss[f"{key}_page"] = at, at // PAIRS_SHOWN
+    start, end = _page_foot(key, len(rows), PAIRS_SHOWN)
+    systems = {x.asset: x.system or ui._short(x.asset) for x in s["plan"].sources}
+    some = rows[start:end]
+    kept: dict[str, Any] = ss.setdefault("_pair_labels", {})
+    # names kept while masking was off, or for a role someone no longer has, are never drawn again
+    seen_as = m.sees_values_as({str(p[f"{x}_asset"]) for p in some for x in ("left", "right")})
+    page = f"{sid}:{seen_as}:{','.join(str(p['pair_id']) for p in some)}"
+    if page not in kept:
+        kept.clear()
+        try:
+            with st.spinner("Reading the records…"):
+                kept[page] = m.match_pair_labels(sid, some)
+        except Exception as ex:  # the list still works by number; opening a pair says what is wrong
+            log.warning("names for the list of pairs could not be read: %s", scrub_error(ex, 300))
+            kept[page] = {}
+    names = kept[page]
+
+    def pick(i: int) -> None:
+        ss[key] = ss[f"{key}_seen"] = i
+
+    listed, detail = st.columns([1, 1.9], gap="medium")
+    with listed, st.container(key=f"panel_rows_{key}"):
+        panel_head(key, f"{len(rows):,} pairs")
+        for i, p in enumerate(some, start):
+            left, right = names.get(str(p["pair_id"]), ("", ""))
+            sides = [
+                f"{e(systems.get(str(p[f'{x}_asset']), ui._short(p[f'{x}_asset'])))} {f'<b>{e(v)}</b>' if v else ''}"
+                for x, v in (("left", left), ("right", right))
+            ]
+            said = _loads(p.get("verdicts_json"))
+            same = [e(f.name) for f in s["plan"].fields if said.get(f.name) in ("same", "similar")]
+            with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
+                st.markdown(
+                    f"<div>{i + 1}. {sides[0]}<br>{sides[1]}</div>"
+                    f'<div class="gaia-meta">{"Same or similar: " + ", ".join(same) if same else "Nothing the same"}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.button(f"Open pair {i + 1}", key=f"{key}_open_{i}", on_click=pick, args=(i,))
+        if len(rows) > PAIRS_SHOWN:
+            _draw_foot(key, len(rows), PAIRS_SHOWN)
+    return detail.container()
+
+
+def _loads(raw: Any) -> dict[str, Any]:
+    try:
+        got = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def _all_at_once(m: AppModel, s: dict[str, Any], p: dict[str, Any], rows: list[dict[str, Any]]) -> None:
@@ -906,6 +996,8 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
             f"Pair {at + 1:,} of {len(rows):,}."
             + (" The least convincing ones come first." if which == "joined" else "")
         )
+        place = _pick_pair(m, s, rows, key)
+    with place:
         _pair(m, s, p, ask=False)
         if which == "decided":
             word = "the same" if p["status"] == "same" else "different"

@@ -550,6 +550,20 @@ def _template(item_type: str, row: Row) -> str:
     return str(row.get(field_) or "")
 
 
+def uses_rules(item_type: str, row: Row) -> bool:
+    """Whether an item's SQL refers to business rules."""
+    return bool(refs(_template(item_type, row)))
+
+
+def items_with_rules(store: StateStore, item_type: str, ids: list[str]) -> set[str]:
+    """Which of these items are recorded as using a business rule."""
+    used_by = next((k for k, v in CONSUMERS.items() if v[0] == item_type), None)
+    if used_by is None or not ids or not store.table_exists("gaia_rule_usage"):
+        return set()
+    rows = store.select("gaia_rule_usage", {"used_by_type": used_by, "used_by_id": ids})
+    return {str(r["used_by_id"]) for r in rows if r.get("state") != "removed"}
+
+
 def check_usable(store: StateStore, item_type: str, row: Row) -> None:
     """Before approving something that refers to rules: every rule must exist and be approved."""
     for rid in refs(_template(item_type, row)):

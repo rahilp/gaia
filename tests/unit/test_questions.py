@@ -437,9 +437,9 @@ def test_not_knowing_decides_nothing_and_the_question_can_be_handed_on(store, rv
         and qs.didnt_know(got, "steward@x")
         and not qs.didnt_know(got, "second@x")
     )
-    refused = qs.pass_on(rv, OWNER, ids, "second@x")  # reassigning stays with engineers and admins
+    refused = qs.pass_on(rv, NOBODY, ids, "second@x")  # only someone who may decide it can pass it on
     assert not refused.done and len(refused.kept) == 2 and _now(store, b)["assigned_to"] != "second@x"
-    out = qs.pass_on(rv, ENGINEER, ids, "second@x")
+    out = qs.pass_on(rv, OWNER, ids, "second@x")  # an owner, to another owner (D-227)
     assert len(out.done) == 2 and _now(store, b)["assigned_to"] == "second@x"
     assert _audit(store, a)[-3:] == ["note", "denied:reassign", "reassign"]
     with pytest.raises(ValueError, match="Pick who"):

@@ -81,7 +81,7 @@ def test_domains_are_validated_in_plain_english(g) -> None:
         AppModel(g, ENGINEER).save_ownership([])
 
 
-def test_engineers_can_reassign_but_owners_cannot(g) -> None:
+def test_engineers_reassign_and_an_owner_passes_on_only_what_they_may_decide(g) -> None:
     eng = AppModel(g, ENGINEER)
     item = _owner_items(eng, "erp.cust")[0]
     assert eng.reassign(item["item_type"], item["item_id"], "someone@crunchyfit.example")["assigned_to"] == (
@@ -89,5 +89,9 @@ def test_engineers_can_reassign_but_owners_cannot(g) -> None:
     )
     with pytest.raises(ValueError):
         eng.reassign(item["item_type"], item["item_id"], " ")
-    with pytest.raises(PermissionDenied):
-        AppModel(g, OPS).reassign(item["item_type"], item["item_id"], "x@crunchyfit.example")
+    with pytest.raises(PermissionDenied):  # no role on the table
+        AppModel(g, Actor(name="visitor@crunchyfit.example")).reassign(
+            item["item_type"], item["item_id"], "x@crunchyfit.example"
+        )
+    passed = AppModel(g, OPS).reassign(item["item_type"], item["item_id"], "x@crunchyfit.example")  # D-227
+    assert passed["assigned_to"] == "x@crunchyfit.example" and passed["assigned_role"] == "owner"

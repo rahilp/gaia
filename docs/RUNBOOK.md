@@ -574,14 +574,15 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   3. Re-draft pipelines that have quarantine rules, review and approve the new code version (it adds retention
      properties and `governance/quarantine.sql`), and redeploy.
   4. Give business reviewers the `data_viewer` role if they need to see sample values.
-- **Masking off (D-150).** Only an admin, in Settings → Privacy, with a reason and a length (default 24
+- **Masking off (D-150).** Only an admin, in Settings → Privacy, with a reason, who approved it and a length (default 24
   hours, at most `privacy.masking_off_max_hours`). While it is off, every page shows a banner with the end time,
   raw values are stored and shown to data viewers, and access rows and runs carry the window's id. It turns back
   on by itself at the end time, or when an admin turns it on. `mask_pii: false` in gaia.yaml is ignored (core setup
   audits it once as `masking_override_ignored`). To forbid it for a healthcare customer, set
   `privacy.allow_masking_off: false` in gaia.yaml and redeploy. Who turned it off and why:
   `SELECT * FROM gaia_masking_windows ORDER BY recorded_at`, or Audit → Is the log intact?. Get the privacy officer's
-  written approval before turning it off in production.
+  written approval before turning it off in production. Gaia keeps the name the admin gives and lists the window under
+  Audit → Exceptions, but doesn't ask that person.
 
 ## Review app
 

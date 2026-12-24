@@ -1002,6 +1002,7 @@ class _Prep:
                     note="Demo prep",
                     exceptions=(DEMO_PREP_STAND_IN,),
                 )
+        self._settle_release(step, pid)
         last = self.g.store.select(
             "gaia_pipeline_deployments",
             {"pipeline_id": pid, "env": "dev"},
@@ -1025,6 +1026,23 @@ class _Prep:
                 "Deploy to dev finished but its first run didn't complete. See Pipelines → Test in dev."
             )
         return f"{pid} approved by {self.opts.prep_engineer}, in dev"
+
+    def _settle_release(self, step: Step, pid: str) -> None:
+        """The checks and the schedule are decided too, or Act 8 can't go to production (D-227)."""
+        here = {"pipeline_id": pid, "is_current": True}
+        open_: list[tuple[str, str]] = [
+            ("pipeline_expectation", str(r["expectation_id"]))
+            for r in self.g.store.select("gaia_pipeline_expectations", here)
+            if r["status"] in WAITING
+        ]
+        row = next(iter(self.g.store.select("gaia_pipelines", here)), {})
+        if row.get("status") in WAITING:
+            open_.append(("pipeline", pid))
+        if not open_:
+            return
+        with self.acting(self.opts.prep_engineer, step.ref) as m:
+            for kind, iid in open_:
+                m.review.approve(kind, iid, m.actor, note="Demo prep", exceptions=(DEMO_PREP_STAND_IN,))
 
     def run_audit(self, step: Step) -> str:
         if not self.opts.audit_jobs:

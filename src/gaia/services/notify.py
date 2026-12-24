@@ -26,7 +26,7 @@ def review_digest(g: Gaia, since: str) -> str | None:
     who = Counter(str(r.get("assigned_to") or r.get("assigned_role") or "unassigned") for r in rows)
     kinds = Counter(str(r["item_type"]).replace("_", " ") for r in rows)
     lines = [
-        f"GAIA has {len(rows)} new item(s) to review: "
+        f"GAIA has {len(rows)} new item{'' if len(rows) == 1 else 's'} to review: "
         + ", ".join(f"{n} {k}" for k, n in kinds.most_common())
     ]
     lines += [f"- {name}: {n}" for name, n in who.most_common()]

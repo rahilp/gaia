@@ -636,3 +636,24 @@ def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypa
     page.run()
     assert _main(page) == [] and "Gaia is trying the rules on your data" in _says(page)
     assert "already running" not in _says(page) and "Press" not in _says(page)
+
+
+def test_any_pair_can_be_opened_from_the_list(g, page):
+    """Pairs came one after the other, and the only way to a later one was to skip those before it (D-227)."""
+    sid = page.session_state["match_set"]
+    _doubt(g, sid)
+    page.session_state[f"wizard_match_{sid}"] = 1
+    page.run()
+    rows = AppModel(g, ADMIN).match_pairs(sid, "open")
+    assert len(rows) == 3
+    opens = [b for b in page.button if b.label.startswith("Open pair ")]
+    assert [b.label for b in opens] == ["Open pair 1", "Open pair 2", "Open pair 3"]
+    names = AppModel(g, ADMIN).match_pair_labels(sid, rows)
+    assert {x for two in names.values() for x in two} <= {"T1", "T2", "T3", "100", "101", "102", ""}
+    opens[2].click().run()
+    assert "Pair 3 of 3" in _says(page)
+    logged = g.store.select("gaia_access_log", {"purpose": "match_pair_list"})
+    assert {r["asset_id"] for r in logged} == {WERK, ERP}
+    _press(page, "Different")  # it is the one that was open that gets the answer
+    assert [p["pair_id"] for p in sets.pairs(g, sid, "different")] == [rows[2]["pair_id"]]
+    assert "Pair 2 of 2" in _says(page)

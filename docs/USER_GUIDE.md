@@ -323,7 +323,7 @@ says what happens after each.
 
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
 use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a
-question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
+question for the owner. Engineers and admins can reassign, and an owner can pass an item they may decide to another owner; the status reads "Waiting for the business owner"
 until a steward decides. After a decision, Gaia goes back to the page you opened the item from. From To review, it
 opens the next item of the same kind.
 
@@ -577,7 +577,8 @@ decide, and has at most one main button.
    owner or engineer of every table in the rules approves. Approved rules can be changed later, or stopped with **Stop
    using these rules**.
 3. **Step 2, answer unclear pairs.** Gaia shows two records side by side, says what agrees and what differs, and you
-   answer **Same** or **Different**. Your answer counts more than a rule, and is kept when the table is updated. You can
+   answer **Same** or **Different**. The list on the left has every waiting pair, so you can open any of them, in any
+   order. To work on another kind of record, switch at the top of the page. Your answer counts more than a rule, and is kept when the table is updated. You can
    answer before or after the rules are approved. A pair nobody answers stays separate. When many pairs are there
    for the same reason, **They are always the same** answers them all at once. **Look at other pairs** shows
    what the rules matched, the least convincing ones first, so you can separate a wrong one, and what people answered,
@@ -632,7 +633,9 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
 4. **Release**: what happens depends on how your team releases code. With Git, **Approve and open
    the pull request** opens a pull request with the approvals, test results and cost in its description, and your
    CI/CD releases it (or Gaia deploys the merged commit, if set up that way, and only if it is the approved
-   code). Without Git, **Approve and deploy to prod** deploys it. The table lists every deployment and pull
+   code). Without Git, **Approve and deploy to prod** deploys it. Decide the checks and the schedule first: until
+   then the button is off and says what is waiting. If an approved release hasn't started after 20 minutes,
+   **Carry it out now** starts it. The table lists every deployment and pull
    request.
 5. **Run and watch**: runs (rows loaded, kept aside and dropped, cost, errors), incidents for failed runs and the
    cost alert (at 80% and 100% of the monthly cap; Gaia never stops a pipeline over cost), and code changed
@@ -679,8 +682,8 @@ it's in the audit log.
 1. **Find KPIs**: Gaia reads past queries and dashboards and groups the different versions of each KPI, for
    example "30 of 70 uses take SUM(Amount); 20 subtract refunds; 8 use invoice date".
 2. **Choose versions**: the owner certifies one version, or several to keep them as separate KPIs
-   (Gross revenue, Net revenue). Pressing **Approve** on a found KPI anywhere else (the review queue, the
-   review item page) certifies Gaia's recommended version under the KPI's name. If what Gaia found isn't
+   (Gross revenue, Net revenue). Opening a found KPI from **To review** or the search brings you to this step too. If the
+   owner agreed by email or in a meeting, turn on **agreed outside Gaia** and say where the evidence is. If what Gaia found isn't
    a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
    When a KPI has more than one version, **Compare the versions** helps the people who own it agree. It says each
    version in words and who uses it: people, dashboards, reports. **Work out the results** runs every version on
@@ -692,7 +695,9 @@ it's in the audit log.
 3. **KPI library** step: certified KPIs and anything still waiting for you. **Add a KPI** covers one
    Gaia didn't find: say what it measures in plain words and press **Write the formula**, or write the calculation
    yourself (an aggregate such as `SUM(AMT)`). Gaia checks it runs on the table. You can add KPIs to tables where you are an engineer or owner. It waits for the table's business owner. Someone
-   other than its author has to certify it, even when the author is the owner.
+   other than its author has to certify it, even when the author is the owner, so it isn't in the author's own list.
+   The person who approves it sees the calculation next to the words, to check that they say the same. Each certified
+   KPI says who made it official, when, and the note they left.
 4. **Publish**: each certified KPI becomes a measure in a Databricks metric view
    (`<metric view schema>.<table>_metrics`). Gaia publishes on its own a few minutes after you certify;
    this step shows what is **waiting to publish**, what is **published** (and where), and anything that
@@ -849,7 +854,8 @@ withheld). Filter by dates (UTC days), person, action, module and item, and unde
 channel and result. For an action you can also type its name, ending with `*` for "starts with", for example
 `platform:*`. **CSV** and **JSON** give everything that matches, not just the page shown.
 
-**Is the log intact?** shows the last check of the log and anything it found, the seals, the daily archive, whether
+**Is the log intact?** shows the last check of the log and anything it found, how many newer entries aren't
+sealed yet (an entry is sealed about six hours after it is written), the seals, the daily archive, whether
 masking was ever off, and whether a legal hold is on. **Notices from the last check** lists what the check
 reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, an
 item whose row no longer holds what the log recorded for it (someone changed the table directly; the notice
@@ -863,7 +869,8 @@ Gaia first makes sure the finding is still there, and the acceptance goes to the
 finding leaves the open list right away. When the last one is accepted, Gaia starts the check by itself, and
 seals the entries that are due once it passes.
 
-**Download everything** gives every source and the integrity report for the dates and filters on the page, with a
+**Download everything** gives every source and the integrity report for the dates on the page (the other filters
+don't apply; use **CSV** or **JSON** for those), with a
 `manifest.json` of each file's fingerprint (sha256).
 
 **One item.** On **Review item**, **Evidence pack (zip)** downloads everything about that item: its versions,

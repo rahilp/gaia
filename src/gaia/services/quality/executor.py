@@ -92,6 +92,20 @@ def _mask_samples(g: Gaia, schema: TableSchema, rows: list[dict[str, Any]]) -> l
     return mask_rows(rows, Sensitivity(g).for_schema(schema), g.cfg.privacy)
 
 
+def _key_columns(g: Gaia, schema: TableSchema, asset: AssetRef) -> list[str]:
+    """The table's own key, so a failing row can be found again (D-227). [] while nobody knows it."""
+    if not g.store.table_exists("gaia_table_keys"):
+        return []
+    has = {c.name.lower(): c.name for c in schema.columns}
+    for k in g.store.select(
+        "gaia_table_keys", {"asset_id": str(asset), "is_current": True, "kind": "primary"}
+    ):
+        cols = [str(c).lower() for c in items.loads(k.get("columns_json"), []) or []]
+        if cols and k.get("status") not in ("rejected", "retired") and all(c in has for c in cols):
+            return [has[c] for c in cols]
+    return []
+
+
 def evaluate_asset(
     g: Gaia,
     asset: AssetRef,
@@ -107,6 +121,7 @@ def evaluate_asset(
     schema = schema or g.collector.describe(asset)
     table = table or engine.table_name(asset)
     queries = 0
+    key_columns: list[str] | None = None  # read once, when the first failing rows are shown
     results: dict[str, RuleResult] = {}
     compiled: list[tuple[RuleToRun, Compiled]] = []
     for r in rules:
@@ -213,7 +228,11 @@ def evaluate_asset(
             sql = None
             limit = g.cfg.quality.sample_rows
             if c.kind == "row":
-                cols = ", ".join(_q(x) for x in dict.fromkeys(c.columns) if x)
+                if key_columns is None:
+                    key_columns = _key_columns(g, schema, asset)
+                names = {x.lower(): x for x in c.columns if x}
+                shown = [k for k in key_columns if k.lower() not in names] + list(names.values())
+                cols = ", ".join(_q(x) for x in shown) if names else ""
                 sql = f"SELECT {cols or '*'} FROM {table} WHERE {c.fail_expr} LIMIT {limit}"
             elif c.sample_sql:
                 sql = c.sample_sql.format(limit=limit)

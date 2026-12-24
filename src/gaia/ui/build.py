@@ -1075,6 +1075,7 @@ def _official(
         lines([("Owner", e(str(cand["assigned_to"])))])
     if m.read_only():
         return
+    on_behalf = ui._on_behalf_form(cid, str(cand.get("assigned_to") or "") or None)
     if (
         st.button(
             "Make it official" if len(chosen) < 2 else f"Make {len(chosen)} official",
@@ -1082,9 +1083,9 @@ def _official(
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=not chosen or len(choices) != len(chosen),
+            disabled=not chosen or len(choices) != len(chosen) or on_behalf is False,
         )
-        and ui._guard(m.certify, cid, choices) is not None
+        and ui._guard(m.certify, cid, choices, on_behalf=on_behalf or None) is not None
     ):
         ui._run().clear()
         ui._done("It's official. Gaia publishes it to the catalog.")
@@ -1172,6 +1173,16 @@ KPI_STATUS = {
 }
 
 
+def _agreed(k: dict[str, Any]) -> str:
+    """Who made this version official, when, and the note they left (D-227)."""
+    who, at = str(k.get("reviewer") or ""), k.get("reviewed_at") or k.get("certified_at")
+    if not who or not at:
+        return ""
+    note = str(k.get("review_note") or "").strip()
+    said = "" if not note or note.startswith("certified: ") else f" “{e(note)}”"
+    return f"Made official by {e(who)}, {e(ui._near(at))}.{said}"
+
+
 def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
     kid = str(k["kpi_id"])
     word, cls = KPI_STATUS.get(str(k["status"]), (str(k["status"]).capitalize(), ""))
@@ -1200,7 +1211,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         if waiting:
             who = f" by {e(str(k['change_by']))}" if k.get("change_by") else ""
             meta(f"A change{who} is waiting for review above. This version stays in use until it is decided.")
-        elif not m.read_only():
+        elif not m.read_only() and m.review.may(m.actor, k, "kpi", "approve"):
             with bar.popover("Edit"):
                 meta(
                     "Saving makes a new version and publishes it again. If you change the calculation, "
@@ -1215,6 +1226,8 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
                     refresh()
+        if agreed := _agreed(k):
+            meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
         dims = m.kpi_dims(k)
         cols = m.kpi_columns(str(k["source_asset"])) if dims else {}

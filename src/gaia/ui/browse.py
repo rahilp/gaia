@@ -145,7 +145,7 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
                         f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span></div>'
-                        + (f'<span class="score{bad}">{score:.1%}</span>' if score is not None else "")
+                        + (f'<span class="score{bad}">{ui._score(score)}</span>' if score is not None else "")
                         + "</div>",
                         unsafe_allow_html=True,
                     )
@@ -182,7 +182,7 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             2,
             (
                 "Quality",
-                f"{score:.1%}" if score is not None else "Not checked",
+                ui._score(score) if score is not None else "Not checked",
                 "Last run" if score is not None else "No check has run",
             ),
         )

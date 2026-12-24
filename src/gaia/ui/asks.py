@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -303,6 +304,32 @@ def waits_for(r: Mapping[str, Any]) -> str:
     )
     who = str(who)
     return f'<div class="gaia-meta">You can read this. {e(who[:1].upper() + who[1:] if " " in who else who)} decides it.</div>'
+
+
+_STAMPED = re.compile(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d (?P<who>[^\]]+)\] (?P<said>.*)$", re.S)
+
+
+def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
+    """The question a colleague typed when they passed this on (D-227). Not the reader's own."""
+    note = str(r.get("review_note") or "").strip()
+    if r.get("status") != "needs_owner" or not note:
+        return ""
+    last = note[i + 1 :] if (i := note.rfind("\n[")) >= 0 else note
+    who, said = "A colleague", last
+    if m := _STAMPED.match(last):
+        who, said = m["who"], m["said"]
+    if who.lower() == me.lower():
+        return ""
+    return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
+
+
+def yours(r: Mapping[str, Any]) -> str:
+    """Said in place of the buttons to the person who wrote it, when someone else has to approve it (D-227)."""
+    who = str(r.get("assigned_to") or "the table's owner")
+    return (
+        f'<div class="gaia-meta">You wrote this calculation, so someone else approves it: {e(who)}, '
+        "or a Gaia admin.</div>"
+    )
 
 
 def head(ask: Ask) -> str:
