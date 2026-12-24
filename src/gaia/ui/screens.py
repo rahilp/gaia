@@ -2050,11 +2050,11 @@ def _item_details(
         if dr["samples"]:
             _table(_df(dr["samples"]), hide_index=True)
     if item_type == "dq_correction":
-        from gaia.ui.steps import correction_values
+        from gaia.ui.steps import corrected_home, correction_values
 
         _part("What changes")
         correction_values(d["preview"])
-        st.caption(m.correction_effect(str(row["asset_id"])))
+        corrected_home(m, str(row["asset_id"]), "item")
         if row.get("publish_error"):
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
@@ -2265,6 +2265,10 @@ def _decide(
             )
         return
     changed, unanswered = bool(inline), False
+    if item_type == "dq_correction":
+        from gaia.services.quality import correct
+
+        unanswered = correct.approval_problem(m.g, row) is not None  # the page says what to choose first
     if asks_if_personal(item_type, row):
         pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
         unanswered = pii is None

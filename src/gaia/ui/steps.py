@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
 import streamlit as st
 
 from gaia.domain import rule_words
-from gaia.ui import desk, job_status
+from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
+from gaia.services.quality.origin import NOT_ONE_COLUMN
+from gaia.ui import desk, handoff, job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -757,6 +760,12 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
             )
             return set()
         panel_head("failing", f"{n} rule{' is' if n == 1 else 's are'} failing")
+        with st.container(key="foot_failing"):
+            text(
+                "Rows in your tables break these rules. When the data shows what a value should be, Gaia drafts a "
+                "correction for you to approve. For the rest, correct the values yourself or send the message to the "
+                "table's owner. If the rows are fine and the rule is wrong, open the rule under See rows and change it."
+            )
         said = {
             str(r["rule_id"]): r
             for r in m.g.store.select(
@@ -836,15 +845,40 @@ def correction_values(preview: list[dict[str, Any]]) -> None:
     """The loaded value beside what it becomes."""
     if not preview:
         return
-    rows = [
-        {
-            "Loaded value": "(blank)" if p.get("was") in (None, "") else f"{p['was']}",
-            "Becomes": "(blank)" if p.get("now") is None else f"{p['now']}",
-            "Rows": int(p["rows"]),
-        }
-        for p in preview
-    ]
-    ui._table(ui._df(rows), hide_index=True)
+    seen: dict[tuple[str, str], int] = {}
+    for p in preview:
+        was = "(blank)" if p.get("was") in (None, "") else f"{p['was']}"
+        now = "(blank)" if p.get("now") is None else f"{p['now']}"
+        seen[was, now] = seen.get((was, now), 0) + int(p["rows"])
+    ui._table(
+        ui._df([{"Loaded value": was, "Becomes": now, "Rows": n} for (was, now), n in seen.items()]),
+        hide_index=True,
+    )
+    notes = []
+    if any(re.fullmatch(r"9{7,}", was) for was, _ in seen):  # their digits are hidden, so many look the same
+        notes.append("Each digit of a long number shows as 9, because such a number can be personal.")
+    if len(preview) >= PREVIEW:
+        notes.append(f"These are the {PREVIEW} values with the most rows.")
+    if notes:
+        meta(" ".join(notes))
+
+
+def corrected_home(m: AppModel, asset: str, key: str) -> bool:
+    """What approving does. False, with the way to put it right, while there is no place for corrected tables."""
+    from gaia.ui.build import strip  # which imports this module
+
+    says = m.correction_effect(asset)
+    if says != NO_SCHEMA:
+        meta(e(says))
+        return True
+    bar = strip(
+        f"nohome_{key}",
+        "Choose where corrected tables go before you approve. Gaia never changes your own table, so the corrected "
+        "one needs a place." + ("" if m.is_admin() else " An admin chooses it in Settings, under Modules."),
+    )
+    if m.is_admin() and bar.button("Choose it", key=f"nohome_go_{key}"):
+        handoff.go("Settings", {"section": "modules", "quiet": True}, ui._pages())
+    return False
 
 
 def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None:
@@ -861,10 +895,15 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
             if not w["may"]:
                 meta("Waiting for an engineer to decide.")
                 continue
+            ready = corrected_home(m, str(w["asset_id"]), cid)
             with st.container(key=f"small_fixdata_{cid}", horizontal=True, vertical_alignment="center"):
-                if st.button("Approve", key=f"cor_ok_{cid}", type="primary", icon=":material/check:") and (
-                    ui._guard(m.approve, "dq_correction", cid) is not None
-                ):
+                if st.button(
+                    "Approve",
+                    key=f"cor_ok_{cid}",
+                    type="primary",
+                    icon=":material/check:",
+                    disabled=not ready,
+                ) and (ui._guard(m.approve, "dq_correction", cid) is not None):
                     ui._run().clear()
                     ui._done("Approved. The corrected table is being updated.")
                 with st.popover("Reject"):
@@ -876,15 +915,17 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
                         ui._done("Rejected. Gaia won't draft it again.")
                 if st.button("All details", key=f"cor_open_{cid}", type="tertiary"):
                     ui._open_item("dq_correction", cid)
-            meta(e(m.correction_effect(str(w["asset_id"]))))
         for u in c["in_use"]:
             _used(m, u, str(c["corrected"] or ""))
-        if c["why_not"]:
+        # written before someone drafted a correction by hand that settles every row
+        settled = any(int(w.get("after_failed") or 0) == 0 for w in c["waiting"])
+        if c["why_not"] and not settled:
             text(
                 f"<b>{'What is left' if c['waiting'] or c['in_use'] else 'No correction'}:</b> {e(c['why_not'])}"
             )
-        if c["origin"]:
-            text(f"<b>Where it started:</b> {e(' '.join([c['origin'], *c['facts']]))}")
+        # that Gaia can't look is no help to someone who has to fix it
+        if started := " ".join(x for x in (c["origin"], *c["facts"]) if x and x != NOT_ONE_COLUMN):
+            text(f"<b>Where it started:</b> {e(started)}")
         with st.container(key=f"small_more_{rule_id}", horizontal=True, vertical_alignment="center"):
             if c["note"]:
                 with st.popover("Message for the owner"):
@@ -1097,6 +1138,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
     if not o["kinds"]:
         st.info(o["why"])
         return
+    meta("Your own table doesn't change. Gaia keeps a corrected copy beside it, once this is approved.")
     k = f"own_{rule_id}"
     kind = st.radio("What should Gaia do?", o["kinds"], format_func=lambda x: OWN[x], key=f"{k}_kind")
     params: dict[str, Any] = {}
@@ -1127,8 +1169,9 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
         }
     elif kind == "tidy":
         steps = st.multiselect(
-            "In this order",
+            "How should they be written?",
             list(o["steps"]),
+            placeholder="Choose one or more steps, in the order Gaia should take them",
             format_func=lambda x: str(o["steps"][x]).capitalize(),
             key=f"{k}_steps",
         )

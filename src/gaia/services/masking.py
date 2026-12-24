@@ -171,8 +171,8 @@ class Sensitivity:
         something else: a store. Gaia still hides the values, but that is no reason to change who can read them."""
         m = self._meaning(asset_id, column) or {}
         return (
-            set(v.reasons) <= {"name:person_name", "stored"}
-            and "name:person_name" in v.reasons
+            set(v.reasons) <= {"name:person_name", "meaning:name=person_name", "meaning:type=name", "stored"}
+            and set(v.reasons) != {"stored"}
             and bool(m)
             and str(m.get("pii") or "").lower() == "none"
             and str(m.get("status") or "") in APPROVED_STATUSES | PENDING_STATUSES

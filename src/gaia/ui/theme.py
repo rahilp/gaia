@@ -181,6 +181,7 @@ CSS = f"""
   [class*="st-key-rc_"] {{ padding: 14px 20px !important; }}
   /* a panel of rows: a heading, then rows with a line between them */
   [class*="st-key-panel_rows_"] {{ padding: 0 !important; gap: 0; overflow: hidden; }}
+  .st-key-foot_failing {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
   .panel-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}

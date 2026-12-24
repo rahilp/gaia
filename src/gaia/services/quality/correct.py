@@ -950,6 +950,12 @@ def ask_about(g: Gaia, gateway: Gateway, run_id: str | None = None) -> int:
 
 
 # A person's own correction ----------------------------------------------------------------------------------
+def by_hand(rule: dict[str, Any]) -> bool:
+    """Whether a failing rule's values can be corrected by a person here. An old load or two columns that disagree
+    can only be put right where the table is loaded, so no button promises it."""
+    return bool(rule.get("column_name")) and rule.get("rule_type") in (*GUARDS, "referential", "not_null")
+
+
 def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
     """What a person can do about a failing rule by hand: the bad values with their rows (never for personal
     data), the steps that fit, and the columns a blank could be filled from."""

@@ -3256,6 +3256,7 @@ class AppModel:
                 "note": origin.note(o, said, values) if o else "",
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
+                and correct.by_hand(rule)
                 and bool(
                     self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
                 ),
@@ -4739,7 +4740,11 @@ class AppModel:
                     "fix",
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
-                    f"{failing} failing, {_n(open_inc, 'problem')}" if checked else "Nothing checked yet",
+                    ", ".join(
+                        [f"{_n(failing, 'rule')} failing", *([_n(open_inc, "problem")] if open_inc else [])]
+                    )
+                    if checked
+                    else "Nothing checked yet",
                 ),
             ]
         if module == "mapping":

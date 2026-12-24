@@ -110,7 +110,17 @@ def only_counts(expr: str | None) -> bool:
     except sqlsafe.UnsafeSQL:
         return False
     cols = list(tree.find_all(exp.Column)) if tree is not None else []
-    return bool(cols) and all(c.find_ancestor(exp.Count, exp.CountIf, exp.ApproxDistinct) for c in cols)
+    return bool(cols) and all(_counted(c) for c in cols)
+
+
+def _counted(node: exp.Expr) -> bool:
+    while (up := node.parent) is not None:
+        # sqlsafe reads every call by the name it was written with
+        name = str(up.this) if isinstance(up, exp.Anonymous) else up.key
+        if name.lower().replace("_", "") in ("count", "countif", "approxcountdistinct", "approxdistinct"):
+            return True
+        node = up
+    return False
 
 
 def shown_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:

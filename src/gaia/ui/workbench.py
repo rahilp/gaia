@@ -956,11 +956,7 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
                 unsafe_allow_html=True,
             )
             impact = c["impact"]
-            why = [
-                re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x))
-                for x in (*d["evidence"], row.get("rationale"))
-                if x
-            ]
+            why = [re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x)) for x in d["evidence"] if x]
             two = [_bullets("Why Gaia suggests it", why)] if why else []
             if impact.get("days") is not None:
                 two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))

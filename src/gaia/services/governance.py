@@ -676,13 +676,15 @@ def _scan_table(
             continue
         open_columns += 1
         category = gov.category_of(v.reasons, name_category(name))
-        kind = str(category or "personal data").replace("_", " ")
+        kind = said_kind(category)
         sure = any(
             r.startswith(("tag:", "meaning:")) and "proposed" not in r and "=possible" not in r
             for r in v.reasons
         )
-        evidence = [f"Looks like {kind}", *(_reason(r) for r in v.reasons)]
-        why = f"{name} {'looks like' if sure else 'may be'} {kind}, and everyone who can read the table sees it."
+        evidence = list(dict.fromkeys(_reason(r) for r in v.reasons))
+        why = (
+            f"{name} {'holds' if sure else 'may hold'} {kind}, and everyone who can read the table sees them."
+        )
         if cfg.protect_with == "policy_tags":
             draft(
                 policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
@@ -705,6 +707,34 @@ def _scan_table(
         )
 
 
+def said_kind(category: str | None) -> str:
+    """A kind of personal data the way people say it, for several values: "email addresses"."""
+    known = {
+        "name": "people's names",
+        "person_name": "people's names",
+        "email": "email addresses",
+        "phone": "phone numbers",
+        "address": "addresses",
+        "geo": "locations",
+        "ssn": "social security numbers",
+        "birth_date": "birth dates",
+        "service_date": "dates of care",
+        "mrn": "medical record numbers",
+        "ip_address": "IP addresses",
+        "url": "web addresses",
+        "biometric": "biometric data",
+        "photo": "photos",
+    }
+    c = str(category or "")
+    if c in known:
+        return known[c]
+    return (
+        c.replace("_", " ").removesuffix(" id").removesuffix(" number") + " numbers"
+        if c
+        else "personal values"
+    )
+
+
 def _reason(r: str) -> str:
     kind, _, what = r.partition(":")
     return {
@@ -713,9 +743,9 @@ def _reason(r: str) -> str:
         if what == "pii=possible"
         else "Its meaning says it is personal"
         if "pii=" in what
-        else f"Its meaning says it holds {what.rpartition('=')[2].replace('_', ' ')}",
-        "name": f"Its name matches {what.replace('_', ' ')}",
-        "field": f"A field inside it matches {what.replace('_', ' ')}",
+        else f"Its meaning says it holds {said_kind(what.rpartition('=')[2])}",
+        "name": f"Its name is one used for {said_kind(what)}",
+        "field": f"The name of a field inside it is one used for {said_kind(what)}",
     }.get(kind, "Its profile was marked sensitive")
 
 

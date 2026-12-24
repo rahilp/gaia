@@ -141,7 +141,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "dq_correction":
         return Ask(
             f"Should these values in {table} be corrected like this?",
-            "They break an approved rule. This is what they should be.",
+            "They break an approved rule. Compare each loaded value with what it becomes.",
             "The corrected values show in a corrected copy of the table. The loaded table doesn't change.",
             "The values stay as they were loaded, and Gaia doesn't suggest this correction again.",
         )
