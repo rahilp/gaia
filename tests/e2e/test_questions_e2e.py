@@ -415,3 +415,20 @@ def test_what_a_model_writes_cant_put_a_link_or_a_picture_on_the_page(g, monkeyp
     at = _app(g, monkeypatch, OWNER)
     row = next(str(x.value) for x in at.markdown if "Open it" in str(x.value))
     assert "\n" not in row and row.startswith("<div")  # one block of HTML, which Markdown leaves alone
+
+
+def test_the_questions_stay_where_they_are_while_someone_answers(g, monkeypatch) -> None:
+    # a key uses mdvis, so its question comes first, until mdvis is answered
+    g.store.insert("gaia_table_keys", [{
+        "key_id": "k", "asset_id": T, "kind": "primary", "columns_json": '["mdvis"]', "status": "proposed",
+        "checks_json": "{}", "version": 1, "is_current": True,
+    }])  # fmt: skip
+    at = _app(g, monkeypatch, OWNER)
+    before = [x.split(" ", 1)[0] for x in _folds(at)]
+    assert before == ["What", "Are", "Does"]
+    _own(at, "Approve", "mdvis").click().run()
+    assert not at.exception, at.exception
+    assert [x.split(" ", 1)[0] for x in _folds(at)] == before
+    assert _folds(at)[0] == "What do 2 column names in crm.members mean?"
+    # a new visit starts with what is most urgent now
+    assert _folds(_app(g, monkeypatch, OWNER))[0].startswith("Are 2 columns")

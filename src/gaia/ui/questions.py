@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import inspect
 import zlib
+from collections.abc import Sequence
 from typing import Any
 
 import streamlit as st
@@ -340,6 +341,15 @@ def _said(key: str, text: str, decided: list[tuple[str, int]], undo: bool) -> No
     st.rerun()
 
 
+def _in_place(families: Sequence[q.Family], passed: dict[str, bool], k: str) -> list[q.Family]:
+    """The questions in the order this visit first showed them. What is asked first changes with every answer (a
+    question a key no longer waits on is less urgent), and the one someone is halfway through would jump away.
+    New ones come last, and so does one the person doesn't know: that they asked for."""
+    order: list[str] = st.session_state.setdefault(k, [])
+    order.extend(f.key for f in families if f.key not in order)
+    return sorted(families, key=lambda f: (passed[f.key], order.index(f.key)))
+
+
 def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> None:
     label = ui.md_plain(title(f)) + ("  ·  You said you don’t know" if passed else "")
     k = f"{key}_q_{zlib.crc32(f.key.encode()):08x}"
@@ -535,8 +545,9 @@ def panel(
         me = m.actor.name
         from gaia.services.questions import didnt_know
 
-        for i, f in enumerate(asked.families):
-            _family(m, f, key, i == 0, all(didnt_know(r, me) for r in f.rows))
+        passed = {f.key: all(didnt_know(r, me) for r in f.rows) for f in asked.families}
+        for i, f in enumerate(_in_place(asked.families, passed, f"{key}_order")):
+            _family(m, f, key, i == 0, passed[f.key])
         _given(m, key, in_focus)
         if asked.single:
             with st.container(key=f"prow_{key}_single"):
