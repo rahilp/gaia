@@ -625,7 +625,7 @@ def _bar(score: float | None) -> str:
     if score is None:
         return ""
     bad = " bad" if score < LOW_SCORE else ""
-    shown = f"{score:.1%}".replace(".0%", "%")
+    shown = ui._score(score).replace(".0%", "%")
     return f'<div class="bar{bad}"><i><u style="width:{score:.1%}"></u></i><b>{shown}</b></div>'
 
 
@@ -878,8 +878,12 @@ def correction_values(preview: list[dict[str, Any]]) -> None:
         hide_index=True,
     )
     notes = []
-    if any(re.fullmatch(r"9{7,}", was) for was, _ in seen):  # their digits are hidden, so many look the same
-        notes.append("Each digit of a long number shows as 9, because such a number can be personal.")
+    if any(
+        re.fullmatch(r"[9-]{4,}", was) for was, _ in seen
+    ):  # their digits are hidden, so many look the same
+        notes.append(
+            "Each digit shows as 9 here, because such a number can be personal. The real digits are kept."
+        )
     if len(preview) >= PREVIEW:
         notes.append(f"These are the {PREVIEW} values with the most rows.")
     if notes:

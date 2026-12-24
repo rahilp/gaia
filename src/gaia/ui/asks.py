@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -305,12 +306,21 @@ def waits_for(r: Mapping[str, Any]) -> str:
     return f'<div class="gaia-meta">You can read this. {e(who[:1].upper() + who[1:] if " " in who else who)} decides it.</div>'
 
 
-def asked_by_someone(r: Mapping[str, Any]) -> str:
-    """The question a colleague typed when they passed this on (D-227)."""
+_STAMPED = re.compile(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d (?P<who>[^\]]+)\] (?P<said>.*)$", re.S)
+
+
+def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
+    """The question a colleague typed when they passed this on (D-227). Not the reader's own."""
     note = str(r.get("review_note") or "").strip()
     if r.get("status") != "needs_owner" or not note:
         return ""
-    return f'<div class="gaia-ask"><b>A colleague asks: {e(note)}</b></div>'
+    last = note[i + 1 :] if (i := note.rfind("\n[")) >= 0 else note
+    who, said = "A colleague", last
+    if m := _STAMPED.match(last):
+        who, said = m["who"], m["said"]
+    if who.lower() == me.lower():
+        return ""
+    return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
 
 
 def yours(r: Mapping[str, Any]) -> str:

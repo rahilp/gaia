@@ -12,7 +12,7 @@ from typing import Any
 
 import streamlit as st
 
-from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question
+from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
 from gaia.domain.scrub import scrub_error
 from gaia.services.matching.draft import FAILED, LATER
 from gaia.ui import handoff, job_status
@@ -343,7 +343,7 @@ def _settle(m: AppModel, s: dict[str, Any], said: dict[int, str]) -> None:
     ]
     if not rules:
         what = " and ".join(rule_words(plan.rules[i]) for i in said)
-        if ui._guard(m.reject, "match_set", sid, f"It isn't the same thing just because {what}.") is None:
+        if ui._guard(m.reject, "match_set", sid, f"It isn't the same {_one(s)} just because {what}.") is None:
             return
         st.toast("Saved. Gaia matches nothing for these records.", icon=":material/check:")
         _refresh()
@@ -373,9 +373,16 @@ def _ask_doubts(m: AppModel, s: dict[str, Any], doubts: list[tuple[int, Any, boo
         if off:  # they differ in most other things, so a yes would be stopped by the check
             del words[YES]
         said[i] = st.radio(
-            f"If {rule_words(r)}, is it the same thing?".replace("$", "\\$"), list(words), index=None,
+            ui.md_plain(f"If {rule_words(r)}, is it always the same {_one(s)}?"), list(words), index=None,
             format_func=words.__getitem__, key=f"mdoubt_{sid}_{s['row']['version']}_{i}",
         )  # fmt: skip
+        if (
+            alone and total > 1 and (n := len(s["plan"].sources)) > 2
+        ):  # or it reads like a count of the things
+            meta(
+                f"A pair is two records from different tables. One {e(_one(s))} that is in all {n} tables makes "
+                f"{n * (n - 1) // 2} pairs, so there are more pairs than {e(_name(s))}."
+            )
     if all(x == UNSURE for x in said.values()):
         return True
     bar = button_row(f"mdoubts_{sid}")
@@ -383,6 +390,16 @@ def _ask_doubts(m: AppModel, s: dict[str, Any], doubts: list[tuple[int, Any, boo
         _settle(m, s, {i: str(x) for i, x in said.items()})
     _change_button(bar, sid)
     return False
+
+
+def _name(s: dict[str, Any]) -> str:
+    """What the set matches, as inside a sentence: "members"."""
+    name = str(s["row"]["name"])
+    return name[:1].lower() + name[1:] if name[1:] == name[1:].lower() else name
+
+
+def _one(s: dict[str, Any]) -> str:
+    return one_of(str(s["row"]["name"]))
 
 
 def rule_words(r: Any) -> str:
@@ -555,14 +572,14 @@ def _ask_about_rules(
             for _, r, off in asked
         )
         _brief(
-            f"{found} Gaia can't tell whether they are the same thing. {e(rest.strip())}",
+            f"{found} Gaia can't tell whether they are the same {e(_one(s))}. {e(rest.strip())}",
             f"Answer the question{'' if len(asked) == 1 else 's'} below. Your answer counts for every pair at once, now "
             "and when new records arrive.",
         )
     elif by_person and doubts:
         title("Are these the right rules?")
         _brief(
-            f"{e(by_person)} says that records that meet these rules are the same thing. Nothing else in your tables "
+            f"{e(by_person)} says that records that meet these rules are the same {e(_one(s))}. Nothing else in your tables "
             "confirms it.",
             "Do the numbers and the example below look right? If yes, approve. If no, or if you aren't sure, change the "
             "rules or reject them.",
@@ -571,7 +588,7 @@ def _ask_about_rules(
         title("Are these the right rules?")
         _brief(
             e(doubts) or "Gaia can't confirm these rules from your data alone.",
-            f"{e(str(row.get('question_for_owner') or 'Are records that meet these rules really the same thing?'))} "
+            f"{e(str(row.get('question_for_owner') or 'Are records that meet these rules really the same ' + _one(s) + '?'))} "
             "If yes, approve. If no, or if you aren't sure, change the rules or reject them.",
         )
     else:
@@ -579,11 +596,11 @@ def _ask_about_rules(
         start = (
             f"{e(by_person)} wrote the rules below."
             if by_person
-            else "Your systems don't say which of these records are the same thing, so Gaia suggests the rules below."
+            else f"Your systems don't say which of these records are the same {e(_one(s))}, so Gaia suggests the rules below."
         )
         _brief(
             f"{start} If they are wrong, different things would be counted as one.",
-            "Do records that meet these rules always mean the same thing? If yes, approve the rules. If no, or if you "
+            f"Do records that meet these rules always mean the same {e(_one(s))}? If yes, approve the rules. If no, or if you "
             "aren't sure, change or reject them.",
         )
 
@@ -708,9 +725,13 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         if others
         else []
     )
+    closed: list[str] = []
     sources: list[Any] = [*plan.sources, *(SimpleNamespace(asset=a, system="", key=[]) for a in more)]
     for i, x in enumerate(sources):
-        options[x.asset] = list(dict.fromkeys([*x.key, *m.match_columns(x.asset)]))
+        there = m.match_columns(x.asset)
+        if not there:
+            closed.append(x.asset)
+        options[x.asset] = list(dict.fromkeys([*x.key, *there]))
         a, b, c = rows.columns([1.2, 2, 0.6], vertical_alignment="bottom")
         system = a.text_input(
             ui._short(x.asset), x.system, key=f"{key}_s{i}", help="What people call the system"
@@ -718,6 +739,12 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         cols = b.multiselect("ID column", options[x.asset], x.key, key=f"{key}_k{i}", max_selections=4)
         if not c.checkbox("Leave out", key=f"{key}_x{i}"):
             new["sources"].append({"asset": x.asset, "system": system, "key": cols})
+    if closed:
+        with below:
+            meta(
+                f"Gaia can't show the columns of {mono(', '.join(ui._short(x) for x in closed))}, because it has no "
+                "access here. An admin finds the script that gives access in Settings, Grants."
+            )
     kept = {x["asset"] for x in new["sources"]}
     with common:
         st.markdown("**What they have in common**")
@@ -809,7 +836,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             at = min(int(st.session_state.get(f"mat_{sid}", 0)), len(rows) - 1)
             p = rows[at]
             pid = str(p["pair_id"])
-            title("Are these two records the same thing?")
+            title(f"Are these two records the same {_one(s)}?")
             total = int(s["checks"].get("unclear") or 0)
             most = (
                 f" Gaia shows the {len(rows):,} likeliest of {total:,}."
@@ -1046,7 +1073,7 @@ def _pair(
     if ask:
         _brief(
             _why(s, p, d["fields"]),
-            "Choose <b>Same</b> if they are one and the same thing, and Gaia matches them, or <b>Different</b> if they aren't, "
+            f"Choose <b>Same</b> if they are one and the same {e(_one(s))}, and Gaia matches them, or <b>Different</b> if they aren't, "
             "and Gaia keeps them separate.",
         )
     else:

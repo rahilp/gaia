@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, QUEUED, RUNNING, JobState
+from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -148,10 +148,10 @@ def went_wrong(m: AppModel, s: JobState) -> None:
         full = str(s.row["error"])
     else:
         st.markdown(
-            '<div class="gaia-meta">It stopped before Gaia could record why. You can start it again.</div>',
+            f'<div class="gaia-meta">{e(s.detail) if s.detail == NEVER_BEGAN else "It stopped before Gaia could record why. You can start it again."}</div>',
             unsafe_allow_html=True,
         )
-        full = s.detail
+        full = "" if s.detail == NEVER_BEGAN else s.detail
     if full:
         with st.expander("The full error"):
             st.code(ui._err(full)[-1500:], language=None, wrap_lines=True)

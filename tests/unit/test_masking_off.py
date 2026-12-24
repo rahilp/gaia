@@ -102,7 +102,7 @@ def test_only_admins_turn_masking_off(g) -> None:
     with pytest.raises(PermissionError):
         _model(g, ENGINEER).turn_masking_off("r", 1)
     assert g.store.select("gaia_audit_log", {"action": "denied:masking_off"})
-    st = _model(g, ADMIN).turn_masking_off("look at real values", 1)
+    st = _model(g, ADMIN).turn_masking_off("look at real values", 1, "Dana")
     assert st["on"] is False
     assert _model(g, ENGINEER).masking_state()["on"] is False
     _model(g, ADMIN).turn_masking_on("done")
@@ -164,6 +164,8 @@ def test_who_agreed_is_kept_and_listed_as_an_exception(g) -> None:
 
     with pytest.raises(ValueError, match="someone other than you"):
         _model(g, ADMIN).turn_masking_off("look", 1, ADMIN.name)
+    with pytest.raises(ValueError, match="someone other than you"):
+        _model(g, ADMIN).turn_masking_off("look", 1)
     _model(g, ADMIN).turn_masking_off("look at a mismatch", 1, "Dana, privacy office")
     (row,) = masking_window.windows(g.store)[:1]
     assert "Approved by Dana, privacy office" in row["reason"]

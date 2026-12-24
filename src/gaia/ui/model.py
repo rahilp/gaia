@@ -733,7 +733,7 @@ class _ValueView:
     # fields the review editor must not offer: their shown text is masked, saving it would store the masks
     locks: tuple[str, ...] = ()
     # every table the values can come from, when it isn't one: seeing them needs a role on each (D-227)
-    assets: tuple[str, ...] = ()
+    assets: tuple[str, ...] | None = None
 
 
 def _split(v: Any) -> list[str]:
@@ -900,6 +900,8 @@ READ_ACTIONS = frozenset(
         "decides",
         "wrote",
         "sees_values_as",
+        "can_pass_on",
+        "closed_schemas",
         "approved_by_gaia",
         "genie_space",
         "dq_fixes",
@@ -960,6 +962,7 @@ READ_ACTIONS = frozenset(
         "can_define_kpi",
         "can_describe",
         "can_download_values",
+        "can_download_pipeline",
         "can_edit_glossary",
         "can_edit_rules",
         "can_hand_on",
@@ -1454,6 +1457,10 @@ class AppModel:
             if not self.g.cfg.llm.models_approved:
                 add(0, "Approve the AI models", stopped + "They draft descriptions and rules.", "Settings", "Approve",
                     approve="models")  # fmt: skip
+            if closed := self.closed_schemas():
+                add(0, "Give Gaia's app access to " + _few(closed),
+                    "Gaia's jobs can read it, but its pages can't, so some of them don't work. The script is ready.",
+                    "Settings", "Open", section="scope")  # fmt: skip
             if not self.g.cfg.privacy.phi_store_acknowledged:
                 add(0, "Agree to copies of sensitive data", stopped + "They stay in Gaia's own schema.", "Settings",
                     "Agree", approve="sensitive")  # fmt: skip
@@ -1477,6 +1484,10 @@ class AppModel:
         if states.get("mapping", "off") != "off":
             self._matching_to_do(add, mine["by_type"].get("match_set", 0))
         if not self.can_run_jobs():
+            counts = states.get("quality", "off") != "off" and command.get("open_incidents")
+            if n := sum(t["problems"] for t in self.my_tables()) if counts else 0:
+                add(0, f"{_n(n, 'data quality problem')} in your tables", "Each one comes with a likely cause and what to do next.", "Quality",
+                    "Look", module="quality", step="fix")  # fmt: skip
             return out
         for mod in command["modules"]:
             step, key, screen, name = mod.get("step"), mod["key"], mod["screen"], mod["name"]
@@ -2278,6 +2289,9 @@ class AppModel:
                 )
         return views
 
+    def can_download_pipeline(self, pid: str) -> bool:
+        return self.can_download_values(self._pipeline_reads(pid))
+
     def _pipeline_reads(self, pid: str) -> tuple[str, ...]:
         """The tables a pipeline reads, whose values its code can hold."""
         rows = self.g.store.select("gaia_pipeline_sources", {"pipeline_id": pid, "is_current": True})
@@ -2313,7 +2327,9 @@ class AppModel:
         version = detail["row"].get("version")
         ver = int(version) if version is not None else None
         for v in views:
-            if not all(self.can_view_values(a) for a in v.assets or (v.asset,)):
+            if not (
+                self.can_view_values(v.asset) if v.assets is None else self.can_download_values(v.assets)
+            ):
                 v.withhold()
                 if v.locks:
                     detail["locked_fields"] = sorted({*detail.get("locked_fields", []), *v.locks})
@@ -3726,7 +3742,7 @@ class AppModel:
     def _require_values(self, assets: list[str | None], entity_type: str, entity_id: str) -> None:
         """Files that carry customer values need the data-viewer capability on every table they draw on."""
         for a in assets or [None]:
-            if not self.can_view_values(a):
+            if not (self.can_view_values(a) if assets else self.can_download_values([])):
                 raise self._deny(
                     "export_values",
                     access.VALUES_REQUIRED,
@@ -3736,8 +3752,14 @@ class AppModel:
                     entity_id=entity_id,
                 )
 
-    def can_download_values(self, assets: list[str] | None = None) -> bool:
-        return all(self.can_view_values(a) for a in (assets or [None]))  # type: ignore[list-item]
+    def can_download_values(self, assets: Collection[str] | None = None) -> bool:
+        """None: any role that sees values. Tables: a role on each. No tables where some were expected: Gaia can't
+        tell what the values come from, so only a role on everything will do (D-227)."""
+        if assets is None:
+            return self.can_view_values(None)
+        if not assets:
+            return access.can_view_values(self.review.global_roles(self.actor))
+        return all(self.can_view_values(a) for a in assets)
 
     def project_sources(self, project_id: str) -> list[str]:
         from gaia.services.mapping.project import load_project
@@ -3765,7 +3787,7 @@ class AppModel:
         )
 
     def download_pipeline_bundle(self, pid: str, env: str = "dev") -> bytes:
-        self._require_values([None], "pipeline", pid)
+        self._require_values(list(self._pipeline_reads(pid)), "pipeline", pid)
         data = self._pipeline_export(pid, env=env)
         art = items.get_current(self.g.store, "pipeline_artifact", f"{pid}:code") or {}
         pipe = (
@@ -5206,7 +5228,9 @@ class AppModel:
             "installed": self.g.store.select("gaia_install"),
             "roles": self.g.store.select("gaia_roles", order_by="role"),
             "saved": settings_svc.saved(self.g.store),
-            "waiting_grants": settings_svc.waiting_for_grants(self.g.store),
+            "waiting_grants": sorted(
+                {*settings_svc.waiting_for_grants(self.g.store), *self.closed_schemas()}
+            ),
             "deploy_only": {
                 "Gaia's own catalog": cfg.state.catalog,
                 "Gaia's own schema": cfg.state.schema_,
@@ -5537,7 +5561,31 @@ class AppModel:
         cats = {k.split(".")[0] for k in known}
         still = [w for w in settings_svc.waiting_for_grants(self.g.store) if w not in known and w not in cats]
         settings_svc.set_waiting(self.g.store, still, self.actor.name)
-        return still
+        self.g.extras.pop("closed_schemas", None)
+        return sorted({*still, *self.closed_schemas()})
+
+    def closed_schemas(self) -> list[str]:
+        """Schemas Gaia's jobs have found tables in, but this app can't see (D-226). The jobs may run as someone
+        with more access than the app has, and then nothing else says that the app lacks it. Asked again after
+        ten minutes, or by Try again."""
+        scope = self.g.cfg.scope
+        found = {
+            ".".join(a.lower().split(".")[:2])
+            for r in self.g.store.select("gaia_assets", {"in_scope": True})
+            if scope.matches(a := str(r["asset_id"]))
+        }
+        key = (tuple(scope.include), tuple(scope.exclude), tuple(sorted(found)))
+        held: Any = self.g.extras.get("closed_schemas")
+        if held and held[0] == key and time.monotonic() - held[1] < 600:
+            return list(held[2])
+        try:
+            seen = {f"{a.catalog}.{a.schema_}".lower() for a in self.g.collector.list_assets(scope)}
+        except Exception as e:  # not knowing isn't the same as no access
+            log.info("couldn't list what the app can read: %s", scrub_error(e, 200))
+            return []
+        closed = sorted(found - seen)
+        self.g.extras["closed_schemas"] = (key, time.monotonic(), closed)
+        return closed
 
     def job_principal(self) -> str:
         """Who Gaia's jobs run as: GAIA_JOB_PRINCIPAL if set, else the publish job's run_as (D-113)."""
@@ -6145,7 +6193,7 @@ class AppModel:
     def acknowledge_finding(self, finding_id: str, reason: str) -> dict[str, Any]:
         """Accept an open audit finding with a reason. Gaia checks again first; it's never accepted blind."""
         from gaia.jobs.core import audit_checks
-        from gaia.services import audit_chain
+        from gaia.services import audit_chain, audit_view
 
         self._admin("audit_ack")
         if not reason.strip():
@@ -6163,7 +6211,9 @@ class AppModel:
             run_timeout=timedelta(hours=a.run_timeout_hours),
             reconcile_since=a.reconcile_since,
         )
-        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject}
+        # counted again: another admin may have accepted one meanwhile, and one acceptance can cover two rows
+        left = len(audit_view.integrity(self.g.store, self.g).get("open_findings") or [])
+        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject, "left": left}
 
     def archive_manifests(self) -> dict[str, Any]:
         """The archive's manifests, newest first, or why the app can't read it."""
@@ -6513,7 +6563,8 @@ class AppModel:
             raise self._deny(
                 "masking_off", "admin", "only admins turn masking off", "settings", "privacy.mask_pii"
             )
-        if approved_by.strip().lower() == self.actor.name.lower():
+        who, me = approved_by.strip().lower(), self.actor.name.lower()
+        if not who or who in (me, me.split("@")[0]):
             raise ValueError("Name the person who agreed. It has to be someone other than you.")
         st = masking_window.turn_off(self.g, self.actor, reason=reason, hours=hours, approved_by=approved_by)
         masking_window.refresh(self.g, force=True)
@@ -6634,6 +6685,14 @@ class AppModel:
                 )
                 moved += 1
         return moved
+
+    def can_pass_on(self, item_type: str, row: Row) -> bool:
+        """Whether this person may ask someone else to decide it."""
+        if self.read_only():
+            return False
+        if row.get("status") == "needs_owner":
+            return self.can_run_jobs() or self.review.may(self.actor, row, item_type, "approve")
+        return self.review.may(self.actor, row, item_type, "send_to_owner")
 
     def reassign(self, item_type: str, item_id: str, to: str) -> Row:
         if not to.strip():

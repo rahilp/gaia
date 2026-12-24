@@ -54,6 +54,18 @@ _ERROR_TAIL = re.compile(
     re.S,
 )
 
+_REFUSED = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES")
+
+
+def no_access(e: BaseException | str | None) -> str | None:
+    """What to do when Databricks refuses a read, instead of its own text. None for any other error (D-226)."""
+    if not _REFUSED.search(str(e or "")):
+        return None
+    return (
+        "Gaia has no access to a table or schema this needs. An admin finds the script that gives access in "
+        "Settings, Grants. Then try again."
+    )
+
 
 def plain_error(e: BaseException | str | None) -> str:
     """``scrub_error`` for people: a pydantic error reads as what is wrong with each field, without the model's

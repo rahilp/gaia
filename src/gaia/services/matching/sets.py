@@ -14,7 +14,7 @@ from gaia.domain.review import Actor
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
-from gaia.services.matching.check import Measured, NotMatchable, Pair, matcher, measure
+from gaia.services.matching.check import Measured, NotMatchable, Pair, Unreadable, matcher, measure
 from gaia.services.review import ReviewService
 
 ITEM = "match_set"
@@ -214,6 +214,8 @@ def save_plan(
         raise ValueError(found[0])
     try:
         matcher(g, set_id, plan)
+    except Unreadable:  # only the app can't: the job that counts the rules checks every column again (D-226)
+        pass
     except NotMatchable as e:
         raise ValueError(str(e)) from e
     to = (target or str(row.get("target_object") or "")).strip()

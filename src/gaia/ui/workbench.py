@@ -63,6 +63,8 @@ def describe(r: dict[str, Any]) -> dict[str, Any]:
 
 def _tag(r: dict[str, Any]) -> str:
     """The one flag a row carries."""
+    if question(str(r["item_type"]), r) or asks_if_personal(str(r["item_type"]), r):
+        return '<span class="gaia-chip mid">Needs your answer</span>'
     if r["item_type"] == "dq_rule":
         word, cls = {"error": ("Error", "lo"), "warn": ("Warning", "mid")}.get(
             str(r.get("severity")), ("Note", "")
@@ -247,7 +249,10 @@ def _draw_list_and_side(
         cur = _current(here, key)
         if not here:
             with st.container(key=f"prow_{key}_none"):
-                st.markdown("Nothing matches. Clear the filter to see the rest.")
+                st.markdown(
+                    ("No other draft matches." if closer else "Nothing matches.")
+                    + " Clear the filter to see the rest."
+                )
         else:
             _rows(here, cur, key)
             _foot(n, page, pages, len(here), key)
@@ -344,14 +349,17 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         unsafe_allow_html=True,
     )
     may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
+    if asked := asks.asked_by_someone(r, m.actor.name):
+        st.markdown(asked, unsafe_allow_html=True)
     if ask := asks.ask_for(t, r, question(t, r)):
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     here = may and t in INLINE_APPROVE
     text = d["text"]
     if text is not None and here:
-        text = st.text_area(
-            "Description", text, key=f"{key}_text_{t}_{iid}_{r['version']}", height=112, max_chars=1000
-        )
+        field = f"{key}_text_{t}_{iid}_{r['version']}"
+        typed = st.session_state.setdefault("_typed", {})  # kept while another draft is open (D-227)
+        text = st.text_area("Description", typed.get(field, text), key=field, height=112, max_chars=1000)
+        typed[field] = text
     elif text or d["body"]:
         label = "Description" if text else "What must be true" if t == "dq_rule" else "What Gaia drafted"
         st.markdown(
@@ -397,12 +405,17 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             type="tertiary" if inline else "primary",
         ):
             ui._open_item(t, iid)
-        if not m.read_only() and t in (
-            "column_meaning",
-            "table_meaning",
-            "table_description",
-            "dq_rule",
-            "mapping",
+        if (
+            not m.read_only()
+            and t
+            in (
+                "column_meaning",
+                "table_meaning",
+                "table_description",
+                "dq_rule",
+                "mapping",
+            )
+            and m.can_pass_on(t, r)
         ):
             with st.popover("Ask someone else", type="tertiary"):
                 _ask(m, r, d, key, at)

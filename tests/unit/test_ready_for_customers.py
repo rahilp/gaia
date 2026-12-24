@@ -93,12 +93,41 @@ def test_the_log_is_never_called_intact_when_nothing_is_sealed() -> None:
     assert st
     ok = {"passed": True, "at": "2026-01-02T10:00:00+00:00"}
     none = AppTest.from_function(
-        page, kwargs={"last": {**ok, "rows_checked": 0, "unsealed_rows": 9}, "seals": {}}
+        page, kwargs={"last": {**ok, "rows_checked": 9, "unsealed_rows": 9}, "seals": {}}
     )
     said = none.run().markdown[0].value
     assert "No entry is sealed yet" in said and "intact" not in said
     some = AppTest.from_function(
-        page, kwargs={"last": {**ok, "rows_checked": 5, "unsealed_rows": 9}, "seals": {}}
+        page, kwargs={"last": {**ok, "rows_checked": 14, "unsealed_rows": 9}, "seals": {}}
     )
     said = some.run().markdown[0].value
     assert "Every sealed entry matches its seal" in said and "9 newer entries" in said
+
+
+def test_the_deployed_app_sends_no_usage_to_streamlit() -> None:
+    import tomllib
+
+    from gaia.ui.theme import config_toml
+
+    assert tomllib.loads(config_toml())["browser"]["gatherUsageStats"] is False
+
+
+def test_a_score_is_never_rounded_up_to_perfect() -> None:
+    from gaia.ui.screens import _score
+
+    assert [_score(x) for x in (1.0, 0.99999, 0.9995, 0.29, 0.0)] == [
+        "100.0%",
+        "99.9%",
+        "99.9%",
+        "29.0%",
+        "0.0%",
+    ]
+
+
+def test_a_colleagues_question_is_shown_to_the_one_who_is_asked() -> None:
+    from gaia.ui.asks import asked_by_someone
+
+    r = {"status": "needs_owner", "review_note": "old\n[2026-01-02 10:00 eng@x] Is this\nthe home ZIP?"}
+    assert "eng@x asks: Is this\nthe home ZIP?" in asked_by_someone(r, "owner@x")
+    assert asked_by_someone(r, "ENG@x") == "" and asked_by_someone({**r, "status": "proposed"}) == ""
+    assert "A colleague asks: Which one?" in asked_by_someone({**r, "review_note": "Which one?"}, "owner@x")

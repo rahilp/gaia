@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.config import is_group
+from gaia.services import items, job_state
 from gaia.ui import asks, connect, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
@@ -41,6 +42,9 @@ KINDS = {
     "person_name": ("Name", "string"),
     "ssn": ("Social security number", "string"),
 }
+
+
+LATE = dt.timedelta(minutes=20)  # an approved release that hasn't moved by then can be started again
 
 
 def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
@@ -1071,7 +1075,12 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if late and _here(d, "prod"):
         text("Production still runs on the old schedule. Release it again to use the new one.")
     if asked:
-        meta("Approved. Gaia is carrying it out, which takes a few minutes.")
+        going = job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
+        if going or items.now() - (job_state.when(asked["requested_at"]) or items.now()) < LATE:
+            meta("Approved. Gaia is carrying it out, which takes a few minutes.")
+        else:
+            text("This was approved, but nothing has happened since. Start it again.")
+            ui._pipe_job(m, "gaia-pipe-act", "Carry it out now", pid)
         return
     if pr:
         st.link_button("Open the pull request", str(pr["pr_url"]), icon=":material/open_in_new:")

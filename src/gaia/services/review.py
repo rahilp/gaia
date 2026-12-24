@@ -200,6 +200,14 @@ NEEDS = {
 }
 
 
+def _refs(raw: Any) -> set[str]:
+    try:
+        got = items.loads(raw, []) if isinstance(raw, str) else raw
+    except ValueError:  # typed text that isn't a list
+        got = None if raw is None else [raw]
+    return {str(x).strip().lower() for x in (got if isinstance(got, list | tuple) else [got]) if x}
+
+
 class ReviewService:
     def __init__(
         self,
@@ -283,10 +291,20 @@ class ReviewService:
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
-        sql = str(edits.get("transform_expr") or "").strip()
-        if item_type != "mapping" or self.mapping_edit is None or not sql or sql == row.get("transform_expr"):
+        if item_type != "mapping" or self.mapping_edit is None:
             return edits
-        return {**edits, **self.mapping_edit({**row, **edits}, sql)}
+        was = str(row.get("transform_expr") or "")
+        sql = str(edits.get("transform_expr") or was).strip()
+        refs = edits.get("source_refs_json")
+        moved = refs is not None and _refs(refs) != _refs(row.get("source_refs_json"))
+        if not sql or (sql == was and not moved):
+            return edits
+        out = self.mapping_edit({**row, **edits}, sql)
+        if moved and _refs(refs) != _refs(out["source_refs_json"]):
+            raise ValueError(
+                "The source columns come from the SQL, and it reads other ones. Change the SQL to read another column."
+            )
+        return {**edits, **out}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -988,7 +1006,9 @@ class ReviewService:
             raise ValueError("Access changes stay with the security role.")
         t = ITEM_TYPES[item_type]
         roles = self.roles_for(actor, row.get(t.asset_sql) if t.asset_sql in row else None)
-        if not roles & {Role.ADMIN, Role.ENGINEER}:
+        # an owner who may decide it can pass it to another owner (D-227): being asked gives nobody a role
+        passes = role == Role.OWNER and self._roles_ok(actor, row, item_type, "approve")[0]
+        if not roles & {Role.ADMIN, Role.ENGINEER} and not passes:
             raise self._deny(
                 actor,
                 "reassign",

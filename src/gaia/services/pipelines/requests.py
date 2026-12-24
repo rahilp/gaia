@@ -218,6 +218,8 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     pid = str(r["pipeline_id"])
     kind = str(r["kind"])
     if kind == "promote":
+        if left := undecided(g, pid):  # it may have been reopened since the request, or asked before D-227
+            raise release.ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
         return out.pr_url or "; ".join(out.messages) or out.action
     if kind == "connect":

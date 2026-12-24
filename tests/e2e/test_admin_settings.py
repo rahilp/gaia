@@ -8,6 +8,7 @@ import json
 import pytest
 
 from gaia.domain import Actor
+from gaia.domain.assets import AssetRef
 from gaia.domain.config import with_overrides
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_setup
@@ -104,7 +105,7 @@ def test_no_secret_value_is_ever_stored(g, admin, monkeypatch) -> None:
     assert svc.resolve_secret(g.runtime, g.cfg.databricks.notify_webhook) == "https://hooks.example/real"
 
 
-def test_scope_preview_grants_and_waiting(g, admin) -> None:
+def test_scope_preview_grants_and_waiting(g, admin, monkeypatch) -> None:
     before = list(g.cfg.scope.include)
     p = admin.scope_preview([*before, "newcat.sales.*"], ["gaia_demo.crm.*"])
     assert p["needs_grants"] == ["newcat.sales"] and p["new_patterns"] == ["newcat.sales.*"]
@@ -115,6 +116,11 @@ def test_scope_preview_grants_and_waiting(g, admin) -> None:
     assert admin.settings()["waiting_grants"] == ["newcat.sales"]
     assert admin.check_scope_grants() == ["newcat.sales"]  # still nothing discovered there
     g.store.insert("gaia_assets", [{"asset_id": "newcat.sales.orders", "in_scope": True}])
+    assert admin.check_scope_grants() == ["newcat.sales"]  # the job reads it now, the app still can't (D-226)
+    listed = g.collector.list_assets
+    monkeypatch.setattr(
+        g.collector, "list_assets", lambda s: [*listed(s), AssetRef.parse("newcat.sales.orders")]
+    )
     assert admin.check_scope_grants() == []
     assert "GRANT" in admin.grant_script()
 

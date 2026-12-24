@@ -207,3 +207,22 @@ def test_zip_blank_injection_opens_one_incident(qg) -> None:
     assert len(qg.store.select("gaia_llm_calls", explained)) == 1
     job_run(qg)
     assert job_monitor(qg).incidents == 0
+
+
+def test_failing_rows_say_which_rows_they_are(qg) -> None:
+    """The table's own key comes first, so someone can find the row again (D-227)."""
+    from gaia.domain.assets import AssetRef
+    from gaia.domain.contracts import RuleSpec
+    from gaia.services.quality.executor import RuleToRun, evaluate_asset
+
+    asset = "gaia_demo.crm.mbr_addr"
+    qg.store.delete("gaia_table_keys", {"asset_id": asset, "kind": "primary"})
+    qg.store.insert(
+        "gaia_table_keys",
+        [{"key_id": f"{asset}#pk", "asset_id": asset, "kind": "primary", "columns_json": '["mbr_id"]',
+          "status": "approved", "version": 1, "is_current": True}],
+    )  # fmt: skip
+    spec = RuleSpec(id="r1", type="not_null", column="ZIP5", severity="error")
+    res = evaluate_asset(qg, AssetRef.parse(asset), [RuleToRun("r1", 1, spec)], with_stats=False)
+    (one,) = res.results
+    assert one.samples and list(one.samples[0]) == ["MBR_ID", "ZIP5"], one.samples

@@ -986,6 +986,8 @@ def _run_app(args: argparse.Namespace) -> int:
         spec.origin,
         "--server.port",
         args.port,
+        "--browser.gatherUsageStats",  # nothing about a customer's use goes to Streamlit (D-227)
+        "false",
     ]
     return subprocess.call(cmd, env=env)
 

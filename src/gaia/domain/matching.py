@@ -54,6 +54,27 @@ def doubt_question(label: str, off: bool) -> str:
     return f"Do these systems use the same {label} for the same thing? The records that share it {why}."
 
 
+def one_of(name: str) -> str:
+    """One of the things a set matches, for a question about two records: "store locations" -> "store location".
+    A name it can't shorten stays as it is."""
+    words = name.split()
+    if not words:
+        return "thing"
+    if words[0][1:] == words[0][1:].lower():  # "Parts", not "SKUs"
+        words[0] = words[0].lower()
+    last = words[-1]
+    low = last.lower()
+    if low == "people":
+        last = "person"
+    elif low.endswith("ies") and len(low) > 4:
+        last = last[:-3] + "y"
+    elif low.endswith(("sses", "xes", "ches", "shes")):
+        last = last[:-2]
+    elif low.endswith("s") and not low.endswith(("ss", "us", "is")):
+        last = last[:-1]
+    return " ".join([*words[:-1], last])
+
+
 class MatchPlan(BaseModel):
     """What is approved: exactly this is what the table is built from (``plan_hash``)."""
 

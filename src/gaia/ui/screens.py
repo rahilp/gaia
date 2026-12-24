@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import html
 import json
+import math
 import re
 import time
 from collections import Counter
@@ -26,7 +27,7 @@ from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.review import Actor
-from gaia.domain.scrub import plain_error
+from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
@@ -436,6 +437,11 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
     except (ValueError, KeyError) as e:
         st.error(_err(e))
         return None
+    except Exception as e:  # the app may read less than Gaia's jobs do
+        if not (why := no_access(e)):
+            raise
+        st.error(why)
+        return None
     st.success(_said(out) if _said else "Done.")
     return out
 
@@ -598,6 +604,8 @@ def _home(m: AppModel, started: list[str]) -> None:
     todo = [t for t in m.needs_you(c) if not _pages() or t["screen"] in _pages()]
     if not todo and c["columns_approved"] and not started and not c["running"]:
         _caught_up(m, c)
+        if not m.can_run_jobs() and Role.OWNER in m.roles() and (own := m.my_tables()):
+            _your_tables(own)
         return
     if not c["assets_in_scope"]:  # an admin is still setting up: no zeros and no empty lists meanwhile
         _home_head(todo, c, started)
@@ -680,7 +688,7 @@ def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
         intent_panel(m)
     cells = [("Meanings approved", f"{c['columns_approved']:,}", f"of {c['columns']:,} columns")]
     if c.get("health") is not None:
-        cells.append(("Data quality", f"{100 * c['health']:.1f}%", "last run"))
+        cells.append(("Data quality", _score(c["health"]), "last run"))
     if "semantics" in m.installed():
         cells.append(("KPIs published", f"{m.item_counts('kpi')['published']:,}", "in the catalog"))
     with contextlib.suppress(Exception):  # when a job runs is never worth breaking Home
@@ -707,6 +715,11 @@ def _strip(cells: list[tuple[str, str, str]]) -> str:
 OWNER_TABLES = 6
 
 
+def _score(x: float) -> str:
+    """A share of rows as a percentage. Cut, not rounded: 100% means that nothing failed (D-227)."""
+    return f"{math.floor(1000 * float(x) + 1e-9) / 10:.1f}%"
+
+
 def _your_tables(tables: list[dict[str, Any]]) -> None:
     """A business owner's own tables: how good the data is, and how much of the table is described."""
 
@@ -715,7 +728,7 @@ def _your_tables(tables: list[dict[str, Any]]) -> None:
         side = (
             f'<span class="bad">{n} problem{"" if n == 1 else "s"}</span>'
             if n
-            else f"<span>{100 * t['score']:.1f}% quality</span>"
+            else f"<span>{_score(t['score'])} quality</span>"
             if t["score"] is not None
             else "<span></span>"
         )
@@ -727,10 +740,19 @@ def _your_tables(tables: list[dict[str, Any]]) -> None:
         )
 
     more = len(tables) - OWNER_TABLES
+    total = sum(t["columns"] for t in tables)
+    left = total - sum(
+        t["approved"] for t in tables
+    )  # or "all caught up" would sound like all is done (D-227)
     st.html(
         '<div class="stand own"><div class="panel-title">Your tables</div>'
         + "".join(one(t) for t in tables[:OWNER_TABLES])
         + (f'<div class="gaia-meta">and {more} more in Tables</div>' if more > 0 else "")
+        + (
+            f'<div class="gaia-meta">{left:,} of {total:,} columns still wait for approval. Engineers approve them, and ask you about the ones they or Gaia can\'t settle.</div>'
+            if left
+            else ""
+        )
         + "</div>"
     )
 
@@ -2283,7 +2305,7 @@ def _decide(
                     else "Ask a Gaia admin to add a business domain for it."
                 )
             )
-    if asked := asks.asked_by_someone(row):
+    if asked := asks.asked_by_someone(row, m.actor.name):
         st.markdown(asked, unsafe_allow_html=True)
     if said := PERSONAL.get(str(row.get("pii") or "")):
         st.markdown(
@@ -2394,13 +2416,21 @@ def _ask_someone(
         if pick == "Someone else…":
             pick = st.text_input("Databricks user or group", key="owner_other")
         if row["status"] == "needs_owner":
-            if st.button("Reassign", type="primary") and pick:
-                _guard(m.reassign, item_type, item_id, pick)
+            if (
+                st.button("Reassign", type="primary")
+                and pick
+                and _guard(m.reassign, item_type, item_id, pick) is not None
+            ):
                 _run().clear()
+                st.toast(f"{pick} decides it now.")
                 st.rerun()
-        elif st.button("Send to the owner", type="primary") and pick:
-            _guard(m.send_to_owner, item_type, item_id, pick, note or None)
+        elif (
+            st.button("Send to the owner", type="primary")
+            and pick
+            and _guard(m.send_to_owner, item_type, item_id, pick, note or None) is not None
+        ):
             _run().clear()
+            st.toast(f"Sent to {pick}.")
             st.rerun()
         q = st.text_input("Question for the owner", key="question")
         if st.button("Add question") and q:
@@ -2464,8 +2494,8 @@ def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
             icon=":material/download:",
             key=f"pzip_{key}",
             disabled_reason=None
-            if m.can_download_values()
-            else "The bundle can hold code values: it needs the data_viewer, engineer, owner or admin role.",
+            if m.can_download_pipeline(pid)
+            else "The bundle can hold values from the tables it reads: it needs the data viewer, engineer, owner or admin role on each of them.",
         )
 
 
@@ -2934,28 +2964,38 @@ def _description_panel(m: AppModel, aid: str) -> None:
             )
         if not d["can_edit"]:
             return
+        decides = (
+            row is None
+            or status in ("rejected", "retired")
+            or m.review.may(m.actor, row, "table_description", "approve")
+        )
+        if not decides and row is not None and waiting:
+            st.markdown(asks.waits_for(row), unsafe_allow_html=True)
         bar = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"descact_{aid}")
-        accept = waiting and bar.button(
-            "Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}"
+        accept = (
+            decides
+            and waiting
+            and bar.button("Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}")
         )
         if accept and _guard(m.approve, "table_description", aid) is not None:
             st.toast("Description approved.")
             st.rerun()
         has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
-        with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
-            text = st.text_area(
-                "Description",
-                str(row.get("description") or "") if has_text and row else "",
-                key=f"desc_text_{aid}",
-                height=120,
-                max_chars=1000,
-                help="One to three sentences: what one row is, its keys, the source system and any caveat.",
-            )
-            save = st.button("Save and approve", type="primary", key=f"desc_save_{aid}")
-            if save and _guard(m.write_description, aid, text) is not None:
-                st.toast("Description saved.")
-                st.rerun()
-        if waiting:
+        if decides:
+            with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
+                text = st.text_area(
+                    "Description",
+                    str(row.get("description") or "") if has_text and row else "",
+                    key=f"desc_text_{aid}",
+                    height=120,
+                    max_chars=1000,
+                    help="One to three sentences: what one row is, its keys, the source system and any caveat.",
+                )
+                save = st.button("Save and approve", type="primary", key=f"desc_save_{aid}")
+                if save and _guard(m.write_description, aid, text) is not None:
+                    st.toast("Description saved.")
+                    st.rerun()
+        if decides and waiting:
             with bar.popover("Dismiss", icon=":material/close:"):
                 reason = st.text_input("Why (required)", key=f"desc_why_{aid}")
                 if (
@@ -3711,7 +3751,13 @@ def _sure_banner(
             act.button("Hide them" if show else "Look at them first", key=f"{key}_look", on_click=look)
         if act.button(
             (f"Approve all {n:,}" if n > 1 else "Approve it")
-            + (f" {within[1]}" if within is not None else " in focus" if in_focus is not None else ""),
+            + (
+                ("" if n == 1 else f" {within[1]}")
+                if within is not None
+                else " in focus"
+                if in_focus is not None
+                else ""
+            ),
             key=f"{key}_bulk",
             type="primary",
             disabled=desk.going(m, f"approve_{key}"),
@@ -4271,7 +4317,7 @@ def mapping_workbench() -> None:
     if projects:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
-            ss["map_project"] = projects[0]["project_id"]
+            ss["map_project"] = ss["map_last"] if ss.get("map_last") in names else projects[0]["project_id"]
         pid = head.selectbox(
             "Project",
             list(names),
@@ -4280,6 +4326,7 @@ def mapping_workbench() -> None:
             width=280,
             label_visibility="collapsed",
         )
+        ss["map_last"] = pid
         _crumb(names[pid])
     if ss.pop("np_not_deployed", False):
         st.warning(
@@ -5072,6 +5119,11 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
         )
         if st.button("Try again", key="scope_try"):
             still = _guard(m.check_scope_grants)
+            if still and set(still) <= set(
+                m.closed_schemas()
+            ):  # found already: only the app's access is missing
+                st.toast("Gaia still can't read them. Has the script been run?", icon=":material/lock:")
+                return
             if still:  # only reading them shows whether the script has been run
                 _start(m, "gaia-core-discover", "Look for the tables")
                 return
@@ -5146,6 +5198,11 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             "gaia_scope_grants.sql",
             "text/plain",
             key="scope_grants_dl",
+        )
+    elif whole := [x for x in p["new_patterns"] if x.count(".") < 2 or x.split(".")[1] == "*"]:
+        st.caption(
+            f"{', '.join(whole)} takes in every schema, also ones Gaia has no access to. Home says so once Gaia has "
+            "looked."
         )
     return p, st.text_input(
         "Why this change (optional)", key="note_scope", placeholder="Goes in the audit log"
@@ -5422,7 +5479,8 @@ def pipelines_screen() -> None:
         if (nxt := st.session_state.pop("pipe_next", None)) in names:
             st.session_state["pipe_pick"] = nxt
         if st.session_state.get("pipe_pick") not in names:
-            st.session_state["pipe_pick"] = pls[0]["pipeline_id"]
+            last = st.session_state.get("pipe_last")
+            st.session_state["pipe_pick"] = last if last in names else pls[0]["pipeline_id"]
         pid = head.selectbox(
             "Pipeline",
             list(names),
@@ -5431,6 +5489,7 @@ def pipelines_screen() -> None:
             width=280,
             label_visibility="collapsed",
         )
+        st.session_state["pipe_last"] = pid
     d = m.pipeline(pid) if pid else None
     _wizard(
         "pipelines",

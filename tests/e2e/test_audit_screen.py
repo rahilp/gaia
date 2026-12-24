@@ -149,6 +149,84 @@ def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path
     assert app_env.store.select("gaia_audit_log", {"action": "acknowledge"})
 
 
+def _broken_archive_rows(g: Any) -> None:
+    """Two archive rows saved without their file, as an old save bug left them (D-225)."""
+    from datetime import timedelta
+
+    from gaia.domain import evidence
+
+    for t in ("gaia_profile_history", "gaia_kpi_observation_history"):
+        row = {"archive_id": f"a-{t}", "archived_at": items.now() - timedelta(days=1), "table_name": t}
+        row |= {"batch_id": "b", "row_count": 3, "file_path": f"/x/{t}", "status": "done", "actor": "x"}
+        row = evidence.stamp(g.store, "gaia_archive_log", row)
+        g.store.insert("gaia_archive_log", [{k: v for k, v in row.items() if k != "file_path"}])
+
+
+def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(app_env, monkeypatch) -> None:
+    from gaia.jobs.core import job_audit_verify
+    from gaia.services.audit_chain import AuditVerifyFailed
+    from gaia.ui import screens
+
+    def says(at: Any) -> str:
+        return " ".join(x.value for x in at.markdown)
+
+    def started() -> list[Any]:
+        return [x for x in screens._gaia().runtime.triggered if x[0] == "gaia-core-audit-verify"]
+
+    _broken_archive_rows(app_env)
+    with pytest.raises(AuditVerifyFailed):
+        job_audit_verify(app_env)
+    at = _integrity(app_env.admin_principal())
+    names = at.selectbox(key="ack_pick").options
+    assert len(set(names)) == 2 and all("the archive of gaia_" in n for n in names), names
+    at.text_area(key="ack_reason").input("Known save bug").run()
+    at.button(key="ack_go").click().run()
+    assert not at.exception, at.exception
+    assert at.selectbox(key="ack_pick").options == names[1:]  # the first is gone without another check
+    assert [t.value for t in at.toast] == ["Accepted. 1 left to look at."] and not started()
+    assert "found 2 problems" in says(at) and "1 is accepted since" in says(at)
+
+    assert at.text_area(key="ack_reason").value == "" and at.button(key="ack_go").disabled
+    at.text_area(key="ack_reason").input("The same bug").run()
+    at.button(key="ack_go").click().run()
+    assert not at.exception, at.exception
+    assert len(started()) == 1  # nobody has to press Check the log now
+    assert "Gaia is checking the whole log now" in at.toast[0].value
+    assert "All are accepted now. Once the next check passes, Gaia seals what is due." in says(at)
+    assert "The log matches its seals" not in says(at) and "The log is intact" not in says(at)
+    assert not [b for b in at.button if b.key == "ack_go"]
+    assert len(app_env.store.select("gaia_audit_log", {"action": "acknowledge"})) == 2
+
+    job_audit_verify(app_env)  # passes now, and seals
+    (seal,) = app_env.store.select("gaia_audit_seals")
+    at = _integrity(app_env.admin_principal())
+    assert "apart from 2 accepted findings" in says(at)
+    assert seal["seal_hash"][:12] in says(at)  # the seal this check wrote, not the one it began from
+
+
+def test_when_the_check_cant_start_the_page_says_what_to_press(app_env, monkeypatch) -> None:
+    from gaia.jobs.core import job_audit_verify
+    from gaia.services.audit_chain import AuditVerifyFailed
+    from gaia.ui.model import AppModel
+
+    _broken_archive_rows(app_env)
+    with pytest.raises(AuditVerifyFailed):
+        job_audit_verify(app_env)
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise ValueError("no jobs here")
+
+    monkeypatch.setattr(AppModel, "start_job", refuse)
+    at = _integrity(app_env.admin_principal())
+    at.text_area(key="ack_reason").input("Known save bug").run()
+    at.button(key="ack_go").click().run()
+    at.text_area(key="ack_reason").input("The same bug").run()
+    at.button(key="ack_go").click().run()
+    assert not at.exception, at.exception
+    assert at.toast[0].value == "Accepted. Press Check the log now to check the whole log again."
+    assert len(app_env.store.select("gaia_audit_log", {"action": "acknowledge"})) == 2
+
+
 def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> None:
     from gaia.jobs.core import job_audit_archive, job_audit_verify
 

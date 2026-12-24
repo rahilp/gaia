@@ -132,3 +132,32 @@ def test_a_group_undone_keeps_nothing_of_the_try(admin: Any) -> None:
         ReviewService(Warehouse(admin, broken=True)).bulk_approve("column_meaning", [iid], ADMIN)
     row = items.get_current(admin, "column_meaning", iid)
     assert row["status"] == "proposed" and not row["reviewer"] and not row["review_note"]
+
+
+def test_deciding_twice_from_two_windows_keeps_the_first(admin: Any) -> None:
+    iid = _meaning(admin, "TWICE")
+    first = ReviewService(Warehouse(admin))
+    second = ReviewService(Warehouse(admin))
+    stale = second.get("column_meaning", iid)
+    first.approve("column_meaning", iid, ADMIN)
+    with pytest.raises(items.ChangedMeanwhile):
+        items.set_status(
+            Warehouse(admin), "column_meaning", stale, items.Status.APPROVED, actor=ADMIN.name,
+            extra={"reviewer": ADMIN.name, "reviewed_at": items.now()},
+        )  # fmt: skip
+    assert items.get_current(admin, "column_meaning", iid)["status"] == "approved"
+
+
+def test_a_store_that_cannot_count_is_asked_again(admin: Any) -> None:
+    class Mute(Interrupted):
+        def __getattr__(self, name: str) -> Any:
+            got = super().__getattr__(name)
+            return (lambda *a: (got(*a), -1)[1]) if name == "update" else got
+
+    iid = _meaning(admin, "MUTE")
+    with pytest.raises(items.ChangedMeanwhile):
+        ReviewService(Mute(admin, iid)).approve("column_meaning", iid, ADMIN)
+    assert items.get_current(admin, "column_meaning", iid)["status"] == "rejected"
+    ok = _meaning(admin, "MUTE2")
+    ReviewService(Mute(admin, "")).approve("column_meaning", ok, ADMIN)
+    assert items.get_current(admin, "column_meaning", ok)["status"] == "approved"

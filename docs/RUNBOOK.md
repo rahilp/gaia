@@ -11,7 +11,7 @@ removing the bundles entirely.
 | Job | When | If it fails |
 |---|---|---|
 | `gaia-core-setup` | Install and upgrade | Safe to re-run; migrations are additive and tracked per module in `gaia_install`. |
-| `gaia-core-discover` | Daily / on demand | Check the scope in Settings → Tables and the job principal's `USE`/`SELECT` grants (Settings → Grants). |
+| `gaia-core-discover` | Daily / on demand | Check the scope in Settings → Tables and the job principal's `USE`/`SELECT` grants (Settings → Grants). The review app reads tables as its own service principal: when it lacks access to a schema the job found, Home and Settings → Tables say so, with the script to run (D-226). |
 | `gaia-core-profile` | After discover | Per-table errors are in `gaia_runs.stats_json.errors`; other tables continue. |
 | `gaia-core-infer-meanings` | After profile | Columns the model couldn't answer are `ai_failed`; columns past the token budget are `pending_ai`. Both are retried on the next run. It then drafts one description per table that has none (`descriptions_drafted`, `description_calls` in the run stats); a table the model didn't answer is drafted on the next run. |
 | `gaia-core-publish` | On approval and every 15 minutes | Failed writes keep the item `approved` with `publish_error` and retry next sweep. Approved table descriptions are written with `COMMENT ON TABLE` (needs `MODIFY` or ownership; the grant script gives `MODIFY` on in-scope schemas). A table whose comment someone else wrote keeps it: the description stays `approved` with a "kept the existing comment" `publish_error` and `kept_existing` in the stats, unless `descriptions.overwrite_existing` is on. Every write is in `gaia_audit_log` (`entity_type = table_description`) with the comment before and after. After publishing, the same run starts any drafting step whose inputs are ready and runs failed drafting or checking jobs again (D-181, D-182), recorded as `gaia-core-autopilot` in `gaia_runs` only when it did something, with `auto_start`, `auto_retry` and `auto_gave_up` rows in `gaia_audit_log`. Pausing this job stops that too; the app then does it when an engineer or admin opens Home. Settings → Schedules turns it off. |
@@ -87,8 +87,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   history, table properties and archives (D-103, D-104); `gaia audit-seal` seals without checking (expert use). Keep the latest seal hash from the job output
   or webhook. For an outside copy GAIA checks itself, set `audit.anchor_path` to a file in an admin-owned volume
   that GAIA's job can append to (the first seal writes the whole chain).
-- **Findings.** Only an admin can accept one: Audit → Is the log intact? → **Accept…**, with a reason. Gaia checks again
-  first; a finding that doesn't show up again isn't accepted.
+- **Findings.** Only an admin can accept one: Audit → Is the log intact? → **Accept a finding**, with a reason. Gaia
+  looks for it again first; a finding that doesn't show up again isn't accepted. An accepted finding leaves the open
+  list at once, and accepting the last one starts `gaia-core-audit-verify`, which seals the entries that are due if it passes (D-225).
   Accepted findings stay listed, with who accepted them, in every check; each new acceptance goes to the webhook
   once. Check those notices: an acceptance you don't recognise is itself a sign of tampering. `seal_race` means
   two sealers ran at once (e.g. `gaia audit-seal` during the nightly job); accept it once.
@@ -573,14 +574,15 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   3. Re-draft pipelines that have quarantine rules, review and approve the new code version (it adds retention
      properties and `governance/quarantine.sql`), and redeploy.
   4. Give business reviewers the `data_viewer` role if they need to see sample values.
-- **Masking off (D-150).** Only an admin, in Settings → Privacy, with a reason and a length (default 24
+- **Masking off (D-150).** Only an admin, in Settings → Privacy, with a reason, who approved it and a length (default 24
   hours, at most `privacy.masking_off_max_hours`). While it is off, every page shows a banner with the end time,
   raw values are stored and shown to data viewers, and access rows and runs carry the window's id. It turns back
   on by itself at the end time, or when an admin turns it on. `mask_pii: false` in gaia.yaml is ignored (core setup
   audits it once as `masking_override_ignored`). To forbid it for a healthcare customer, set
   `privacy.allow_masking_off: false` in gaia.yaml and redeploy. Who turned it off and why:
   `SELECT * FROM gaia_masking_windows ORDER BY recorded_at`, or Audit → Is the log intact?. Get the privacy officer's
-  written approval before turning it off in production.
+  written approval before turning it off in production. Gaia keeps the name the admin gives and lists the window under
+  Audit → Exceptions, but doesn't ask that person.
 
 ## Review app
 

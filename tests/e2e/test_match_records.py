@@ -481,7 +481,7 @@ def test_a_button_elsewhere_opens_the_step_it_names(g, page):
         "kw": {"match_set": sid, "match_step": 1, "quiet": True},
     }
     page.run()
-    assert "Are these two records the same thing?" in _says(page)
+    assert "Are these two records the same part?" in _says(page)
 
 
 def test_other_pairs_are_read_only_when_someone_looks(g, page):
@@ -533,6 +533,53 @@ def test_one_answer_settles_what_gaia_asks_about_a_rule(g, page):
     page.run()
     assert not page.radio and _main(page) == ["Approve the rules"]
     assert len(sets.pairs(g, sid)) == 1
+
+
+def _closed(monkeypatch, schema: str) -> None:
+    """The app can't read one schema, as on Databricks when only the jobs' user was given access."""
+    from gaia.adapters.local.context import LocalContextCollector as Local
+
+    describe, listed = Local.describe, Local.list_assets
+
+    def refuse(self, asset):
+        if asset.schema_ == schema:
+            raise PermissionError("INSUFFICIENT_PERMISSIONS: no USE SCHEMA")
+        return describe(self, asset)
+
+    monkeypatch.setattr(Local, "describe", refuse)
+    monkeypatch.setattr(
+        Local, "list_assets", lambda self, scope: [a for a in listed(self, scope) if a.schema_ != schema]
+    )
+
+
+def test_an_answer_is_saved_when_only_the_job_can_read_a_table(g, page, monkeypatch):
+    sid = page.session_state["match_set"]
+    _doubt(g, sid)
+    table = AssetRef.parse(sets.plan_of(items.get_current(g.store, "match_set", sid)).sources[1].asset)
+    with monkeypatch.context() as app:
+        _closed(app, table.schema_)
+        page.run()
+        assert page.radio[0].label == "If Part number is the same, is it always the same part?"
+        page.radio[0].set_value("yes").run()
+        _press(page, "Save my answer")
+        assert not page.exception and not page.error
+        plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
+        assert [r["outcome"] for r in plan["rules"]] == ["same", "ask"]
+        # whoever does have to read it says what is wrong and where the way out is
+        (problem,) = sets.measure(g, sid, sets.plan_of(items.get_current(g.store, "match_set", sid))).checks[
+            "problems"
+        ]
+        assert table.asset_id in problem and "Settings, Grants" in problem
+        # Home says it before anyone runs into it, and so does the page with the script
+        m = AppModel(g, ADMIN)
+        where = f"{table.catalog}.{table.schema_}"
+        assert m.settings()["waiting_grants"] == [where] == m.check_scope_grants()
+        todo = [x for x in m.needs_you(m.command()) if "access" in x["title"]]
+        assert [x["title"] for x in todo] == [f"Give Gaia's app access to {where}"]
+    assert AppModel(g, ADMIN).check_scope_grants() == []  # the script has been run
+    job_match(g, target=sid)
+    page.run()
+    assert _main(page) == ["Approve the rules"]
 
 
 def test_a_no_leaves_the_rule_out_and_a_contradicted_rule_offers_no_yes(g, page):

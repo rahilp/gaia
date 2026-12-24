@@ -593,6 +593,9 @@ def standing_version(store: StateStore, item_type: str, row: Row) -> Row | None:
     return None
 
 
+_MINE = ("status", "reviewer", "reviewed_at")
+
+
 class ChangedMeanwhile(ValueError):
     """Someone else decided the item between reading it and changing it (D-227)."""
 
@@ -624,18 +627,21 @@ def set_status(
     keys = ("status", "version", *values.keys())
 
     def change() -> None:
-        # only from the status that was read, so a decision made in between is never written over. The warehouse
-        # says how many rows it changed, or -1 when it can't
-        if store.update(t.table, values, {**key, "status": row["status"]}) == 0:
+        # only from the status that was read, so a decision made in between is never written over
+        n = store.update(t.table, values, {**key, "status": row["status"]})
+        if n == 0 or (n < 0 and not store.select(t.table, {**key, **mine}, limit=1)):  # -1: it can't say
+            lost.append(True)
             raise ChangedMeanwhile
 
     before = {k: row.get(k) for k in values}
 
     def undo() -> None:
-        store.update(t.table, before, {**key, **mine})
+        if not lost:  # nothing was changed, so what is there now is somebody's decision
+            store.update(t.table, before, {**key, **mine})
 
-    # what this change alone would have left behind
-    mine = {k: v for k, v in values.items() if k in ("status", "reviewer") and v is not None}
+    lost: list[bool] = []
+    # what this change alone leaves behind, down to its time: the same person can decide in two windows
+    mine = {k: v for k, v in values.items() if k in _MINE and v is not None}
     logged_change(
         store,
         change,
@@ -697,7 +703,7 @@ def set_status_many(
     done = [{**r, **values} for r, _ in changes]
     attempts = log_rows("attempt", lambda i, r: {k: done[i][k] for k in keys if k in done[i]})
     store.insert("gaia_audit_log", attempts)
-    mine = {k: v for k, v in values.items() if k in ("status", "reviewer") and v is not None}
+    mine = {k: v for k, v in values.items() if k in _MINE and v is not None}
     sure = True
     try:
         for (version, was), ids in groups.items():  # only from the status that was read, as set_status does
@@ -725,15 +731,10 @@ def set_status_many(
     landed = set(range(len(changes)))
     if not sure:  # someone decided some of them in between: those keep that decision
         there = {
-            (r[t.id_col], int(r["version"])): r
-            for r in store.select(t.table, {t.id_col: [r[t.id_col] for r, _ in changes]})
+            (r[t.id_col], int(r["version"]))
+            for r in store.select(t.table, {t.id_col: [r[t.id_col] for r, _ in changes], **mine})
         }
-        landed = {
-            i
-            for i, (r, _) in enumerate(changes)
-            if (now_ := there.get((r[t.id_col], int(r["version"])))) is not None
-            and all(now_.get(k) == v for k, v in mine.items())
-        }
+        landed = {i for i, (r, _) in enumerate(changes) if (r[t.id_col], int(r["version"])) in there}
     try:
         ends = log_rows("done", lambda i, r: {"attempt": attempts[i]["event_id"]})
         if len(landed) < len(changes):
