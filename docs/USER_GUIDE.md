@@ -552,8 +552,9 @@ decide, and has at most one main button.
    same, Gaia matches them". Other rules only ask: similar names never match records by themselves. Below them you see
    how many records there are, how many match a record in another table and how many match nothing, and an example of
    two records the rules match. Gaia leaves out a rule whose records differ in everything else. That catches two
-   systems that both count from 1. When nothing else in the tables can confirm a rule, the page says so and asks you
-   the question. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
+   systems that both count from 1. When nothing else in the tables can confirm a rule, the page says so and asks
+   you: **yes, always** (Gaia matches them all), **no** (Gaia doesn't use the rule), or **not sure** (a person answers
+   each pair in step 2). One answer settles all of a rule's pairs. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't.
    Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just
    that to tell two records apart. Then they have to be spelled the same.
    **Change the rules** opens a form for all of it. Gaia checks a change on your data before anyone can approve it. An
@@ -561,7 +562,8 @@ decide, and has at most one main button.
    using these rules**.
 3. **Step 2, answer unclear pairs.** Gaia shows two records side by side, says what agrees and what differs, and you
    answer **Same** or **Different**. Your answer counts more than a rule, and is kept when the table is updated. You can
-   answer before or after the rules are approved. A pair nobody answers stays separate. **Look at other pairs** shows
+   answer before or after the rules are approved. A pair nobody answers stays separate. When many pairs are there
+   for the same reason, **They are always the same** answers them all at once. **Look at other pairs** shows
    what the rules matched, the least convincing ones first, so you can separate a wrong one, and what people answered,
    so you can take an answer back.
    Personal data says **Hidden**. When you aren't sure, look both records up in your systems by their record ID. Gaia

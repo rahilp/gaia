@@ -28,6 +28,7 @@ from gaia.domain.matching import (
     MatchSource,
     MatchThingsResponse,
     RulePart,
+    doubt_question,
 )
 from gaia.domain.review import Actor, route_proposal
 from gaia.domain.scrub import scrub_error
@@ -746,9 +747,7 @@ def _settle(
         else:
             why = "differ in most other things" if off else "have nothing else that confirms it"
             notes.append(f"records with the same {rule.label()} {why}, so a person decides those")
-            asks.append(
-                f"Do these systems use the same {rule.label()} for the same thing? The records that share it {why}."
-            )
+            asks.append(doubt_question(rule.label(), off))
             rules.insert(doubt, rule.model_copy(update={"outcome": "ask"}))
         plan = plan.model_copy(update={"rules": rules})
         if not plan.rules:

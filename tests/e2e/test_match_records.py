@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from gaia.domain import Actor, AssetRef
+from gaia.domain.matching import doubt_question
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_publish, job_setup
 from gaia.jobs.mapping import job_match
 from gaia.llm.backends.fake import FakeBackend
@@ -492,3 +493,86 @@ def test_other_pairs_are_read_only_when_someone_looks(g, page):
     after = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
     assert after - before == {p["pair_id"]} and "Look at other pairs" in [x.label for x in page.expander]
     assert "Which pairs" not in [x.label for x in page.segmented_control]
+
+
+def _doubt(g, sid: str, off: bool = False) -> None:
+    """The draft as it is when nothing in the data confirms the rule on part numbers."""
+    row = items.get_current(g.store, "match_set", sid)
+    plan = json.loads(row["plan_json"])
+    plan["rules"][0]["outcome"] = "ask"
+    g.store.update(
+        "gaia_match_sets",
+        {"plan_json": json.dumps(plan), "question_for_owner": doubt_question("Part number", off)},
+        {"set_id": sid},
+    )
+    sets.check(g, items.get_current(g.store, "match_set", sid))
+
+
+def _press(page, label: str):
+    return next(b for b in page.button if b.label == label).click().run()
+
+
+def test_one_answer_settles_what_gaia_asks_about_a_rule(g, page):
+    sid = page.session_state["match_set"]
+    _doubt(g, sid)
+    assert len(sets.pairs(g, sid)) == 3
+    page.run()
+    (ask,) = page.radio
+    assert "Part number is the same" in ask.label and len(ask.options) == 3 and ask.value is None
+    assert _main(page) == ["Save my answer"] and "nothing else in your tables confirms" in _says(page)
+
+    # "Not sure" changes nothing, so the usual approval is there. "Yes" makes the rule match by itself
+    ask.set_value("unsure").run()
+    assert _main(page) == ["Approve the rules"]
+    page.radio[0].set_value("yes").run()
+    _press(page, "Save my answer")
+    plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
+    assert [r["outcome"] for r in plan["rules"]] == ["same", "ask"]
+    job_match(g, target=sid)
+    page.run()
+    assert not page.radio and _main(page) == ["Approve the rules"]
+    assert len(sets.pairs(g, sid)) == 1
+
+
+def test_a_no_leaves_the_rule_out_and_a_contradicted_rule_offers_no_yes(g, page):
+    sid = page.session_state["match_set"]
+    _doubt(g, sid, off=True)
+    page.run()
+    assert len(page.radio[0].options) == 2 and "differ in most other things" in _says(page)
+    page.radio[0].set_value("no").run()
+    _press(page, "Save my answer")
+    plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
+    assert [r["parts"][0]["field"] for r in plan["rules"]] == ["Description"]
+
+
+def test_pairs_with_one_reason_can_be_answered_at_once(g, page):
+    sid = page.session_state["match_set"]
+    _doubt(g, sid)
+    page.session_state[f"wizard_match_{sid}"] = 1
+    page.run()
+    for _ in range(2):  # the pair of the other rule may come first
+        if "They are always the same" not in [b.label for b in page.button]:
+            _press(page, "Not sure, skip")
+    assert "2 of these pairs are here for the same reason: Part number is the same" in _says(page)
+    _press(page, "They are always the same")
+    plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
+    assert plan["rules"][0]["outcome"] == "same" and "These rules aren't checked yet" in _says(page)
+
+
+def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
+    from gaia.services.matching.show import nearly
+
+    assert nearly(["33.562942"], ["33.56290054"]) and nearly(["644"], ["650"])
+    assert not nearly(["644"], ["700"]) and not nearly(["a"], ["b"]) and not nearly([], ["1"])
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    s = m.matches()["sets"][0]
+    sid = s["row"]["set_id"]
+    plan = json.loads(s["row"]["plan_json"])
+    plan["fields"] = [f for f in plan["fields"] if f["name"] != "Contact email"]
+    m.save_match_plan(sid, plan)
+    job_match(g, target=sid)
+    (p,) = m.match_pairs(sid, "open")
+    # A column the rules don't use is shown to recognize the record by, unless it is or could be personal
+    shown = m.match_pair_values(sid, p["pair_id"])
+    assert "wuerth" not in str(shown) and all(c != "kontakt_email" for x in shown["more"] for c, _ in x)
