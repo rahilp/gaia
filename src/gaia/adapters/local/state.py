@@ -117,7 +117,7 @@ class SQLiteStateStore:
         if not rows:
             return
         _ident(table)
-        cols = list(rows[0].keys())
+        cols = list(dict.fromkeys(c for r in rows for c in r))  # a row may leave out what it has no value for
         for c in cols:
             _ident(c)
         sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
