@@ -302,7 +302,7 @@ def test_each_column_is_approved_edited_or_rejected_on_its_own(g, monkeypatch) -
     assert _now(g, "mdvis")["status"] == "needs_owner"
 
     _own(at, "Edit", "lfam").click().run()
-    next(x for x in at.text_input if x.label == "What is lfam called?").set_value("Family size")
+    next(x for x in at.text_input if x.label == "What is this column called?").set_value("Family size")
     next(x for x in at.text_area if x.label == "What does it hold?").set_value("Its logarithm")
     at.run()
     _button(at, "Save and approve").click().run()
@@ -317,7 +317,7 @@ def test_each_column_is_approved_edited_or_rejected_on_its_own(g, monkeypatch) -
 
     _own(at, "Reject", "idp").click().run()
     assert _button(at, "Reject it").disabled  # a reason first
-    next(x for x in at.text_input if x.label == "Why is the guess for idp wrong?").set_value("No idea").run()
+    next(x for x in at.text_input if x.label == "Why is this guess wrong?").set_value("No idea").run()
     _button(at, "Reject it").click().run()
     assert not at.exception, at.exception
     assert _now(g, "idp")["status"] == "rejected" and "Rejected: idp." in _words(at)

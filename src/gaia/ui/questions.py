@@ -285,7 +285,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
             st.markdown(f'<div class="gaia-meta">Gaia also asks: {e(own)}</div>', unsafe_allow_html=True)
         new = {
             "business_name": st.text_input(
-                f"What is {ui.md_plain(name)} called?", old["business_name"], key=f"{rk}_bn_{v}"
+                "What is this column called?", old["business_name"], key=f"{rk}_bn_{v}"
             ),
             "description": st.text_area(
                 "What does it hold?", old["description"], key=f"{rk}_ds_{v}", height=90, max_chars=1000
@@ -318,7 +318,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
 def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
     with st.container(key=f"qform_{rk}"):
         why = st.text_input(
-            f"Why is the guess for {ui.md_plain(name)} wrong?",
+            "Why is this guess wrong?",
             key=f"{rk}_why",
             help="The column is left without a meaning. If you know what it holds, use Edit instead.",
         )
