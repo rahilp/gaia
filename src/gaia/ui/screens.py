@@ -29,7 +29,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
-from gaia.services.review import PermissionDenied, asks_if_personal
+from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
 from gaia.ui import brand, desk, first_reads, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
@@ -843,6 +843,15 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int, *, read: bool = True) -
                     _need_row(t, i)
 
 
+def _free_name(name: str, taken: list[str]) -> str:
+    """``name``, or the next free "name 2": saving under a name in use writes over that mapping (D-136)."""
+    used, n, out = {x.strip().lower() for x in taken}, 1, name.strip()[:80]
+    while out and out.lower() in used:
+        n += 1
+        out = f"{name.strip()[:76]} {n}"
+    return out
+
+
 def _need_row(t: dict[str, Any], i: int) -> None:
     from gaia.ui import handoff
 
@@ -861,6 +870,11 @@ def _need_row(t: dict[str, Any], i: int) -> None:
             st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=92)
             and t["screen"] in _pages()
         ):
+            if yes := t["ctx"].get("approve"):
+                m = _model()
+                if _try(m.approve_models if yes == "models" else m.acknowledge_sensitive_copies):
+                    _reload()
+                return
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
             if t["ctx"].get("match_set"):
@@ -3348,17 +3362,12 @@ def _sure_banner(
     """The drafts Gaia is sure about, approved together in one click. Returns the rows to list below, and
     whether those are only the ones that need a person's eye (D-175). ``look_first``: off where they are all
     on the page anyway."""
-    from gaia.ui.model import NO_BULK
 
     thr = m.g.cfg.review.bulk_approve_min_confidence
     if not m.can_bulk():
         return rows, False
     desk.show(m, f"approve_{key}", lambda res: _approved_many(key, res))
-    sure = [
-        r
-        for r in rows
-        if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr and not _doubted(r)
-    ]
+    sure = [r for r in rows if approvable_together(str(r["item_type"]), r, thr) and not _doubted(r)]
     if not sure:
         return rows, False
     meanings = [r for r in sure if r["item_type"] == "column_meaning"]
@@ -3943,7 +3952,7 @@ def mapping_workbench() -> None:
             _clear_project_form()
             known = set(m.assets())
             ss["np_sources"] = [a for a in goal.get("sources") or [] if a in known]
-            ss["np_name"] = str(goal.get("name") or "")[:80]
+            ss["np_name"] = _free_name(str(goal.get("name") or ""), [str(p["name"]) for p in every])
             ss["np_goal"] = str(goal.get("goal") or "")
             ss["np_open"] = True
             ss["wizard_mapping"] = 0
@@ -4746,16 +4755,29 @@ def _scope_schema(
 def _scope_waiting(m: Any, waiting: list[str]) -> None:
     if not waiting:
         return
-    with st.container(key="okstrip_warn_grants", horizontal=True, vertical_alignment="center"):
+    with st.container(key="notestrip_grants", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f"**Waiting for access to {', '.join(waiting)}.** Run the grants, then find tables again.",
+            f"**Gaia can't read {', '.join(waiting)} yet.** Someone who manages it in Databricks runs the script below. "
+            "Then press Try again.",
             width="stretch",
         )
-        if st.button("Check now"):
+        if st.button("Try again", key="scope_try"):
             still = _guard(m.check_scope_grants)
-            if still is not None and not still:
-                st.toast("Grants are in place.")
+            if still:  # only reading them shows whether the script has been run
+                _start(m, "gaia-core-discover", "Look for the tables")
+                return
+            if still is not None:
+                st.toast("Gaia can read them now.")
             _reload()
+    if m.is_admin():
+        with st.expander("The script that gives Gaia access", icon=":material/key:", expanded=True):
+            st.caption(
+                "It lets Gaia read these tables and write their descriptions. Gaia doesn't run it itself."
+            )
+            try:
+                st.code(m.grant_script([f"{w}.*" for w in waiting]), language="sql", wrap_lines=True)
+            except (PermissionError, ValueError) as x:
+                st.error(_err(x))
 
 
 def _scope_tab(m: Any, s: dict[str, Any]) -> None:

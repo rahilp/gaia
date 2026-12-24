@@ -503,12 +503,17 @@ def panel(
         for i, f in enumerate(asked.families):
             _family(m, f, key, i == 0, all(didnt_know(r, me) for r in f.rows))
         _given(m, key, in_focus)
-        if asked.single and asked.families:
+        if asked.single:
             with st.container(key=f"prow_{key}_single"):
                 k = len(asked.single)
+                more = "more " if asked.families else ""
+                said = (
+                    f"1 {more}question about one column is"
+                    if k == 1
+                    else f"{k:,} {more}questions about one column each are"
+                )
                 st.markdown(
-                    f'<div class="gaia-meta">{k:,} more question{"" if k == 1 else "s"} about one column each '
-                    "are in the list below.</div>",
+                    f'<div class="gaia-meta">{said} in the list below.</div>',
                     unsafe_allow_html=True,
                 )
     if one_by_one:

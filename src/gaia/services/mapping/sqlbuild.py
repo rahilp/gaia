@@ -177,9 +177,17 @@ def join_type(j: dict[str, Any]) -> str:
 
 def read_from(g: Gaia, project: Project, asset_id: str) -> AssetRef:
     """The table the code reads for a source: its corrected copy when a person chose that (D-218)."""
+    from gaia.services.mapping.target import write_mode
     from gaia.services.quality import corrected_use
 
-    return corrected_use.source(g, corrected_use.PROJECT, project.project_id, asset_id)
+    got = corrected_use.source(g, corrected_use.PROJECT, project.project_id, asset_id)
+    # chosen while the mapping still loaded another way
+    if got.asset_id.lower() != asset_id.lower() and write_mode(g, project.model) == "append":
+        raise ExprError(
+            f"{AssetRef.parse(asset_id).table} is read from its corrected copy, but {corrected_use.ONLY_NEW}. "
+            "On the Quality page choose Use the loaded data, or let the mapping load another way"
+        )
+    return got
 
 
 def main_table(g: Gaia, project: Project, driving: str, sample_rows: int | None = None) -> str:

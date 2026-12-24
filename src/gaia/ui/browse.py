@@ -80,7 +80,11 @@ def tables() -> None:
     ui._header("Tables", "Pick a table to see what it means, how good its data is and where it comes from.")
     assets = m.assets()
     if not assets:
-        st.info("No tables yet. Start **Find and describe tables** on the Meanings page.")
+        st.info(
+            "No tables yet. Start **Find and describe tables** on the Meanings page."
+            if m.can_run_jobs()
+            else "No tables yet. They show here once an admin has chosen them and Gaia has read them."
+        )
         return
     goal = ui._from_goal("Asset")
     ss = st.session_state

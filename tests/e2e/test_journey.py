@@ -167,3 +167,125 @@ def test_a_plan_turns_its_module_on_before_it_sends_anyone_there(gaia_local: Any
         rest = [s for s in steps if s not in on]
         assert on and steps[0] is on[0] and all(s.title.startswith("Turn on ") for s in on)
         assert not [s.id for s in rest if s.state == "ready"], gt
+
+
+def plan_of(g: Any, gt: Any, text: str) -> dict[str, Any]:
+    from gaia.domain.intent import Goal
+    from gaia.services.intent.catalog import build_catalog
+    from gaia.services.intent.plan import build_plan
+
+    return {s.id: s for s in build_plan(g, build_catalog(g), Goal(gt, [], text=text, title="x")).steps}
+
+
+def test_approvals_taken_back_are_a_line_on_home_not_a_new_install(gaia_local: Any) -> None:
+    g = gaia_local
+    job_setup(g, "core")
+    job_discover(g)
+    job_profile(g)
+    job_infer(g)
+    g.cfg.llm.models_approved = False
+    m = admin(g)
+    assert m.get_started() == []
+    first = m.needs_you(m.command())[0]
+    assert first["title"] == "Approve the AI models" and first["ctx"]["approve"] == "models"
+
+
+def test_a_stage_with_a_problem_is_the_current_one(gaia_local: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gaia.ui import journey, screens
+
+    g = gaia_local
+    job_setup(g, "core")
+    job_discover(g)
+    m = admin(g)
+    c = m.command()
+    core = next(x for x in c["modules"] if x["key"] == "core")
+    core["state"], core["line"] = "alert", "Last job failed"
+    out: list[str] = []
+    monkeypatch.setattr(journey.st, "html", lambda h, **k: out.append(h))
+    monkeypatch.setattr(screens, "_menu", lambda _: set())
+    journey.path(m, c)
+    assert "Every step you use is done" not in out[0] and 'aria-current="step"' in out[0]
+
+
+def test_a_connect_plan_finds_the_system_it_is_about(gaia_local: Any) -> None:
+    from gaia.domain.intent import GoalType
+
+    g = gaia_local
+    for mod in ("core", "mapping", "pipelines"):
+        job_setup(g, mod)
+    row = {"connector": "team", "landing_json": "[]", "status": "approved", "version": 1, "is_current": True}
+    for i, name in enumerate(("Workday HR", "Billing system")):
+        g.store.insert(
+            "gaia_source_systems",
+            [{**row, "system_id": f"s{i}", "name": name, "system": name, "lands_in": f"gaia_demo.s{i}", "proposed_at": f"2026-01-0{i + 1}"}],
+        )  # fmt: skip
+    said = {
+        "Connect a system": "Billing system",  # the one described last
+        "Connect our billing app": "Billing system",
+        "Connect Workday": "Workday HR",
+    }
+    for text, name in said.items():
+        step = plan_of(g, GoalType.CONNECT, text)["sys_describe"]
+        assert step.done and step.detail.startswith(name), text
+    assert not plan_of(g, GoalType.CONNECT, "Connect our Zorblax")["sys_describe"].done
+
+
+def test_plans_end_when_there_is_nothing_to_do(gaia_local: Any) -> None:
+    from gaia.domain.intent import GoalType
+    from gaia.services.intent.plan import can_do
+
+    g = gaia_local
+    for mod in ("core", "mapping", "governance"):
+        job_setup(g, mod)
+    g.store.insert(
+        "gaia_gov_controls",
+        [{"control_id": "a", "asset_id": "x", "status": "rejected", "version": 1, "is_current": True}],
+    )
+    steps = plan_of(g, GoalType.PROTECT, "x")
+    assert steps["gov_find"].state == "ready"  # every change was turned down, so there is one to choose again
+    assert not can_do(steps["gov_approve"], {"admin"}) and can_do(steps["gov_approve"], {"security"})
+    g.store.insert(
+        "gaia_match_things", [{"thing_id": "t", "name": "parts", "tables_json": "[]", "outcome": "one_table"}]
+    )
+    steps = plan_of(g, GoalType.MATCH, "x")
+    assert steps["match_find"].done and "found nothing to match" in steps["match_find"].detail
+    assert all(s.done or s.state == "optional" for k, s in steps.items() if k.startswith("match_"))
+
+
+def test_a_second_combined_table_never_takes_the_first_ones_name() -> None:
+    from gaia.ui.screens import _free_name
+
+    assert _free_name("One table of parts", []) == "One table of parts"
+    taken = ["one table of parts", "One table of parts 2"]
+    assert _free_name("One table of parts", taken) == "One table of parts 3"
+    assert len(_free_name("x" * 90, ["x" * 80])) <= 80
+
+
+def test_arrived_tables_are_not_looked_for_on_every_click(gaia_local: Any, monkeypatch: Any) -> None:
+    from gaia.services.pipelines import connect
+
+    asked: list[int] = []
+    monkeypatch.setattr(connect, "arrived", lambda g, r: (asked.append(1), (3, 4))[1])
+    row = {"lands_in": "a.b", "landing_json": '["a.b.c"]'}
+    assert [connect.arrived_lately(gaia_local, row) for _ in range(3)] == [3, 3, 3] and len(asked) == 1
+
+
+def test_without_access_the_list_leads_to_the_script_not_to_a_job_that_fails(
+    fresh: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gaia.services import settings
+    from gaia.ui import job_status, journey
+
+    cfg = fresh.cfg
+    cfg.llm.models_approved = cfg.privacy.phi_store_acknowledged = True
+    cfg.scope.include = ["gaia_demo.crm.*"]
+    settings.set_waiting(fresh.store, ["gaia_demo.crm"], "admin")
+    m = admin(fresh)
+    start = m.get_started()[-1]
+    assert start["locked"] == ["gaia_demo.crm"] and "runs a script first" in start["detail"]
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA `gaia_demo`.`crm`" in m.grant_script(["gaia_demo.crm.*"])
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(journey.st, "button", lambda x, **k: bool(shown.append((x, k["type"]))))
+    monkeypatch.setattr(job_status, "button", lambda m, j, x, **k: bool(shown.append((x, k["type"]))))
+    journey._reading(m, True, True)
+    assert shown == [("Get the script", "primary"), ("Try again", "secondary")]

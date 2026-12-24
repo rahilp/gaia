@@ -369,3 +369,14 @@ def test_only_an_engineer_can_send_a_question_on(g, monkeypatch) -> None:
     assert AppModel(g, Actor(name=ENGINEER)).can_hand_on(rows)
     assert not AppModel(g, Actor(name=OWNER)).can_hand_on(rows)
     assert not any(b.label == "Send" and "_q_" in b.key for b in _app(g, monkeypatch, OWNER).button)
+
+
+def test_questions_about_one_column_each_are_pointed_to_in_the_list(g, monkeypatch) -> None:
+    g.store.update(
+        "gaia_column_meanings",
+        {"status": "rejected"},
+        {"asset_id": T, "column_name": ["mdvis", "lfam", "nota", "lg"]},
+    )
+    at = _app(g, monkeypatch, OWNER)
+    assert not _folds(at) and "Gaia has 3 questions for you" in _words(at)
+    assert "3 questions about one column each are in the list below" in _words(at)
