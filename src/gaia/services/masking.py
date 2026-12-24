@@ -24,7 +24,7 @@ from gaia.domain.sensitivity import (
     name_category,
     says_not_personal,
 )
-from gaia.domain.unfamiliar import unchecked_name, unchecked_reason
+from gaia.domain.unfamiliar import is_measured, unchecked_name, unchecked_reason
 from gaia.services.profiling import pattern_shape
 
 if TYPE_CHECKING:
@@ -405,6 +405,16 @@ def prompt_top_values(
     return list(out.values())
 
 
+_LONG_DECIMAL = re.compile(r"([-+]?\d{1,4}[.,]\d{4})\d+")
+
+
+def _rounded(v: str) -> str:
+    """A measurement such as 41.97859955 has as many digits as a phone number, so it was kept as 99.99999999:
+    no use to anyone, and read as a real value. Its first four decimals are kept instead (D-221)."""
+    m = _LONG_DECIMAL.fullmatch(v) if is_sensitive_value(v) else None
+    return m.group(1) if m else v
+
+
 def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConfig) -> ColumnProfile:
     """The copy GAIA keeps (D-119): sensitive columns shaped, merged and without quantiles; others masked
     value by value where a value itself looks identifying. Flags record what was done."""
@@ -417,23 +427,23 @@ def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConf
                 "values_masked": False,
             }
         )
+    measured = not sensitive and is_measured(c)
+
+    def one(v: str | None) -> str | None:
+        if v is not None and measured:
+            v = _rounded(v)
+        return mask_value(v, sensitive_column=sensitive, privacy=privacy) if v is not None else None
+
     tops: list[dict[str, Any]] = []
     seen: dict[str, int] = {}
     for tv in c.top_values:
-        m = (
-            mask_value(tv.value, sensitive_column=sensitive, privacy=privacy)
-            if tv.value is not None
-            else None
-        )
+        m = one(tv.value)
         key = str(m)
         if key in seen:
             tops[seen[key]]["count"] += tv.count
             continue
         seen[key] = len(tops)
         tops.append({"value": m, "count": tv.count})
-
-    def one(v: str | None) -> str | None:
-        return mask_value(v, sensitive_column=sensitive, privacy=privacy) if v is not None else None
 
     return c.model_copy(
         update={

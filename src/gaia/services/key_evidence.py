@@ -76,6 +76,9 @@ def _could_identify(p: ColumnProfile | None, data_type: str, meaning: Row | None
 
 
 # --- a table's own key -----------------------------------------------------------------------------------
+ABOUT_AS_TIGHT = 2  # times as many combinations: too close to say which of two keys is meant
+
+
 def single_keys(
     schema: TableSchema, prof: TableProfile | None, meanings: dict[str, Row], near: float
 ) -> list[str]:
@@ -100,7 +103,8 @@ def combined_keys(
     g: Gaia, schema: TableSchema, prof: TableProfile | None, meanings: dict[str, Row], near: float
 ) -> list[list[str]]:
     """Two or three columns that together look unique, the tightest first: the fewer combinations there could
-    be, the less uniqueness is luck. One approximate count over the table decides which are worth an exact one."""
+    be, the less uniqueness is luck. Of two ids for the same team, which are about as tight, the key is the one
+    the rest of the schema uses (D-221). One approximate count over the table decides which are worth an exact one."""
     if prof is None or prof.row_count < MIN_ROWS:
         return []
     n = seen = prof.row_count
@@ -125,13 +129,33 @@ def combined_keys(
     options = sorted(options)[:COMBOS]
     if not options:
         return []
+    # Among those about as tight as the tightest, the columns other tables use too go first.
+    known = _named_elsewhere(g, schema.asset, [c for c in parts if key_name(c)])
+    size, space, _ = options[0]
+    close = [o for o in options if o[0] == size and o[1] <= ABOUT_AS_TIGHT * space]
+    close.sort(key=lambda o: -sum(c in known for c in o[2]))  # keeps the order of equals
+    options = close + [o for o in options if o not in close]
     counts = ", ".join(
         f"approx_count_distinct(struct({', '.join(map(_q, combo))})) AS d{i}"
-        for i, (_, _, combo) in enumerate(options)
+        for i, (*_, combo) in enumerate(options)
     )
     row = g.engine.sql(f"SELECT {counts} FROM {g.engine.table_name(schema.asset)}")[0]
     good = [o for i, o in enumerate(options) if int(row[f"d{i}"] or 0) >= (near - APPROX) * n]
-    return [list(combo) for _, _, combo in good]
+    return [list(combo) for *_, combo in good]
+
+
+def _named_elsewhere(g: Gaia, asset: AssetRef, columns: list[str]) -> set[str]:
+    """The columns whose name is in another table of the same schema."""
+    here, schema = asset.asset_id.lower(), asset.asset_id.rsplit(".", 1)[0].lower() + "."
+    if not columns:
+        return set()
+    spelled = sorted({x for c in columns for x in (c, c.lower(), c.upper())})
+    found = {
+        str(r["column_name"]).lower()
+        for r in g.store.select("gaia_profiles", {"column_name": spelled})
+        if (a := str(r["asset_id"]).lower()) != here and a.startswith(schema)
+    }
+    return {c for c in columns if c.lower() in found}
 
 
 # --- what a column points to -----------------------------------------------------------------------------
