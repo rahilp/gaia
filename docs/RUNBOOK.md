@@ -170,7 +170,8 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
     the record never lists its vacuums on your workspace, add it to the allowed principals. First seen on the
     test workspace on 2026-12-24: predictive optimization vacuumed 13 of GAIA's tables within two minutes,
     about 20 hours after they were created, and until D-224 each of the 26 commits was reported at once.
-    Whether the record lists a vacuum that deleted nothing wasn't known when this was written.
+    The record listed all of those vacuums within three hours, each with 0 files deleted, and every commit
+    lay inside the operation the record lists for its table.
   - *Is this principal really Databricks' own?* Before you add a principal to the allowed list as Databricks'
     maintenance, compare its id with the one Databricks itself names. Its billing records carry "the
     Databricks-owned service principal that runs predictive optimization operations" (Databricks' words) in
