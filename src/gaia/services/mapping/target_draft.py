@@ -11,8 +11,11 @@ MAX_COLUMNS_PER_SOURCE = 80
 APPROVED = ("approved", "published")
 
 
-def context(g: Any, sources: list[str], goal: str) -> dict[str, Any]:
-    """Column names and types; business names and meanings only once people approved them (D-094 #4)."""
+def context(
+    g: Any, sources: list[str], goal: str, *, table: str = "", one_row_is: str = ""
+) -> dict[str, Any]:
+    """Column names and types; business names and meanings only once people approved them (D-094 #4). ``table``
+    and ``one_row_is`` are what the person already decided: the draft is for that table (D-222)."""
     rows = [
         r for r in g.store.select("gaia_column_meanings", {"is_current": True}) if r["asset_id"] in sources
     ]
@@ -26,7 +29,8 @@ def context(g: Any, sources: list[str], goal: str) -> dict[str, Any]:
                 c["meaning"] = r.get("description") or ""
             cols.append(c)
         out.append({"table": a, "columns": cols})
-    return {"goal": goal[:500], "sources": out}
+    said = {"table": table.strip()[:200], "one_row_is": one_row_is.strip()[:300]}
+    return {"goal": goal[:500], **{k: v for k, v in said.items() if v}, "sources": out}
 
 
 def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
@@ -34,11 +38,13 @@ def draft_target(g: Any, sources: list[str], goal: str) -> TargetModel:
     return draft_target_call(g, sources, goal)[0]
 
 
-def draft_target_call(g: Any, sources: list[str], goal: str) -> tuple[TargetModel, str | None]:
+def draft_target_call(
+    g: Any, sources: list[str], goal: str, *, table: str = "", one_row_is: str = ""
+) -> tuple[TargetModel, str | None]:
     """``draft_target`` plus the id of the AI call that drafted it, for the project's lineage (D-132)."""
     from gaia.llm import templates
 
-    ctx = context(g, sources, goal)
+    ctx = context(g, sources, goal, table=table, one_row_is=one_row_is)
     if not any(s["columns"] for s in ctx["sources"]):
         raise ValueError("Gaia hasn't described these tables' columns yet. Run Meanings first.")
     gateway = g.gateway(run_id=None, module="mapping")

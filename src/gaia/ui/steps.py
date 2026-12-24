@@ -10,6 +10,7 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.domain import rule_words
 from gaia.ui import desk, job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
@@ -776,7 +777,7 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
         )
         for r in rows[:100]:
             rule = said.get(str(r["rule_id"]), {})
-            what = str(rule.get("description") or str(r["rule_id"]).split(":", 1)[-1].replace("_", " "))
+            what = rule_words.said(rule) if rule else str(r["rule_id"]).split(":", 1)[-1].replace("_", " ")
             counted = rule.get("rule_type") not in ("freshness", "row_count_change")
             how = (
                 f"{int(r['rows_failed'] or 0):,} of {int(r['rows_checked'] or 0):,}"

@@ -813,7 +813,10 @@ def _record(
                 log.warning("no correction for %s: %s", res.rule_id, scrub_error(e, 300))
                 why = "Gaia couldn't work out a correction this time. It tries again with the next check."
                 sign = ""
-        origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+        try:  # where one rule's problem began must not cost the other rules their corrections (D-222)
+            origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+        except Exception as e:
+            log.warning("no origin for %s: %s", res.rule_id, scrub_error(e, 300))
     _drop_stale(g, unneeded)
     origin.forget(
         g, [i for i in ids if i in old and after[i].passed and i not in {r.rule_id for r in failing}]

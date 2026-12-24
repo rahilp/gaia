@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, get_args
 
@@ -21,8 +23,16 @@ from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
+from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
 from gaia.services.mapping.joinfix import fix_edges
-from gaia.services.mapping.joins import JoinEdge, current_joins, plan, write_joins
+from gaia.services.mapping.joins import (
+    JoinEdge,
+    candidate_edges,
+    current_joins,
+    drop_unplanned,
+    plan,
+    write_joins,
+)
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
@@ -64,9 +74,62 @@ def mapping_id(project_id: str, column: str) -> str:
     return f"{project_id}:{column.lower()}"
 
 
-def driving_source(project: Project, cands: dict[str, list[Candidate]]) -> str:
+def driving_source(
+    project: Project, cands: dict[str, list[Candidate]], edges: Sequence[JoinEdge] = ()
+) -> str:
     """The source the business key comes from. When the key is equally good in several sources (the same
-    member ID in a master and an address table), the one that best supplies the other columns wins."""
+    member ID in a master and an address table), the one that best supplies the other columns wins.
+
+    A summary starts from the table it adds up (D-222): for sales by store and day that is the tickets, which
+    have both the store and the day, and not the 30 stores, whose join to the tickets would repeat each store."""
+    first = _first_choice(project, cands)
+    if len(project.sources) < 2:
+        return first
+    same: dict[str, set[str]] = {}  # a join's two sides hold the same values
+    for e in edges:
+        for lc, rc in e.keys:
+            a, b = f"{e.left_asset}.{lc}".lower(), f"{e.right_asset}.{rc}".lower()
+            same.setdefault(a, set()).add(b)
+            same.setdefault(b, set()).add(a)
+
+    def supplies(asset: str) -> int:
+        n = 0
+        for c in project.model.business_keys:
+            bk = cands.get(c.name) or []
+            if bk:
+                like = same.get(bk[0].source.ref.lower(), set())
+                n += any(
+                    x.source.asset_id == asset
+                    and (x.score >= bk[0].score - 0.01 or x.source.ref.lower() in like)
+                    for x in bk
+                )
+        return n
+
+    def repeats(asset: str) -> bool:
+        """The business key is one column, and the table has several rows for its values."""
+        for c in project.model.business_keys[:1]:
+            for x in cands.get(c.name) or []:
+                p = x.source.profile
+                if x.source.asset_id == asset and p is not None and p.row_count:
+                    return p.distinct_count < (1 - REPEAT_SHARE) * (p.row_count - p.null_count)
+        return False
+
+    have = {a: supplies(a) for a in project.sources}
+    most = max(have.values())
+    if have[first] < most:
+        return max((a for a in project.sources if have[a] == most), key=lambda a: -project.sources.index(a))
+    if len(project.model.business_keys) != 1 or repeats(first):
+        return first
+    summed: dict[str, int] = {}
+    for c in project.model.columns:
+        lst = cands.get(c.name)
+        if lst and not c.business_key and adds_up(c):
+            summed[lst[0].source.asset_id] = summed.get(lst[0].source.asset_id, 0) + 1
+    many = [a for a in summed if a != first and have[a] == most and repeats(a)]
+    return max(many, key=lambda a: (summed[a], -project.sources.index(a))) if many else first
+
+
+def _first_choice(project: Project, cands: dict[str, list[Candidate]]) -> str:
     tops: dict[str, int] = {}
     for lst in cands.values():
         if lst:
@@ -261,12 +324,39 @@ def code_map_table(
     return d.model_copy(update={"ref_table": rid if row else None, "transform_expr": expr})
 
 
-def fill_direct_expr(d: MappingDecision, sources: list[SourceColumn]) -> MappingDecision:
-    """A direct copy of one named column needs no expression from the model: write alias.column."""
-    if d.transform_type != "direct" or d.transform_expr or len(d.source_refs) != 1:
+def by_alias(expr: str, sources: list[SourceColumn]) -> str:
+    """The expression with each table's full name written as its alias. Models copy ``catalog.schema.table.column``
+    from ``source_refs`` into the SQL, which then failed, cost a repair and lost confidence (D-222)."""
+    names: dict[str, str] = {}
+    for s in sources:
+        c, sch, t = s.asset_id.split(".")
+        names[f"{c}.{sch}.{t}".lower()] = s.alias
+        names.setdefault(f"{sch}.{t}".lower(), s.alias)
+    if not names:
+        return expr
+    word = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    full = re.compile(rf"(?<![\w.])({word})\.(?=[\w`])", re.I)
+    out = []
+    for i, part in enumerate(re.split(r"('(?:[^'\\]|\\.|'')*')", expr)):  # text in quotes stays as it is
+        bare = re.sub(r"`(\w+)`", r"\1", part) if i % 2 == 0 else part
+        out.append(
+            full.sub(lambda m: names[m[1].lower()] + ".", bare) if bare != part or i % 2 == 0 else part
+        )
+    new = "".join(out)
+    return new if full.search(re.sub(r"`(\w+)`", r"\1", expr)) else expr
+
+
+def fill_direct_expr(d: MappingDecision, sources: list[SourceColumn], as_type: str) -> MappingDecision:
+    """A copy of one named column needs no expression from the model: write alias.column, cast when it said so."""
+    if d.transform_expr:
+        d = d.model_copy(update={"transform_expr": by_alias(d.transform_expr, sources)})
+    if d.transform_type not in COPIES or d.transform_expr or len(d.source_refs) != 1:
         return d
     src = next((s for s in sources if s.ref.lower() == d.source_refs[0].lower()), None)
-    return d if src is None else d.model_copy(update={"transform_expr": src.alias_ref})
+    if src is None:
+        return d
+    copy = f"CAST({src.alias_ref} AS {as_type})" if d.transform_type == "cast" else src.alias_ref
+    return d.model_copy(update={"transform_expr": copy})
 
 
 def validate_sample(
@@ -609,13 +699,13 @@ def propose_branch(
         sources = load_sources(g, project)
         cands = retrieve(g, gateway, project, sources)
     rows = list_rows(g, project)
-    driving = rows.asset_id if rows else driving_source(project, cands)
+    driving = rows.asset_id if rows else driving_source(project, cands, candidate_edges(g, project))
     owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)
     edges = fix_edges(g, gateway, project, edges, stats)
     stats.unjoined += unjoined
-    write_joins(g, project, edges, owner, stats)
+    drop_unplanned(g, project, write_joins(g, project, edges, owner, stats))
     joins = current_joins(g, project)
     try:
         resp = gateway.complete_json(
@@ -654,7 +744,7 @@ def propose_branch(
 
     def run(name: str, d: MappingDecision) -> tuple[MappingDecision, dict[str, Any]]:
         t = targets[name]
-        d = fill_direct_expr(d, sources)
+        d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "unmapped":
             return d, {}
         val = validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
@@ -678,7 +768,7 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
-        d = fill_direct_expr(d, sources)
+        d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
         d, val = run(t.name.lower(), d)

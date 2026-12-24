@@ -63,7 +63,7 @@ REGISTRY: dict[str, tuple[int, type[BaseModel]]] = {
     "join_fix": (1, JoinFixResponse),
     "crosswalks": (1, CrosswalkResponse),
     "intent": (1, IntentResponse),
-    "target_draft": (1, TargetDraftResponse),
+    "target_draft": (2, TargetDraftResponse),
     "job_failure": (1, JobFailureExplanation),
     "match_things": (1, MatchThingsResponse),
     "match_plan": (1, MatchPlanResponse),

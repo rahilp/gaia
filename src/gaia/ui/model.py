@@ -964,6 +964,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "mapping_choices_waiting",
         "mapping_waiting_elsewhere",
         "table_scores",
         "table_results",
@@ -3467,8 +3468,9 @@ class AppModel:
         return self.start_job(job, {"asset": ",".join(assets), "force": "true" if force else "false"})
 
     # -- Mapping -----------------------------------------------------------------------------------
-    def draft_target(self, sources: list[str], goal: str) -> Any:
-        """An AI draft of the target's columns for the project form (D-098). Engineers and admins; saves nothing."""
+    def draft_target(self, sources: list[str], goal: str, table: str = "", one_row_is: str = "") -> Any:
+        """An AI draft of the target's columns for the project form (D-098), for the table and the row the person
+        already described. Engineers and admins; saves nothing."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
         from gaia.services.mapping.target_draft import draft_target_call
 
@@ -3477,7 +3479,9 @@ class AppModel:
                 "draft_target", "engineer or admin", "engineers and admins create mapping projects"
             )
         try:
-            model, self.last_draft_call_id = draft_target_call(self.g, sources, goal)
+            model, self.last_draft_call_id = draft_target_call(
+                self.g, sources, goal, table=table, one_row_is=one_row_is
+            )
             return model
         except BudgetExceeded as e:
             raise ValueError("The AI budget for this month is used up. Add the columns by hand.") from e
@@ -3492,7 +3496,11 @@ class AppModel:
         return {
             "targets": s.select("gaia_map_target_columns", {"project_id": project_id}),
             "mappings": s.select("gaia_mappings", {"project_id": project_id, "is_current": True}),
-            "joins": s.select("gaia_map_joins", {"project_id": project_id, "is_current": True}),
+            "joins": [  # one Gaia took back isn't part of the project any more
+                j
+                for j in s.select("gaia_map_joins", {"project_id": project_id, "is_current": True})
+                if j["status"] != "superseded"
+            ],
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
         }
 
@@ -4525,6 +4533,7 @@ class AppModel:
         out = []
         for t in ("mapping", "map_join", "map_artifact"):
             rows = self.g.store.select(ITEM_TYPES[t].table, {"project_id": project, "is_current": True})
+            rows = [r for r in rows if r["status"] != "superseded"]
             n = Counter(str(r["status"]) for r in rows)
             out.append(
                 {
@@ -4535,6 +4544,19 @@ class AppModel:
                 }
             )
         return out
+
+    def mapping_choices_waiting(self, project: str | None = None) -> int:
+        """The choices about a new table's rows that wait for someone: the roll-up, the row filters, which table it
+        starts from and which system wins. Its code can't be written without them (D-222)."""
+        archived = {str(p["project_id"]) for p in self.mapping_projects() if p.get("status") == "archived"}
+        n = 0
+        for t in ("map_branch", "map_filter", "map_aggregation", "map_precedence"):
+            table = ITEM_TYPES[t].table
+            if self.g.store.table_exists(table):
+                where: dict[str, Any] = {"is_current": True, "status": ["proposed", "needs_owner"]}
+                rows = self.g.store.select(table, {**where, **({"project_id": project} if project else {})})
+                n += sum(str(r["project_id"]) not in archived for r in rows)
+        return n
 
     def mapping_waiting_elsewhere(self, project: str) -> int:
         """Mappings and joins waiting in the other open projects."""
@@ -4651,7 +4673,7 @@ class AppModel:
                 else [self.item_counts(t) for t in ("mapping", "map_join", "map_artifact")]
             )
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
-            waiting = mp["waiting"] + jn["waiting"]
+            waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
             built = art["approved"] + art["published"]
             return [
                 Step(

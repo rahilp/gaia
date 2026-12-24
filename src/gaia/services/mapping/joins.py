@@ -408,8 +408,9 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
                 }
             )
     filters.sort(key=lambda f: -f["matched_rows"])
-    e.fixes = filters[:MAX_FILTER_OPTIONS]
     c = _counts(g, e, keys, None, dedupe=True)
+    # one that leaves most rows without their match isn't a fix (D-222)
+    e.fixes = [f for f in filters if 2 * f["matched_rows"] >= c["m"]][:MAX_FILTER_OPTIONS]
     one = {"matched_rows": c["m"], "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0}
     dates = [
         col
@@ -657,9 +658,35 @@ def _write(g: Gaia, cur: dict[str, Any] | None, row: dict[str, Any], by: str, ca
 
 
 def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:
-    return g.store.select(
+    rows = g.store.select(
         "gaia_map_joins", {"project_id": project.project_id, "is_current": True}, order_by="join_id"
     )
+    return [r for r in rows if r["status"] != Status.SUPERSEDED.value]
+
+
+def drop_unplanned(g: Gaia, project: Project, planned: list[dict[str, Any]]) -> None:
+    """Take back the drafted joins the new plan no longer has, such as the same two tables the other way round:
+    a person would be asked about a join that nothing uses (D-222). What a person decided or wrote stays."""
+    branch = project.item_prefix if project.branch else None
+    keep = {str(r["join_id"]) for r in planned}
+    for r in current_joins(g, project):
+        by = str(r.get("proposed_by") or "")
+        if (
+            r["join_id"] not in keep
+            and r.get("branch_id") == branch
+            and r["status"] in items.WAITING
+            and by.startswith(("rule:", "ai:"))
+        ):
+            items.set_status(
+                g.store,
+                "map_join",
+                r,
+                Status.SUPERSEDED,
+                actor="rule:join-plan",
+                actor_type=ActorType.SERVICE,
+                extra={"review_note": "Gaia took this draft back: the target no longer uses this join."},
+                check=False,
+            )
 
 
 def _edge_from_row(row: dict[str, Any]) -> JoinEdge:

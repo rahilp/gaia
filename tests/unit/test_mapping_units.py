@@ -143,7 +143,8 @@ def test_direct_mapping_without_expression_gets_alias_column() -> None:
         return MappingDecisionV2(**{**base, **kw})
 
     assert (
-        fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.amt"]), [src]).transform_expr == "txn_hdr.AMT"
+        fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.amt"]), [src], "double").transform_expr
+        == "txn_hdr.AMT"
     )
     assert (
         fill_direct_expr(
@@ -151,8 +152,11 @@ def test_direct_mapping_without_expression_gets_alias_column() -> None:
         ).transform_expr
         == "x"
     )
-    assert fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.OTHER"]), [src]).transform_expr is None
-    assert fill_direct_expr(d(source_refs=["a.b.c.D", "a.b.c.E"]), [src]).transform_expr is None
+    assert (
+        fill_direct_expr(d(source_refs=["gaia_demo.pos.txn_hdr.OTHER"]), [src], "double").transform_expr
+        is None
+    )
+    assert fill_direct_expr(d(source_refs=["a.b.c.D", "a.b.c.E"]), [src], "double").transform_expr is None
 
 
 ADDRESS = [

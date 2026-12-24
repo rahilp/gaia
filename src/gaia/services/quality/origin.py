@@ -96,7 +96,14 @@ def _probe(
 def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict[str, Any]:
     """``verdict``, the table and column it was last seen in, and each step looked at."""
     aid = asset.asset_id
-    out: dict[str, Any] = {"verdict": UNKNOWN, "asset": aid, "column": spec.column, "steps": [], "why": ""}
+    out: dict[str, Any] = {
+        "verdict": UNKNOWN,
+        "asset": aid,
+        "column": spec.column,
+        "steps": [],
+        "unread": [],
+        "why": "",
+    }
     if not spec.column or spec.type not in (*VALUE_RULES, "unique", "not_null"):
         return {
             **out,

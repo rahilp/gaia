@@ -451,7 +451,10 @@ def _try(fn: Any, *args: Any) -> bool:
 
 
 def _open_item(item_type: str, item_id: str) -> None:
-    st.session_state["item"] = (item_type, item_id)
+    ss = st.session_state
+    ss["item"] = (item_type, item_id)
+    # the page it was opened from, to come back to after the decision (D-222)
+    ss["item_from"] = next((n for n, p in _pages().items() if p.title == ss.get("_at")), None)
     st.switch_page(_pages()["Review item"])
 
 
@@ -1340,12 +1343,12 @@ FIELD_LABELS = {
     "expression": "Expression",
     "rule_type": "Kind of rule",
     "column_name": "Column",
-    "columns_json": "Key columns (JSON list)",
-    "params_json": "Rule settings (JSON)",
+    "columns_json": "Key columns",
+    "params_json": "Rule settings",
     "severity": "Severity",
     "join_type": "Join",
     "condition_sql": "Join condition (SQL)",
-    "source_refs_json": "Source columns (JSON list of table.column)",
+    "source_refs_json": "Source columns",
     "transform_type": "Transform",
     "transform_expr": "Transform expression (SQL)",
     "code": "Code",
@@ -1353,18 +1356,29 @@ FIELD_LABELS = {
     "target_object": "Target table",
     "proposed_definition": "Definition",
     "proposed_sql": "Calculation (SQL)",
-    "proposed_dimensions_json": "Break it down by (JSON)",
+    "proposed_dimensions_json": "Break it down by",
     "recommended_variant": "Recommended version",
     "business_definition": "Business definition",
     "expression_sql": "Calculation (SQL)",
     "schedule": "Schedule (Quartz cron)",
     "timezone": "Time zone",
     "monthly_cost_alert": "Monthly cost alert ($)",
-    "run_as_json": "Runs as (JSON)",
+    "run_as_json": "Runs as",
     "ingestion_path": "How the data arrives",
     "landing_table": "Landing table",
     "action": "When a row fails",
-    "dimensions_json": "Break it down by (JSON)",
+    "dimensions_json": "Break it down by",
+    "group_by_json": "One row for each",
+    "aggregates_json": "How each column is worked out",
+    "target_grain": "What one row means",
+    "grain": "What one row means",
+    "source_system": "Source system",
+    "key_prefix": "Prefix for keys",
+    "filter_sql": "Rows to keep (SQL condition)",
+    "rule_id": "Business rule",
+    "strategy": "Which system wins",
+    "system_order_json": "Order of systems",
+    "recency_column": "Column that says which is newest",
 }
 
 FIELD_CHOICES: dict[str, list[str]] = {
@@ -1425,7 +1439,12 @@ def _field_editor(
             new = st.text_area(label, cur, key=f"{key}_{k}", height=160 if k == "code" else 80)
         elif long and k in long:
             new = st.text_area(label, cur, key=f"{key}_{k}", height=110, max_chars=1000)
+        elif k.endswith("_json") and _plain_json(k, row, key):
+            parts, fine = _json_editor(label, k, json.loads(cur or "[]"), f"{key}_{k}")
+            ok = ok and fine
+            new = cur if parts == json.loads(cur or "[]") else json.dumps(parts)
         elif k.endswith("_json"):
+            label = f"{label} (JSON)"
             new = st.text_area(label, cur, key=f"{key}_{k}", height=90)
             try:
                 json.loads(new or "null")
@@ -1437,6 +1456,107 @@ def _field_editor(
         if new != cur:
             edits[k] = new
     return edits if ok else None
+
+
+PART_LABELS = {
+    "target_column": "Column",
+    "expr": "Worked out as",
+    "note": "Note",
+    "min": "Lowest allowed",
+    "max": "Highest allowed",
+    "left": "First column",
+    "op": "Compared how",
+    "right": "Second column",
+    "regex": "Pattern (regular expression)",
+    "values": "Allowed values",
+    "ref_asset": "Table that must hold it",
+    "ref_column": "Column in that table",
+    "timestamp_column": "Column with the load time",
+    "max_age_hours": "Hours it may be old",
+    "row_condition": "Condition (SQL)",
+    "treat_blank_as_null": "Treat blank as missing",
+}
+
+
+def _part_label(k: str) -> str:
+    return PART_LABELS.get(k, k.replace("_", " ").capitalize())
+
+
+def _flat(v: Any) -> bool:
+    return v is None or isinstance(v, str | int | float | bool)
+
+
+def _plain_json(k: str, row: dict[str, Any], key: str) -> bool:
+    """The stored value is a plain list, a table or a set of settings, so it is changed in fields and not as JSON
+    (D-222). A rule whose kind was just changed needs other settings: those are typed."""
+    if k == "params_json" and st.session_state.get(f"{key}_rule_type", row.get("rule_type")) != row.get(
+        "rule_type"
+    ):
+        return False
+    try:
+        v = json.loads(row.get(k) or "[]")
+    except ValueError:
+        return False
+    if isinstance(v, list):
+        if all(isinstance(x, dict) for x in v) and v:
+            return all(_flat(y) for x in v for y in x.values())
+        return all(isinstance(x, str) and "," not in x for x in v)
+    return isinstance(v, dict) and all(
+        _flat(x) or (isinstance(x, list) and all(isinstance(y, str) and "," not in y for y in x))
+        for x in v.values()
+    )
+
+
+def _names_in(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _json_editor(label: str, k: str, v: Any, key: str) -> tuple[Any, bool]:
+    """Fields for a stored list, table or set of settings. Returns the new value and whether it can be saved."""
+    if isinstance(v, list) and v and {"target_column", "expr"} <= set(v[0]):
+        st.markdown(f"**{label}**")
+        rows = []
+        for i, x in enumerate(v):
+            typed = st.text_input(str(x["target_column"]), str(x["expr"] or ""), key=f"{key}_{i}")
+            rows.append({**x, "expr": typed})
+        return rows, True
+    if isinstance(v, list) and v and isinstance(v[0], dict):
+        st.markdown(f"**{label}**")
+        cols = list(v[0])
+        grid = st.data_editor(
+            pd.DataFrame(v, columns=cols),
+            hide_index=True,
+            width="stretch",
+            key=key,
+            disabled=[c for c in cols if c in ("target_column", "note")],
+            column_config={c: st.column_config.Column(_part_label(c)) for c in cols},
+        )
+        rows = [
+            {c: None if x is None or x is pd.NA else x for c, x in r.items()} for r in grid.to_dict("records")
+        ]
+        return rows, True
+    if isinstance(v, list):
+        return _names_in(st.text_input(label, ", ".join(v), key=key, help="Separate them with commas.")), True
+    out: dict[str, Any] = {}
+    ok = True
+    for name, x in v.items():
+        at, says = f"{key}_{name}", _part_label(name)
+        if isinstance(x, bool):
+            out[name] = st.checkbox(says, x, key=at)
+        elif isinstance(x, list):
+            out[name] = _names_in(
+                st.text_input(says, ", ".join(x), key=at, help="Separate them with commas.")
+            )
+        else:
+            typed = st.text_input(says, "" if x is None else str(x), key=at)
+            out[name] = x if typed == ("" if x is None else str(x)) else typed.strip() or None
+            if isinstance(x, int | float) and out[name] is not None and out[name] != x:
+                try:
+                    out[name] = int(typed) if typed.strip().lstrip("-").isdigit() else float(typed)
+                except ValueError:
+                    st.error(f"{says} has to be a number.")
+                    ok = False
+    return out, ok
 
 
 def _editable(d: dict[str, Any]) -> list[str]:
@@ -1471,6 +1591,26 @@ def _show_fields(fields: dict[str, Any]) -> None:
         label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
         if k in FIELD_CHOICES:
             v = str(v).replace("_", " ").capitalize()
+        if k.endswith("_json") and isinstance(v, str):
+            with contextlib.suppress(ValueError):
+                v = json.loads(v)
+            if v in ([], {}, None):
+                continue
+        if isinstance(v, dict) and all(_flat(x) or isinstance(x, list) for x in v.values()):
+            says = "; ".join(
+                f"{_part_label(n)}: {', '.join(map(str, x)) if isinstance(x, list) else x}"
+                for n, x in v.items()
+                if x is not None
+            )
+            st.markdown(f"**{html.escape(label)}:** {html.escape(says)}", unsafe_allow_html=True)
+            continue
+        if isinstance(v, list) and all(isinstance(x, dict) for x in v):
+            st.markdown(f"**{label}:**")
+            cols = [c for c in v[0] if any(x.get(c) not in (None, "") for x in v)]
+            _table(_df([{_part_label(c): x.get(c) for c in cols} for x in v]), hide_index=True)
+            continue
+        if isinstance(v, list):
+            v = ", ".join(str(x) for x in v)
         if _is_code(k) and v not in (None, ""):
             st.markdown(f"**{label}:**")
             st.code(
@@ -2011,8 +2151,16 @@ def _approved_words(row: Any, changed: bool) -> str:
 
 
 def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None:
-    """On to the next one: the next waiting item of this kind, or back to the list."""
+    """Back to the page it was opened from. From the review page, on to the next waiting one of this kind, or back
+    to the list."""
     _recheck_due(item_type)
+    home = st.session_state.get("item_from")
+    if home in _pages() and home not in ("Review queue", "Review item", "Home"):
+        _run().clear()
+        st.toast(msg, icon=":material/check_circle:")
+        for k in ("item", "item_from"):
+            st.session_state.pop(k, None)
+        st.switch_page(_pages()[home])
     nxt = m.next_waiting(item_type, item_id)
     _run().clear()
     st.toast(msg, icon=":material/check_circle:")
@@ -2800,6 +2948,7 @@ NP_KEYS = (
     "np_paste",
     "np_goal",
     "np_ai_call",
+    "np_drafted",
     "np_existing",
     "np_audit",
     "np_list",

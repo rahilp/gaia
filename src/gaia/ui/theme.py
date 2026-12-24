@@ -129,6 +129,9 @@ CSS = f"""
     width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
   /* page title, with an optional action on the right */
   [class*="st-key-pagehead"] {{ margin-top: 8px; }}
+  /* the subtitle wraps before the page's own buttons drop under it; when they do, they stay on the right */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-pagehead_text) {{ flex: 1 1 300px; min-width: 0; }}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-pagehead_right) {{ margin-left: auto; }}
   .gaia-title {{ font-size: 26px; font-weight: 600; color: {INK}; line-height: 1.25; letter-spacing: -0.01em; }}
   .gaia-sub {{ color: {MUTED}; font-size: 14px; margin-top: 5px; line-height: 1.5; }}
   /* buttons: 40px, 8px corners; small (36px) in tables and rows */
@@ -225,10 +228,16 @@ CSS = f"""
   [data-testid="stNavSectionHeader"] [data-testid="stIconMaterial"] {{ color: #A7A3BF; opacity: 0; }}
   [data-testid="stNavSectionHeader"]:hover [data-testid="stIconMaterial"] {{ opacity: 1; }}
   [data-testid="stSidebarUserContent"] {{ margin-top: auto; padding: 16px 0 18px; }}
+  /* a table's own tools stay on the table: above it they covered the button in the card's head (D-222) */
+  [data-testid="stElementToolbar"] {{ top: 2px; right: 4px; }}
+  .gaia-why-failed {{ font-size: 13px; line-height: 1.55; padding: 12px 14px; border-radius: 8px; background: #FDECEC;
+    color: #7A1B1B; overflow-wrap: anywhere; }}
   .st-key-modules_off {{ gap: 2px; padding: 12px 12px 4px; border-top: 1px solid rgba(255,255,255,.12); }}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-modules_off) {{ order: -1; }}
+  .st-key-modules_off button > div {{ justify-content: flex-start; }}
   .st-key-modules_off .off-head {{ font-size: 12px; color: #A7A3BF; }}
   .st-key-modules_off .off-names {{ font-size: 13px; line-height: 1.5; color: #D5D2E3; }}
-  .st-key-modules_off button {{ min-height: 36px; padding: 0; justify-content: flex-start; }}
+  .st-key-modules_off button[data-testid^="stBaseButton"] {{ min-height: 36px; padding: 0; justify-content: flex-start; }}
   .st-key-modules_off button p {{ font-size: 13px; color: #fff; text-decoration: underline; }}
   .st-key-who [data-testid="stPopoverButton"] {{ width: 100%; min-height: 52px; background: transparent;
     border: 1px solid rgba(255,255,255,.16); padding: 0 10px 0 12px; color: #fff; justify-content: flex-start; gap: 10px; }}
@@ -715,7 +724,7 @@ def review_css() -> str:
     color: {BODY}; }}
   .row5 > div {{ min-width: 0; overflow-wrap: anywhere; }}
   .row5 .ink {{ color: {INK}; font-size: 13px; }}
-  .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+  .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }}
   [class*="st-key-thead_"] .row5 {{ margin-right: 194px; font-size: 12px; }}
   .keytag {{ color: {PRIMARY}; font-size: 12px; font-weight: 500; margin-left: 8px; }}
   .join-tbl div.more {{ font-family: {FONT}, sans-serif; color: {MUTED}; }}

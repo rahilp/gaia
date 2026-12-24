@@ -8,6 +8,8 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
+from gaia.services.mapping.checkwords import why as why_failed
 from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
 from gaia.ui import asks, desk, job_status, redraw
@@ -124,15 +126,38 @@ def _take(model: Any) -> None:
     ss["np_grid"] = ss.get("np_grid", 0) + 1
 
 
-def _take_draft(got: tuple[Any, Any, list[str], str]) -> None:
-    """AI's draft, with what it was drafted from: leaving the page empties the fields."""
-    model, call_id, sources, goal = got
-    _take(model)
+def _take_draft(got: tuple[Any, Any, dict[str, Any]]) -> None:
+    """AI's draft, with what it was drafted from: leaving the page empties the fields. What the person wrote stays:
+    the table's name, what one row means, and each column they added or changed (D-222)."""
+    from gaia.ui.target_form import rows_from_model
+
+    model, call_id, asked = got
     ss = st.session_state
+    said = {k: ss.get(k) or asked[k] for k in ("np_target", "np_desc", "np_list", "np_sources", "np_goal")}
+    drafted = rows_from_model(model)
+    own = asked["rows"]
+    names = {str(r["name"]).strip().lower() for r in own}
+    _take(model)
+    ss["np_rows"] = [*own, *(r for r in drafted if str(r["name"]).lower() not in names)]
+    ss["np_drafted"] = drafted
     ss["np_ai_call"] = call_id
-    for k, v in (("np_sources", sources), ("np_goal", goal)):
-        if not ss.get(k):
+    for k, v in said.items():
+        if v:
             ss[k] = v
+
+
+def _own_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The named columns the person added or changed: all but those still as AI drafted them."""
+
+    def key(r: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            *(str(r.get(k) or "").strip() for k in ("name", "type", "description")),
+            r.get("required") is True,
+            r.get("business_key") is True,
+        )
+
+    drafted = {key(r) for r in st.session_state.get("np_drafted") or []}
+    return [r for r in rows if key(r) not in drafted]
 
 
 def _from_table(m: AppModel) -> None:
@@ -294,22 +319,38 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             icon=":material/auto_awesome:",
             disabled=desk.going(m, "draft_target"),
         ):
-            use, goal = list(sources), str(purpose or name or "")
+            asked: dict[str, Any] = {
+                "np_sources": list(sources),
+                "np_goal": str(purpose or ""),
+                "np_target": target.strip(),
+                "np_desc": desc.strip(),
+                "np_list": ss.get("np_list"),
+                "rows": _own_rows(named),
+            }
+            goal = str(purpose or name or "")
             desk.start(
                 m,
                 "draft_target",
                 ui.BUSY["draft_target"],
-                lambda _: (m.draft_target(use, goal), getattr(m, "last_draft_call_id", None), use, goal),
+                lambda _: (
+                    m.draft_target(asked["np_sources"], goal, asked["np_target"], asked["np_desc"]),
+                    getattr(m, "last_draft_call_id", None),
+                    asked,
+                ),
             )
         with st.container(key="pad_small_np_issues"):
-            if target.strip() or named:
+            if not named:  # nothing wrong yet: they haven't started on the columns
+                meta(
+                    "Type the columns in the table above, or let AI draft them from your source tables."
+                    if sources
+                    else "Type the columns in the table above, or pick source tables and let AI draft them."
+                )
+            else:
                 with slot_target:
                     ui._issues(chk.at("target"))
                 ui._issues(chk.at("columns") + chk.at("column"))
                 for w in chk.warnings:
                     st.warning(w.message, icon=":material/key:")
-            else:
-                meta("Add a column in the last row, or pick source tables and let AI draft them.")
         with slot_where:
             place = _where_created(m, target.strip() if chk.ok else "")
         missing = [
@@ -472,14 +513,9 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         )
 
 
-CHECKS = [
-    ("compiles", "The code runs"),
-    ("row_count", "Row counts match"),
-    ("required_not_null", "Required columns filled"),
-    ("types", "Types are right"),
-    ("business_key_unique", "One row for each key"),
-    ("reconciliation", "Totals match the source"),
-]
+# the checks every table gets; the others are listed when they ran
+ALWAYS = ("compiles", "row_count", "required_not_null", "types", "business_key_unique", "reconciliation")
+CHECKS = list(CHECK_NAMES.items())
 
 
 def _report(art: dict[str, Any] | None) -> dict[str, Any]:
@@ -502,11 +538,12 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         )
         ids = {str(r["mapping_id"]) for r in fixes}
         ui._review_list(m, ["mapping"], "wiz_codefix", keep=lambda r: str(r["item_id"]) in ids)
-    elif waiting:
-        n = len(waiting)
+    elif n := len(waiting) + m.mapping_choices_waiting(pid):
+        what = "mapping" if len(waiting) == n else "choice about this table"
+        many = "mappings" if len(waiting) == n else "choices about this table"
         bar = strip(
             "codewait",
-            f"{n} mapping{' is' if n == 1 else 's are'} still waiting. Gaia writes the code once "
+            f"{n} {f'{what} is' if n == 1 else f'{many} are'} still waiting. Gaia writes the code once "
             f"{'it is' if n == 1 else 'they are'} decided.",
         )
         if bar.button("Review them first", key="code_review", type="tertiary"):
@@ -524,7 +561,18 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             nothing("code", "No code yet. Gaia writes it from the approved mappings and joins.")
     with right, st.container(key="panel_side"):
         title("Checks before anyone builds it")
-        lines((label, _checked(checks.get(k))) for k, label in CHECKS if not art or k in checks)
+        lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
+        failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
+        if failed:
+            st.markdown(
+                '<div class="gaia-why-failed"><b>Why it failed</b><br>'
+                + "<br>".join(e(x) for x in failed if x)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+            meta(
+                "Change the mapping it names under Review mappings. Gaia then writes and checks the code again."
+            )
         if m.can_run_jobs():
             job, params = "gaia-map-codegen", {"project": pid}
             if (
@@ -614,10 +662,14 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
         s[2] = s[2] and bool(r["ok"])
     for col, (a, b, ok) in sums.items():
         word = "Same" if round(a, 2) == round(b, 2) else "Close enough" if ok else "Different"
-        out.append(
-            (f"Total {col.replace('_', ' ')}", f"{a:,.2f}", f"{b:,.2f}", chip(word, "hi" if ok else "lo"))
-        )
+        out.append((_total_name(col), f"{a:,.2f}", f"{b:,.2f}", chip(word, "hi" if ok else "lo")))
     return out
+
+
+def _total_name(col: str) -> str:
+    """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
+    words = col.replace("_", " ")
+    return words.capitalize() if words.lower().startswith("total ") else f"Total {words}"
 
 
 def _sampled(checks: dict[str, Any]) -> str:

@@ -12,11 +12,12 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.keys import KEY_NAME
+from gaia.domain.mapping import TargetColumn
 from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.review import route_proposal
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render, versioned
-from gaia.services import items
+from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.joins import colref
@@ -30,6 +31,19 @@ GRAIN_KEY = re.compile(KEY_NAME.pattern + r"|(^|_)(LINE|SEQ|LN)(_?NO|_?NUM|_?NBR
 COUNT_NAME = re.compile(r"(^|_)(count|cnt|lines|line_count|num_lines|items)$", re.I)
 NUMERIC = ("int", "bigint", "smallint", "tinyint", "double", "float", "decimal", "long")
 REPEAT_SHARE = 0.05  # below this, repeats are duplicates to collapse (D-021), not a different grain
+
+
+ADDS_UP = re.compile(
+    r"(^|_)(total|sum|avg|average|count|cnt)(_|$)|^(num|number|nbr)_", re.I
+)  # a target column's name that says its value is worked out over many rows
+SAID_SO = re.compile(r"\b(sum|total|number|count|average) of\b", re.I)
+RATE = re.compile(r"(^|_)(price|prc|rate|pct|percent|percentage|ratio)(_|$)", re.I)
+LINE_KEY = re.compile(r"(^|_)(LINE|SEQ|LN)(_?NO|_?NUM|_?NBR)?$", re.I)
+
+
+def adds_up(c: TargetColumn) -> bool:
+    """The target column is a figure over many source rows: a total, a count or an average."""
+    return bool(ADDS_UP.search(c.name) or SAID_SO.search(c.description or ""))
 
 
 def branch_id(project: Project) -> str:
@@ -76,7 +90,7 @@ def key_repeats(
     """(rows, distinct values of ``columns``) in the table, after ``where`` (unqualified conditions)."""
     t = g.engine.table_name(AssetRef.parse(asset_id))
     w = " AND ".join(
-        [f"COALESCE({', '.join(_q(c) for c in columns)}) IS NOT NULL"] + [f"({x})" for x in where or []]
+        ["(" + " OR ".join(f"{_q(c)} IS NOT NULL" for c in columns) + ")"] + [f"({x})" for x in where or []]
     )
     key = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({_q(c)} AS STRING), '<null>')" for c in columns) + ")"
     row = g.engine.sql(f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key}) AS d FROM {t} WHERE {w}")[0]
@@ -101,11 +115,29 @@ def _driving_cols(m: dict[str, Any] | None, driving: str) -> list[str]:
     return [col for asset, col in map(table_and_column, refs) if asset.lower() == driving.lower()]
 
 
+def _driving_side(joins: list[dict[str, Any]], driving: str) -> dict[tuple[str, str], str]:
+    """(joined table, its key column) -> the main table's column holding the same value."""
+    return {
+        (str(j["right_asset"]).lower(), str(rc).lower()): str(lc)
+        for j in joins
+        if str(j["left_asset"]).lower() == driving.lower()
+        for lc, rc in items.loads(j.get("keys_json"), []) or []
+    }
+
+
 def target_key_columns(g: Gaia, project: Project, driving: str) -> list[str]:
+    from gaia.services.mapping.joins import current_joins
+
     maps = _mappings(g, project)
+    same = _driving_side(current_joins(g, project), driving)
     out: list[str] = []
     for c in project.model.business_keys:
-        out += _driving_cols(maps.get(c.name.lower()), driving)
+        m = maps.get(c.name.lower())
+        for asset, col in map(table_and_column, items.loads(m.get("source_refs_json"), []) if m else []):
+            if asset.lower() == driving.lower():
+                out.append(col)
+            elif here := same.get((asset.lower(), col.lower())):
+                out.append(here)
     return list(dict.fromkeys(out))
 
 
@@ -138,52 +170,158 @@ def _measure_for(target: str, cols: dict[str, str]) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def whole_group(expr: str | None) -> bool:
+    """The expression already works its value out over many rows, as ``SUM(a) - SUM(b)`` does."""
+    try:
+        return bool(expr) and sqlsafe.adds_up(sqlsafe.parse_one(str(expr)))
+    except sqlsafe.UnsafeSQL:
+        return False
+
+
+def _count(name: str, src: str | None, numeric: bool, expr: str | None) -> tuple[str, str]:
+    """How a column named like a count is counted: rows, or the different values of the key it is mapped to."""
+    if not src or not expr:
+        return "COUNT(*)", "rows per key"
+    if COUNT_NAME.search(src) and numeric:
+        return f"SUM({expr})", "summed"
+    distinct = re.search(r"(^|_)(distinct|unique|different)(_|$)", name, re.I)
+    if distinct or (GRAIN_KEY.search(src) and not LINE_KEY.search(src)):
+        return f"COUNT(DISTINCT {expr})", f"different {src} values"
+    return "COUNT(*)", "rows per key"
+
+
+def _over_rows(name: str, src: str, numeric: bool, expr: str) -> tuple[str, str, str]:
+    """(expression, note, what a person should check) for a column whose value varies within one key."""
+    tokens = _tokens(name)
+    if tokens & {"min", "minimum", "lowest", "first", "earliest"}:
+        return f"MIN({expr})", "the smallest", ""
+    if tokens & {"max", "maximum", "highest", "last", "latest", "newest"}:
+        return f"MAX({expr})", "the largest", ""
+    if numeric and tokens & {"avg", "average", "mean"}:
+        return f"AVG({expr})", "averaged", ""
+    if numeric and (RATE.search(name) or RATE.search(src)) and "tot" not in tokens:
+        return f"AVG({expr})", "averaged", f"{name} varies within one key; Gaia took the average, check it"
+    if numeric and not GRAIN_KEY.search(src):
+        return f"SUM({expr})", "summed", ""
+    return (
+        f"MAX({expr})",
+        "varies; takes the largest",
+        f"{name} varies within one key; MAX picks one value, check it",
+    )
+
+
+def _fixed_tables(
+    g: Gaia, project: Project, driving: str, keys: list[str], joins: list[dict[str, Any]]
+) -> set[str]:
+    """The joined tables that give one row per target key: each column their join reads is settled by the key."""
+    fixed: set[str] = set()
+    for _ in joins:  # a table joined through another one is settled once that one is
+        for j in joins:
+            left, right = str(j["left_asset"]).lower(), str(j["right_asset"]).lower()
+            cols = [str(k[0]) for k in items.loads(j.get("keys_json"), []) or []]
+            if right in fixed or not cols or j.get("fan_out"):
+                continue
+            if left in fixed or (
+                left == driving.lower() and all(_dependent(g, driving, keys, c) for c in cols)
+            ):
+                fixed.add(right)
+    return fixed
+
+
 def build_aggregation(g: Gaia, project: Project, driving: str, keys: list[str]) -> dict[str, Any]:
-    """Group by the target key; columns that never vary within a key are grouped too, numbers are summed,
-    counts count rows, anything else takes its largest value (flagged)."""
-    alias = project.aliases()[driving]
-    cols = SchemaCache(g).columns(driving) or {}
+    """Group by the target key, with the columns that never vary within a key. The rest follow their mapping: SQL
+    that already adds up is used as it is, and a plain column is summed, averaged or counted by what its name
+    says. Anything else takes its largest value (flagged)."""
+    from gaia.services.mapping.joins import current_joins
+
+    aliases = project.aliases()
+    alias = aliases[driving]
+    schemas = SchemaCache(g)
+    cols = schemas.columns(driving) or {}
     maps = _mappings(g, project)
+    fixed = _fixed_tables(g, project, driving, keys, current_joins(g, project))
     group_by = [colref(alias, k) for k in keys]
     aggregates: list[dict[str, str]] = []
     notes: list[str] = []
+
+    def add(c: TargetColumn, expr: str, note: str, check: str = "") -> None:
+        aggregates.append({"target_column": c.name, "expr": expr, "note": note})
+        if check:
+            notes.append(check)
+
+    names = {a.lower(): a for a in project.sources}
     for c in project.model.columns:
-        if c.business_key:
-            continue
         m = maps.get(c.name.lower())
-        src = _driving_cols(m, driving)
-        if COUNT_NAME.search(c.name):
-            aggregates.append({"target_column": c.name, "expr": "COUNT(*)", "note": "rows per key"})
+        expr = str(m["transform_expr"]) if m and m.get("transform_expr") else None
+        refs = [table_and_column(r) for r in items.loads(m.get("source_refs_json"), []) or []] if m else []
+        refs = [(names[a.lower()], col) for a, col in refs if a.lower() in names]
+        if c.business_key:
+            # a key read from the joined table: its own column, next to the main table's with the same value
+            group_by += [colref(aliases[a], col) for a, col in refs if a != driving and a.lower() in fixed]
             continue
-        if not m or not src or m["transform_type"] == "unmapped":
+        if whole_group(expr):
+            add(c, str(expr), "from the mapping")
+            continue
+        own = [col for a, col in refs if a == driving]
+        if not m or not refs or m["transform_type"] == "unmapped":
             measure = _measure_for(c.name, cols) if c.type.lower().startswith(NUMERIC) else None
-            if measure:
-                aggregates.append(
-                    {
-                        "target_column": c.name,
-                        "expr": f"SUM({colref(alias, measure)})",
-                        "note": "summed, matched by name",
-                    }
-                )
+            if COUNT_NAME.search(c.name):
+                add(c, "COUNT(*)", "rows per key")
+            elif measure:
+                add(c, f"SUM({colref(alias, measure)})", "summed, matched by name")
             continue
-        col = src[0]
-        if all(_dependent(g, driving, keys, s) for s in src):
-            group_by += [colref(alias, s) for s in src if colref(alias, s) not in group_by]
+        asset, src = refs[0]
+        numeric = c.type.lower().startswith(NUMERIC) and all(
+            _numeric((schemas.columns(a) or {}).get(col, "")) for a, col in refs
+        )
+        value = expr or colref(aliases[asset], src)
+        if COUNT_NAME.search(c.name) and own:
+            add(c, *_count(c.name, src, numeric, value))
             continue
-        if _numeric(cols.get(col, "")) and c.type.lower().startswith(NUMERIC):
-            aggregates.append(
-                {"target_column": c.name, "expr": f"SUM({colref(alias, col)})", "note": "summed"}
+        if all(a.lower() in fixed or (a == driving and _dependent(g, driving, keys, col)) for a, col in refs):
+            group_by += [colref(aliases[a], col) for a, col in refs]
+            continue
+        if any(a != driving for a, _ in refs) and not own:
+            # a value of the joined table is repeated on each main row: adding it up would count it many times
+            add(
+                c,
+                f"MAX({value})",
+                "varies; takes the largest",
+                f"{c.name} varies within one key; MAX picks one value, check it",
             )
-        else:
-            aggregates.append(
-                {
-                    "target_column": c.name,
-                    "expr": f"MAX({colref(alias, col)})",
-                    "note": "varies; takes the largest",
-                }
-            )
-            notes.append(f"{c.name} varies within one key; MAX picks one value, check it")
+            continue
+        add(c, *_over_rows(c.name, src, numeric, value))
     return {"group_by": list(dict.fromkeys(group_by)), "aggregates": aggregates, "notes": notes}
+
+
+def _left_out(g: Gaia, project: Project, driving: str, keys: list[str]) -> list[str]:
+    """Rows of a joined table that no row of the main table points to: the summary has no row for them."""
+    from gaia.services.mapping.joins import current_joins
+
+    out = []
+    for j in current_joins(g, project):
+        pairs = items.loads(j.get("keys_json"), []) or []
+        if (
+            not pairs
+            or str(j["left_asset"]).lower() != driving.lower()
+            or any(k[0] not in keys for k in pairs)
+        ):
+            continue
+        right, left = AssetRef.parse(str(j["right_asset"])), AssetRef.parse(driving)
+        on = " AND ".join(f"r.{_q(b)} = t.{_q(a)}" for a, b in pairs)
+        n = int(
+            g.engine.sql(
+                f"SELECT COUNT(*) AS n FROM {g.engine.table_name(right)} r "
+                f"LEFT ANTI JOIN {g.engine.table_name(left)} t ON {on}"
+            )[0]["n"]
+            or 0
+        )
+        if n:
+            out.append(
+                f"{n:,} {right.table} row{'' if n == 1 else 's'} with nothing in {left.table} "
+                f"{'gets' if n == 1 else 'get'} no row in {project.entity}"
+            )
+    return out
 
 
 @ai_lineage.scoped
@@ -220,7 +358,8 @@ def propose_grain(
         if str(f["asset_id"]).lower() == driving.lower()
     ]
     rows, distinct = key_repeats(g, driving, keys, where) if keys else (0, 0)
-    fits = not (keys and coarser(rows, distinct))
+    worked_out = any(whole_group(m.get("transform_expr")) for m in _mappings(g, project).values())
+    fits = not (keys and (coarser(rows, distinct) or worked_out))
     ctx = {
         "target": {
             "name": project.entity,
@@ -320,6 +459,7 @@ def propose_grain(
     if fits:
         return None
     agg = build_aggregation(g, project, driving, keys)
+    left_out = _left_out(g, project, driving, keys)
     aid = aggregation_id(project)
     cur_a = items.get_current(g.store, "map_aggregation", aid)
     arow = {
@@ -337,8 +477,8 @@ def propose_grain(
             [
                 f"{rows:,} {table} rows roll up to {distinct:,} {project.entity} rows "
                 f"({rows / max(distinct, 1):.1f} per key)",
-                *[f"{a['target_column']}: {a['expr']} ({a['note']})" for a in agg["aggregates"]],
                 *agg["notes"],
+                *left_out,
             ]
         ),
         "rationale": f"The target is {target_grain} but {table} is {drv_stmt}: group the rows by "
