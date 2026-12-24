@@ -2669,7 +2669,10 @@ def _rule_halves(r: dict[str, Any]) -> str:
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
-    st.markdown(f"**{r['name']}** · {status} · used in {r['uses']} place{'s' if r['uses'] != 1 else ''}")
+    st.markdown(
+        f"**{r['name']}** · {status} · "
+        + (f"used in {r['uses']} place{'s' if r['uses'] != 1 else ''}" if r["uses"] else "not used yet")
+    )
     st.markdown(f"> {r['statement']}")
     if r.get("expression_sql"):
         st.code(str(r["expression_sql"]), language="sql")
@@ -2721,7 +2724,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 if ap["pending"] == "statement"
                 else "Waiting for an engineer."
             )
-        if st.button("Open for review", key=f"br_open_{rid}"):
+        if st.button("Change or reject it" if ap["can_approve"] else "See everything", key=f"br_open_{rid}"):
             _open_item("business_rule", rid)
     elif r["status"] in ("approved", "published") and m.can_edit_rules():
         with st.popover("Change this rule"):
