@@ -48,6 +48,12 @@ class MatchRule(BaseModel):
         return " and ".join(p.field if p.how == "exact" else f"similar {p.field}" for p in self.parts)
 
 
+def doubt_question(label: str, off: bool) -> str:
+    """What Gaia asks about a rule that the data can't confirm. The page offers its answers (D-219)."""
+    why = "differ in most other things" if off else "have nothing else that confirms it"
+    return f"Do these systems use the same {label} for the same thing? The records that share it {why}."
+
+
 class MatchPlan(BaseModel):
     """What is approved: exactly this is what the table is built from (``plan_hash``)."""
 

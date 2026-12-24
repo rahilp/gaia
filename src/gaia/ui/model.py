@@ -1636,11 +1636,11 @@ class AppModel:
             return {**show.verdicts(row, pair), "withheld": VALUES_WITHHELD}
         unsure: dict[tuple[str, str], None] = {}
 
-        def hide(asset: str, column: str) -> bool:
+        def hide(asset: str, column: str, ask: bool = True) -> bool:
             v = self._display_verdict(sens, asset, column)
             if not v.sensitive or live_values_cleared(sens, asset, column):
                 return False
-            if v.unchecked and mask.on:
+            if ask and v.unchecked and mask.on:
                 unsure[asset, column] = None
             return True
 

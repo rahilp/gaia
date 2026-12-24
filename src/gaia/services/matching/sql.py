@@ -423,14 +423,15 @@ class Matcher:
             f"LEFT JOIN why w ON w.rid = lab.rid{' LEFT JOIN kept k ON k.lbl = lab.lbl' if previous else ''}"
         )
 
-    def show(self, s: MatchSource, rid: str) -> str:
-        """One record's values as they are in the table, for the person who decides."""
+    def show(self, s: MatchSource, rid: str, more: Sequence[str] = ()) -> str:
+        """One record's values as they are in the table, for the person who decides. ``more``: columns the rules
+        don't use, which help to recognize it."""
+        fields = [*self.plan.fields, *(MatchField(name=c, columns={s.asset: [c]}) for c in more)]
         keys = self.key_sql(s)
         cols = [f"{k} AS k{j}" for j, k in enumerate(keys)]
-        cols += [f"{self.values_sql(s, f, raw=True)} AS f{j}" for j, f in enumerate(self.plan.fields)]
+        cols += [f"{self.values_sql(s, f, raw=True)} AS f{j}" for j, f in enumerate(fields)]
         got = ", ".join(
-            f"slice(array_distinct(flatten(collect_set(f{j}))), 1, 5) AS f{j}"
-            for j in range(len(self.plan.fields))
+            f"slice(array_distinct(flatten(collect_set(f{j}))), 1, 5) AS f{j}" for j in range(len(fields))
         )
         names = [f"k{j}" for j in range(len(keys))]
         return (

@@ -4,12 +4,13 @@ approve, and the pairs only a person can decide."""
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import streamlit as st
 
-from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem
+from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question
 from gaia.services.matching.draft import FAILED, LATER
 from gaia.ui import handoff, job_status
 from gaia.ui import screens as ui
@@ -33,9 +34,11 @@ VERDICT = {
     "same": ("Same", "hi"),
     "similar": ("Similar", "mid"),
     "different": ("Different", "lo"),
+    "near": ("Nearly the same", "mid"),
     "missing": ("Can't compare", ""),
 }
 SAME_RULE, ASK_RULE = "Match them", "Ask a person"
+YES, NO, UNSURE = "yes", "no", "unsure"  # what a person can say about a rule the data can't confirm
 
 
 def page() -> None:
@@ -295,6 +298,70 @@ def _count(n: int, one: str) -> str:
 
 
 # --- step 1: the rules -------------------------------------------------------------------------------------
+def _doubts(s: dict[str, Any]) -> list[tuple[int, Any, bool]]:
+    """The rules Gaia asks about because the data can't confirm them: (its place, the rule, whether the records it
+    finds differ in most other things). One answer settles all of a rule's pairs."""
+    asked = str(s["row"].get("question_for_owner") or "")
+    return [
+        (i, r, off)
+        for i, r in enumerate(s["plan"].rules)
+        for off in (False, True)
+        if r.outcome == "ask" and doubt_question(r.label(), off) in asked
+    ]
+
+
+def _settle(m: AppModel, s: dict[str, Any], said: dict[int, str]) -> None:
+    """Change the rules by what a person said about them. Gaia counts them again before anyone approves."""
+    sid, plan = str(s["row"]["set_id"]), s["plan"]
+    rules = [
+        r.model_copy(update={"outcome": "same"}) if said.get(i) == YES else r
+        for i, r in enumerate(plan.rules)
+        if said.get(i) != NO
+    ]
+    if not rules:
+        what = " and ".join(rule_words(plan.rules[i]) for i in said)
+        if ui._guard(m.reject, "match_set", sid, f"It isn't the same thing just because {what}.") is None:
+            return
+        st.toast("Saved. Gaia matches nothing for these records.", icon=":material/check:")
+        _refresh()
+    new = plan.model_copy(update={"rules": rules}).model_dump()
+    if ui._guard(m.save_match_plan, sid, new, note="Answered what Gaia asked about the rules") is None:
+        return
+    if m.can_run_jobs():
+        ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
+    st.toast("Saved. Gaia counts what this matches, then you can approve it.", icon=":material/check:")
+    _go(sid, 0)
+    _refresh()
+
+
+def _ask_doubts(m: AppModel, s: dict[str, Any], doubts: list[tuple[int, Any, bool]]) -> bool:
+    """One question for each rule the data can't confirm, and one button. True when the rest of the page may offer
+    the usual approval instead, because every answer is "not sure" and so nothing changes."""
+    sid, said = str(s["row"]["set_id"]), {}
+    for i, r, off in doubts:
+        total = int(s["checks"].get("unclear") or 0)
+        alone = sum(x.outcome == "ask" for x in s["plan"].rules) == 1
+        each = f"each of the {total:,} pairs" if alone and total > 1 else "each pair"
+        words = {
+            YES: "Yes, always. Gaia matches them all.",
+            NO: "No. Gaia doesn't use this rule.",
+            UNSURE: f"Not sure, or not always. A person answers {each}, one at a time.",
+        }
+        if off:  # they differ in most other things, so a yes would be stopped by the check
+            del words[YES]
+        said[i] = st.radio(
+            f"If {rule_words(r)}, is it the same thing?".replace("$", "\\$"), list(words), index=None,
+            format_func=words.__getitem__, key=f"mdoubt_{sid}_{s['row']['version']}_{i}",
+        )  # fmt: skip
+    if all(x == UNSURE for x in said.values()):
+        return True
+    bar = button_row(f"mdoubts_{sid}")
+    if bar.button("Save my answer", type="primary", key=f"msaid_{sid}", disabled=not all(said.values())):
+        _settle(m, s, {i: str(x) for i, x in said.items()})
+    _change_button(bar, sid)
+    return False
+
+
 def rule_words(r: Any) -> str:
     says = [f"{p.field} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
     return " and ".join(says)
@@ -323,11 +390,17 @@ def _result(s: dict[str, Any]) -> None:
         )
 
 
-def _rule_lines(s: dict[str, Any]) -> None:
+def _rule_lines(s: dict[str, Any], asked: Sequence[str] = ()) -> None:
     counted = {str(r["rule"]): r for r in s["checks"].get("rules") or []}
     for r in s["plan"].rules:
         c = counted.get(r.label(), {})
         found = ""
+        if r.label() in asked:
+            does, tone = "Gaia asks you below", "mid"
+        elif r.outcome == "same":
+            does, tone = "Gaia matches them", "hi"
+        else:
+            does, tone = "Gaia asks a person in step 2", "mid"
         if r.outcome == "same" and "records" in c:
             found = f"{_count(int(c['records']), 'record')} {'matches' if int(c['records']) == 1 else 'match'} this way."
             if (n := int(c.get("compared") or 0)) and c.get("sure", True):
@@ -335,9 +408,8 @@ def _rule_lines(s: dict[str, Any]) -> None:
                 of = "it" if n == 1 else "all of them" if ok == n else f"{ok:,} of them"
                 if ok:
                     found += f" Gaia could check {_count(n, 'pair')} against other details, and {of} {'agrees' if n == 1 else 'agree'} there too."
-        does = "Gaia matches them" if r.outcome == "same" else "Gaia asks a person in step 2"
         st.markdown(
-            f'<div class="panel-text"><b>If {e(rule_words(r))}</b>, {chip(does, "hi" if r.outcome == "same" else "mid")}'
+            f'<div class="panel-text"><b>If {e(rule_words(r))}</b>, {chip(does, tone)}'
             + (f'<div class="gaia-meta">{e(found)}</div>' if found else "")
             + "</div>",
             unsafe_allow_html=True,
@@ -353,13 +425,14 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     if waiting and not problem and not target:
         problem = "Choose where Gaia writes tables first: Settings, Modules, Mapping, Write mapped tables to."
     unchecked = checks.get("plan_hash") != plan.plan_hash()
+    doubts = _doubts(s) if decides and not problem and not unchecked else []
     with st.container(key="panel_match_rules"):
         if decides:
             _ask_about_rules(m, s, row, problem, unchecked)
         else:
             title("How Gaia tells that two records are the same" if plan.rules else "There are no rules yet")
         if plan.rules:
-            _rule_lines(s)
+            _rule_lines(s, [r.label() for _, r, _ in doubts])
             _result(s)
         if waiting and plan.rules and not problem:
             after = (
@@ -368,7 +441,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 else "Until these are approved, the table of matches keeps using the rules approved before."
             )
             text(f"{after} Your own tables never change. You can change the rules or stop using them later.")
-        if decides and plan.rules:
+        if decides and plan.rules and (not doubts or _ask_doubts(m, s, doubts)):
             _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None)
         elif waiting and not ro and not s["may"]:
             meta("Someone with the owner or engineer role on all of these tables decides.")
@@ -398,6 +471,8 @@ def _ask_about_rules(
 ) -> None:
     """What is wrong and what this person decides, for each reason the rules can be waiting."""
     doubts = " ".join(str(w) for w in s["checks"].get("warnings") or [])
+    by = str(row.get("proposed_by") or "")
+    by_person = by.removeprefix("user:") if by.startswith("user:") else ""
     if not s["plan"].rules:
         title("When are two records the same?")
         _brief(
@@ -427,6 +502,33 @@ def _ask_about_rules(
             )
             + "Then press <b>Save and check</b> at the end of the form. They can't be approved as they are.",
         )
+    elif asked := _doubts(s):
+        title("What makes two records the same?")
+        rest = str(row.get("question_for_owner") or "")
+        for _, r, off in asked:
+            rest = rest.replace(doubt_question(r.label(), off), "")
+        found = " ".join(
+            f"Some records are the same in <b>{e(', '.join(p.field for p in r.parts))}</b>, "
+            + (
+                "but differ in most other things."
+                if off
+                else "but nothing else in your tables confirms the match."
+            )
+            for _, r, off in asked
+        )
+        _brief(
+            f"{found} Gaia can't tell whether they are the same thing. {e(rest.strip())}",
+            f"Answer the question{'' if len(asked) == 1 else 's'} below. Your answer counts for every pair at once, now "
+            "and when new records arrive.",
+        )
+    elif by_person and doubts:
+        title("Are these the right rules?")
+        _brief(
+            f"{e(by_person)} says that records that meet these rules are the same thing. Nothing else in your tables "
+            "confirms it.",
+            "Do the numbers and the example below look right? If yes, approve. If no, or if you aren't sure, change the "
+            "rules or reject them.",
+        )
     elif row.get("question_for_owner") or doubts:
         title("Are these the right rules?")
         _brief(
@@ -436,10 +538,9 @@ def _ask_about_rules(
         )
     else:
         title("Are these the right rules?")
-        by = str(row.get("proposed_by") or "")
         start = (
-            f"{e(by.removeprefix('user:'))} wrote the rules below."
-            if by.startswith("user:")
+            f"{e(by_person)} wrote the rules below."
+            if by_person
             else "Your systems don't say which of these records are the same thing, so Gaia suggests the rules below."
         )
         _brief(
@@ -675,6 +776,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     "Your answer counts more than the rules. You can take it back later, under Look at other pairs. "
                     + ("If you aren't sure, leave it: the two stay separate." if len(rows) == 1 else "A pair nobody answers stays separate.")
                 )  # fmt: skip
+                _all_at_once(m, s, p, rows)
                 if hidden:
                     _unsure(s, pid, hidden, 1)
             else:
@@ -683,6 +785,24 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     st.session_state[f"mat_{sid}"] = (at + 1) % len(rows)
                     st.rerun()
     _other_pairs(m, s, sid, answers)
+
+
+def _all_at_once(m: AppModel, s: dict[str, Any], p: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Many pairs with one reason are one question, so one answer can settle them."""
+    i = next((i for i, r in enumerate(s["plan"].rules) if r.label() == p["reason"]), None)
+    alike = sum(x["reason"] == p["reason"] for x in rows)
+    if i is None or alike < 2:
+        return
+    r = s["plan"].rules[i]
+    off = doubt_question(r.label(), True) in str(s["row"].get("question_for_owner") or "")
+    if r.outcome != "ask" or off or any(x.how != "exact" for x in r.parts):
+        return
+    text(
+        f"<b>Answer them all at once.</b> {alike:,} of these pairs are here for the same reason: {e(rule_words(r))}. If "
+        "that always means the same thing, say so once. Gaia counts what it matches, and someone approves it in step 1."
+    )
+    if st.button("They are always the same", key=f"mall_{s['row']['set_id']}"):
+        _settle(m, s, {i: YES})
 
 
 def _no_pairs(s: dict[str, Any], sid: str) -> None:
@@ -779,7 +899,9 @@ def _why(s: dict[str, Any], p: dict[str, Any], fields: list[dict[str, Any]]) -> 
             says.append(f"{join(xs)} {'is' if len(xs) == 1 else 'are'} {word}")
     if not says:
         return "Gaia can't tell on its own."
-    if not named("different"):
+    if near := named("near"):
+        says.append(f"{join(near)} {'is' if len(near) == 1 else 'are'} nearly the same")
+    elif not named("different"):
         says.append("there is nothing else to compare")
     return f"{', '.join(says[:-1])}{', but ' if len(says) > 1 else ''}{says[-1]}. That isn't enough for Gaia to be sure."
 
@@ -830,6 +952,10 @@ def _pair(
         html_table(["", *([] if withheld else heads), "Comparison"], body),
         unsafe_allow_html=True,
     )
+    for system, more in zip(heads, d.get("more") or [], strict=False):
+        if more:
+            told = " · ".join(f"{e(c)}: {e(v)}" for c, v in more)
+            meta(f"<b>Also in {e(system)}</b> {told}")
     if withheld:
         meta(e(str(withheld)))
     elif any(d["keys_hidden"]) or any(any((f.get("hidden") or {}).values()) for f in d["fields"]):
