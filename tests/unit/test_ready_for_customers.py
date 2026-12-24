@@ -1,0 +1,104 @@
+"""What a walk through the live app turned up (D-227): figures, times and errors that read wrong."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from gaia.adapters.databricks.catalog import DatabricksContextCollector
+from gaia.domain import AssetRef
+from gaia.domain.scrub import plain_error, scrub_error
+from gaia.ui import job_status, screens, steps
+from gaia.ui.audit_page import humanize
+from gaia.ui.model import _n
+
+
+def test_an_error_from_spark_keeps_what_is_wrong_and_loses_the_rest() -> None:
+    said = plain_error(
+        "[TABLE_OR_VIEW_NOT_FOUND] The table or view `a`.`b`.`company` cannot be found. Verify the spelling and "
+        "correctness of the schema and catalog.\nSearch path: [x]. SQLSTATE: 42P01; line 1 pos 198;\n'P"
+    )
+    assert said == "The table or view `a`.`b`.`company` cannot be found."
+    assert plain_error("Not allowed here.\n\nJVM stacktrace:\norg.apache.spark") == "Not allowed here."
+    assert plain_error(None) == ""
+
+
+def test_an_apostrophe_is_not_a_quote_and_quoted_values_stay_hidden() -> None:
+    assert (
+        scrub_error("Gaia's records don't match Databricks' own")
+        == "Gaia's records don't match Databricks' own"
+    )
+    said = scrub_error("Gaia's value 'Ana Smith' isn't in 'Bob Jones'")
+    assert "Ana" not in said and "Bob" not in said and "Gaia's" in said and "isn't" in said
+
+
+def test_counts_of_things_with_their_own_plural() -> None:
+    assert _n(1, "set of matching rules") == "1 set of matching rules"
+    assert _n(3, "set of matching rules") == "3 sets of matching rules"
+
+
+def test_times_are_in_the_readers_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setattr(job_status, "zone", lambda: ZoneInfo("America/New_York"))
+    assert screens._near("2020-12-24T15:26:00Z") == "Dec 24 2020, 10:26 EST"
+    assert screens._near("") == ""
+    at = datetime.now(UTC).astimezone(ZoneInfo("America/New_York"))
+    said = job_status.said({"cron": "0 0 6 * * ?", "timezone": "UTC"})
+    assert said.startswith("Every day, 0") and said.endswith(at.tzname() or "") and "06:00" not in said
+    assert job_status.said({"every_minutes": 15}) == "Every 15 minutes"
+
+
+def test_a_rule_that_could_not_run_is_told_apart_from_one_that_fails() -> None:
+    assert steps._why_not({"samples_json": '{"error": "no such table"}'}) == "no such table"
+    assert steps._why_not({"samples_json": '[{"a": 1}]'}) == steps._why_not({"samples_json": None}) == ""
+
+
+def test_audit_words_spell_out_short_names() -> None:
+    assert humanize("dq_rules") == "Quality rules" and humanize("kpi_differences") == "KPI differences"
+    assert humanize("source_ai") == "Source AI"
+
+
+def test_lineage_gaia_may_not_read_is_not_said_to_be_empty() -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise RuntimeError("[INSUFFICIENT_PERMISSIONS] Insufficient privileges")
+
+    c = DatabricksContextCollector.__new__(DatabricksContextCollector)
+    c.runner, c.lineage_days = SimpleNamespace(query=refuse), 90  # type: ignore[assignment]
+    assert c.lineage(AssetRef.parse("a.b.c")).unread
+
+
+def test_every_kind_that_waits_has_a_tab_on_to_review() -> None:
+    from gaia.services.items import ITEM_TYPES
+
+    assert {t for _, types in screens.QUEUE_GROUPS.values() for t in types} == set(ITEM_TYPES)
+
+
+def test_a_long_error_is_hidden_before_it_is_cut() -> None:
+    assert "Unit" not in plain_error("bad value 'Unit line 3 pos 4, Jane Doe' in the file")
+    assert "Jane" not in plain_error("bad value 'Unit line 3 pos 4, Jane Doe' in the file")
+
+
+def test_the_log_is_never_called_intact_when_nothing_is_sealed() -> None:
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    def page(last: dict, seals: dict) -> None:
+        from gaia.ui import audit_page
+
+        audit_page._verdict(last, [], [], seals)
+
+    assert st
+    ok = {"passed": True, "at": "2026-01-02T10:00:00+00:00"}
+    none = AppTest.from_function(
+        page, kwargs={"last": {**ok, "rows_checked": 0, "unsealed_rows": 9}, "seals": {}}
+    )
+    said = none.run().markdown[0].value
+    assert "No entry is sealed yet" in said and "intact" not in said
+    some = AppTest.from_function(
+        page, kwargs={"last": {**ok, "rows_checked": 5, "unsealed_rows": 9}, "seals": {}}
+    )
+    said = some.run().markdown[0].value
+    assert "Every sealed entry matches its seal" in said and "9 newer entries" in said

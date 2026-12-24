@@ -512,7 +512,7 @@ def write_candidate(
             return current
     total = c.usage
     evidence = [
-        f"{total} uses across {len(c.variants)} version(s) on {AssetRef.parse(c.base_asset).table}",
+        f"{total} uses across {len(c.variants)} version{'' if len(c.variants) == 1 else 's'} on {AssetRef.parse(c.base_asset).table}",
         "usage by version: " + ", ".join(f"{v.variant_id} {v.usage_count}" for v in c.variants),
     ]
     row: Row = {

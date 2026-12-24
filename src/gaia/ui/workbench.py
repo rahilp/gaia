@@ -137,14 +137,42 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
             questions.panel(m, [], key, in_focus)
         ui._nothing_waiting(in_focus)
         return
-    rows, closer = ui._sure_banner(m, rows, key, in_focus)
+    tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
+    rows, closer = ui._sure_banner(m, rows, key, in_focus, within=_within(rows, key, tables))
     if not _from_side(key):
         ui._undo_strip(m, key)
     if asks:  # one question for the columns asked the same thing; the list keeps the rest (D-217)
         rows = questions.panel(m, rows, key, in_focus)
         if not rows:
             return
-    _list_and_side(m, rows, key, closer)
+    _list_and_side(m, rows, key, closer, tables)
+
+
+def _filters(key: str) -> tuple[str, str]:
+    ss = st.session_state
+    return str(ss.get(f"{key}_table") or ""), str(ss.get(f"{key}_find") or "").strip()
+
+
+def _matches(r: dict[str, Any], table: str, text: str) -> bool:
+    if table and r.get("asset_id") != table:
+        return False
+    words = text.lower().split()
+    if not words:
+        return True
+    plain = _plain(describe(r))
+    return all(w in plain for w in words)
+
+
+def _within(rows: list[dict[str, Any]], key: str, tables: list[str]) -> tuple[set[str], str] | None:
+    """The drafts the list's filter shows, for the button that approves many of them (D-227)."""
+    table, text = _filters(key)
+    if table not in tables:
+        table = ""
+    st.session_state[f"{key}_applied"] = (table, text)
+    if not table and not text:
+        return None
+    said = f"in {ui._short(table)}" if table and not text else "that match"
+    return {str(r["item_id"]) for r in rows if _matches(r, table, text)}, said
 
 
 def _plain(d: dict[str, Any]) -> str:
@@ -157,13 +185,17 @@ def _from_side(key: str) -> bool:
 
 
 @st.fragment
-def _list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool) -> None:
+def _list_and_side(
+    m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool, tables: list[str] | None = None
+) -> None:
     """Picking, filtering and paging redraw only this part, from the rows already read."""
     with snapshot.page(m.g.store, "list", key, m.actor.name):  # its own when only this part is redrawn
-        _draw_list_and_side(m, rows, key, closer)
+        _draw_list_and_side(m, rows, key, closer, tables)
 
 
-def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool) -> None:
+def _draw_list_and_side(
+    m: AppModel, rows: list[dict[str, Any]], key: str, closer: bool, tables: list[str] | None = None
+) -> None:
     ss = st.session_state
     left, right = st.columns([2.1, 1], gap="medium")
     with left.container(key=f"panel_rows_{key}"):
@@ -183,7 +215,8 @@ def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, close
                 icon=":material/search:",
                 width=172,
             )
-            tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
+            if tables is None:
+                tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
             if ss.get(f"{key}_table") not in ("", *tables):
                 ss.pop(f"{key}_table", None)
             table = (
@@ -198,6 +231,8 @@ def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, close
                     width=190,
                 )
             )
+        if (was := ss.get(f"{key}_applied")) is not None and was != _filters(key):
+            st.rerun()  # the button above that approves many follows the filter (D-227)
         shown = [(r, describe(r)) for r in rows if not table or r.get("asset_id") == table]
         if words := (text or "").lower().split():
             shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]

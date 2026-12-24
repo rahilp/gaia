@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -418,6 +418,39 @@ def audit(
 ) -> str:
     """Append one audit row with the current context (D-111), how it was approved (D-134) and its AI lineage
     (D-132). Returns its event id."""
+    row = _audit_row(
+        store,
+        actor=actor,
+        actor_type=actor_type,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        before=before,
+        after=after,
+        reason=reason,
+        outcome=outcome,
+        approval=approval,
+        lineage=lineage,
+    )
+    store.insert("gaia_audit_log", [row])
+    return str(row["event_id"])
+
+
+def _audit_row(
+    store: StateStore,
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    before: Any = None,
+    after: Any = None,
+    reason: str | None = None,
+    outcome: str | None = None,
+    approval: Approval | None = None,
+    lineage: ai_lineage.Lineage | None = None,
+) -> Row:
     ctx = audit_context.current()
     why = reason if reason is not None else ctx.reason
     row: Row = {
@@ -437,8 +470,7 @@ def audit(
         **(lineage.audit_fields() if lineage is not None else {}),
     }
     row = existing(store, "gaia_audit_log", {k: v for k, v in row.items() if v is not None or k in _BASE})
-    store.insert("gaia_audit_log", [evidence.stamp(store, "gaia_audit_log", row)])
-    return str(row["event_id"])
+    return evidence.stamp(store, "gaia_audit_log", row)
 
 
 # The note on a draft whose approval was taken back; publishing withdraws what that approval had written (D-177)
@@ -561,6 +593,15 @@ def standing_version(store: StateStore, item_type: str, row: Row) -> Row | None:
     return None
 
 
+class ChangedMeanwhile(ValueError):
+    """Someone else decided the item between reading it and changing it (D-227)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Someone else just changed this one, so nothing was saved. Open it again to see it now."
+        )
+
+
 def set_status(
     store: StateStore,
     item_type: str,
@@ -581,9 +622,23 @@ def set_status(
     after = {**row, **values}
     key = {t.id_col: row[t.id_col], "version": row["version"]}
     keys = ("status", "version", *values.keys())
+
+    def change() -> None:
+        # only from the status that was read, so a decision made in between is never written over. The warehouse
+        # says how many rows it changed, or -1 when it can't
+        if store.update(t.table, values, {**key, "status": row["status"]}) == 0:
+            raise ChangedMeanwhile
+
+    before = {k: row.get(k) for k in values}
+
+    def undo() -> None:
+        store.update(t.table, before, {**key, **mine})
+
+    # what this change alone would have left behind
+    mine = {k: v for k, v in values.items() if k in ("status", "reviewer") and v is not None}
     logged_change(
         store,
-        lambda: store.update(t.table, values, key),
+        change,
         actor=actor,
         actor_type=actor_type,
         entity_type=item_type,
@@ -591,10 +646,105 @@ def set_status(
         action=action or f"status:{status.value}",
         before={k: row.get(k) for k in keys},  # every field the change overwrites (D-136)
         after={k: after[k] for k in keys if k in after},
-        undo=lambda: store.update(t.table, {"status": row["status"]}, key),
+        undo=undo,
         approval=approval,
     )
     return after
+
+
+def set_status_many(
+    store: StateStore,
+    item_type: str,
+    changes: Sequence[tuple[Row, Approval | None]],
+    status: Status,
+    *,
+    actor: str,
+    extra: Row | None = None,
+) -> list[Row]:
+    """``set_status`` for many items that change the same way, in a handful of statements instead of three per
+    item: on a SQL warehouse each one takes about a second, so approving 150 items took a quarter of an hour
+    (D-227). The audit log says the same as for one at a time: an ``attempt`` and a ``done`` row per item."""
+    if transactional(store):
+        return [
+            set_status(store, item_type, r, status, actor=actor, extra=extra, approval=a) for r, a in changes
+        ]
+    t = ITEM_TYPES[item_type]
+    values: Row = {"status": status.value, **(extra or {})}
+    keys = ("status", "version", *values.keys())
+    for r, _ in changes:
+        check_transition(r["status"], status)
+
+    def log_rows(outcome: str, after: Callable[[int, Row], Row]) -> list[Row]:
+        return [
+            _audit_row(
+                store,
+                actor=actor,
+                actor_type=ActorType.USER,
+                entity_type=item_type,
+                entity_id=str(r[t.id_col]),
+                action=f"status:{status.value}",
+                before={k: r.get(k) for k in keys},
+                after=after(i, r),
+                outcome=outcome,
+                approval=a if outcome == "attempt" else None,
+            )
+            for i, (r, a) in enumerate(changes)
+        ]
+
+    groups: dict[tuple[int, str], list[Any]] = {}
+    for r, _ in changes:
+        groups.setdefault((int(r["version"]), str(r["status"])), []).append(r[t.id_col])
+    done = [{**r, **values} for r, _ in changes]
+    attempts = log_rows("attempt", lambda i, r: {k: done[i][k] for k in keys if k in done[i]})
+    store.insert("gaia_audit_log", attempts)
+    mine = {k: v for k, v in values.items() if k in ("status", "reviewer") and v is not None}
+    sure = True
+    try:
+        for (version, was), ids in groups.items():  # only from the status that was read, as set_status does
+            n = store.update(t.table, values, {t.id_col: ids, "version": version, "status": was})
+            sure = sure and n == len(ids)
+    except Exception as e:
+        said = scrub_error(e, 500)
+        try:  # each back to what it was, and only the ones this call changed
+            for r, _ in changes:
+                store.update(
+                    t.table,
+                    {k: r.get(k) for k in values},
+                    {t.id_col: r[t.id_col], "version": r["version"], **mine},
+                )
+        except Exception as ue:  # the failed rows still record the attempts
+            log.warning("couldn't undo status:%s on %s %ss: %s", status.value, len(changes), item_type, ue)
+        try:
+            store.insert(
+                "gaia_audit_log",
+                log_rows("failed", lambda i, r: {"attempt": attempts[i]["event_id"], "error": said}),
+            )
+        except Exception as le:
+            log.warning("couldn't record the failed status:%s: %s", status.value, le)
+        raise
+    landed = set(range(len(changes)))
+    if not sure:  # someone decided some of them in between: those keep that decision
+        there = {
+            (r[t.id_col], int(r["version"])): r
+            for r in store.select(t.table, {t.id_col: [r[t.id_col] for r, _ in changes]})
+        }
+        landed = {
+            i
+            for i, (r, _) in enumerate(changes)
+            if (now_ := there.get((r[t.id_col], int(r["version"])))) is not None
+            and all(now_.get(k) == v for k, v in mine.items())
+        }
+    try:
+        ends = log_rows("done", lambda i, r: {"attempt": attempts[i]["event_id"]})
+        if len(landed) < len(changes):
+            lost = log_rows(
+                "failed", lambda i, r: {"attempt": attempts[i]["event_id"], "error": str(ChangedMeanwhile())}
+            )
+            ends = [x if i in landed else lost[i] for i, x in enumerate(ends)]
+        store.insert("gaia_audit_log", ends)
+    except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
+        log.warning("couldn't record the done status:%s: %s", status.value, le)
+    return [x for i, x in enumerate(done) if i in landed]
 
 
 def set_fields(

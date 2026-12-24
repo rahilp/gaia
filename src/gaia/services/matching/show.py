@@ -125,3 +125,31 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
         if x["verdict"] == "different" and f.kind == "number" and not any(x["hidden"].values()):
             x["verdict"] = "near" if nearly(x["left"], x["right"]) else "different"
     return {**out, "keys": keys, "keys_hidden": covers, "shown": shown}
+
+
+def labels(
+    g: Gaia, row: Row, pairs: list[Row], sensitive: Callable[..., bool]
+) -> tuple[dict[tuple[str, str], str], dict[str, tuple[list[str], bool]]]:
+    """What tells the records of ``pairs`` apart in a list (D-227): (table, record) -> its key, "" when the key is
+    hidden; and per table its key columns and whether they are hidden. One query per table."""
+    plan = plan_of(row)
+    m = matcher(g, str(row["set_id"]), plan)
+    out: dict[tuple[str, str], str] = {}
+    shown: dict[str, tuple[list[str], bool]] = {}
+    for s in plan.sources:
+        rids = sorted({str(p[f"{x}_rid"]) for p in pairs for x in SIDES if str(p[f"{x}_asset"]) == s.asset})
+        if not rids:
+            continue
+        steps = [resolve(m.columns[s.asset], c) for c in s.key]
+        hide = any(sensitive(s.asset, x.row[0]) or bool(name_category([*x.row, *x.item][-1])) for x in steps)
+        shown[s.asset] = (list(s.key), hide)
+        if hide and g.cfg.privacy.mask_pii:
+            continue
+        for r in g.engine.sql(m.labels(s, rids)):
+            vals = [str(r[f"k{j}"]) for j in range(len(s.key))]
+            if g.cfg.privacy.mask_pii and any(
+                SENSITIVE_VALUE_PATTERNS[p].search(v) for v in vals for p in IN_CODES
+            ):
+                continue
+            out[s.asset, str(r["rid"])] = " / ".join(v[: g.cfg.privacy.max_value_chars] for v in vals)
+    return out, shown

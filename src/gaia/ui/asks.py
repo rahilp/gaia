@@ -305,6 +305,23 @@ def waits_for(r: Mapping[str, Any]) -> str:
     return f'<div class="gaia-meta">You can read this. {e(who[:1].upper() + who[1:] if " " in who else who)} decides it.</div>'
 
 
+def asked_by_someone(r: Mapping[str, Any]) -> str:
+    """The question a colleague typed when they passed this on (D-227)."""
+    note = str(r.get("review_note") or "").strip()
+    if r.get("status") != "needs_owner" or not note:
+        return ""
+    return f'<div class="gaia-ask"><b>A colleague asks: {e(note)}</b></div>'
+
+
+def yours(r: Mapping[str, Any]) -> str:
+    """Said in place of the buttons to the person who wrote it, when someone else has to approve it (D-227)."""
+    who = str(r.get("assigned_to") or "the table's owner")
+    return (
+        f'<div class="gaia-meta">You wrote this calculation, so someone else approves it: {e(who)}, '
+        "or a Gaia admin.</div>"
+    )
+
+
 def head(ask: Ask) -> str:
     """The question and why it is asked, at the top of a decision."""
     return f'<div class="gaia-ask"><b>{e(ask.question)}</b><span>{e(ask.why)}</span></div>'

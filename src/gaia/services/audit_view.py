@@ -347,12 +347,31 @@ def _module_of(row: Row) -> str | None:
     return str(getattr(t.module, "value", t.module)) if t else None
 
 
-def _item_links(store: StateStore, f: AuditFilters) -> tuple[set[str], set[str]]:
-    """(AI call ids, run ids) on the filtered item's audit rows and its provenance chain."""
-    where: dict[str, Any] = {"entity_id": f.item_id}
+Names = Callable[[list[Row]], dict[tuple[str, str], str]]  # (item type, id) -> what the page calls the item
+
+
+def _of_item(rows: list[Row], f: AuditFilters, names: Names | None) -> list[Row]:
+    """The rows about the item someone asked for (D-227). A link names one item by its kind and id. Typed text
+    finds every item whose id or whose name on the page holds it, so nothing that is listed can't be found."""
     if f.item_type:
-        where["entity_type"] = f.item_type
-    rows = store.select("gaia_audit_log", where) if _has(store, "gaia_audit_log") else []
+        rows = [r for r in rows if str(r.get("entity_type") or "") == f.item_type]
+        if exact := [r for r in rows if str(r.get("entity_id") or "") == f.item_id]:
+            return exact
+    part = f.item_id.lower()
+    left = [r for r in rows if part not in str(r.get("entity_id") or "").lower()]
+    named = names(left) if names is not None and left else {}
+    hit = {k for k, v in named.items() if part in v.lower()}
+    return [
+        r
+        for r in rows
+        if part in str(r.get("entity_id") or "").lower()
+        or (str(r.get("entity_type")), str(r.get("entity_id"))) in hit
+    ]
+
+
+def _item_links(store: StateStore, f: AuditFilters, names: Names | None) -> tuple[set[str], set[str]]:
+    """(AI call ids, run ids) on the filtered item's audit rows and its provenance chain."""
+    rows = _of_item(store.select("gaia_audit_log"), f, names) if _has(store, "gaia_audit_log") else []
     calls = {str(r["ai_call_id"]) for r in rows if r.get("ai_call_id")}
     runs = {str(r["run_id"]) for r in rows if r.get("run_id")}
     if f.item_type in ITEM_TYPES:
@@ -374,7 +393,7 @@ def _action_ok(value: Any, want: str) -> bool:
     return any(v.startswith(w[:-1]) if w.endswith("*") else v == w for w in each)
 
 
-def _raw(store: StateStore, src: Source, f: AuditFilters) -> list[Row]:
+def _raw(store: StateStore, src: Source, f: AuditFilters, names: Names | None = None) -> list[Row]:
     if src.key == "exceptions":
         from gaia.services import separation
 
@@ -385,30 +404,22 @@ def _raw(store: StateStore, src: Source, f: AuditFilters) -> list[Row]:
     where: dict[str, Any] = {}
     if f.channel and src.channel:
         where["channel"] = f.channel
-    if f.item_id and src.key in ("changes", "denials", "access"):
-        where["entity_id"] = f.item_id
-        if f.item_type:
-            where["entity_type"] = f.item_type
     lo, hi = f.bounds()
     try:
         rows = evidence.select_window(
             store, src.table, where or None, column=src.time_col, since=lo, until=hi
         )
-        if rows or "entity_id" not in where:
-            return rows
-        # no item has exactly this id: look for it inside the ids, so part of a name finds something
-        where.pop("entity_id")
-        part = f.item_id.lower()
-        rows = evidence.select_window(
-            store, src.table, where or None, column=src.time_col, since=lo, until=hi
-        )
-        return [r for r in rows if part in str(r.get("entity_id") or "").lower()]
     except KeyError:  # a column the table lacks before a migration: filter here instead
         rows = evidence.select_window(store, src.table, None, column=src.time_col, since=lo, until=hi)
-        return [r for r in rows if all(str(r.get(k)) == str(v) for k, v in where.items())]
+        rows = [r for r in rows if all(str(r.get(k)) == str(v) for k, v in where.items())]
+    if f.item_id and src.key in ("changes", "denials", "access"):
+        rows = _of_item(rows, f, names)
+    return rows
 
 
-def _filter(store: StateStore, src: Source, f: AuditFilters, rows: list[Row]) -> list[Row]:
+def _filter(
+    store: StateStore, src: Source, f: AuditFilters, rows: list[Row], names: Names | None = None
+) -> list[Row]:
     if src.key == "changes":
         rows = [r for r in rows if not str(r.get("action") or "").startswith("denied:")]
     elif src.key == "denials":
@@ -424,20 +435,15 @@ def _filter(store: StateStore, src: Source, f: AuditFilters, rows: list[Row]) ->
         if src.key == "exports":
             rows = [r for r in rows if f.item_id in str(r.get("items_json") or "")]
         elif src.key in ("ai_calls", "runs"):
-            calls, runs = _item_links(store, f)
+            calls, runs = _item_links(store, f, names)
             ids = calls if src.key == "ai_calls" else runs
             col = "call_id" if src.key == "ai_calls" else "run_id"
             rows = [r for r in rows if str(r.get(col)) in ids]
         elif src.key == "app_logs":
-            _, runs = _item_links(store, f)
+            _, runs = _item_links(store, f, names)
             rows = [r for r in rows if str(r.get("run_id")) in runs]
         elif src.key == "exceptions":
-            rows = [
-                r
-                for r in rows
-                if str(r.get("entity_id")) == f.item_id
-                and (not f.item_type or str(r.get("entity_type")) == f.item_type)
-            ]
+            rows = _of_item(rows, f, names)
     elif f.item_type and src.key in ("changes", "denials", "access", "exceptions"):
         rows = [r for r in rows if str(r.get("entity_type") or "") == f.item_type]
     if f.module:
@@ -498,12 +504,17 @@ def _sort_key(v: Any) -> tuple[int, Any]:
 
 
 def _rows(
-    store: StateStore, source: str, f: AuditFilters, sort: str | None, desc: bool
+    store: StateStore,
+    source: str,
+    f: AuditFilters,
+    sort: str | None,
+    desc: bool,
+    names: Names | None = None,
 ) -> list[dict[str, Any]]:
     if source not in SOURCES:
         raise ValueError(f"unknown audit source {source}: one of {', '.join(SOURCES)}")
     src = SOURCES[source]
-    rows = _filter(store, src, f, _raw(store, src, f))
+    rows = _filter(store, src, f, _raw(store, src, f, names), names)
     shaped = [_shape(src, r) for r in rows]
     col = sort or src.time_col
     shaped.sort(key=lambda r: _sort_key(r.get(col)), reverse=desc)
@@ -519,8 +530,9 @@ def query(
     page_size: int = 50,
     sort: str | None = None,
     desc: bool = True,
+    names: Names | None = None,
 ) -> Page:
-    rows = _rows(store, source, f, sort, desc)
+    rows = _rows(store, source, f, sort, desc, names)
     size = max(1, min(int(page_size or 50), 500))
     pages = max(1, math.ceil(len(rows) / size))
     page = max(1, min(int(page or 1), pages))
@@ -533,8 +545,10 @@ def query(
     )
 
 
-def rows_all(store: StateStore, source: str, f: AuditFilters, cap: int = CAP) -> list[dict[str, Any]]:
-    return _rows(store, source, f, None, False)[:cap]
+def rows_all(
+    store: StateStore, source: str, f: AuditFilters, cap: int = CAP, names: Names | None = None
+) -> list[dict[str, Any]]:
+    return _rows(store, source, f, None, False, names)[:cap]
 
 
 def _cell(v: Any) -> str:
@@ -615,6 +629,7 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
             "problems": a.get("problems", 0),
             "last_seal_hash": a.get("last_seal_hash"),
             "rows_checked": a.get("rows_checked"),
+            "unsealed_rows": a.get("unsealed_rows"),
             "checks": a.get("checks") or {},
         }
         keep = ("finding_id", "kind", "table", "subject", "detail", "acked_by", "acked_at")

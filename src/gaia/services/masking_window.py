@@ -18,7 +18,7 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, evidence
 from gaia.domain.config import GaiaConfig
 from gaia.domain.enums import ActorType
-from gaia.domain.review import Actor
+from gaia.domain.review import MASKING_OFF, Actor, Approval
 from gaia.services import items
 
 log = logging.getLogger(__name__)
@@ -122,8 +122,12 @@ def _file_cfg(g: Any) -> GaiaConfig:
     return g.extras.get("file_cfg") or g.cfg
 
 
-def turn_off(g: Any, actor: str | Actor, *, reason: str, hours: float | None = None) -> MaskingState:
-    """Open a window. The caller checks the admin role. Needs a reason; refused if one is open already."""
+def turn_off(
+    g: Any, actor: str | Actor, *, reason: str, hours: float | None = None, approved_by: str = ""
+) -> MaskingState:
+    """Open a window. The caller checks the admin role. Needs a reason; refused if one is open already.
+    ``approved_by``: who agreed, as the admin names them. It is listed as an exception for the auditor, because
+    one person's word is all Gaia has for it (D-227)."""
     store: StateStore = g.store
     if not _file_cfg(g).privacy.allow_masking_off or not g.cfg.privacy.allow_masking_off:
         raise ValueError("Masking can't be turned off on this install (privacy.allow_masking_off is false).")
@@ -142,7 +146,10 @@ def turn_off(g: Any, actor: str | Actor, *, reason: str, hours: float | None = N
     mid = items.new_id()
     name = _name(actor)
     expires = now + timedelta(hours=h)
-    row = _row("off", mid, name, reason=reason.strip(), starts_at=now, expires_at=expires)
+    said = reason.strip()
+    if approved_by.strip():
+        said = f"{said.rstrip('.')}. Approved by {approved_by.strip()}, as {name} says."
+    row = _row("off", mid, name, reason=said, starts_at=now, expires_at=expires)
 
     def apply() -> None:
         store.insert(TABLE, [evidence.stamp(store, TABLE, items.existing(store, TABLE, row))])
@@ -157,7 +164,8 @@ def turn_off(g: Any, actor: str | Actor, *, reason: str, hours: float | None = N
         action="masking_off",
         before={"mask_pii": True},
         after={"masking_off_id": mid, "expires_at": evidence.canonical_time(expires), "hours": h},
-        reason=reason.strip(),
+        reason=said,
+        approval=Approval(kind="masking_off", exceptions=(MASKING_OFF,)),
     )
     invalidate(g)
     return current(g)

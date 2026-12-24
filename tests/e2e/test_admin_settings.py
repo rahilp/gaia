@@ -464,13 +464,14 @@ def test_updates_tab_applies_pending_modules(app_env) -> None:
 
 def test_run_setup_again_forces_a_setup_run(app_env) -> None:
     at = _settings_app(app_env, "updates")
+    core = [t.value for t in at.markdown if "Last Core setup run" in t.value]
     at.selectbox(key="repair_mod").set_value("quality")
     at.button(key="repair_go").click().run()
     assert not at.exception, at.exception
     assert _live().runtime.triggered[-1] == ("gaia-quality-setup", None)
     row = app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})[-1]
     assert json.loads(row["after_json"])["forced"] is True
-    assert any("Last Core setup run" in t.value for t in at.markdown) is False  # quality, not core
+    assert [t.value for t in at.markdown if "Last Core setup run" in t.value] == core  # quality, not core
 
 
 def test_apply_update_with_the_job_missing_is_not_done(app_env, monkeypatch) -> None:

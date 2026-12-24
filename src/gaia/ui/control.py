@@ -131,7 +131,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             if changed:
                 ui._reload()
             refresh()
-        meta("More choices are in Settings, under Governance.")
+        meta("More choices are in Settings → Modules → Governance.")
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
@@ -1047,7 +1047,14 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         (agreed, "Schedule agreed", _when(d) if agreed else "Not decided"),
     ]
     if two and not out:
-        steps.append((False, "Approval from a second engineer", "Asked" if ask else "Waiting"))
+        # whoever may press the button below is that second engineer
+        steps.append(
+            (
+                False,
+                "Approval from a second engineer",
+                ("Asked" if ask else "Waiting") if mine else "Yours, when you deploy it",
+            )
+        )
     st.markdown(
         '<div class="ticks">'
         + "".join(
@@ -1093,11 +1100,12 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
                 "Asked. It shows on every engineer's Home" + (", and a message went out." if sent else ".")
             )
     git = d["mode"] != "gaia"
+    settled = not n_open and agreed
     if bar.button(
         "Approve and open the pull request" if git else "Deploy to production",
         key=f"promote_{pid}",
         type="secondary" if mine else "primary",
-        disabled=mine or not tested,
+        disabled=mine or not tested or not settled,
     ):
         ui._run().clear()
         ui._pipe_request(m, pid, "promote", {"note": note}, "Approved. Gaia is carrying it out.")
@@ -1106,6 +1114,8 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         if mine
         else "Approve the code and test this version in dev first."
         if not tested
+        else "Decide the checks and the schedule in the steps before this one first."
+        if not settled
         else e(ui.DEPLOY_MODE.get(d["mode"], ""))
     )
 

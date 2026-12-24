@@ -57,6 +57,8 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if dev is None or dev.code_hash != art["code_hash"]:
             raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
+        if left := undecided(g, pid):
+            raise ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
     if kind == "run":
         if "prod" not in deployed(g, pid):
             raise ReleaseError("Gaia hasn't deployed this pipeline to production, so it can't start it.")
@@ -68,6 +70,18 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         raise ValueError("Which change? (drift_id is missing)")
     if kind == "restore" and g.cfg.pipelines.deploy_mode() == "git" and str(params.get("env")) == "prod":
         raise ReleaseError("Prod is released by your CI/CD in git mode: revert the change in the repository.")
+
+
+def undecided(g: Gaia, pid: str) -> str:
+    """What people still have to settle before this pipeline can go to production, in words (D-227)."""
+    here = {"pipeline_id": pid, "is_current": True}
+    n = sum(r["status"] in items.WAITING for r in g.store.select("gaia_pipeline_expectations", here))
+    row = next(iter(g.store.select("gaia_pipelines", here)), {})
+    left = [
+        *([f"{n} check{'' if n == 1 else 's'}"] if n else []),
+        *(["the schedule"] if row.get("status") in items.WAITING else []),
+    ]
+    return " and ".join(left)
 
 
 def p_drift(params: dict[str, Any]) -> str:

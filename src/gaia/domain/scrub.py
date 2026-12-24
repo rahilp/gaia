@@ -20,6 +20,8 @@ _SQL_TYPE = re.compile(  # Spark quotes type names: "STRING", "DECIMAL(10,2)"
     r'^"(?:STRING|INT|INTEGER|BIGINT|SMALLINT|TINYINT|DOUBLE|FLOAT|DECIMAL|DATE|TIMESTAMP|TIMESTAMP_NTZ|BOOLEAN'
     r'|BINARY|VOID|ARRAY|MAP|STRUCT|INTERVAL|VARIANT)(?:\(\d+(?:,\s*\d+)?\))?"$'
 )
+# "Gaia's jobs": an apostrophe inside a word opens no quote. Two letters before it, so b'..' and r'..' still do.
+_APOSTROPHE = re.compile(r"(?<=[A-Za-z]{2})'(?:s|t|re|ve|ll|d|m)\b(?!')")
 _LONG_NUMBER = re.compile(r"(?<![\w-])\d{6,}(?![\w-])")
 _PLACEHOLDER = "\x00{}\x00"
 
@@ -36,6 +38,7 @@ def scrub_error(e: BaseException | str | None, limit: int | None = None) -> str:
 
     text = _TRACE.sub(protect, text)
     text = _INPUT_VALUE.sub("input_value=<value>", text)
+    text = _APOSTROPHE.sub(protect, text)
     text = _QUOTED.sub(lambda m: m.group(0) if _SQL_TYPE.match(m.group(0)) else "'<value>'", text)
     for p in SENSITIVE_VALUE_PATTERNS.values():
         text = p.sub("<value>", text)
@@ -44,11 +47,21 @@ def scrub_error(e: BaseException | str | None, limit: int | None = None) -> str:
     return text[:limit] if limit is not None else text
 
 
+# What Spark and Databricks put around what went wrong: its code, how to look it up, where in the SQL Gaia wrote
+_ERROR_CODE = re.compile(r"^\s*(?:\w+(?:Error|Exception):\s*)?\[[A-Z][A-Z0-9_.]+\]\s*")
+_ERROR_TAIL = re.compile(
+    r"\s*(?:Verify the spelling and correctness|Search path:|JVM stacktrace:|To tolerate the error|SQLSTATE:|;?\s*line \d+,? pos \d+).*",
+    re.S,
+)
+
+
 def plain_error(e: BaseException | str | None) -> str:
     """``scrub_error`` for people: a pydantic error reads as what is wrong with each field, without the model's
-    name, error codes or a link to pydantic's website."""
+    name, error codes or a link to pydantic's website. One from Spark keeps the sentence that says what is wrong
+    and loses its code, search path, position and stack trace (D-227)."""
     if not isinstance(e, ValidationError):
-        return scrub_error(e)
+        whole = scrub_error(e)  # before anything is cut, so no quote loses its other end
+        return _ERROR_TAIL.sub("", _ERROR_CODE.sub("", whole)).strip() or whole
     out = []
     for err in e.errors(include_url=False, include_input=False):
         if err["type"] == "value_error":  # our own validators already say it in words

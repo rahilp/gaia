@@ -140,6 +140,7 @@ class Lineage(BaseModel):
     upstream_tables: list[str] = Field(default_factory=list)
     downstream_tables: list[str] = Field(default_factory=list)
     column_edges: list[ColumnEdge] = Field(default_factory=list)
+    unread: bool = False  # Databricks wouldn't let Gaia read it, so empty doesn't mean there is none
 
     def upstream_of(self, asset_id: str, column: str) -> list[ColumnEdge]:
         return [

@@ -914,10 +914,6 @@ def _quality(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> in
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def _grants_inspect(g: Any, args: argparse.Namespace, actor: Actor | None = None) -> int:
     """Governed mode with live grants: SHOW GRANTS on each in-scope schema or catalog (Databricks only)."""
     from gaia.adapters.databricks.grants import grant_script, inspect_grants
@@ -992,3 +988,7 @@ def _run_app(args: argparse.Namespace) -> int:
         args.port,
     ]
     return subprocess.call(cmd, env=env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

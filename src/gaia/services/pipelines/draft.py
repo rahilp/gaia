@@ -60,6 +60,13 @@ class DraftStats:
     flagged: list[str] = field(default_factory=list)  # sources an engineer has to land (12.5)
 
 
+def _from_mappings(tables: int, mappings: int) -> str:
+    def n(x: int, one: str) -> str:
+        return f"{x} {one}{'' if x == 1 else 's'}"
+
+    return n(tables, "table") + (f" from {n(mappings, 'approved mapping')}" if mappings else "")
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "general"
 
@@ -648,8 +655,7 @@ def save(
             "monthly_cost_alert": cur["monthly_cost_alert"] if cur else p.monthly_cost_alert,
             "confidence": 0.8,
             "evidence_json": items.dumps(
-                [f"{len(spec.published())} tables from {len(spec.project_ids)} approved mapping(s)"]
-                + (notes or [])
+                [_from_mappings(len(spec.published()), len(spec.project_ids))] + (notes or [])
             ),
             "rationale": "Nothing is deployed until the code is approved.",
             **review,

@@ -311,10 +311,10 @@ def live_values_cleared(sens: Sensitivity, asset_id: str, column: str) -> bool:
     )
 
 
-def read_again(g: Gaia, asset_id: str, column: str) -> bool:
+def read_again(g: Gaia, asset_id: str, column: str, sens: Sensitivity | None = None) -> bool:
     """A person said a column Gaia couldn't judge isn't personal: have its table read again at the next read, so
     its values can be used. True if asked."""
-    sens = Sensitivity(g, describe=False)
+    sens = sens or Sensitivity(g, describe=False)
     if not live_values_cleared(sens, asset_id, column):
         return False
     g.store.update("gaia_assets", {"profile_signature": None}, {"asset_id": asset_id})
@@ -513,18 +513,25 @@ def mask_rows(
     return out
 
 
-def remask_profile_column(g: Gaia, asset_id: str, column: str) -> bool:
-    """Re-mask one stored profile column now that it is known to be sensitive (an approval). True if changed."""
-    read_again(g, asset_id, column)
+def remask_profile_column(
+    g: Gaia,
+    asset_id: str,
+    column: str,
+    *,
+    sens: Sensitivity | None = None,
+    profiles: dict[str, list[dict[str, Any]]] | None = None,
+) -> bool:
+    """Re-mask one stored profile column now that it is known to be sensitive (an approval). True if changed.
+    ``sens`` and ``profiles`` (kept by table) are shared by columns approved together, so a table is read once."""
+    sens = sens or Sensitivity(g, describe=False)
+    profiles = {} if profiles is None else profiles
+    read_again(g, asset_id, column, sens)
     if not g.cfg.privacy.mask_pii:
         return False
-    rows = [
-        r
-        for r in g.store.select("gaia_profiles", {"asset_id": asset_id})
-        if str(r.get("column_name") or "").lower() == column.lower()
-    ]
+    if asset_id not in profiles:
+        profiles[asset_id] = g.store.select("gaia_profiles", {"asset_id": asset_id})
+    rows = [r for r in profiles[asset_id] if str(r.get("column_name") or "").lower() == column.lower()]
     changed = False
-    sens = Sensitivity(g, describe=False)
     for r in rows:
         data = json.loads(r.get("profile_json") or "{}")
         verdict = sens.verdict(asset_id, column)

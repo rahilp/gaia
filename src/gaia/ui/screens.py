@@ -290,17 +290,17 @@ def _when(v: Any, *, suffix: bool = True) -> str:
     return f"{t[:10]} {t[11:16]}" + (" UTC" if suffix else "")
 
 
+def _many(n: int, one: str) -> str:
+    return f"{n:,} {one}{'' if n == 1 else 's'}"
+
+
 def _near(v: Any) -> str:
-    """A time as people say it: "today, 15:26 UTC", "Dec 20, 15:26 UTC". The audit log keeps the full date."""
+    """A time as people say it, in their own time zone: "today, 10:26 EST", "Dec 20, 10:26 EST". It was in UTC,
+    next to job times that were not (D-227). The audit log keeps the full date in UTC."""
+    from gaia.ui.job_status import clock
+
     t = _utc(v)
-    if not t:
-        return ""
-    at, now = pd.Timestamp(t), pd.Timestamp.now(tz="UTC")
-    days = (now.normalize() - at.normalize()).days
-    day = {0: "today", 1: "yesterday"}.get(days) or f"{at:%b} {at.day}" + (
-        "" if at.year == now.year else f" {at.year}"
-    )
-    return f"{day}, {at:%H:%M} UTC"
+    return clock(pd.Timestamp(t).to_pydatetime()) if t else ""
 
 
 def _day(v: Any) -> str:
@@ -393,8 +393,9 @@ BUSY = {
 
 
 def _err(e: BaseException | str) -> str:
-    """Error text as shown: data values stripped (D-121), validation errors in plain words."""
-    return plain_error(e)
+    """Error text as shown: data values stripped (D-121), validation errors in plain words. Who may
+    do something is Gaia's own sentence, and the person it names is the point of it (D-227)."""
+    return str(e) if isinstance(e, PermissionDenied) else plain_error(e)
 
 
 def _download(
@@ -447,6 +448,21 @@ def _try(fn: Any, *args: Any) -> bool:
     except (PermissionDenied, PermissionError, ValueError, KeyError) as e:
         st.error(_err(e))
         return False
+    return True
+
+
+def _choose_versions(m: AppModel, item_id: str) -> bool:
+    """Whether the KPI page can decide this one; if so, that page is set to it. It compares the versions and
+    their results, which the general item page doesn't (D-227)."""
+    if "KPI library" not in _pages() or m.read_only():
+        return False
+    if item_id not in {str(c["candidate_id"]) for c in m.kpi_library()["candidates"]}:
+        return False
+    keys = [s.key for s in m.steps("semantics")]
+    if "choose" not in keys:
+        return False
+    st.session_state["wizard_semantics"] = keys.index("choose")
+    st.session_state["kpi_at"] = item_id
     return True
 
 
@@ -895,7 +911,7 @@ def _need_row(t: dict[str, Any], i: int) -> None:
             width="stretch",
         )
         if (
-            st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=92)
+            st.button(t["button"], key=f"need_go_{i}", type="primary" if i == 0 else "secondary", width=112)
             and t["screen"] in _pages()
         ):
             if yes := t["ctx"].get("approve"):
@@ -1116,7 +1132,7 @@ def _impact(m: AppModel, pid: str) -> None:
     st.warning(
         "A source table changed since this project was proposed. "
         + " · ".join(parts)
-        + f". Gaia sent {len(imp['mappings'])} mapping(s) and {len(imp['joins'])} join(s) back for review. "
+        + f". Gaia sent {_many(len(imp['mappings']), 'mapping')} and {_many(len(imp['joins']), 'join')} back for review. "
         "The table Gaia already built stays as it is until the new code is approved.",
         icon=":material/change_circle:",
     )
@@ -1256,6 +1272,7 @@ QUEUE_GROUPS: dict[str, tuple[str, list[str]]] = {
         ["pipeline", "pipeline_source", "pipeline_expectation", "pipeline_artifact", "source_system"],
     ),
     "kpis": ("KPIs", ["kpi", "kpi_candidate"]),
+    "matches": ("Matching rules", ["match_set"]),
     "access": ("Access changes", ["gov_control"]),
 }
 
@@ -1315,6 +1332,18 @@ def review_queue() -> None:
     pick = pick or order[0]
     if pick == "access":
         access_review(m, "queue_access", mine=mine, role=role, min_confidence=min_conf)
+        return
+    if pick == "matches":  # decided on their own page, which shows what the rules would match
+        from gaia.ui import matches
+
+        matches.waiting(
+            m,
+            [
+                r
+                for r in m.queue(mine=mine, role=role, min_confidence=min_conf)
+                if r["item_type"] == "match_set"
+            ],
+        )
         return
     review(
         m,
@@ -1732,6 +1761,7 @@ EXCEPTION_LABEL = {
     "self_certified": "Defined and certified by one person",
     "self_promotion": "Reviewed and promoted by one person",
     "self_grant": "Gave themselves a role",
+    "masking_off": "Showed personal data unmasked",
     "demo_prep_stand_in": "Approved by a demo-prep stand-in",
     "blocked_same_person": "Refused: same person for both approvals",
 }
@@ -1914,6 +1944,14 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         st.error(_err(e))
         return
     row = d["row"]
+    if (
+        item_type == "kpi_candidate"
+        and row["status"] in WAITING
+        and not _item_back(item_id)
+        and _choose_versions(m, item_id)
+    ):
+        st.session_state.pop("item", None)
+        st.switch_page(_pages()["KPI library"])
     title, sub = _item_title(item_type, row, d["asset"])
     right = _header(title, sub, leaf=title)
     own = m.owner_of(str(d["asset"]))
@@ -1925,7 +1963,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     word, cls = _conf_word(row.get("confidence"), m.g.cfg.review.bulk_approve_min_confidence)
     chips = (
         _sure_chip({**row, "item_type": item_type})
-        if asks_if_personal(item_type, row)
+        if asks_if_personal(item_type, row) or by_a_person(item_type, row)
         else f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
         if word and row.get("confidence") is not None
         else ""
@@ -2245,6 +2283,8 @@ def _decide(
                     else "Ask a Gaia admin to add a business domain for it."
                 )
             )
+    if asked := asks.asked_by_someone(row):
+        st.markdown(asked, unsafe_allow_html=True)
     if said := PERSONAL.get(str(row.get("pii") or "")):
         st.markdown(
             _note(
@@ -2257,6 +2297,17 @@ def _decide(
             ),
             unsafe_allow_html=True,
         )
+    if m.wrote(item_type, row):
+        st.markdown(asks.yours(row), unsafe_allow_html=True)
+        if m.review.may(m.actor, row, item_type, "reject"):
+            with st.popover("Withdraw it", width="stretch"):
+                why = st.text_input("Why?", key=f"wd_{item_id}")
+                if (
+                    st.button("Withdraw", key=f"wdb_{item_id}", disabled=not why.strip())
+                    and _guard(m.reject, item_type, item_id, why) is not None
+                ):
+                    st.rerun()
+        return
     if not m.review.may(m.actor, row, item_type, "approve"):
         st.markdown(asks.waits_for(row), unsafe_allow_html=True)
         if m.review.may(m.actor, row, item_type, "send_to_owner"):
@@ -2932,6 +2983,14 @@ def asset_view() -> None:
 
 def _asset_lineage(a: dict[str, Any]) -> None:
     lin = a["lineage"] or {}
+    if lin.get("unread") or lin.get("error"):
+        st.info(
+            "Gaia isn't allowed to read where Databricks tables come from, so it can't show it here. A Databricks "
+            "account admin can allow it: give Gaia's app USE SCHEMA and SELECT on system.access. The permission script "
+            "under Settings, Permissions has the lines.",
+            icon=":material/lock:",
+        )
+        return
     lc = st.columns(2)
     for col, key, title in (
         (lc[0], "upstream", "Feeds this table"),
@@ -3105,10 +3164,18 @@ def _conf_word(conf: Any, sure: float = 0.9) -> tuple[str, str]:
 
 
 def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
-    """How sure Gaia is of a draft. One that asks whether its column is personal isn't "Sure" (D-216)."""
-    if asks_if_personal(str(r["item_type"]), r):
+    """How sure Gaia is of a draft. One that asks whether its column is personal isn't "Sure" (D-216), and neither is
+    one that asks anything else (D-227)."""
+    if asks_if_personal(str(r["item_type"]), r) or question(str(r["item_type"]), r):
         return '<span class="gaia-chip mid">Needs your answer</span>'
+    if by_a_person(str(r["item_type"]), r):
+        return '<span class="gaia-chip">Written by a person</span>'
     return _conf_chip(r.get("confidence"), sure)
+
+
+def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
+    """A KPI someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227)."""
+    return item_type == "kpi" and str(r.get("proposed_by") or "").startswith("user:")
 
 
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
@@ -3354,6 +3421,14 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         meta.append(
             "Needs the statement approved" if not r.get("statement_approved_by") else "Needs the SQL approved"
         )
+    elif t == "kpi":
+        title = e(str(r.get("name") or ""))
+        sub = [e(table)] if table else []
+        body = e(str(r.get("business_definition") or ""))
+        if r.get("expression_sql"):  # approving makes this official, so it is read next to the words (D-227)
+            body += f"<br>Calculated as <code>{e(str(r['expression_sql']))}</code>"
+            if by_a_person(t, r):
+                meta.append("Check that the calculation does what the words say")
     else:
         title = e(str(r.get("name") or r.get("title") or ""))
         body = e(str(r.get("business_definition") or r.get("summary") or ""))
@@ -3574,17 +3649,25 @@ def _approved_many(key: str, result: Any) -> None:
 
 
 def _sure_banner(
-    m: AppModel, rows: list[dict[str, Any]], key: str, in_focus: set[str] | None, *, look_first: bool = True
+    m: AppModel,
+    rows: list[dict[str, Any]],
+    key: str,
+    in_focus: set[str] | None,
+    *,
+    look_first: bool = True,
+    within: tuple[set[str], str] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """The drafts Gaia is sure about, approved together in one click. Returns the rows to list below, and
     whether those are only the ones that need a person's eye (D-175). ``look_first``: off where they are all
-    on the page anyway."""
+    on the page anyway. ``within``: the item ids the list is filtered to, and the filter in words (D-227)."""
 
     thr = m.g.cfg.review.bulk_approve_min_confidence
     if not m.can_bulk():
         return rows, False
     desk.show(m, f"approve_{key}", lambda res: _approved_many(key, res))
     sure = [r for r in rows if approvable_together(str(r["item_type"]), r, thr) and not _doubted(r)]
+    if within is not None:
+        sure = [r for r in sure if str(r["item_id"]) in within[0]]
     if not sure:
         return rows, False
     meanings = [r for r in sure if r["item_type"] == "column_meaning"]
@@ -3627,7 +3710,8 @@ def _sure_banner(
         if left and look_first:
             act.button("Hide them" if show else "Look at them first", key=f"{key}_look", on_click=look)
         if act.button(
-            (f"Approve all {n:,}" if n > 1 else "Approve it") + (" in focus" if in_focus is not None else ""),
+            (f"Approve all {n:,}" if n > 1 else "Approve it")
+            + (f" {within[1]}" if within is not None else " in focus" if in_focus is not None else ""),
             key=f"{key}_bulk",
             type="primary",
             disabled=desk.going(m, f"approve_{key}"),
@@ -3695,8 +3779,9 @@ def _review_list(
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
-            if t in INLINE_APPROVE and not m.review.may(m.actor, r, t, "approve"):
-                c[0].markdown(asks.waits_for(r), unsafe_allow_html=True)
+            own = m.wrote(t, r)
+            if t in INLINE_APPROVE and (own or not m.review.may(m.actor, r, t, "approve")):
+                c[0].markdown(asks.yours(r) if own else asks.waits_for(r), unsafe_allow_html=True)
                 if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
                     _open_item(t, iid)
             elif t in INLINE_APPROVE and not asks_if_personal(t, r):

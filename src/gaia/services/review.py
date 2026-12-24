@@ -51,6 +51,9 @@ UNDOABLE = {
     "map_filter",
 }
 UNDO_MINUTES = 60
+# Approving one of these without changing it only sets its status, so many can go in one statement (D-227).
+TOGETHER = {"column_meaning", "table_meaning", "table_description", "dq_rule", "mapping"}
+TOGETHER_AT_ONCE = 25
 # What Gaia may approve without a person, when an admin turns that on (D-187): an approval that only records
 # a decision and writes a comment that can be taken back.
 AUTO_APPROVABLE = {"column_meaning"}
@@ -95,7 +98,13 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and row.get("assigned_role") == Role.ENGINEER.value
         and float(row.get("confidence") or 0) >= min_confidence
         and not asks_if_personal(item_type, row)
+        and not (item_type == "dq_rule" and could_not_run(row))
     )
+
+
+def could_not_run(row: Row) -> bool:
+    """A quality rule whose test run failed: Gaia knows nothing about how it works out on the data."""
+    return any("could not run" in str(x) for x in items.loads(row.get("evidence_json"), []) or [])
 
 
 def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
@@ -204,12 +213,15 @@ class ReviewService:
         self.bulk_min_confidence = bulk_min_confidence
         self.on_approved = on_approved
         self.domains = domains or (lambda: [])
+        # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
+        self.mapping_edit: Callable[[Row, str], Row] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
-    def roles_for(self, actor: Actor, asset: str | None) -> set[Role]:
+    def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
+        """``given``: the rows of ``gaia_roles``, when they were read a moment ago for several items at once."""
         out: set[Role] = set()
         principals = {p.lower() for p in actor.principals}
-        for r in self.store.select("gaia_roles"):
+        for r in self.store.select("gaia_roles") if given is None else given:
             if str(r["principal"]).lower() not in principals:
                 continue
             pattern = str(r.get("scope_pattern") or "*").lower()
@@ -269,6 +281,12 @@ class ReviewService:
         override; an approval agreed outside GAIA carries who, how and the evidence."""
         _, need, roles = self._roles_ok(actor, row, item_type, "approve")
         return separation.override_for(kind, roles, need, row, on_behalf)
+
+    def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
+        sql = str(edits.get("transform_expr") or "").strip()
+        if item_type != "mapping" or self.mapping_edit is None or not sql or sql == row.get("transform_expr"):
+            return edits
+        return {**edits, **self.mapping_edit({**row, **edits}, sql)}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -399,7 +417,7 @@ class ReviewService:
             bad = set(edits) - set(ITEM_TYPES[item_type].editable)
             if bad:
                 raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
-            edits = checked_edits(item_type, edits)
+            edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
             if item_type == "map_join":
                 from gaia.services.mapping.joins import typed_edits
 
@@ -701,7 +719,7 @@ class ReviewService:
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
         if not edits:
             raise ValueError("Nothing changed.")
-        edits = checked_edits(item_type, edits)
+        edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
         if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
             raise ValueError(problem)
         if item_type == "map_join":
@@ -1129,11 +1147,61 @@ class ReviewService:
             from gaia.services import second_opinion as so
 
             opinions = so.latest(self.store)
-        for iid in item_ids:
-            self._bulk_one(item_type, iid, actor, res, opinions)
+        if item_type not in TOGETHER or items.transactional(self.store):
+            for iid in item_ids:
+                self._bulk_one(item_type, iid, actor, res, opinions)
+                if progress:
+                    progress(res, total)
+            return res
+        for start in range(0, total, TOGETHER_AT_ONCE):
+            self._bulk_together(item_type, item_ids[start : start + TOGETHER_AT_ONCE], actor, res, opinions)
             if progress:
                 progress(res, total)
         return res
+
+    def _bulk_together(
+        self,
+        item_type: str,
+        ids: list[str],
+        actor: Actor,
+        res: BulkResult,
+        opinions: dict[tuple[str, str], Row],
+    ) -> None:
+        """A group of items at once: one read, one update. Anything that needs more than its status set goes
+        through ``approve`` on its own."""
+        t, ids = ITEM_TYPES[item_type], list(dict.fromkeys(ids))
+        rows = {
+            str(r[t.id_col]): r
+            for r in self.store.select(t.table, {t.id_col: ids, "is_current": True})
+            if r.get(t.id_col) is not None
+        }
+        given = self.store.select("gaia_roles")
+        linked = business_rules.items_with_rules(self.store, item_type, ids)
+        plain: list[tuple[Row, Approval | None]] = []
+        for iid in ids:
+            row = rows.get(str(iid))
+            if row is None or str(iid) in linked or business_rules.uses_rules(item_type, row):
+                self._bulk_one(item_type, iid, actor, res, opinions)
+                continue
+            roles = self.roles_for(actor, row.get(t.asset_sql), given=given)
+            if self._bulk_ok(item_type, iid, row, roles, actor, res, opinions):
+                plain.append((row, separation.override_for("approve", roles, Role.ENGINEER, row)))
+        if not plain:
+            return
+        stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": "bulk approve"}
+        done = items.set_status_many(
+            self.store, item_type, plain, Status.APPROVED, actor=actor.name, extra=stamp
+        )
+        res.approved += [str(r[t.id_col]) for r in done]
+        for r, _ in plain:
+            if str(r[t.id_col]) not in res.approved:
+                res.skipped[str(r[t.id_col])] = "someone else just decided it"
+        many = getattr(self.on_approved, "many", None)
+        if callable(many):
+            many(item_type, done)
+        elif self.on_approved:
+            for r in done:
+                self.on_approved(item_type, r)
 
     def _bulk_one(
         self,
@@ -1149,6 +1217,21 @@ class ReviewService:
             res.skipped[iid] = str(e)
             return
         roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
+        if self._bulk_ok(item_type, iid, row, roles, actor, res, opinions):
+            self.approve(item_type, iid, actor, note="bulk approve")
+            res.approved.append(iid)
+
+    def _bulk_ok(
+        self,
+        item_type: str,
+        iid: str,
+        row: Row,
+        roles: set[Role],
+        actor: Actor,
+        res: BulkResult,
+        opinions: dict[tuple[str, str], Row] | None,
+    ) -> bool:
+        """Whether this item may be approved with the others; if not, ``res.skipped`` says why."""
         if not roles & {Role.ENGINEER, Role.ADMIN}:
             res.skipped[iid] = "bulk approve is for engineers"
             access.record(
@@ -1160,19 +1243,22 @@ class ReviewService:
                 entity_type=item_type,
                 entity_id=iid,
             )
-            return
+            return False
         if item_type in NO_BULK:
             res.skipped[iid] = f"{item_type} items are approved one at a time"
-            return
+            return False
         if row["status"] != Status.PROPOSED.value or row.get("assigned_role") != Role.ENGINEER.value:
             res.skipped[iid] = f"status {row['status']} / assigned to {row.get('assigned_role')}"
-            return
+            return False
         if float(row["confidence"] or 0) < self.bulk_min_confidence:
             res.skipped[iid] = f"confidence {row['confidence']} below {self.bulk_min_confidence}"
-            return
+            return False
         if asks_if_personal(item_type, row):
             res.skipped[iid] = "someone has to say whether this column is personal"
-            return
+            return False
+        if item_type == "dq_rule" and could_not_run(row):
+            res.skipped[iid] = "Gaia couldn't try this rule on the data"
+            return False
         if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
             from gaia.services import second_opinion as so
 
@@ -1180,6 +1266,5 @@ class ReviewService:
             if op and op.get("verdict") in (so.DISAGREE, so.UNSURE):
                 said = "disagreed" if op["verdict"] == so.DISAGREE else "couldn't tell"
                 res.skipped[iid] = f"a second model {said}: {op.get('reason') or 'no reason given'}"
-                return
-        self.approve(item_type, iid, actor, note="bulk approve")
-        res.approved.append(iid)
+                return False
+        return True

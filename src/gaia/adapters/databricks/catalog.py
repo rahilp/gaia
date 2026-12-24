@@ -166,7 +166,7 @@ class DatabricksContextCollector:
             edges = self._column_edges(touched, since)
         except Exception as e:
             log.warning("lineage unavailable for %s: %s", asset, e)
-            return Lineage()
+            return Lineage(unread=True)
         return Lineage(upstream_tables=sorted(up), downstream_tables=sorted(down), column_edges=edges)
 
     def _table_edges(self, ids: set[str], since: str) -> list[tuple[str, str]]:

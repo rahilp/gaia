@@ -12,6 +12,7 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain import rule_words
+from gaia.domain.scrub import plain_error
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.ui import desk, handoff, job_status
@@ -91,14 +92,13 @@ def schedule(m: AppModel, job: str) -> str:
 
 def runs_when(m: AppModel, job: str) -> str:
     """The job's schedule inside a sentence, like "every day at 06:00"; empty when it has none or it's paused."""
-    from gaia.services import schedules
     from gaia.ui.browse import _plans
 
     plans = _plans(m)
     if job not in plans:
         return ""
     s = plans[job]
-    when = schedules.words(s) if s else "On its own schedule"
+    when = job_status.said(s) if s else "On its own schedule"
     if when in ("By hand", "Paused"):
         return ""
     return f"{when[0].lower()}{when[1:]}"
@@ -744,6 +744,15 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
         lines(_measured(inc))
 
 
+def _why_not(r: dict[str, Any]) -> str:
+    """The error that kept a rule from being checked, or "". It isn't a rule that fails."""
+    try:
+        got = json.loads(r.get("samples_json") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    return str(got.get("error") or "") if isinstance(got, dict) else ""
+
+
 def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: bool) -> set[str]:
     """The failing rules with what can be done about each. Returns the corrections in use it showed."""
     with st.container(key="panel_rows_failing"):
@@ -787,9 +796,12 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
         for r in rows[:100]:
             rule = said.get(str(r["rule_id"]), {})
             what = rule_words.said(rule) if rule else str(r["rule_id"]).split(":", 1)[-1].replace("_", " ")
-            counted = rule.get("rule_type") not in ("freshness", "row_count_change")
+            broke = _why_not(r)
+            counted = not broke and rule.get("rule_type") not in ("freshness", "row_count_change")
             how = (
-                f"{int(r['rows_failed'] or 0):,} of {int(r['rows_checked'] or 0):,}"
+                "Couldn't run"
+                if broke
+                else f"{int(r['rows_failed'] or 0):,} of {int(r['rows_checked'] or 0):,}"
                 if counted
                 else "Too old"
                 if rule.get("rule_type") == "freshness"
@@ -805,7 +817,18 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 )
                 box = st.container(key=f"small_fail_{r['rule_id']}", width="content")
                 if box.button("See rows" if counted else "See rule", key=f"see_{r['rule_id']}"):
-                    _rows_dialog(m, str(r["rule_id"]), what)
+                    if broke:
+                        ui._open_item(
+                            "dq_rule", str(r["rule_id"]), back=("Quality", "Back to Fix what fails")
+                        )
+                    else:
+                        _rows_dialog(m, str(r["rule_id"]), what)
+            if broke:
+                meta(
+                    f"Gaia couldn't check this rule, so it says nothing about your data: {e(plain_error(broke))} "
+                    "Open the rule to change it, or retire it."
+                )
+                continue
             if c := data.get(str(r["rule_id"])):
                 _correction(m, str(r["rule_id"]), what, c)
             for f in fixes.get(str(r["rule_id"]), []):

@@ -258,3 +258,45 @@ def test_cancel_meanings_tries_its_own_job_then_discovery(kg) -> None:
     AppModel(kg, ENGINEER).cancel_job("gaia-core-infer-meanings")
     assert kg.runtime.cancelled[before:] == ["gaia-core-infer-meanings", "gaia-core-discover"]
     assert kg.store.select("gaia_runs", {"run_id": "r-infer"})[0]["status"] == "cancelled"
+
+
+def test_a_kpi_i_wrote_waits_for_someone_else(kg) -> None:
+    """D-227: it isn't in its author's list, it says who approves it, and it never reads as "Sure"."""
+    from gaia.ui import asks, screens
+
+    author, other = (
+        AppModel(kg, FINANCE),
+        AppModel(kg, Actor(name="cfo2@crunchyfit.example", groups=FINANCE.groups)),
+    )
+    row = author.define_kpi(
+        "Money given back", "gaia_demo.pos.txn_hdr", "SUM(RFND_AMT)", "Money given back.", []
+    )
+    kid = row["kpi_id"]
+    assert author.wrote("kpi", row) and not other.wrote("kpi", row)
+    assert kid not in {r["item_id"] for r in author.queue(mine=True)}
+    assert kid in {r["item_id"] for r in other.queue(mine=True)}
+    waiting = next(r for r in other.waiting(["kpi"]) if r["item_id"] == kid)
+    card = screens._card(waiting)
+    assert "SUM(RFND_AMT)" in card and "Written by a person" in card and "Sure" not in card
+    assert "someone else approves it" in asks.yours(row)
+
+
+def test_who_agreed_is_on_the_kpi() -> None:
+    from gaia.ui.build import _agreed
+
+    k = {
+        "reviewer": "cfo@crunchyfit.example",
+        "reviewed_at": "2026-12-24 17:53:00",
+        "review_note": "Before tax",
+    }
+    assert _agreed(k).startswith("Made official by cfo@crunchyfit.example, ") and "Before tax" in _agreed(k)
+    assert "certified:" not in _agreed({**k, "review_note": "certified: Revenue = v1"})
+    assert _agreed({"reviewer": None}) == ""
+
+
+def test_who_may_do_it_is_said_by_name() -> None:
+    from gaia.services.review import PermissionDenied
+    from gaia.ui.screens import _err
+
+    said = "You can't approve this. It takes the business owner of this table: cfo@crunchyfit.example."
+    assert _err(PermissionDenied(said)) == said

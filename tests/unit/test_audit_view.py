@@ -133,3 +133,24 @@ def test_exceptions_read_only_the_window(store) -> None:
     finally:
         store.select = real
     assert ("gaia_audit_log", None) not in seen  # a range read, not the whole log
+
+
+def test_an_item_is_found_by_part_of_its_id_or_by_its_name(g) -> None:
+    for eid in ("gaia_demo.crm.t.EMAIL", "gaia_demo.crm.t.PHONE"):
+        _audit(g, actor="a@x", actor_type="user", entity_type="column_meaning", entity_id=eid, action="status:approved")  # fmt: skip
+
+    def names(rows: list[Any]) -> dict[tuple[str, str], str]:
+        return {(str(r["entity_type"]), str(r["entity_id"])): "Contact number" if "PHONE" in r["entity_id"] else "Mail" for r in rows}  # fmt: skip
+
+    def found(**kw: Any) -> set[str]:
+        page = audit_view.query(g.store, "changes", audit_view.AuditFilters(**kw), names=names)
+        return {str(r["entity_id"]).rsplit(".", 1)[-1] for r in page.rows}
+
+    assert found(item_id="email") == {"EMAIL"}, "part of the id, in any case"
+    assert found(item_id="contact num") == {"PHONE"}, "what the page calls it"
+    assert found(item_id="gaia_demo.crm.t.PHONE", item_type="column_meaning") == {"PHONE"}
+    assert found(item_id="nothing") == set()
+    saved = audit_view.rows_all(g.store, "changes", audit_view.AuditFilters(item_id="contact"), names=names)
+    assert [r["entity_id"] for r in saved] == ["gaia_demo.crm.t.PHONE"], (
+        "a download holds what the page lists"
+    )

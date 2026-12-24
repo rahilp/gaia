@@ -201,6 +201,18 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     look()
 
 
+def said(s: dict[str, Any]) -> str:
+    """``schedules.words`` with the time in the reader's zone: "Every day, 01:00 EST"."""
+    from gaia.services import schedules
+
+    words, at = schedules.words(s), schedules.next_run(s)
+    kind = schedules.describe(s.get("cron"))["kind"]
+    if at is None or kind not in ("daily", "weekly"):
+        return words
+    t = at.astimezone(zone())
+    return f"{'Every day' if kind == 'daily' else f'Every {t:%A}'}, {t:%H:%M} {t.tzname()}"
+
+
 def by_itself(m: AppModel, job: str) -> str:
     """When Gaia starts the job without being asked: its schedule, its next run, and what else sets it off.
     Empty when only a person does."""

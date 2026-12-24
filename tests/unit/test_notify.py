@@ -49,7 +49,7 @@ def test_digest_names_assignees_and_links_app(store) -> None:
     _item(store, "c", "", "engineer", "proposed")
     g.cfg.databricks.app_url = "https://gaia-review.example/"
     text = review_digest(g, since) or ""
-    assert text.startswith("GAIA has 3 new item(s) to review: 3 column meaning")
+    assert text.startswith("GAIA has 3 new items to review: 3 column meaning")
     assert "- ops@x.example: 2" in text and "- engineer: 1" in text
     assert text.endswith("https://gaia-review.example/review-queue")
     sent: list[tuple[str, dict]] = []

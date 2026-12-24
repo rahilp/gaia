@@ -389,7 +389,7 @@ def test_questions_about_one_column_each_are_pointed_to_in_the_list(g, monkeypat
     )
     at = _app(g, monkeypatch, OWNER)
     assert not _folds(at) and "Gaia has 3 questions for you" in _words(at)
-    assert "3 questions about one column each are in the list below" in _words(at)
+    assert "3 questions about one column each are in the list below, marked" in _words(at)
 
 
 def test_the_answer_for_several_never_picks_a_column_that_isnt_on_the_screen(g, monkeypatch) -> None:

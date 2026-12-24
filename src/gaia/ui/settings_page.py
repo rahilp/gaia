@@ -569,10 +569,14 @@ def _masking(m: AppModel, ms: dict[str, Any], masked: bool) -> None:
         reason = st.text_area("Why masking needs to be off", key="mk_reason", height=80)
         top = int(ms.get("max_hours") or 24)
         hours = st.number_input("Turn it back on after (hours)", 1, top, min(24, top), key="mk_hours")
-        ok = st.checkbox("I have approval to show personal data unmasked", key="mk_ok")
+        who = st.text_input(
+            "Who approved showing personal data unmasked",
+            key="mk_who",
+            help="Someone other than you. The audit log keeps the name and lists this as an exception.",
+        )
         if (
-            st.button("Turn masking off", key="mk_go_off", disabled=not (ok and reason.strip()))
-            and ui._guard(m.turn_masking_off, reason, float(hours)) is not None
+            st.button("Turn masking off", key="mk_go_off", disabled=not (who.strip() and reason.strip()))
+            and ui._guard(m.turn_masking_off, reason, float(hours), who) is not None
         ):
             _saved("Masking is off. It comes back on by itself.", "mk_")
 
@@ -1853,6 +1857,40 @@ def _grants(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             st.markdown("\n".join(f"- [{k}]({v})" for k, v in others.items()))
 
 
+def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
+    """Jobs that Databricks runs at another time than Settings says, each in words, and one button to set them
+    right (D-227)."""
+    from gaia.services import schedules
+
+    n = len(drift)
+    title(
+        f"{n} job{'' if n == 1 else 's'} in Databricks {'has' if n == 1 else 'have'} another schedule than here"
+    )
+    off = 0
+    for x in drift:
+        now, want = schedules.words(x["deployed"]), schedules.words(x["expected"])
+        name = e(schedules.LABELS.get(x["job"], x["job"]))
+        module = schedules.SCHEDULED[x["job"]][0]
+        if want == "Paused" and module != "core" and module not in m.installed():
+            off += 1
+            text(
+                f"<b>{name}</b> runs {e(now[:1].lower() + now[1:])}, but {e(MODULES[module][0])} is off, so it has nothing to do."
+            )
+        elif now == want:  # the same times, but it tells other people when it fails
+            text(f"<b>{name}</b> emails other people about failures than Settings, Notifications says.")
+        else:
+            text(f"<b>{name}</b> is set to “{e(now)}” in Databricks and to “{e(want)}” here.")
+    meta(
+        "This can happen after Gaia was deployed again, or when someone changed a job in Databricks. Setting them "
+        "right changes only the schedules."
+    )
+    label = "Turn it off" if off == n == 1 else "Use the schedules set here"
+    if st.button(label, type="primary", key="fix_schedules") and ui._guard(
+        m.apply_update, "core", force=True
+    ):
+        st.info("Gaia is setting the schedules. It takes a few minutes.")
+
+
 def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     try:
         u = m.updates()
@@ -1865,8 +1903,10 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     name = {"core": "Core", **{k: v[0] for k, v in MODULES.items()}}
     versions = {str(r["installed_version"] or "") for r in rows}
     with st.container(key="panel_set_updates"):
-        if core["needs_update"] or u["schedules_drift"]:
-            title("An update is ready" if core["needs_update"] else "Schedules differ from what you saved")
+        if not core["needs_update"] and u["schedules_drift"]:
+            _schedules_differ(m, u["schedules_drift"])
+        elif core["needs_update"]:
+            title("An update is ready")
             if core.get("audit_admin"):
                 strip(
                     "audit_admin",
@@ -1875,7 +1915,7 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 )
             text("Core is updated first. When it's done, apply the update again for the modules.")
             if st.button("Apply update", type="primary", key="apply_core") and ui._guard(
-                m.apply_update, "core", force=not core["needs_update"]
+                m.apply_update, "core"
             ):
                 st.info("Core is updating. When it's done, apply the update again for the modules.")
         elif todo:
@@ -2113,7 +2153,7 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 ("When", "Who", "What changed", "Before", "After"),
                 [
                     (
-                        e(ui._near(r["at"]).removesuffix(" UTC")),
+                        e(ui._near(r["at"])),
                         e(str(r["who"] or "")),
                         e(field_name(r["section"], str(r["field"])))
                         + (f'<div class="gaia-meta">{e(r["note"])}</div>' if r["note"] else ""),

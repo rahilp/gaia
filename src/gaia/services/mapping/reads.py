@@ -15,6 +15,7 @@ from sqlglot import exp
 from gaia.domain.assets import AssetRef
 from gaia.domain.nested import Path, parts_of, ref_of, written
 from gaia.services import items, sqlsafe
+from gaia.services.container import Gaia
 from gaia.services.mapping.listrows import ListRows
 from gaia.services.mapping.project import Project
 
@@ -171,3 +172,29 @@ def as_sql(ref: str, aliases: dict[str, str], rows: ListRows | None = None) -> s
         if added and [p.lower() for p in path[:n]] == [p.lower() for p in rows.path]:
             path = (added, *path[n + 1 :])
     return f"{alias}.{written(path)}"
+
+
+def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
+    """What a mapping's SQL, rewritten by a person, changes on its row: the sources it reads, and no check results
+    of the SQL before it (D-227). Refuses a column the sources don't have, in words."""
+    from gaia.services.mapping.listrows import source_columns
+    from gaia.services.mapping.project import load_project
+    from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
+    from gaia.services.mapping.union import union_branches
+
+    project = load_project(g, str(row["project_id"]))
+    if branch := row.get("branch_id"):
+        project = next((b for b in union_branches(g, project) if b.item_prefix == str(branch)), project)
+    try:
+        qualify_expr(sql, source_columns(g, project), refs=sqlsafe.MAPPING_REFS)
+    except ExprError as e:
+        raise ValueError(f"Gaia can't use the expression: {str(e).rstrip('.')}.") from e
+    out: dict[str, Any] = {
+        "source_refs_json": items.dumps(read_refs(sql, project)),
+        "validation_json": None,
+        "sample_null_rate": None,
+        "sample_type_ok": None,
+    }
+    if row.get("transform_type") in ("direct", "rename", "unmapped"):
+        out["transform_type"] = "derive"
+    return out

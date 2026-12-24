@@ -77,6 +77,7 @@ NOUN = {
     "table_key": "a key",
     "match_set": "rules to match records",
     "match_pair": "a possible match",
+    "match_pair_list": "a list of possible matches",
     "dq_rule": "a quality rule",
     "dq_correction": "a correction",
     "dq_incident": "a data problem",
@@ -181,7 +182,11 @@ OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 def humanize(x: Any) -> str:
     s = re.sub(r"[_\-:.]+", " ", str(x or "")).strip()
+    s = re.sub(r"\b(ai|dq|kpis?|pii|sql)\b", lambda m: INITIALS[m[1].lower()], s, flags=re.I)
     return s[:1].upper() + s[1:]
+
+
+INITIALS = {"ai": "AI", "dq": "quality", "kpi": "KPI", "kpis": "KPIs", "pii": "personal data", "sql": "SQL"}
 
 
 def said(r: Row) -> str:
@@ -356,13 +361,13 @@ def page() -> None:
     ui._download(
         download,
         "Download everything",
-        lambda: m.audit_download_all({k: v for k, v in f.items() if k != "action"}, "csv"),
+        lambda: m.audit_download_all({k: f.get(k) for k in ("since", "until")}, "csv"),
         f"gaia_audit_export_{_stamp()}.zip",
         "application/zip",
         key="audit_all_dl",
         icon=":material/download:",
-        help="A zip of every source for the dates and filters on the page, with the integrity report and a "
-        "manifest of sha256 hashes. The action filter is left out, because each source has its own.",
+        help="A zip of every source for the dates on the page, with the integrity report and a manifest of sha256 "
+        "hashes. The other filters don't apply to it. To save only what you filtered, use CSV or JSON.",
     )
 
 
@@ -584,7 +589,7 @@ def _integrity(m: AppModel) -> None:
     last, seals, mask = d.get("last_verify") or {}, d.get("seals") or {}, d.get("masking") or {}
     found, accepted = d.get("open_findings") or [], d.get("accepted") or []
     loose, notes = d.get("unconfirmed") or [], d.get("notices") or []
-    _verdict(last, found, accepted)
+    _verdict(last, found, accepted, seals)
     n = int(seals.get("count") or 0)
     hold = {True: "On", False: "Off"}.get(d.get("legal_hold"), "Not known")  # type: ignore[arg-type]
     cells = [
@@ -655,15 +660,22 @@ def _first_up(x: str) -> str:
     return x[:1].upper() + x[1:]
 
 
-def _verdict(last: Row, found: list[Row], accepted: list[Row]) -> None:
+def _verdict(last: Row, found: list[Row], accepted: list[Row], seals: Row) -> None:
+    """What the last check says, and for how much of the log: an entry is protected once a seal covers it (D-227)."""
     when = ui._near(last.get("at")) if last else ""
     if not last:
         key, icon, says = "warnstrip_log", "schedule", "The log hasn't been checked yet."
+    elif last.get("passed") and not found and not int(last.get("rows_checked") or 0):
+        key, icon = "warnstrip_log", "schedule"
+        says = "No entry is sealed yet, so Gaia can't tell whether the log was changed. Seals start a few hours after an entry is written."
     elif last.get("passed") and not found:
         key, icon = "okstrip_log", "check"
-        says = f"The log is intact. Every entry matches its seal, checked {when}."
+        says = f"The log is intact. Every sealed entry matches its seal, checked {when}."
         if accepted:
             says = f"The log matches its seals, apart from {len(accepted)} accepted finding{'' if len(accepted) == 1 else 's'}, checked {when}."
+        if new := int(last.get("unsealed_rows") or 0):
+            upto = f" after {ui._near(seals['to_at'])}" if seals.get("to_at") else ""
+            says += f" {new:,} newer {'entry' if new == 1 else 'entries'}{upto} {'is' if new == 1 else 'are'}n't sealed yet."
     else:
         n = len(found) or int(last.get("problems") or 0)
         key, icon = "warnstrip_log", "warning"
@@ -739,7 +751,7 @@ def _check_files(m: AppModel, names: list[str]) -> None:
         if res["ok"]:
             st.success(f"{pick}: every file matches its manifest and seal.")
         else:
-            st.error(f"{pick}: {len(res['problems'])} problem(s).")
+            st.error(f"{pick}: {len(res['problems'])} problem{'' if len(res['problems']) == 1 else 's'}.")
             st.markdown("\n".join(f"- {e(p)}" for p in res["problems"][:20]))
 
 
