@@ -10,6 +10,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+import sqlglot
 from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
@@ -174,9 +175,17 @@ def as_sql(ref: str, aliases: dict[str, str], rows: ListRows | None = None) -> s
     return f"{alias}.{written(path)}"
 
 
+def _over_many_rows(sql: str) -> bool:
+    """The expression turns many rows into one, as SUM does; over a window it keeps the rows as they are."""
+    # read by the dialect, which knows the functions: sqlsafe's own reading keeps every one as it was typed
+    tree = sqlglot.parse_one(sql, dialect="databricks")
+    return any(not f.find_ancestor(exp.Window) for f in tree.find_all(exp.AggFunc))
+
+
 def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     """What a mapping's SQL, rewritten by a person, changes on its row: the sources it reads, and no check results
     of the SQL before it (D-227). Refuses a column the sources don't have, in words."""
+    from gaia.services.mapping.grain import aggregation_id
     from gaia.services.mapping.listrows import source_columns
     from gaia.services.mapping.project import load_project
     from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
@@ -189,6 +198,11 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
         qualify_expr(sql, source_columns(g, project), refs=sqlsafe.MAPPING_REFS)
     except ExprError as e:
         raise ValueError(f"Gaia can't use the expression: {str(e).rstrip('.')}.") from e
+    if _over_many_rows(sql) and not items.get_current(g.store, "map_aggregation", aggregation_id(project)):
+        raise ValueError(
+            f"The SQL turns many rows into one, but each row of {project.entity} comes from one source row. "
+            "Take that part out, or ask an engineer to change what one row means first."
+        )
     out: dict[str, Any] = {
         "source_refs_json": items.dumps(read_refs(sql, project)),
         "validation_json": None,
