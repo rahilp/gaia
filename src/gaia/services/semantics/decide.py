@@ -455,35 +455,40 @@ def read_corrected(g: Gaia, rv: ReviewService, asset: str, on: bool, actor: Acto
     ]
     if open_ := [str(r["name"]) for r in rows if r["status"] in items.WAITING]:
         raise ValueError(f"Decide {', '.join(open_[:3])} first: a change to it is waiting for review.")
+    if not rows:
+        raise ValueError(f"{asset} has no KPIs.")
     for r in rows:
         rv._require(actor, r, "kpi", action="approve")
-    if not corrected_use.set_use(g, corrected_use.KPIS, asset, asset, on, actor.name):
-        return []
-    out = []
-    for r in rows:
-        new = items.add_version(
-            g.store,
-            "kpi",
-            r,
-            {
-                **r,
-                "status": Status.APPROVED.value,
-                "reviewer": actor.name,
-                "reviewed_at": items.now(),
-                "review_note": f"calculated on the {'corrected' if on else 'loaded'} data",
-                "published_at": None,
-                "published_hash": None,
-                "publish_error": None,
-            },
-            actor=actor.name,
-            actor_type=ActorType.USER,
-            action="use_corrected" if on else "use_loaded",
-            approval=rv._approval(actor, r, "kpi", "fix"),
-        )
+    with items.atomic(g.store):  # the choice and the new versions together, where the store can
+        if not corrected_use.set_use(g, corrected_use.KPIS, asset, asset, on, actor.name):
+            return []
+        out = [_recertified(g, rv, r, on, actor) for r in rows]
+    for new in out:
         if rv.on_approved:
             rv.on_approved("kpi", new)
-        out.append(new)
     return out
+
+
+def _recertified(g: Gaia, rv: ReviewService, r: Row, on: bool, actor: Actor) -> Row:
+    return items.add_version(
+        g.store,
+        "kpi",
+        r,
+        {
+            **r,
+            "status": Status.APPROVED.value,
+            "reviewer": actor.name,
+            "reviewed_at": items.now(),
+            "review_note": f"calculated on the {'corrected' if on else 'loaded'} data",
+            "published_at": None,
+            "published_hash": None,
+            "publish_error": None,
+        },
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        action="use_corrected" if on else "use_loaded",
+        approval=rv._approval(actor, r, "kpi", "fix"),
+    )
 
 
 def _gaias_fix(current: Row, sql: str) -> bool:

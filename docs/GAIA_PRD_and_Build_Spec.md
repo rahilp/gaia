@@ -703,7 +703,8 @@ Module screens appear only when that module is registered in `gaia_install`. An 
 - All privileges on the GAIA schema.
 - Permission to set comments (and tags, if enabled) on in-scope tables. Confirm the exact privilege needed (ownership or `MODIFY`) in the pilot; the installer outputs the grant script for an admin.
 - `CAN QUERY` on the model serving endpoints in config; `CAN USE` on the SQL warehouse; `CAN MANAGE RUN` on GAIA jobs (for the app).
-- For corrected tables: `USE SCHEMA`, `CREATE TABLE` and `SELECT` on `quality.corrected_schema`.
+- For corrected tables: `USE SCHEMA`, `CREATE TABLE` and `SELECT` on `quality.corrected_schema`; for the app,
+  `USE SCHEMA` and `SELECT` (D-218).
 - For metric views: `CREATE TABLE` and `USE SCHEMA` on the semantics target schema, `SELECT` on sources.
 
 The installer never grants permissions itself outside the GAIA schema. It generates a reviewed script for the customer's admin.

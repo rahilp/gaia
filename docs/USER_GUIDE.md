@@ -11,8 +11,8 @@ the Crunchy Fit demo data.
 
 ## Finding your way
 
-Until Gaia has read its first tables, an admin's **Home** shows one list, **Get started**. The steps marked as able to
-wait don't hold anything up. Once the tables are read, the list makes way for what is described here.
+Until Gaia has read its first tables, an admin's **Home** shows one list, **Get started**. The steps marked
+**Can wait** don't hold anything up. Once the tables are read, the list makes way for what is described here.
 
 Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
 "You're all caught up", there's nothing to do. **Your way through** shows the whole path, from bringing data in to
@@ -380,7 +380,11 @@ mappings and KPIs that read the table, and Home reminds you until you choose:
 - **A mapping that only adds new rows** keeps the loaded table. Rows it added earlier would not change, so the result
   would be part corrected and part not.
 
-You can go back to the loaded table in the same place.
+You can go back to the loaded table in the same place. Three things follow from choosing the corrected data:
+
+- A correction approved later changes those numbers at once. The approval names the KPIs and mappings it changes.
+- **Compare the versions** of a KPI uses the corrected data too.
+- Data quality can't be turned off until everything reads the loaded data again.
 
 Under **More options** on each step of Data quality:
 

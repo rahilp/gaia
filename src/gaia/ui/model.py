@@ -19,7 +19,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
@@ -41,7 +41,7 @@ from gaia.services.job_state import JobState
 from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
-from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService
+from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together
 from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
@@ -1171,7 +1171,7 @@ class AppModel:
         ]
         own = self.actor.name
         asks = [r for r in mine if r["item_type"] in ASKS and r.get("status") == "needs_owner"]
-        sure = [r for r in mine if r["item_type"] not in NO_BULK and float(r.get("confidence") or 0) >= thr]
+        sure = [r for r in mine if approvable_together(str(r["item_type"]), r, thr)]
         return {
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
@@ -1202,8 +1202,7 @@ class AppModel:
             "one_click": sum(
                 1
                 for r in queue
-                if r["item_type"] not in NO_BULK
-                and float(r.get("confidence") or 0) >= self.g.cfg.review.bulk_approve_min_confidence
+                if approvable_together(str(r["item_type"]), r, self.g.cfg.review.bulk_approve_min_confidence)
             )
             if self.can_bulk()
             else 0,
@@ -1368,6 +1367,15 @@ class AppModel:
         if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
             add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True)
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
+        if self.is_admin() and command["assets_in_scope"]:
+            # Taken back after Gaia had read tables: its jobs stop, but Home stays Home (D-218)
+            stopped = "Gaia's jobs have stopped until you do. "
+            if not self.g.cfg.llm.models_approved:
+                add(0, "Approve the AI models", stopped + "They draft descriptions and rules.", "Settings", "Approve",
+                    approve="models")  # fmt: skip
+            if not self.g.cfg.privacy.phi_store_acknowledged:
+                add(0, "Agree to copies of sensitive data", stopped + "They stay in Gaia's own schema.", "Settings",
+                    "Agree", approve="sensitive")  # fmt: skip
         if self.is_admin() and command["assets_in_scope"] and not command["columns_approved"]:
             # Said until the first meaning is approved: someone who works alone answers for themselves then
             if not self.g.cfg.ownership.domains:
@@ -1383,7 +1391,7 @@ class AppModel:
             if n:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
-        if states.get("quality", "off") != "off" and self.can_run_jobs():
+        if states.get("quality", "off") != "off":
             self._corrected_to_do(add)
         if states.get("mapping", "off") != "off":
             self._matching_to_do(add, mine["by_type"].get("match_set", 0))
@@ -1431,7 +1439,7 @@ class AppModel:
                 sure = sum(h for _, h, _ in waiting)
                 kinds = {one for _, _, one in waiting}
                 n = self._questions(not_ids=mine["ask_ids"]) if key == "core" and sure < total else 0
-                asked = f" and has {_n(n, 'question')} for you" if n else ""
+                asked = f" and has {_n(n, 'question')}" if n else ""
                 title = "Review " + (
                     _n(total, waiting[0][2]) if len(kinds) == 1 else f"{_n(total, 'draft')} in {name}"
                 )
@@ -1485,7 +1493,7 @@ class AppModel:
                 made = r.get("created_json") or r["connector"] == connect.TEAM
                 if r["status"] not in DONE or not made or not want or {a.lower() for a in want} <= known:
                     continue
-                n = connect.arrived(self.g, r)[0]
+                n = connect.arrived_lately(self.g, r)
                 new = n - sum(1 for a in want if a.lower() in known)
                 if new <= 0:
                     continue
@@ -1506,7 +1514,9 @@ class AppModel:
         except Exception as e:  # never breaks Home
             log.info("couldn't list what reads corrected data: %s", e)
             return
+        # an engineer chooses for a mapping, and whoever approves a table's KPIs for those
         maps = sum(1 for t in got for p in t["projects"] if not p["reads"] and not p["why_not"])
+        maps = maps if self.can_run_jobs() else 0
         kpis = sum(len(t["kpis"]) for t in got if t["kpis_may"] and not t["kpis_read"])
         if what := " and ".join(
             x for x in (_n(maps, "mapping") if maps else "", _n(kpis, "KPI") if kpis else "") if x
@@ -1713,7 +1723,7 @@ class AppModel:
         rows = [r for r in self.waiting([item_type], mine=not self.can_bulk()) if r["item_id"] != item_id]
         if self.can_bulk():  # the sure ones wait together behind approve-all; open one that needs a look
             thr = self.g.cfg.review.bulk_approve_min_confidence
-            rows = [r for r in rows if float(r.get("confidence") or 0) < thr] or rows
+            rows = [r for r in rows if not approvable_together(item_type, r, thr)] or rows
         return (item_type, str(rows[0]["item_id"])) if rows else None
 
     def _me(self) -> set[str]:
@@ -3258,22 +3268,35 @@ class AppModel:
     def kpis_on_corrected(self, asset: str) -> list[dict[str, Any]]:
         """Each of a table's KPIs now and on the other copy, so whoever decides sees what changes."""
         from gaia.services.quality import correct
+        from gaia.services.semantics.brief import value_columns
         from gaia.services.semantics.sql import measure_value
 
         home = correct.corrected_row(self.g, asset)
+        sens = Sensitivity(self.g, describe=False)
         out = []
         for k in self.g.store.select(
             "gaia_kpis", {"source_asset": asset, "is_current": True}, order_by="name"
         ):
             if home is None or k["status"] in ("rejected", "retired", "superseded"):
                 continue
-            row: dict[str, Any] = {"name": str(k["name"])}
+            row: dict[str, Any] = {"name": str(k["name"]), "failed": [], "hidden": False}
+            cols = value_columns(str(k["expression_sql"]))
+            private = (
+                not self.can_view_values(asset)
+                or cols is None
+                or any(self._display_verdict(sens, asset, c).sensitive for c in cols)
+            )
             for label, table in (("loaded", asset), ("corrected", str(home["target_object"]))):
                 try:
                     row[label] = measure_value(self.g, asset, str(k["expression_sql"]), table=table)
                 except Exception as e:  # one KPI that can't be calculated doesn't hide the others
                     log.info("couldn't calculate %s on %s: %s", k["name"], table, e)
                     row[label] = None
+                    row["failed"].append(label)
+            # a number is what the KPI publishes; anything else is one of the column's own values
+            if private and any(isinstance(row[x], str | date | bytes) for x in ("loaded", "corrected")):
+                row |= {"hidden": True, "changes": row["loaded"] != row["corrected"]}
+                row |= {"loaded": None, "corrected": None}
             out.append(row)
         return out
 
@@ -3287,7 +3310,7 @@ class AppModel:
 
     def correction_effect(self, asset: str) -> str:
         """What approving a correction for this table does, and who will see it."""
-        from gaia.services.quality import correct
+        from gaia.services.quality import correct, corrected_use
 
         home = correct.corrected_row(self.g, asset)
         where = str(home["target_object"]) if home else self.g.cfg.quality.corrected_schema
@@ -3296,7 +3319,25 @@ class AppModel:
         return (
             f"The loaded table doesn't change. The correction shows in {'' if home else 'a corrected copy in '}{where}, "
             "with the loaded value kept beside each corrected one. Everyone who can read that schema sees it."
+            + self._corrected_already(corrected_use.readers(self.g), asset)
         )
+
+    def _corrected_already(self, readers: list[dict[str, Any]], asset: str) -> str:
+        """The published numbers and tables a correction changes at once, because they read the copy (D-218)."""
+        for t in readers:
+            if str(t["asset"]).lower() != asset.lower():
+                continue
+            kpis = [str(k["name"]) for k in t["kpis"]] if t["kpis_read"] == "corrected" else []
+            maps = [str(p["name"]) for p in t["projects"] if p["reads"] == "corrected"]
+            what = [
+                f"{one if len(x) == 1 else many} {_few(x)}"
+                for x, one, many in ((kpis, "KPI", "KPIs"), (maps, "mapping", "mappings"))
+                if x
+            ]
+            if what:
+                alone = len(kpis) + len(maps) == 1
+                return f" The {' and the '.join(what)} {'reads' if alone else 'read'} that data, so the numbers change too."
+        return ""
 
     def correction_options(self, rule_id: str) -> dict[str, Any]:
         """What this person can do about a failing rule's values by hand (D-209)."""
@@ -4343,13 +4384,7 @@ class AppModel:
         rows = self.g.store.select(t.table, {"is_current": True})
         by = Counter(str(r.get("status")) for r in rows)
         thr = self.g.cfg.review.bulk_approve_min_confidence
-        high = sum(
-            1
-            for r in rows
-            if r.get("status") in WAITING
-            and float(r.get("confidence") or 0) >= thr
-            and item_type not in NO_BULK
-        )
+        high = sum(1 for r in rows if approvable_together(item_type, r, thr))
         return {
             "total": len(rows),
             "waiting": by["proposed"] + by["needs_owner"],
@@ -4491,7 +4526,7 @@ class AppModel:
         ids = [
             r["item_id"]
             for r in self.waiting([item_type], asset_like, assets=assets)
-            if float(r.get("confidence") or 0) >= thr
+            if approvable_together(item_type, r, thr)
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
 
@@ -4559,7 +4594,7 @@ class AppModel:
                     "find",
                     "Find and describe",
                     c["total"] > 0,
-                    f"{c['total']} columns described" if c["total"] else not_yet("gaia-core-discover"),
+                    f"{c['total']:,} columns described" if c["total"] else not_yet("gaia-core-discover"),
                 ),
                 Step(
                     "review",
@@ -5029,7 +5064,8 @@ class AppModel:
         cfg = self.g.cfg
         read = len(self.assets())
         must = cfg.llm.models_approved and cfg.privacy.phi_store_acknowledged and bool(cfg.scope.include)
-        if must and read:
+        # once columns are described this is never a new install again, whatever is taken back later
+        if read and (must or self.g.store.select("gaia_column_meanings", {"is_current": True}, limit=1)):
             return []
         endpoints = ", ".join(x for x in (cfg.llm.chat_endpoint, cfg.llm.embed_endpoint) if x)
         try:
@@ -5089,9 +5125,10 @@ class AppModel:
                 "key": "start",
                 "title": "Gaia reads the tables and drafts what they mean",
                 "done": bool(must and read),
+                "locked": locked,
                 "detail": "This starts by itself once the first three steps are done, and takes a few minutes."
                 if not must
-                else f"Gaia can't read {_few(locked)} yet. A catalog admin runs the grants under Choose the tables."
+                else f"Gaia can't read {_few(locked)} yet. Someone who manages it in Databricks runs a script first."
                 if locked
                 else "This takes a few minutes. Your first questions show here when it's done.",
             },
@@ -5462,6 +5499,10 @@ class AppModel:
             raise ValueError("install Mapping first: Pipelines builds approved mappings")
         if action == "uninstall" and module == "mapping" and "pipelines" in installed:
             raise ValueError("remove Pipelines first: its pipelines are built from mappings")
+        if action == "uninstall":  # said now, not by a job that fails later
+            from gaia.services.discovery import check_uninstall
+
+            check_uninstall(self.g, module)
         params: dict[str, str] | None
         if action == "install":
             need = TARGET_SETTING.get(module)

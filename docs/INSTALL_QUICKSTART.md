@@ -222,7 +222,8 @@ GAIA has read the first tables. GAIA does nothing with the customer's data until
 5. **Pick what you want help with.** Click **Choose** and turn on Data quality, Mapping, KPIs, Pipelines or
    Governance. Some ask which schema to write to first. This can wait too.
 6. **GAIA reads the tables and drafts what they mean.** Nothing to click: it starts once the first three steps are
-   done. If GAIA can't read a table yet, this step says which grants are missing.
+   done. If GAIA can't read a table yet, this step shows **Get the script** instead: have the admin run it in
+   Databricks, then click **Try again**.
 
 When GAIA has read the first tables, the list makes way for **Waiting for you**. That's the install finished.
 

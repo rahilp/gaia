@@ -7,10 +7,12 @@ looked up by name and type. A system without a ready-made connector goes to the 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -783,3 +785,18 @@ def arrived(g: Gaia, row: dict[str, Any]) -> tuple[int, int]:
     """How many of the named tables are in Databricks now, and how many there should be."""
     names = [str(a).rsplit(".", 1)[-1] for a in items.loads(row["landing_json"], []) or []]
     return len(existing(g, row["lands_in"], names)) if names else 0, len(names)
+
+
+LOOK_AGAIN_S = 300.0
+_LOOKED: WeakKeyDictionary[Any, dict[str, tuple[float, int]]] = WeakKeyDictionary()
+
+
+def arrived_lately(g: Gaia, row: dict[str, Any]) -> int:
+    """``arrived`` for a page drawn on every click: asks the platform at most once in a few minutes."""
+    seen = _LOOKED.setdefault(g.engine, {})
+    key = f"{row['lands_in']}|{row['landing_json']}"
+    at, n = seen.get(key, (float("-inf"), 0))
+    if time.monotonic() - at > LOOK_AGAIN_S:
+        n = arrived(g, row)[0]
+        seen[key] = (time.monotonic(), n)
+    return n

@@ -17,7 +17,14 @@ from gaia.services.intent.catalog import Catalog
 
 WAITING = ("proposed", "needs_owner")
 APPROVED = ("approved", "published")
-ENGINEER, OWNER, ADMIN = "engineer", "owner", "admin"
+ENGINEER, OWNER, ADMIN, SECURITY = "engineer", "owner", "admin", "security"
+# What a goal to connect something says beside the system's own name
+_PLAIN = (
+    "a an the our my new another other some to of from into in and with for up bring get load pull copy add import "
+    "connect connecting hook link data tables system systems source sources application app apps database gaia "
+    "databricks please want need i we can you"
+)
+PLAIN = frozenset(_PLAIN.split())
 
 
 @dataclass(frozen=True)
@@ -66,6 +73,13 @@ class Plan:
 
     def next_step(self) -> PlanStep | None:
         return next((s for s in self.steps if s.state in ("ready", "needs")), None)
+
+
+def _match_tables(row: dict[str, Any]) -> list[str]:
+    try:
+        return [str(s["asset"]) for s in json.loads(row.get("plan_json") or "{}").get("sources") or []]
+    except (ValueError, KeyError, TypeError):
+        return []
 
 
 # --- facts -----------------------------------------------------------------------------------------------
@@ -443,7 +457,8 @@ class _Planner:
         st = Counter(str(r.get("status")) for r in rows)
         waiting, used = st["proposed"] + st["needs_owner"], st["approved"] + st["published"]
         checked = any(t in self.f.dq_checked for t in self.t)
-        no_place = not self.g.cfg.quality.corrected_schema and not used
+        clean = checked and not rows and self._all_pass()
+        no_place = not self.g.cfg.quality.corrected_schema and not used and not clean
         steps = (
             [
                 PlanStep(
@@ -463,9 +478,11 @@ class _Planner:
             PlanStep(
                 "correct",
                 "Approve the corrected values",
-                "waiting" if waiting else "done" if used else "ready" if checked else "needs",
+                "waiting" if waiting else "done" if used or clean else "ready" if checked else "needs",
                 f"{waiting} corrections waiting, {used} in use"
                 if rows
+                else "Every check passes, so nothing needs correcting"
+                if clean
                 else "Gaia drafts corrections after a check fails, and you can write your own"
                 if checked
                 else "Corrections come after the first check",
@@ -476,24 +493,50 @@ class _Planner:
             )
         )
         readers = [r for r in corrected_use.readers(self.g) if r["asset"] in self.t] if used else []
-        undecided = sum(1 for r in readers for p in r["projects"] if not p["reads"] and not p["why_not"])
-        undecided += sum(1 for r in readers if r["kpis"] and not r["kpis_read"])
+        maps = sum(1 for r in readers for p in r["projects"] if not p["reads"] and not p["why_not"])
+        kpis = sum(len(r["kpis"]) for r in readers if not r["kpis_read"])
+        reads = sum(1 for r in readers for p in r["projects"] if p["reads"] == corrected_use.CORRECTED)
+        reads += sum(len(r["kpis"]) for r in readers if r["kpis_read"] == corrected_use.CORRECTED)
+        undecided = maps + kpis
         steps.append(
             PlanStep(
                 "use_corrected",
                 "Use the corrected data",
-                "done" if used and not undecided else "ready" if undecided else "needs",
+                "ready" if undecided else "done" if used or clean else "needs",
                 f"{undecided} mapping{'' if undecided == 1 else 's'} or KPIs still read the loaded table"
                 if undecided
-                else "Nothing reads the loaded table where a corrected one exists"
+                else f"{reads} mapping{'' if reads == 1 else 's'} or KPIs read the corrected data"
+                if reads
+                else "The mappings and KPIs on these tables stay on the loaded data"
+                if any(r["projects"] or r["kpis"] for r in readers)
+                else "No mapping or KPI reads these tables yet"
                 if used
+                else "Nothing to correct"
+                if clean
                 else "Mappings and KPIs can read the corrected copy",
-                "Engineers",
-                action=Action("Quality", "Choose what uses it", {**self._assets(), "step": "fix"}),
-                needs=[] if used else ["Approve the corrected values"],
+                "Owners and engineers" if maps and kpis else "KPI approvers" if kpis else "Engineers",
+                # a mapping is an engineer's choice; a table's KPIs belong to whoever approves them
+                ((ENGINEER,) if maps or not kpis else ()) + ((OWNER,) if kpis else ()),
+                Action("Quality", "Choose what uses it", {**self._assets(), "step": "fix"}),
+                needs=[] if used or clean else ["Approve the corrected values"],
             )
         )
         return steps
+
+    def _all_pass(self) -> bool:
+        """The last check of every approved rule on these tables passed."""
+        last: dict[str, dict[str, Any]] = {}
+        for r in _rows(self.g.store, "gaia_dq_results"):
+            if str(r.get("asset_id")) in self.t:
+                was = last.get(str(r["rule_id"]))
+                if was is None or str(r["evaluated_at"]) >= str(was["evaluated_at"]):
+                    last[str(r["rule_id"])] = r
+        rules = [
+            str(r["rule_id"])
+            for r in _rows(self.g.store, "gaia_dq_rules", {"is_current": True})
+            if r.get("asset_id") in self.t and r["status"] in APPROVED
+        ]
+        return bool(rules) and all(x in last and bool(last[x]["passed"]) for x in rules)
 
     # Systems whose data isn't in Databricks yet
     def connect(self) -> list[PlanStep]:
@@ -502,15 +545,24 @@ class _Planner:
         rows = connect.systems(self.g)
         said = connect.match(self.goal.text)
         name = said.connector.name if said.connector else str(said.by_hand or "")
-        low = f" {self.goal.text.lower()} "
-        mine = [
+        rows = [r for r in rows if r["status"] not in ("rejected", "retired")]
+        low = f" {connect._words(self.goal.text)} "
+
+        def named(x: Any) -> bool:
+            return bool(connect._words(str(x or ""))) and f" {connect._words(str(x))} " in low
+
+        mine = [r for r in rows if named(r["name"]) or named(r.get("system"))]
+        mine = mine or [r for r in rows if said.connector and r["connector"] == said.connector.id]
+        own = (
+            set(low.split()) - PLAIN
+        )  # "our billing app" is the system someone described as "Billing system"
+        mine = mine or [
             r
             for r in rows
-            if str(r["name"]).lower() in low
-            or (str(r.get("system") or "").strip() and f" {str(r['system']).lower()} " in low)
-            or (said.connector and r["connector"] == said.connector.id)
+            if own & (set(connect._words(f"{r['name']} {r.get('system') or ''}").split()) - PLAIN)
         ]
-        mine = [r for r in mine if r["status"] not in ("rejected", "retired")]
+        if not mine and not own:  # the goal names no system: the one described last
+            mine = sorted(rows, key=lambda r: str(r.get("proposed_at") or ""), reverse=True)
         s = mine[0] if mine else None
         ok = bool(s and s["status"] in APPROVED)
         got, want = (0, 0)
@@ -578,13 +630,19 @@ class _Planner:
             if r.get("status") not in ("rejected", "retired", "superseded")
         ]
         if self.t:
-            sets = [r for r in sets if any(t in str(r.get("plan_json") or "") for t in self.t)]
+            mine = {t.lower() for t in self.t}
+            sets = [r for r in sets if mine & {a.lower() for a in _match_tables(r)}]
         waiting = [r for r in sets if r["status"] in WAITING]
         written = [r for r in sets if r.get("written_at")]
         ids = {str(r["set_id"]) for r in sets}
         unclear = sum(
             1 for p in _rows(self.g.store, "gaia_match_pairs", {"status": "open"}) if str(p["set_id"]) in ids
         )
+        # Gaia looked and found nothing to match: there is nothing more to do, and that's an answer
+        looked = [
+            r for r in _rows(self.g.store, "gaia_match_things") if r.get("outcome") not in ("later", "failed")
+        ]
+        none = not sets and bool(looked) and not self._running("gaia-map-match")
         one = {"match_set": str(sets[0]["set_id"])} if len(sets) == 1 else {}
         targets = {str(r.get("target_object") or "") for r in written}
         used = any(
@@ -595,8 +653,11 @@ class _Planner:
             PlanStep(
                 "match_find",
                 "Find what your systems have in common",
-                "done" if sets else "waiting" if self._running("gaia-map-match") else "ready",
-                ", ".join(str(r["name"]) for r in sets[:4]) if sets else "Gaia looks for things more than one table lists",
+                "done" if sets or none else "waiting" if self._running("gaia-map-match") else "ready",
+                ", ".join(str(r["name"]) for r in sets[:4]) if sets
+                else "The rules Gaia drafted were turned down" if none and any(r.get("set_id") for r in looked)
+                else "Gaia looked and found nothing to match. You can add something it missed on Match records" if none
+                else "Gaia looks for things more than one table lists",
                 "Engineers",
                 action=Action("Match records", "Look for matches"),
                 uses_ai=True,
@@ -604,8 +665,8 @@ class _Planner:
             PlanStep(
                 "match_rules",
                 "Agree when two records are the same",
-                "waiting" if waiting else "done" if sets else "needs",
-                f"{len(waiting)} sets of rules waiting" if waiting else "Gaia tries every rule on your data first",
+                "waiting" if waiting else "done" if sets else "optional" if none else "needs",
+                f"{len(waiting)} set{'' if len(waiting) == 1 else 's'} of rules waiting" if waiting else "Gaia tries every rule on your data first",
                 "Owners and engineers",
                 (ENGINEER, OWNER),
                 Action("Match records", "Review the rules", {**one, "match_step": 0}),
@@ -615,7 +676,7 @@ class _Planner:
                 "match_pairs",
                 "Decide the unclear pairs",
                 "optional" if unclear or not written else "done",
-                f"{unclear} pairs for someone who knows them" if unclear else "Nothing unclear",
+                f"{unclear} pair{'' if unclear == 1 else 's'} for someone who knows them" if unclear else "Nothing unclear",
                 "Owners and engineers",
                 (ENGINEER, OWNER),
                 Action("Match records", "Decide", {**one, "match_step": 1}),
@@ -623,7 +684,7 @@ class _Planner:
             PlanStep(
                 "match_use",
                 "Combine them into one table",
-                "done" if used else "ready" if written else "needs",
+                "done" if used else "ready" if written else "optional" if none else "needs",
                 "A mapping uses the matches" if used else "A mapping can use the matches as a source",
                 "Engineers",
                 action=Action("Match records", "Combine them", {**one, "match_step": 2}),
@@ -636,7 +697,8 @@ class _Planner:
         rows = [
             r
             for r in _rows(self.g.store, "gaia_gov_controls", {"is_current": True})
-            if not self.t or r.get("asset_id") in self.t
+            if (not self.t or r.get("asset_id") in self.t)
+            and r.get("status") not in ("rejected", "retired", "superseded")
         ]
         st = Counter(str(r.get("status")) for r in rows)
         waiting, on = st["proposed"] + st["needs_owner"], st["published"]
@@ -655,7 +717,7 @@ class _Planner:
                 "waiting" if waiting else "done" if rows else "needs",
                 f"{waiting} waiting" if waiting else "Security approves each change",
                 "Security",
-                ("security",),
+                (SECURITY,),
                 Action("Governance", "Review changes", {"step": "review"}),
                 needs=[] if rows else ["Choose what to protect"],
             ),
@@ -1003,7 +1065,8 @@ def build_plan(g: Any, cat: Catalog, goal: Goal, facts: Facts | None = None) -> 
 
 
 def can_do(step: PlanStep, roles: set[str]) -> bool:
-    return "admin" in roles or bool(set(step.roles) & roles)
+    """Admins may do any step but one that is security's alone: being an admin doesn't include that (D-171)."""
+    return bool(set(step.roles) & roles) or ("admin" in roles and step.roles != (SECURITY,))
 
 
 def objects_for_tables(cat: Catalog, tables: list[str]) -> list[ObjRef]:
