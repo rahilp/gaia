@@ -261,7 +261,8 @@ class Sensitivity:
                 for r in self._rows("gaia_mappings", mine)
                 if str(r.get("target_column") or "").lower() == column.lower()
             ]
-        refs = rolled_up_refs(self.g, project, column)
+        rolled = self._rows("gaia_map_aggregations", mine)
+        refs = rolled_up_refs(self.g, project, column) if rolled else []
         for r in rows:
             refs += shown_refs(r, project)
         for ref in dict.fromkeys(refs):

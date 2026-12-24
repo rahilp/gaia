@@ -4631,9 +4631,12 @@ class AppModel:
         for t in ("map_branch", "map_filter", "map_aggregation", "map_precedence"):
             table = ITEM_TYPES[t].table
             if self.g.store.table_exists(table):
-                where: dict[str, Any] = {"is_current": True, "status": ["proposed", "needs_owner"]}
-                rows = self.g.store.select(table, {**where, **({"project_id": project} if project else {})})
-                n += sum(str(r["project_id"]) not in archived for r in rows)
+                n += sum(
+                    r["status"] in ("proposed", "needs_owner")
+                    and str(r["project_id"]) not in archived
+                    and project in (None, r["project_id"])
+                    for r in self.g.store.select(table, {"is_current": True})  # as Home reads it anyway
+                )
         return n
 
     def mapping_waiting_elsewhere(self, project: str) -> int:

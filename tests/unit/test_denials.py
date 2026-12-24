@@ -63,7 +63,7 @@ def test_bulk_approve_role_skip(g) -> None:
 
 def test_review_approve_without_role(g) -> None:
     item = proposed_meaning(g.store)
-    with pytest.raises(PermissionDenied, match="needs the engineer role"):
+    with pytest.raises(PermissionDenied, match="It takes an engineer"):
         ReviewService(g.store).approve("column_meaning", item["meaning_id"], OWNER)
     (row,) = _denied(g.store)
     assert row["action"] == "denied:approve" and row["entity_id"] == item["meaning_id"]
