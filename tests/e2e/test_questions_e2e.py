@@ -157,7 +157,8 @@ def _button(at: Any, label: str) -> Any:
 
 def _group(b: Any) -> bool:
     """A button for the columns picked, not a row's own."""
-    return "_a0" in b.key or "_a1" in b.key or b.label == "These guesses are right"
+    # A row names its column in the help. The keys hold hashes of random ids, so they can read like anything.
+    return not b.help and b.label in ("These guesses are right", "Not personal", "Personal")
 
 
 def _own(at: Any, label: str, col: str) -> Any:
