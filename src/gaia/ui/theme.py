@@ -601,10 +601,33 @@ def command_css() -> str:
   [class*="st-key-panel_rows_asked_"] [data-testid="stExpander"] summary {{ padding: 15px 20px; }}
   [class*="st-key-panel_rows_asked_"] [data-testid="stExpander"] summary p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-panel_rows_asked_"] [data-testid="stExpanderDetails"] {{ padding: 4px 20px 18px; }}
+  @container page (min-width: 701px) {{ [class*="st-key-panelhead_asked_"] {{ flex-wrap: nowrap !important; }}
+    [class*="st-key-panelhead_asked_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 0% !important; min-width: 0; }} }}
   [class*="st-key-panel_rows_asked_"] [data-testid="stProgress"] {{ padding: 0 20px 14px; }}
   .row3.qhead {{ color: {MUTED}; font-size: 12px; font-weight: 500; padding: 12px 0 6px; grid-template-columns: 20% 1fr 26%; }}
   .row3.qrow {{ padding: 10px 0; border-top: 1px solid {BORDER}; grid-template-columns: 20% 1fr 26%; align-items: start; }}
   .qrow .txt {{ display: block; }}
+  /* what a question is for, what is wrong and what to do, before its columns */
+  dl.qask {{ margin: 6px 0 12px; display: grid; gap: 6px; }}
+  dl.qask > div {{ display: grid; grid-template-columns: 116px 1fr; gap: 12px; }}
+  dl.qask dt {{ font-weight: 600; font-size: 13px; line-height: 1.5; margin: 0; padding: 0; }}
+  dl.qask dd {{ font-size: 13px; line-height: 1.5; margin: 0; padding: 0; max-width: 90ch; }}
+  @container page (max-width: 520px) {{ dl.qask > div {{ grid-template-columns: 1fr; gap: 0; }}
+    [class*="st-key-qline_head_"] {{ display: none !important; }} .qrow.row3 {{ grid-template-columns: 1fr !important; gap: 6px; }}
+    .qrow.row3 > div:last-child::before {{ content: "Values Gaia saw: "; font-weight: 600; }} }}
+  .row3.qrow .txt {{ display: block; -webkit-line-clamp: none; overflow: visible; }}
+  .row3.qrow .mono {{ white-space: normal; overflow-wrap: anywhere; }}
+  /* a column in a question: what Gaia thinks, then this column's own buttons */
+  [class*="st-key-qline_"] {{ flex-wrap: nowrap !important; align-items: flex-start; gap: 16px; border-top: 1px solid {BORDER}; padding: 10px 0; }}
+  [class*="st-key-qline_head_"] {{ border-top: 0; padding: 0 252px 0 0; }}
+  [class*="st-key-qline_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 0% !important; min-width: 0; }}
+  [class*="st-key-qline_"] .qrow {{ border-top: 0; padding: 0; }}
+  [class*="st-key-qacts_"] {{ flex: 0 0 auto; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }}
+  [class*="st-key-qacts_"] button {{ min-height: 36px; padding: 0 12px; font-size: 13px; white-space: nowrap; }}
+  [class*="st-key-qacts_"] button p {{ font-size: 13px; }}
+  [class*="st-key-qform_"] {{ background: {CANVAS}; border-radius: 10px; padding: 14px 16px 16px; margin-bottom: 12px; }}
+  .gaia-meta.qheld {{ margin: 0 0 12px; }}
+  .qmany {{ border-top: 1px solid {BORDER}; padding-top: 16px; }}
   .stand {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; }}
   .stand > .panel-title {{ padding: 16px 20px; }}
   .stand a {{ display: block; padding: 11px 20px 12px; border-top: 1px solid {BORDER}; text-decoration: none !important; }}
@@ -830,6 +853,8 @@ def review_css() -> str:
   .sees b {{ display: block; font-family: {MONO}; font-weight: 400; font-size: 16px; color: {INK}; margin: 4px 0; overflow-wrap: anywhere; }}
   .two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }}
   @container page (max-width: 700px) {{ .join, .two, .sees {{ grid-template-columns: 1fr; }} }}
+  @container page (max-width: 860px) {{ [class*="st-key-qline_"] {{ flex-wrap: wrap !important; }} [class*="st-key-qline_head_"] {{ padding-right: 0; }}
+    [class*="st-key-qline_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 100% !important; }} [class*="st-key-qacts_"] {{ justify-content: flex-start; }} }}
   @container page (max-width: 520px) {{ [class*="st-key-thead_"]:has(.row3), .st-key-thead_sched {{ display: none; }}
     [class*="st-key-prow_role_"] {{ flex-wrap: wrap !important; }}
     [class*="st-key-prow_role_"] > * {{ flex: 1 1 100% !important; max-width: 100% !important; }} .join-pic {{ grid-template-columns: 1fr; }}
