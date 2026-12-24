@@ -527,6 +527,8 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
         code = m.pipeline_code(pid)
         with changed, st.container(key="pad_pchanged"):
             why = [str(x) for x in loads((art or {}).get("change_reasons_json"), [])]
+            if art and (says := loads_what(d)):
+                text(f"<b>{e(says)}</b>")
             text(
                 e("; ".join(x[:1].upper() + x[1:] for x in why) + ".")
                 if why
@@ -547,6 +549,37 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             _schedule(m, d["row"], pid)
     with right, st.container(key="panel_side"):
         _code_decision(m, d, pid)
+
+
+def loads_what(d: dict[str, Any]) -> str:
+    """What the pipeline does, for someone who doesn't read code: "Fills customer from mbr and cust. Runs every
+    day, 02:30 UTC." """
+    from gaia.services import schedules as sched
+
+    tables = _tables(d)
+    ends = [t for t in tables if t.get("target_object")] or tables  # not the steps in between
+    fills = list(dict.fromkeys(str(t.get("target_object") or t["dataset"]).split(".")[-1] for t in ends))
+    # "flag": a table Gaia only points out, not one this pipeline reads
+    read = [r for r in d["sources"] if r.get("ingestion_path") != "flag"]
+    froms = list(
+        dict.fromkeys(
+            "the files that arrive"
+            if r.get("ingestion_path") == "auto_loader"
+            else ui._short(str(r["asset_id"]))
+            for r in read
+        )
+    )
+    if not fills:
+        return ""
+    row = d["row"]
+    when = sched.words({"cron": row.get("schedule"), "timezone": row.get("timezone")})
+    runs = "Runs when someone starts it" if when == "By hand" else "Runs " + when[:1].lower() + when[1:]
+    return f"Fills {_names(fills)}" + (f" from {_names(froms)}" if froms else "") + f". {runs}."
+
+
+def _names(xs: list[str], most: int = 4) -> str:
+    said = xs if len(xs) <= most else [*xs[: most - 1], f"{len(xs) - most + 1} more"]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
 
 
 def _checks(m: AppModel, d: dict[str, Any]) -> None:

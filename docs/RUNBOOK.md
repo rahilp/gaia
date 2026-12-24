@@ -345,7 +345,11 @@ fix for each failing rule" (`quality.suggest_fixes`). What people did with them:
    own: Gaia owns these views, so whoever may read the schema reads the corrected data without access to the
    original table. Row filters and column masks on the original still apply to the person who asks. Until a
    schema is set, Gaia drafts corrections and nobody can approve them.
-3. Have an admin run the new section 5b of `gaia grants`.
+3. Have an admin run the new section 5b of `gaia grants`. **Run it again when you upgrade to D-218** if you already
+   use corrected tables: the app now reads that schema too, to show each KPI before and after a switch. Without the
+   grant the dialog says it couldn't calculate the number, and nobody can switch those KPIs.
+4. Turning Data quality off is refused while a mapping or KPI reads corrected data (D-218). The message names them;
+   choose "Use the loaded data" for each on the Quality page first.
 
 What it costs: a few more queries per failing rule in `gaia-dq-run`, no model call. `gaia-dq-monitor` may ask the
 model about values that fit no accepted one, within the AI budget and only when sample values may be sent. To

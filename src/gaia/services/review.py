@@ -30,9 +30,9 @@ NO_BULK = {
     "ref_table",
     "table_key",
     "gov_control",
-    "match_set",
     "dq_correction",
     "source_system",
+    "match_set",
 }
 # Who may see data (D-171): only the security role decides, an admin alone can't, nothing is edited on the way,
 # and undoing one is a new proposal.
@@ -83,6 +83,18 @@ def asks_if_personal(item_type: str, row: Row) -> bool:
         item_type == "column_meaning"
         and str(row.get("pii") or "none").lower() == "none"
         and questions.asks_if_hidden(row.get("question_for_owner"))
+    )
+
+
+def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool:
+    """Whether "Approve all" takes this waiting draft: Gaia is sure of it and asks nobody anything. The figures
+    that say how many Gaia is sure about count the same drafts, so the button does what it says."""
+    return (
+        item_type not in NO_BULK
+        and row.get("status") == Status.PROPOSED.value
+        and row.get("assigned_role") == Role.ENGINEER.value
+        and float(row.get("confidence") or 0) >= min_confidence
+        and not asks_if_personal(item_type, row)
     )
 
 

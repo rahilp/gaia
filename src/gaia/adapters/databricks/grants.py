@@ -177,6 +177,13 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
+        if app_principal:
+            ap = _principal(app_principal)
+            lines += [
+                "-- the review app reads them to show each KPI before and after a switch to corrected data (D-218)",
+                f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
+                f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
+            ]
     lines += [
         "",
         "-- 6. Not SQL: give the service principal CAN QUERY on the model serving endpoints",
@@ -429,7 +436,7 @@ def scope_grant_script(
     start = next(i for i, ln in enumerate(lines) if ln.startswith("-- 2."))
     end = next(i for i, ln in enumerate(lines) if ln.startswith("-- Views:"))
     head = [f"-- Grants for the new scope ({', '.join(patterns)}). Review, then run as a catalog admin."]
-    return "\n".join(head + lines[start + 1 : end]) + "\n"
+    return "\n".join([*head, lines[start].replace("-- 2.", "--   "), *lines[start + 1 : end]]) + "\n"
 
 
 def governed_mode_revokes(

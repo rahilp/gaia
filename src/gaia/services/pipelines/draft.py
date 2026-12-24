@@ -31,6 +31,7 @@ from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
 from gaia.services.pipelines import change, governance, ingest, render
 from gaia.services.profiling import _q
+from gaia.services.quality import corrected_use
 
 DELETE_HINT = re.compile(r"delet|purg|remov|active", re.I)  # a filter that leaves deleted rows out
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -116,6 +117,8 @@ def shape_for(g: Gaia, t: Target) -> Shape | list[str]:
     if t.mode == "table":
         return Shape("materialized_view")
     if t.mode == "append":
+        if corrected_use.used(g, corrected_use.PROJECT, t.project.project_id):
+            return [f"{t.project.name}: {corrected_use.ONLY_NEW}"]
         if union:
             return [f"{t.project.name}: an append load into a union target isn't drafted; load it with merge"]
         names = {n.lower() for n, _, _ in t.plan.columns}
@@ -256,6 +259,12 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         q_name = f"{name}_quarantine"
         if shape.note:
             extra["notes"].append(f"{name}: {shape.note}")
+        for obj in corrected_use.used(g, corrected_use.PROJECT, t.project.project_id):
+            if made := next((n for o, n in others.items() if o.lower() == obj), None):
+                extra["notes"].append(
+                    f"{name}: reads the corrected copy of {made}, which this pipeline also builds, so it gets new "
+                    f"rows of {made} one update later"
+                )
         cols = [
             ColumnDef(name=n, type=ty, comment=" ".join((d or "").split())) for n, ty, d in t.plan.columns
         ]

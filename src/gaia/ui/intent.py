@@ -16,7 +16,7 @@ from gaia.domain.scrub import plain_error
 from gaia.services.intent import goals as goals_svc
 from gaia.services.intent.catalog import Catalog, build_catalog
 from gaia.services.intent.interpret import interpret
-from gaia.services.intent.plan import Plan, PlanStep, build_plan, can_do
+from gaia.services.intent.plan import ANY_TABLES, Plan, PlanStep, build_plan, can_do
 from gaia.ui import handoff, mention_input
 
 if TYPE_CHECKING:
@@ -96,7 +96,8 @@ def _set_text(text: str) -> None:
     )  # the editor takes the new text
 
 
-def _examples(cat: Catalog) -> list[str]:
+def _examples(cat: Catalog, builds: bool) -> list[str]:
+    """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do."""
     schemas = [o for o in cat.objects if o.kind == "schema" and o.in_scope]
     tables = [o for o in cat.objects if o.kind == "table" and o.in_scope]
     out: list[str] = []
@@ -104,9 +105,14 @@ def _examples(cat: Catalog) -> list[str]:
         out.append(f"Document what the tables in @{schemas[0].label} mean")
     if tables:
         out.append(f"Check data quality on @{tables[0].label}")
-    if len(tables) >= 2:
+    if not builds:
+        return out
+    if len({t.group for t in tables}) > 1:
+        out.append("Match the same records across our systems")
+    elif len(tables) >= 2:
         out.append(f"/build a clean table from @{tables[0].label} and @{tables[1].label}")
-    return out[:3]
+    out.append("Connect a system")
+    return out
 
 
 # --- panel ------------------------------------------------------------------------------------------------
@@ -138,7 +144,7 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        ex = _examples(cat)
+        ex = _examples(cat, m.can_run_jobs())
         if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
@@ -433,6 +439,14 @@ def _plan_card(m: AppModel, plan: Plan) -> None:
 
 def _scope_line(plan: Plan) -> str:
     n = len(plan.tables)
+    if not n:
+        return (
+            ""
+            if plan.goal.goal_type == GoalType.CONNECT
+            else "Looks at every table Gaia reads"
+            if plan.goal.goal_type in ANY_TABLES
+            else "No tables chosen yet"
+        )
     return f"Covers {n} table{'s' if n != 1 else ''}" + (" (too many to list)" if plan.summary_only else "")
 
 

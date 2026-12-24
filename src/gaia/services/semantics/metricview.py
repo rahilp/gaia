@@ -23,7 +23,7 @@ from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.platform_writes import platform_write
 from gaia.services.publish import PUBLISHER, PublishStats, drift_resolution, resolve_drift, text_hash
-from gaia.services.semantics.sql import measure_value
+from gaia.services.semantics.sql import measure_value, read_from
 
 SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
@@ -327,7 +327,7 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         }
         for k in kpis
     ]
-    text = build_yaml(asset, kpis)
+    text = build_yaml(read_from(g, asset).asset_id, kpis)
     mname = measure_name(str(row["name"]))
     try:
         for (
@@ -514,7 +514,7 @@ def withdraw_kpis(g: Gaia, stats: Any) -> None:
                     }
                     for k in keep
                 ]
-                text = build_yaml(asset, kpis)
+                text = build_yaml(read_from(g, asset).asset_id, kpis)
                 with platform_write(
                     g.store,
                     actor=PUBLISHER,
