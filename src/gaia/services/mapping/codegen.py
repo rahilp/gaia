@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,7 +27,7 @@ from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
-from gaia.services.mapping.grain import approved_aggregation, coarser
+from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
@@ -146,6 +147,46 @@ def _over(sql: str, group_by: list[str]) -> bool:
     return all(".".join([r.alias, *r.path]).lower() in grouped for r in read_columns(sql))
 
 
+def _added_up_twice(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    path: list[dict[str, Any]],
+    narrowed: dict[str, list[str]],
+    where: list[str],
+    agg_exprs: dict[str, str],
+    by_alias: dict[str, set[str]],
+) -> str | None:
+    """A summary adds up the main table's figures, so a join that repeats its rows counts them twice. The join
+    was measured when it was approved, and the data can have changed since. The comparison with the source can't
+    see it: it reads the same joins (D-222)."""
+    alias = project.aliases()[driving]
+    adds = [
+        name
+        for name, e in agg_exprs.items()
+        if re.search(r"\b(SUM|AVG)\s*\(", e, re.I)
+        and any(r.alias.lower() == alias.lower() for r in read_columns(e))
+    ]
+    if not adds:
+        return None
+    try:
+        frm = from_clause(g, project, driving, path, narrowed=narrowed, row_id=ROW)
+    except ExprError as e:
+        return f"joins: {e}"
+    r = g.engine.sql(
+        f"SELECT COUNT(*) AS n, COUNT(DISTINCT {alias}.{ROW}) AS d {frm}"
+        + (f" WHERE {' AND '.join(where)}" if where else "")
+    )[0]
+    n, d = int(r["n"] or 0), int(r["d"] or 0)
+    if n <= d:
+        return None
+    others = ", ".join(AssetRef.parse(str(j["right_asset"])).table for j in path)
+    return (
+        f"joins: joined to {others}, {d:,} rows of {AssetRef.parse(driving).table} become {n:,}, so {', '.join(adds)} "
+        "would count some of them more than once. Under Review mappings, change the join so that it finds one row"
+    )
+
+
 def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
     """Current rows of this branch: its own branch id, or none for a one-branch project."""
     branch = project.item_prefix if project.branch else None
@@ -164,14 +205,7 @@ def branch_plan(
         for m in _branch_rows(g, "gaia_mappings", project)
     }
     agg = approved_aggregation(g, project)
-    agg_exprs = (
-        {
-            str(a["target_column"]).lower(): str(a["expr"])
-            for a in items.loads(agg["aggregates_json"], []) or []
-        }
-        if agg
-        else {}
-    )
+    agg_exprs = rolled_up(g, project, agg) if agg else {}
     waiting = []
     for c in model.columns:
         m = maps.get(c.name.lower())
@@ -324,6 +358,8 @@ def branch_plan(
         path = join_path(joins, driving, needed)
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
+    if path and (twice := _added_up_twice(g, project, driving, path, narrowed, where, agg_exprs, by_alias)):
+        return [twice]
     keys = [c.name for c in model.business_keys]
     dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
     try:

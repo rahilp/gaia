@@ -811,7 +811,7 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if m.read_only():
         return
     if d["out_of_step"]:
-        text("Gaia is writing this code again. The new version comes here to approve.")
+        text("This code is out of date, so there is nothing to approve yet. The new version comes here.")
         return
     aid = str(art["artifact_id"])
     ask = asks.ask_for("pipeline_artifact", art)

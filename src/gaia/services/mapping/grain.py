@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+from sqlglot import exp
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
@@ -85,14 +89,16 @@ def unique_keys(g: Gaia, asset_id: str) -> list[str]:
 
 
 def key_repeats(
-    g: Gaia, asset_id: str, columns: list[str], where: list[str] | None = None
+    g: Gaia, asset_id: str, columns: Sequence[str | Term], where: list[str] | None = None, alias: str = "t"
 ) -> tuple[int, int]:
-    """(rows, distinct values of ``columns``) in the table, after ``where`` (unqualified conditions)."""
-    t = g.engine.table_name(AssetRef.parse(asset_id))
+    """(rows, distinct values of ``columns``) in the table, after ``where`` (unqualified conditions).
+    ``columns``: names, or SQL over ``alias`` (``key_terms``)."""
+    t = f"{g.engine.table_name(AssetRef.parse(asset_id))} AS {alias}"
+    terms = [_term(c, alias) for c in columns]
     w = " AND ".join(
-        ["(" + " OR ".join(f"{_q(c)} IS NOT NULL" for c in columns) + ")"] + [f"({x})" for x in where or []]
+        ["(" + " OR ".join(f"{c} IS NOT NULL" for c in terms) + ")"] + [f"({x})" for x in where or []]
     )
-    key = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({_q(c)} AS STRING), '<null>')" for c in columns) + ")"
+    key = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({c} AS STRING), '<null>')" for c in terms) + ")"
     row = g.engine.sql(f"SELECT COUNT(*) AS n, COUNT(DISTINCT {key}) AS d FROM {t} WHERE {w}")[0]
     return int(row["n"] or 0), int(row["d"] or 0)
 
@@ -147,9 +153,51 @@ def _names(g: Gaia, asset_id: str, cols: list[str]) -> str:
     return " and ".join(w.lower() for w in words)
 
 
-def _dependent(g: Gaia, asset_id: str, keys: list[str], col: str) -> bool:
-    t = g.engine.table_name(AssetRef.parse(asset_id))
-    k = ", ".join(_q(c) for c in keys)
+@dataclass(frozen=True)
+class Term:
+    """One part of the target's key as SQL over the main table: a day read from a time of day."""
+
+    sql: str
+
+
+def _term(c: str | Term, alias: str) -> str:
+    return c.sql if isinstance(c, Term) else f"{alias}.{_q(c)}"
+
+
+def key_terms(g: Gaia, project: Project, driving: str) -> list[str | Term]:
+    """What the target's rows are told apart by. A key worked out from a column is its own SQL: grouped by the
+    time of a sale, "sales per day" would get a row for every sale (D-222)."""
+    from gaia.services.mapping.joins import current_joins
+    from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
+
+    alias = project.aliases()[driving]
+    cols = {alias: set(SchemaCache(g).columns(driving) or {})}
+    maps = _mappings(g, project)
+    same = _driving_side(current_joins(g, project), driving)
+    out: list[str | Term] = []
+    for c in project.model.business_keys:
+        m = maps.get(c.name.lower())
+        refs = [table_and_column(r) for r in items.loads(m.get("source_refs_json"), []) or []] if m else []
+        expr = str((m or {}).get("transform_expr") or "")
+        if expr and refs and all(a.lower() == driving.lower() for a, _ in refs):
+            try:
+                tree = sqlsafe.parse_one(expr)
+                if not isinstance(tree, exp.Column) and sqlsafe.row_wise(tree):
+                    out.append(Term(qualify_expr(expr, cols)[0]))
+                    continue
+            except (ExprError, sqlsafe.UnsafeSQL):
+                pass  # a rule or a code list by its id, which only the generated code can look up
+        for a, col in refs:
+            if a.lower() == driving.lower():
+                out.append(col)
+            elif here := same.get((a.lower(), col.lower())):
+                out.append(here)
+    return list(dict.fromkeys(out))
+
+
+def _dependent(g: Gaia, asset_id: str, keys: Sequence[str | Term], col: str, alias: str = "t") -> bool:
+    t = f"{g.engine.table_name(AssetRef.parse(asset_id))} AS {alias}"
+    k = ", ".join(_term(c, alias) for c in keys)
     row = g.engine.sql(
         f"SELECT MAX(n) AS m FROM (SELECT COUNT(DISTINCT {_q(col)}) AS n FROM {t} GROUP BY {k}) x"
     )[0]
@@ -211,7 +259,7 @@ def _over_rows(name: str, src: str, numeric: bool, expr: str) -> tuple[str, str,
 
 
 def _fixed_tables(
-    g: Gaia, project: Project, driving: str, keys: list[str], joins: list[dict[str, Any]]
+    g: Gaia, project: Project, driving: str, keys: Sequence[str | Term], joins: list[dict[str, Any]]
 ) -> set[str]:
     """The joined tables that give one row per target key: each column their join reads is settled by the key."""
     fixed: set[str] = set()
@@ -222,13 +270,14 @@ def _fixed_tables(
             if right in fixed or not cols or j.get("fan_out"):
                 continue
             if left in fixed or (
-                left == driving.lower() and all(_dependent(g, driving, keys, c) for c in cols)
+                left == driving.lower()
+                and all(_dependent(g, driving, keys, c, project.aliases()[driving]) for c in cols)
             ):
                 fixed.add(right)
     return fixed
 
 
-def build_aggregation(g: Gaia, project: Project, driving: str, keys: list[str]) -> dict[str, Any]:
+def build_aggregation(g: Gaia, project: Project, driving: str, keys: Sequence[str | Term]) -> dict[str, Any]:
     """Group by the target key, with the columns that never vary within a key. The rest follow their mapping: SQL
     that already adds up is used as it is, and a plain column is summed, averaged or counted by what its name
     says. Anything else takes its largest value (flagged)."""
@@ -240,7 +289,7 @@ def build_aggregation(g: Gaia, project: Project, driving: str, keys: list[str]) 
     cols = schemas.columns(driving) or {}
     maps = _mappings(g, project)
     fixed = _fixed_tables(g, project, driving, keys, current_joins(g, project))
-    group_by = [colref(alias, k) for k in keys]
+    group_by = [k.sql if isinstance(k, Term) else colref(alias, k) for k in keys]
     aggregates: list[dict[str, str]] = []
     notes: list[str] = []
 
@@ -278,7 +327,10 @@ def build_aggregation(g: Gaia, project: Project, driving: str, keys: list[str]) 
         if COUNT_NAME.search(c.name) and own:
             add(c, *_count(c.name, src, numeric, value))
             continue
-        if all(a.lower() in fixed or (a == driving and _dependent(g, driving, keys, col)) for a, col in refs):
+        if all(
+            a.lower() in fixed or (a == driving and _dependent(g, driving, keys, col, alias))
+            for a, col in refs
+        ):
             group_by += [colref(aliases[a], col) for a, col in refs]
             continue
         if any(a != driving for a, _ in refs) and not own:
@@ -357,7 +409,8 @@ def propose_grain(
         for f in current_filters(g, project)
         if str(f["asset_id"]).lower() == driving.lower()
     ]
-    rows, distinct = key_repeats(g, driving, keys, where) if keys else (0, 0)
+    terms = key_terms(g, project, driving)
+    rows, distinct = key_repeats(g, driving, terms, where, project.aliases()[driving]) if terms else (0, 0)
     worked_out = any(whole_group(m.get("transform_expr")) for m in _mappings(g, project).values())
     fits = not (keys and (coarser(rows, distinct) or worked_out))
     ctx = {
@@ -458,7 +511,7 @@ def propose_grain(
         )
     if fits:
         return None
-    agg = build_aggregation(g, project, driving, keys)
+    agg = build_aggregation(g, project, driving, terms)
     left_out = _left_out(g, project, driving, keys)
     aid = aggregation_id(project)
     cur_a = items.get_current(g.store, "map_aggregation", aid)
@@ -516,3 +569,57 @@ def propose_grain(
 def approved_aggregation(g: Gaia, project: Project) -> dict[str, Any] | None:
     row = items.get_current(g.store, "map_aggregation", aggregation_id(project))
     return row if row and row["status"] in APPROVED else None
+
+
+def rolled_up(g: Gaia, project: Project, agg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Target column (lower case) -> how the approved roll-up works it out. The roll-up holds a copy of each
+    mapping's SQL, so what a person decided about a mapping afterwards counts: their new SQL takes the place of
+    the copy, and a column whose mapping they rejected isn't in the roll-up any more (D-222)."""
+    agg = agg or approved_aggregation(g, project)
+    if agg is None:
+        return {}
+    branch = project.item_prefix if project.branch else None
+    history: dict[str, list[dict[str, Any]]] = {}
+    for m in g.store.select("gaia_mappings", {"project_id": project.project_id}):
+        if m.get("branch_id") == branch:
+            history.setdefault(str(m["target_column"]).lower(), []).append(m)
+    out = {}
+    for a in items.loads(agg["aggregates_json"], []) or []:
+        name, expr = str(a["target_column"]).lower(), str(a["expr"])
+        versions = history.get(name, [])
+        now = next((m for m in versions if m["is_current"]), None)
+        if now is not None and _after(now, agg):
+            if now["status"] == Status.REJECTED.value or (
+                now["status"] in APPROVED and now["transform_type"] == "unmapped"
+            ):
+                continue
+            new = str(now.get("transform_expr") or "")
+            if now["status"] in APPROVED and new:
+                for old in {str(m.get("transform_expr") or "") for m in versions} - {new, ""}:
+                    if (put := _in_place_of(old, new, expr)) is not None:
+                        expr = put
+                        break
+        out[name] = expr
+    return out
+
+
+def _after(mapping: dict[str, Any], agg: dict[str, Any]) -> bool:
+    return str(mapping.get("reviewed_at") or "") > str(agg.get("reviewed_at") or "")
+
+
+def _in_place_of(old: str, new: str, expr: str) -> str | None:
+    """``expr`` with the copy of ``old`` in it replaced by ``new``; None when it holds no such copy."""
+    if expr == old:
+        return new
+    m = re.fullmatch(r"(\w+\((?:DISTINCT )?)(.*)\)", expr, re.S)
+    if m is None or m[2] != old:
+        return None
+    return new if whole_group(new) else f"{m[1]}{new})"
+
+
+def rolled_up_refs(g: Gaia, project: Project, column: str) -> list[str]:
+    """The sources whose values a target column can show through its approved roll-up."""
+    from gaia.services.mapping.reads import only_counts, read_refs
+
+    expr = rolled_up(g, project).get(column.lower())
+    return [] if only_counts(expr) else read_refs(expr, project)

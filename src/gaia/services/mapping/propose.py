@@ -327,23 +327,28 @@ def code_map_table(
 def by_alias(expr: str, sources: list[SourceColumn]) -> str:
     """The expression with each table's full name written as its alias. Models copy ``catalog.schema.table.column``
     from ``source_refs`` into the SQL, which then failed, cost a repair and lost confidence (D-222)."""
-    names: dict[str, str] = {}
+    names: dict[tuple[str, ...], str] = {}
+    aliases = {s.alias.lower() for s in sources}
     for s in sources:
-        c, sch, t = s.asset_id.split(".")
-        names[f"{c}.{sch}.{t}".lower()] = s.alias
-        names.setdefault(f"{sch}.{t}".lower(), s.alias)
+        c, sch, t = s.asset_id.lower().split(".")
+        names[(c, sch, t)] = s.alias
+        if sch not in aliases:  # else ``sales.orders.x`` is a field of a column of another source
+            names.setdefault((sch, t), s.alias)
     if not names:
         return expr
-    word = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-    full = re.compile(rf"(?<![\w.])({word})\.(?=[\w`])", re.I)
+    word = "|".join(
+        r"\.".join(f"`?{re.escape(p)}`?" for p in n) for n in sorted(names, key=len, reverse=True)
+    )
+    full = re.compile(rf"(?<![\w.`])({word})\.(?=[\w`])", re.I)
     out = []
-    for i, part in enumerate(re.split(r"('(?:[^'\\]|\\.|'')*')", expr)):  # text in quotes stays as it is
-        bare = re.sub(r"`(\w+)`", r"\1", part) if i % 2 == 0 else part
+    # text in quotes stays as it is
+    for i, part in enumerate(re.split(r"""('(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")""", expr)):
         out.append(
-            full.sub(lambda m: names[m[1].lower()] + ".", bare) if bare != part or i % 2 == 0 else part
+            full.sub(lambda m: names[tuple(m[1].replace("`", "").lower().split("."))] + ".", part)
+            if i % 2 == 0
+            else part
         )
-    new = "".join(out)
-    return new if full.search(re.sub(r"`(\w+)`", r"\1", expr)) else expr
+    return "".join(out)
 
 
 def fill_direct_expr(d: MappingDecision, sources: list[SourceColumn], as_type: str) -> MappingDecision:

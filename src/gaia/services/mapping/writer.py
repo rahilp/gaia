@@ -23,6 +23,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import name_category
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping.grain import rolled_up_refs
 from gaia.services.mapping.project import load_project, source_meanings
 from gaia.services.mapping.reads import shown_refs
 from gaia.services.masking import Sensitivity
@@ -141,7 +142,8 @@ def flow_back_meanings(
             src_meaning = source_meanings(g, aid).get(col.lower(), {})
             if inside_a_column(refs[0]):  # the column's meaning isn't the meaning of a part of it
                 src_meaning = {}
-        pii = _strongest_pii(shown_refs(m, project) if m else [], meaning, sens, c.name)
+        shown = [*(shown_refs(m, project) if m else []), *rolled_up_refs(g, project, c.name)]
+        pii = _strongest_pii(shown, meaning, sens, c.name)
         direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
         bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
             "_", " "

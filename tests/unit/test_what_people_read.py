@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from gaia.domain.assets import ColumnProfile
 from gaia.domain.config import GovernanceConfig, is_group
-from gaia.domain.contracts import MappingDecision
+from gaia.domain.contracts import DraftedRule, MappingDecision, RuleSpec
 from gaia.domain.intent import ObjRef
 from gaia.domain.mapping import TargetModel
 from gaia.domain.sensitivity import NAME_PATTERNS, Verdict
@@ -14,11 +14,14 @@ from gaia.services.intent.catalog import Catalog
 from gaia.services.items import ITEM_TYPES
 from gaia.services.mapping import checkwords
 from gaia.services.mapping.candidates import Candidate, SourceColumn
+from gaia.services.mapping.grain import _in_place_of
 from gaia.services.mapping.project import Project
 from gaia.services.mapping.propose import by_alias, driving_source, fill_direct_expr
 from gaia.services.mapping.reads import only_counts
 from gaia.services.masking import Sensitivity
 from gaia.services.quality.correct import by_hand
+from gaia.services.quality.drafting import Draft, _told, cannot_be_right
+from gaia.services.quality.executor import RuleResult
 from gaia.services.semantics.words import formula_words
 from gaia.services.settings import plain_errors
 from gaia.ui import asks
@@ -61,7 +64,19 @@ def _sens(meaning):
 @pytest.mark.parametrize(
     ("reasons", "meaning", "alone"),
     [
-        (("name:person_name", "stored"), {"pii": "none", "status": "proposed"}, True),
+        (("name:person_name", "stored"), {"pii": "none", "status": "proposed"}, False),
+        (("name:person_name", "stored"), {"pii": "none", "status": "needs_owner"}, False),
+        (("name:person_name", "stored"), {"pii": "none", "status": "approved"}, True),
+        (
+            ("name:person_name",),
+            {
+                "pii": "none",
+                "status": "approved",
+                "reviewer": "Gaia",
+                "review_note": "Approved without a person: sure",
+            },
+            False,
+        ),
         (("name:person_name", "meaning:type=name"), {"pii": "none", "status": "published"}, True),
         (("name:person_name",), {"pii": "possible", "status": "proposed"}, False),
         (("name:person_name",), {"pii": "none", "status": "rejected"}, False),
@@ -155,7 +170,15 @@ def test_a_full_table_name_in_the_sql_becomes_its_alias_but_not_in_text() -> Non
     assert by_alias("SUM(c.s.tickets.amt)", src) == "SUM(tickets.amt)"
     assert by_alias("SUM(`c`.`s`.`tickets`.amt)", src) == "SUM(tickets.amt)"
     assert by_alias("CONCAT('c.s.tickets.x', tickets.amt)", src) == "CONCAT('c.s.tickets.x', tickets.amt)"
+    assert (
+        by_alias('CONCAT("see c.s.tickets.x", tickets.amt)', src)
+        == 'CONCAT("see c.s.tickets.x", tickets.amt)'
+    )
     assert by_alias("other.c.s.tickets.amt", src) == "other.c.s.tickets.amt"
+    assert by_alias("c.s.tickets.`order` + `tickets`.x", src) == "tickets.`order` + `tickets`.x"
+    # "s" is another source here, so s.tickets is its column
+    both = [*src, _col("s", "tickets", 3, 9)]
+    assert by_alias("s.tickets.amt", both) == "s.tickets.amt"
     d = MappingDecision(
         target_column="x",
         transform_type="cast",
@@ -210,3 +233,33 @@ def test_goal_examples_are_about_this_persons_own_tables() -> None:
         "Check data quality on @customers",
     ]
     assert "Connect a system" in _examples(cat, True, None) and "Connect a system" not in mine
+
+
+def _result(kind: str, params: dict, failed: int, checked: int, column: str | None = None) -> tuple:
+    rule = DraftedRule(id="r", type=kind, column=column, params=params, rationale="r", confidence=0.9)
+    return Draft(rule, [], "ai"), RuleResult("r", 1, rule, checked, failed, failed / checked)
+
+
+def test_a_rule_about_the_whole_table_is_worth_asking_about_when_it_fails() -> None:
+    whole = _result("custom_sql", {"dataset_sql": "SELECT 1"}, 1, 1)
+    assert cannot_be_right(*whole, 0.2) is None
+    rows = _result("custom_sql", {"row_condition": "a > 1"}, 9, 10)
+    assert "90% of today's rows" in str(cannot_be_right(*rows, 0.2))
+
+
+def test_two_columns_with_one_name_are_two_questions() -> None:
+    names = {"created_ts": "Created date", "created_at": "Created date"}
+
+    def told(kind: str, column: str | None, **params: object) -> str:
+        return _told(RuleSpec(id="r", type=kind, column=column, params=params), names)
+
+    assert told("not_null", "created_ts") != told("not_null", "created_at")
+    assert told("pattern", "zip", regex="^[0-9]{5}$") == told("pattern", "zip", regex="^\\d{5}$")
+
+
+def test_new_sql_takes_the_place_of_its_copy_in_the_roll_up() -> None:
+    assert _in_place_of("SUM(o.a)", "SUM(o.a - o.b)", "SUM(o.a)") == "SUM(o.a - o.b)"
+    assert _in_place_of("o.a", "o.b", "SUM(o.a)") == "SUM(o.b)"
+    assert _in_place_of("o.a", "o.b", "COUNT(DISTINCT o.a)") == "COUNT(DISTINCT o.b)"
+    assert _in_place_of("o.a", "COUNT(o.a)", "MAX(o.a)") == "COUNT(o.a)"
+    assert _in_place_of("o.a", "o.b", "SUM(o.c)") is None  # someone wrote this one by hand

@@ -151,7 +151,7 @@ def dryrun_evidence(res: RuleResult, max_rate: float) -> list[str]:
     return out
 
 
-CHECKED_BY_ROW = {"freshness", "row_count_change"}  # these pass or fail as a whole: late data is worth a rule
+AS_A_WHOLE = {"freshness", "row_count_change"}  # these pass or fail as a whole: late data is worth a rule
 MOST_ROWS = 0.5  # a rule more than half the rows break isn't how the data works
 
 
@@ -162,7 +162,8 @@ def cannot_be_right(d: Draft, res: RuleResult, max_rate: float) -> str | None:
         return None
     if res.error:
         return f"it can't run ({scrub_error(res.error, 160)})"
-    if d.rule.type not in CHECKED_BY_ROW and res.fail_rate > MOST_ROWS:
+    as_a_whole = d.rule.type in AS_A_WHOLE or "dataset_sql" in d.rule.params
+    if not as_a_whole and res.fail_rate > MOST_ROWS:
         return f"{res.fail_rate:.0%} of today's rows break it, so the rule is wrong, not the rows"
     if d.rule.type == "referential" and res.fail_rate > max_rate:
         return f"{res.fail_rate:.0%} of today's rows have no match there, so it doesn't point to that table"
@@ -184,9 +185,11 @@ def _withdraw(g: Gaia, cur: dict[str, Any], why: str, by: str) -> None:
 
 
 def _told(rule: RuleSpec, names: dict[str, str]) -> str:
-    """The same sentence is the same question to a person: ``[0-9]{5}`` and ``\\d{5}`` are one rule."""
+    """The same sentence about the same column is the same question to a person: ``[0-9]{5}`` and ``\\d{5}`` are
+    one rule. Two columns can have one name, "Created date", and are still two questions."""
     words = None if rule.type == "accepted_values" else rule_words(rule.type, rule.column, rule.params, names)
-    return f"{rule.type}: {words}" if words else signature(rule)
+    on = str(rule.column or rule.params.get("timestamp_column") or "").lower()
+    return f"{rule.type} {on}: {words}" if words else signature(rule)
 
 
 def _names(g: Gaia, asset_id: str) -> dict[str, str]:
@@ -384,15 +387,14 @@ def todays_extremes(
     return None
 
 
+SHAPE = ("pattern", "range", "max_length")
+
+
 def _same_ground(drafts: list[Draft]) -> list[Draft]:
     """One question per column about what its values look like: an allowed list already says the shape, the
     length and the range."""
     listed = {str(d.rule.column).lower() for d in drafts if d.rule.type == "accepted_values"}
-    return [
-        d
-        for d in drafts
-        if d.rule.type not in ("pattern", "range", "max_length") or str(d.rule.column).lower() not in listed
-    ]
+    return [d for d in drafts if d.rule.type not in SHAPE or str(d.rule.column).lower() not in listed]
 
 
 def draft_table(
@@ -446,7 +448,13 @@ def draft_table(
             stats.errors.append(f"{asset.asset_id}: {e}; baseline rules only")
     # an AI rule of the same type on the same column replaces the baseline one
     ours = {_key(d.rule) for d in baseline}
-    if contested := [d for d in ai if _key(d.rule) in ours]:
+    shaped = {str(d.rule.column).lower() for d in baseline if d.rule.type in SHAPE}
+    if contested := [
+        d
+        for d in ai
+        if _key(d.rule) in ours
+        or (d.rule.type == "accepted_values" and str(d.rule.column).lower() in shaped)  # see _same_ground
+    ]:
         # only when it holds: a wrong guess from the model must not cost the table a good baseline rule
         tried = dry_run(g, asset, schema, contested)
         wrong = {
@@ -518,6 +526,7 @@ def take_back(
         for r in g.store.select("gaia_dq_rules", {"asset_id": asset.asset_id, "is_current": True})
         if r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
         and r["origin"] in ("ai", "baseline")
+        and not str(r.get("proposed_by") or "").startswith("user:")  # someone put it back to decide on it
     ]
     drafts: dict[str, Draft] = {}
     for r in waiting:

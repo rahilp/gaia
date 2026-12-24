@@ -68,19 +68,26 @@ def _approved(g: Gaia, pid: str) -> dict[str, Any]:
             "An engineer approves it before anything is deployed."
         )
     files = items.loads(art["files_json"], {})
+    if why := _decided_since(g, pid, files):
+        raise ReleaseError(why)
+    if content_hash(files) != art["code_hash"]:
+        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
+    return art
+
+
+def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
+    """What people decided that this code doesn't do: it can't be released (D-222)."""
     if refused := _refused(g, pid, files):
-        raise ReleaseError(
+        return (
             f"Someone rejected {refused} of {pid}, and the code still has it. Reopen it, or change it and draft "
             "the pipeline again."
         )
     if out_of_step(g, pid):
-        raise ReleaseError(
+        return (
             f"A check of {pid} was changed after this code was written. Draft the pipeline again, then approve "
             "the new code."
         )
-    if content_hash(files) != art["code_hash"]:
-        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
-    return art
+    return None
 
 
 PARTS = (  # table, what a person calls it, the field that names it in the code
@@ -710,13 +717,18 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
     spec = load_spec(g, pid)
     merged = gops.files_at(sha or "", bundle.folder(spec))
     code = {k: v for k, v in merged.items() if k in items.loads(art["files_json"], {})}
+    files = items.loads(art["files_json"], {})
+    msg = None
     if (
         art["status"] != Status.APPROVED.value
         or content_hash(code) != last["code_hash"]
-        or len(code) != len(items.loads(art["files_json"], {}))
+        or len(code) != len(files)
     ):
-        _set_release_state(g, last, "blocked", actor=actor)
         msg = "The merged code isn't the approved code (edited in the pull request?). Nothing was deployed."
+    elif why := _decided_since(g, pid, files):  # someone said no while the pull request was open
+        msg = f"{why} Nothing was deployed."
+    if msg:
+        _set_release_state(g, last, "blocked", actor=actor)
         items.audit(
             g.store,
             actor=actor,
