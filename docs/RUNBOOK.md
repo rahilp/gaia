@@ -129,7 +129,7 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
   section 3); the check doesn't fail then. The first run is a baseline (D-117).
-- **Databricks' own table maintenance (D-200).** Predictive optimization keeps managed tables tidy by itself
+- **Databricks' own table maintenance (D-200, D-224).** Predictive optimization keeps managed tables tidy by itself
   (ANALYZE, OPTIMIZE, VACUUM) and runs as a service principal Databricks creates in each account ("Predictive
   Optimization Service Principal"), so it shows in `system.access.audit` asking for write credentials on
   GAIA's tables every few hours. The check doesn't take a principal's word for it. A
@@ -140,7 +140,19 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   write. Until 36 hours have passed, a write it doesn't list waits in the notice `platform_writer_pending`
   (Audit → Is the log intact? → Notices from the last check; one line per principal, naming the tables); after
   that it is a `platform_unknown_writer` finding whose text says the record lists none. A person is never
-  passed over, nor is anyone who creates, drops or alters a table or changes its permissions. What to do:
+  passed over, nor is anyone who creates, drops or alters a table or changes its permissions.
+  The same pass also leaves commits in the table's own history (`DESCRIBE HISTORY`): a vacuum writes
+  `VACUUM START` and `VACUUM END`, a compaction writes `OPTIMIZE`, an ANALYZE writes none. Such a commit by a
+  principal that isn't a person is judged the same way (D-224), with one rule more: only an operation that
+  writes that commit explains it, a `VACUUM` in the record for the two vacuum commits and a `COMPACTION` or
+  `CLUSTERING` for an `OPTIMIZE`. An ANALYZE on that table at that time explains the pass's entries in
+  `system.access.audit` but no vacuum. The check output then says "N commits matched Databricks' own table
+  maintenance". A commit the record doesn't list yet waits in the same notice as the pass's writes, which
+  then also says how many commits the tables' own histories show; after 36 hours it is an `unknown_writer`
+  finding whose text says the record lists none. Any other commit by that principal (DELETE, WRITE, MERGE,
+  RESTORE) and a person's vacuum are findings at once. A vacuum or compaction commit is judged on the days
+  the check reads (`audit.platform_lookback_days`) and not after, because the record isn't read further back;
+  a commit that changes rows is reported for as long as the history keeps it. What to do:
   - *"maintenance record not readable" in the check output:* GAIA's job principal can't read the record, so
     every such write is a finding. Run the optional line in section 3 of the grant script (`GRANT USE SCHEMA,
     SELECT ON SCHEMA system.storage`; an account or metastore admin enables the `system.storage` schema), or
@@ -152,17 +164,20 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   - *`audit.platform_lookback_days` under 3:* a write from the oldest day the check reads can't wait for the
     record: if the record doesn't list it yet, it is reported at once. Keep the default (90) unless there is
     a reason.
-  - *`unknown_writer` naming an OPTIMIZE or VACUUM commit by a service principal:* table history has no such
-    record to compare with, so a compaction or vacuum that predictive optimization commits under its own
-    principal is reported; the finding says so. Add that principal to the allowed principals. This was not
-    seen on the test workspace, where predictive optimization had only run ANALYZE, which leaves no commit.
+  - *`unknown_writer` naming an OPTIMIZE or VACUUM commit by a service principal:* Databricks' record listed
+    no vacuum or compaction on that table at that time within 36 hours, or the record can't be read; the text
+    says which. Handle it like the two findings above. If the principal is Databricks' own (next point) and
+    the record never lists its vacuums on your workspace, add it to the allowed principals. First seen on the
+    test workspace on 2026-12-24: predictive optimization vacuumed 13 of GAIA's tables within two minutes,
+    about 20 hours after they were created, and until D-224 each of the 26 commits was reported at once.
+    Whether the record lists a vacuum that deleted nothing wasn't known when this was written.
   - *Is this principal really Databricks' own?* Before you add a principal to the allowed list as Databricks'
     maintenance, compare its id with the one Databricks itself names. Its billing records carry "the
     Databricks-owned service principal that runs predictive optimization operations" (Databricks' words) in
     `identity_metadata.run_as`: `SELECT DISTINCT identity_metadata.run_as FROM system.billing.usage WHERE
     billing_origin_product = 'PREDICTIVE_OPTIMIZATION'`. A display name proves nothing: anyone can give a
-    service principal that name. (The query is from Databricks' documentation and was not run on the test
-    workspace.)
+    service principal that name. (The query is from Databricks' documentation. On the test workspace it
+    returned one principal, the one that wrote the vacuum commits D-224 was made for.)
 - **Where the run comparison starts (D-223).** `platform_run_unrecorded` compares Databricks' list of job runs
   with GAIA's run records from where those records begin: the first run record or the first audit row,
   whichever is earlier. A run Databricks ended before that has no record to be compared with. It isn't a
@@ -647,8 +662,8 @@ principal can see it) and `audit.known_principals`. Set `app_principal` on core,
 id to `audit.known_principals`; otherwise every write by the app shows as `unknown_writer`. Module bundles
 deployed by someone else than core: add that deployer too. Once the check has read `system.access.audit`, losing
 that access is a `platform_check_unavailable` finding. Databricks' own table maintenance is not on this list
-and needs no entry: the check matches it against Databricks' record of that maintenance (D-200, under
-"Platform cross-check" above).
+and needs no entry: the check matches it against Databricks' record of that maintenance (D-200 and D-224,
+under "Platform cross-check" above).
 
 ## Where to look
 

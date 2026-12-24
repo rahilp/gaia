@@ -14,7 +14,8 @@ principal that Databricks creates in each account, so no install can name it in 
 work, ``system.storage.predictive_optimization_operations_history``, is the evidence: a write of the kind
 maintenance makes, by a principal that isn't a person, inside an operation that record lists for that table, is
 not a finding (D-200). The record arrives hours late, so a write it doesn't cover yet is a notice until
-``MAINTENANCE_SETTLE`` has passed, then a finding.
+``MAINTENANCE_SETTLE`` has passed, then a finding. The same holds for what maintenance leaves in a table's own
+history, an OPTIMIZE or VACUUM commit, on the days the check reads (D-224).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -64,8 +66,15 @@ _ROW_KEEPING = (
 # What such an operation leaves in system.access.audit: it asks for write credentials and updates the table's
 # entry. Dropping or creating a table, permissions and schema changes are never maintenance.
 _MAINTENANCE_ACTIONS = frozenset({"generateTemporaryTableCredential", "updateTables"})
-# The commits table maintenance writes to a table's history. They change no row.
-_MAINTENANCE_COMMITS = frozenset({"OPTIMIZE", "VACUUM START", "VACUUM END"})
+# The commits table maintenance writes to a table's history, and the operations in Databricks' record that
+# write each. They change no row. Seen on a live workspace: a vacuum is two commits about a second apart,
+# between the first and the last thing the same pass leaves in system.access.audit for that table.
+_COMMIT_KINDS: dict[str, tuple[str, ...]] = {
+    "OPTIMIZE": ("COMPACTION", "CLUSTERING"),
+    "VACUUM START": ("VACUUM",),
+    "VACUUM END": ("VACUUM",),
+}
+_MAINTENANCE_COMMITS = frozenset(_COMMIT_KINDS)
 # Measured on a live workspace: all 618 such events sat within 2.1 seconds of the operation the record lists.
 MAINTENANCE_SLACK = timedelta(seconds=30)
 # Databricks says the record is typically there within 12 hours. Until this long after a write, a write the
@@ -129,11 +138,40 @@ def _baseline(g: Gaia) -> str | None:
     return min(times) if times else None
 
 
-def _history(g: Gaia, known: set[str], since: str) -> list[Finding]:
+_ADMIN = "If that's an admin who may write here, add them to audit.known_principals."
+_EXPECTED = "If that's expected, add them to audit.known_principals."
+_NONE_LISTED = ", and Databricks' record of its own table maintenance lists none on that table then"
+
+
+def _cant_tell(why: str) -> str:
+    return (
+        f"If this is Databricks' own table maintenance, Gaia couldn't tell: it can't read {MAINTENANCE_LOG} "
+        f"({why}). Let Gaia's job read that table, or add the principal to audit.known_principals."
+    )
+
+
+def _stranger(c: Row, advice: str = _ADMIN, also: str = "") -> Finding:
+    """A commit in the history of one of GAIA's tables by a principal that isn't one of GAIA's."""
+    t = str(c["table"])
+    return _finding(
+        "unknown_writer",
+        t,
+        f"{t}@v{c.get('version')}",
+        str(c["who"]),
+        f"{t} version {c.get('version')} ({c.get('operation')}) was written by {c['who']} at "
+        f"{c.get('timestamp')}, who isn't one of Gaia's principals{also}. {advice}",
+    )
+
+
+def _history(g: Gaia, known: set[str], since: str) -> tuple[list[Finding], list[Row]]:
+    """Commits to GAIA's tables by principals that aren't GAIA's, from the tables' own histories. Returns the
+    findings and, apart from them, the commits of the kind Databricks' own maintenance leaves, by a principal
+    that isn't a person: those are for its record of that maintenance to explain (``_commits``, D-224)."""
     history = getattr(g.store, "table_history", None)
     if not callable(history):
-        return []
+        return [], []
     out: list[Finding] = []
+    upkeep: list[Row] = []
     for t in WATCHED_TABLES:
         if not g.store.table_exists(t):
             continue
@@ -146,24 +184,14 @@ def _history(g: Gaia, known: set[str], since: str) -> list[Finding]:
             who = str(h.get("userName") or "")
             if not who or who.lower() in known or _ts(h.get("timestamp")) <= since:
                 continue
-            upkeep = "@" not in who and str(h.get("operation") or "").strip().upper() in _MAINTENANCE_COMMITS
-            out.append(
-                _finding(
-                    "unknown_writer",
-                    t,
-                    f"{t}@v{h.get('version')}",
-                    who,
-                    f"{t} version {h.get('version')} ({h.get('operation')}) was written by {who} at "
-                    f"{h.get('timestamp')}, who isn't one of Gaia's principals. "
-                    + (
-                        "If that's Databricks' own table maintenance (predictive optimization), add its service "
-                        "principal to audit.known_principals."
-                        if upkeep
-                        else "If that's an admin who may write here, add them to audit.known_principals."
-                    ),
-                )
-            )
-    return out
+            c: Row = {"table": t, "who": who, **{k: h.get(k) for k in ("version", "operation", "timestamp")}}
+            op = str(h.get("operation") or "").strip().upper()
+            if "@" not in who and op in _MAINTENANCE_COMMITS:
+                target = g.store.qualified(t).replace("`", "").lower()
+                upkeep.append({**c, "target": target, "at": _ts(h.get("timestamp")), "op": op})
+            else:
+                out.append(_stranger(c))
+    return out, upkeep
 
 
 def _err(e: Exception) -> str:
@@ -178,26 +206,38 @@ def check(g: Gaia, *, now: datetime | None = None) -> CheckOutcome:
     if not g.cfg.audit.platform_check:
         return CheckOutcome(NAME, "skipped: audit.platform_check is off")
     now = now or items.now()
+    since = (now - timedelta(days=g.cfg.audit.platform_lookback_days)).date()
     known = known_principals(g)
     findings: list[Finding] = []
     base = _baseline(g)
     notes: list[str] = []
+    commits: list[Row] = []
     if base is None:
         notes.append("ok (baseline)")
     else:
-        findings += _history(g, known, base)
+        found, commits = _history(g, known, base)
+        findings += found
     runner = g.extras.get("runner")
+    # Databricks maintains managed tables itself, as a service principal no install can name in advance. Its
+    # own record of that work says which writes and commits were that maintenance (D-200, D-224).
+    record = _Record(runner, since)
+    waiting: dict[str, dict[str, list[str]]] = {}  # principal -> table -> when: in system.access.audit
+    held: dict[str, dict[str, list[tuple[str, str]]]] = {}  # the same for commits, with the operation
+    matched = {"write": 0, "commit": 0}
+    try:
+        found, matched["commit"] = _commits(commits, record, since, now, held)
+    except Exception as e:  # a fault here must not lose a commit: each stays what it was, an unknown writer
+        log.warning("couldn't judge the maintenance commits: %s", e)
+        held.clear()
+        found = [_stranger(c) for c in commits]
+    findings += found
     if runner is None:
         status = "; ".join([*notes, "skipped: system.access.audit (no SQL runner)"])
         return CheckOutcome(NAME, status, findings + _downgraded(g, status))
-    since = (now - timedelta(days=g.cfg.audit.platform_lookback_days)).date()
     notices: list[Finding] = []
 
     def writes() -> list[Finding]:
-        found, waiting, note = _writes(g, runner, known, since, base, now)
-        notices.extend(waiting)
-        if note:
-            notes.append(note)
+        found, matched["write"] = _writes(g, runner, known, since, base, now, record, waiting)
         return found
 
     def runs() -> list[Finding]:
@@ -213,6 +253,12 @@ def check(g: Gaia, *, now: datetime | None = None) -> CheckOutcome:
             notes.append(f"{label} skipped: {e}")
         except Exception as e:  # each part on its own: one failing doesn't silence the other
             notes.append(f"{label} skipped: system.access.audit not readable ({_err(e)})")
+    counted = [f"{n} {what}{'' if n == 1 else 's'}" for what, n in matched.items() if n]
+    if counted:
+        notes.append(f"{' and '.join(counted)} matched Databricks' own table maintenance")
+    if record.error:
+        notes.append(f"maintenance record not readable ({record.error})")
+    notices += [_waiting(who, waiting.get(who, {}), held.get(who, {})) for who in sorted({*waiting, *held})]
     status = "; ".join(notes) or "ok"
     findings += _downgraded(g, status)
     return CheckOutcome(NAME, status, findings, notices)
@@ -429,9 +475,9 @@ def _brief(t: str) -> str:
     return f"{t[:10]} {t[11:19]} UTC"
 
 
-def _maintenance(runner: Any, targets: list[str], since: Any) -> dict[str, list[tuple[str, str]]]:
+def _maintenance(runner: Any, targets: list[str], since: Any) -> dict[str, list[tuple[str, str, str]]]:
     """When Databricks ran its own maintenance on each table, from its record: per table, each operation's
-    (from, to) with ``MAINTENANCE_SLACK`` on both sides. Raises when the record can't be read."""
+    (from, to, kind) with ``MAINTENANCE_SLACK`` on both sides. Raises when the record can't be read."""
     name = "lower(concat_ws('.', catalog_name, schema_name, table_name))"
     kinds = ", ".join(f"'{k}'" for k in _ROW_KEEPING)
     params: dict[str, Any] = {
@@ -439,20 +485,91 @@ def _maintenance(runner: Any, targets: list[str], since: Any) -> dict[str, list[
         **{f"t{i}": t for i, t in enumerate(targets)},
     }
     rows = runner.query(
-        f"SELECT {name} AS target, start_time, end_time FROM {MAINTENANCE_LOG} "
+        f"SELECT {name} AS target, operation_type, start_time, end_time FROM {MAINTENANCE_LOG} "
         f"WHERE start_time >= CAST(:since AS TIMESTAMP) AND operation_type IN ({kinds}) "
         f"AND {name} IN (" + ", ".join(f":t{i}" for i in range(len(targets))) + ")",
         params,
     )
-    out: dict[str, list[tuple[str, str]]] = {}
+    out: dict[str, list[tuple[str, str, str]]] = {}
     for r in rows:
         start = _when(r.get("start_time"))
         end = _when(r.get("end_time")) or start
         if start is None or end is None:
             continue
-        span = (_ts(start - MAINTENANCE_SLACK), _ts(end + MAINTENANCE_SLACK))
+        kind = str(r.get("operation_type") or "").strip().upper()
+        span = (_ts(start - MAINTENANCE_SLACK), _ts(end + MAINTENANCE_SLACK), kind)
         out.setdefault(str(r.get("target")), []).append(span)
     return out
+
+
+class _Record:
+    """Databricks' record of the table maintenance it ran itself: read once a check for each table asked
+    about, and only when there is something for it to explain."""
+
+    def __init__(self, runner: Any, since: Any) -> None:
+        self.runner, self.since = runner, since
+        self.spans: dict[str, list[tuple[str, str, str]]] = {}
+        self.read: set[str] = set()
+        self.error = ""  # why it couldn't be read
+
+    def ask(self, targets: Iterable[str]) -> bool:
+        """Read the record for these tables. False when it can't be read: then it explains nothing."""
+        new = sorted(set(targets) - self.read)
+        if new and not self.error:
+            if self.runner is None:
+                self.error = "no SQL runner"
+                return False
+            try:
+                self.spans.update(_maintenance(self.runner, new, self.since))
+                self.read.update(new)
+            except Exception as e:  # the record is extra evidence: without it each such write stays a finding
+                log.warning("couldn't read %s: %s", MAINTENANCE_LOG, e)
+                self.error = _err(e)
+        return not self.error
+
+    def covers(self, target: str, at: str, kinds: tuple[str, ...] = ()) -> bool:
+        """Whether Databricks lists maintenance on that table at that time: of any kind that keeps the rows,
+        or only of ``kinds``."""
+        return any(a <= at <= b and (not kinds or k in kinds) for a, b, k in self.spans.get(target, ()))
+
+
+def _commits(
+    commits: list[Row],
+    record: _Record,
+    since: Any,
+    now: datetime,
+    held: dict[str, dict[str, list[tuple[str, str]]]],
+) -> tuple[list[Finding], int]:
+    """Judge the commits of the kind Databricks' own maintenance leaves in a table's history with its record
+    of that maintenance, as ``_writes`` does for what it leaves in system.access.audit (D-224). Returns the
+    findings and how many commits the record explained; one it doesn't cover yet goes into ``held``.
+
+    A commit is explained only by an operation that writes that commit: a vacuum by a vacuum. An ANALYZE
+    writes no commit and is by far what Databricks lists most often, so it must not explain a vacuum that
+    happens to fall beside one.
+
+    Only commits from the days this check reads. The record is asked no further back, so an older commit it
+    once explained would turn into a finding; each was judged on the nights before, the last time without
+    waiting."""
+    read_from, seen_again = str(since), str(since + timedelta(days=1))
+    commits = [c for c in commits if str(c["at"])[:10] >= read_from]
+    if not commits:
+        return [], 0
+    readable = record.ask(str(c["target"]) for c in commits)
+    young = _ts(now - MAINTENANCE_SETTLE)
+    out: list[Finding] = []
+    explained = 0
+    for c in commits:
+        at, target, op = str(c["at"]), str(c["target"]), str(c["op"])
+        if not readable:
+            out.append(_stranger(c, _cant_tell(record.error)))
+        elif record.covers(target, at, _COMMIT_KINDS[op]):
+            explained += 1
+        elif at > young and at[:10] >= seen_again:  # as for a write: it waits only if a later check judges it
+            held.setdefault(str(c["who"]), {}).setdefault(target, []).append((at, op))
+        else:
+            out.append(_stranger(c, _EXPECTED, _NONE_LISTED))
+    return out, explained
 
 
 def _upkeep(r: dict[str, Any]) -> bool:
@@ -461,24 +578,44 @@ def _upkeep(r: dict[str, Any]) -> bool:
     return str(r.get("action_name")) in _MAINTENANCE_ACTIONS and "@" not in str(r.get("principal") or "")
 
 
-def _waiting(who: str, by_table: dict[str, list[str]]) -> Finding:
+def _waiting(who: str, by_table: dict[str, list[str]], commits: dict[str, list[tuple[str, str]]]) -> Finding:
     """One notice per principal, however many tables: maintenance visits every table every few hours, and a
-    line per table every night would bury the notices worth reading."""
-    times = sorted(t for ts in by_table.values() for t in ts)
-    tables = sorted(by_table)
-    n, one = len(times), len(times) == 1
-    where = tables[0] if len(tables) == 1 else f"{len(tables)} of Gaia's tables"
-    when = (
-        f"at {_brief(times[0])}" if one else f"{n} times between {_brief(times[0])} and {_brief(times[-1])}"
-    )
-    names = "" if len(tables) == 1 else " (" + ", ".join(t.rsplit(".", 1)[-1] for t in tables) + ")"
+    line per table every night would bury the notices worth reading. ``by_table`` is what the principal left
+    in system.access.audit and ``commits`` what it left in the tables' own histories: one pass leaves both."""
+    made = sorted(c for cs in commits.values() for c in cs)
+    times = sorted([t for ts in by_table.values() for t in ts] + [t for t, _ in made])
+    tables = sorted({*by_table, *commits})
+    n, c = sum(len(ts) for ts in by_table.values()), len(made)
+    one, alone = n + c == 1, len(tables) == 1
+    where = tables[0] if alone else f"{len(tables)} of Gaia's tables"
+    between = f"between {_brief(times[0])} and {_brief(times[-1])}"
+    names = "" if alone else " (" + ", ".join(t.rsplit(".", 1)[-1] for t in tables) + ")"
+    ops = ", ".join(dict.fromkeys(op for _, op in made))  # in the order they were made
+    name, stranger = who or "An unnamed principal", "and isn't one of Gaia's principals"
+    if not c:
+        when = f"at {_brief(times[0])}" if one else f"{n} times {between}"
+        lead = f"{name} wrote to {where} {when}{names} {stranger}. "
+    elif not n:
+        lead = (
+            f"{name} left a commit ({ops}) in the history of {where} at {_brief(times[0])} {stranger}. "
+            if one
+            else f"{name} left {c} commits ({ops}) in the {'history' if alone else 'histories'} of {where} "
+            f"{between}{names} {stranger}. "
+        )
+    else:
+        shows = "The table's own history shows" if alone else "The tables' own histories show"
+        count = "once" if n == 1 else f"{n} times"
+        lead = (
+            f"{name} wrote to {where} {count} {between}{names} {stranger}. "
+            f"{shows} {c} commit{'' if c == 1 else 's'} by them over that time ({ops}). "
+        )
     hours = int(MAINTENANCE_SETTLE.total_seconds() // 3600)
     return _finding(
         "platform_writer_pending",
-        "system.access.audit",
+        "system.access.audit" if n else "table history",
         who or "unknown",
-        f"{times[0]}|{times[-1]}|{n}|{','.join(tables)}",
-        f"{who or 'An unnamed principal'} wrote to {where} {when}{names} and isn't one of Gaia's principals. "
+        f"{times[0]}|{times[-1]}|{n}|{','.join(tables)}" + (f"|{c}" if c else ""),
+        lead
         + (
             "This is the kind of write Databricks' own table maintenance makes, and Databricks' record of that "
             "maintenance doesn't list it yet; the record can take a day to arrive. A later check clears it, or "
@@ -492,11 +629,19 @@ def _waiting(who: str, by_table: dict[str, list[str]]) -> Finding:
 
 
 def _writes(
-    g: Gaia, runner: Any, known: set[str], since: Any, base: str | None, now: datetime
-) -> tuple[list[Finding], list[Finding], str]:
-    """Findings, notices and a note for the check's status."""
+    g: Gaia,
+    runner: Any,
+    known: set[str],
+    since: Any,
+    base: str | None,
+    now: datetime,
+    record: _Record,
+    waiting: dict[str, dict[str, list[str]]],
+) -> tuple[list[Finding], int]:
+    """Findings, and how many writes Databricks' record of its own maintenance explained. A write that record
+    doesn't cover yet goes into ``waiting``."""
     if base is None:  # baseline run: past writes (installs, demo resets) aren't flagged
-        return [], [], ""
+        return [], 0
     targets: set[str] = set()
     for t in WATCHED_TABLES:
         targets.add(g.store.qualified(t).replace("`", "").lower())
@@ -520,23 +665,13 @@ def _writes(
         if who.lower() in known or who.lower() == AUDITOR or _ts(r.get("event_time")) <= base:
             continue
         unknown.append(r)
-    # Databricks maintains managed tables itself, as a service principal no install can name in advance. Its
-    # own record of that work says which of these writes were that maintenance (D-200).
-    spans: dict[str, list[tuple[str, str]]] | None = None
-    unreadable = ""
-    asked = sorted({str(r.get("target")) for r in unknown if _upkeep(r)})
-    if asked:
-        try:
-            spans = _maintenance(runner, asked, since)
-        except Exception as e:  # the record is extra evidence: without it each such write stays a finding
-            log.warning("couldn't read %s: %s", MAINTENANCE_LOG, e)
-            unreadable = _err(e)
+    # Databricks' own record of its maintenance says which of these writes were that maintenance (D-200).
+    readable = record.ask(str(r.get("target")) for r in unknown if _upkeep(r))
     young = _ts(now - MAINTENANCE_SETTLE)
     # A write waits only if a check a day from now still reads it. One on the oldest day this check reads
     # (audit.platform_lookback_days set to a day or two) would never be judged, so it is judged now.
     seen_again = str(since + timedelta(days=1))
     out: list[Finding] = []
-    waiting: dict[str, dict[str, list[str]]] = {}
     explained = 0
     for r in unknown:
         who, target, at = str(r.get("principal") or ""), str(r.get("target")), _ts(r.get("event_time"))
@@ -544,29 +679,17 @@ def _writes(
             f"{who} ran {r.get('action_name')} on {target} at {r.get('event_time')}; they aren't one of Gaia's "
             "principals"
         )
-        fix = ". If that's expected, add them to audit.known_principals."
+        fix = _EXPECTED
         if _upkeep(r):
-            if spans is None:
-                fix = (
-                    f". If this is Databricks' own table maintenance, Gaia couldn't tell: it can't read "
-                    f"{MAINTENANCE_LOG} ({unreadable}). Let Gaia's job read that table, or add the principal "
-                    "to audit.known_principals."
-                )
-            elif any(a <= at <= b for a, b in spans.get(target, ())):
+            if not readable:
+                fix = _cant_tell(record.error)
+            elif record.covers(target, at):
                 explained += 1
                 continue
             elif at > young and at[:10] >= seen_again:
                 waiting.setdefault(who, {}).setdefault(target, []).append(at)
                 continue
             else:
-                text += ", and Databricks' record of its own table maintenance lists none on that table then"
-        out.append(_finding("platform_unknown_writer", target, f"{target}@{at}", who, text + fix))
-    notes = []
-    if explained:
-        notes.append(
-            f"{explained} write{'s' if explained != 1 else ''} matched Databricks' own table maintenance"
-        )
-    if unreadable:
-        notes.append(f"maintenance record not readable ({unreadable})")
-    later = [_waiting(who, by_table) for who, by_table in sorted(waiting.items())]
-    return out, later, "; ".join(notes)
+                text += _NONE_LISTED
+        out.append(_finding("platform_unknown_writer", target, f"{target}@{at}", who, f"{text}. {fix}"))
+    return out, explained

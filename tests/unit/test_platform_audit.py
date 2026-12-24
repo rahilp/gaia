@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -394,7 +395,7 @@ class Tables(Runner):
             kinds = set(re.findall(r"'(\w+)'", sql.split("operation_type IN (")[1].split(")")[0]))
             asked = {v for k, v in (params or {}).items() if k.startswith("t")}
             return [
-                {k: o[k] for k in ("target", "start_time", "end_time")}
+                {k: o[k] for k in ("target", "operation_type", "start_time", "end_time")}
                 for o in self.ran
                 if o["operation_type"] in kinds and o["target"] in asked
             ]
@@ -593,18 +594,303 @@ def test_the_nightly_job_passes_over_maintenance_and_says_what_waits(g) -> None:
     assert [n["kind"] for n in after["notices"]] == ["platform_writer_pending"] and not after["findings"]
 
 
-def test_a_maintenance_commit_by_an_unknown_service_principal_says_what_to_do(g) -> None:
+# -- what the same maintenance leaves in a table's own history (D-224) -----------------------------------------
+def _vacuum(at: Any, version: int = 5, who: str = PO) -> list[dict[str, Any]]:
+    """What one vacuum leaves in a table's own history: two commits about a second apart (as seen on a live
+    workspace, where both fell among what the same pass left in system.access.audit for that table)."""
+    return [
+        {"version": version, "userName": who, "timestamp": at, "operation": "VACUUM START"},
+        {"version": version + 1, "userName": who, "timestamp": at + timedelta(seconds=1), "operation": "VACUUM END"},
+    ]  # fmt: skip
+
+
+def _histories(g: Any, by_table: dict[str, list[dict[str, Any]]]) -> None:
+    g.store.table_history = lambda t: by_table.get(t, [])
+
+
+def _subjects(res: Any, kind: str = "unknown_writer") -> list[str]:
+    return sorted(f.subject for f in res.findings if f.kind == kind)
+
+
+def test_a_vacuum_databricks_lists_is_not_an_unknown_writer(g) -> None:
     _baseline(g)
-    later = items.now() + timedelta(minutes=1)
-    g.store.table_history = lambda t: (
-        [{"version": 3, "userName": PO, "timestamp": later, "operation": "OPTIMIZE"},
-         {"version": 4, "userName": PO, "timestamp": later, "operation": "DELETE"},
-         {"version": 5, "userName": "mallory@x", "timestamp": later, "operation": "VACUUM START"}]
-        if t == "gaia_audit_log" else []
-    )  # fmt: skip
-    g.extras["runner"] = Runner()
-    found = {f.subject: f.detail for f in platform_audit.check(g).findings}
-    assert set(found) == {"gaia_audit_log@v3", "gaia_audit_log@v4", "gaia_audit_log@v5"}  # all three stay
-    assert "Databricks' own table maintenance (predictive optimization)" in found["gaia_audit_log@v3"]
-    for v in ("v4", "v5"):
-        assert "If that's an admin who may write here" in found[f"gaia_audit_log@{v}"]
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    runner = Tables([], [_ran(g, at, "VACUUM")])
+    g.extras["runner"] = runner
+    res = platform_audit.check(g, now=at + timedelta(hours=20))
+    assert not res.findings and not res.notices
+    assert "2 commits matched Databricks' own table maintenance" in res.status
+    # the same pass also shows in system.access.audit: both are explained, and the record is read once
+    runner.writes, runner.log = _pass(g, at), []
+    res = platform_audit.check(g, now=at + timedelta(hours=20))
+    assert not res.findings and not res.notices
+    assert "3 writes and 2 commits matched Databricks' own table maintenance" in res.status
+    assert sum(platform_audit.MAINTENANCE_LOG in sql for sql in runner.log) == 1
+    # without the record each commit is what it was before: an unknown writer
+    runner.ran = []
+    res = platform_audit.check(g, now=at + timedelta(hours=40))
+    assert _subjects(res) == ["gaia_audit_log@v5", "gaia_audit_log@v6"]
+    commit = next(f for f in res.findings if f.subject == "gaia_audit_log@v5")
+    assert "gaia_audit_log version 5 (VACUUM START) was written by " + PO in commit.detail
+    assert (
+        "isn't one of Gaia's principals, and Databricks' record of its own table maintenance lists none on "
+        "that table then. If that's expected, add them to audit.known_principals." in commit.detail
+    )
+
+
+def test_a_commit_the_record_doesnt_list_yet_waits_in_the_same_notice(g) -> None:
+    """One pass of maintenance leaves entries in system.access.audit and commits in the table's history. Until
+    the record has had time to arrive, both wait in one notice for the principal; after that, what the record
+    still doesn't list is a finding."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at), "gaia_roles": _vacuum(at)})
+    runner = Tables([*_pass(g, at), *_pass(g, at, "gaia_roles")], [])
+    g.extras["runner"] = runner
+    res = platform_audit.check(g, now=at + timedelta(hours=6))
+    assert not res.findings
+    (notice,) = res.notices
+    assert (notice.kind, notice.subject) == ("platform_writer_pending", PO)
+    assert f"{PO} wrote to 2 of Gaia's tables 6 times between" in notice.detail
+    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals. " in notice.detail
+    assert (
+        "The tables' own histories show 4 commits by them over that time (VACUUM START, VACUUM END). "
+        in notice.detail
+    )
+    assert "doesn't list them yet" in notice.detail and "36 hours" in notice.detail
+    # the record came in for one table and never for the other
+    runner.ran = [_ran(g, at, "VACUUM")]
+    late = platform_audit.check(g, now=at + timedelta(hours=37))
+    assert not late.notices
+    assert _subjects(late) == ["gaia_roles@v5", "gaia_roles@v6"]
+    assert {f.table for f in late.findings if f.kind == "platform_unknown_writer"} == {
+        _target(g, "gaia_roles")
+    }
+    assert len(late.findings) == 5
+
+
+def test_commits_wait_even_when_the_audit_log_shows_nothing(g) -> None:
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    g.extras["runner"] = Tables([], [])
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert not res.findings
+    (notice,) = res.notices
+    assert (notice.kind, notice.subject) == ("platform_writer_pending", PO)
+    assert (
+        f"{PO} left 2 commits (VACUUM START, VACUUM END) in the history of {_target(g)} between "
+        f"{at:%Y-%m-%d %H:%M:%S} UTC and" in notice.detail
+    )
+    assert "and isn't one of Gaia's principals. These are the kind of writes" in notice.detail
+    # one commit reads as one, and several tables are counted and named
+    _histories(
+        g, {"gaia_audit_log": [{"version": 9, "userName": PO, "timestamp": at, "operation": "OPTIMIZE"}]}
+    )
+    (notice,) = platform_audit.check(g, now=at + timedelta(hours=1)).notices
+    assert (
+        f"{PO} left a commit (OPTIMIZE) in the history of {_target(g)} at {at:%Y-%m-%d %H:%M:%S} UTC and isn't"
+        in notice.detail
+    )
+    assert "doesn't list it yet" in notice.detail
+    _histories(g, {"gaia_audit_log": _vacuum(at), "gaia_roles": _vacuum(at)})
+    (notice,) = platform_audit.check(g, now=at + timedelta(hours=1)).notices
+    assert (
+        "left 4 commits (VACUUM START, VACUUM END) in the histories of 2 of Gaia's tables between"
+        in notice.detail
+    )
+    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals" in notice.detail
+    # and when system.access.audit can't be read at all, the commits are still judged with the record: losing
+    # that access is the one finding (D-117), and the commits wait as they would have
+    g.extras["runner"] = Runner([("system.access.audit", RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] nope"))])
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert _kinds(res) == ["platform_check_unavailable"] and "writes skipped" in res.status
+    assert [n.kind for n in res.notices] == ["platform_writer_pending"]
+
+
+def test_only_the_operation_that_writes_a_commit_explains_it(g) -> None:
+    """An ANALYZE is what Databricks lists most often, and it writes no commit. It explains what a pass leaves
+    in system.access.audit, but not a vacuum in the table's history: only a vacuum Databricks lists does."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    late = at + timedelta(hours=40)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    runner = Tables([], [])
+    g.extras["runner"] = runner
+    for ran in (
+        [_ran(g, at, "ANALYZE")],  # writes no vacuum
+        [_ran(g, at, "COMPACTION"), _ran(g, at, "CLUSTERING")],  # write an OPTIMIZE
+        [_ran(g, at, "DELETE"), _ran(g, at, "PURGE")],  # these remove rows
+        [_ran(g, at, "VACUUM", table="gaia_roles")],  # another table
+        [_ran(g, at - timedelta(minutes=5), "VACUUM"), _ran(g, at + timedelta(minutes=5), "VACUUM")],  # another time
+    ):  # fmt: skip
+        runner.ran = ran
+        assert _subjects(platform_audit.check(g, now=late)) == ["gaia_audit_log@v5", "gaia_audit_log@v6"], ran
+    runner.ran = [_ran(g, at, "VACUUM")]
+    assert not platform_audit.check(g, now=late).findings
+    # half a minute either side still counts, as for system.access.audit; more doesn't
+    runner.ran = [_ran(g, at - timedelta(seconds=25), "VACUUM")]
+    assert not platform_audit.check(g, now=late).findings
+    runner.ran = [_ran(g, at + timedelta(seconds=25), "VACUUM")]
+    assert not platform_audit.check(g, now=late).findings
+    runner.ran = [_ran(g, at - timedelta(seconds=90), "VACUUM")]
+    assert len(platform_audit.check(g, now=late).findings) == 2
+    # an OPTIMIZE is written by a compaction or a clustering, and by nothing else
+    _histories(
+        g, {"gaia_audit_log": [{"version": 9, "userName": PO, "timestamp": at, "operation": "OPTIMIZE"}]}
+    )
+    for kind in ("COMPACTION", "CLUSTERING"):
+        runner.ran = [_ran(g, at, kind)]
+        assert not platform_audit.check(g, now=late).findings, kind
+    for kind in ("VACUUM", "ANALYZE", "AUTO_CLUSTERING_COLUMN_SELECTION", "DATA_SKIPPING_COLUMN_SELECTION"):
+        runner.ran = [_ran(g, at, kind)]
+        assert _subjects(platform_audit.check(g, now=late)) == ["gaia_audit_log@v9"], kind
+
+
+def test_a_person_or_a_change_to_rows_is_never_maintenance_in_a_history(g) -> None:
+    """Inside a vacuum Databricks lists: a person's vacuum, and a change to rows by anyone, are findings at
+    once, as they were."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    rows = [
+        {"version": 4, "userName": PO, "timestamp": at, "operation": "DELETE"},
+        {"version": 5, "userName": "mallory@x", "timestamp": at, "operation": "VACUUM START"},
+        {"version": 6, "userName": PO, "timestamp": at, "operation": "WRITE"},
+        {"version": 7, "userName": PO, "timestamp": at, "operation": "RESTORE"},
+        {"version": 8, "userName": PO, "timestamp": at, "operation": "VACUUM"},  # no such commit: not excused
+    ]
+    _histories(g, {"gaia_audit_log": rows})
+    runner = Tables([], [_ran(g, at, "VACUUM")])
+    g.extras["runner"] = runner
+    res = platform_audit.check(g, now=at + timedelta(hours=1))  # young: nothing waits either
+    assert _subjects(res) == [f"gaia_audit_log@v{v}" for v in (4, 5, 6, 7, 8)] and not res.notices
+    assert not runner.asked_the_record  # nothing here is the kind of commit maintenance leaves
+    assert all("If that's an admin who may write here" in f.detail for f in res.findings)
+    # beside a vacuum that is Databricks' own, they are still reported
+    _histories(g, {"gaia_audit_log": [*rows, *_vacuum(at, version=9)]})
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert _subjects(res) == [f"gaia_audit_log@v{v}" for v in (4, 5, 6, 7, 8)] and not res.notices
+    assert "2 commits matched Databricks' own table maintenance" in res.status
+    # and one of Gaia's own principals is never asked about
+    g.cfg.audit.known_principals = [PO]
+    runner.log = []
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert not res.findings and not res.notices and not runner.asked_the_record
+
+
+def test_without_the_record_every_such_commit_stays_a_finding(g) -> None:
+    """Gaia's job may not be allowed to read the record. Then nothing is explained and nothing waits."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    g.extras["runner"] = Tables(_pass(g, at), RuntimeError("[INSUFFICIENT_PERMISSIONS] no SELECT on it"))
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert _kinds(res) == ["platform_unknown_writer"] * 3 + ["unknown_writer"] * 2 and not res.notices
+    assert res.status.count("maintenance record not readable (INSUFFICIENT_PERMISSIONS)") == 1
+    for f in res.findings:
+        assert platform_audit.MAINTENANCE_LOG in f.detail and "Let Gaia's job read that table" in f.detail
+    # with no SQL runner at all there is no record to ask either
+    del g.extras["runner"]
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert _subjects(res) == ["gaia_audit_log@v5", "gaia_audit_log@v6"] and not res.notices
+    assert "Gaia couldn't tell" in res.findings[0].detail
+
+
+def test_a_commit_no_later_check_would_read_is_judged_now(g) -> None:
+    """As for a write: with a lookback of a day, a commit from the oldest day this check reads is gone
+    tomorrow, so it doesn't wait."""
+    _baseline(g)
+    at = (items.now() + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    g.extras["runner"] = Tables([], [])
+    last_look = at + timedelta(hours=30)  # 30 hours old: young enough to wait, if anyone looked again
+    res = platform_audit.check(g, now=last_look)  # 90 days back: tomorrow reads it too
+    assert not res.findings and len(res.notices) == 1
+    g.cfg.audit.platform_lookback_days = 1
+    res = platform_audit.check(g, now=last_look)
+    assert _subjects(res) == ["gaia_audit_log@v5", "gaia_audit_log@v6"] and not res.notices
+    # the evening of the commit, tomorrow's check still reads that day: it waits
+    res = platform_audit.check(g, now=at + timedelta(hours=6))
+    assert not res.findings and len(res.notices) == 1
+
+
+def test_a_maintenance_commit_from_before_the_days_the_check_reads_is_left_alone(g) -> None:
+    """The record is read as far back as the check looks. A vacuum it explained must not turn into a problem
+    the night it leaves that span, so such a commit is judged on the days the check reads and not after. A
+    change to rows by the same principal is reported for as long as the history keeps it."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    delete = {"version": 4, "userName": PO, "timestamp": at, "operation": "DELETE"}
+    _histories(g, {"gaia_audit_log": [delete, *_vacuum(at)]})
+    runner = Tables([], [_ran(g, at, "VACUUM")])
+    g.extras["runner"] = runner
+    days = g.cfg.audit.platform_lookback_days
+    for age, unlisted in ((days - 1, 3), (days + 1, 1)):  # judged each night while the check reads that day
+        runner.ran = [_ran(g, at, "VACUUM")]
+        res = platform_audit.check(g, now=at + timedelta(days=age))
+        assert _subjects(res) == ["gaia_audit_log@v4"] and not res.notices, age
+        runner.ran = []  # one Databricks never listed is a finding until then, and not after
+        assert len(platform_audit.check(g, now=at + timedelta(days=age)).findings) == unlisted, age
+    assert "matched" not in platform_audit.check(g, now=at + timedelta(days=days + 1)).status
+
+
+def test_a_commit_keeps_the_finding_id_it_had(g) -> None:
+    """An admin may have accepted such a finding before this check learned to ask the record: it stays
+    accepted, because the id is made of the same parts."""
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    g.extras["runner"] = Tables([], [])
+    res = platform_audit.check(g, now=at + timedelta(hours=40))
+    assert len(res.findings) == 2
+    for f in res.findings:
+        assert (f.kind, f.table) == ("unknown_writer", "gaia_audit_log")
+        parts = "|".join(("unknown_writer", "gaia_audit_log", f.subject, PO))
+        assert f.finding_id == hashlib.sha256(parts.encode()).hexdigest()[:16]
+
+
+def test_a_fault_in_judging_commits_loses_none_of_them(g, monkeypatch) -> None:
+    _baseline(g)
+    at = items.now() + timedelta(hours=1)
+    _histories(g, {"gaia_audit_log": _vacuum(at)})
+    g.extras["runner"] = Tables(_pass(g, at), [_ran(g, at, "VACUUM")])
+
+    def broken(commits: Any, record: Any, since: Any, now: Any, held: Any) -> Any:
+        held.setdefault(PO, {}).setdefault(_target(g), []).append(("x", "VACUUM START"))
+        raise KeyError("op")
+
+    monkeypatch.setattr(platform_audit, "_commits", broken)
+    res = platform_audit.check(g, now=at + timedelta(hours=1))
+    assert _subjects(res) == ["gaia_audit_log@v5", "gaia_audit_log@v6"] and not res.notices
+    assert "3 writes matched Databricks' own table maintenance" in res.status  # the other part still ran
+
+
+def test_the_nightly_job_passes_after_databricks_vacuums_every_table(g) -> None:
+    """What the live workspace showed the first night Databricks vacuumed Gaia's tables: on every table, the
+    pass in system.access.audit and two commits in the table's history, and nothing in Databricks' record yet."""
+    _baseline(g)
+    at = items.now() + timedelta(minutes=1)
+    tables = [t for t in platform_audit.WATCHED_TABLES if g.store.table_exists(t)]
+    assert len(tables) > 5
+    writes: list[dict[str, Any]] = []
+    histories: dict[str, list[dict[str, Any]]] = {}
+    for i, t in enumerate(tables):
+        began = at + timedelta(seconds=8 * i)
+        writes += _pass(g, began, t)
+        histories[t] = _vacuum(began + timedelta(seconds=1), version=100 + i)
+    _histories(g, histories)
+    g.extras["runner"] = Tables(writes, [])
+    out = job_audit_verify(g, seal=False)  # on main this raised AuditVerifyFailed, with two problems a table
+    assert [n["kind"] for n in out["notices"]] == ["platform_writer_pending"]
+    row = max(g.store.select("gaia_audit_log", {"entity_id": "verify"}), key=lambda r: r["event_at"])
+    assert row["action"] == "verify_passed"
+    after = items.loads(row["after_json"], {})
+    assert not after["findings"]
+    (notice,) = after["notices"]
+    assert f"wrote to {len(tables)} of Gaia's tables {3 * len(tables)} times between" in notice["detail"]
+    assert (
+        f"show {2 * len(tables)} commits by them over that time (VACUUM START, VACUUM END)"
+        in notice["detail"]
+    )
