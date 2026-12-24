@@ -557,7 +557,8 @@ def test_pairs_with_one_reason_can_be_answered_at_once(g, page):
     assert "2 of these pairs are here for the same reason: Part number is the same" in _says(page)
     _press(page, "They are always the same")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
-    assert plan["rules"][0]["outcome"] == "same" and "checked yet" in _says(page)
+    assert plan["rules"][0]["outcome"] == "same"
+    assert page.session_state[f"wizard_match_{sid}"] == 0  # the rules, which Gaia is counting again by now
 
 
 def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
