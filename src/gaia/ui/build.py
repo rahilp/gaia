@@ -8,8 +8,11 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
+from gaia.services.mapping.checkwords import why as why_failed
+from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
-from gaia.ui import desk, job_status, redraw
+from gaia.ui import asks, desk, job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -123,15 +126,38 @@ def _take(model: Any) -> None:
     ss["np_grid"] = ss.get("np_grid", 0) + 1
 
 
-def _take_draft(got: tuple[Any, Any, list[str], str]) -> None:
-    """AI's draft, with what it was drafted from: leaving the page empties the fields."""
-    model, call_id, sources, goal = got
-    _take(model)
+def _take_draft(got: tuple[Any, Any, dict[str, Any]]) -> None:
+    """AI's draft, with what it was drafted from: leaving the page empties the fields. What the person wrote stays:
+    the table's name, what one row means, and each column they added or changed (D-222)."""
+    from gaia.ui.target_form import rows_from_model
+
+    model, call_id, asked = got
     ss = st.session_state
+    said = {k: ss.get(k) or asked[k] for k in ("np_target", "np_desc", "np_list", "np_sources", "np_goal")}
+    drafted = rows_from_model(model)
+    own = asked["rows"]
+    names = {str(r["name"]).strip().lower() for r in own}
+    _take(model)
+    ss["np_rows"] = [*own, *(r for r in drafted if str(r["name"]).lower() not in names)]
+    ss["np_drafted"] = drafted
     ss["np_ai_call"] = call_id
-    for k, v in (("np_sources", sources), ("np_goal", goal)):
-        if not ss.get(k):
+    for k, v in said.items():
+        if v:
             ss[k] = v
+
+
+def _own_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The named columns the person added or changed: all but those still as AI drafted them."""
+
+    def key(r: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            *(str(r.get(k) or "").strip() for k in ("name", "type", "description")),
+            r.get("required") is True,
+            r.get("business_key") is True,
+        )
+
+    drafted = {key(r) for r in st.session_state.get("np_drafted") or []}
+    return [r for r in rows if key(r) not in drafted]
 
 
 def _from_table(m: AppModel) -> None:
@@ -293,22 +319,38 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             icon=":material/auto_awesome:",
             disabled=desk.going(m, "draft_target"),
         ):
-            use, goal = list(sources), str(purpose or name or "")
+            asked: dict[str, Any] = {
+                "np_sources": list(sources),
+                "np_goal": str(purpose or ""),
+                "np_target": target.strip(),
+                "np_desc": desc.strip(),
+                "np_list": ss.get("np_list"),
+                "rows": _own_rows(named),
+            }
+            goal = str(purpose or name or "")
             desk.start(
                 m,
                 "draft_target",
                 ui.BUSY["draft_target"],
-                lambda _: (m.draft_target(use, goal), getattr(m, "last_draft_call_id", None), use, goal),
+                lambda _: (
+                    m.draft_target(asked["np_sources"], goal, asked["np_target"], asked["np_desc"]),
+                    getattr(m, "last_draft_call_id", None),
+                    asked,
+                ),
             )
         with st.container(key="pad_small_np_issues"):
-            if target.strip() or named:
+            if not named:  # nothing wrong yet: they haven't started on the columns
+                meta(
+                    "Type the columns in the table above, or let AI draft them from your source tables."
+                    if sources
+                    else "Type the columns in the table above, or pick source tables and let AI draft them."
+                )
+            else:
                 with slot_target:
                     ui._issues(chk.at("target"))
                 ui._issues(chk.at("columns") + chk.at("column"))
                 for w in chk.warnings:
                     st.warning(w.message, icon=":material/key:")
-            else:
-                meta("Add a column in the last row, or pick source tables and let AI draft them.")
         with slot_where:
             place = _where_created(m, target.strip() if chk.ok else "")
         missing = [
@@ -316,7 +358,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             for w, ok in (
                 ("a project name", bool(name.strip())),
                 ("at least one source table", bool(sources)),
-                ("a valid table", chk.ok),
+                ("the target table's columns", chk.ok),
             )
             if not ok
         ]
@@ -471,14 +513,9 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         )
 
 
-CHECKS = [
-    ("compiles", "The code runs"),
-    ("row_count", "Row counts match"),
-    ("required_not_null", "Required columns filled"),
-    ("types", "Types are right"),
-    ("business_key_unique", "One row for each key"),
-    ("reconciliation", "Totals match the source"),
-]
+# the checks every table gets; the others are listed when they ran
+ALWAYS = ("compiles", "row_count", "required_not_null", "types", "business_key_unique", "reconciliation")
+CHECKS = list(CHECK_NAMES.items())
 
 
 def _report(art: dict[str, Any] | None) -> dict[str, Any]:
@@ -501,11 +538,12 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         )
         ids = {str(r["mapping_id"]) for r in fixes}
         ui._review_list(m, ["mapping"], "wiz_codefix", keep=lambda r: str(r["item_id"]) in ids)
-    elif waiting:
-        n = len(waiting)
+    elif n := len(waiting) + m.mapping_choices_waiting(pid):
+        what = "mapping" if len(waiting) == n else "choice about this table"
+        many = "mappings" if len(waiting) == n else "choices about this table"
         bar = strip(
             "codewait",
-            f"{n} mapping{' is' if n == 1 else 's are'} still waiting. Gaia writes the code once "
+            f"{n} {f'{what} is' if n == 1 else f'{many} are'} still waiting. Gaia writes the code once "
             f"{'it is' if n == 1 else 'they are'} decided.",
         )
         if bar.button("Review them first", key="code_review", type="tertiary"):
@@ -523,7 +561,18 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             nothing("code", "No code yet. Gaia writes it from the approved mappings and joins.")
     with right, st.container(key="panel_side"):
         title("Checks before anyone builds it")
-        lines((label, _checked(checks.get(k))) for k, label in CHECKS if not art or k in checks)
+        lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
+        failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
+        if failed:
+            st.markdown(
+                '<div class="gaia-why-failed"><b>Why it failed</b><br>'
+                + "<br>".join(e(x) for x in failed if x)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
+            meta(
+                "Change the mapping it names under Review mappings. Gaia then writes and checks the code again."
+            )
         if m.can_run_jobs():
             job, params = "gaia-map-codegen", {"project": pid}
             if (
@@ -613,10 +662,14 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
         s[2] = s[2] and bool(r["ok"])
     for col, (a, b, ok) in sums.items():
         word = "Same" if round(a, 2) == round(b, 2) else "Close enough" if ok else "Different"
-        out.append(
-            (f"Total {col.replace('_', ' ')}", f"{a:,.2f}", f"{b:,.2f}", chip(word, "hi" if ok else "lo"))
-        )
+        out.append((_total_name(col), f"{a:,.2f}", f"{b:,.2f}", chip(word, "hi" if ok else "lo")))
     return out
+
+
+def _total_name(col: str) -> str:
+    """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
+    words = col.replace("_", " ")
+    return words.capitalize() if words.lower().startswith("total ") else f"Total {words}"
 
 
 def _sampled(checks: dict[str, Any]) -> str:
@@ -721,6 +774,12 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             ui._open_item("map_artifact", aid)
         return
     if m.read_only():
+        return
+    ask = asks.ask_for("map_artifact", art)
+    if ask:
+        st.markdown(asks.head(ask), unsafe_allow_html=True)
+    if not m.review.may(m.actor, art, "map_artifact", "approve"):
+        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
         return
     failed = art.get("validation_status") != "passed"  # the writer never builds code whose checks failed
     if failed:
@@ -864,7 +923,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
             with st.container(key=f"pick_{'on_' if on else ''}kv_{vid}"):
                 st.markdown(
                     f'<div class="rowv"><i class="dot{" on" if on else ""}"></i><div>'
-                    f"<b>{e(version_words(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
+                    f"<b>{e(f'{version_name(vid)}: ' if n > 1 else '')}{e(version_words(v, names))}</b>{chip(hint, 'hi') if vid == best else ''}"
                     f"{mono(v.get('sql') or v.get('expression'))}</div>"
                     f"<div class='uses'><b>{uses:,}</b> use{'' if uses == 1 else 's'}<br>"
                     f"{people:,} {'person' if people == 1 else 'people'}</div></div>",
@@ -873,9 +932,13 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
                 st.button(
                     f"Pick {version_words(v, names)}", key=f"kv_{cid}_{vid}", on_click=pick, args=(vid,)
                 )
-        if cand.get("diff_summary"):
+        why = without_ids(cand.get("rationale")) if best in ids and n > 1 else None
+        if cand.get("diff_summary") or why:
             with st.container(key="tfoot_versions"):
-                meta(e(str(cand["diff_summary"])))
+                if why:
+                    meta(f"<b>Why Gaia suggests {e(version_name(best))}:</b> {e(why)}")
+                if cand.get("diff_summary"):
+                    meta(f"<b>How they differ:</b> {e(without_ids(cand['diff_summary']) or '')}")
     if len(found) > 1:
         with left:
             _brief(m, cand)
@@ -949,6 +1012,32 @@ def _official(
     cid = str(cand["candidate_id"])
     by = {str(v["variant_id"]): v for v in found}
     title("Your decision")
+    kpi, n = str(cand["kpi_name"]), len(found)
+    st.markdown(
+        asks.head(
+            asks.Ask(
+                f"Which of these {n} ways is the official one for {kpi}?",
+                "People use all of them today, so their reports show different numbers. Pick one on the left, "
+                "check its name and definition, then make it official.",
+                "",
+                "",
+            )
+            if n > 1
+            else asks.Ask(
+                f"Is this the official way to calculate {kpi}?",
+                "Gaia found it in your queries. Once it is official, every report can use the same number.",
+                "",
+                "",
+            )
+        ),
+        unsafe_allow_html=True,
+    )
+    if not m.read_only() and not m.review.may(m.actor, cand, "kpi_candidate", "approve"):
+        st.markdown(asks.waits_for(cand), unsafe_allow_html=True)
+        lines([("Definition", e(str(cand.get("proposed_definition") or "").split(": ", 1)[-1]))])
+        if m.review.may(m.actor, cand, "kpi_candidate", "send_to_owner"):
+            _ask_someone(m, cand, st)
+        return
     several = len(found) > 1 and st.toggle(
         "Keep more than one version",
         key=f"kmany_{cid}",
@@ -1009,25 +1098,30 @@ def _official(
             ):
                 ui._run().clear()
                 ui._done("Turned down. You can reopen it below.")
-        with b.popover("Ask someone", width="stretch"):
-            who = st.selectbox(
-                "Who decides",
-                m.reviewers(),
-                index=None,
-                accept_new_options=True,
-                placeholder="A Databricks user or group",
-                key=f"kask_{cid}",
-            )
-            if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
-                send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
-                if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
-                    ui._run().clear()
-                    ui._done(f"Assigned to {who}.")
+        _ask_someone(m, cand, b)
     rest = len(found) - len(chosen)
     if rest and chosen:
         meta(
             f"The other {f'{rest} versions stay' if rest > 1 else 'version stays'} on record as not official."
         )
+
+
+def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
+    cid = str(cand["candidate_id"])
+    with place.popover("Ask someone", width="stretch"):
+        who = st.selectbox(
+            "Who decides",
+            m.reviewers(),
+            index=None,
+            accept_new_options=True,
+            placeholder="A Databricks user or group",
+            key=f"kask_{cid}",
+        )
+        if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
+            send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
+            if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
+                ui._run().clear()
+                ui._done(f"Assigned to {who}.")
 
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:

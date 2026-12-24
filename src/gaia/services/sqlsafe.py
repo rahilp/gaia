@@ -525,6 +525,13 @@ def row_wise(tree: exp.Expr) -> bool:
     return not any(call.name.lower() in AGGREGATES | MANY_ROWS for call in tree.find_all(exp.Anonymous))
 
 
+def adds_up(tree: exp.Expr) -> bool:
+    """Whether ``tree`` works its value out over a group of rows, as SUM(a) does and SUM(a) OVER (...) does not."""
+    return tree.find(exp.Window) is None and any(
+        call.name.lower() in AGGREGATES for call in tree.find_all(exp.Anonymous)
+    )
+
+
 def _column_lists(tree: exp.Expr) -> frozenset[str]:
     """Names of query parts that are written with a column list, ``t(a, b)``, which looks like a call."""
     return frozenset(a.name.lower() for a in tree.find_all(exp.TableAlias) if a.columns)

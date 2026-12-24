@@ -20,10 +20,12 @@ from gaia.domain.contracts import RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.scrub import scrub_error
+from gaia.domain.sensitivity import name_category
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping.grain import rolled_up_refs
 from gaia.services.mapping.project import load_project, source_meanings
-from gaia.services.mapping.reads import row_refs
+from gaia.services.mapping.reads import shown_refs
 from gaia.services.masking import Sensitivity
 from gaia.services.platform_writes import platform_write
 
@@ -76,15 +78,21 @@ def register_asset(g: Gaia, target: AssetRef, owner: str) -> None:
     )
 
 
-def _strongest_pii(refs: list[str], meaning: Callable[[str], dict[str, Any]], sens: Sensitivity) -> str:
-    """A target column is as sensitive as the most sensitive source it is built from (``row_refs``: what the mapping
+def _strongest_pii(
+    refs: list[str], meaning: Callable[[str], dict[str, Any]], sens: Sensitivity, column: str = ""
+) -> str:
+    """A target column is as sensitive as the most sensitive source it is built from (``shown_refs``: what the mapping
     names and what its SQL reads). What the model called "not personal" doesn't settle it while Gaia hides the
-    source, or can't tell: approved here, that would show the values in the target for good."""
+    source, or can't tell: approved here, that would show the values in the target for good. A store's name is the exception:
+    only STR_NM reads like a person's name, and the target ``column`` keeps such a name, so it stays hidden."""
     worst = "none"
     for ref in refs:
         v = sens.for_ref(ref)
         pii = "none" if sens.is_position(ref) else str(meaning(ref).get("pii") or "none")
         if v.sensitive and pii == "none":
+            asset, col = table_and_column(ref)
+            if name_category(column) == "person_name" and sens.name_alone(asset, col, v):
+                continue
             pii = "possible" if v.unchecked else "likely"
         if _PII_RANK.get(pii, 0) > _PII_RANK[worst]:
             worst = pii
@@ -134,7 +142,8 @@ def flow_back_meanings(
             src_meaning = source_meanings(g, aid).get(col.lower(), {})
             if inside_a_column(refs[0]):  # the column's meaning isn't the meaning of a part of it
                 src_meaning = {}
-        pii = _strongest_pii(row_refs(m, project) if m else [], meaning, sens)
+        shown = [*(shown_refs(m, project) if m else []), *rolled_up_refs(g, project, c.name)]
+        pii = _strongest_pii(shown, meaning, sens, c.name)
         direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
         bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
             "_", " "

@@ -164,6 +164,20 @@ class Sensitivity:
         c = s.column(column) if s else None
         return dict(c.tags) if c else None
 
+    def name_alone(self, asset_id: str, column: str, v: Verdict) -> bool:
+        """Only a name like STR_NM says it could be a person's name, and the column's meaning says it is about
+        something else: a store. Gaia still hides the values, but that is no reason to change who can read them.
+        A person has to have approved that meaning: what a model says is not enough to leave a name open."""
+        from gaia.services.second_opinion import approved_by_gaia
+
+        m = self._meaning(asset_id, column) or {}
+        return (
+            set(v.reasons) <= {"name:person_name", "meaning:name=person_name", "meaning:type=name", "stored"}
+            and set(v.reasons) != {"stored"}
+            and says_not_personal(m)
+            and not approved_by_gaia(m)
+        )
+
     def known(self, asset_id: str | None, column: str) -> bool:
         """Whether tags were readable or a flag was stored: the app fails closed on columns it can't judge."""
         if asset_id is None:
@@ -235,7 +249,8 @@ class Sensitivity:
     def target(self, project: Any, column: str) -> Verdict:
         """A target column: its own name, plus every source column its current mappings read, by what they say and
         by their SQL."""
-        from gaia.services.mapping.reads import row_refs
+        from gaia.services.mapping.grain import rolled_up_refs
+        from gaia.services.mapping.reads import shown_refs
 
         reasons = list(classify(column, privacy=self.privacy).reasons)
         mine = {"project_id": project.project_id, "is_current": True}
@@ -246,10 +261,13 @@ class Sensitivity:
                 for r in self._rows("gaia_mappings", mine)
                 if str(r.get("target_column") or "").lower() == column.lower()
             ]
+        rolled = self._rows("gaia_map_aggregations", mine)
+        refs = rolled_up_refs(self.g, project, column) if rolled else []
         for r in rows:
-            for ref in row_refs(r, project):
-                v = self.for_ref(ref)
-                reasons.extend(f"source:{x}" for x in v.reasons)
+            refs += shown_refs(r, project)
+        for ref in dict.fromkeys(refs):
+            v = self.for_ref(ref)
+            reasons.extend(f"source:{x}" for x in v.reasons)
         return Verdict(bool(reasons), tuple(dict.fromkeys(reasons)))
 
     def sql_predicate(self, asset_ids: Iterable[str]) -> Callable[[str], bool]:

@@ -401,15 +401,15 @@ def build(
         "asset": str(cand["source_asset"]),
         "owner": cand.get("assigned_to"),
         "count": len(variants),
-        "summary": _without_ids(cand.get("diff_summary")),
-        "why_suggested": _without_ids(cand.get("rationale")),
+        "summary": without_ids(cand.get("diff_summary")),
+        "why_suggested": without_ids(cand.get("rationale")),
         "at": numbers["at"] if numbers else None,
         "month": numbers.get("month") if numbers else None,
         "has_values": numbers is not None,
         "versions": [
             {
                 "id": i,
-                "label": _number_of(i),
+                "label": version_name(i),
                 "words": version_words(v, names),
                 "sql": str(v.get("sql") or v.get("expression") or "") if is_plain(v) else "",
                 "uses": int(v.get("usage_count") or 0),
@@ -425,16 +425,16 @@ def build(
     }
 
 
-def _number_of(vid: str) -> str:
+def version_name(vid: str) -> str:
     return f"Version {vid[1:]}" if re.fullmatch(r"v\d+", vid) else vid
 
 
-def _without_ids(text: Any) -> str | None:
+def without_ids(text: Any) -> str | None:
     """The model writes "v2" for what this page calls Version 2."""
     if not text:
         return None
     said = re.sub(r"\b(?:(?:version|variant)\s+)?v(\d+)\b", r"version \1", str(text), flags=re.IGNORECASE)
-    return said[:1].upper() + said[1:]
+    return re.sub(r"(^|[.;] )version (\d)", r"\1Version \2", said[:1].upper() + said[1:])
 
 
 def _listed(names: list[str]) -> str:

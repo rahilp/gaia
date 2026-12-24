@@ -223,7 +223,8 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str], list
                     name=f"{col.name}_present",
                     expr=f"{_q(col.name)} IS NOT NULL",
                     action=g.cfg.pipelines.error_action,
-                    description=f"{col.name} is {'a business key' if col.business_key else 'required'} in the target model",
+                    description=f"{col.name} is never empty"
+                    + (", because it identifies the row" if col.business_key else ""),
                 )
             )
             if col.business_key and g.cfg.pipelines.error_action != "warn":
@@ -490,7 +491,7 @@ def key_check(name: str, t: Target, shape: Shape) -> list[Dataset]:
                     name="business_key_unique",
                     expr="rows_per_key = 1",
                     action="warn",
-                    description=f"Each {', '.join(keys)} appears once in {name}; failing rows are repeated keys",
+                    description=f"Each {' and '.join(keys)} appears once in {name}",
                 )
             ],
             comment=f"Business keys that appear more than once in {name}. Empty when the target is healthy.",
@@ -604,6 +605,8 @@ def save(
     cur = items.get_current(g.store, "pipeline", pid)
     version = int(cur["version"]) + 1 if cur else 1
     carry_actions(g, spec)
+    if cur is not None and cur["status"] in APPROVED:  # the schedule a person agreed to, not the default
+        spec.schedule, spec.timezone = cur["schedule"] or spec.schedule, cur["timezone"] or spec.timezone
     files = render.files(spec, header(spec, version), g.cfg.pipelines.quarantine_retention_days)
     gov = governance.governance_sql(g, spec)
     if gov:  # reviewed and shipped with the code; not built by the pipeline (D-126)
@@ -650,6 +653,12 @@ def save(
             ),
             "rationale": "Nothing is deployed until the code is approved.",
             **review,
+            # new code doesn't undo what was agreed about the schedule
+            **(
+                {k: cur[k] for k in review if k in cur}
+                if cur is not None and cur["status"] in APPROVED
+                else {}
+            ),
         },
         actor=actor,
         actor_type=ActorType.SERVICE,
@@ -774,12 +783,38 @@ def _same(cur: dict[str, Any] | None, e: Expectation) -> bool:
 
 
 def carry_actions(g: Gaia, spec: PipelineSpec) -> None:
-    """A person's approved action wins over the default while the rule is unchanged."""
+    """What a person decided wins over the default while the rule is unchanged: the action they approved, and a
+    check they rejected stays out (D-222)."""
     for d in spec.datasets:
+        keep = []
         for e in d.expectations:
             cur = items.get_current(g.store, "pipeline_expectation", f"{spec.pipeline_id}:{d.name}:{e.name}")
-            if cur and _same(cur, e) and cur["status"] in APPROVED:
-                e.action = cur["action"]
+            if cur and _same(cur, e):
+                if cur["status"] == Status.REJECTED.value:
+                    continue
+                if cur["status"] in APPROVED:
+                    e.action = cur["action"]
+            keep.append(e)
+        d.expectations = keep
+    # the key check is a table made only for its one check
+    spec.datasets = [d for d in spec.datasets if d.expectations or not d.name.endswith("_key_check")]
+
+
+def out_of_step(g: Gaia, pid: str) -> bool:
+    """Whether a check was decided differently from what the code does, so the code has to be written again."""
+    in_code = {
+        f"{pid}:{d.name}:{e.name}": e.action for d in load_spec(g, pid).datasets for e in d.expectations
+    }
+    for r in g.store.select("gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True}):
+        does, status = in_code.get(str(r["expectation_id"])), r["status"]
+        if status == Status.RETIRED.value:
+            continue
+        if status == Status.REJECTED.value:
+            if does is not None:
+                return True
+        elif does is None or (status in APPROVED and does != r["action"]):
+            return True
+    return False
 
 
 def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
@@ -818,7 +853,11 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
     for r in g.store.select(
         "gaia_pipeline_expectations", {"pipeline_id": spec.pipeline_id, "is_current": True}
     ):
-        if r["expectation_id"] not in seen and r["status"] not in (Status.RETIRED.value,):
+        # a rejected check isn't in the code because someone said no: that answer is kept for the next draft
+        if r["expectation_id"] not in seen and r["status"] not in (
+            Status.RETIRED.value,
+            Status.REJECTED.value,
+        ):
             items.set_status(
                 g.store,
                 "pipeline_expectation",
@@ -859,7 +898,8 @@ def diff(old: dict[str, str], new: dict[str, str]) -> str:
     import difflib
 
     out: list[str] = []
-    for name in sorted(set(old) | set(new)):
+    # what fills the tables comes first: it is what the reviewer is asked about
+    for name in sorted(set(old) | set(new), key=lambda n: (not n.startswith("transformations/"), n)):
         a, b = old.get(name, ""), new.get(name, "")
         if a != b:
             out += difflib.unified_diff(
@@ -872,4 +912,7 @@ def load_spec(g: Gaia, pid: str) -> PipelineSpec:
     cur = items.get_current(g.store, "pipeline", pid)
     if cur is None:
         raise KeyError(f"no pipeline {pid}")
-    return PipelineSpec.model_validate(json.loads(cur["spec_json"]))
+    spec = PipelineSpec.model_validate(json.loads(cur["spec_json"]))
+    # the schedule is decided on its own, after the code was drafted
+    spec.schedule, spec.timezone = cur.get("schedule") or spec.schedule, cur.get("timezone") or spec.timezone
+    return spec

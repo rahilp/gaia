@@ -21,7 +21,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
-from gaia.services.pipelines.draft import load_spec
+from gaia.services.pipelines.draft import load_spec, out_of_step
 from gaia.services.platform_writes import Write, platform_write
 from gaia.services.review import ReviewService
 
@@ -68,9 +68,55 @@ def _approved(g: Gaia, pid: str) -> dict[str, Any]:
             "An engineer approves it before anything is deployed."
         )
     files = items.loads(art["files_json"], {})
+    if why := _decided_since(g, pid, files):
+        raise ReleaseError(why)
     if content_hash(files) != art["code_hash"]:
         raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
     return art
+
+
+def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
+    """What people decided that this code doesn't do: it can't be released (D-222)."""
+    if refused := _refused(g, pid, files):
+        return (
+            f"Someone rejected {refused} of {pid}, and the code still has it. Reopen it, or change it and draft "
+            "the pipeline again."
+        )
+    if out_of_step(g, pid):
+        return (
+            f"A check of {pid} was changed after this code was written. Draft the pipeline again, then approve "
+            "the new code."
+        )
+    return None
+
+
+PARTS = (  # table, what a person calls it, the field that names it in the code
+    ("gaia_pipelines", "the schedule", ""),
+    ("gaia_pipeline_sources", "how a source is loaded", "asset_id"),
+)
+
+
+def schedule_waits(g: Gaia, pid: str) -> bool:
+    """Production runs this code on another schedule than the one people agreed to since."""
+    ref = deployed(g, pid).get("prod")
+    if ref is None:
+        return False
+    spec = load_spec(g, pid)
+    cur = items.get_current(g.store, "pipeline", pid) or {}
+    drafted = items.loads(cur.get("spec_json"), {})
+    was = ref.schedule or f"{drafted.get('schedule')} {drafted.get('timezone')}"
+    return was != f"{spec.schedule} {spec.timezone}"
+
+
+def _refused(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
+    """A part of the pipeline a person said no to and that this code still has: it can't be released (D-222)."""
+    code = "\n".join(files.values()).lower()
+    for table, what, named in PARTS:
+        where = {"pipeline_id": pid, "is_current": True, "status": Status.REJECTED.value}
+        for r in g.store.select(table, where):
+            if not named or str(r.get(named) or "").rsplit(".", 1)[-1].lower() in code:
+                return what
+    return None
 
 
 def content_hash(files: dict[str, str]) -> str:
@@ -293,7 +339,13 @@ def deploy_dev(
             g, art, "dev", actor=actor, result="failed", error=str(e), attempt_id=w.attempt_id if w else None
         )
         raise
-    ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
+    ref = ref.model_copy(
+        update={
+            "code_hash": art["code_hash"],
+            "spec_hash": spec.spec_hash(),
+            "schedule": f"{spec.schedule} {spec.timezone}",
+        }
+    )
     _remember(g, pid, ref, actor=actor)
     uid, state, err = _run_update(g, pid, spec, ref, "dev", actor=actor, timeout_s=timeout_s)
     out = ReleaseResult(pid, "dev", "deployed", ok=state == "COMPLETED", update_id=uid)
@@ -507,7 +559,13 @@ def _deploy_prod(
             attempt_id=w.attempt_id if w else None,
         )
         raise
-    ref = ref.model_copy(update={"code_hash": art["code_hash"], "spec_hash": spec.spec_hash()})
+    ref = ref.model_copy(
+        update={
+            "code_hash": art["code_hash"],
+            "spec_hash": spec.spec_hash(),
+            "schedule": f"{spec.schedule} {spec.timezone}",
+        }
+    )
     _remember(g, spec.pipeline_id, ref, actor=actor)
     _record(
         g,
@@ -659,13 +717,18 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
     spec = load_spec(g, pid)
     merged = gops.files_at(sha or "", bundle.folder(spec))
     code = {k: v for k, v in merged.items() if k in items.loads(art["files_json"], {})}
+    files = items.loads(art["files_json"], {})
+    msg = None
     if (
         art["status"] != Status.APPROVED.value
         or content_hash(code) != last["code_hash"]
-        or len(code) != len(items.loads(art["files_json"], {}))
+        or len(code) != len(files)
     ):
-        _set_release_state(g, last, "blocked", actor=actor)
         msg = "The merged code isn't the approved code (edited in the pull request?). Nothing was deployed."
+    elif why := _decided_since(g, pid, files):  # someone said no while the pull request was open
+        msg = f"{why} Nothing was deployed."
+    if msg:
+        _set_release_state(g, last, "blocked", actor=actor)
         items.audit(
             g.store,
             actor=actor,

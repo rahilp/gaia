@@ -96,10 +96,17 @@ def _set_text(text: str) -> None:
     )  # the editor takes the new text
 
 
-def _examples(cat: Catalog, builds: bool) -> list[str]:
-    """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do."""
+def _examples(cat: Catalog, builds: bool, open_: dict[str, int] | None = None) -> list[str]:
+    """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do.
+    ``open_``: this person's tables and how many columns of each have no approved meaning. The examples are about
+    those, with the most work first."""
+    todo = open_ or {}
+    tables = [o for o in cat.objects if o.kind == "table" and o.in_scope and (not open_ or o.id in todo)]
+    tables.sort(key=lambda o: -todo.get(o.id, 0))
     schemas = [o for o in cat.objects if o.kind == "schema" and o.in_scope]
-    tables = [o for o in cat.objects if o.kind == "table" and o.in_scope]
+    if tables:
+        first = [t.group for t in tables]
+        schemas = sorted((o for o in schemas if o.id in first), key=lambda o: first.index(o.id)) or schemas
     out: list[str] = []
     if schemas:
         out.append(f"Document what the tables in @{schemas[0].label} mean")
@@ -144,7 +151,7 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        ex = _examples(cat, m.can_run_jobs())
+        ex = _examples(cat, m.can_run_jobs(), m.undescribed())
         if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
@@ -462,6 +469,8 @@ def _step_row(m: AppModel, plan: Plan, s: PlanStep, n: int, roles: set[str], pag
     """One step: its number, what it is, who does it, and the one button that starts it."""
     nxt = s is _next_for(plan, roles)
     who = WHO_WORD.get(s.who, s.who.split("@")[0])
+    if s.who.lower() in {m.actor.name.lower(), *(g.lower() for g in m.actor.groups)}:
+        who = "You"
     allowed = can_do(s, roles)
     detail = " · ".join(x for x in ("" if s.done or nxt else STATE_WORD.get(s.state, ""), s.detail) if x)
     side = "Done" if s.done else "You" if allowed and nxt else who

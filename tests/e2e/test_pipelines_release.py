@@ -180,6 +180,17 @@ def test_git_then_gaia_deploys_only_the_approved_merge(rel) -> None:
     assert refused.action == "refused" and "isn't the approved code" in refused.messages[0]
     assert "prod" not in release.deployed(g, pid)
 
+    # someone says no while the pull request is open
+    out = release.promote(g, pid, PROMOTER)
+    cur = items.get_current(g.store, "pipeline", pid)
+    was = cur["status"]
+    g.store.update("gaia_pipelines", {"status": "rejected"}, {"pipeline_id": pid, "is_current": True})
+    git.merge(out.pr_url)
+    refused = release.sync_release(g, pid)
+    assert refused.action == "refused" and "rejected the schedule" in refused.messages[0]
+    assert "prod" not in release.deployed(g, pid)
+    g.store.update("gaia_pipelines", {"status": was}, {"pipeline_id": pid, "is_current": True})
+
     out = release.promote(g, pid, PROMOTER)
     git.merge(out.pr_url)
     done = release.sync_release(g, pid)

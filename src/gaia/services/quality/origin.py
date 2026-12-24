@@ -93,14 +93,24 @@ def _probe(
     return int(r["n"] or 0), int(r["hit"] or 0)
 
 
+NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so Gaia can't follow it back."
+
+
 def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict[str, Any]:
     """``verdict``, the table and column it was last seen in, and each step looked at."""
     aid = asset.asset_id
-    out: dict[str, Any] = {"verdict": UNKNOWN, "asset": aid, "column": spec.column, "steps": [], "why": ""}
+    out: dict[str, Any] = {
+        "verdict": UNKNOWN,
+        "asset": aid,
+        "column": spec.column,
+        "steps": [],
+        "unread": [],
+        "why": "",
+    }
     if not spec.column or spec.type not in (*VALUE_RULES, "unique", "not_null"):
         return {
             **out,
-            "why": "This kind of rule isn't about one column's values, so Gaia can't follow it back.",
+            "why": NOT_ONE_COLUMN,
         }
     here = g.engine.table_name(asset)
     known = {str(a["asset_id"]).lower() for a in g.store.select("gaia_assets", {"in_scope": True})}

@@ -81,18 +81,18 @@ def spec(
         s = _source_col(maps.get(c.name.lower()), aliases, rows)
         if s:
             src[c.name] = s
-    period = next(
-        (
-            c.name
-            for c in model.columns
-            if c.type in ("date", "timestamp") and c.name in src and not c.business_key
-        ),
-        None,
-    )
+    dates = [c for c in model.columns if c.type in ("date", "timestamp") and c.name in src]
+    # in a summary the day is part of the key, and another date is a detail such as when the store opened
+    period = next((c.name for c in dates if c.business_key == bool(agg_exprs)), None)
     amounts = [
         c.name
         for c in model.columns
-        if c.name in src and c.type.split("(")[0] in AMOUNT and not c.business_key and c.name != period
+        if c.name in src
+        and c.type.split("(")[0] in AMOUNT
+        and not c.business_key
+        and c.name != period
+        # a summary has a number it doesn't add up, such as the store's size, once for many source rows
+        and (not agg_exprs or c.name.lower() in agg_exprs)
     ]
     sample = [
         c.name

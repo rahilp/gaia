@@ -17,7 +17,7 @@ from gaia.services.mapping.codegen import artifact_id
 from gaia.services.mapping.project import create_project, load_project
 from gaia.services.mapping.propose import propose
 from gaia.services.pipelines import release, requests
-from gaia.services.pipelines.draft import draft, pipeline_id
+from gaia.services.pipelines.draft import draft, load_spec, pipeline_id
 from gaia.services.review import ReviewService
 from gaia.ui.model import AppModel
 
@@ -168,6 +168,37 @@ def test_full_refresh_from_the_app_needs_the_owner_for_history(app) -> None:
     owner.approve_refresh_history(PID, [TABLE], "snapshot restored")
     eng.request_pipeline_action(PID, "full_refresh", {"datasets": [TABLE], "note": "rebuild"})
     assert job_act(g, pipeline=PID).done
+
+
+def test_what_people_decide_about_the_schedule_and_each_check_is_what_runs(app) -> None:
+    """A person's schedule and the checks they turned down used to be lost with the next draft (D-222)."""
+    g, _ = app
+    m = AppModel(g, ENGINEER)
+    assert not m.pipeline(PID)["schedule_waits"] and not m.pipeline(PID)["out_of_step"]
+    sources = len(m.pipeline(PID)["datasets"])
+
+    m.approve("pipeline", PID, edits={"schedule": "0 0 5 ? * MON"})
+    assert load_spec(g, PID).schedule == "0 0 5 ? * MON"
+    assert m.pipeline(PID)["schedule_waits"]  # production still has the one it was released with
+    assert len(m.pipeline(PID)["datasets"]) == sources
+
+    row = m.pipeline(PID)["expectations"][0]
+    kind, eid = "pipeline_expectation", str(row["expectation_id"])
+    if row["status"] != "proposed":
+        m.reopen_item(kind, eid, "look again")
+    m.reject(kind, eid, "blank keys are fine here")
+    assert (
+        g.runtime.triggered[-1][0] == "gaia-pipe-draft"
+    )  # new code without it, without asking anyone to start it
+    assert m.pipeline(PID)["out_of_step"]
+    with pytest.raises(release.ReleaseError, match="changed after this code was written"):
+        release.deploy_dev(g, PID)
+
+    draft(g, ["app_account"])
+    d = m.pipeline(PID)
+    assert not d["out_of_step"] and load_spec(g, PID).schedule == "0 0 5 ? * MON"
+    kept = {str(r["expectation_id"]): r["status"] for r in d["expectations"]}
+    assert kept.get(eid) == "rejected"
 
 
 def test_pipelines_screen_renders_every_step(app, monkeypatch) -> None:

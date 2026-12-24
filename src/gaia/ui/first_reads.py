@@ -86,6 +86,7 @@ def home(installed: Iterable[str]) -> list[Read]:
         out += [
             read("gaia_kpis", {"is_current": False}),
             read("gaia_kpi_candidates", {"is_current": True, "status": "approved"}),
+            read("gaia_runs", {"job": "gaia-kpi-discover"}, order_by=NEWEST, limit=1),
         ]
     if "governance" in on:
         out += [

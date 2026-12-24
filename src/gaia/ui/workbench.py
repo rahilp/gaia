@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import re
@@ -14,7 +15,7 @@ from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
-from gaia.ui import desk, questions
+from gaia.ui import asks, desk, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -80,7 +81,7 @@ def _heads(types: set[str]) -> tuple[str, str, str]:
     if types == {"dq_rule"}:
         return "Rule", "What must be true", "If it fails"
     if types <= set(MEANING_TYPES):
-        return "Meaning", "Draft description", "Personal data" if "column_meaning" in types else ""
+        return "Meaning", "Draft description", "Flags" if "column_meaning" in types else ""
     return "Item", "What Gaia drafted", ""
 
 
@@ -115,8 +116,8 @@ def personal_answer(row: dict[str, Any], key: str) -> str | None:
     return PERSONAL_ANSWER[pick] if pick else None
 
 
-def _note(text: str, icon: str = "shield") -> str:
-    return f'<div class="gaia-note"><span class="gmi" aria-hidden="true">{icon}</span><div>{text}</div></div>'
+def _note(text: str, icon: str = "shield", good: bool = False) -> str:
+    return f'<div class="gaia-note{" ok" if good else ""}"><span class="gmi" aria-hidden="true">{icon}</span><div>{text}</div></div>'
 
 
 def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> None:
@@ -224,6 +225,19 @@ def _draw_list_and_side(m: AppModel, rows: list[dict[str, Any]], key: str, close
             )
         else:
             _side(m, *here[cur], key=key, at=cur)
+    if ss.pop(f"{key}_picked", False):
+        _show_side()
+
+
+def _show_side() -> None:
+    """On a phone the draft is under the list, out of sight: go there when a row is picked."""
+    # the time makes each one new to the browser, which runs a script once
+    st.html(
+        f"<script>/* {dt.datetime.now().timestamp()} */ if (window.innerWidth <= 768) setTimeout(() => "
+        "document.querySelector('.st-key-panel_side')?.scrollIntoView({block: 'start', behavior: 'smooth'}), 150);"
+        "</script>",
+        unsafe_allow_javascript=True,
+    )
 
 
 def _current(here: list[tuple[dict[str, Any], dict[str, Any]]], key: str) -> int | None:
@@ -244,6 +258,7 @@ def _name(d: dict[str, Any]) -> str:
 def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, key: str) -> None:
     def pick(rid: str, i: int) -> None:
         st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = rid, i
+        st.session_state[f"{key}_picked"] = True
 
     with st.container(key=f"thead_{key}"):
         a, b, c = _heads({str(r["item_type"]) for r, _ in here})
@@ -294,6 +309,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         unsafe_allow_html=True,
     )
     may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
+    if ask := asks.ask_for(t, r, question(t, r)):
+        st.markdown(asks.head(ask), unsafe_allow_html=True)
     here = may and t in INLINE_APPROVE
     text = d["text"]
     if text is not None and here:
@@ -312,35 +329,31 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             '<div class="gaia-meta">' + "<br>".join(facts) + "</div>",
             unsafe_allow_html=True,
         )
+    if here:  # before the evidence: the decision stays in sight without scrolling
+        _buttons(m, r, d, text, key, at)
+    reason = str(r.get("rationale") or "")
     why = [
         str(x)
-        for x in (r.get("rationale"), *_loads(r.get("evidence_json")))
-        if x and e(str(x)) not in d["facts"]
+        for x in (reason, *(x for x in _loads(r.get("evidence_json")) if str(x) != f"model: {reason}"))
+        if x
+        and e(str(x)) not in d["facts"]
+        and not str(x).startswith("dry run:")  # the facts say it in words
     ]
     if why:
         st.markdown(
             _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
         )
-    if asked := question(t, r):
-        st.markdown(_note(f"<b>Question</b><br>{e(asked)}", "help"), unsafe_allow_html=True)
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
         why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""
-        st.markdown(_note(f"<b>{words}</b>{why_op}", icon), unsafe_allow_html=True)
+        st.markdown(_note(f"<b>{words}</b>{why_op}", icon, op["verdict"] == "agree"), unsafe_allow_html=True)
     if said := PERSONAL.get(str(r.get("pii") or "")):
         hide = (
             " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""
         )
         st.markdown(_note(said + hide), unsafe_allow_html=True)
-    if here:
-        _buttons(m, r, d, text, key, at)
-    elif not may and not m.read_only():
-        who = r.get("assigned_to") or (
-            "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
-        )
-        st.markdown(
-            f'<div class="gaia-meta">Waiting for {e(str(who))} to decide.</div>', unsafe_allow_html=True
-        )
+    if not may and not m.read_only():
+        st.markdown(asks.waits_for(r), unsafe_allow_html=True)
     with st.container(key=f"sidefoot_{key}", horizontal=True, horizontal_alignment="distribute"):
         inline = here or not may
         if st.button(
@@ -407,6 +420,8 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
         edits |= {} if pii is None else {"pii": pii}
     if t == "map_join":
         ui._join_fixed(m, iid)
+    if (ask := asks.ask_for(t, r)) and not (t == "map_join" and r.get("fan_out")):
+        st.markdown(asks.outcome(ask), unsafe_allow_html=True)
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
             if m.can_run_jobs() and st.button(
@@ -678,6 +693,8 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                     _again("map_join")
             elif not may and not m.read_only():
                 act.markdown('<div class="gaia-meta">Waiting for an engineer.</div>', unsafe_allow_html=True)
+        if may and not d["fan_out"] and (ask := asks.ask_for("map_join", r)):
+            st.markdown(asks.head(ask), unsafe_allow_html=True)
         st.markdown(
             f'<div class="join">{_join_picture(r, d, mappings)}{_join_cards(r, d)}</div>',
             unsafe_allow_html=True,
@@ -925,6 +942,8 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
                 f'<span class="mono">{where}</span>',
                 unsafe_allow_html=True,
             )
+            if ask := asks.ask_for("gov_control", row):
+                st.markdown(asks.head(ask), unsafe_allow_html=True)
             st.markdown(
                 '<div class="sees">'
                 + "".join(f"<div>{e(x['who'])}<b>{e(x['value'])}</b>{e(x['text'])}</div>" for x in c["sees"])
@@ -937,11 +956,7 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
                 unsafe_allow_html=True,
             )
             impact = c["impact"]
-            why = [
-                re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x))
-                for x in (*d["evidence"], row.get("rationale"))
-                if x
-            ]
+            why = [re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x)) for x in d["evidence"] if x]
             two = [_bullets("Why Gaia suggests it", why)] if why else []
             if impact.get("days") is not None:
                 two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))

@@ -12,7 +12,7 @@ from gaia.jobs.core import job_discover, job_setup
 from gaia.jobs.governance import job_apply, job_scan
 from gaia.services import governance as gov
 from gaia.services import items, roles
-from gaia.ui.model import AppModel
+from gaia.ui.model import AppModel, unmasked
 
 SEC = Actor(name="sam@crunchyfit.example", groups=["data-security"])
 SEC2 = Actor(name="lee@crunchyfit.example", groups=["data-security"])
@@ -243,10 +243,16 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
     with pytest.raises(svc.SettingsError):
         admin.save_settings("governance", {"clear_groups": ["member-care"]})  # needs a note
+    # a check before anyone chose where masks live suggests none, and the page can't call that done (D-222)
+    job_scan(g)
+    assert unmasked(admin.governance()["scan"]) and not any(r["kind"] == "mask" for r in gov.controls(g))
     admin.save_settings(
         "governance", {"policy_schema": "gaia_demo.policies", "clear_groups": ["member-care"]}, "set up"
     )
+    find = admin.steps("governance")[1]
+    assert not find.done and "Check again" in str(find)
     job_scan(g)
+    assert admin.steps("governance")[1].done and not unmasked(admin.governance()["scan"])
     r = _row(g, "mask", "C_EML")
     monkeypatch.setenv("GAIA_CONFIG", str(Path(__file__).resolve().parents[2] / "demo" / "gaia.local.yaml"))
     monkeypatch.setenv("GAIA_DATA_DIR", str(demo_data))

@@ -1,0 +1,319 @@
+"""What Gaia asks a person to decide, in three parts every decision shows (D-222): the question, why it matters
+or what is wrong today, and what each button does. One place for all item types, so no screen can leave a person
+guessing what Approve means."""
+
+from __future__ import annotations
+
+import html
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from gaia.services.review import asks_if_personal
+
+e = html.escape
+
+
+WRITTEN = (
+    "column_meaning",
+    "table_meaning",
+    "table_description",
+)  # the answer goes into the draft's own text
+
+
+@dataclass(frozen=True)
+class Ask:
+    question: str  # what the person decides, as a question with a yes or a no
+    why: str  # what it is for, or what is wrong today
+    approve: str  # what happens after Approve
+    reject: str  # what happens after Reject
+
+
+def _short(asset: Any) -> str:
+    return str(asset or "").split(".")[-1]
+
+
+def _list(raw: Any) -> list[str]:
+    try:
+        got = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    return [str(x) for x in got] if isinstance(got, list) else []
+
+
+def _rule(r: Mapping[str, Any], table: str) -> Ask:
+    bad, seen = int(r.get("dryrun_rows_failed") or 0), int(r.get("dryrun_rows_checked") or 0)
+    whole = r.get("rule_type") in ("freshness", "row_count_change")
+    tried = any("could not run" in x for x in _list(r.get("evidence_json")))
+    if tried:
+        why = "Gaia couldn't try this rule on today's data, so it can't say how many rows break it."
+    elif bad and whole:
+        why = "Today's data breaks it. Approve it if the data is late or incomplete, and reject it if this is normal."
+    elif bad:
+        why = (
+            f"{bad:,} of {seen:,} rows break it today. Approve it if those rows are wrong, and reject it if they "
+            "are fine."
+        )
+    elif not seen:
+        why = "Gaia hasn't tried this rule on your data yet."
+    else:
+        why = "Today's data follows it. If you approve it, Gaia flags the table when that stops being true."
+    return Ask(
+        f"Should this always be true for {table}?",
+        why,
+        "Gaia checks it with each quality check, normally once a day. Your data doesn't change.",
+        "Gaia never checks it, and doesn't suggest this same rule again.",
+    )
+
+
+def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
+    """``question``: what Gaia itself asks about this draft, when it has something to ask. Its own open question
+    ("What do these codes stand for?") is what the person answers. One Gaia made up from its other guess ("Should
+    this be called A or B?") has no yes or no, so it explains the draft's own question instead."""
+    ask = _ask(item_type, r)
+    if ask is None or not question:
+        return ask
+    if not str(r.get("question_for_owner") or "").strip():
+        return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
+    how = (
+        "Pick Personal or Not personal below, then approve."
+        if asks_if_personal(item_type, dict(r))
+        else "Put the answer in the description, then approve."
+        if item_type in WRITTEN
+        else ask.why
+    )
+    return Ask(question, f"Gaia can't settle this from the data. {how}", ask.approve, ask.reject)
+
+
+CATALOG = "A comment someone else wrote there stays. The data doesn't change."
+
+
+def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
+    table = str(r.get("table_label") or _short(r.get("asset_id") or r.get("asset")) or "this table")
+    name = str(r.get("business_name") or r.get("name") or "")
+    target = str(r.get("target_entity") or "the new table")
+    column = str(r.get("target_column") or "this column")
+    by = str(r.get("proposed_by") or "")
+    if t == "dq_rule":
+        return _rule(r, table)
+    if t == "column_meaning":
+        col = r.get("column_name")
+        return Ask(
+            f"Is “{name}” what {col} means, and is the description right?"
+            if name
+            else f"Does the description say what {col} holds?",
+            "People see this text in the catalog, and Gaia uses it to write rules, mappings and KPIs.",
+            f"The name and description go on the column in the catalog. {CATALOG}",
+            "Gaia puts the approved description back."
+            if by.startswith("drift:")
+            else "Nothing is written. Gaia drafts a new meaning when the table changes or someone asks it to.",
+        )
+    if t == "table_meaning":
+        return Ask(
+            f"Is “{name}” the right name for {_short(r.get('asset_id')) or 'this table'}?",
+            "Gaia shows this name instead of the technical one, here and in what it writes.",
+            "Gaia uses this name. The table itself isn't renamed.",
+            "Gaia keeps showing the technical name.",
+        )
+    if t == "table_description":
+        return Ask(
+            f"Does this say correctly what {table} holds?",
+            "People see this text in the catalog when they look for data.",
+            f"It goes on the table in the catalog. {CATALOG}",
+            "Nothing is written, and Gaia doesn't describe this table again on its own.",
+        )
+    if t == "table_key":
+        cols = ", ".join(_list(r.get("columns_json")))
+        if r.get("kind") == "primary":
+            return Ask(
+                f"Is {cols} what tells one row of {table} from another?",
+                "Joins and checks go wrong when the wrong columns identify a row.",
+                "The catalog shows this as the table's key. After that, a load that leaves it blank fails.",
+                "No key is added, and Gaia doesn't suggest one for this table again.",
+            )
+        return Ask(
+            f"Does {cols} in {table} point to a row in {_short(r.get('ref_asset'))}?",
+            "People and AI tools use this to join the two tables.",
+            "The catalog shows the link once the other table's key is approved. No load fails because of it.",
+            "No link is added.",
+        )
+    if t == "dq_correction":
+        return Ask(
+            f"Should these values in {table} be corrected like this?",
+            "They break an approved rule. Compare each loaded value with what it becomes.",
+            "The corrected values show in a corrected copy of the table. The loaded table doesn't change.",
+            "The values stay as they were loaded, and Gaia doesn't suggest this correction again.",
+        )
+    if t == "map_join":
+        return Ask(
+            f"Should {_short(r.get('left_asset'))} and {_short(r.get('right_asset'))} be joined on this match?",
+            f"Gaia needs both to fill {target}. A wrong match repeats rows or loses them.",
+            "The code Gaia writes joins the two tables this way. Nothing is built until the code is approved.",
+            "Gaia doesn't use this join. If the new table needs both tables, its code waits for another join.",
+        )
+    if t == "mapping":
+        return Ask(
+            f"Is this where {column} in {target} should come from?",
+            "Each column of the new table needs one agreed source.",
+            "The code Gaia writes fills the column this way. Nothing is built until the code is approved.",
+            "The mapping approved before stays in use."
+            if ":code_fix." in by
+            else f"{column} has no source. It stays empty, or the code waits if the column is required.",
+        )
+    if t == "map_branch":
+        return Ask(
+            f"Is this what one row of {_short(r.get('driving_asset'))} stands for?",
+            f"{target} takes its rows from this table, so everyone has to read a row the same way.",
+            f"This table's rows go into {target}.",
+            f"When {target} combines several systems, this system's rows are left out.",
+        )
+    if t == "map_filter":
+        return Ask(
+            f"Should {target} leave out these rows?"
+            if r.get("target_entity")
+            else "Should these rows be left out?",
+            "Rows left out here never reach the new table or its reports.",
+            "The code Gaia writes leaves them out. The source table keeps them.",
+            "These rows stay in. Gaia may suggest this filter again.",
+        )
+    if t == "map_precedence":
+        return Ask(
+            f"Is this the right way to choose {column} when systems disagree?",
+            "The same record is in more than one system, with different values.",
+            "The new table picks the value this way.",
+            "Until another rule is approved, the first system that has a value wins.",
+        )
+    if t == "map_aggregation":
+        return Ask(
+            f"Should several source rows become one row of {target} this way?",
+            "The source has more detail than the new table needs.",
+            "The code Gaia writes adds the rows up this way. The source table keeps its detail.",
+            "The code can't be written until someone says how to add the rows up.",
+        )
+    if t == "ref_table":
+        return Ask(
+            f"Does each code in {r.get('source_column') or 'this column'} translate to the right word?",
+            f"{_short(r.get('source_asset'))} holds codes, and the new table shows words.",
+            "The new table shows these words. Where quality checks are on, Gaia warns about a new code.",
+            "This translation isn't used. A mapping that needs it waits for one that is approved.",
+        )
+    if t == "map_artifact":
+        return Ask(
+            f"Is this code ready to build {target}?",
+            "Gaia wrote it from the approved joins and mappings, and tested it on your data."
+            if r.get("validation_status") == "passed"
+            else "A check on it failed or hasn't finished, so it can't be approved yet.",
+            f"Gaia runs it once and writes {r.get('target_object') or 'the table'}. It doesn't run on a schedule.",
+            "Nothing is built. Gaia writes the code again the next time code is generated.",
+        )
+    if t == "match_set":
+        return Ask(
+            f"Are these the right rules for deciding which records are the same {name or 'thing'}?",
+            "The same thing is recorded in more than one table, and Gaia needs to know which records match.",
+            "Gaia writes a table that says which records match. Your source tables don't change.",
+            "No new matches are written. Rules approved before stay in use.",
+        )
+    if t == "kpi_candidate":
+        return Ask(
+            f"Is the recommended way to calculate {r.get('kpi_name') or 'this KPI'} the official one?",
+            "Gaia found this in your queries and reports. Where people use different formulas, they get "
+            "different numbers.",
+            "The recommended formula becomes the official one for everyone.",
+            "Gaia stops asking, unless it finds a new way people calculate it.",
+        )
+    if t == "kpi":
+        return Ask(
+            f"Is this the official way to calculate {name or 'this KPI'}?",
+            "Everyone who uses the KPI gets the number this formula gives.",
+            "It becomes the official formula, and Gaia publishes it for reports to use.",
+            "The formula isn't used. One that was approved before stays in use.",
+        )
+    if t == "business_rule":
+        if not r.get("statement_approved_by"):
+            return Ask(
+                "Does this sentence say the rule your business follows?",
+                "First the business agrees on the words. Then an engineer checks the SQL.",
+                "The words are agreed. Where the rule has SQL, an engineer approves that next.",
+                "This version isn't used. One that was approved before stays in use.",
+            )
+        return Ask(
+            "Does this SQL do what the sentence says?",
+            "The business has agreed on the words. This is the second and last approval.",
+            "KPIs, mappings and quality rules can use the rule. What used an older version comes back for review.",
+            "This version isn't used. One that was approved before stays in use.",
+        )
+    if t == "pipeline":
+        return Ask(
+            f"Should {name or 'this pipeline'} run on this schedule?",
+            "The schedule decides how fresh the tables are, and what they cost to keep up to date.",
+            "The schedule is agreed. Nothing runs until the pipeline's code is approved and released.",
+            "The pipeline can't be released until its schedule is agreed.",
+        )
+    if t == "pipeline_source":
+        return Ask(
+            f"Is this the right way to load {_short(r.get('asset_id'))}?",
+            "The pipeline needs a way to bring in new rows from each source.",
+            "This way of loading is agreed.",
+            "The pipeline can't be released until this is settled.",
+        )
+    if t == "pipeline_expectation":
+        return Ask(
+            "Should the pipeline check this on every row it loads?",
+            "It keeps bad rows out, or counts them."
+            + (" It comes from an approved quality rule." if r.get("rule_id") else ""),
+            "The check stays in the pipeline, and does what is shown when a row fails.",
+            "Gaia takes the check out and writes the code again, for you to approve.",
+        )
+    if t == "pipeline_artifact":
+        if "owner" in _list(r.get("approvals_needed_json")):
+            return Ask(
+                "Do you accept what this change breaks?",
+                "Tables or reports that use the old version may stop working.",
+                "An engineer is asked to approve the code next.",
+                "This version isn't used.",
+            )
+        return Ask(
+            "Is this pipeline code ready to test?",
+            "Gaia wrote it from the approved table code and quality rules.",
+            "You can run it in the test environment next. Production needs its own go-ahead.",
+            "This version isn't used.",
+        )
+    if t == "source_system":
+        return Ask(
+            f"Is this the right way to load {name or 'this system'} into Databricks?",
+            "Its tables have to be in Databricks before Gaia can read them.",
+            "A second engineer can have Gaia create the load, unless your data team brings the system in.",
+            "Nothing is created.",
+        )
+    if t == "gov_control":
+        return Ask(
+            "Should Gaia make this change to who can see the data?",
+            str(r.get("rationale") or "The data looks more open than it should be."),
+            "Gaia makes it in Databricks, usually within minutes. People may see less than today.",
+            "Who can see the data stays as it is, and Gaia doesn't suggest this again.",
+        )
+    return None
+
+
+def waits_for(r: Mapping[str, Any]) -> str:
+    """Said in place of the buttons to someone who can't decide this draft."""
+    who = r.get("assigned_to") or (
+        "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
+    )
+    who = str(who)
+    return f'<div class="gaia-meta">You can read this. {e(who[:1].upper() + who[1:] if " " in who else who)} decides it.</div>'
+
+
+def head(ask: Ask) -> str:
+    """The question and why it is asked, at the top of a decision."""
+    return f'<div class="gaia-ask"><b>{e(ask.question)}</b><span>{e(ask.why)}</span></div>'
+
+
+def outcome(ask: Ask) -> str:
+    """What each button does, beside the buttons."""
+    return (
+        '<div class="gaia-ask-then">'
+        f"<div><b>Approve</b><span>{e(ask.approve)}</span></div>"
+        f"<div><b>Reject</b><span>{e(ask.reject)}</span></div></div>"
+    )

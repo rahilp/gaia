@@ -289,6 +289,7 @@ class _Unreadable:
 
 class _Project:
     project_id = "p1"
+    branch = None
 
 
 def _marked_by_a_person(store: Any) -> Any:

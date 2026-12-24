@@ -12,10 +12,18 @@ import yaml
 from gaia.domain import Actor, load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
-from gaia.services.mapping.codegen import build_plan, validate
+from gaia.services.mapping.codegen import _added_up_twice, build_plan, validate
 from gaia.services.mapping.filters import add_filter
-from gaia.services.mapping.grain import aggregation_id, branch_id
-from gaia.services.mapping.project import create_project, load_project
+from gaia.services.mapping.grain import (
+    Term,
+    aggregation_id,
+    branch_id,
+    build_aggregation,
+    key_terms,
+    rolled_up,
+    rolled_up_refs,
+)
+from gaia.services.mapping.project import Project, create_project, load_project
 from gaia.services.mapping.propose import propose
 from gaia.services.review import ReviewService
 
@@ -137,3 +145,77 @@ def test_person_typed_filter_is_measured(gg):
     assert row["filter_sql"] == "cust_hdr.STATUS_CD <> 'X'"
     with pytest.raises(ValueError, match="doesn't work"):
         add_filter(g, project, "gaia_demo.erp2.cust_hdr", "NOPE = 1", "", "eng")
+
+
+def _mapping(g, column: str) -> dict:
+    rows = g.store.select(
+        "gaia_mappings", {"project_id": load_project(g, "erp2_order").project_id, "is_current": True}
+    )
+    return next(r for r in rows if r["target_column"] == column)
+
+
+def test_what_a_person_decides_after_the_roll_up_is_what_runs(gg):
+    g, rs = gg
+    project = load_project(g, "erp2_order")
+    rs.change(
+        "mapping",
+        _mapping(g, "order_amount")["mapping_id"],
+        ADMIN,
+        edits={"transform_expr": "ord_line.LINE_AMT * 2"},
+    )
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    assert rolled_up(g, project)["order_amount"] == "SUM(ord_line.LINE_AMT * 2)"
+    total = g.engine.sql(f"SELECT SUM(order_amount) AS q FROM ({plan.select_sql}) t")[0]["q"]
+    source = g.engine.sql("SELECT SUM(LINE_AMT) AS q FROM `erp2`.`ord_line`")[0]["q"]
+    assert float(total) == pytest.approx(2 * float(source))
+    # hidden values stay hidden when only the roll-up shows them
+    assert rolled_up_refs(g, project, "order_amount") == ["gaia_demo.erp2.ord_line.LINE_AMT"]
+
+
+def test_a_join_that_repeats_rows_later_is_not_added_up_twice(gg):
+    g, _ = gg
+    project = load_project(g, "erp2_order")
+    line, head = "gaia_demo.erp2.ord_line", "gaia_demo.erp2.cust_hdr"
+    both = Project(project.project_id, project.name, project.model, [line, head], "eng")
+    join = {
+        "left_asset": line,
+        "right_asset": head,
+        "join_type": "left",
+        "keys_json": json.dumps([["COMPANY_CODE", "COMPANY_CODE"]]),
+        "condition_sql": "ord_line.COMPANY_CODE = cust_hdr.COMPANY_CODE",
+    }
+    cols = {"ord_line": {"LINE_AMT"}, "cust_hdr": set()}
+
+    def said(exprs: dict[str, str]) -> str | None:
+        return _added_up_twice(g, both, line, [join], {}, [], exprs, cols)
+
+    assert "more than once" in str(said({"order_amount": "SUM(ord_line.LINE_AMT)"}))
+    assert said({"order_amount": "MAX(ord_line.LINE_AMT)", "n": "COUNT(DISTINCT ord_line.LINE_AMT)"}) is None
+
+
+def test_a_key_worked_out_from_a_column_is_what_the_rows_are_grouped_by(gg):
+    """Sales per day from the time of each sale: grouped by the time, there would be a row for every sale."""
+    g, rs = gg
+    project = load_project(g, "erp2_order")
+    m = _mapping(g, "order_no")
+    rs.change("mapping", m["mapping_id"], ADMIN, edits={"transform_expr": "SUBSTR(ord_line.ORDER_NO, 1, 4)"})
+    line = "gaia_demo.erp2.ord_line"
+    terms = key_terms(g, project, line)
+    assert [t.sql if isinstance(t, Term) else t for t in terms][1] == "SUBSTR(ord_line.ORDER_NO, 1, 4)"
+    made = build_aggregation(g, project, line, terms)
+    assert "SUBSTR(ord_line.ORDER_NO, 1, 4)" in made["group_by"]
+    assert "ord_line.ORDER_NO" not in made["group_by"]
+    rs.change(
+        "map_aggregation",
+        aggregation_id(project),
+        ADMIN,
+        edits={
+            "group_by_json": json.dumps(made["group_by"]),
+            "aggregates_json": json.dumps(made["aggregates"]),
+        },
+    )
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    report = validate(g, plan)
+    assert report["checks"]["business_key_unique"]["ok"], report["checks"]["business_key_unique"]

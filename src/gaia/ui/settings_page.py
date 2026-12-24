@@ -798,7 +798,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 ready = ready and ok
                 todo.append((mod, "uninstall", purge, confirm, why))
     st.markdown('<div class="gaia-section">Settings for each module</div>', unsafe_allow_html=True)
-    with st.expander("Data quality"):
+    # open while Gaia waits for it: corrections can't be approved before corrected tables have a place
+    with st.expander("Data quality", expanded="quality" in on and not d.cfg.quality.corrected_schema):
         _quality_fields(d)
     with st.expander("Mapping"):
         _mapping_fields(d)

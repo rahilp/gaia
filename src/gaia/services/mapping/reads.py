@@ -103,6 +103,31 @@ def row_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:
     return [*said, *(r for r in read if _key(r) not in have)]
 
 
+def only_counts(expr: str | None) -> bool:
+    """Every column in it is counted: how many loyalty numbers there are says nothing about whose they are."""
+    try:
+        tree = sqlsafe.parse_one(expr) if expr and expr.strip() else None
+    except sqlsafe.UnsafeSQL:
+        return False
+    cols = list(tree.find_all(exp.Column)) if tree is not None else []
+    return bool(cols) and all(_counted(c) for c in cols)
+
+
+def _counted(node: exp.Expr) -> bool:
+    while (up := node.parent) is not None:
+        # sqlsafe reads every call by the name it was written with
+        name = str(up.this) if isinstance(up, exp.Anonymous) else up.key
+        if name.lower().replace("_", "") in ("count", "countif", "approxcountdistinct", "approxdistinct"):
+            return True
+        node = up
+    return False
+
+
+def shown_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:
+    """The sources whose values the target column can show: none when it only counts them."""
+    return [] if only_counts(mapping.get("transform_expr")) else row_refs(mapping, project)
+
+
 def _key(ref: str) -> tuple[str, ...]:
     return tuple(p.lower() for p in parts_of(ref))
 

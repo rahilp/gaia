@@ -31,6 +31,9 @@ The numbers in the menu are the decisions waiting on each page. For a business o
 | **Build** | **Meanings**, **Mapping**, **Match records**, **Data quality**, **Pipelines**, **KPIs**, in the order an engagement usually goes |
 | **Manage** | **Jobs**, **Audit** (admins and auditors), **Settings** (admins only), **Help** |
 
+A page is in the menu only while its module is on. Admins see what is off under **Turned off**, at the bottom of the
+menu, with a link to turn it on.
+
 Business owners get a shorter menu: Meanings, Mapping, Match records, Pipelines and Jobs are for engineers and
 admins. Links to those pages still work, and Home sends an owner to the matches that need their answer.
 
@@ -305,6 +308,9 @@ relationships**.
 
 ## Reviewing one item
 
+Every decision starts with a box that says what Gaia asks and why it matters. Beside **Approve** and **Reject** it
+says what happens after each.
+
 **Open the full page** shows everything about one proposal:
 
 - **The proposal**: for a column, its proposed meaning, the kind of value and whether it's personal data.
@@ -318,7 +324,8 @@ relationships**.
 Then **Approve**, **Edit and approve** (Gaia keeps its original as history), **Reject** with a reason, or
 use **Ask someone else** to send it to the business owner's stewards, hand it to someone else, or add a
 question for the owner. Engineers and admins can reassign; the status reads "Waiting for the business owner"
-until a steward decides. After a decision, Gaia opens the next item of the same kind.
+until a steward decides. After a decision, Gaia goes back to the page you opened the item from. From To review, it
+opens the next item of the same kind.
 
 **Evidence** and **History** are folded under the decision, with sample values, the other answers Gaia weighed and
 the AI call behind the draft.
@@ -378,7 +385,11 @@ fail. Nothing changes until someone approves.
 - **Where it started** names the first table that already has the problem, as far back as Databricks has a record.
   **Message for the owner** has a text to copy, so it can be corrected at the source. Gaia doesn't send it.
 
+**Correct it yourself** isn't there for a late load or for two columns that disagree. Those can only be put right
+where the table is loaded.
+
 An admin first picks where corrected tables go: Settings → Modules → Data quality → **Put corrected tables in**.
+Until then a correction can't be approved, and the page has a button that opens the setting.
 Everyone who can read that schema can read the corrected tables.
 
 ### Using the corrected data
@@ -417,6 +428,10 @@ Under **More options** on each step of Data quality:
    check fails, Gaia tries to fix the mapping behind it and shows you the changed mapping. Approve it and the
    code is written again (if you can't start jobs, an engineer presses **Generate code**).
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
+
+**Summary tables.** For a table such as sales by store and day, Gaia starts from the table it adds up, and drafts how
+several source rows become one row: which columns identify it, and what is added up or counted. You approve that
+choice before the code is written. When a check fails, **Why it failed** says what was found, in numbers.
 
 **Joins.** Each join shows its row impact: how many rows the driving table has, how many a left join keeps,
 how many an inner join keeps, and how many find no match. When the key alone repeats across companies, Gaia
@@ -605,7 +620,8 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
 2. **Review code**: **What changed** shows the difference from the approved version; **Code** shows
    every file and **Download the bundle** gives the whole Databricks Asset Bundle as a zip; **Checks** lists
    the rules applied on every load and what happens to a failing row (kept aside in a quarantine table by
-   default, or dropped, or stop the load). A row without a business key fails the key check: each such row
+   default, or dropped, or stop the load). Approve or reject each check on its own. When you change or reject one,
+   Gaia writes new code to match, and the old code can't be released. A row without a business key fails the key check: each such row
    is kept aside as it arrived, never merged with another one. **Schedule and cost** shows the schedule, the
    monthly cost alert and the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
    business key, different history rules) needs the business owner first, then an engineer.
@@ -704,11 +720,13 @@ Decides who can see which data. It's off until an admin turns it on, because it 
 tables. Set it up in **Settings → Modules → Governance**: a schema for the mask functions (its own, not Gaia's), and the
 groups that see real values. Then give a security group the **security** role in **Settings → Roles**.
 
-1. **Choose who decides**: shows who approves, who sees real values, and what is still missing.
+1. **Choose who decides**: who approves, who sees real values, and where the mask functions go. When you save it, Gaia
+   checks the tables again, because it can only suggest a mask once these are set.
 2. **Find what's exposed**: Gaia looks for sensitive columns without a mask, groups that are too broad, and tables
    with the wrong owner. It runs every day and changes nothing itself.
 3. **Review changes**: one card per change. **Review** opens it with who read the table lately, what may stop
-   working, and the exact SQL. **Approve and apply** runs it. Only the security role can approve, never the person
+   working, and the exact SQL. A count of customers or the name of a store isn't personal data, so Gaia doesn't
+   suggest a mask for it. **Approve and apply** runs it. Only the security role can approve, never the person
    who proposed it, and a Gaia admin without that role can't either.
 4. **Watch for changes**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
    whether to put it back.

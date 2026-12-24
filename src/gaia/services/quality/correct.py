@@ -813,7 +813,10 @@ def _record(
                 log.warning("no correction for %s: %s", res.rule_id, scrub_error(e, 300))
                 why = "Gaia couldn't work out a correction this time. It tries again with the next check."
                 sign = ""
-        origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+        try:  # where one rule's problem began must not cost the other rules their corrections (D-222)
+            origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+        except Exception as e:
+            log.warning("no origin for %s: %s", res.rule_id, scrub_error(e, 300))
     _drop_stale(g, unneeded)
     origin.forget(
         g, [i for i in ids if i in old and after[i].passed and i not in {r.rule_id for r in failing}]
@@ -947,6 +950,12 @@ def ask_about(g: Gaia, gateway: Gateway, run_id: str | None = None) -> int:
 
 
 # A person's own correction ----------------------------------------------------------------------------------
+def by_hand(rule: dict[str, Any]) -> bool:
+    """Whether a failing rule's values can be corrected by a person here. An old load or two columns that disagree
+    can only be put right where the table is loaded, so no button promises it."""
+    return bool(rule.get("column_name")) and rule.get("rule_type") in (*GUARDS, "referential", "not_null")
+
+
 def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
     """What a person can do about a failing rule by hand: the bad values with their rows (never for personal
     data), the steps that fit, and the columns a blank could be filled from."""

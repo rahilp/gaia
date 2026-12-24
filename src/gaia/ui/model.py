@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
-from gaia.domain import audit_context, evidence
+from gaia.domain import audit_context, evidence, rule_words
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.enums import ActorType, Role
@@ -728,6 +728,10 @@ def _audit_name(kind: str, r: Row) -> str:
         return str(r.get("name") or "")
     if kind == "kpi_candidate":
         return str(r.get("kpi_name") or "")
+    if kind == "pipeline_expectation":  # its description can quote a value, its name can't
+        return f"{r.get('dataset')}: {str(r.get('expectation_name') or '').replace('_', ' ')}"
+    if kind == "pipeline_artifact":
+        return f"{str(r.get('pipeline_id') or '').removeprefix('pl:')} pipeline"
     if kind == "table_key" and r.get("ref_asset"):
         return f"{short(r.get('asset_id'))} to {short(r['ref_asset'])}"
     return ".".join(str(x) for x in (short(r.get("asset_id")), r.get("column_name")) if x)
@@ -866,6 +870,7 @@ READ_ACTIONS = frozenset(
         "correction_options",
         "audit_item_names",
         "my_tables",
+        "undescribed",
         "due_drafts",
         "job_notes",
         "needs_you",
@@ -938,6 +943,7 @@ READ_ACTIONS = frozenset(
         "retention_sql",
         "home",
         "installed",
+        "modules_off",
         "is_admin",
         "item",
         "item_counts",
@@ -963,6 +969,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "mapping_choices_waiting",
         "mapping_waiting_elsewhere",
         "table_scores",
         "table_results",
@@ -1072,6 +1079,15 @@ def _on_behalf(d: dict[str, str] | None) -> Any:
     )
 
 
+def unmasked(scan: dict[str, Any] | None) -> int:
+    """Columns the last check left without a mask because nobody had chosen who decides or where masks live."""
+    return sum(
+        int(n)
+        for why, n in ((scan or {}).get("skipped") or {}).items()
+        if "(Settings → Modules → Governance)" in why
+    )
+
+
 @_audited_actions
 @dataclass
 class AppModel:
@@ -1125,6 +1141,13 @@ class AppModel:
 
     def installed(self) -> list[str]:
         return items.installed_modules(self.g.store)
+
+    def modules_off(self) -> list[str]:
+        """What an admin could turn on, in the words of the menu. Empty for everyone else: they can't."""
+        if not self.is_admin():
+            return []
+        on = set(self.installed())
+        return [name for key, name in MODULE_NAMES.items() if key not in on]
 
     def screens(self) -> list[str]:
         if self.read_only():
@@ -1220,6 +1243,18 @@ class AppModel:
             out["open_incidents"] = len(s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"]}))
             out["quality_trend"] = self.quality_trend()
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
+        return out
+
+    def undescribed(self) -> dict[str, int]:
+        """The tables this person works on (an owner's own, otherwise all) -> columns without an approved
+        meaning."""
+        s = self.g.store
+        ids = [str(a["asset_id"]) for a in s.select("gaia_assets", {"in_scope": True})]
+        if not self.can_run_jobs():
+            ids = [a for a in ids if Role.OWNER in self.roles(a)] or ids
+        out = dict.fromkeys(ids, 0)
+        for r in s.select("gaia_column_meanings", {"is_current": True, "asset_id": ids}) if ids else []:
+            out[str(r["asset_id"])] += r["status"] not in ("approved", "published")
         return out
 
     def my_tables(self) -> list[dict[str, Any]]:
@@ -2260,7 +2295,20 @@ class AppModel:
         )
         if before is not None:
             self._regenerate(before)
+        self._redraft(item_type, out)
         return out
+
+    def _redraft(self, item_type: str, row: Row) -> None:
+        """A pipeline check that was changed or rejected isn't what the code does: write the code again (D-222)."""
+        if item_type != "pipeline_expectation" or not self.can_run_jobs():
+            return
+        from gaia.services.pipelines.draft import out_of_step
+
+        try:
+            if out_of_step(self.g, str(row["pipeline_id"])):
+                self.start_job("gaia-pipe-draft", again=True)
+        except Exception as e:  # the decision stands, and the release says what is missing
+            log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
 
     def _regenerate(self, mapping: Row) -> None:
         """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
@@ -2300,6 +2348,7 @@ class AppModel:
         if not reason.strip():
             raise ValueError("a reason is required to reject")
         row = self.review.reject(item_type, item_id, self.actor, reason=reason)
+        self._redraft(item_type, row)
         if item_type == "table_key" and row.get("asset_id"):  # a meaning that rested on this link goes back
             from gaia.services.link_meanings import follow_links
 
@@ -2322,7 +2371,9 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
             )
-        return self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+        row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+        self._redraft(item_type, row)
+        return row
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
@@ -2434,7 +2485,9 @@ class AppModel:
         return added
 
     def reopen_item(self, item_type: str, item_id: str, note: str | None = None) -> Row:
-        return self.review.reopen(item_type, item_id, self.actor, note=note)
+        row = self.review.reopen(item_type, item_id, self.actor, note=note)
+        self._redraft(item_type, row)
+        return row
 
     def send_to_owner(self, item_type: str, item_id: str, owner: str, note: str | None = None) -> Row:
         return self.review.send_to_owner(item_type, item_id, self.actor, owner=owner, note=note)
@@ -2776,6 +2829,7 @@ class AppModel:
     def pipeline(self, pid: str) -> dict[str, Any]:
         """Everything the Pipelines screen shows for one pipeline."""
         from gaia.services.pipelines import drift, release, requests
+        from gaia.services.pipelines.draft import out_of_step
 
         s = self.g.store
         row = items.get_current(s, "pipeline", pid) or {}
@@ -2805,10 +2859,16 @@ class AppModel:
             "sources": s.select("gaia_pipeline_sources", cur, order_by="asset_id"),
             "datasets": s.select(
                 "gaia_pipeline_datasets",
-                {"pipeline_id": pid, "pipeline_version": int(row.get("version") or 0)},
+                # the code's version: saving a schedule gives the pipeline a newer one, with the same tables
+                {
+                    "pipeline_id": pid,
+                    "pipeline_version": int((art or {}).get("pipeline_version") or row.get("version") or 0),
+                },
                 order_by="dataset",
             ),
             "deployed": release.deployed(self.g, pid) if row else {},
+            "schedule_waits": bool(row) and release.schedule_waits(self.g, pid),
+            "out_of_step": bool(row) and out_of_step(self.g, pid),
             "deployments": s.select(
                 "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
             ),
@@ -3184,7 +3244,7 @@ class AppModel:
                 o = {**o, "detail_json": items.dumps(detail)} if o else None
             values = [] if hide else [v for c in mine for v in c["preview"]]
             rule = rules.get(rid) or {}
-            said = str(rule.get("description") or rule.get("rule_type") or rid)
+            said = rule_words.said(rule) if rule else rid
             home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
             out[rid] = {
                 "waiting": [c for c in mine if c["status"] in items.WAITING],
@@ -3196,6 +3256,7 @@ class AppModel:
                 "note": origin.note(o, said, values) if o else "",
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
+                and correct.by_hand(rule)
                 and bool(
                     self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
                 ),
@@ -3469,8 +3530,9 @@ class AppModel:
         return self.start_job(job, {"asset": ",".join(assets), "force": "true" if force else "false"})
 
     # -- Mapping -----------------------------------------------------------------------------------
-    def draft_target(self, sources: list[str], goal: str) -> Any:
-        """An AI draft of the target's columns for the project form (D-098). Engineers and admins; saves nothing."""
+    def draft_target(self, sources: list[str], goal: str, table: str = "", one_row_is: str = "") -> Any:
+        """An AI draft of the target's columns for the project form (D-098), for the table and the row the person
+        already described. Engineers and admins; saves nothing."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
         from gaia.services.mapping.target_draft import draft_target_call
 
@@ -3479,7 +3541,9 @@ class AppModel:
                 "draft_target", "engineer or admin", "engineers and admins create mapping projects"
             )
         try:
-            model, self.last_draft_call_id = draft_target_call(self.g, sources, goal)
+            model, self.last_draft_call_id = draft_target_call(
+                self.g, sources, goal, table=table, one_row_is=one_row_is
+            )
             return model
         except BudgetExceeded as e:
             raise ValueError("The AI budget for this month is used up. Add the columns by hand.") from e
@@ -3494,7 +3558,11 @@ class AppModel:
         return {
             "targets": s.select("gaia_map_target_columns", {"project_id": project_id}),
             "mappings": s.select("gaia_mappings", {"project_id": project_id, "is_current": True}),
-            "joins": s.select("gaia_map_joins", {"project_id": project_id, "is_current": True}),
+            "joins": [  # one Gaia took back isn't part of the project any more
+                j
+                for j in s.select("gaia_map_joins", {"project_id": project_id, "is_current": True})
+                if j["status"] != "superseded"
+            ],
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
         }
 
@@ -4543,6 +4611,7 @@ class AppModel:
         out = []
         for t in ("mapping", "map_join", "map_artifact"):
             rows = self.g.store.select(ITEM_TYPES[t].table, {"project_id": project, "is_current": True})
+            rows = [r for r in rows if r["status"] != "superseded"]
             n = Counter(str(r["status"]) for r in rows)
             out.append(
                 {
@@ -4553,6 +4622,22 @@ class AppModel:
                 }
             )
         return out
+
+    def mapping_choices_waiting(self, project: str | None = None) -> int:
+        """The choices about a new table's rows that wait for someone: the roll-up, the row filters, which table it
+        starts from and which system wins. Its code can't be written without them (D-222)."""
+        archived = {str(p["project_id"]) for p in self.mapping_projects() if p.get("status") == "archived"}
+        n = 0
+        for t in ("map_branch", "map_filter", "map_aggregation", "map_precedence"):
+            table = ITEM_TYPES[t].table
+            if self.g.store.table_exists(table):
+                n += sum(
+                    r["status"] in ("proposed", "needs_owner")
+                    and str(r["project_id"]) not in archived
+                    and project in (None, r["project_id"])
+                    for r in self.g.store.select(table, {"is_current": True})  # as Home reads it anyway
+                )
+        return n
 
     def mapping_waiting_elsewhere(self, project: str) -> int:
         """Mappings and joins waiting in the other open projects."""
@@ -4658,7 +4743,11 @@ class AppModel:
                     "fix",
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
-                    f"{failing} failing, {_n(open_inc, 'problem')}" if checked else "Nothing checked yet",
+                    ", ".join(
+                        [f"{_n(failing, 'rule')} failing", *([_n(open_inc, "problem")] if open_inc else [])]
+                    )
+                    if checked
+                    else "Nothing checked yet",
                 ),
             ]
         if module == "mapping":
@@ -4669,7 +4758,7 @@ class AppModel:
                 else [self.item_counts(t) for t in ("mapping", "map_join", "map_artifact")]
             )
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
-            waiting = mp["waiting"] + jn["waiting"]
+            waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
             built = art["approved"] + art["published"]
             return [
                 Step(
@@ -4706,11 +4795,30 @@ class AppModel:
             pls = self.pipelines()
             art = self.item_counts("pipeline_artifact")
             exp = self.item_counts("pipeline_expectation")
-            waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline_source")["waiting"]
+            waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
+            sources = self.item_counts("pipeline_source")["waiting"]
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
-            in_dev = sum(1 for r in refs.values() if "dev" in r)
+            # deployed there, and the run that tests it is over and went well
+            arts = {
+                str(a["pipeline_id"]): a
+                for a in s.select("gaia_pipeline_artifacts", {"is_current": True})
+                if s.table_exists("gaia_pipeline_artifacts")
+            }
+            in_dev = sum(
+                1
+                for p, r in refs.items()
+                if "dev" in r
+                and r["dev"].code_hash == (arts.get(p) or {}).get("code_hash")
+                and (
+                    (items.loads((arts.get(p) or {}).get("validation_report_json"), {}) or {}).get(
+                        "first_run"
+                    )
+                    or {}
+                ).get("state")
+                == "COMPLETED"
+            )
             released = sum(
                 1
                 for p in pls
@@ -4723,7 +4831,7 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    f"{len(pls)} pipeline{'' if len(pls) == 1 else 's'}"
+                    (f"{_n(sources, 'source')} to confirm" if sources else _n(len(pls), "pipeline"))
                     if pls
                     else not_yet("gaia-pipe-draft"),
                 ),
@@ -4734,7 +4842,7 @@ class AppModel:
                     f"{waiting} waiting" if pls else "Nothing to review yet",
                 ),
                 Step(
-                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} in dev"
+                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} tested"
                 ),
                 Step(
                     "release",
@@ -4777,7 +4885,9 @@ class AppModel:
             ready = bool(gov.policy_schema or gov.protect_with == "policy_tags") and bool(
                 self.access_approvers()
             )
-            checked = ran("gaia-gov-scan")
+            # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
+            again = ready and unmasked(self._last_scan()) > 0
+            checked = ran("gaia-gov-scan") and not again
             changed = sum(
                 1
                 for r in self._controls()
@@ -4790,7 +4900,11 @@ class AppModel:
                     "find",
                     "Find what's exposed",
                     checked,
-                    self._checked_when("gaia-gov-scan") if checked else not_yet("gaia-gov-scan"),
+                    "Check again"
+                    if again and ran("gaia-gov-scan")
+                    else self._checked_when("gaia-gov-scan")
+                    if checked
+                    else not_yet("gaia-gov-scan"),
                 ),
                 Step(
                     "review",
@@ -4824,20 +4938,23 @@ class AppModel:
 
         return governance.controls(self.g)
 
-    def governance(self) -> dict[str, Any]:
-        """Everything the Governance page shows: controls by stage and the last check's numbers."""
-        rows = self._controls()
+    def _last_scan(self) -> dict[str, Any] | None:
         last = self.g.store.select(
             "gaia_runs",
             {"job": "gaia-gov-scan", "status": "succeeded"},
             order_by="started_at DESC",
             limit=1,
         )
+        return _loads(last[0].get("stats_json"), {}) if last else None
+
+    def governance(self) -> dict[str, Any]:
+        """Everything the Governance page shows: controls by stage and the last check's numbers."""
+        rows = self._controls()
         return {
             "cfg": self.g.cfg.governance,
             "sees_values": self._clear_groups(),
             "approvers": self.access_approvers(),
-            "scan": _loads(last[0].get("stats_json"), {}) if last else None,
+            "scan": self._last_scan(),
             "waiting": [r for r in rows if r["status"] in WAITING],
             "applying": [r for r in rows if r["status"] == "approved"],
             "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
@@ -6154,11 +6271,14 @@ class AppModel:
         if not self.can_audit():
             return {}
         want: dict[str, set[str]] = {}
+        jobs: dict[tuple[str, str], str] = {}
         for r in rows:
             kind, id_ = str(r.get("entity_type") or ""), str(r.get("entity_id") or "")
+            if kind == "job" and (known := next((j for j in RUNNABLE_JOBS if j.job == id_), None)):
+                jobs[(kind, id_)] = known.label
             if id_ and kind in (*items.ITEM_TYPES, *_NAMED_BY):
                 want.setdefault(kind, set()).add(id_)
-        out: dict[tuple[str, str], str] = {}
+        out = jobs
         for kind, ids in want.items():
             t = items.ITEM_TYPES.get(kind)
             table, col = _NAMED_BY[kind] if t is None else (t.table, t.id_col)

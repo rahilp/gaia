@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,12 +27,13 @@ from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
-from gaia.services.mapping.grain import approved_aggregation, coarser
+from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
 from gaia.services.mapping.joins import colref
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
 from gaia.services.mapping.reads import as_sql
+from gaia.services.mapping.reads import reads as read_columns
 from gaia.services.mapping.sqlbuild import (
     ExprError,
     from_clause,
@@ -137,6 +139,54 @@ def _row_wise(sql: str) -> bool:
         return False
 
 
+def _over(sql: str, group_by: list[str]) -> bool:
+    """The expression reads grouped columns only, so it has one value per group: CAST(a.x AS INT) by a.x."""
+    if not _row_wise(sql):
+        return False
+    grouped = {x.replace("`", "").lower() for x in group_by}
+    return all(".".join([r.alias, *r.path]).lower() in grouped for r in read_columns(sql))
+
+
+def _added_up_twice(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    path: list[dict[str, Any]],
+    narrowed: dict[str, list[str]],
+    where: list[str],
+    agg_exprs: dict[str, str],
+    by_alias: dict[str, set[str]],
+) -> str | None:
+    """A summary adds up the main table's figures, so a join that repeats its rows counts them twice. The join
+    was measured when it was approved, and the data can have changed since. The comparison with the source can't
+    see it: it reads the same joins (D-222)."""
+    alias = project.aliases()[driving]
+    adds = [
+        name
+        for name, e in agg_exprs.items()
+        if re.search(r"\b(SUM|AVG)\s*\(", e, re.I)
+        and any(r.alias.lower() == alias.lower() for r in read_columns(e))
+    ]
+    if not adds:
+        return None
+    try:
+        frm = from_clause(g, project, driving, path, narrowed=narrowed, row_id=ROW)
+    except ExprError as e:
+        return f"joins: {e}"
+    r = g.engine.sql(
+        f"SELECT COUNT(*) AS n, COUNT(DISTINCT {alias}.{ROW}) AS d {frm}"
+        + (f" WHERE {' AND '.join(where)}" if where else "")
+    )[0]
+    n, d = int(r["n"] or 0), int(r["d"] or 0)
+    if n <= d:
+        return None
+    others = ", ".join(AssetRef.parse(str(j["right_asset"])).table for j in path)
+    return (
+        f"joins: joined to {others}, {d:,} rows of {AssetRef.parse(driving).table} become {n:,}, so {', '.join(adds)} "
+        "would count some of them more than once. Under Review mappings, change the join so that it finds one row"
+    )
+
+
 def _branch_rows(g: Gaia, table: str, project: Project) -> list[dict[str, Any]]:
     """Current rows of this branch: its own branch id, or none for a one-branch project."""
     branch = project.item_prefix if project.branch else None
@@ -155,14 +205,7 @@ def branch_plan(
         for m in _branch_rows(g, "gaia_mappings", project)
     }
     agg = approved_aggregation(g, project)
-    agg_exprs = (
-        {
-            str(a["target_column"]).lower(): str(a["expr"])
-            for a in items.loads(agg["aggregates_json"], []) or []
-        }
-        if agg
-        else {}
-    )
+    agg_exprs = rolled_up(g, project, agg) if agg else {}
     waiting = []
     for c in model.columns:
         m = maps.get(c.name.lower())
@@ -197,8 +240,12 @@ def branch_plan(
         m = maps.get(c.name.lower())
         if c.name.lower() in agg_exprs:
             try:
-                q, aliases_used = qualify_expr(agg_exprs[c.name.lower()], by_alias)
-            except ExprError as e:
+                expr = agg_exprs[c.name.lower()]
+                if m is not None:
+                    expr = expand_rules(g, project, expr, "mapping", str(m["mapping_id"]))
+                expr = refdata.expand(g.store, expr, system=project.branch)
+                q, aliases_used = qualify_expr(expr, by_alias)
+            except (ExprError, business_rules.RuleNotUsable, refdata.RefNotUsable) as e:
                 return [f"aggregation of {c.name}: {e}"]
             exprs[c.name] = f"CAST({q} AS {sql_type(c.type)})"
             used |= {alias_asset[a] for a in aliases_used}
@@ -286,7 +333,10 @@ def branch_plan(
         loose = [
             c.name
             for c in model.columns
-            if c.name in raw and c.name.lower() not in agg_exprs and raw[c.name] not in group_by
+            if c.name in raw
+            and c.name.lower() not in agg_exprs
+            and raw[c.name] not in group_by
+            and not _over(raw[c.name], group_by)
         ]
         if loose:
             return [
@@ -308,6 +358,8 @@ def branch_plan(
         path = join_path(joins, driving, needed)
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
+    if path and (twice := _added_up_twice(g, project, driving, path, narrowed, where, agg_exprs, by_alias)):
+        return [twice]
     keys = [c.name for c in model.business_keys]
     dedupe = bool(keys and model.dedupe_business_key and not agg and not union)
     try:
@@ -348,9 +400,9 @@ def branch_plan(
             ]
         if coarser(n, d):
             return [
-                f"grain: {n:,} source rows for {d:,} {project.entity} keys, so the target is coarser than "
-                f"{AssetRef.parse(driving).table}. Approve the proposed aggregation, add a row filter, "
-                "or change the business key"
+                f"grain: the {n:,} {AssetRef.parse(driving).table} rows hold only {d:,} different "
+                f"{' + '.join(keys)}, so several rows have to become one row of {project.entity}. Under Review "
+                "mappings, approve the roll-up that says how, or add a row filter that keeps one of them"
             ]
     lines = ["WITH src AS (", "  SELECT"]
     descs = {
@@ -748,6 +800,10 @@ def inputs_hash(plan: Plan, mode: str) -> str:
     return hashlib.sha256(json.dumps([plan.select_sql, mode, plan.target_object]).encode()).hexdigest()
 
 
+def _failing(report: dict[str, Any]) -> set[str]:
+    return {k for k, c in (report.get("checks") or {}).items() if not c.get("ok")}
+
+
 def generate_project(
     g: Gaia, project: Project, stats: CodegenStats, gateway: Gateway | None = None
 ) -> dict[str, Any] | None:
@@ -765,9 +821,14 @@ def generate_project(
         and items.loads(cur["validation_report_json"], {}).get("inputs_hash") == h
         and cur["status"] not in (Status.REJECTED.value,)
     ):
-        stats.unchanged.append(project.name)
-        return cur
-    report = validate(g, plan)
+        # The same code, and maybe not the same data: code nobody decided on is checked again (D-222).
+        before = items.loads(cur["validation_report_json"], {})
+        report = validate(g, plan) if cur["status"] in items.WAITING else before
+        if _failing(report) == _failing(before):
+            stats.unchanged.append(project.name)
+            return cur
+    else:
+        report = validate(g, plan)
     report["inputs_hash"] = h
     report["business_keys"] = plan.business_keys
     report["columns"] = [n for n, _, _ in plan.columns]

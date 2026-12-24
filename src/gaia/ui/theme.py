@@ -129,6 +129,9 @@ CSS = f"""
     width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
   /* page title, with an optional action on the right */
   [class*="st-key-pagehead"] {{ margin-top: 8px; }}
+  /* the subtitle wraps before the page's own buttons drop under it; when they do, they stay on the right */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-pagehead_text) {{ flex: 1 1 300px; min-width: 0; }}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-pagehead_right) {{ margin-left: auto; }}
   .gaia-title {{ font-size: 26px; font-weight: 600; color: {INK}; line-height: 1.25; letter-spacing: -0.01em; }}
   .gaia-sub {{ color: {MUTED}; font-size: 14px; margin-top: 5px; line-height: 1.5; }}
   /* buttons: 40px, 8px corners; small (36px) in tables and rows */
@@ -178,6 +181,7 @@ CSS = f"""
   [class*="st-key-rc_"] {{ padding: 14px 20px !important; }}
   /* a panel of rows: a heading, then rows with a line between them */
   [class*="st-key-panel_rows_"] {{ padding: 0 !important; gap: 0; overflow: hidden; }}
+  .st-key-foot_failing {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
   .panel-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}
@@ -225,6 +229,17 @@ CSS = f"""
   [data-testid="stNavSectionHeader"] [data-testid="stIconMaterial"] {{ color: #A7A3BF; opacity: 0; }}
   [data-testid="stNavSectionHeader"]:hover [data-testid="stIconMaterial"] {{ opacity: 1; }}
   [data-testid="stSidebarUserContent"] {{ margin-top: auto; padding: 16px 0 18px; }}
+  /* a table's own tools stay on the table: above it they covered the button in the card's head (D-222) */
+  [data-testid="stElementToolbar"] {{ top: 2px; right: 4px; }}
+  .gaia-why-failed {{ font-size: 13px; line-height: 1.55; padding: 12px 14px; border-radius: 8px; background: #FDECEC;
+    color: #7A1B1B; overflow-wrap: anywhere; }}
+  .st-key-modules_off {{ gap: 2px; padding: 12px 12px 4px; border-top: 1px solid rgba(255,255,255,.12); }}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-modules_off) {{ order: -1; }}
+  .st-key-modules_off button > div {{ justify-content: flex-start; }}
+  .st-key-modules_off .off-head {{ font-size: 12px; color: #A7A3BF; }}
+  .st-key-modules_off .off-names {{ font-size: 13px; line-height: 1.5; color: #D5D2E3; }}
+  .st-key-modules_off button[data-testid^="stBaseButton"] {{ min-height: 36px; padding: 0; justify-content: flex-start; }}
+  .st-key-modules_off button p {{ font-size: 13px; color: #fff; text-decoration: underline; }}
   .st-key-who [data-testid="stPopoverButton"] {{ width: 100%; min-height: 52px; background: transparent;
     border: 1px solid rgba(255,255,255,.16); padding: 0 10px 0 12px; color: #fff; justify-content: flex-start; gap: 10px; }}
   .st-key-who [data-testid="stPopoverButton"]:hover {{ background: rgba(255,255,255,.07); }}
@@ -351,6 +366,8 @@ CSS = f"""
   [class*="st-key-kpihead_"] {{ flex-wrap: nowrap !important; }}
   [class*="st-key-kpihead_"] > [data-testid="stLayoutWrapper"]:last-child {{ flex: none; }}
   [class*="st-key-small_kpi_"] {{ flex-wrap: nowrap !important; }}
+  [class*="st-key-small_pexp_"] {{ flex-wrap: nowrap !important; gap: 8px !important; }}
+  [class*="st-key-small_pexp_"] button {{ padding-inline: 12px !important; }}
   .stMultiSelect [data-tag] {{ background: {SURFACE} !important; color: {INK} !important; }}
   .stMultiSelect [data-tag] * {{ color: {INK} !important; }}
   .stMultiSelect [data-testid="stMultiSelectTagsContainer"], .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]),
@@ -400,6 +417,7 @@ CSS = f"""
   .st-key-panel_side [class*="st-key-okstrip_"] p {{ font-size: 13px; }}
   .gaia-note {{ display: flex; gap: 11px; background: {WAIT_BG}; color: {WAIT_TEXT}; border-radius: 8px; padding: 12px 14px;
       font-size: 13px; line-height: 1.5; }}
+  .gaia-note.ok {{ background: {OK_BG}; color: {OK}; }}
   .gaia-note b {{ font-weight: 600; }}
   .gaia-note ul, .gaia-list {{ margin: 4px 0 0; padding-left: 18px; }}
   .gaia-list {{ color: {BODY}; font-size: 13px; line-height: 1.75; }}
@@ -700,6 +718,7 @@ def review_css() -> str:
   .row3 > div {{ min-width: 0; }}
   .row3 b, .rowq b {{ font-size: 14px; font-weight: 600; color: {INK}; display: block; line-height: 1.45; }}
   .row3 .mono, .rowq .mono {{ display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }}
+  .row3 .gaia-chip {{ white-space: normal; }}
   .row3 p, .row3 .txt {{ font-size: 13px; color: {BODY}; line-height: 1.5; margin: 0; display: -webkit-box;
     -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
   .rowq {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; }}
@@ -709,6 +728,14 @@ def review_css() -> str:
   .side-title {{ display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }}
   .qrow .gaia-chip {{ white-space: normal; overflow-wrap: anywhere; }}
   .side-title .gaia-chip {{ flex: none; }}
+  .gaia-card-ask {{ font-size: 13px; color: {MUTED}; margin-bottom: 2px; }}
+  .gaia-ask {{ display: grid; gap: 4px; padding: 12px 14px; border-radius: 8px; background: {SURFACE};
+      border-left: 3px solid {PRIMARY}; }}
+  .gaia-ask b {{ font-size: 15px; font-weight: 600; line-height: 1.4; color: {INK}; overflow-wrap: anywhere; }}
+  .gaia-ask span {{ font-size: 13px; line-height: 1.5; color: {BODY}; overflow-wrap: anywhere; }}
+  .gaia-ask-then {{ display: grid; gap: 6px; font-size: 13px; line-height: 1.5; color: {BODY}; }}
+  .gaia-ask-then > div {{ display: grid; grid-template-columns: 64px 1fr; gap: 8px; }}
+  .gaia-ask-then b {{ font-weight: 600; color: {INK}; }}
   .side-title b {{ min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.35; color: {INK}; }}
   .side-title.big b {{ font-size: 20px; }}
   .side-text {{ font-size: 13px; line-height: 1.55; color: {BODY}; margin-top: 4px; overflow-wrap: anywhere; }}
@@ -724,6 +751,7 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
+  @media (max-width: 768px) {{ [class*="st-key-decide2_"] {{ flex-wrap: wrap !important; }} [class*="st-key-decide2_"] button {{ width: auto; }} }}
   @container page (min-width: 901px) {{
     [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }}
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-panel_side) {{ flex-wrap: nowrap; }}
@@ -735,7 +763,7 @@ def review_css() -> str:
     color: {BODY}; }}
   .row5 > div {{ min-width: 0; overflow-wrap: anywhere; }}
   .row5 .ink {{ color: {INK}; font-size: 13px; }}
-  .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+  .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }}
   [class*="st-key-thead_"] .row5 {{ margin-right: 194px; font-size: 12px; }}
   .keytag {{ color: {PRIMARY}; font-size: 12px; font-weight: 500; margin-left: 8px; }}
   .join-tbl div.more {{ font-family: {FONT}, sans-serif; color: {MUTED}; }}

@@ -214,6 +214,10 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     assert "Data health" in panel and "Decisions" in panel
     item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
     item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
+    item_page.run()  # as a business owner: this one waits for an engineer, so there is nothing to press
+    assert "Approve" not in [b.label for b in item_page.button]
+    assert "An engineer decides it" in " ".join(x.value for x in item_page.markdown)
+    item_page.session_state["act_as"] = "data-engineers@crunchyfit.example"
     item_page.run()
     approve = next(b for b in item_page.button if b.label == "Approve")
     approve.click().run()

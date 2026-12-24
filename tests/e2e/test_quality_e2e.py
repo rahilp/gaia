@@ -57,7 +57,7 @@ def test_drafting_catches_planted_issues_with_dry_runs(qg) -> None:
     stats = qg.extras["draft_stats"]
     assert stats.baseline and stats.ai and stats.llm_calls == 6 and not stats.invalid
     # the reviewer sees the dry run in the evidence
-    dup = items.get_current(qg.store, "dq_rule", "gaia_demo.pos.txn_hdr:txn_id_unique")
+    dup = items.get_current(qg.store, "dq_rule", "gaia_demo.pos.txn_hdr:unique_txn_id")
     assert dup and dup["dryrun_rows_failed"] == 40
     assert any("would fail 0.5% of rows today (40 rows)" in e for e in json.loads(dup["evidence_json"]))
     # stale ERP location load: freshness fails outright and is flagged for a human decision
@@ -65,7 +65,7 @@ def test_drafting_catches_planted_issues_with_dry_runs(qg) -> None:
     assert fresh and fresh["dryrun_fail_rate"] == 1.0
     assert any(FLAG_LABEL in e for e in json.loads(fresh["evidence_json"]))
     # failure samples are masked for sensitive columns (ZIP is part of an address)
-    zip_rule = items.get_current(qg.store, "dq_rule", "gaia_demo.crm.mbr_addr:zip5_five_digits")
+    zip_rule = items.get_current(qg.store, "dq_rule", "gaia_demo.crm.mbr_addr:pattern_zip5")
     samples = json.loads(zip_rule["dryrun_samples_json"])
     assert samples and all(set(str(s["ZIP5"])) <= {"9"} for s in samples)
     # rules land in the review queue for engineers
@@ -102,7 +102,7 @@ def test_dq_run_is_deterministic_and_one_pass(qg) -> None:
     # results: every approved rule once per run, plus monitor stats
     results = qg.store.select("gaia_dq_results", {"run_id": dq_runs[-1]})
     assert len([r for r in results if not r["rule_id"].startswith("stat:")]) == len(current_rules(qg))
-    dup = next(r for r in results if r["rule_id"] == "gaia_demo.pos.txn_hdr:txn_id_unique")
+    dup = next(r for r in results if r["rule_id"] == "gaia_demo.pos.txn_hdr:unique_txn_id")
     assert dup["rows_failed"] == 40 and not dup["passed"] and len(json.loads(dup["samples_json"])) == 5
 
 
@@ -124,7 +124,7 @@ def test_check_stops_a_pipeline(qg) -> None:
     with pytest.raises(DQCheckFailed) as exc:
         check(qg, "gaia_demo.pos.txn_hdr", fail_on="error")
     failed = {r.spec.id for r in exc.value.report.failed_errors}
-    assert {"txn_id_unique", "c_o_d_not_future", "rfnd_amt_lte_amt"} <= failed
+    assert {"unique_txn_id", "not_future_c_o_d", "rfnd_amt_lte_amt"} <= failed
     # a DataFrame about to be written: cleaned member rows pass the error rules
     df = qg.engine.spark.sql("SELECT * FROM `crm`.`mbr_mstr` WHERE MBR_ID IS NOT NULL")
     report = check(qg, df, asset_id="gaia_demo.crm.mbr_mstr", fail_on="error")
@@ -136,7 +136,7 @@ def test_check_stops_a_pipeline(qg) -> None:
 
 def test_yaml_export_and_import(qg) -> None:
     text = export_yaml(qg, "gaia_demo.pos.txn_hdr")
-    assert "asset: gaia_demo.pos.txn_hdr" in text and "id: txn_id_unique" in text
+    assert "asset: gaia_demo.pos.txn_hdr" in text and "id: unique_txn_id" in text
     custom = """
 asset: gaia_demo.pos.txn_hdr
 rules:
@@ -163,7 +163,7 @@ def test_dqx_export(qg) -> None:
     text = export_dqx(qg, "gaia_demo.pos.txn_hdr")
     checks = yaml.safe_load(text)
     by_name = {c["name"]: c for c in checks}
-    unique = by_name["txn_id_unique"]
+    unique = by_name["unique_txn_id"]
     assert unique["check"] == {"function": "is_unique", "arguments": {"columns": ["TXN_ID"]}}
     assert unique["criticality"] == "error"
     row_checks = [c for c in checks if c["check"]["function"] == "sql_expression"]

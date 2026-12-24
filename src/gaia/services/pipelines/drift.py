@@ -200,7 +200,9 @@ def restore(g: Gaia, drift_id: str, actor: Actor) -> None:
     ) as w:
         ref = _ops(g).deploy(spec, files, env)
         w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
-    ref = ref.model_copy(update={"code_hash": art["code_hash"]})
+    ref = ref.model_copy(
+        update={"code_hash": art["code_hash"], "schedule": f"{spec.schedule} {spec.timezone}"}
+    )
     _remember(g, pid, ref, actor=actor.name)
     _record(g, art, env, actor=actor.name, result="restored", ref=ref, attempt_id=w.attempt_id)
     _close(g, ev, "restored", actor)
