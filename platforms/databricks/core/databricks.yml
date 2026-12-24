@@ -166,6 +166,7 @@ resources:
       parameters: *jobparams
       schedule: { quartz_cron_expression: "0 30 5 * * ?", timezone_id: "UTC", pause_status: UNPAUSED }
       max_concurrent_runs: 1
+      queue: { enabled: true }                # an acceptance during a check waits for a check of its own (D-225)
       tasks:
         - task_key: verify
           python_wheel_task:

@@ -609,10 +609,25 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
         r = last[0]
         a = items.loads(r.get("after_json"), {}) or {}
         findings = a.get("findings") or []
+        # Accepted after that check: no longer open, though the check's own record can't say so (D-225). And open
+        # again if the acceptance no longer counts, because the next check will say the same.
+        since = 0
+        if findings:
+            group = g.cfg.audit.admin_group if g is not None else ""
+            acks = audit_chain.accepted_now(store, group)
+            for i, x in enumerate(findings):
+                ack = acks.get(str(x.get("finding_id")))
+                if not ack:
+                    findings[i] = {**x, "acknowledged": False}
+                elif not x.get("acknowledged"):
+                    since += 1
+                    by = {"acked_by": str(ack.get("actor") or ""), "acked_at": _iso(ack.get("event_at"))}
+                    findings[i] = {**x, "acknowledged": True, **by}
         out["last_verify"] = {
             "at": _iso(r.get("event_at")),
             "passed": r.get("action") == "verify_passed",
             "problems": a.get("problems", 0),
+            "accepted_since": since,
             "last_seal_hash": a.get("last_seal_hash"),
             "rows_checked": a.get("rows_checked"),
             "checks": a.get("checks") or {},

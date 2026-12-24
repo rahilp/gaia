@@ -897,6 +897,7 @@ READ_ACTIONS = frozenset(
         "audit_download_all",
         "can_finish_setup",
         "get_started",
+        "closed_schemas",
         "scope_catalog",
         "schedules",
         "secret_scope",
@@ -1408,6 +1409,10 @@ class AppModel:
             if not self.g.cfg.llm.models_approved:
                 add(0, "Approve the AI models", stopped + "They draft descriptions and rules.", "Settings", "Approve",
                     approve="models")  # fmt: skip
+            if closed := self.closed_schemas():
+                add(0, "Give Gaia's app access to " + _few(closed),
+                    "Gaia's jobs can read it, but its pages can't, so some of them don't work. The script is ready.",
+                    "Settings", "Open", section="scope")  # fmt: skip
             if not self.g.cfg.privacy.phi_store_acknowledged:
                 add(0, "Agree to copies of sensitive data", stopped + "They stay in Gaia's own schema.", "Settings",
                     "Agree", approve="sensitive")  # fmt: skip
@@ -5088,7 +5093,9 @@ class AppModel:
             "installed": self.g.store.select("gaia_install"),
             "roles": self.g.store.select("gaia_roles", order_by="role"),
             "saved": settings_svc.saved(self.g.store),
-            "waiting_grants": settings_svc.waiting_for_grants(self.g.store),
+            "waiting_grants": sorted(
+                {*settings_svc.waiting_for_grants(self.g.store), *self.closed_schemas()}
+            ),
             "deploy_only": {
                 "Gaia's own catalog": cfg.state.catalog,
                 "Gaia's own schema": cfg.state.schema_,
@@ -5415,7 +5422,31 @@ class AppModel:
         cats = {k.split(".")[0] for k in known}
         still = [w for w in settings_svc.waiting_for_grants(self.g.store) if w not in known and w not in cats]
         settings_svc.set_waiting(self.g.store, still, self.actor.name)
-        return still
+        self.g.extras.pop("closed_schemas", None)
+        return sorted({*still, *self.closed_schemas()})
+
+    def closed_schemas(self) -> list[str]:
+        """Schemas Gaia's jobs have found tables in, but this app can't see (D-226). The jobs may run as someone
+        with more access than the app has, and then nothing else says that the app lacks it. Asked again after
+        ten minutes, or by Try again."""
+        scope = self.g.cfg.scope
+        found = {
+            ".".join(a.lower().split(".")[:2])
+            for r in self.g.store.select("gaia_assets", {"in_scope": True})
+            if scope.matches(a := str(r["asset_id"]))
+        }
+        key = (tuple(scope.include), tuple(scope.exclude), tuple(sorted(found)))
+        held: Any = self.g.extras.get("closed_schemas")
+        if held and held[0] == key and time.monotonic() - held[1] < 600:
+            return list(held[2])
+        try:
+            seen = {f"{a.catalog}.{a.schema_}".lower() for a in self.g.collector.list_assets(scope)}
+        except Exception as e:  # not knowing isn't the same as no access
+            log.info("couldn't list what the app can read: %s", scrub_error(e, 200))
+            return []
+        closed = sorted(found - seen)
+        self.g.extras["closed_schemas"] = (key, time.monotonic(), closed)
+        return closed
 
     def job_principal(self) -> str:
         """Who Gaia's jobs run as: GAIA_JOB_PRINCIPAL if set, else the publish job's run_as (D-113)."""
@@ -6011,7 +6042,7 @@ class AppModel:
     def acknowledge_finding(self, finding_id: str, reason: str) -> dict[str, Any]:
         """Accept an open audit finding with a reason. Gaia checks again first; it's never accepted blind."""
         from gaia.jobs.core import audit_checks
-        from gaia.services import audit_chain
+        from gaia.services import audit_chain, audit_view
 
         self._admin("audit_ack")
         if not reason.strip():
@@ -6029,7 +6060,9 @@ class AppModel:
             run_timeout=timedelta(hours=a.run_timeout_hours),
             reconcile_since=a.reconcile_since,
         )
-        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject}
+        # counted again: another admin may have accepted one meanwhile, and one acceptance can cover two rows
+        left = len(audit_view.integrity(self.g.store, self.g).get("open_findings") or [])
+        return {"finding_id": f.finding_id, "kind": f.kind, "subject": f.subject, "left": left}
 
     def archive_manifests(self) -> dict[str, Any]:
         """The archive's manifests, newest first, or why the app can't read it."""

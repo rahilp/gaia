@@ -53,6 +53,12 @@ _ID_COLS = {
     "gaia_access_log": "access_id",
     "gaia_export_log": "export_id",
 }
+# Tables whose rows had no name in a finding ("?"). Kept apart from _ID_COLS, which finding ids are made from.
+_NAME_COLS = {
+    "gaia_app_logs": "log_id",
+    "gaia_archive_log": "archive_id",
+    "gaia_masking_windows": "window_id",
+}
 # DESCRIBE HISTORY operations that leave append-only data as it was (D-104). Platform maintenance
 # (predictive optimization) is allowed: on append-only tables it removes nothing logical.
 _MAINTENANCE = {"OPTIMIZE", "VACUUM START", "VACUUM END", "UPGRADE PROTOCOL"}
@@ -137,6 +143,14 @@ def _finding(kind: str, table: str, subject: str, observed: str, detail: str) ->
     return Finding(finding_id(kind, table, subject, observed), kind, table, subject, detail)
 
 
+def _row_finding(kind: str, table: str, row: Row, observed: str, says: str) -> Finding:
+    """A finding about one row, shown under a name a person can tell apart. The id is made from ``_subject``, as
+    it always was: an acceptance holds for the id, so a better name mustn't change it (D-225)."""
+    name = _row_name(table, row)
+    fid = finding_id(kind, table, _subject(table, row), observed)
+    return Finding(fid, kind, table, name, f"A row in {table} ({name}) {says}")
+
+
 def _floor_hour(dt: datetime) -> datetime:
     return dt.replace(minute=0, second=0, microsecond=0)
 
@@ -145,6 +159,19 @@ def _subject(table: str, row: Row) -> str:
     if table == "gaia_settings":
         return f"{row.get('section')}:v{row.get('version')}"
     return str(row.get(_ID_COLS.get(table, "")) or "?")
+
+
+def _row_name(table: str, row: Row) -> str:
+    """The row as shown to a person. Only for reading: finding ids are made from ``_subject``."""
+    if table == "gaia_archive_log" and row.get("table_name"):
+        at = (
+            canonical_time(row.get("archived_at")) or ""
+        )  # to the minute: a table can be archived twice a day
+        when = f" on {at[:10]} at {at[11:16]} UTC" if at else ""
+        if row["table_name"] == "*":  # a run that failed before it reached a table
+            return f"the failed archive run{when}"
+        return f"the archive of {row['table_name']}{when}"
+    return str(row.get(_NAME_COLS.get(table, "")) or _subject(table, row))
 
 
 def _seal_hash(seal: Row) -> str:
@@ -491,13 +518,7 @@ def verify(
         if stored and stored != e.rh:
             changed_in.setdefault(str(i), set()).add(e.table)
             findings.append(
-                _finding(
-                    "row_changed",
-                    e.table,
-                    _subject(e.table, e.row),
-                    e.rh,
-                    f"A row in {e.table} ({_subject(e.table, e.row)}) was changed after it was written.",
-                )
+                _row_finding("row_changed", e.table, e.row, e.rh, "was changed after it was written.")
             )
     for i, s in enumerate(seals):
         chain, counts = _chain(str(s["prev_seal_hash"]), buckets[i])
@@ -522,13 +543,7 @@ def verify(
     for e in tail:
         if e.t > future:
             findings.append(
-                _finding(
-                    "future_dated",
-                    e.table,
-                    _subject(e.table, e.row),
-                    e.t,
-                    f"A row in {e.table} ({_subject(e.table, e.row)}) is dated {e.t}, in the future.",
-                )
+                _row_finding("future_dated", e.table, e.row, e.t, f"is dated {e.t}, in the future.")
             )
 
     since = canonical_time(seals[0].get("sealed_at")) if seals else None
@@ -1250,6 +1265,14 @@ def _acknowledgements(
     return good, bad
 
 
+def accepted_now(store: StateStore, admin_group: str = "") -> dict[str, Row]:
+    """Finding id -> the audit row of its first acceptance by an admin, as the next check will count it."""
+    rows = store.select(
+        "gaia_audit_log", {"entity_type": "audit_finding", "action": "acknowledge"}, order_by="event_at"
+    )
+    return _acknowledgements(store, [_Entry("", "gaia_audit_log", "", r) for r in rows], admin_group)[0]
+
+
 def _params(v: Any) -> dict[str, Any]:
     """operationParameters as a dict: it comes as a dict, a list of pairs or a JSON string."""
     if v is None or v == "":
@@ -1507,6 +1530,8 @@ def acknowledge(
         raise ValueError(
             f"Finding {fid} didn't show up when Gaia checked again. Run 'Check audit log now', then try again."
         )
+    if f.acknowledged:  # accepted before, by this person or another: one acceptance is enough
+        return f
     items.audit(
         store,
         actor=actor.name,
@@ -1560,7 +1585,8 @@ def record(store: StateStore, result: VerifyResult, *, actor: str) -> None:
                 {"finding_id": f.finding_id, "kind": f.kind, "by": f.acked_by, "at": f.acked_at}
                 for f in result.acknowledged[:MAX_RECORDED_FINDINGS]
             ],
-            "findings": [asdict(f) for f in result.findings[:MAX_RECORDED_FINDINGS]],
+            # The open ones first: past the limit, one that is left out couldn't be accepted.
+            "findings": [asdict(f) for f in [*result.failures, *result.acknowledged][:MAX_RECORDED_FINDINGS]],
             "notices": [asdict(f) for f in result.notices[:MAX_RECORDED_FINDINGS]],
             "checks": result.checks,
         },

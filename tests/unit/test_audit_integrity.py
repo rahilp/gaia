@@ -243,6 +243,66 @@ def test_acknowledged_finding_passes_until_more_tampering(sealed) -> None:
     assert not audit_chain.verify(store, lag=LAG, now=t).ok  # more tampering: a new finding
 
 
+def test_a_named_archive_row_keeps_the_id_it_was_accepted_under(sealed) -> None:
+    """The row has a name now (D-225), but an acceptance made when it read "?" must still hold."""
+    from gaia.domain import evidence
+
+    store, t, _ = sealed
+    _admin_role(store)
+    row = {"archive_id": "a1", "archived_at": t, "table_name": "gaia_profile_history", "row_hash": "wrong"}
+    store.insert("gaia_archive_log", [row])
+    (kept,) = store.select("gaia_archive_log")
+    old = audit_chain.finding_id(
+        "row_changed", "gaia_archive_log", "?", evidence.row_hash("gaia_archive_log", kept)
+    )
+    (f,) = audit_chain.verify(store, lag=LAG, now=t).failures
+    assert f.finding_id == old
+    assert (
+        f.subject == f"the archive of gaia_profile_history on {t:%Y-%m-%d at %H:%M} UTC"
+        and f.subject in f.detail
+    )
+    audit_chain.acknowledge(store, old, actor=ADMIN, reason="known")
+    audit_chain.acknowledge(store, old, actor=ADMIN, reason="known, again")
+    assert len(store.select("gaia_audit_log", {"action": "acknowledge"})) == 1  # once is enough
+    assert audit_chain.verify(store, lag=LAG, now=t).ok
+
+
+def test_open_findings_are_recorded_first_and_a_lost_acceptance_opens_one_again(sealed, monkeypatch) -> None:
+    from gaia.services import audit_view
+
+    store, t, _ = sealed
+    _admin_role(store)
+    for i in range(3):
+        row = {
+            "archive_id": f"a{i}",
+            "archived_at": t - timedelta(minutes=i),
+            "table_name": "*",
+            "row_hash": "x",
+        }
+        store.insert("gaia_archive_log", [row])
+    first, *_ = audit_chain.verify(store, lag=LAG, now=t).failures
+    assert "the failed archive run on" in first.subject
+    audit_chain.acknowledge(store, first.finding_id, actor=ADMIN, reason="known")
+    monkeypatch.setattr(audit_chain, "MAX_RECORDED_FINDINGS", 2)
+    audit_chain.record(store, audit_chain.verify(store, lag=LAG, now=t), actor="test")
+    seen = audit_view.integrity(store)
+    assert len(seen["open_findings"]) == 2 and not seen["accepted"]  # the accepted one didn't take a place
+    monkeypatch.setattr(audit_chain, "MAX_RECORDED_FINDINGS", 200)
+    audit_chain.record(store, audit_chain.verify(store, lag=LAG, now=t), actor="test")
+    assert len(audit_view.integrity(store)["accepted"]) == 1
+    monkeypatch.setattr(audit_chain, "accepted_now", lambda *_a, **_k: {})  # e.g. no longer an admin
+    assert len(audit_view.integrity(store)["open_findings"]) == 3
+
+
+def test_only_an_admins_acceptance_counts_before_the_next_check(sealed) -> None:
+    store, _, _ = sealed
+    _admin_role(store)
+    for who, groups, fid in (("evil", ["nobody"], "f1"), ("ann@x", ["gaia-admins"], "f2")):
+        items.audit(store, actor=who, actor_type="user", entity_type="audit_finding", entity_id=fid,
+                    action="acknowledge", after={"groups": groups})  # fmt: skip
+    assert set(audit_chain.accepted_now(store)) == {"f2"}
+
+
 def test_hand_written_ack_by_non_admin_is_ignored_and_flagged(sealed) -> None:
     store, t, _ = sealed
     _admin_role(store)
