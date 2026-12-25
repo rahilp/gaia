@@ -434,6 +434,15 @@ def _result(s: dict[str, Any], *, asking: bool = False) -> None:
             ("Match nothing in another table", max(0, n - matched)),
         ]
     )
+    # a row without an ID is no record, so the counts above leave it out without a word (D-243)
+    for x in sources:
+        if gone := int(x.get("blank") or 0):
+            key = next((", ".join(k.key) for k in s["plan"].sources if k.asset == x["asset"]), "")
+            text(
+                f"<b>{_count(gone, 'row')}</b> of {int(x['rows']):,} in {e(ui._short(x['asset']))} "
+                f"{'has' if gone == 1 else 'have'} no {e(key or 'ID')}, so the matches leave "
+                f"{'it' if gone == 1 else 'them'} out. Under <b>Change the rules</b> you can choose another ID column."
+            )
     if s["open"] and not asking:
         one = s["open"] == 1
         text(

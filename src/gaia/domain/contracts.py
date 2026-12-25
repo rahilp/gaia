@@ -215,7 +215,7 @@ class ProposedRowFilter(BaseModel):
 
 
 class RowFiltersResponse(BaseModel):
-    """Output of ``row_filters.v1``: which source rows are in scope for a target."""
+    """Output of ``row_filters.v2``: which source rows are in scope for a target."""
 
     KEEP_VALID: ClassVar[str] = "filters"
     filters: list[ProposedRowFilter] = Field(default_factory=list)

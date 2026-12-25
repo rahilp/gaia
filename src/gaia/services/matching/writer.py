@@ -10,7 +10,7 @@ from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.matching import approval_problem
+from gaia.domain.matching import approval_problem, one_of
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -23,7 +23,7 @@ from gaia.services.matching.check import matcher
 from gaia.services.platform_writes import platform_write
 
 COLUMNS = {
-    "match_id": ("Match ID", "identifier", "The same for every record that is the same {thing}."),
+    "match_id": ("Match ID", "identifier", "The same for every record of the same {thing}."),
     "source_system": ("Source System", "category", "The system the record comes from."),
     "source_table": ("Source Table", "category", "The table the record is in."),
     "source_key": ("Source Key", "foreign_key", "The record's own key in its table. Join on it."),
@@ -124,7 +124,7 @@ def _describe(g: Gaia, row: Row, target: AssetRef) -> None:
                 "column_name": name,
                 "data_type": types.get(name),
                 "business_name": label,
-                "description": says.format(thing=row["name"]),
+                "description": says.format(thing=one_of(str(row["name"]))),
                 "semantic_type": kind,
                 "unit": None,
                 "pii": pii if name in ("source_key", "record_id") else "none",

@@ -15,8 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain.assets import AssetRef, TableProfile
+from gaia.domain.enums import Status
 from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
 from gaia.domain.scrub import scrub_error
+from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping.project import source_meanings
@@ -29,6 +31,7 @@ log = logging.getLogger(__name__)
 UNIQUE = 0.9  # distinct values are estimated, so "never repeats" is a little below 1
 SHARED = 0.5  # of the smaller table's values, for two columns to hold the same identifiers
 FEW = 20
+PAIRS = 8  # columns tried next to a part of a key, each one count
 MEASURE = re.compile(r"(array<)?(boolean|float|double|real)", re.I)
 # "free_text" isn't here: it is also what a model says when it can't tell
 NOT_KEYS = {"name", "address", "amount", "quantity", "percentage", "flag", "date", "timestamp"}
@@ -95,6 +98,57 @@ class Tables:
             return []
         have = {p.lower(): p for p, _ in leaves(self.schemas.columns(aid) or {})}
         return [have[k.lower()] for k in keys] if all(k.lower() in have for k in keys) else []
+
+    def _gaias_key(self, aid: str) -> list[str]:
+        """The primary key Gaia found and counted, which the catalog may not have yet. It can be the number a table
+        shares with others, so it says which rows are apart, not which column is the table's own."""
+        if not self.g.store.table_exists("gaia_table_keys"):
+            return []
+        for r in self.g.store.select(
+            "gaia_table_keys", {"asset_id": aid, "kind": "primary", "is_current": True}
+        ):
+            seen = items.loads(r.get("checks_json"), {})
+            whole = seen.get("blank_rows") == 0 and seen.get("repeated_rows") == 0
+            if whole and r["status"] != Status.REJECTED.value:
+                key = [str(c) for c in items.loads(r["columns_json"], [])]
+                have = {p for p, _ in leaves(self.schemas.columns(aid) or {})}
+                return key if have.issuperset(key) else []
+        return []
+
+    def whole_key(self, aid: str, first: MatchSource, linked: set[str]) -> list[str]:
+        """A key every row of a list has, for one that is blank in some rows (D-243): the declared key, one
+        column that never repeats, or two that together never do."""
+
+        def every(key: list[str]) -> bool:
+            got = _tell_apart(self.g, first.model_copy(update={"key": key}))
+            return got is not None and got[2] == 0 and got[1] == got[0]
+
+        tries = [
+            self.primary_key(aid),
+            self._gaias_key(aid),
+            *([c] for c in first.key),
+            self.own_key(aid, first.key, linked),
+        ]
+        for key in tries:
+            if key and every(key):
+                return key
+        prof = self.profile(aid)
+        filled = [
+            path
+            for path, kind in leaves(self.schemas.columns(aid) or {})
+            if not is_array(kind)
+            and not MEASURE.match(kind)
+            and not kind.lower().startswith(("date", "timestamp", "decimal"))
+            and self.kind(aid, path) not in NOT_KEYS
+            and prof is not None
+            and (p := prof.column(path)) is not None
+            and p.null_pct == 0
+        ]
+        for part in [c for c in first.key if c in filled]:
+            for other in [c for c in filled if c != part][:PAIRS]:
+                if every(pair := sorted([part, other], key=filled.index)):
+                    return pair
+        return []
 
     def own_key(self, aid: str, by: list[str], linked: set[str]) -> list[str]:
         """The columns that tell the rows of a table apart, by what is declared and what never repeats. A
@@ -286,7 +340,21 @@ def _sources(
         size = _tell_apart(g, first) if first else None
         if size is None:
             first = None  # it can't be a key
-        n, records = size or (0, 0)
+        n, records, blank = size or (0, 0, 0)
+        if first and lists and blank:
+            # the rows without a key would be left out, and a table built from the matches would miss them
+            said_key = ", ".join(first.key)
+            if whole := t.whole_key(aid, first, tied):
+                sources.append(first.model_copy(update={"key": whole}))
+                out.notes.append(
+                    f"{blank:,} of {n + blank:,} rows of {short(aid)} have no {said_key}, so Gaia tells its records "
+                    f"apart by {', '.join(whole)}"
+                )
+                continue
+            out.questions.append(
+                f"Which columns identify every row of {aid}? {blank:,} of its {n + blank:,} rows have a blank in "
+                f"{said_key}, and they would be left out."
+            )
         if (
             first
             and not lists
@@ -336,12 +404,13 @@ def _sources(
     out.plan = out.plan.model_copy(update={"sources": sources})
 
 
-def _tell_apart(g: Gaia, s: MatchSource) -> tuple[int, int] | None:
-    """(rows with a key, records)."""
+def _tell_apart(g: Gaia, s: MatchSource) -> tuple[int, int, int] | None:
+    """(rows with a key, records, rows without one)."""
     try:
         m = matcher(g, "count", MatchPlan(sources=[s], fields=[], rules=[]))
         r = g.engine.sql(m.count_sources(s))[0]
-        return int(r["n"] or 0) - int(r["blank"] or 0), int(r["records"] or 0)
+        blank = int(r["blank"] or 0)
+        return int(r["n"] or 0) - blank, int(r["records"] or 0), blank
     except NotMatchable:
         return None
 

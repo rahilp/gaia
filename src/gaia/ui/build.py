@@ -749,11 +749,10 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
                 vertical_alignment="center",
                 horizontal_alignment="distribute",
             ):
-                st.markdown(
-                    f'<div class="gaia-meta">{e(_sampled(checks))}</div>',
-                    unsafe_allow_html=True,
-                    width="content",
-                )
+                if said := _sampled(checks):  # an empty line would push the buttons to the right
+                    st.markdown(
+                        f'<div class="gaia-meta">{e(said)}</div>', unsafe_allow_html=True, width="content"
+                    )
                 ui._mapping_document(m, pid, name)
         err = (checks.get("reconciliation") or {}).get("error")
         if err:

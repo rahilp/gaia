@@ -351,12 +351,16 @@ def propose_precedence(
         col_v = sens.target(project, c.name).sensitive
         row = g.engine.sql(
             f"SELECT COUNT(*) AS shared, SUM(CASE WHEN nv > 1 THEN 1 ELSE 0 END) AS conflicts, "
+            f"SUM(CASE WHEN nv > 1 AND nt < 2 THEN 1 ELSE 0 END) AS spelled, "
             f"SUM(CASE WHEN nn > 0 AND nn < ns THEN 1 ELSE 0 END) AS gaps FROM ("
             f"SELECT {k}, COUNT(DISTINCT _sys) AS ns, COUNT(DISTINCT {col}) AS nv, "
+            f"COUNT(DISTINCT REPLACE(LOWER(CAST({col} AS STRING)), ' ', '')) AS nt, "
             f"COUNT(DISTINCT CASE WHEN {col} IS NOT NULL THEN _sys END) AS nn FROM ({u}) u "
             f"WHERE {k} IS NOT NULL GROUP BY {k} HAVING COUNT(DISTINCT _sys) > 1) x"
         )[0]
-        shared, conflicts, gaps = (int(row[x] or 0) for x in ("shared", "conflicts", "gaps"))
+        shared, conflicts, gaps, spelled = (
+            int(row[x] or 0) for x in ("shared", "conflicts", "gaps", "spelled")
+        )
         if not shared or not (conflicts or gaps):
             continue
         filled = {
@@ -387,7 +391,10 @@ def propose_precedence(
             shown = " | ".join(
                 f"{p['_sys']}: {'(empty)' if p['v'] is None else _mask(p['v'], col_v)}" for p in pairs
             )
-            ex.append({"k": _mask(kr["k"], key_v), "v": shown})
+            # a hidden value as a row of letters and nines says nothing
+            if all(p["v"] is None or _mask(p["v"], col_v) == str(p["v"]) for p in pairs):
+                k_v = _mask(kr["k"], key_v)
+                ex.append(f"for example {k_v}: {shown}" if k_v == str(kr["k"]) else f"for example {shown}")
         pid = f"{project.project_id}:{c.name.lower()}"
         cur = items.get_current(g.store, "map_precedence", pid)
         new = {
@@ -408,8 +415,9 @@ def propose_precedence(
                     f"{conflicts:,} of {shared:,} keys found in several systems have different {c.name} values"
                     if conflicts
                     else f"{shared:,} keys are found in several systems",
-                    *(f"for example {e['k']}: {e['v']}" for e in ex),
-                    *(f"{s} fills {c.name} on {n:,} rows" for s, n in filled.items()),
+                    *([f"{spelled:,} of them differ only in capitals or spaces"] if spelled else []),
+                    *ex,
+                    *(f"{n:,} rows of {s} have a {c.name}" for s, n in filled.items()),
                 ]
             ),
             "rationale": why + ".",
