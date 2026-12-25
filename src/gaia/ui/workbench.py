@@ -22,6 +22,7 @@ from gaia.ui.model import AppModel, question
 MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
 PAGE = 8
 PERSONAL = {"yes": "Personal data.", "likely": "Likely personal data.", "possible": "May be personal data."}
+PERSONAL_CHIP = {"yes": "Personal data", "likely": "Likely personal", "possible": "Maybe personal"}
 e = html.escape
 
 
@@ -91,9 +92,7 @@ def _personal(r: dict[str, Any]) -> str:
     pii = str(r.get("pii") or "none")
     if pii in ("", "none"):
         return ""
-    return (
-        f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(ui.PII_LABEL.get(pii, pii))}</span>'
-    )
+    return f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(PERSONAL_CHIP.get(pii, pii))}</span>'
 
 
 PERSONAL_ANSWER = {"Personal": "likely", "Not personal": "none"}

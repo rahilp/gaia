@@ -11,7 +11,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import ById, Row
 from gaia.adapters.databricks.sql import SqlRunner, plain_ident, quote_name, split_statements
 from gaia.domain.evidence import ARCHIVE_INFIX
 
@@ -219,6 +219,14 @@ class DeltaStateStore:
         sets = []
         for c, v in values.items():
             plain_ident(c)
+            if isinstance(v, ById):
+                whens = []
+                for k, x in v.values.items():
+                    pk, px = f"k{len(params)}", f"v{len(params) + 1}"
+                    params[pk], params[px] = _to_param(k), _to_param(x)
+                    whens.append(f"WHEN {self._cast(table, v.column, pk)} THEN {self._cast(table, c, px)}")
+                sets.append(f"{c} = CASE {plain_ident(v.column)} {' '.join(whens)} END")
+                continue
             p = f"v{len(params)}"
             params[p] = _to_param(v)
             sets.append(f"{c} = {self._cast(table, c, p)}")

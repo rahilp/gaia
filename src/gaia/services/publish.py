@@ -14,7 +14,7 @@ from gaia.domain.enums import ActorType, Status
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.platform_writes import platform_write
+from gaia.services.platform_writes import ManyWrites, platform_write, platform_writes_many
 
 log = logging.getLogger(__name__)
 
@@ -437,12 +437,120 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
         if not g.store.table_exists(t.table):
             continue  # that module isn't installed
         rows = g.store.select(t.table, {"is_current": True, "status": Status.APPROVED.value})
+        if item_type == "column_meaning":
+            rows = _publish_columns_together(g, rows, stats)
         batch = g.cfg.publish.batch_size
         for i in range(0, len(rows), batch):
             for r in rows[i : i + batch]:
                 _publish_one(g, item_type, fn, r, stats)
     withdraw_retired(g, stats)
     return stats
+
+
+COLUMNS_AT_ONCE = 25
+
+
+def _publish_columns_together(g: Gaia, rows: list[Row], stats: PublishStats) -> list[Row]:
+    """First comments, a table's columns at a time, on a store where each statement takes a second or more: one
+    by one took some 14 seconds a column (D-236). Returns the rows that need ``publish_column_meaning``: written
+    before, changed outside Gaia, on a column somebody else described, or the only one of its table."""
+    if items.transactional(g.store) or g.cfg.publish.write_tags:
+        return rows
+    rest: list[Row] = []
+    tables: dict[str, list[Row]] = {}
+    for r in rows:
+        tables.setdefault(str(r["asset_id"]), []).append(r)
+    for asset_id, mine in tables.items():
+        for i in range(0, len(mine), COLUMNS_AT_ONCE):
+            some = mine[i : i + COLUMNS_AT_ONCE]
+            try:
+                rest += _first_comments(g, AssetRef.parse(asset_id), some, stats)
+            except Exception as e:  # nothing is lost: each goes on its own, and says what is wrong with it
+                log.warning("columns of %s go one at a time: %s", asset_id, scrub_error(e, 300))
+                rest += some
+    return rest
+
+
+def _first_comments(g: Gaia, asset: AssetRef, rows: list[Row], stats: PublishStats) -> list[Row]:
+    if len(rows) < 2:
+        return rows
+    ids = [r["meaning_id"] for r in rows]
+    known = {
+        str(h["meaning_id"])
+        for h in g.store.select("gaia_column_meanings", {"meaning_id": ids})
+        if h.get("published_hash") or h["status"] == Status.PUBLISHED.value
+    } | {str(e["entity_id"]) for e in g.store.select("gaia_drift_events", {"entity_id": ids})}
+    live = g.publisher.get_column_comments(asset)
+    replace = g.cfg.publish.overwrite_existing_column_comments
+    rest: list[tuple[Row, str]] = []
+    ready: list[tuple[Row, str]] = []
+    for r in rows:
+        text = comment_text(g.cfg.publish.comment_template, r)
+        there = live.get(str(r["column_name"]).lower(), "").strip()
+        plain = str(r["meaning_id"]) not in known and (replace or not there or there == text)
+        (ready if plain else rest).append((r, text))
+    left = [r for r, _ in rest]
+    if len(ready) < 2:
+        return left + [r for r, _ in ready]
+    writes = [
+        ManyWrites(
+            entity_id=str(r["meaning_id"]),
+            target={
+                "object": f"{r['asset_id']}.{r['column_name']}",
+                "kind": "column_comment",
+                "version": r["version"],
+            },
+            before={"comment": live.get(str(r["column_name"]).lower())},
+            intended={"comment_sha256": text_hash(text)},
+        )
+        for r, text in ready
+    ]
+
+    def write() -> dict[int, BaseException]:
+        failed = g.publisher.set_column_comments(asset, {str(r["column_name"]): text for r, text in ready})
+        return {i: failed[c] for i, (r, _) in enumerate(ready) if (c := str(r["column_name"])) in failed}
+
+    failed = platform_writes_many(
+        g.store,
+        writes,
+        write,
+        actor=PUBLISHER,
+        entity_type="column_meaning",
+        op="set_column_comment",
+        done=lambda w: {**(w.intended or {}), "written": True},
+    )
+    for i, err in failed.items():
+        r = ready[i][0]
+        stats.failed += 1
+        stats.errors.append(f"{r['asset_id']}.{r['column_name']}: {scrub_error(err)}")
+        items.set_fields(
+            g.store,
+            "column_meaning",
+            r,
+            {"publish_error": scrub_error(err, 1000)},
+            actor=PUBLISHER,
+            action="publish_error",
+        )
+    landed = [x for i, x in enumerate(ready) if i not in failed]
+    if landed:
+        try:
+            stats.published += len(
+                items.set_status_many(
+                    g.store,
+                    "column_meaning",
+                    [(r, None) for r, _ in landed],
+                    Status.PUBLISHED,
+                    actor=PUBLISHER,
+                    actor_type=ActorType.SERVICE,
+                    extra={"published_at": items.now(), "publish_error": None},
+                    each={str(r["meaning_id"]): {"published_hash": text_hash(text)} for r, text in landed},
+                )
+            )
+        except Exception as e:  # the comments are there; the next run finds them and records it
+            log.exception("couldn't record what was published on %s", asset)
+            stats.failed += len(landed)
+            stats.errors.append(f"{asset}: {scrub_error(e)}")
+    return left
 
 
 def _publish_one(g: Gaia, item_type: str, fn: Any, row: Row, stats: PublishStats) -> None:

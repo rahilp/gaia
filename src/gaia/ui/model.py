@@ -599,6 +599,7 @@ class PublishTrigger:
         self._last = 0.0
         self._lock = threading.Lock()
         self._later: threading.Timer | None = None
+        self._starting = threading.Lock()  # one looks for a waiting run and starts one before the next looks
         self.runs: list[str | None] = []
 
     def __call__(self, item_type: str, row: Row) -> None:
@@ -638,15 +639,18 @@ class PublishTrigger:
                     self._later.start()
                 return
             self._last = time.monotonic()
-        if not self._waiting():
-            self._start(PUBLISH_JOB, item_type, rows[-1])
+        self._start_unless_waiting(item_type, rows[-1])
+
+    def _start_unless_waiting(self, item_type: str, row: Row) -> None:
+        with self._starting:
+            if not self._waiting():
+                self._start(PUBLISH_JOB, item_type, row)
 
     def _catch_up(self, item_type: str, row: Row) -> None:
         with self._lock:
             self._later, self._last = None, time.monotonic()
         try:
-            if not self._waiting():
-                self._start(PUBLISH_JOB, item_type, row)
+            self._start_unless_waiting(item_type, row)
         except Exception as e:  # the next approval or the job's schedule publishes them
             log.warning("couldn't start publishing: %s", scrub_error(e, 200))
 
@@ -657,8 +661,7 @@ class PublishTrigger:
             return
 
         def go() -> None:
-            if not self._waiting():
-                self._start(PUBLISH_JOB, item_type, row)
+            self._start_unless_waiting(item_type, row)
 
         if self.aside:
             snapshot.aside(lambda: self._quietly(go), "gaia-withdraw")

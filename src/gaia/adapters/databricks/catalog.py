@@ -22,6 +22,7 @@ from gaia.domain.assets import (
     TableSchema,
     is_pipeline_own,
 )
+from gaia.domain.scrub import scrub_error
 from gaia.readers.sql_mask import mask_sql_literals
 
 log = logging.getLogger(__name__)
@@ -324,12 +325,28 @@ class DatabricksPublisher:
             # views take column comments through COMMENT ON COLUMN
             self.runner.execute(f"COMMENT ON COLUMN {self._name(asset)}.{quote_name(column)} IS {lit}")
 
-    def get_column_comment(self, asset: AssetRef, column: str) -> str | None:
+    def set_column_comments(self, asset: AssetRef, texts: dict[str, str]) -> dict[str, Exception]:
+        if len(texts) > 1:
+            parts = ", ".join(f"{quote_name(c)} COMMENT {string_literal(t)}" for c, t in texts.items())
+            try:
+                self.runner.execute(f"ALTER TABLE {self._name(asset)} ALTER COLUMN {parts}")
+                return {}
+            except Exception as e:  # a view, an older runtime, or one column it refuses: each on its own
+                log.info("comments of %s go one at a time: %s", asset, scrub_error(e, 200))
+        failed: dict[str, Exception] = {}
+        for c, t in texts.items():
+            try:
+                self.set_column_comment(asset, c, t)
+            except Exception as e:
+                failed[c] = e
+        return failed
+
+    def get_column_comments(self, asset: AssetRef) -> dict[str, str]:
         cols, _ = describe_extended(self.runner, asset)
-        for c in cols:
-            if str(c["col_name"]).lower() == column.lower():
-                return c.get("comment") or None
-        return None
+        return {str(c["col_name"]).lower(): str(c["comment"]) for c in cols if c.get("comment")}
+
+    def get_column_comment(self, asset: AssetRef, column: str) -> str | None:
+        return self.get_column_comments(asset).get(column.lower())
 
     def set_table_comment(self, asset: AssetRef, text: str) -> None:
         self.runner.execute(f"COMMENT ON TABLE {self._name(asset)} IS {string_literal(text)}")

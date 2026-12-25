@@ -436,6 +436,9 @@ def test_the_app_may_read_corrected_tables_to_show_what_a_switch_changes() -> No
 
 def test_jobs_that_delete_or_change_something_run_once() -> None:
     """Serverless compute retries a failed task by itself unless this is set, also with max_retries 0 (D-235)."""
+    import yaml
+    from tests import conftest
+
     once = {"gaia-gov-apply", "gaia-pipe-deploy", "gaia-pipe-release", "gaia-pipe-act"}
     seen = set()
     for f in sorted((conftest.ROOT / "platforms/databricks").glob("*/databricks.yml")):

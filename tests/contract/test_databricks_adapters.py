@@ -552,3 +552,21 @@ def test_a_paused_account_says_so_when_a_job_is_started() -> None:
 
     with pytest.raises(JobsPaused, match="isn't starting new jobs"):
         DatabricksRuntime(SimpleNamespace(jobs=jobs)).trigger_job("gaia-dq-run")
+
+
+def test_column_comments_go_in_one_statement_and_one_by_one_where_databricks_refuses_that() -> None:
+    from gaia.adapters.databricks.catalog import DatabricksPublisher
+
+    asset = AssetRef.parse("c.s.t")
+    r = FakeRunner()
+    assert DatabricksPublisher(r).set_column_comments(asset, {"a": "One", "b": "It's two"}) == {}
+    ((sql, _),) = r.log
+    assert sql.startswith("ALTER TABLE `c`.`s`.`t` ALTER COLUMN `a` COMMENT ") and ", `b` COMMENT " in sql
+    r = FakeRunner(
+        [
+            (r", `b` COMMENT", RuntimeError("expects a table but c.s.t is a view")),
+            (r"`b`", RuntimeError("no")),
+        ]
+    )
+    failed = DatabricksPublisher(r).set_column_comments(asset, {"a": "One", "b": "Two"})
+    assert list(failed) == ["b"] and len(r.log) == 3
