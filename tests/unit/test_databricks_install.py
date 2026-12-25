@@ -432,3 +432,17 @@ def test_the_app_may_read_corrected_tables_to_show_what_a_switch_changes() -> No
     text = grant_script(cfg, "gaia-sp", app_principal="gaia-app")
     assert "GRANT USE SCHEMA, SELECT ON SCHEMA `gaia_demo`.`corrected` TO `gaia-app`;" in text
     assert "TO `gaia-app`" not in grant_script(cfg, "gaia-sp").split("-- 5b.")[1]
+
+
+def test_jobs_that_delete_or_change_something_run_once() -> None:
+    """Serverless compute retries a failed task by itself unless this is set, also with max_retries 0 (D-235)."""
+    once = {"gaia-gov-apply", "gaia-pipe-deploy", "gaia-pipe-release", "gaia-pipe-act"}
+    seen = set()
+    for f in sorted((conftest.ROOT / "platforms/databricks").glob("*/databricks.yml")):
+        for job in (yaml.safe_load(f.read_text()).get("resources", {}).get("jobs") or {}).values():
+            name = str(job["name"])
+            if name in once or name.endswith("-teardown") or name.startswith("gaia-demo-"):
+                seen.add(name)
+                for task in job["tasks"]:
+                    assert task["max_retries"] == 0 and task["disable_auto_optimization"] is True, name
+    assert seen >= once | {"gaia-demo-reset", "gaia-governance-teardown"}
