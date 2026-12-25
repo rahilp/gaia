@@ -103,7 +103,7 @@ class ReviewConfig(BaseModel):
     # anyone who may approve can undo it.
     auto_approve: bool = False
     # Off: an admin can do every step alone, both halves of a two-person approval too, and each one is flagged in
-    # the audit log. On: the same rules for admins as for everyone else (D-247).
+    # the audit log. On: the same rules for admins as for everyone else (D-255).
     two_people: bool = False
 
 

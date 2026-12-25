@@ -193,7 +193,7 @@ def agree_to_delete(g: Gaia, table: str, before: str, actor: str) -> None:
 
 
 def agreed(g: Gaia, table: str) -> str | None:
-    """The date up to which a person looked at this table's rows and agreed to delete them (D-246)."""
+    """The date up to which a person looked at this table's rows and agreed to delete them (D-254)."""
     rows = g.store.select(
         "gaia_audit_log", {"entity_type": "quarantine_table", "entity_id": table.lower(), "action": AGREED}
     )
@@ -240,7 +240,7 @@ def apply(g: Gaia, spec: PipelineSpec, update_id: str, env: str | None = None) -
     for t in quarantine_tables(g, spec, env):
         stmts = statements(t)
         # a materialized view is rebuilt from the source; a streaming table keeps rows until someone who has seen
-        # them agrees to delete them (D-246)
+        # them agrees to delete them (D-254)
         if t.streaming and (day := agreed(g, t.fq_name)):
             stmts.append(
                 f"DELETE FROM {quote_name(*t.fq_name.split('.'))} WHERE _gaia_quarantined_at < "

@@ -1,4 +1,4 @@
-"""The rows an approval leaves out, shown before it happens (D-246).
+"""The rows an approval leaves out, shown before it happens (D-254).
 
 Every button goes through ``screens._guard``: when what it does would leave rows out that this person hasn't seen, the
 model raises ``LookFirst`` with those rows instead of doing it, and this window shows them. Its own button does the

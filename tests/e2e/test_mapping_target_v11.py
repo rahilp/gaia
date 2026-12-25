@@ -186,7 +186,7 @@ def test_identity_key_is_created_then_loaded(tg):
 
 
 def test_the_rows_an_approval_leaves_out_are_shown_first(tg):
-    """D-246: a filter and the code each show the exact rows once, and never take part in approving many."""
+    """D-254: a filter and the code each show the exact rows once, and never take part in approving many."""
     from gaia.services import items
     from gaia.services.leftout import LookFirst
     from gaia.ui.model import AppModel

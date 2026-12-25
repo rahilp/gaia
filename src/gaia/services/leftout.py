@@ -1,4 +1,4 @@
-"""The rows a decision takes out, so that a person sees them before approving it (D-246).
+"""The rows a decision takes out, so that a person sees them before approving it (D-254).
 
 Every place where Gaia's work leaves rows out has one query here that returns exactly those rows: a row filter, a
 join that keeps only matches or one row per key, the generated code (rows without a key, repeats of a key, a blank

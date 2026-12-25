@@ -94,7 +94,7 @@ def grant(
 ) -> Row:
     """Add a role. Needs a reason; a role already held is refused, and so is a grant to the granting admin
     or a group they belong to: another admin (or the install file) has to give it (D-135). ``alone``: an admin
-    may give themselves one, and it's flagged (D-247)."""
+    may give themselves one, and it's flagged (D-255)."""
     who = actor if isinstance(actor, Actor) else Actor(name=str(actor))
     actor = who.name
     principal, scope = principal.strip(), (scope or "*").strip() or "*"
@@ -275,7 +275,7 @@ def reload_config_roles(
     for gr in grants:
         wanted.setdefault(_key(gr.principal, gr.role, gr.scope), gr)
     now = items.now()
-    # a role taken away in the app stays away, unless that would leave Gaia without an admin (D-247)
+    # a role taken away in the app stays away, unless that would leave Gaia without an admin (D-255)
     away = _taken_away(store) if any(_is_admin(r) for r in store.select("gaia_roles")) else set()
     added = [
         {

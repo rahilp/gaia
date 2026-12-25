@@ -115,7 +115,7 @@ def existing_schema(g: Gaia, plan: Plan) -> dict[str, Any]:
 
 def not_ours(g: Gaia, target: str) -> str | None:
     """Why a table can't be built under this name: one that Gaia didn't build is there, and building would replace
-    it with all its rows (D-246)."""
+    it with all its rows (D-254)."""
     if g.engine is None or not g.engine.table_exists(AssetRef.parse(target)):
         return None
     if any(

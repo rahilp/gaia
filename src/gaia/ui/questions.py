@@ -231,7 +231,7 @@ SHORT = {q.NO_VALUE: "No value", q.REAL_VALUE: "Real value"}
 
 def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
     """The questions about one column each, answered here like the others: when one of two columns is answered, the
-    other one stays in this box instead of moving to the drafts further down (D-248)."""
+    other one stays in this box instead of moving to the drafts further down (D-256)."""
     n = len(rows)
     label = "1 question about one column" if n == 1 else f"{n:,} questions about one column each"
     k = f"{key}_q_alone"

@@ -2,7 +2,7 @@
 
 Two-person controls (a business rule's statement and SQL; a breaking pipeline change's impact and code; a full
 refresh's owner and engineer) refuse the same person for both halves: a ``denied:*`` row with
-``separation_of_duties``. An admin may give both, flagged, unless ``review.two_people`` is on (D-247). Other self-approvals and admin overrides are allowed but flagged on their audit row
+``separation_of_duties``. An admin may give both, flagged, unless ``review.two_people`` is on (D-255). Other self-approvals and admin overrides are allowed but flagged on their audit row
 (``sod_exception``) and listed by ``exceptions``.
 """
 
@@ -69,7 +69,7 @@ def second_person(
     alone: bool = False,
 ) -> tuple[str, ...]:
     """Refuse ``actor`` if they gave (or were named as agreeing to) the first half. ``alone``: they may give both
-    (an admin, D-247). Returns what to flag on the approval."""
+    (an admin, D-255). Returns what to flag on the approval."""
     names = {str(n).lower() for n in first_by if n}
     if actor.name.lower() not in names:
         return ()

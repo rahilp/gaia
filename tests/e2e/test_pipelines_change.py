@@ -156,7 +156,7 @@ def test_full_refresh_is_audited_and_the_owner_approval_is_single_use(ch) -> Non
 
 def test_same_person_cannot_give_both_halves_of_a_refresh(ch, monkeypatch) -> None:
     g, _ = ch
-    monkeypatch.setattr(g.cfg.review, "two_people", True)  # off, an admin may give both (D-247)
+    monkeypatch.setattr(g.cfg.review, "two_people", True)  # off, an admin may give both (D-255)
     release.approve_full_refresh(g, PID, ["erp2_account_ch"], ADMIN, note="admin as owner")
     with pytest.raises(PermissionError):
         release.full_refresh(g, PID, ["erp2_account_ch"], ADMIN)

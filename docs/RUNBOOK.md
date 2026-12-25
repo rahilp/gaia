@@ -591,7 +591,7 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   tables. Quarantine tables: `pipelines.quarantine_retention_days` (default 30) of Delta history. Rows in a streaming
   quarantine stay until an engineer or admin looks at them and agrees to delete them (Pipelines → Checks → **Delete old
   failing rows**, audit action `approve:delete_quarantined`); the next governance run after a pipeline update deletes the
-  rows before the agreed date. Before D-246 Gaia deleted them by itself after the retention days.
+  rows before the agreed date. Before D-254 Gaia deleted them by itself after the retention days.
 - **Upgrade steps.**
   1. Run `gaia-core-setup` before deploying the new app: it adds migration 0011 and re-masks stored profiles.
      Until then the app hides sample values ("finish setup").

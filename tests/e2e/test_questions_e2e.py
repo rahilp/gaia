@@ -392,7 +392,7 @@ def test_questions_about_one_column_each_stay_in_the_box_until_answered(g, monke
     assert "Gaia has 3 questions for you" in _words(at)
     assert "3 questions about one column each" in _words(at)
     left = [b for b in at.button if b.label == "Approve" and "_q_" in b.key]
-    assert len(left) == 3  # D-248: each with its own buttons
+    assert len(left) == 3  # D-256: each with its own buttons
     left[0].click().run()
     assert not at.exception, at.exception
     assert len([b for b in at.button if b.label == "Approve" and "_q_" in b.key]) == 2

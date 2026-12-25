@@ -583,7 +583,7 @@ def test_mapping_and_pipelines_can_be_turned_on_in_one_save(app_env, monkeypatch
 
 
 def test_users_and_roles_changes_a_person_in_a_window(app_env) -> None:
-    """D-247: every person with their roles, and a window to change them."""
+    """D-255: every person with their roles, and a window to change them."""
     at = _settings_app(app_env, "roles")
     group = ENGINEER.groups[0]
     assert group in " ".join(str(x.value) for x in at.markdown)

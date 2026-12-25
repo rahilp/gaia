@@ -494,7 +494,7 @@ def dev_failed(art: dict[str, Any]) -> bool:
 
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
 def alone(g: Gaia, actor: Actor) -> bool:
-    """An admin may give both halves of an approval, flagged, unless this company wants two people (D-247)."""
+    """An admin may give both halves of an approval, flagged, unless this company wants two people (D-255)."""
     return not g.cfg.review.two_people and Role.ADMIN in ReviewService(g.store).global_roles(actor)
 
 

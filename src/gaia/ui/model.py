@@ -1289,7 +1289,7 @@ class AppModel:
         return Role.ADMIN in self.review.global_roles(self.actor)
 
     def alone(self) -> bool:
-        """An admin who may do every step alone, two-person approvals too: each one is flagged (D-247)."""
+        """An admin who may do every step alone, two-person approvals too: each one is flagged (D-255)."""
         return self.is_admin() and not self.g.cfg.review.two_people
 
     def _assigned(self, queue: list[Row]) -> dict[str, Any]:
@@ -1983,7 +1983,7 @@ class AppModel:
 
     def wrote(self, item_type: str, row: Row) -> bool:
         """What only someone else can approve now: this person's own new KPI formula (D-135), or the SQL of a
-        business rule whose words they approved (D-134). Nothing, for an admin who may give both (D-247)."""
+        business rule whose words they approved (D-134). Nothing, for an admin who may give both (D-255)."""
         if self.alone():
             return False
         if item_type == "business_rule":
@@ -2463,7 +2463,7 @@ class AppModel:
 
     def _look_first(self, asked: list[tuple[str, str, Row | None]], *, changing: bool = False) -> None:
         """Raise ``LookFirst`` with the rows these approvals leave out, unless this person has just agreed to
-        them in the window that shows them (D-246). Nothing left out today: there is nothing to show, and it goes on. ``changing``: the items are
+        them in the window that shows them (D-254). Nothing left out today: there is nothing to show, and it goes on. ``changing``: the items are
         approved already, so only a change of what is left out counts."""
         found: list[leftout.Seen] = []
         new: list[str] = []
@@ -2573,7 +2573,7 @@ class AppModel:
 
     def delete_set_aside(self, pid: str, before: str) -> int:
         """Agree to delete the failing rows this pipeline set aside before ``before`` (a date), once this person
-        has seen them. The pipeline's next check deletes them (D-246)."""
+        has seen them. The pipeline's next check deletes them (D-254)."""
         from gaia.services.pipelines import governance as pg
 
         if not self.can_run_jobs():
@@ -7265,7 +7265,7 @@ class AppModel:
 
     def users(self) -> dict[str, Any]:
         """Everyone who can do something in Gaia, a person or a group, with their roles and where each one comes
-        from; people in a group that holds roles are listed too, with what the group gives them (D-247)."""
+        from; people in a group that holds roles are listed too, with what the group gives them (D-255)."""
         if not self.can_audit():
             self._admin("users")
         held: dict[str, dict[str, Any]] = {}

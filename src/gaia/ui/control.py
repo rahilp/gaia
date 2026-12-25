@@ -702,7 +702,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 b.markdown(e("Left out" if r["status"] == "rejected" else says), unsafe_allow_html=True)
                 c.markdown(status_chip(r["status"]), unsafe_allow_html=True)
                 continue
-            # rows that are dropped are gone before anyone could see them, so Gaia doesn't offer it (D-246)
+            # rows that are dropped are gone before anyone could see them, so Gaia doesn't offer it (D-254)
             actions = [x for x in ui.PIPE_ACTION if x != "drop" or r["action"] == "drop"]
             b.selectbox(
                 f"If this fails: {name}",

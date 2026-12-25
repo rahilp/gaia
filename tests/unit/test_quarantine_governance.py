@@ -132,7 +132,7 @@ def test_old_failing_rows_stay_until_a_person_deletes_them(store) -> None:
     g.cfg.adapter = "databricks"
     out = governance.apply(g, _spec(stream=True), "u1")
     assert all(o.startswith("ok:") for o in out)
-    assert not any(q.startswith("DELETE") for q in ran)  # D-246: nobody has seen those rows yet
+    assert not any(q.startswith("DELETE") for q in ran)  # D-254: nobody has seen those rows yet
     assert store.select("gaia_audit_log", {"action": "quarantine_governance"})
 
 

@@ -463,7 +463,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
     unanswered = False
-    problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-249)
+    problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-257)
     if asks_if_personal(t, r):
         pii = personal_answer(r, f"{key}_pii_{t}_{iid}_{r['version']}")
         unanswered = pii is None

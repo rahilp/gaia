@@ -314,7 +314,7 @@ def test_exact_copies_are_dropped_and_rows_that_differ_are_left(world) -> None:
     (d,) = drafts(m, rid)
     assert (d["kind"], d["before_failed"], d["after_failed"]) == ("drop_copies", 2, 1)
     assert "nothing in the table shows which one is right" in why(m, rid)
-    with pytest.raises(LookFirst) as look:  # D-246: a person sees the row that goes before it goes
+    with pytest.raises(LookFirst) as look:  # D-254: a person sees the row that goes before it goes
         approve(m, rid)
     (part,) = look.value.parts
     assert part.total == 1 and part.rows and len(part.rows) == 1 and not look.value.deletes

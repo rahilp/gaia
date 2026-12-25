@@ -2370,7 +2370,7 @@ def _decide(
         from gaia.services.quality import correct
 
         unanswered = correct.approval_problem(m.g, row) is not None  # the page says what to choose first
-    # a key the data breaks can't be approved: the page says why, and the button is off (D-249)
+    # a key the data breaks can't be approved: the page says why, and the button is off (D-257)
     blocked = key_problem({**row, **(inline or {})}) if item_type == "table_key" else None
     if asks_if_personal(item_type, row):
         pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
@@ -3612,7 +3612,7 @@ def _approve_many(
 
 
 def _forget_undo() -> None:
-    """Something newer was decided: an earlier list's line about the one before would mislead (D-249)."""
+    """Something newer was decided: an earlier list's line about the one before would mislead (D-257)."""
     for k in [str(k) for k in st.session_state if str(k).endswith("_undo")]:
         if isinstance(st.session_state[k], dict):
             del st.session_state[k]

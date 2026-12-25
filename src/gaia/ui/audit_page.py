@@ -592,7 +592,7 @@ def _open_one(m: AppModel, key: str, rows: list[Row]) -> None:
 
 # Is the log intact? -----------------------------------------------------------------------------------------
 def _people(m: AppModel) -> None:
-    """Everyone with a role, to read (D-249). An admin changes them in Settings."""
+    """Everyone with a role, to read (D-257). An admin changes them in Settings."""
     from gaia.ui import settings_page as sp
 
     held = m.users()["people"]

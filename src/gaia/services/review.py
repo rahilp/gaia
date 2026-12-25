@@ -99,7 +99,7 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and float(row.get("confidence") or 0) >= min_confidence
         and not asks_if_personal(item_type, row)
         and not (item_type == "dq_rule" and could_not_run(row))
-        and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-246)
+        and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
     )
 
 
@@ -223,7 +223,7 @@ class ReviewService:
         self.bulk_min_confidence = bulk_min_confidence
         self.on_approved = on_approved
         self.domains = domains or (lambda: [])
-        # ``review.two_people`` (D-247). Not given: the strict rules, for admins too
+        # ``review.two_people`` (D-255). Not given: the strict rules, for admins too
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
@@ -264,7 +264,7 @@ class ReviewService:
 
     def alone(self, roles: set[Role]) -> bool:
         """Whether someone with ``roles`` may do every step alone, with each one flagged: an admin, unless this
-        company wants two people (D-247)."""
+        company wants two people (D-255)."""
         return Role.ADMIN in roles and not self.two_people()
 
     def _roles_ok(self, actor: Actor, row: Row, item_type: str, action: str) -> tuple[bool, str, set[Role]]:

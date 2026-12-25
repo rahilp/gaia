@@ -151,7 +151,7 @@ def test_access_changes_are_put_in_front_of_who_can_approve_them(core) -> None:
     assert n and asked(Actor(name="sam@crunchyfit.example", groups=["data-security"])) == [
         f"Review {n} access changes"
     ]
-    assert asked(admin) == [f"Review {n} access changes"] and asked(ENGINEER) == []  # D-247
+    assert asked(admin) == [f"Review {n} access changes"] and asked(ENGINEER) == []  # D-255
     core.cfg.review.two_people = True
     assert asked(admin) == []
 
