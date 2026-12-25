@@ -270,7 +270,8 @@ def test_a_rule_that_counts_blank_as_empty_takes_blank_keys_out_one_by_one(ug):
     for r in g.store.select(
         "gaia_dq_rules", {"asset_id": "gaia_demo.curated.erp_customer_t", "is_current": True}
     ):
-        rs.approve("dq_rule", r["rule_id"], ADMIN)
+        if r["rule_id"].endswith("customer_no_filled"):  # not the ones Mapping proposed for its table
+            rs.approve("dq_rule", r["rule_id"], ADMIN)
     assert not draft(g, list(PROJECTS)).waiting
     one = _files(g)["transformations/staging/stg_erp_customer_t.sql"]
     assert (
