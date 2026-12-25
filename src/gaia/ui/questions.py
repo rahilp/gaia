@@ -203,7 +203,14 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
             if line.startswith(first):  # the link between the tables spoke against it (D-221)
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
         if lacks := _lacks(r, seen):
-            guess += f'<span class="txt">This guess {e(lacks)}. Choose <b class="in">Answer</b> to write it.</span>'
+            open_ = codes_unsaid(seen, str(r.get("description") or ""))
+            maybe = "; ".join(f"{c} = {w}" for c, w in q.code_guesses(r).items() if c in open_)
+            guess += (
+                f'<span class="txt">From the letters alone, Gaia would say {e(maybe)}. Choose '
+                '<b class="in">Answer</b> to correct and approve it.</span>'
+                if maybe
+                else f'<span class="txt">This guess {e(lacks)}. Choose <b class="in">Answer</b> to write it.</span>'
+            )
         if own and not alone:
             guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
     if f.cause == q.BLANK:
@@ -468,11 +475,21 @@ def _edit(
                 "Unit (leave empty if it has none)", typed.get("unit", old["unit"]), key=f"{rk}_un_{v}"
             )
         new = {x: str(y).strip() for x, y in new.items()}
+        maybe = {c: w for c, w in q.code_guesses(r).items() if c in codes}
+        if maybe:
+            st.markdown(
+                '<div class="gaia-meta">Gaia filled in what the codes may mean, from their letters alone. '
+                "Correct them, or empty the ones you don’t know.</div>",
+                unsafe_allow_html=True,
+            )
         means = [
             (
                 c,
                 st.text_input(
-                    f"What does {c} mean?", typed.get(c, ""), key=f"{rk}_code_{c}_{v}", max_chars=120
+                    f"What does {c} mean?",
+                    typed.get(c, maybe.get(c, "")),
+                    key=f"{rk}_code_{c}_{v}",
+                    max_chars=120,
                 ).strip(),
             )
             for c in codes

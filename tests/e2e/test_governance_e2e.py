@@ -137,6 +137,20 @@ def test_nothing_is_approved_that_gaia_could_not_carry_out(g) -> None:
     assert json.loads(again["params_json"])["function"].startswith("gaia_demo.crm.gaia_mask_")
 
 
+def test_the_first_step_comes_with_a_recommendation(g) -> None:
+    """D-268: an admin changes or saves what Gaia suggests; nothing is set by itself."""
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    g.store.insert("gaia_roles", [{"principal": "data-admins", "role": "admin", "scope_pattern": "*"}])
+    g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "", []
+    g.cfg.privacy.data_viewer_group = ""
+    ours = m.suggest_protection()
+    assert ours == {"schema": "gaia_demo.governance", "exists": False, "groups": ours["groups"]}
+    assert ours["groups"] and all("@" not in x for x in ours["groups"])  # groups only, never one person
+    assert g.cfg.governance.policy_schema == "" and not g.cfg.governance.clear_groups
+    g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "gaia_demo.crm", ["member-care"]
+    assert m.suggest_protection() == {"schema": "", "exists": True, "groups": []}
+
+
 def test_two_people_when_the_company_asks_for_it(g) -> None:
     g.cfg.review.two_people = True
     job_scan(g)

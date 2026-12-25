@@ -219,6 +219,38 @@ def _from_file() -> None:
             ui._issues([i.message for i in chk.errors])
 
 
+def _suggested(m: AppModel) -> None:
+    """A start to correct instead of an empty form: the things Gaia found in several tables (D-268)."""
+    found = m.suggest_targets()
+    if not found:
+        return
+
+    def use(x: dict[str, Any]) -> None:
+        taken = [str(p["name"]) for p in m.mapping_projects()]
+        st.session_state.update(
+            np_name=ui._free_name(x["name"], taken),
+            np_target=x["target"],
+            np_desc=x["one"],
+            np_goal=x["for"],
+            np_sources=x["sources"],
+        )
+
+    with st.container(key="panel_np_suggest"):
+        title("Start from a suggestion")
+        text(
+            "Gaia found these in more than one of your tables. Pick one to fill in the form, then change what you like."
+        )
+        row = st.container(horizontal=True, key="np_suggest_row")
+        for i, x in enumerate(found):
+            row.button(
+                f"{x['name']}, from {len(x['sources'])} tables",
+                key=f"np_suggest_{i}",
+                on_click=use,
+                args=(x,),
+                help=", ".join(ui._short(s) for s in x["sources"]),
+            )
+
+
 def _target_form(m: AppModel, *, editing: bool) -> None:
     from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, tidy, unfinished, yaml_from_rows
 
@@ -234,6 +266,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         ss["np_grid"] += 1
     # before the fields are drawn: a drawn field can't be filled in
     desk.take(m, "draft_target", _take_draft)
+    if not editing and not any(ss.get(k) for k in ("np_name", "np_target", "np_sources")):
+        _suggested(m)
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_np_need"):
         title("The table you need")

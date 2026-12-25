@@ -177,6 +177,18 @@ _DESC = {
 }
 
 
+# what a model would guess from the letters
+_CODES = {
+    "A": "Active",
+    "C": "Cancelled",
+    "F": "Frozen",
+    "I": "Inactive",
+    "P": "Pending",
+    "R": "Retail",
+    "W": "Wholesale",
+}
+
+
 def _stat_evidence(col: dict[str, Any], stype: str) -> str:
     stats = col.get("stats", {})
     if stype in ("date", "timestamp") and stats.get("min"):
@@ -277,6 +289,11 @@ def column_meanings(ctx: dict[str, Any]) -> dict[str, Any]:
                 else [*evidence, f"type {col.get('data_type')}"],
                 "alternatives": alternatives,
                 "question_for_owner": question,
+                "code_guesses": [
+                    {"value": str(v["value"]), "meaning": _CODES[str(v["value"])]}
+                    for v in col.get("top_values", [])
+                    if stype in ("code", "category") and str(v["value"]) in _CODES
+                ],
             }
         )
     return {

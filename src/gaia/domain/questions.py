@@ -135,6 +135,28 @@ def parts(row: Mapping[str, Any]) -> list[Part]:
     return out[::-1]
 
 
+CODES = "Gaia\u2019s guess at the codes, from their letters alone: "
+MOST_CODES = 12
+
+
+def code_note(guesses: Iterable[tuple[str, str]]) -> str:
+    """One evidence line with what each code may stand for, so a person corrects a guess instead of starting from an
+    empty box (D-268). "" when there is none."""
+    kept = {
+        v.strip(): " ".join(says.replace(";", ",").split())[:60]
+        for v, says in guesses
+        if re.fullmatch(r"(?=.*[A-Za-z])[A-Za-z0-9_-]{1,4}", v.strip()) and says.strip()
+    }
+    return CODES + "; ".join(f"{v} = {says}" for v, says in list(kept.items())[:MOST_CODES]) if kept else ""
+
+
+def code_guesses(row: Mapping[str, Any]) -> dict[str, str]:
+    """What ``code_note`` put on this row: code -> what it may mean."""
+    line = next((x for x in _evidence(row) if x.startswith(CODES)), "")
+    pairs = (x.partition(" = ") for x in line.removeprefix(CODES).split("; ") if line)
+    return {v: says for v, _, says in pairs if says}
+
+
 def _evidence(row: Mapping[str, Any]) -> list[str]:
     v = row.get("evidence_json")
     try:

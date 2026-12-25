@@ -640,11 +640,11 @@ class GaiaConfig(BaseModel):
         froms = {str(s).split(".")[0].lower() for s in sources}
         if not (self.publish.beside_sources and schema and len(froms) == 1) or own.lower() in froms:
             return place
-        if own.lower() not in self._read_from():
+        if own.lower() not in self.catalogs_read():
             return place
         return f"{froms.pop()}.{schema}"
 
-    def _read_from(self) -> list[str]:
+    def catalogs_read(self) -> list[str]:
         """The catalogs named in the scope. A pattern such as * names none."""
         cats = (p.split(".")[0].lower() for p in self.scope.include)
         return list(dict.fromkeys(c for c in cats if c and not set(c) & set("*?[")))
@@ -653,7 +653,7 @@ class GaiaConfig(BaseModel):
         """Every schema that things with this setting can go to, the setting's own first."""
         return list(
             dict.fromkeys(
-                [place, *(self.home(place, [f"{c}.x.y"]) for c in self._read_from())] if place else []
+                [place, *(self.home(place, [f"{c}.x.y"]) for c in self.catalogs_read())] if place else []
             )
         )
 
@@ -669,7 +669,9 @@ class GaiaConfig(BaseModel):
     def prod_schemas(self) -> list[str]:
         """Every schema that production tables can go to."""
         prod = self.pipelines.prod_schema
-        return list(dict.fromkeys([prod, *map(self.pipeline_prod_schema, self._read_from())] if prod else []))
+        return list(
+            dict.fromkeys([prod, *map(self.pipeline_prod_schema, self.catalogs_read())] if prod else [])
+        )
 
     def pipeline_dev_schema(self, built_in: str = "") -> str:
         """The schema a pipeline's dev tables go to. Mapping builds its approved tables in ``built_in``, and a

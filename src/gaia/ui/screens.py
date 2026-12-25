@@ -3806,13 +3806,13 @@ def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     }
 
 
-def _said_on_the_step_before(m: AppModel, module: str, idx: int) -> None:
+def _said_on_the_step_before(module: str, idx: int) -> None:
     """The last decision on a step makes the page open the next one, which said nothing about it and had no Undo
     (D-265). ``idx``: the step that is open now."""
     for k, v in list(st.session_state.items()):
         at = v.get("at") if str(k).endswith("_undo") and isinstance(v, dict) else None
         if at and at[0] == module and at[1] != idx:
-            _undo_strip(m, str(k).removesuffix("_undo"))
+            _undo_strip(_model(), str(k).removesuffix("_undo"))
 
 
 def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> None:
@@ -4275,7 +4275,7 @@ def _wizard(
     step = steps[idx]
     st.session_state["_step_at"] = (module, idx)
     if key not in st.session_state:
-        _said_on_the_step_before(_model(), module, idx)
+        _said_on_the_step_before(module, idx)
     _crumb(step.title)
     if idx > 0 and moves:
         (right or st).button("Back", key=f"{key}_back", on_click=go, args=(idx - 1,), type="tertiary")

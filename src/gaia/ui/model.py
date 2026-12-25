@@ -988,6 +988,8 @@ READ_ACTIONS = frozenset(
         "alone",
         "can_approve_access",
         "access_changes_need",
+        "suggest_targets",
+        "suggest_protection",
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
@@ -1148,6 +1150,8 @@ READ_ACTIONS = frozenset(
         "waiting",
     }
 )
+# what customers usually call the schema their masks live in
+PROTECTION_SCHEMAS = ("governance", "policies", "policy", "masking", "masks", "security")
 SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
@@ -4633,6 +4637,47 @@ class AppModel:
                 return str(row["name"]), table
         return None
 
+    def suggest_targets(self, most: int = 3) -> list[dict[str, Any]]:
+        """Tables Gaia could build that nobody described yet: one for each thing it found in several tables (D-268).
+        ``name``, ``target``, ``one`` row, what it is ``for`` and its ``sources`` fill the form of a new project."""
+        from gaia.domain.matching import one_of
+        from gaia.services.matching import sets
+
+        if not sets.installed(self.g):
+            return []
+        opts = {
+            str(a["asset_id"]).lower(): str(a["asset_id"])
+            for a in self.g.store.select("gaia_assets", {"in_scope": True})
+        }
+        have = {
+            t.strip("'\"").rsplit(".", 1)[-1].lower()
+            for p in self.mapping_projects()
+            for t in re.findall(r"^target:\s*(\S+)", str(p.get("target_model_yaml") or ""), re.MULTILINE)
+        }
+        out = []
+        for row in sets.current(self.g):
+            plan = sets.plan_of(row)
+            found = [opts[s.asset.lower()] for s in plan.sources if s.asset.lower() in opts]
+            one = one_of(str(row["name"]))
+            target = re.sub(r"[^a-z0-9]+", "_", one.lower()).strip("_")
+            if row["status"] == "rejected" or len(found) < 2 or not target or target in have:
+                continue
+            table = str(row.get("target_object") or "").lower()
+            if row.get("written_at") and table in opts and opts[table] not in found:
+                found.append(opts[table])  # which records are the same is known already
+            name, held = str(row["name"]), sorted({s.system for s in plan.sources})
+            systems = held[0] if len(held) == 1 else f"{', '.join(held[:-1])} and {held[-1]}"
+            out.append(
+                {
+                    "name": name[:1].upper() + name[1:],
+                    "target": target,
+                    "one": f"One {one}",
+                    "for": f"Every {one} once, from {systems}.",
+                    "sources": found,
+                }
+            )
+        return out[:most]
+
     def said_place(self, place: str | None, sources: Sequence[str]) -> str | None:
         """What a project keeps of its place: nothing when it is the setting's anyway."""
         usual = self.g.cfg.mapping.target_schema
@@ -5721,6 +5766,34 @@ class AppModel:
     # -- Governance (D-170): who may see data ---------------------------------------------------------
     def can_approve_access(self, asset: str | None = None) -> bool:
         return bool(self.roles(asset) & {Role.SECURITY, Role.ADMIN})
+
+    def suggest_protection(self) -> dict[str, Any]:
+        """What Gaia would choose where Governance isn't set up yet, for an admin to change or save (D-268):
+        ``schema`` for the mask functions ("" when one is set), whether it exists, and the ``groups`` that see real
+        values: the ones that decide on access, else the admins, so nobody new gets to see them."""
+        cfg, out = self.g.cfg, {"schema": "", "exists": True, "groups": []}
+        if not cfg.governance.policy_schema:
+            try:
+                known = self.options("schemas")
+            except Exception:  # can't be listed: a name can still be suggested
+                known = []
+            reads = cfg.catalogs_read() or list(dict.fromkeys(x.split(".")[0] for x in known))
+            home = cfg.mapping.target_schema.split(".")[0]
+            cat = home if home in reads else next(iter(reads), home)
+            if cat:
+                fits = [x for x in known if x.lower() in {f"{cat}.{w}".lower() for w in PROTECTION_SCHEMAS}]
+                out["schema"] = fits[0] if fits else f"{cat}.governance"
+                out["exists"] = bool(fits)
+        if not self._clear_groups():
+            held = self.g.store.select("gaia_roles", {"role": ["security", "admin"]})
+            by = {
+                role: sorted(
+                    {str(r["principal"]) for r in held if r["role"] == role and is_group(r["principal"])}
+                )
+                for role in ("security", "admin")
+            }
+            out["groups"] = by["security"] or by["admin"]
+        return out
 
     def access_changes_need(self) -> str | None:
         """What has to be chosen before any waiting access change can be carried out, None when nothing is missing

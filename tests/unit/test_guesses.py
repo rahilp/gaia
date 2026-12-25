@@ -88,7 +88,7 @@ def _row(store: Any, packet: ContextPacket, **kw: Any) -> dict[str, Any]:
         semantic_type="amount", confidence=kw.pop("confidence", 0.95), pii="none", evidence=["e", "f"], **kw,
     )  # fmt: skip
     g = dataclasses.replace(gaia(store), llm_backend=type("B", (), {"name": "fake"})())
-    return _proposal_row(g, packet, p.column_name, "bigint", p, "column_meanings.v3", "o@x", {})
+    return _proposal_row(g, packet, p.column_name, "bigint", p, "column_meanings.v4", "o@x", {})
 
 
 def test_an_unclear_name_with_nothing_behind_it_is_a_question(store: Any) -> None:
@@ -232,3 +232,23 @@ def test_approve_all_leaves_out_what_the_second_model_was_not_sure_of() -> None:
 
     said = lambda v: _doubted({"second_opinion": {"verdict": v}})  # noqa: E731
     assert said("unsure") and said("disagree") and not said("agree") and not _doubted({})
+
+
+def test_codes_come_with_a_guess_to_correct_and_never_in_the_description(store: Any) -> None:
+    from gaia.domain.questions import CODES, code_guesses, code_note
+
+    kw = {"question_for_owner": "What do R and W mean?", "description": "The kind of customer."}
+    guesses = [{"value": "R", "meaning": "Retail; shop"}, {"value": "W", "meaning": "Wholesale"}]
+    row = _row(
+        store, _packet("customer_kind"), code_guesses=[*guesses, {"value": "7", "meaning": "Gold"}], **kw
+    )
+    assert code_guesses(row) == {"R": "Retail, shop", "W": "Wholesale"}  # numbers are never guessed
+    assert row["description"] == "The kind of customer." and row["status"] == "needs_owner"
+    assert code_guesses(_row(store, _packet("customer_kind"), **kw)) == {} and code_note([]) == ""
+    hidden = ColumnMeaningProposal(
+        column_name="customer_kind", business_name="Kind", description="d", semantic_type="code",
+        confidence=0.6, pii="likely", evidence=["e", "f"], code_guesses=guesses,
+    )  # fmt: skip
+    g = dataclasses.replace(gaia(store), llm_backend=type("B", (), {"name": "fake"})())
+    kept = _proposal_row(g, _packet("customer_kind"), "customer_kind", "string", hidden, "t", "o@x", {})
+    assert CODES not in str(kept["evidence_json"])
