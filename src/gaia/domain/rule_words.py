@@ -56,10 +56,16 @@ def _either(xs: list[str]) -> str:
     return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} or {xs[-1]}"
 
 
+_ENDING = re.compile(r"\^([^()|]+)\((?:\?:)?([^()|]+)\)\?\$")  # one part at the end that may be missing
+
+
 def pattern_words(regex: str) -> str | None:
     """``^[A-Z]{2}-[0-9]{4}$`` -> ``2 capital letters, then “-”, then 4 digits``. None when it has no plain form."""
     if not (regex.startswith("^") and regex.endswith("$")):
         return None
+    if tail := _ENDING.fullmatch(regex):  # 12345 or 12345-6789
+        first, more = pattern_words(f"^{tail[1]}$"), pattern_words(f"^{tail[2]}$")
+        return f"{first}, sometimes followed by {more}" if first and more else None
     body, at, literal = regex[1:-1], 0, ""
     parts: list[str] = []
     while at < len(body):

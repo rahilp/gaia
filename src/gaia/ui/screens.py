@@ -2645,8 +2645,29 @@ def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
         _history(d)
 
 
+def _all_new(diff: str) -> list[tuple[str, str]]:
+    """The files of a first version, as plain code: with nothing to compare, plus signs only get in the way."""
+    files: list[tuple[str, list[str]]] = []
+    for line in diff.splitlines():
+        if line.startswith(("--- a/", "@@ -0,0 ")):
+            continue
+        if line.startswith("+++ b/"):
+            files.append((line[6:].strip(), []))
+        elif files and line.startswith("+"):
+            files[-1][1].append(line[1:])
+        else:
+            return []
+    return [(name, "\n".join(body)) for name, body in files]
+
+
 def _diff_view(diff: str) -> None:
-    if diff:
+    if new := _all_new(diff):
+        st.caption("This is the first version, so all of it is new.")
+        with st.container(height=440, border=False):
+            for name, body in new:
+                st.markdown(f"`{name}`")
+                st.code(body, language=_code_language(name))
+    elif diff:
         with st.container(height=440, border=False):
             st.code(diff, language="diff")
     else:

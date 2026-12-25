@@ -1084,6 +1084,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "code_lists_waiting",
         "mapping_choices_waiting",
         "mapping_waiting_elsewhere",
         "table_scores",
@@ -5377,7 +5378,7 @@ class AppModel:
                 )
         return n
 
-    def _code_lists_waiting(self, project: str) -> int:
+    def code_lists_waiting(self, project: str) -> int:
         """The code lists of this project's own tables, as its review step lists them (D-260)."""
         sources = _loads(self.project(project).get("sources_json"), []) or []
         where = {"is_current": True, "status": ["proposed", "needs_owner"]}
@@ -5396,7 +5397,7 @@ class AppModel:
             for r in self.g.store.select(
                 ITEM_TYPES[t].table, {"is_current": True, "status": ["proposed", "needs_owner"]}
             )
-        ) + sum(self._code_lists_waiting(p) for p in ids)
+        ) + sum(self.code_lists_waiting(p) for p in ids)
 
     def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
@@ -5433,7 +5434,7 @@ class AppModel:
                     "scope",
                     "Choose tables",
                     assets > 0 or bool(self.g.cfg.scope.include),
-                    f"{_n(assets, 'table')} chosen"
+                    f"Gaia reads {_n(assets, 'table')}"
                     if assets or not self.g.cfg.scope.include
                     else "Chosen, not read yet",
                 ),
@@ -5526,7 +5527,7 @@ class AppModel:
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
             waiting += (
-                self._code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
+                self.code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
             )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             old = bool(project) and self.code_behind(str(project))
@@ -5573,7 +5574,9 @@ class AppModel:
             art = self.item_counts("pipeline_artifact")
             exp = self.item_counts("pipeline_expectation")
             waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
-            sources = self.item_counts("pipeline_source")["waiting"]
+            open_ = {"is_current": True, "status": ["proposed", "needs_owner"]}
+            unsure = s.select("gaia_pipeline_sources", open_) if pls else []
+            sources, where = len(unsure), len({r["pipeline_id"] for r in unsure})
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
@@ -5608,7 +5611,12 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    (f"{_n(sources, 'source')} to confirm" if sources else _n(len(pls), "pipeline"))
+                    (
+                        f"{_n(sources, 'source')} to confirm"
+                        + (f" in {where} pipelines" if where > 1 else "")
+                        if sources
+                        else _n(len(pls), "pipeline")
+                    )
                     if pls
                     else not_yet("gaia-pipe-draft"),
                 ),

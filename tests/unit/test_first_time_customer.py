@@ -20,3 +20,17 @@ def test_one_code_left_out_is_named_in_the_singular() -> None:
 def test_a_guess_that_answers_has_nothing_to_add() -> None:
     r = _row(description="Sales channel: R = retail, W = web, X = export orders.")
     assert qs._lacks(r, "R, W, X") == ""
+
+
+def test_a_first_version_is_shown_as_plain_code():
+    from gaia.services.pipelines.draft import diff
+    from gaia.ui.screens import _all_new
+
+    new = {"transformations/a.sql": "-- v1\nSELECT 1\n-- end\n", "databricks.yml": "# v1\nname: x\n"}
+    assert _all_new(diff({}, new)) == [
+        ("transformations/a.sql", "SELECT 1\n-- end"),
+        ("databricks.yml", "name: x"),
+    ]
+    old = {**new, "databricks.yml": "# v1\nname: y\n"}
+    assert _all_new(diff(old, {**new, "b.sql": "-- v1\nSELECT 2\n"})) == []
+    assert _all_new("") == []
