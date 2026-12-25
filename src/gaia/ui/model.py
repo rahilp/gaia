@@ -988,6 +988,7 @@ READ_ACTIONS = frozenset(
         "alone",
         "can_approve_access",
         "access_changes_need",
+        "suggest_targets",
         "suggest_protection",
         "controls_to_approve",
         "not_in_databricks",
@@ -4635,6 +4636,47 @@ class AppModel:
             if len(picked & {s.asset.lower() for s in sets.plan_of(row).sources}) > 1:
                 return str(row["name"]), table
         return None
+
+    def suggest_targets(self, most: int = 3) -> list[dict[str, Any]]:
+        """Tables Gaia could build that nobody described yet: one for each thing it found in several tables (D-268).
+        ``name``, ``target``, ``one`` row, what it is ``for`` and its ``sources`` fill the form of a new project."""
+        from gaia.domain.matching import one_of
+        from gaia.services.matching import sets
+
+        if not sets.installed(self.g):
+            return []
+        opts = {
+            str(a["asset_id"]).lower(): str(a["asset_id"])
+            for a in self.g.store.select("gaia_assets", {"in_scope": True})
+        }
+        have = {
+            t.strip("'\"").rsplit(".", 1)[-1].lower()
+            for p in self.mapping_projects()
+            for t in re.findall(r"^target:\s*(\S+)", str(p.get("target_model_yaml") or ""), re.MULTILINE)
+        }
+        out = []
+        for row in sets.current(self.g):
+            plan = sets.plan_of(row)
+            found = [opts[s.asset.lower()] for s in plan.sources if s.asset.lower() in opts]
+            one = one_of(str(row["name"]))
+            target = re.sub(r"[^a-z0-9]+", "_", one.lower()).strip("_")
+            if row["status"] == "rejected" or len(found) < 2 or not target or target in have:
+                continue
+            table = str(row.get("target_object") or "").lower()
+            if row.get("written_at") and table in opts and opts[table] not in found:
+                found.append(opts[table])  # which records are the same is known already
+            name, held = str(row["name"]), sorted({s.system for s in plan.sources})
+            systems = held[0] if len(held) == 1 else f"{', '.join(held[:-1])} and {held[-1]}"
+            out.append(
+                {
+                    "name": name[:1].upper() + name[1:],
+                    "target": target,
+                    "one": f"One {one}",
+                    "for": f"Every {one} once, from {systems}.",
+                    "sources": found,
+                }
+            )
+        return out[:most]
 
     def said_place(self, place: str | None, sources: Sequence[str]) -> str | None:
         """What a project keeps of its place: nothing when it is the setting's anyway."""

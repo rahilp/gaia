@@ -375,3 +375,5 @@ those that decide on access, else the admins, so nobody new sees them. Nothing i
 **Codes:** the description still never states what a code stands for without evidence. The model gives its guesses apart
 from it (`column_meanings.v4`), and the answer form shows them filled in and marked as guesses. They are left out for
 personal data, and nothing is saved until a person approves the answer.
+**Mapping:** a new project offers the things Match records found in several tables and that no project builds yet. Picking
+one fills in the name, what one row means and the source tables; the person changes them and lets AI draft the columns.

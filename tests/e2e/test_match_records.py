@@ -179,6 +179,11 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert why["Readings"] == f"Only one system has them ({READINGS}), so there is nothing to match."
     assert not any(x in " ".join(seen) for x in ("SKF-6204", "Schraube M8", "einkauf@", "BALL BEARING"))
 
+    # A new mapping project starts from what was found, and nothing is built by itself (D-268)
+    (x,) = m.suggest_targets()
+    assert (x["name"], x["target"], x["one"]) == ("Parts", "part", "One part")
+    assert set(x["sources"]) == {WERK, ERP} and m.mapping_projects() == []
+
     # Nothing is written before a person approves
     sid, target = s["row"]["set_id"], s["row"]["target_object"]
     assert s["checks"]["groups"]["across"] == 2 and s["open"] == 1
