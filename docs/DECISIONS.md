@@ -292,3 +292,11 @@ counts the code lists of the project's own tables, since they wait on the same p
 - Taking back which version of a KPI is official also brings back the version Gaia suggested. The definition and the reason belong to that one. Before, the version a person had picked kept the words written for another one, and those words could be published above its formula.
 - A KPI that Gaia took out of its metric view when it was retired can be made official again without the question who removed it. The question is still asked when the measure went missing by itself.
 - What was just decided stays in sight with its Undo when it was the last one of its kind in To review.
+
+### D-262 An approval is only taken when Gaia can carry it out (2026-12-25)
+
+- An access change that needs something chosen in settings first (where mask functions live, who sees real values, the tag) isn't approved until it is chosen, and the page says what to choose. Before, it was approved, turned down a moment later, and the page blamed the table.
+- Proposing a turned down mask again uses the place for mask functions that is chosen now.
+- Saving business owners moves waiting items only on tables whose helper changed. A new job title used to take back what someone had been asked by name, and "Asked someone else" stood in the log for each.
+- "I am looking into it" puts the person's name on the problem.
+- The review step of Meanings counts everything its list holds, like the menu does.

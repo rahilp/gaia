@@ -711,8 +711,10 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
     with left, st.container(key=f"panel_problem_{iid}"):
         title(str(inc.get("summary") or str(inc["kind"]).replace("_", " ").capitalize()).rstrip("."))
         looking = inc["status"] == "acknowledged"
+        looker = str(inc.get("assignee") or "")
+        state = f"{looker} is looking into it" if looker else "Being looked at"
         st.markdown(
-            f'<div class="gaia-meta">{chip("Being looked at", "mid") if looking else chip("Open problem", "lo")} '
+            f'<div class="gaia-meta">{chip(state, "mid") if looking else chip("Open problem", "lo")} '
             f"{e(names.get(aid) or ui._short(aid))}</div>"
             f'<div class="twobox"><div><span>Likely cause</span>{e(str(inc.get("likely_cause") or "Not known"))}</div>'
             f"<div><span>What to do</span>{e(str(inc.get('suggested_action') or 'Look at the latest load.'))}</div></div>",

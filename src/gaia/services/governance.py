@@ -192,8 +192,8 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
         if str(st.owner or "").lower() == str(c.params["owner"]).lower():
             return f"{c.params['owner']} already owns it."
         return None
-    if not c.params.get("tag"):
-        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     live = st.tags.get(str(c.column_name).lower(), {}).get(str(c.params["tag"]))
     if c.operation == "remove":
         return None if live is not None else "The column doesn't have this tag."
@@ -212,17 +212,29 @@ def _built_problem(g: Gaia, c: Control, kind: str) -> str | None:
     return pipeline_masks.problem(g, t)
 
 
+def not_chosen(g: Gaia, c: Control) -> str | None:
+    """What an admin has to choose in settings before Gaia can carry out ``c``, None when nothing is missing. It is
+    about Gaia, not about the table, so it can be said before anyone approves (D-262)."""
+    if c.operation == "remove":
+        return None
+    if c.kind == "policy_tag" and not c.params.get("tag"):
+        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
+    if c.kind in ("mask", "row_filter") and not g.cfg.governance.policy_schema:
+        what = "mask" if c.kind == "mask" else "filter"
+        return f"Choose where {what} functions are kept first (Settings → Modules → Governance)."
+    if c.kind == "mask" and not c.params.get("clear_groups"):
+        return "Choose which groups see real values first (Settings → Modules → Governance)."
+    return None
+
+
 def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
-    home = g.cfg.governance.policy_schema
     live = st.masks.get(str(c.column_name).lower())
     if c.operation == "remove":
         if live is None or live.function != c.function:
             return "Gaia has no mask on this column."
         return None
-    if not home:
-        return "Choose where mask functions are kept first (Settings → Modules → Governance)."
-    if not c.params.get("clear_groups"):
-        return "Choose which groups see real values first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     if c.params.get("strategy") not in gov.strategies_for(st.column_type(c.column_name)):
         return f"This mask doesn't work on a {st.column_type(c.column_name)} column."
     if live is not None and live.function != c.function:
@@ -243,8 +255,8 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
         if live is None or live.function != c.function:
             return "Gaia has no row filter on this table."
         return None
-    if not g.cfg.governance.policy_schema:
-        return "Choose where filter functions are kept first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     if not st.column(col):
         return f"The table has no column {col}."
     if not gov.filterable(st.column_type(col)):
@@ -596,7 +608,14 @@ def propose_again(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row
     row = _current(g, control_id)
     if row["status"] not in (Status.REJECTED.value, Status.DRIFTED.value):
         raise CantPropose("Only rejected or changed controls can be proposed again.")
-    return propose(g, control_of(row), actor, reason=reason)
+    c = control_of(row)
+    if c.operation == "apply" and c.kind in ("mask", "row_filter") and g.cfg.governance.policy_schema:
+        # it goes where functions are kept now, which may have been chosen since
+        name = gov.function_name(
+            g.cfg.governance.policy_schema, c.kind, c.asset_id, c.column_name, c.params.get("pipeline")
+        )
+        c = c.model_copy(update={"params": {**c.params, "function": name}})
+    return propose(g, c, actor, reason=reason)
 
 
 def propose_removal(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row:
@@ -1261,7 +1280,7 @@ def _back_to_review(
     """The table isn't as the approver saw it: nothing runs, and the approver decides on it again."""
     stats.back_to_review += 1
     if blocked:
-        _turn_down(g, row, blocked, f"Not applied: the table changed after approval. {blocked}")
+        _turn_down(g, row, blocked, f"Not applied. {blocked}")
         return
     _write(
         g,

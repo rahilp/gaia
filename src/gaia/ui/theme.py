@@ -490,7 +490,7 @@ CSS = f"""
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-panel_"], > [data-testid="stColumn"] .st-key-setnav) {{ flex-wrap: wrap; }}
     [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="st-key-panel_"], .st-key-setnav) {{ flex: 1 1 100% !important;
       min-width: 100% !important; width: 100% !important; }}
-    .st-key-setnav {{ flex-direction: row !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
+    .st-key-setnav {{ flex-direction: row !important; flex-wrap: wrap; }}
     .st-key-setnav > *:has(.setnav-group) {{ display: none; }}
     .st-key-setnav > * {{ flex: none; width: auto !important; }}
     [data-testid="stColumn"] {{ scroll-margin-top: 76px; }}

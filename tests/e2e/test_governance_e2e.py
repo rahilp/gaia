@@ -114,6 +114,23 @@ def test_an_admin_approves_several_alone_and_the_log_says_so(g) -> None:
     assert mine["actor"] == g.admin_principal()
 
 
+def test_nothing_is_approved_that_gaia_could_not_carry_out(g) -> None:
+    """D-262: without a place for mask functions the approval came back turned down, as if the table had changed."""
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    g.cfg.governance.policy_schema = ""
+    with pytest.raises(ValueError, match="where mask functions are kept"):
+        m.approve("gov_control", cid)
+    done, left = m.approve_controls([cid])
+    assert done == [] and "where mask functions are kept" in left[cid]
+    assert _row(g, "mask", "C_EML")["status"] == "proposed"
+    g.cfg.governance.policy_schema = "gaia_demo.crm"  # chosen since, and a rejected one follows it
+    m.reject("gov_control", cid, "Not there")
+    again = gov.propose_again(g, cid, SEC2, reason="Now it can")
+    assert json.loads(again["params_json"])["function"].startswith("gaia_demo.crm.gaia_mask_")
+
+
 def test_two_people_when_the_company_asks_for_it(g) -> None:
     g.cfg.review.two_people = True
     job_scan(g)

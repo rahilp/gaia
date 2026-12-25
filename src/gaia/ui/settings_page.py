@@ -800,6 +800,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     if run["state"] == module_setup.WAITING
                     else "Being turned " + ("on" if run["action"] == "install" else "off") + " now"
                 )
+            elif mod in on and run.get("state") == "started" and run.get("action") == "uninstall":
+                line += f" · Asked to turn it off {ui._near(run['at'])}. Its job hasn't finished"
             elif mod in on:
                 line += f" · version {rows[mod].get('version')}"
                 if mod == "quality" and not d.cfg.quality.corrected_schema:

@@ -2695,6 +2695,8 @@ class AppModel:
                 why := approval_problem(self.g, row)
             ):
                 raise ValueError(why)
+        if item_type == "gov_control":
+            self._can_apply(item_id)
         edits = self._unlocked(item_type, item_id, edits)
         self._look_first([(item_type, item_id, edits)])
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
@@ -2706,6 +2708,15 @@ class AppModel:
         self._redraft(item_type, out)
         self.after_note = self._what_came_of_it(item_type, item_id, edits)
         return out
+
+    def _can_apply(self, control_id: str) -> None:
+        """An access change that can't be carried out until something is chosen isn't approved: the approval would
+        only come back turned down (D-262)."""
+        from gaia.services import governance
+
+        row = self.review.get("gov_control", control_id)
+        if why := governance.not_chosen(self.g, governance.control_of(row)):
+            raise ValueError(why)
 
     after_note = ""  # what the person should know right after an approval, besides that it is approved
 
@@ -3647,6 +3658,8 @@ class AppModel:
         from gaia.services.quality.monitor import set_incident_status
 
         self._quality_guard("set_incident", self._incident_table(incident_id))
+        if status == "acknowledged":  # whoever says "I am looking into it" is the one others see (D-262)
+            self.assign_incident(incident_id, self.actor.name)
         set_incident_status(self.g, incident_id, status, self.actor.name, reason)
 
     def _incident_table(self, incident_id: str) -> str | None:
@@ -5298,6 +5311,10 @@ class AppModel:
                 if s.table_exists("gaia_drift_events")
                 else 0
             )
+            open_ = sum(
+                self.item_counts(t)["waiting"]
+                for t in ("column_meaning", "table_meaning", "table_description", "table_key")
+            )
             return [
                 Step(
                     "scope",
@@ -5316,8 +5333,8 @@ class AppModel:
                 Step(
                     "review",
                     "Review meanings",
-                    c["total"] > 0 and c["waiting"] == 0,
-                    f"{c['waiting']:,} waiting, {c['approved'] + c['published']:,} approved"
+                    c["total"] > 0 and open_ == 0,
+                    f"{open_:,} waiting, {c['approved'] + c['published']:,} columns approved"
                     if c["total"]
                     else none_yet("gaia-core-discover"),
                 ),
@@ -5514,7 +5531,10 @@ class AppModel:
                     f"{cand['waiting']} waiting",
                 ),
                 Step(
-                    "library", "KPI library", certified > 0 and kpi["waiting"] == 0, f"{certified} certified"
+                    "library",
+                    "KPI library",
+                    certified > 0 and kpi["waiting"] == 0,
+                    f"{certified} certified" + (f", {kpi['waiting']} waiting" if kpi["waiting"] else ""),
                 ),
                 Step(
                     "publish",
@@ -5614,6 +5634,7 @@ class AppModel:
         try:
             for i, cid in enumerate(ids):
                 try:
+                    self._can_apply(cid)
                     last = self.review.approve("gov_control", cid, self.actor, note="Approved with others")
                     done.append(cid)
                 except (access.PermissionDenied, ValueError, KeyError) as e:
@@ -7386,13 +7407,18 @@ class AppModel:
         names = [str(d["name"]).lower() for d in clean]
         if len(names) != len(set(names)):
             raise ValueError("Each area needs its own name.")
+        tables = {str(r["asset"]) for r in self.review.queue()}
+        was = {t: owner_for(self.g, t).reviewer for t in tables}
         self.save_settings("ownership", {"domains": clean}, note)
-        return self.route_to_stewards()
+        return self.route_to_stewards({t for t in tables if owner_for(self.g, t).reviewer != was[t]})
 
-    def route_to_stewards(self) -> int:
-        """Reassign waiting owner decisions whose domain stewards changed."""
+    def route_to_stewards(self, tables: set[str] | None = None) -> int:
+        """Reassign waiting owner decisions whose domain stewards changed. ``tables``: only on these, so that a new
+        job title doesn't take back what someone was asked by name (D-262)."""
         moved = 0
         for r in self.review.queue():
+            if tables is not None and str(r["asset"]) not in tables:
+                continue
             if r["status"] != "needs_owner" and r.get("assigned_role") != "owner":
                 continue
             want = owner_for(self.g, str(r["asset"])).reviewer

@@ -70,6 +70,17 @@ def test_changing_stewards_moves_waiting_decisions_and_grants_review(g) -> None:
     )
 
 
+def test_a_new_job_title_moves_nothing(g) -> None:
+    """D-262: only a changed owner's helper moves work. What someone was asked by name stays with them."""
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    item = _owner_items(admin, "erp.cust")[0]
+    admin.reassign(item["item_type"], item["item_id"], "lee@crunchyfit.example")
+    domains = admin.ownership()["domains"]
+    next(d for d in domains if d["name"] == "Operations")["owner"] = "Elena Ruiz, COO"
+    assert admin.save_ownership(domains, "New title") == 0
+    assert admin.review.get(item["item_type"], item["item_id"])["assigned_to"] == "lee@crunchyfit.example"
+
+
 def test_domains_are_validated_in_plain_english(g) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
     with pytest.raises(ValueError, match="Finance needs an owner and a helper"):
