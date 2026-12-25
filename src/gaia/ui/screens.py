@@ -3249,6 +3249,7 @@ NP_KEYS = (
     "np_existing",
     "np_audit",
     "np_list",
+    "np_home",
 )
 
 
@@ -3277,6 +3278,7 @@ def _load_project_form(m: AppModel, project_id: str) -> None:
     ss["np_goal"] = model.purpose or ""
     ss["np_existing"], ss["np_audit"] = model.existing_table, model.audit_columns
     ss["np_list"] = model.one_row_per
+    ss["np_home"] = m.project_schema(project_id)
 
 
 def _archived_projects(m: AppModel) -> None:

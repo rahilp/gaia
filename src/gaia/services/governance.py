@@ -104,6 +104,22 @@ def _job_principal(g: Gaia) -> str:
 
 
 # -- building a control -----------------------------------------------------------------------------------
+def _function(
+    g: Gaia, kind: gov.Kind, asset_id: str, column: str | None = None, home: dict[str, str] | None = None
+) -> str:
+    """The function's name, in the catalog of the table it protects (D-264). One that is in place keeps its name:
+    under another, Gaia would take its own mask for somebody else's."""
+    usual = g.cfg.governance.policy_schema
+    place = g.cfg.home(usual, [asset_id])
+    if place != usual:
+        params = {"pipeline": home} if home else {}
+        probe = Control(kind=kind, asset_id=asset_id, column_name=column, params=params)
+        for r in items.history(g.store, ITEM, probe.control_id()):
+            if r.get("published_at") and (was := control_of(r).function):
+                return str(was)
+    return gov.function_name(place, kind, asset_id, column, home)
+
+
 def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] | None = None) -> Control:
     """``groups`` None: the groups in settings, followed when they change. On a table one of Gaia's pipelines
     builds, the mask is for that table wherever the pipeline puts it (D-230)."""
@@ -118,7 +134,7 @@ def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] |
         "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
         "groups_from": "settings" if groups is None else "chosen",
         "exempt": exempt_principals(g),
-        "function": gov.function_name(g.cfg.governance.policy_schema, "mask", asset_id, column, home),
+        "function": _function(g, "mask", asset_id, column, home),
         **({"pipeline": home} if home else {}),
     }
     return Control(kind="mask", asset_id=asset_id, column_name=column, params=params)
@@ -141,7 +157,7 @@ def row_filter(
         "rules": clean,
         "full_access_groups": [check_group(x) for x in full_access_groups],
         "exempt": exempt_principals(g),
-        "function": gov.function_name(g.cfg.governance.policy_schema, "row_filter", asset_id),
+        "function": _function(g, "row_filter", asset_id),
     }
     return Control(kind="row_filter", asset_id=asset_id, params=params)
 
@@ -611,9 +627,7 @@ def propose_again(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row
     c = control_of(row)
     if c.operation == "apply" and c.kind in ("mask", "row_filter") and g.cfg.governance.policy_schema:
         # it goes where functions are kept now, which may have been chosen since
-        name = gov.function_name(
-            g.cfg.governance.policy_schema, c.kind, c.asset_id, c.column_name, c.params.get("pipeline")
-        )
+        name = _function(g, c.kind, c.asset_id, c.column_name, c.params.get("pipeline"))
         c = c.model_copy(update={"params": {**c.params, "function": name}})
     return propose(g, c, actor, reason=reason)
 
@@ -764,7 +778,9 @@ def _scan_table(
     def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
         row = current.get(c.control_id())
         if row is not None:
-            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value):
+            moved = c.kind == "mask" and row["status"] in _PENDING and row["proposed_by"] == SCANNER
+            moved = moved and control_of(row).function != c.function  # Gaia's own draft, for another catalog
+            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value) and not moved:
                 return
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
                 return

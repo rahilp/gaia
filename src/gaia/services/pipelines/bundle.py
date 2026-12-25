@@ -37,7 +37,7 @@ def databricks_yml(g: Gaia, spec: PipelineSpec, *, version: int) -> str:
     p = g.cfg.pipelines
     name = spec.name
     dev = (spec.catalog, spec.schema_)
-    prod = _split(p.prod_schema, dev)
+    prod = _split(g.cfg.pipeline_prod_schema(spec.catalog), dev)
     tasks: list[dict] = [
         {
             "task_key": "precheck",

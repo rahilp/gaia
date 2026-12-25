@@ -361,6 +361,16 @@ def _review(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         )
         d.put("publish", mode="auto_on_approve" if auto else "manual")
         d.put(
+            "publish",
+            beside_sources=switch(
+                "Keep what Gaia makes in the catalog its data comes from",
+                pb.beside_sources,
+                "pub_beside",
+                "For tables, KPIs, masks and pipelines, when the place in Modules is in another catalog that Gaia "
+                "also reads. The schema keeps its name.",
+            ),
+        )
+        d.put(
             "descriptions",
             draft=switch(
                 "Suggest table descriptions",

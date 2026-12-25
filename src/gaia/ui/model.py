@@ -19,7 +19,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -1137,6 +1137,9 @@ READ_ACTIONS = frozenset(
         "table_description",
         "table_names",
         "target_location",
+        "built_elsewhere",
+        "project_schema",
+        "said_place",
         "unfinished_candidates",
         "waiting",
     }
@@ -4004,7 +4007,11 @@ class AppModel:
         from gaia.services.quality import correct, corrected_use
 
         home = correct.corrected_row(self.g, asset)
-        where = str(home["target_object"]) if home else self.g.cfg.quality.corrected_schema
+        where = (
+            str(home["target_object"])
+            if home
+            else self.g.cfg.home(self.g.cfg.quality.corrected_schema, [asset])
+        )
         if not where:
             return correct.NO_SCHEMA
         return (
@@ -4609,10 +4616,32 @@ class AppModel:
                 return str(row["name"]), table
         return None
 
-    def target_location(self, target: str) -> str:
-        """Where the approved code will create the target. Raises ValueError, saying exactly what to set,
-        when ``mapping.target_schema`` isn't configured."""
-        schema = (self.g.cfg.mapping.target_schema or "").strip()
+    def said_place(self, place: str | None, sources: Sequence[str]) -> str | None:
+        """What a project keeps of its place: nothing when it is the setting's anyway."""
+        usual = self.g.cfg.mapping.target_schema
+        return None if place == usual == self.g.cfg.home(usual, sources) else place or None
+
+    def project_schema(self, project_id: str) -> str:
+        """The catalog and schema a saved project's table goes to."""
+        from gaia.services.mapping.project import load_project
+        from gaia.services.mapping.target import target_schema
+
+        return target_schema(self.g, load_project(self.g, project_id))
+
+    def built_elsewhere(self, project_id: str, place: str) -> list[str]:
+        """Tables the project built that would stay as they are if its table went to ``place``."""
+        from gaia.services.mapping.target import left_behind
+
+        return left_behind(self.g, project_id, place)
+
+    def target_location(self, target: str, sources: Sequence[str] = (), chosen: str | None = None) -> str:
+        """Where the approved code will create the target: ``chosen`` (catalog.schema), or the setting, beside the
+        sources when the setting is among other data (D-264). Raises ValueError, saying exactly what to set, when
+        neither says."""
+        schema = (chosen or "").strip()
+        if schema and not (schema.count(".") == 1 and all(schema.split("."))):
+            raise ValueError("Write the place as catalog.schema, for example main.curated.")
+        schema = schema or self.g.cfg.home((self.g.cfg.mapping.target_schema or "").strip(), sources)
         if not schema:
             raise ValueError(
                 "Gaia doesn't know where to create mapped tables yet. An admin sets the target schema in "
@@ -4657,7 +4686,8 @@ class AppModel:
             raise ValueError(" ".join(i.message for i in check.errors))
         assert check.model is not None
         if not check.model.existing_table:
-            self.target_location(check.model.target)  # blocks creation until target_schema is set
+            # blocks creation until there is a place
+            self.target_location(check.model.target, sources, check.model.target_schema)
         if not sources:
             raise ValueError("Pick at least one source table.")
         try:
@@ -6468,9 +6498,9 @@ class AppModel:
                 return sorted(set(ids))
             cfg = self.g.cfg
             extra = [
-                cfg.mapping.target_schema,
-                cfg.semantics.metric_view_schema,
-                cfg.quality.corrected_schema,
+                *cfg.homes(cfg.mapping.target_schema),
+                *cfg.homes(cfg.semantics.metric_view_schema),
+                *cfg.homes(cfg.quality.corrected_schema),
             ]
             extra += [cfg.pipelines.dev_schema, cfg.pipelines.prod_schema, cfg.governance.policy_schema]
             return sorted({i.rsplit(".", 1)[0] for i in ids} | {x for x in extra if x})

@@ -247,9 +247,21 @@ def _landed_in(g: Gaia, catalog: str, schema: str) -> tuple[str, str]:
     return (cat, sch) if sch else (catalog, schema)
 
 
+def _kept(g: Gaia, area: str, schema: str) -> str:
+    """A pipeline that is there already keeps the schema of the setting: its tables don't move by themselves."""
+    usual = g.cfg.pipelines.dev_schema
+    if not usual or schema.lower() == usual.lower():
+        return schema
+    row = items.get_current(g.store, "pipeline", pipeline_id(area))
+    if row is None or row["status"] in (Status.RETIRED.value, Status.REJECTED.value):
+        return schema
+    old = PipelineSpec.model_validate_json(row["spec_json"])
+    return usual if f"{old.catalog}.{old.schema_}".lower() == usual.lower() else schema
+
+
 def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
     first = AssetRef.parse(targets[0].plan.target_object)
-    schema = g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}")
+    schema = _kept(g, area, g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}"))
     catalog, sch = schema.split(".", 1)
     others = {t.plan.target_object: t.project.model.target for t in targets}
     names = {t.project.model.target.lower() for t in targets}
@@ -432,7 +444,9 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
     the mapping's SELECT as a MERGE or INSERT."""
     area_jobs = f"{area} jobs"
     first = AssetRef.parse(targets[0].plan.target_object)
-    schema = g.cfg.pipelines.dev_schema or f"{first.catalog}.{first.schema_}"
+    schema = _kept(g, area_jobs, g.cfg.home(g.cfg.pipelines.dev_schema, [first.asset_id])) or (
+        f"{first.catalog}.{first.schema_}"
+    )
     catalog, sch = schema.split(".", 1)
     extra: dict[str, Any] = {
         "expectations": 0,

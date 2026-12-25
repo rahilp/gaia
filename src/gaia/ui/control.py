@@ -979,8 +979,11 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
         _last_test(every[pid])
-    dev, prod = m.g.cfg.pipeline_dev_schema(), m.g.cfg.pipelines.prod_schema
-    if _area(next((p for p in pls if str(p["pipeline_id"]) == pid), pls[0])) == LANDING:
+    shown = next((p for p in pls if str(p["pipeline_id"]) == pid), pls[0])
+    spec = items.loads(shown.get("spec_json"), {})
+    dev = f"{spec['catalog']}.{spec['schema_']}" if spec.get("schema_") else m.g.cfg.pipeline_dev_schema()
+    prod = m.g.cfg.pipeline_prod_schema(dev.split(".")[0])
+    if _area(shown) == LANDING:
         home = m.g.cfg.pipelines.dev_schema or m.g.cfg.mapping.target_schema
         strip(
             "devnote",

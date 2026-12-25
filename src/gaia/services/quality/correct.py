@@ -1110,7 +1110,7 @@ def target_for(g: Gaia, asset: AssetRef) -> AssetRef:
         return AssetRef.parse(str(row["target_object"]))
     if not g.cfg.quality.corrected_schema:
         raise NotCorrectable(NO_SCHEMA)
-    cat, sch = g.cfg.quality.corrected_schema.split(".")
+    cat, sch = g.cfg.home(g.cfg.quality.corrected_schema, [asset.asset_id]).split(".")
     taken = made_views(g)
     base = _safe_name(asset.schema_, asset.table)
     for name in (base, _safe_name(asset.catalog, base), f"{base}_corrected"):

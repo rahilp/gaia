@@ -129,7 +129,7 @@ def for_env(g: Gaia, spec: PipelineSpec, env: str) -> PipelineSpec:
     p = g.cfg.pipelines
     if env != "prod" or not p.prod_schema:
         return spec
-    cat, sch = p.prod_schema.split(".", 1)
+    cat, sch = g.cfg.pipeline_prod_schema(spec.catalog).split(".", 1)
     return spec.model_copy(update={"catalog": cat, "schema_": sch, "run_as": p.run_as_prod or spec.run_as})
 
 

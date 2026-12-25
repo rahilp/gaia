@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
@@ -210,6 +211,7 @@ def _from_file() -> None:
             if chk.model is not None and chk.ok:
                 _take(chk.model)
                 ss["np_existing"], ss["np_audit"] = chk.model.existing_table, chk.model.audit_columns
+                ss["np_home"] = chk.model.target_schema
                 if chk.model.purpose:
                     ss["np_goal"] = chk.model.purpose
                 ss["np_back"] = True
@@ -326,10 +328,16 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         named = [r for r in rows if str(r.get("name") or "").strip()]
         if not editing:
             ss["np_kept"] = {
-                **{k: ss[k] for k in ("np_name", "np_target", "np_desc", "np_goal", "np_sources") if k in ss},
+                **{
+                    k: ss[k]
+                    for k in ("np_name", "np_target", "np_desc", "np_goal", "np_sources", "np_home")
+                    if k in ss
+                },
                 **({"np_list": ss["np_list"]} if ss.get("np_list") else {}),
                 "np_rows": named or ss["np_rows"],
             }
+        with slot_where:
+            place = _where_created(m, target.strip(), sources, editing=editing)
         yaml = yaml_from_rows(
             target,
             desc,
@@ -337,6 +345,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             {
                 "purpose": str(purpose or "").strip(),
                 "existing_table": ss.get("np_existing"),
+                "target_schema": m.said_place(place, sources),
                 "audit_columns": ss.get("np_audit"),
                 "one_row_per": ss.get("np_list"),
             },
@@ -390,8 +399,6 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 ui._issues(chk.at("columns") + chk.at("column"))
                 for w in chk.warnings:
                     st.warning(w.message, icon=":material/key:")
-        with slot_where:
-            place = _where_created(m, target.strip() if chk.ok else "")
         missing = [
             w
             for w, ok in (
@@ -437,7 +444,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 "Save and propose mappings",
                 type="primary",
                 key="np_create",
-                disabled=bool(missing) or not place,
+                disabled=bool(missing) or place is None,
             )
     if not go:
         return
@@ -456,7 +463,9 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
     st.rerun()
 
 
-def _where_created(m: AppModel, target: str) -> bool:
+def _where_created(m: AppModel, target: str, sources: Sequence[str], *, editing: bool) -> str | None:
+    """Shows where the table goes, and lets people change it. Returns the catalog and schema, "" for an existing
+    table, None when there is no place yet."""
     ss = st.session_state
     if ss.get("np_existing"):
         lines([("Loads into", mono(ss["np_existing"]))])
@@ -465,16 +474,27 @@ def _where_created(m: AppModel, target: str) -> bool:
             ss.pop("np_existing", None)
             ss.pop("np_audit", None)
             st.rerun()
-        return True
+        return ""
     try:
-        place = m.target_location(target)
+        usual = m.target_location("x", sources).removesuffix(".x")
+        kept = str(ss.get("np_home") or "")
+        # its own key for each suggestion, so other source tables bring their own place
+        chosen = ui._pick("Where the table goes", "schemas", kept or usual, f"np_place_{kept or usual}")
+        place = m.target_location(target, sources, chosen)
     except ValueError as x:
         st.error(ui._err(x), icon=":material/block:")
-        return False
+        return None
+    schema = chosen or usual
+    ss["np_home"] = schema if schema != usual else None
     if target:
-        lines([("Creates", mono(ui._short(place)))])
-    meta("Nothing is created until you approve the code.")
-    return True
+        lines([("Creates", mono(place))])
+        for old in m.built_elsewhere(str(ss.get("np_loaded") or ""), place) if editing else []:
+            st.warning(
+                f"This project built {old} before. It stays with its rows, and Gaia won't update it any more.",
+                icon=":material/table:",
+            )
+    meta("Nothing is created until you approve the code. The schema has to exist by then.")
+    return schema
 
 
 # Mapping: propose, code, build ------------------------------------------------------------------------------
