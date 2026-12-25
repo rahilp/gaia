@@ -882,7 +882,7 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if not m.review.may(m.actor, art, "pipeline_artifact", "approve"):
-        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(art, m.is_me), unsafe_allow_html=True)
         return
     if ask:
         st.markdown(asks.outcome(ask), unsafe_allow_html=True)

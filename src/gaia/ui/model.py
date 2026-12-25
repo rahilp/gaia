@@ -834,6 +834,9 @@ WRITE_ACTIONS = frozenset(
         "send_to_owner",
         "ask",
         "reassign",
+        "let_decide",
+        "choose_again",
+        "reopen_kpi",
         "bulk_approve",
         "approve_confident",
         "start_job",
@@ -948,6 +951,7 @@ READ_ACTIONS = frozenset(
         "next_pipeline",
         "sees_values_as",
         "can_pass_on",
+        "cannot_decide",
         "closed_schemas",
         "approved_by_gaia",
         "genie_space",
@@ -1971,6 +1975,8 @@ class AppModel:
                 return False  # someone else approves it (D-227)
             if str(r.get("assigned_to") or "").lower() in me:
                 return True
+            if items.handed_on(r, me):
+                return False  # they asked someone else, so it waits for that person (D-258)
             role = str(r.get("assigned_role") or "")
             if builder or role not in (Role.OWNER.value, Role.SECURITY.value):
                 return False
@@ -2550,6 +2556,10 @@ class AppModel:
             )
         except AccessLogUnavailable as e:
             raise leftout.CantShow(VALUES_UNLOGGED) from e
+        # the columns that decide it come first: with personal data masked, the rest of the rows can look alike
+        named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])}
+        order = sorted(rows[0], key=lambda c: c.lower() not in named)
+        rows = [{c: r.get(c) for c in order} for r in rows]
         return leftout.Seen(part.why, total, mask_rows(rows, verdicts, self.g.cfg.privacy))
 
     def approve_checks(self, checks: list[tuple[str, Row | None]]) -> Any:
@@ -2758,6 +2768,10 @@ class AppModel:
         last: tuple[str, Row] | None = None
         for item_type, item_id, version in decided:
             try:
+                if item_type == "kpi_candidate" and self._candidate(item_id)["status"] == "approved":
+                    self.choose_again(item_id)
+                    undone += 1
+                    continue
                 row = self.review.undo(item_type, item_id, self.actor, version=version)
             except (ValueError, KeyError, access.PermissionDenied) as e:
                 kept.append(str(e.args[0] if e.args else e))
@@ -2846,6 +2860,25 @@ class AppModel:
         row = self.review.reopen(item_type, item_id, self.actor, note=note)
         self._redraft(item_type, row)
         return row
+
+    def choose_again(self, candidate_id: str) -> Row:
+        """Take back which version of a KPI is official: the KPIs made from it are retired and every version waits
+        to be picked again (D-258)."""
+        from gaia.services.semantics.decide import choose_again
+
+        cand, gone = choose_again(self.g, self.review, candidate_id, self.actor)
+        for row in gone:
+            self._withdraw("kpi", row)
+        return cand
+
+    def reopen_kpi(self, item_type: str, item_id: str) -> Row:
+        """Reopen from the KPI page. A retired KPI that was picked among versions goes back to the picking."""
+        if item_type == "kpi":
+            by = str((items.get_current(self.g.store, "kpi", item_id) or {}).get("proposed_by") or "")
+            cand = items.get_current(self.g.store, "kpi_candidate", by.removeprefix("candidate:"))
+            if by.startswith("candidate:") and cand and cand["status"] == "approved":
+                return self.choose_again(str(cand["candidate_id"]))
+        return self.reopen_item(item_type, item_id)
 
     def send_to_owner(self, item_type: str, item_id: str, owner: str, note: str | None = None) -> Row:
         return self.review.send_to_owner(item_type, item_id, self.actor, owner=owner, note=note)
@@ -7061,10 +7094,34 @@ class AppModel:
             return self.can_run_jobs() or self.review.may(self.actor, row, item_type, "approve")
         return self.review.may(self.actor, row, item_type, "send_to_owner")
 
-    def reassign(self, item_type: str, item_id: str, to: str) -> Row:
+    def reassign(self, item_type: str, item_id: str, to: str, question: str | None = None) -> Row:
         if not to.strip():
             raise ValueError("Pick who should decide.")
-        return self.review.reassign(item_type, item_id, self.actor, assigned_to=to.strip(), role=Role.OWNER)
+        return self.review.reassign(
+            item_type, item_id, self.actor, assigned_to=to.strip(), role=Role.OWNER, question=question
+        )
+
+    def cannot_decide(self, who: str, assets: Iterable[str]) -> list[str]:
+        """The tables among ``assets`` where ``who`` holds no role that decides for the owner. A person who has it
+        through a group looks the same as one who doesn't, unless Gaia can read the group's members (D-258)."""
+        given = self.g.store.select("gaia_roles")
+        held = {str(r["principal"]) for r in given if r["role"] in (Role.OWNER.value, Role.ADMIN.value)}
+        me = who.strip().lower()
+        groups = [x for x in held if "@" not in x and me in {n.lower() for n in self._members(x) or []}]
+        actor = Actor(name=who.strip(), groups=groups)
+        return sorted(
+            a
+            for a in {str(x) for x in assets if x}
+            if not self.review.roles_for(actor, a, given=given) & {Role.OWNER, Role.ADMIN}
+        )
+
+    def let_decide(self, who: str, assets: Iterable[str]) -> int:
+        """Give ``who`` the business owner role on each of these tables, so what they are asked can be answered.
+        Admins only, like any role."""
+        todo = self.cannot_decide(who, assets)
+        for a in todo:
+            self.add_role(who, Role.OWNER.value, a, reason="Asked to decide something on this table")
+        return len(todo)
 
     # -- Questions about several columns (D-217) ---------------------------------------------------
     def asked(self, rows: list[Row]) -> Any:
@@ -7236,10 +7293,10 @@ class AppModel:
             for a in {str(r["asset_id"]) for r in rows}
         )
 
-    def pass_on(self, ids: list[str], to: str) -> Any:
+    def pass_on(self, ids: list[str], to: str, question: str | None = None) -> Any:
         from gaia.services import questions as qs
 
-        return qs.pass_on(self.review, self.actor, ids, to)
+        return qs.pass_on(self.review, self.actor, ids, to, question)
 
     def ask_again(self, item_id: str, cause: str) -> Row:
         return self.review.ask_again(item_id, self.actor, cause=cause)

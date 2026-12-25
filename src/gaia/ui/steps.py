@@ -740,7 +740,8 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             and bar.button("I am looking into it", key=f"{iid}_acknowledged")
             and ui._guard(m.set_incident, iid, "acknowledged") is not None
         ):
-            st.rerun()
+            ui._run().clear()
+            ui._done("Marked as being looked at. It stays open until someone resolves it.")
         with bar.popover("Not a problem", type="tertiary"):
             reason = st.text_input("Why?", key=f"{iid}_dismissed_why")
             if (

@@ -95,3 +95,23 @@ def test_engineers_reassign_and_an_owner_passes_on_only_what_they_may_decide(g) 
         )
     passed = AppModel(g, OPS).reassign(item["item_type"], item["item_id"], "x@crunchyfit.example")  # D-227
     assert passed["assigned_to"] == "x@crunchyfit.example" and passed["assigned_role"] == "owner"
+
+
+def test_asking_someone_moves_it_to_them_and_says_when_they_could_not_answer(g) -> None:
+    """D-258: what a person handed on isn't theirs any more, and nobody is asked what they can't decide."""
+    from gaia.ui import asks
+
+    ops, admin = AppModel(g, OPS), AppModel(g, Actor(name=g.admin_principal()))
+    item = next(r for r in _owner_items(ops, "erp.loc") if ops.review.may(OPS, r, r["item_type"], "approve"))
+    t, iid, new = item["item_type"], item["item_id"], Actor(name="lee@crunchyfit.example")
+    ops.reassign(t, iid, new.name, "Is this the store number?")
+    row = next(r for r in admin.review.queue() if r["item_id"] == iid)
+    assert ops._asking_me([row]) == [] and AppModel(g, new)._asking_me([row]) == [row]
+    assert f"{OPS.name} asks: Is this the store number?" in asks.asked_by_someone(row, new.name)
+    assert "sent to you" in asks.waits_for(row, AppModel(g, new).is_me)
+    assert admin.cannot_decide(new.name, [item["asset"]]) == [item["asset"]]
+    with pytest.raises(PermissionError):
+        ops.let_decide(new.name, [item["asset"]])
+    assert admin.let_decide(new.name, [item["asset"]]) == 1
+    assert admin.cannot_decide(new.name, [item["asset"]]) == []
+    assert AppModel(g, new).approve(t, iid)["status"] == "approved"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import inspect
+import re
 import zlib
 from collections.abc import Sequence
 from typing import Any
@@ -198,6 +199,11 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         for line in q._evidence(r):
             if line.startswith(first):  # the link between the tables spoke against it (D-221)
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
+        if unsaid := codes_unsaid(seen, str(r.get("description") or "")):
+            guess += (
+                f'<span class="txt"><b>It doesn’t say what {e(", ".join(unsaid))} mean{"s" if len(unsaid) == 1 else ""}.'
+                "</b> Choose Edit to add it.</span>"
+            )
         own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "")
         if own:
             guess += f'<span class="txt"><i>Gaia {"" if alone else "also "}asks: {e(own)}</i></span>'
@@ -215,6 +221,19 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         f'<div class="row3 qrow"><div><span class="mono">{e(_label(whole, r))}</span>{chip}</div>'
         f"<div>{guess}</div><div class='txt'>{seen}</div></div>"
     )
+
+
+_CODE = re.compile(r"(?=.*[A-Z0-9])[A-Z0-9_-]{1,4}")
+
+
+def codes_unsaid(seen: str, description: str) -> list[str]:
+    """The short codes among the values shown whose meaning the guess doesn't say. "Coded value for customer status"
+    approved as it is tells nobody what A or F means (D-258). Numbers alone aren't taken for codes."""
+    values = [html.unescape(v).strip() for v in seen.split(", ") if v.strip() and "<" not in v]
+    if len(values) < 2 or not all(_CODE.fullmatch(v) for v in values) or all(v.isdigit() for v in values):
+        return []
+    said = {w.strip("'\"“”‘’") for w in re.split(r"[\s,;:=()/.]+", description)}
+    return [v for v in values if v not in said]
 
 
 def _choices(cause: str, detail: str) -> list[tuple[str, str, str]]:
@@ -311,12 +330,12 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {plain}")
                 st.button("Reject", key=f"{rk}_no", on_click=act, args=("reject",), help=f"Reject {plain}")
     if doing == (iid, "edit") and f.cause == q.UNCLEAR and not _held(f, r):
-        _edit(m, r, name, key, rk, act)
+        _edit(m, r, name, key, rk, act, codes_unsaid(seen, str(r.get("description") or "")))
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
         _reject(m, r, name, key, rk, act)
 
 
-def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
+def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
     with st.container(key=f"qform_{rk}"):
@@ -334,6 +353,12 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
         if old["unit"]:
             new["unit"] = st.text_input("Unit (leave empty if it has none)", old["unit"], key=f"{rk}_un_{v}")
         new = {x: str(y).strip() for x, y in new.items()}
+        means = [
+            (c, st.text_input(f"What does {c} mean?", key=f"{rk}_code_{c}_{v}", max_chars=120).strip())
+            for c in codes
+        ]
+        if told := "; ".join(f"{c} = {said}" for c, said in means if said):
+            new["description"] = f"{new['description'].rstrip('. ')}. {told}."
         with st.container(horizontal=True, key=f"small_{rk}_edit"):
             save = need.button(
                 "Save and approve",
@@ -454,20 +479,9 @@ def _family(m: AppModel, f: q.Family, key: str, first: bool, passed: bool) -> No
             if not m.can_hand_on(f.rows):
                 return
             with st.popover("Ask someone else", type="tertiary"):
-                people = m.reviewers()
-                who = st.selectbox(
-                    "Who knows this?",
-                    people,
-                    index=None,
-                    key=f"{k}_who",
-                    accept_new_options=True,
-                    placeholder="A person or group",
-                    help="They need access to this app.",
-                )
-                if st.button("Send", key=f"{k}_send", type="primary", disabled=not who):
-                    out = ui._guard(m.pass_on, rest, str(who))
-                    if out is not None:
-                        _said(key, out.say(f"Asked {who} about"), [], False)
+                who, ask, send = ui.ask_form(m, k, [str(r["asset_id"]) for r in f.rows])
+                if send and (out := ui._guard(m.pass_on, rest, who, ask or None)) is not None:
+                    _said(key, out.say(f"Asked {who} about"), [], False)
 
 
 def _answers(m: AppModel, key: str, k: str, f: q.Family, chosen: list[str], every: list[str]) -> None:

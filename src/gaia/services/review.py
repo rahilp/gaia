@@ -50,6 +50,9 @@ UNDOABLE = {
     "map_branch",
     "map_filter",
 }
+TAKEN_BACK = {
+    "kpi_candidate"
+}  # its choice of a version is undone as a whole (``decide.choose_again``, D-258)
 UNDO_MINUTES = 60
 # Approving one of these without changing it only sets its status, so many can go in one statement (D-227).
 TOGETHER = {"column_meaning", "table_meaning", "table_description", "dq_rule", "mapping"}
@@ -1023,10 +1026,23 @@ class ReviewService:
             row,
             Status.NEEDS_OWNER,
             actor=actor.name,
-            extra={"assigned_role": Role.OWNER.value, "assigned_to": owner, "review_note": note},
+            extra={
+                "assigned_role": Role.OWNER.value,
+                "assigned_to": owner,
+                "review_note": items.asked_note(None, actor.name, owner, note),
+            },
         )
 
-    def reassign(self, item_type: str, item_id: str, actor: Actor, *, assigned_to: str, role: Role) -> Row:
+    def reassign(
+        self,
+        item_type: str,
+        item_id: str,
+        actor: Actor,
+        *,
+        assigned_to: str,
+        role: Role,
+        question: str | None = None,
+    ) -> Row:
         row = self.get(item_type, item_id)
         if item_type in SECURITY_ITEMS and role != Role.SECURITY:
             raise ValueError("Access changes stay with the security role.")
@@ -1047,7 +1063,13 @@ class ReviewService:
             self.store,
             lambda: self.store.update(
                 t.table,
-                {"assigned_to": assigned_to, "assigned_role": role.value},
+                {
+                    "assigned_to": assigned_to,
+                    "assigned_role": role.value,
+                    "review_note": items.asked_note(
+                        row.get("review_note"), actor.name, assigned_to, question
+                    ),
+                },
                 {t.id_col: item_id, "version": row["version"]},
             ),
             actor=actor.name,

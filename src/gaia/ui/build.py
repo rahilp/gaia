@@ -814,7 +814,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if not m.review.may(m.actor, art, "map_artifact", "approve"):
-        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(art, m.is_me), unsafe_allow_html=True)
         return
     failed = art.get("validation_status") != "passed"  # the writer never builds code whose checks failed
     if failed:
@@ -883,6 +883,7 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
 
 def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
     ss, todo = st.session_state, lib["candidates"]
+    ui._undo_strip(m, "kpi_said")
     if not todo:
         none_yet(
             "choose",
@@ -915,7 +916,7 @@ def _reopen(m: AppModel, item_type: str, iid: str, name: str, why: Any) -> None:
     if (
         not m.read_only()
         and row.button("Reopen", key=f"reopen_{item_type}_{iid}")
-        and ui._guard(m.reopen_item, item_type, iid, "Reopened from the KPI page") is not None
+        and ui._guard(m.reopen_kpi, item_type, iid) is not None
     ):
         refresh()
 
@@ -1068,7 +1069,7 @@ def _official(
         unsafe_allow_html=True,
     )
     if not m.read_only() and not m.review.may(m.actor, cand, "kpi_candidate", "approve"):
-        st.markdown(asks.waits_for(cand), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(cand, m.is_me), unsafe_allow_html=True)
         lines([("Definition", e(str(cand.get("proposed_definition") or "").split(": ", 1)[-1]))])
         if m.review.may(m.actor, cand, "kpi_candidate", "send_to_owner"):
             _ask_someone(m, cand, st)
@@ -1110,7 +1111,9 @@ def _official(
         lines([("Owner", e(str(cand["assigned_to"])))])
     if m.read_only():
         return
-    on_behalf = ui._on_behalf_form(cid, str(cand.get("assigned_to") or "") or None)
+    owner = str(cand.get("assigned_to") or "")
+    # their own decision isn't one that somebody else agreed to
+    on_behalf = None if m.is_me(owner) else ui._on_behalf_form(cid, owner or None)
     if (
         st.button(
             "Make it official" if len(chosen) < 2 else f"Make {len(chosen)} official",
@@ -1123,7 +1126,12 @@ def _official(
         and ui._guard(m.certify, cid, choices, on_behalf=on_behalf or None) is not None
     ):
         ui._run().clear()
-        ui._done("It's official. Gaia publishes it to the catalog.")
+        ui._remember(
+            "kpi_said",
+            f"{kpi} is official. Gaia publishes it to the catalog.",
+            [("kpi_candidate", cid, int(cand["version"]))],
+        )
+        st.rerun()
     if not cand.get("unfinished"):
         a, b = st.columns(2)
         with a.popover("Not a KPI", width="stretch"):
@@ -1145,23 +1153,16 @@ def _official(
 def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
     cid = str(cand["candidate_id"])
     with place.popover("Ask someone", width="stretch"):
-        who = st.selectbox(
-            "Who decides",
-            m.reviewers(),
-            index=None,
-            accept_new_options=True,
-            placeholder="A Databricks user or group",
-            key=f"kask_{cid}",
-        )
-        if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
-            send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
-            if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
-                ui._run().clear()
-                ui._done(f"Assigned to {who}.")
+        who, ask, send = ui.ask_form(m, f"kask_{cid}", [str(cand.get("source_asset") or "")])
+        fn = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
+        if send and ui._guard(fn, "kpi_candidate", cid, who, ask or None) is not None:
+            ui._run().clear()
+            ui._done(f"Sent to {who}. It waits for them now.")
 
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     ss = st.session_state
+    ui._undo_strip(m, "kpi_said")
     # A KPI whose change is waiting keeps its certified version here: that one stays in use (D-198).
     live = sorted(
         [

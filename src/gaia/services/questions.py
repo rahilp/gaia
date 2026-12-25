@@ -164,12 +164,16 @@ def dont_know(review: ReviewService, actor: Actor, ids: Iterable[str]) -> Outcom
     return _each(ids, review, do)
 
 
-def pass_on(review: ReviewService, actor: Actor, ids: Iterable[str], to: str) -> Outcome:
+def pass_on(
+    review: ReviewService, actor: Actor, ids: Iterable[str], to: str, question: str | None = None
+) -> Outcome:
     if not to.strip():
         raise ValueError("Pick who should answer.")
 
     def do(row: Row) -> None:
-        review.reassign(ITEM, str(row["meaning_id"]), actor, assigned_to=to.strip(), role=Role.OWNER)
+        review.reassign(
+            ITEM, str(row["meaning_id"]), actor, assigned_to=to.strip(), role=Role.OWNER, question=question
+        )
 
     return _each(ids, review, do)
 

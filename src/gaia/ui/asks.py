@@ -7,7 +7,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -304,8 +304,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     return None
 
 
-def waits_for(r: Mapping[str, Any]) -> str:
+def waits_for(r: Mapping[str, Any], is_me: Callable[[str], bool] = lambda _: False) -> str:
     """Said in place of the buttons to someone who can't decide this draft."""
+    if r.get("assigned_to") and is_me(str(r["assigned_to"])):  # asked, without the role it takes (D-258)
+        return (
+            '<div class="gaia-meta">This was sent to you, but you don’t have the role to decide it on this table. '
+            "Ask an admin for it, in Settings under Users and roles.</div>"
+        )
     who = r.get("assigned_to") or (
         "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
     )
@@ -327,6 +332,7 @@ def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
         who, said = m["who"], m["said"]
     if who.lower() == me.lower():
         return ""
+    said = re.sub(r"^To \S+: ", "", said)
     return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
 
 

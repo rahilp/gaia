@@ -577,6 +577,17 @@ def rules() -> None:
         desk.show(m, "business_rules")
         if (res := desk.result(m, "business_rules")) is not None:
             ui._draft_result(res)
+            said = str(st.session_state.get("br_said") or "")
+            if res.proposed:
+                st.session_state.pop("br_said", None)
+            elif said:
+                st.markdown(
+                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
+                    "column it is about, or say which values count, and try again. Nothing was saved.</div>",
+                    unsafe_allow_html=True,
+                )
+                if st.button("Change the words", key="br_again"):
+                    _write_rule_dialog(m)
     with st.container(key="panel_rows_rules"):
         tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'}")
         show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
@@ -647,6 +658,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         return
     words = st.text_area(
         "What is the rule?",
+        value=st.session_state.get("br_said", ""),
         key="br_words",
         height=110,
         placeholder="A member is active when their status is A or F and they visited in the last 90 days.",
@@ -663,6 +675,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         say="Write the rule first.",
         disabled=desk.going(m, "business_rules"),
     ):
+        st.session_state["br_said"] = words
         desk.start(
             m,
             "business_rules",

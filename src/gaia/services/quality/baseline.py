@@ -71,6 +71,7 @@ def _stype(m: dict[str, Any] | None) -> str:
     return str((m or {}).get("semantic_type") or "")
 
 
+HISTORY = 90 * 24  # hours without a newer value: a finished set of data, not a late load
 OLD = 10  # times the expected cadence without a newer value: no longer "late"
 
 
@@ -236,6 +237,8 @@ def baseline_rules(
         ts_cols.sort(key=lambda c: (0 if _LOAD_NAME.search(c.name) else 1, c.name))
         c = ts_cols[0]
         newest = _old_data(profile, c.name, freshness_hours)
+        if _old_data(profile, c.name, HISTORY / OLD):
+            return out  # past data nobody adds to: the rule could only ever fail (D-258)
         out.append(
             Draft(
                 _mk(

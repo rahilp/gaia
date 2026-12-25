@@ -377,6 +377,35 @@ def certify(
     return out
 
 
+def choose_again(g: Gaia, rv: ReviewService, candidate_id: str, actor: Actor) -> tuple[Row, list[Row]]:
+    """(the candidate, waiting again with all its versions; the KPIs made from it, now retired). For someone who may
+    decide it (D-258)."""
+    cand = items.get_current(g.store, "kpi_candidate", candidate_id)
+    if cand is None:
+        raise KeyError(f"no KPI candidate {candidate_id}")
+    if cand["status"] != Status.APPROVED.value:
+        raise ValueError("No version of this KPI is official, so there is nothing to take back.")
+    rv._require(actor, cand, "kpi_candidate", action="approve")
+    made = g.store.select("gaia_kpis", {"is_current": True, "proposed_by": f"candidate:{candidate_id}"})
+    live = (Status.APPROVED.value, Status.PUBLISHED.value, Status.DRIFTED.value)
+    gone = [
+        rv.retire("kpi", str(k["kpi_id"]), actor, reason="Its official version is being chosen again.")
+        for k in made
+        if k["status"] in live
+    ]
+    back = Status.NEEDS_OWNER if cand.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+    row = items.add_version(
+        g.store,
+        "kpi_candidate",
+        cand,
+        {**cand, "status": back.value, "reviewer": None, "reviewed_at": None, "review_note": None},
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        action="undo",
+    )
+    return row, gone
+
+
 def fix_kpi(
     g: Gaia,
     rv: ReviewService,

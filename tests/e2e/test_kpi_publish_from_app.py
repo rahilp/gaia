@@ -300,3 +300,24 @@ def test_who_may_do_it_is_said_by_name() -> None:
 
     said = "You can't approve this. It takes the business owner of this table: cfo@crunchyfit.example."
     assert _err(PermissionDenied(said)) == said
+
+
+def test_an_official_version_can_be_taken_back_and_picked_again(kg) -> None:
+    """D-258: Undo after "Make it official", and Reopen on a retired KPI, bring every version back to pick from."""
+    m = AppModel(kg, FINANCE)
+
+    def state() -> tuple[str, set[str]]:
+        made = kg.store.select("gaia_kpis", {"is_current": True, "proposed_by": f"candidate:{REVENUE}"})
+        return items.get_current(kg.store, "kpi_candidate", REVENUE)["status"], {k["status"] for k in made}
+
+    if state()[0] != "approved":
+        m.approve("kpi_candidate", REVENUE)
+    assert m.undo_decisions([("kpi_candidate", REVENUE, 1)]) == {"undone": 1, "kept": []}
+    assert state() == ("needs_owner", {"retired"})
+    assert REVENUE in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
+    made = m.certify(REVENUE, [KPIChoice(name="Revenue again", variant="v1")])[0]
+    m.retire_item("kpi", made["kpi_id"], "Wrong version")
+    m.reopen_kpi("kpi", made["kpi_id"])
+    assert state()[0] == "needs_owner"
+    with pytest.raises(ValueError, match="nothing to take back"):
+        m.choose_again(REVENUE)

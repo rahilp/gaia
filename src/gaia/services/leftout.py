@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -72,6 +72,15 @@ _agreed: ContextVar[frozenset[str]] = ContextVar("gaia_rows_agreed", default=fro
 
 def is_agreed(what: str) -> bool:
     return what in _agreed.get()
+
+
+def agreeing(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """For the demo's own script, which decides as made-up people on made-up data and has nobody to show rows to."""
+    try:
+        return fn(*args, **kwargs)
+    except LookFirst as x:
+        with x.agreed():
+            return fn(*args, **kwargs)
 
 
 @dataclass(frozen=True)

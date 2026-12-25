@@ -423,7 +423,7 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         )
         st.markdown(_note(said + hide), unsafe_allow_html=True)
     if not may and not m.read_only():
-        st.markdown(asks.waits_for(r), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(r, m.is_me), unsafe_allow_html=True)
     with st.container(key=f"sidefoot_{key}", horizontal=True, horizontal_alignment="distribute"):
         inline = here or not may
         if st.button(
@@ -450,26 +450,13 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
 
 def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -> None:
     t, iid = str(r["item_type"]), str(r["item_id"])
-    people = m.reviewers()
-    if own := str(m.owner_of(str(r.get("asset") or "")).reviewer or ""):
-        people = list(dict.fromkeys([own, *people]))
-    who = st.selectbox(
-        "Who decides",
-        people,
-        index=None if not people else 0,
-        key=f"{key}_ask_{t}_{iid}",
-        accept_new_options=True,
-        placeholder="A Databricks user or group",
-        help="They need access to this app.",
-    )
-    q = st.text_input("What do you want to know? (optional)", key=f"{key}_askq_{t}_{iid}")
-    if st.button("Send", key=f"{key}_asksend", type="primary", disabled=not who):
-        fn = m.reassign if r.get("status") == "needs_owner" else m.send_to_owner
-        if ui._guard(fn, t, iid, str(who)) is None:
-            return
-        if q.strip():
-            ui._guard(m.ask, t, iid, q.strip())
-        _decided(r, key, at, lambda: ui._remember(key, f"Assigned to {who}: {_name(d)}.", []))
+    asset = str(r.get("asset") or "")
+    who, ask, send = ui.ask_form(m, f"{key}_ask_{t}_{iid}", [asset], str(m.owner_of(asset).reviewer or ""))
+    fn = m.reassign if r.get("status") == "needs_owner" else m.send_to_owner
+    if send and ui._guard(fn, t, iid, who, ask or None) is not None:
+        _decided(
+            r, key, at, lambda: ui._remember(key, f"Sent to {who}: {_name(d)}. It waits for them now.", [])
+        )
 
 
 def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None]) -> None:

@@ -67,16 +67,19 @@ def test_a_blank_is_not_an_allowed_value() -> None:
     assert "not_null" in _rules(_col("order_id", {"1": 1, "2": 1}), "identifier")
 
 
-def _loaded(newest: str) -> Any:
+def _loaded(newest: str, drafted: bool = True) -> Any:
     p = ColumnProfile(
         column_name="load_ts", data_type="timestamp", row_count=9, distinct_count=9, max_value=newest
     )
-    return _rules(p, "timestamp", "timestamp")["freshness"].rule
+    got = _rules(p, "timestamp", "timestamp")
+    return got["freshness"].rule if drafted else got
 
 
 def test_past_data_is_not_late() -> None:
-    old, new = _loaded("2013-12-31 23:00:00"), _loaded("2026-05-31 03:00:00")
-    assert (old.severity, new.severity) == ("warn", "error") and "2013-12-31" in old.rationale
+    old, new = _loaded("2026-04-20 23:00:00"), _loaded("2026-05-31 03:00:00")
+    assert (old.severity, new.severity) == ("warn", "error") and "2026-04-20" in old.rationale
+    # years old: a rule about fresh data could only ever fail (D-258)
+    assert "freshness" not in _loaded("2013-12-31 23:00:00", drafted=False)
 
 
 def test_a_wide_table_is_asked_about_in_parts() -> None:

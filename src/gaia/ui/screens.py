@@ -2359,7 +2359,7 @@ def _decide(
                     st.rerun()
         return
     if not m.review.may(m.actor, row, item_type, "approve"):
-        st.markdown(asks.waits_for(row), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(row, m.is_me), unsafe_allow_html=True)
         if m.review.may(m.actor, row, item_type, "send_to_owner"):
             _ask_someone(
                 m, st.container(horizontal=True, key="decide_more"), item_type, item_id, row, own, None
@@ -2435,41 +2435,53 @@ def _decide(
     _ask_someone(m, d2, item_type, item_id, row, own, note)
 
 
+def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple[str, str, bool]:
+    """Whom to ask and what, the same everywhere (D-258): (who, the question, whether Send was pressed). Never the
+    person themselves. Someone who couldn't answer is said before it is sent, and an admin can fix it here."""
+    people = [p for p in dict.fromkeys([first, *m.reviewers()]) if p and not m.is_me(p)]
+    who = st.selectbox(
+        "Who decides",
+        people,
+        index=0 if first and people and people[0] == first else None,
+        key=f"{key}_who",
+        accept_new_options=True,
+        placeholder="A Databricks user or group",
+        help="Business owners and their helpers. You can type someone else. They need access to this app.",
+    )
+    ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
+    lacks = m.cannot_decide(str(who), assets) if who else []
+    give = False
+    if lacks:
+        where = _short(lacks[0]) if len(lacks) == 1 else f"{len(lacks):,} of these tables"
+        if m.is_admin():
+            give = st.checkbox(
+                f"Let {who} decide on {where}",
+                value=True,
+                key=f"{key}_give",
+                help="Gives them the business owner role there. Without it they can read this but not answer.",
+            )
+        else:
+            st.warning(
+                f"Gaia finds no role for {who} on {where}, so they may be able to read this but not answer. "
+                "An admin can add it."
+            )
+    send = st.button("Send", key=f"{key}_send", type="primary", disabled=not who)
+    if send and give and _guard(m.let_decide, str(who), lacks) is None:
+        return "", "", False
+    return str(who or ""), ask.strip(), send
+
+
 def _ask_someone(
     m: AppModel, place: Any, item_type: str, item_id: str, row: dict[str, Any], own: Any, note: str | None
 ) -> None:
     with place.popover("Ask someone else"):
-        options = list(dict.fromkeys([own.reviewer, *m.reviewers()]))
-        pick = st.selectbox(
-            "Who decides",
-            [*options, "Someone else…"],
-            index=options.index(str(row["assigned_to"])) if row.get("assigned_to") in options else 0,
-            help="Domain stewards and people with the owner role. They need access to this app.",
-        )
-        if pick == "Someone else…":
-            pick = st.text_input("Databricks user or group", key="owner_other")
-        if row["status"] == "needs_owner":
-            if (
-                st.button("Reassign", type="primary")
-                and pick
-                and _guard(m.reassign, item_type, item_id, pick) is not None
-            ):
-                _run().clear()
-                _shut()
-                st.toast(f"{pick} decides it now.")
-                st.rerun()
-        elif (
-            st.button("Send to the owner", type="primary")
-            and pick
-            and _guard(m.send_to_owner, item_type, item_id, pick, note or None) is not None
-        ):
+        who, ask, send = ask_form(m, "item", [str(row.get("asset") or "")], str(own.reviewer or ""))
+        fn = m.reassign if row["status"] == "needs_owner" else m.send_to_owner
+        if send and _guard(fn, item_type, item_id, who, ask or note or None) is not None:
             _run().clear()
             _shut()
-            st.toast(f"Sent to {pick}.")
+            st.toast(f"Sent to {who}.")
             st.rerun()
-        q = st.text_input("Question for the owner", key="question")
-        if st.button("Add question") and q:
-            _guard(m.ask, item_type, item_id, q)
 
 
 def _pack_button(m: Any, item_type: str, item_id: str) -> None:
@@ -3001,7 +3013,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
             or m.review.may(m.actor, row, "table_description", "approve")
         )
         if not decides and row is not None and waiting:
-            st.markdown(asks.waits_for(row), unsafe_allow_html=True)
+            st.markdown(asks.waits_for(row, m.is_me), unsafe_allow_html=True)
         bar = st.container(horizontal=True, gap="small", vertical_alignment="center", key=f"descact_{aid}")
         accept = (
             decides
@@ -3631,12 +3643,12 @@ def _remember_rejected(key: str, r: dict[str, Any]) -> None:
 
 def _undo_strip(m: AppModel, key: str) -> None:
     """What was just decided here, with Undo. It stays until the next decision, or until it's undone."""
-    from gaia.services.review import UNDOABLE
+    from gaia.services.review import TAKEN_BACK, UNDOABLE
 
     last = st.session_state.get(f"{key}_undo")
     if not last:
         return
-    decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE]
+    decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE | TAKEN_BACK]
     with st.container(
         key=f"okstrip_{key}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
     ):
@@ -3898,7 +3910,7 @@ def _review_list(
             )
             own = m.wrote(t, r)
             if t in INLINE_APPROVE and (own or not m.review.may(m.actor, r, t, "approve")):
-                c[0].markdown(asks.yours(r) if own else asks.waits_for(r), unsafe_allow_html=True)
+                c[0].markdown(asks.yours(r) if own else asks.waits_for(r, m.is_me), unsafe_allow_html=True)
                 if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
                     _open_item(t, iid)
             elif t in INLINE_APPROVE and not asks_if_personal(t, r):

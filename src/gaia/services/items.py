@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1016,3 +1016,15 @@ def add_versions(
     except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
         log.warning("couldn't record the done %s: %s", action, le)
     return saved
+
+
+def asked_note(before: Any, by: str, to: str, question: str | None) -> str:
+    """The review note after ``by`` asks ``to`` to decide: who asked, whom, and what they want to know (D-258)."""
+    line = f"[{now():%Y-%m-%d %H:%M} {by}] To {to}: {(question or '').strip() or 'Can you decide this one?'}"
+    return f"{before}\n{line}" if before else line
+
+
+def handed_on(row: Mapping[str, Any], me: Collection[str]) -> bool:
+    """Whether one of ``me`` asked the person it is assigned to now, so it waits for that person and not for them."""
+    note, to = str(row.get("review_note") or "").lower(), str(row.get("assigned_to") or "").lower()
+    return bool(to) and to not in me and any(f" {who}] to {to}: " in note for who in me)
