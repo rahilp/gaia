@@ -124,6 +124,12 @@ def test_nothing_is_approved_that_gaia_could_not_carry_out(g) -> None:
         m.approve("gov_control", cid)
     done, left = m.approve_controls([cid])
     assert done == [] and "where mask functions are kept" in left[cid]
+    # the page says it before the click, unless some of the changes can go ahead without it
+    masks = [r for r in m._controls() if r["kind"] == "mask"]
+    m._controls = lambda: masks
+    assert "where mask functions are kept" in (m.access_changes_need() or "")
+    m._controls = lambda: [*masks, {**masks[0], "kind": "owner", "params_json": "{}"}]
+    assert m.access_changes_need() is None
     assert _row(g, "mask", "C_EML")["status"] == "proposed"
     g.cfg.governance.policy_schema = "gaia_demo.crm"  # chosen since, and a rejected one follows it
     m.reject("gov_control", cid, "Not there")

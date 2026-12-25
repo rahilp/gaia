@@ -292,6 +292,8 @@ def at(v: Any) -> str:
 
 def item(r: Row) -> str:
     x = str(r.get("entity_id") or r.get("asset_id") or "")
+    if x == "*":
+        return "Everything in reach"
     return f'<span class="mono clip" title="{e(x, quote=True)}">{e(str(r.get("_name") or x))}</span>'
 
 
@@ -626,7 +628,7 @@ def _open_one(m: AppModel, key: str, rows: list[Row]) -> None:
     found = [
         (str(r["entity_type"]), str(r["entity_id"]))
         for r in rows
-        if r.get("entity_type") in ui.ITEM_TYPES and r.get("entity_id") not in (None, "")
+        if r.get("entity_type") in ui.ITEM_TYPES and r.get("entity_id") not in (None, "", "*")
     ]
     if not found:
         return

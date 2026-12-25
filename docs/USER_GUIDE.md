@@ -281,7 +281,7 @@ in the CRM"), the business keys by their approved names, the source system, and 
 as missing keys or an open incident. It's written from names, meanings and profile statistics only; the model
 never sees the table's values.
 
-Open the table on the **Tables** page. The **AI suggested description** card shows the draft and its confidence,
+Open the table on the **Tables** page. The **Gaia suggests** part shows the draft and its confidence,
 next to the table's comment in Unity Catalog now and what it becomes after publishing:
 
 - **Accept** approves it, like approving it in To review.

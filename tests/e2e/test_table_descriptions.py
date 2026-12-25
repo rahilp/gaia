@@ -244,7 +244,7 @@ def test_tables_screen_accepts_the_ai_suggestion(demo_data, tmp_path, monkeypatc
     at.run()
     assert not at.exception and not at.error, [e.value for e in at.error]
     page = " ".join(str(e.proto) for e in at.get("markdown"))
-    assert "AI suggested description" in page and "One row per member in the CRM" in page
+    assert "Gaia suggests" in page and "One row per member in the CRM" in page
     shown = {t.label: t.value for t in at.text_area}
     assert shown.get("Now") == "Member master table."
     labels = [b.label for b in at.button]

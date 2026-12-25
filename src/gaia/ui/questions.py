@@ -183,6 +183,9 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     ):  # what this one asks is said beside it: the box holds several questions
         ask = "Is this personal data?" if f.cause == q.HIDDEN else f"Does {f.detail} mean “no value” here?"
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(ask)}</b></span>'
+    own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "") if f.cause == q.UNCLEAR else ""
+    if own and alone:  # the question itself comes first, then what Gaia has to go on
+        guess = f'<b>{e(own)}</b><span class="txt">Gaia’s guess: {e(str(r.get("business_name") or "no name"))}.</span>'
     if f.cause == q.UNCLEAR:
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
@@ -199,18 +202,10 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         for line in q._evidence(r):
             if line.startswith(first):  # the link between the tables spoke against it (D-221)
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
-        if says_nothing(
-            str(r.get("description") or ""), str(r["column_name"]), str(r.get("business_name") or "")
-        ):
-            guess += '<span class="txt"><b>It only repeats the name.</b> Choose Edit to say what the column holds.</span>'
-        if unsaid := codes_unsaid(seen, str(r.get("description") or "")):
-            guess += (
-                f'<span class="txt"><b>It doesn’t say what {e(", ".join(unsaid))} mean{"s" if len(unsaid) == 1 else ""}.'
-                "</b> Choose Edit to add it.</span>"
-            )
-        own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "")
-        if own:
-            guess += f'<span class="txt"><i>Gaia {"" if alone else "also "}asks: {e(own)}</i></span>'
+        if lacks := _lacks(r, seen):
+            guess += f'<span class="txt">This guess {e(lacks)}. Choose <b class="in">Answer</b> to write it.</span>'
+        if own and not alone:
+            guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
     if f.cause == q.BLANK:
         many = next((x for x in q._evidence(r) if ", not a real blank" in x), "")
         if many:  # "8,255 of 336,776 rows hold NA"
@@ -226,6 +221,22 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         f'<div class="row3 qrow"><div><span class="mono">{e(_label(whole, r))}</span>{chip}</div>'
         f"<div>{guess}</div><div class='txt'>{seen}</div></div>"
     )
+
+
+def _lacks(r: Any, seen: str) -> str:
+    """What a guess leaves unanswered, in one line; "" when it answers. Such a guess isn't approved by the first
+    click (D-262)."""
+    said = str(r.get("description") or "")
+    out = []
+    if says_nothing(said, str(r["column_name"]), str(r.get("business_name") or "")):
+        out.append("only repeats the name")
+    if codes := codes_unsaid(seen, said):
+        out.append(f"doesn’t say what {_and(codes)} {'means' if len(codes) == 1 else 'mean'}")
+    return " and ".join(out)
+
+
+def _and(words: Sequence[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 _CODE = re.compile(r"(?=.*[A-Z0-9])[A-Z0-9_-]{1,4}")
@@ -315,7 +326,8 @@ def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
     with fold:
         st.markdown(
             '<div class="gaia-meta">Compare each guess with the values next to it. Choose <b>Approve</b> if it is '
-            "right, <b>Edit</b> to write what the column really holds, or <b>Reject</b> if it is wrong.</div>",
+            "right, or <b>Edit</b> to correct it. Where the guess doesn’t answer the question, choose <b>Answer</b>. "
+            "<b>Reject</b> leaves the column without a meaning.</div>",
             unsafe_allow_html=True,
         )
         _list(m, q.Family("", q.UNCLEAR, ALONE, tuple(rows)), key, k)
@@ -378,11 +390,15 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                     if st.button(SHORT.get(choice, word), key=f"{rk}_{choice}", help=f"{word}: {plain}"):
                         answer(cause, choice, did)
             else:
-                said = str(r.get("description") or "")
-                empty = bool(codes_unsaid(seen, said)) or says_nothing(
-                    said, str(r["column_name"]), str(r.get("business_name") or "")
-                )
-                # a guess that answers nothing isn't approved by the first click (D-262)
+                empty = bool(_lacks(r, seen))
+                if empty:
+                    st.button(
+                        "Answer",
+                        key=f"{rk}_edit",
+                        on_click=act,
+                        args=("edit",),
+                        help=f"Say what {plain} holds",
+                    )
                 if st.button(
                     "Approve anyway" if empty else "Approve",
                     key=f"{rk}_ok",
@@ -390,7 +406,8 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                     help=f"Approve this meaning for {plain}",
                 ) and ui._guard(m.approve, "column_meaning", iid):
                     _said(key, f"Approved: {name}.", [(iid, int(r["version"]))], True)
-                st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {plain}")
+                if not empty:
+                    st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {plain}")
                 st.button("Reject", key=f"{rk}_no", on_click=act, args=("reject",), help=f"Reject {plain}")
             if m.can_pass_on("column_meaning", r):
                 st.button(
@@ -402,7 +419,8 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                     help=plain,
                 )
     if doing == (iid, "edit") and f.cause == q.UNCLEAR and not _held(f, r):
-        _edit(m, r, name, key, rk, act, codes_unsaid(seen, str(r.get("description") or "")))
+        codes = codes_unsaid(seen, str(r.get("description") or ""))
+        _edit(m, r, name, key, rk, act, codes, alone=whole.detail == ALONE)
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
         _reject(m, r, name, key, rk, act)
     elif doing == (iid, "ask"):
@@ -415,7 +433,9 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 _said(key, f"Sent to {who}: {name}. It waits for them now.", [], False)
 
 
-def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
+def _edit(
+    m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = (), *, alone: bool
+) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
     # Streamlit forgets a field that isn't drawn, so what was typed is kept for when they come back (D-258)
@@ -426,7 +446,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
         act("")
 
     with st.container(key=f"qform_{rk}"):
-        if own := next((p.text for p in q.parts(r) if p.cause == q.OWN), ""):
+        if not alone and (own := next((p.text for p in q.parts(r) if p.cause == q.OWN), "")):
             st.markdown(f'<div class="gaia-meta">Gaia also asks: {e(own)}</div>', unsafe_allow_html=True)
         new = {
             "business_name": st.text_input(
@@ -690,7 +710,7 @@ def panel(
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
                 '<div class="panel-sub">Gaia read your tables and needs you where the data alone doesn’t settle '
-                f"something. Open a question to see what to do. Answered for {done:,} of {total:,} columns. Each "
+                f"something. Answered for {done:,} of {total:,} columns. Each "
                 f"answer is saved as you give it, so you can stop and come back.{left}</div>",
                 unsafe_allow_html=True,
                 width="content",

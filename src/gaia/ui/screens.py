@@ -2081,11 +2081,26 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     if back := _item_back(item_id):
         if right.button(back[1], key="item_back_go", icon=":material/arrow_back:"):
             st.switch_page(_pages()[back[0]])
-    elif (
-        not ro and (nxt := m.next_waiting(item_type, item_id)) and right.button("Next item", key="item_next")
-    ):
-        st.session_state["item"] = nxt
-        st.rerun()
+    else:
+        came = st.session_state.get("item_from")
+        if (
+            came in _pages()
+            and came != "Review item"
+            and right.button(
+                "Back to the list" if came == "Review queue" else f"Back to {_pages()[came].title}",
+                key="item_from_go",
+                icon=":material/arrow_back:",
+                type="tertiary",
+            )
+        ):
+            st.switch_page(_pages()[came])
+        if (
+            not ro
+            and (nxt := m.next_waiting(item_type, item_id))
+            and right.button("Next item", key="item_next")
+        ):
+            st.session_state["item"] = nxt
+            st.rerun()
     if item_type == "gov_control":
         with st.container(key="panel_control"):
             _control_page(m, item_id, row, d)
@@ -2630,12 +2645,33 @@ def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
         _history(d)
 
 
+def _all_new(diff: str) -> list[tuple[str, str]]:
+    """The files of a first version, as plain code: with nothing to compare, plus signs only get in the way."""
+    files: list[tuple[str, list[str]]] = []
+    for line in diff.splitlines():
+        if line.startswith(("--- a/", "@@ -0,0 ")):
+            continue
+        if line.startswith("+++ b/"):
+            files.append((line[6:].strip(), []))
+        elif files and line.startswith("+"):
+            files[-1][1].append(line[1:])
+        else:
+            return []
+    return [(name, "\n".join(body)) for name, body in files]
+
+
 def _diff_view(diff: str) -> None:
-    if diff:
+    if new := _all_new(diff):
+        st.caption("All of this is new.")
+        with st.container(height=440, border=False):
+            for name, body in new:
+                st.markdown(f"`{name}`")
+                st.code(body, language=_code_language(name))
+    elif diff:
         with st.container(height=440, border=False):
             st.code(diff, language="diff")
     else:
-        st.caption("First version: everything is new. See the Code tab.")
+        st.caption("Nothing to compare yet.")
 
 
 def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
@@ -3118,7 +3154,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
                 meta.append(f"<span>Source: {html.escape(str(row['source_system']))}</span>")
             with st.container():
                 if ai:
-                    st.markdown(":material/auto_awesome: **AI suggested description**")
+                    st.markdown(":material/auto_awesome: **Gaia suggests**")
                 st.markdown(
                     "<div class='gaia-card'>"
                     f"<div class='gaia-card-main'>{html.escape(str(row['description']))}</div>"
@@ -3995,7 +4031,8 @@ def _sure_banner(
             'check_circle</span></span><div><div class="need-title">'
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
             f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} '
-            f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or look first. "
+            f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or "
+            f"{'look first' if look_first and not show else 'decide each one below'}. "
             f"You can change any of them later.{' They come first below.' if show and left else ''}</div>"
             "</div></div>",
             unsafe_allow_html=True,
@@ -6184,6 +6221,9 @@ def _page(m: AppModel) -> None:
 
 def _path(m: AppModel, title: str) -> list[str]:
     """The path in the top bar: the menu group and the page, or the catalog on Home."""
+    came = _pages().get(str(st.session_state.get("item_from")))
+    if title == "Review item" and came is not None and came.title not in ("Home", "Review item"):
+        title = came.title  # the page it was opened from, where its Back button goes too
     title = {"Review item": "To review", "Glossary": "Definitions"}.get(title, title)
     if title == "Home":
         catalogs = {a.split(".")[0] for a in m.assets()}

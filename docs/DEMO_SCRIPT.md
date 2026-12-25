@@ -443,7 +443,7 @@ approve a table description that becomes the Unity Catalog table comment.
 10. Open **History** on that item.
 11. Open the approved **Home Club** item: show **Change it** and **Retire it**. A rejected or retired item
     shows **Reopen** instead.
-12. **Tables** → `gaia_demo.pos.txn_dtl`. On the **Description** card read the **AI suggested description**
+12. **Tables** → `gaia_demo.pos.txn_dtl`. On the **Description** card read the **Gaia suggests** text
     and its confidence. Under **Unity Catalog table comment**, show **Now** "(no comment)" and **After
     publishing** (the draft). Press **Edit** to tighten a word, then **Save and approve** (or just
     **Accept**). The chip turns to "Approved · publishing", then "Approved · in Unity Catalog".

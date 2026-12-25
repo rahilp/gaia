@@ -144,7 +144,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             if changed:
                 ui._reload()
             refresh()
-        meta("More choices are in Settings → Modules → Governance.")
+        meta("Save keeps everything on this step. More choices are in Settings → Modules → Governance.")
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
@@ -1034,7 +1034,7 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
         ui._pipe_job(
             m,
             "gaia-pipe-deploy",
-            "Test again" if _here(d, "dev") else "Deploy to dev and run",
+            "Run in dev again" if _here(d, "dev") else "Deploy to dev and run",
             pid,
             disabled=not approved,
             help="" if approved else "Approve the code first.",
@@ -1043,6 +1043,8 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             say=said,
             about=_area(p),
         )
+    if not approved and m.can_run_jobs():  # why the second button is off, without having to hover over it
+        meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
 
 
 def _last_test(d: dict[str, Any]) -> None:

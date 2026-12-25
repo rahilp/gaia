@@ -570,8 +570,8 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
                 ("Columns to fill", len(w["targets"])),
                 ("Matched", len([r for r in maps if r.get("transform_type") != "unmapped"])),
                 ("Joins found", len(joins)),
-                ("Approved", len([r for r in every if r["status"] in DONE])),
-                ("Waiting", len([r for r in every if r["status"] in WAITING])),
+                ("Mappings and joins approved", len([r for r in every if r["status"] in DONE])),
+                ("Mappings and joins waiting", len([r for r in every if r["status"] in WAITING])),
             ]
             if every
             else [],
@@ -609,7 +609,13 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         bar = strip(
             "codewait",
             f"{n} {f'{what} is' if n == 1 else f'{many} are'} still waiting. Gaia writes the code once "
-            f"{'it is' if n == 1 else 'they are'} decided.",
+            f"{'it is' if n == 1 else 'they are'} decided."
+            + (
+                f" {codes} code list{' waits' if codes == 1 else 's wait'} there too. The code needs the ones its mappings "
+                "use."
+                if (codes := m.code_lists_waiting(pid))
+                else ""
+            ),
         )
         if bar.button("Review them first", key="code_review", type="tertiary"):
             st.session_state["wizard_mapping"] = 2

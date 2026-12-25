@@ -197,7 +197,11 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
     owner = str(info.get("owner") or "Unknown")
     facts = [
         ("Business owner", own.owner or "Not set", f"Catalog owner: {owner}"),
-        ("Rows", f"{int(rows):,}" if rows not in (None, "") else "Not counted", "About" if rows else ""),
+        (
+            "Rows",
+            f"{int(rows):,}" if rows not in (None, "") else "Not counted",
+            "At the last read" if rows else "",
+        ),
         ("Meanings", f"{done} of {len(cols)}", "approved"),
     ]
     if "rules" in a:
@@ -206,7 +210,7 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             (
                 "Quality",
                 ui._score(score) if score is not None else "Not checked",
-                "Last run" if score is not None else "No check has run",
+                "From the last check" if score is not None else "No check has run",
             ),
         )
     st.markdown(
@@ -255,6 +259,9 @@ def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
         job_status.started(run, "checking quality")
 
 
+CLICK_COLUMNS = 80  # a wider table is drawn as plain text, with a list to pick a column from
+
+
 def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
     hidden = m.masked_by_gaia(aid)
 
@@ -275,22 +282,33 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
             "can check that Gaia has access and read the table again.</div></div>",
             unsafe_allow_html=True,
         )
-    st.markdown(
-        html_table(
-            ["Column", "Meaning", "Description", "Status", "Personal data"],
-            [
-                (
-                    mono(c["column_name"]),
-                    f"<b>{e(str(c.get('business_name') or ''))}</b>",
-                    e(str(c.get("description") or "")),
-                    chip("Couldn't read", "lo") if not_read(c) else status_chip(c.get("status")),
-                    personal(c),
-                )
-                for c in cols
-            ],
-        ),
-        unsafe_allow_html=True,
-    )
+    heads = ["Column", "Meaning", "Description", "Status", "Personal data"]
+    lines = [
+        (
+            mono(c["column_name"]),
+            f"<b>{e(str(c.get('business_name') or ''))}</b>",
+            e(str(c.get("description") or "")),
+            chip("Couldn't read", "lo") if not_read(c) else status_chip(c.get("status")),
+            personal(c),
+        )
+        for c in cols
+    ]
+    if len(cols) <= CLICK_COLUMNS:  # each row opens its column (D-266)
+        with st.container(key="cols_table", gap=None):
+            st.markdown(
+                '<div class="rowc head">' + "".join(f"<span>{e(h)}</span>" for h in heads) + "</div>",
+                unsafe_allow_html=True,
+            )
+            for i, (c, x) in enumerate(zip(cols, lines, strict=True)):
+                with st.container(key=f"pick_col_{i}"):
+                    st.markdown(
+                        '<div class="rowc">' + "".join(f"<div>{y}</div>" for y in x) + "</div>",
+                        unsafe_allow_html=True,
+                    )
+                    if st.button(f"Open {c['column_name']}", key=f"col_go_{aid}_{i}"):
+                        ui._open_item("column_meaning", str(c["meaning_id"]))
+        return
+    st.markdown(html_table(heads, lines), unsafe_allow_html=True)
     with st.container(key="pad_columns_open"):
         ui._open_picker(
             m, "column_meaning", cols, "meaning_id", lambda r: str(r["column_name"]), f"col_{aid}"

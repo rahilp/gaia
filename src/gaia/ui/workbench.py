@@ -1048,6 +1048,20 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
         ss[f"{key}_shown"] = shown + 2 * QUEUE
 
     shown = max(int(ss.get(f"{key}_shown", QUEUE)), at + 1)
+    # said here, not after the click on Approve, and with the way there
+    missing = m.access_changes_need() if m.can_approve_access() and not m.read_only() else None
+    if missing:
+        from gaia.ui.build import strip
+
+        needs = missing if "tag" in missing else missing.replace(" (Settings → Modules → Governance)", "")
+        bar = strip(
+            f"{key}_first",
+            f"<b>{e(needs)}</b> You can read these changes now, and approve them once that is chosen.",
+        )
+        # the tag is the one choice that isn't in that step, but in Settings
+        if m.is_admin() and "tag" not in missing and bar.button("Choose it now", key=f"{key}_choose"):
+            ss["wizard_governance"] = 0
+            st.switch_page(ui._pages()["Governance"])
     left, right = st.columns([1, 2.85], gap="medium")
     with left.container(key=f"panel_rows_{key}"):
         n = len(rows)
@@ -1058,6 +1072,7 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
             )
             if (
                 n > 1
+                and not missing
                 and not m.read_only()
                 and m.can_approve_access()
                 and st.button("Approve several", key=f"{key}_several")

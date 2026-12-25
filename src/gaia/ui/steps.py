@@ -1207,6 +1207,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
             disabled=["Loaded value", "Rows"],
             column_config={"Should be": choose},
             key=f"{k}_values",
+            placeholder="Fill in",
         )
         params["map"] = {
             r["Loaded value"]: None if r["Make blank"] else str(r["Should be"])

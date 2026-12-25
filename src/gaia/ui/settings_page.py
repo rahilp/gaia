@@ -494,7 +494,8 @@ def _ai(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             ),
         )
         b.markdown(
-            '<div class="gaia-meta under">Jobs stop at the limit and pick up the rest later.</div>',
+            f'<div class="gaia-meta under">Now {_big(int(c.max_tokens_per_run))} a run and '
+            f"{_big(int(c.max_tokens_per_month))} a month. Jobs stop at the limit and pick up the rest later.</div>",
             unsafe_allow_html=True,
         )
     with st.expander("Fine tuning"):
@@ -789,7 +790,7 @@ MODULES = {
     "semantics": ("KPIs", "One official way to calculate each KPI"),
     "governance": (
         "Governance",
-        "Changes who can see tables, after security approves. Needs the Manage permission.",
+        "Changes who can see tables, after an admin or the security team approves. Needs the Manage permission.",
     ),
 }
 BUSY_STATES = {*module_setup.BUSY, module_setup.WAITING}
@@ -1848,7 +1849,7 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         type="primary",
         disabled=not changed,
         needs=name and why.strip(),
-        say="Say who, and why.",
+        say=need.WHY if name else "Pick a person or group, and say why.",
     ) and ui._try(m.set_roles, name, want, why):
         _saved(f"Saved the roles of {name}.", "per_", "people_")
 
@@ -1858,7 +1859,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     o = m.ownership()
     areas = o["domains"]
     n = len(areas)
-    grid = [1.3, 1.6, 1.6, 1.6, 0.8]
+    grid = [1.2, 1.4, 2.2, 1.4, 0.8]
     with st.container(key="panel_rows_areas"):
         tools = panel_head("areas", f"{n} area{'' if n == 1 else 's'}" if n else "No areas yet")
         if tools.button("Add an area", key="own_add"):

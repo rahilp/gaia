@@ -56,10 +56,16 @@ def _either(xs: list[str]) -> str:
     return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} or {xs[-1]}"
 
 
+_ENDING = re.compile(r"\^([^()|]+)\((?:\?:)?([^()|]+)\)\?\$")  # one part at the end that may be missing
+
+
 def pattern_words(regex: str) -> str | None:
     """``^[A-Z]{2}-[0-9]{4}$`` -> ``2 capital letters, then “-”, then 4 digits``. None when it has no plain form."""
     if not (regex.startswith("^") and regex.endswith("$")):
         return None
+    if tail := _ENDING.fullmatch(regex):  # 12345 or 12345-6789
+        first, more = pattern_words(f"^{tail[1]}$"), pattern_words(f"^{tail[2]}$")
+        return f"{first}, sometimes followed by {more}" if first and more else None
     body, at, literal = regex[1:-1], 0, ""
     parts: list[str] = []
     while at < len(body):
@@ -185,7 +191,10 @@ def rule_words(
 def said(row: Mapping[str, Any]) -> str:
     """What a stored rule says must be true: its own sentence, or one made from what it checks."""
     if text := str(row.get("description") or "").strip():
-        return text
+        # a sentence that was stored with its pattern as code, before Gaia knew the words for it
+        head, _, regex = text.partition(" always fits the pattern ")
+        known = pattern_words(regex) if regex else None
+        return f"{head} is always written as {known}." if known else text
     col = row.get("column_name")
     names = {str(col).lower(): str(row["column_label"])} if col and row.get("column_label") else {}
     kind = str(row.get("rule_type") or "")

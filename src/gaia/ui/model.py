@@ -987,6 +987,7 @@ READ_ACTIONS = frozenset(
         "masked_by_gaia",
         "alone",
         "can_approve_access",
+        "access_changes_need",
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
@@ -1084,6 +1085,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "code_lists_waiting",
         "mapping_choices_waiting",
         "mapping_waiting_elsewhere",
         "table_scores",
@@ -1146,7 +1148,7 @@ READ_ACTIONS = frozenset(
         "waiting",
     }
 )
-SEEN_VALUES = 4  # of a column, beside a question about it
+SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
 
@@ -5377,7 +5379,7 @@ class AppModel:
                 )
         return n
 
-    def _code_lists_waiting(self, project: str) -> int:
+    def code_lists_waiting(self, project: str) -> int:
         """The code lists of this project's own tables, as its review step lists them (D-260)."""
         sources = _loads(self.project(project).get("sources_json"), []) or []
         where = {"is_current": True, "status": ["proposed", "needs_owner"]}
@@ -5396,7 +5398,7 @@ class AppModel:
             for r in self.g.store.select(
                 ITEM_TYPES[t].table, {"is_current": True, "status": ["proposed", "needs_owner"]}
             )
-        ) + sum(self._code_lists_waiting(p) for p in ids)
+        ) + sum(self.code_lists_waiting(p) for p in ids)
 
     def steps(self, module: str, project: str | None = None) -> list[Step]:
         s = self.g.store
@@ -5433,7 +5435,7 @@ class AppModel:
                     "scope",
                     "Choose tables",
                     assets > 0 or bool(self.g.cfg.scope.include),
-                    f"{_n(assets, 'table')} chosen"
+                    f"Gaia reads {_n(assets, 'table')}"
                     if assets or not self.g.cfg.scope.include
                     else "Chosen, not read yet",
                 ),
@@ -5526,7 +5528,7 @@ class AppModel:
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
             waiting += (
-                self._code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
+                self.code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
             )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             old = bool(project) and self.code_behind(str(project))
@@ -5573,7 +5575,9 @@ class AppModel:
             art = self.item_counts("pipeline_artifact")
             exp = self.item_counts("pipeline_expectation")
             waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
-            sources = self.item_counts("pipeline_source")["waiting"]
+            asked = {"is_current": True, "status": ["proposed", "needs_owner"]}
+            unsure = s.select("gaia_pipeline_sources", asked) if pls else []
+            sources, where = len(unsure), len({r["pipeline_id"] for r in unsure})
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
@@ -5608,7 +5612,12 @@ class AppModel:
                     "build",
                     "Draft pipelines",
                     bool(pls),
-                    (f"{_n(sources, 'source')} to confirm" if sources else _n(len(pls), "pipeline"))
+                    (
+                        f"{_n(sources, 'source')} to confirm"
+                        + (f" in {where} pipelines" if where > 1 else "")
+                        if sources
+                        else _n(len(pls), "pipeline")
+                    )
                     if pls
                     else not_yet("gaia-pipe-draft"),
                 ),
@@ -5666,7 +5675,8 @@ class AppModel:
         if module == "governance":
             c, gov = self.item_counts("gov_control"), self.g.cfg.governance
             kept = len(self._kept(self._controls()))
-            ready = bool(gov.policy_schema or gov.protect_with == "policy_tags")
+            seen = bool(self._clear_groups())  # without them no mask can be suggested either
+            ready = gov.protect_with == "policy_tags" or bool(gov.policy_schema and seen)
             # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
             again = ready and unmasked(self._last_scan()) > 0
             checked = ran("gaia-gov-scan") and not again
@@ -5677,7 +5687,12 @@ class AppModel:
                 or (r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:"))
             )
             return [
-                Step("who", "Choose who decides", ready, "Ready" if ready else "Not set yet"),
+                Step(
+                    "who",
+                    "Choose who decides",
+                    ready,
+                    "Ready" if ready else "Say who sees real values" if gov.policy_schema else "Not set yet",
+                ),
                 Step(
                     "find",
                     "Find what's exposed",
@@ -5706,6 +5721,18 @@ class AppModel:
     # -- Governance (D-170): who may see data ---------------------------------------------------------
     def can_approve_access(self, asset: str | None = None) -> bool:
         return bool(self.roles(asset) & {Role.SECURITY, Role.ADMIN})
+
+    def access_changes_need(self) -> str | None:
+        """What has to be chosen before any waiting access change can be carried out, None when nothing is missing
+        or some of them can go ahead without it."""
+        from gaia.services import governance
+
+        why = [
+            governance.not_chosen(self.g, governance.control_of(r))
+            for r in self._controls()
+            if r["status"] in WAITING
+        ]
+        return why[0] if why and all(why) else None
 
     def controls_to_approve(self) -> list[dict[str, Any]]:
         """The waiting access changes this person can approve now, each with what other people will see."""
