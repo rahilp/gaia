@@ -98,3 +98,29 @@ def test_the_example_filter_names_a_column_the_table_has() -> None:
         == "loc.LOC_ID IS NOT NULL"
     )
     assert _filter_example({"right_asset": "c.s.loc"}) == ""
+
+
+def test_a_table_built_before_is_not_none_built() -> None:
+    from types import SimpleNamespace
+
+    from gaia.ui.model import AppModel
+
+    def before(*published: str | None) -> bool:
+        rows = [{"published_at": p} for p in published]
+        store = SimpleNamespace(select=lambda *_: rows)
+        m = SimpleNamespace(g=SimpleNamespace(store=store))
+        return AppModel._built_before(m, "p")  # type: ignore[arg-type]
+
+    assert before(None, "2026-12-25") and not before(None) and not before()
+
+
+def _next_page() -> None:
+    from gaia.ui.screens import _another_opened
+
+    _another_opened("Approved: Clean up refunds.")
+
+
+def test_the_next_item_says_it_took_the_place_of_the_last() -> None:
+    at = AppTest.from_function(_next_page, default_timeout=60).run()
+    assert not at.exception
+    assert at.info[0].value == "Approved: Clean up refunds. This is the next one that waits."
