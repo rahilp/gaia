@@ -178,6 +178,28 @@ def test_full_refresh_from_the_app_needs_the_owner_for_history(app) -> None:
     assert job_act(g, pipeline=PID).done
 
 
+def test_a_changed_mapping_stops_the_release_until_the_new_code_is_there(app) -> None:
+    """The checklist said "Code approved" and "Test in dev passed" for code from before the change (D-263)."""
+    g, _ = app
+    m = AppModel(g, ENGINEER)
+    assert not m.pipeline(PID)["out_of_step"]
+    row = next(
+        r
+        for r in g.store.select("gaia_mappings", {"is_current": True, "target_column": "cust_name"})
+        if r["status"] in ("approved", "published")
+    )
+    where = {"mapping_id": row["mapping_id"], "version": row["version"]}
+    g.store.update("gaia_mappings", {"version": int(row["version"]) + 1}, where)
+    d = m.pipeline(PID)
+    assert d["out_of_step"] and d["mapping_moved"]
+    with pytest.raises(release.ReleaseError, match="A mapping, a check or a mask"):
+        release.deploy_dev(g, PID)
+    g.store.update(
+        "gaia_mappings", {"version": row["version"]}, {**where, "version": int(row["version"]) + 1}
+    )
+    assert not m.pipeline(PID)["out_of_step"]
+
+
 def test_what_people_decide_about_the_schedule_and_each_check_is_what_runs(app) -> None:
     """A person's schedule and the checks they turned down used to be lost with the next draft (D-222)."""
     g, _ = app

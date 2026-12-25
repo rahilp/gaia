@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from gaia.domain.assets import AssetRef
+from gaia.domain.enums import Status
 from gaia.domain.mapping import TargetModel, load_target_model, sql_type
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import family
@@ -25,8 +26,35 @@ _TYPE = re.compile(r"^(string|int|bigint|smallint|double|float|decimal|date|time
 _SPARK = {"integer": "int", "long": "bigint", "short": "smallint", "tinyint": "smallint", "real": "float"}
 
 
+def target_schema(g: Gaia, project: Project) -> str:
+    """The project's own choice, else the setting (beside the sources, D-264). Code that was made before for the
+    setting's schema keeps it: a table people use doesn't move by itself."""
+    if project.model.target_schema:
+        return project.model.target_schema
+    usual = g.cfg.mapping.target_schema
+    here = g.cfg.home(usual, project.sources)
+    if here != usual and any(
+        str(r.get("target_object") or "").lower().startswith(f"{usual.lower()}.")
+        for r in g.store.select("gaia_map_artifacts", {"project_id": project.project_id, "is_current": True})
+        if r["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
+    ):
+        return usual
+    return here
+
+
 def target_object(g: Gaia, project: Project) -> str:
-    return project.model.existing_table or f"{g.cfg.mapping.target_schema}.{project.entity}"
+    return project.model.existing_table or f"{target_schema(g, project)}.{project.entity}"
+
+
+def left_behind(g: Gaia, project_id: str, target: str) -> list[str]:
+    """Tables this project built under another name or in another place. Gaia doesn't remove them."""
+    return sorted(
+        {
+            str(r["target_object"])
+            for r in g.store.select("gaia_map_artifacts", {"project_id": project_id})
+            if r.get("published_at") and str(r.get("target_object") or "").lower() not in ("", target.lower())
+        }
+    )
 
 
 def write_mode(g: Gaia, model: TargetModel) -> str:
@@ -113,6 +141,23 @@ def existing_schema(g: Gaia, plan: Plan) -> dict[str, Any]:
     }
 
 
+def not_ours(g: Gaia, target: str) -> str | None:
+    """Why a table can't be built under this name: one that Gaia didn't build is there, and building would replace
+    it with all its rows (D-254)."""
+    if g.engine is None or not g.engine.table_exists(AssetRef.parse(target)):
+        return None
+    if any(
+        r.get("published_at")
+        for r in g.store.select("gaia_map_artifacts")
+        if str(r.get("target_object") or "").lower() == target.lower()
+    ):
+        return None
+    return (
+        f"{target} already exists and Gaia didn't build it. Building the new table would replace it, and its rows would "
+        "be gone. Give the new table another name, or set it up to load into the one that is there"
+    )
+
+
 def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     """Surrogate key, null policy and audit columns around the generated SELECT."""
     model = plan.project.model
@@ -126,9 +171,16 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     if blockers:
         return blockers
     warnings = [p for p in model.problems() if p.startswith("choose what happens")]
+    warnings += [
+        f"{old} was built by this project before. It stays with its rows, and Gaia doesn't update it any more"
+        for old in left_behind(g, plan.project.project_id, plan.target_object)
+        if g.engine is not None and g.engine.table_exists(AssetRef.parse(old))
+    ]
     mode = write_mode(g, model)
     if model.existing_table and mode in ("table", "view"):
         return [f"{model.existing_table} already exists: load it with merge or append, not {mode}"]
+    if mode == "table" and (taken := not_ours(g, plan.target_object)):
+        return [taken]
     sk = model.surrogate_key
     if sk and sk.method == "identity" and mode == "view":
         return ["an identity surrogate key needs a table, not a view"]
@@ -186,8 +238,25 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
         + "\nFROM (\n{inner}\n) gaia_t"
         + (("\nWHERE " + " AND ".join(where)) if where else "")
     )
+    given = ", ".join(_q(n) for n, _, _ in plan.columns)
+    blank = " or ".join(
+        c.name for c in model.columns if c.effective_null_policy() == "reject" and not c.business_key
+    )
     out = replace(
         plan,
+        left_out=[
+            *plan.left_out,
+            *(
+                [
+                    {
+                        "why": f"Rows without a value in {blank}, which is required",
+                        "sql": f"SELECT {given} FROM ({plan.select_sql}) gaia_t WHERE NOT ({' AND '.join(where)})",
+                    }
+                ]
+                if where
+                else []
+            ),
+        ],
         select_sql=sql.replace("{inner}", plan.select_sql),
         portable_sql=sql.replace("{inner}", plan.code_sql),
         columns=cols,

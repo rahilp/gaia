@@ -39,13 +39,31 @@ class TargetCheck:
         return [i.message for i in self.errors if i.where == where or i.where.startswith(where + ":")]
 
 
+def tidy(r: dict[str, Any]) -> dict[str, Any]:
+    """A row of the grid without the marks pandas puts in cells nobody filled in: they were saved as "nan"."""
+    return {k: None if v is None or (isinstance(v, float) and v != v) else v for k, v in r.items()}
+
+
+def unfinished(rows: list[dict[str, Any]]) -> list[str]:
+    """What is missing in the grid, row by row (D-260)."""
+    out = []
+    for n, r in enumerate(map(tidy, rows), 1):
+        name = str(r.get("name") or "").strip()
+        filled = name or str(r.get("description") or "").strip() or r.get("required") or r.get("business_key")
+        if filled and not name:
+            out.append(f"Row {n} has no name, so it isn't part of the table yet.")
+        elif name and not str(r.get("type") or "").strip():
+            out.append(f"{name} has no type. Pick one.")
+    return out
+
+
 def yaml_from_rows(
     target: str, description: str, rows: list[dict[str, Any]], extra: dict[str, Any] | None = None
 ) -> str:
     """The target model YAML (the format ``gaia map-create`` reads) from the builder's fields. Rows with no
     name are skipped; nothing is validated here, so the check reports problems against the right field."""
     cols = []
-    for r in rows:
+    for r in map(tidy, rows):
         name = str(r.get("name") or "").strip()
         if not name:
             continue

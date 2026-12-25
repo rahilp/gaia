@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from gaia.domain import Actor
+from gaia.domain.assets import AssetRef
 from gaia.domain.config import load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
@@ -57,6 +58,38 @@ def test_a_hand_written_rule_is_test_run_and_reviewed(g, admin) -> None:
     assert bad["proposed"] == 0 and bad["errors"]
     with pytest.raises(PermissionError):
         AppModel(g, VIEWER).write_rule(TABLE, "not_null", col, {}, "warn", "")
+
+
+def test_a_changed_rule_is_tried_again_when_it_is_approved(g, admin) -> None:
+    n = g.engine.sql(f"SELECT COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(TABLE))}")[0]["n"]
+    out = admin.write_rule(
+        TABLE, "custom_sql", "", {"row_condition": "MBR_ID IS NOT NULL OR 1 = 1"}, "warn", ""
+    )
+    assert out["proposed"] == 1, out
+    rid = next(
+        str(r["rule_id"])
+        for r in g.store.select("gaia_dq_rules", {"asset_id": TABLE, "is_current": True})
+        if "1 = 1" in str(r["params_json"])
+    )
+    assert admin.item("dq_rule", rid)["dry_run"]["rows_failed"] == 0
+    admin.approve("dq_rule", rid, edits={"params_json": '{"row_condition": "1 = 2"}'})
+    row = items.get_current(g.store, "dq_rule", rid)
+    assert row["status"] in ("approved", "published") and row["dryrun_rows_failed"] == n
+    assert f"{n:,} of {n:,} rows fail it" in admin.after_note
+    q = admin.failing_query(rid)
+    assert "WHERE" in q and "LIMIT" not in q and len(g.engine.sql(q)) == n
+
+
+def test_a_business_rule_uses_only_columns_that_exist(g, admin) -> None:
+    for column, says in (
+        (f"{TABLE}.NOPE", "no column NOPE"),
+        ("mbr_mstr.MBR_ID", "with its table"),
+        ("gaia_demo.crm.nothing.MBR_ID", "doesn't know the table"),
+    ):
+        with pytest.raises(ValueError, match=says):
+            admin.propose_business_rule(
+                "Known member", "A known member", "definition", "{x} = 'A'", [{"name": "x", "column": column}]
+            )
 
 
 def test_rules_export_import_and_dqx(g, admin) -> None:

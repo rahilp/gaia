@@ -229,7 +229,7 @@ When GAIA has read the first tables, the list makes way for **Waiting for you**.
 
 **What happens next:** GAIA looks at the chosen tables every night at 02:30 UTC, or straight away from
 **Jobs → Find and describe tables**. Its drafts then show up in **To review** for people to approve.
-Add the customer's engineers and table owners in **Settings → Roles**. The
+Add the customer's engineers and table owners in **Settings → Users and roles**. The
 [user guide](USER_GUIDE.md), also on the app's **Help** page, covers day-to-day use.
 
 ---

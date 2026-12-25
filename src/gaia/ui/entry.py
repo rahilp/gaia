@@ -117,7 +117,7 @@ def no_role(m: AppModel) -> None:
 def request_text(name: str) -> str:
     return (
         f"Could you give me access to Gaia? I'm signed in as {name}.\n"
-        "In Gaia, open Settings, then Roles, and add me under Give someone a role. "
+        "In Gaia, open Settings, then Users and roles, and add me there. "
         "Viewer is enough to look around."
     )
 

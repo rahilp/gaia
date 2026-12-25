@@ -49,6 +49,11 @@ class StateStore(Protocol):
         row that is the same in every column can't be told from it, and counts.)"""
         ...
 
+    def insert_absent(self, table: str, rows: Sequence[Row], key: Sequence[str]) -> list[bool]:
+        """``insert_if_absent`` for many rows with different keys, in one statement per batch: for each row, in
+        order, whether it is the one there. On a SQL warehouse a statement takes about a second (D-246)."""
+        ...
+
     def select(
         self,
         table: str,

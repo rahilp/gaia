@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -572,6 +572,15 @@ def get_current(store: StateStore, item_type: str, item_id: str) -> Row | None:
     return rows[0] if rows else None
 
 
+def get_current_many(store: StateStore, item_type: str, item_ids: Sequence[str]) -> dict[str, Row]:
+    """The current version of each item that has one, by its id, in one read."""
+    t = ITEM_TYPES[item_type]
+    if not item_ids:
+        return {}
+    rows = store.select(t.table, {t.id_col: list(dict.fromkeys(item_ids)), "is_current": True})
+    return {str(r[t.id_col]): r for r in rows}
+
+
 def history(store: StateStore, item_type: str, item_id: str) -> list[Row]:
     t = ITEM_TYPES[item_type]
     return store.select(t.table, {t.id_col: item_id}, order_by="version")
@@ -802,6 +811,27 @@ def set_fields(
     return {**row, **changed}
 
 
+def _lineage_of(t: ItemType, previous: Row | None) -> ai_lineage.Lineage:
+    return ai_lineage.Lineage(
+        ai_lineage.current(),
+        ai_lineage.ref(t.name, previous[t.id_col], previous["version"])
+        if previous
+        else ai_lineage.derived_source(),
+    )
+
+
+def _number(t: ItemType, previous: Row | None, new_row: Row) -> None:
+    """Make ``new_row`` the version after ``previous``, or the first one of its item."""
+    if previous is not None:
+        new_row[t.id_col] = previous[t.id_col]
+        new_row["version"] = int(previous["version"]) + 1
+    else:
+        if new_row.get(t.id_col) is None:  # not given, or given as nothing
+            new_row[t.id_col] = new_id()
+        new_row["version"] = 1
+    new_row["is_current"] = True
+
+
 def add_version(
     store: StateStore,
     item_type: str,
@@ -824,21 +854,8 @@ def add_version(
     Lineage (D-132): by default the AI call of the enclosing ``drafted_by`` block, and the previous version
     this one was derived from."""
     t = ITEM_TYPES[item_type]
-    if lineage is None:
-        lineage = ai_lineage.Lineage(
-            ai_lineage.current(),
-            ai_lineage.ref(item_type, previous[t.id_col], previous["version"])
-            if previous
-            else ai_lineage.derived_source(),
-        )
-    if previous is not None:
-        new_row[t.id_col] = previous[t.id_col]
-        new_row["version"] = int(previous["version"]) + 1
-    else:
-        if new_row.get(t.id_col) is None:  # not given, or given as nothing
-            new_row[t.id_col] = new_id()
-        new_row["version"] = 1
-    new_row["is_current"] = True
+    lineage = lineage or _lineage_of(t, previous)
+    _number(t, previous, new_row)
     item = {t.id_col: new_row[t.id_col]}
     ended = [-1]  # how many rows this call stopped being the current one; -1: the store didn't say
 
@@ -875,3 +892,145 @@ def add_version(
         lineage=lineage,
     )
     return new_row
+
+
+# Versions saved as one: at most what a store writes in one statement, so a batch goes in whole or not at all.
+TOGETHER = 100
+
+
+def add_versions(
+    store: StateStore,
+    item_type: str,
+    changes: Sequence[tuple[Row | None, Row]],
+    *,
+    actor: str,
+    actor_type: ActorType | str,
+    action: str,
+) -> list[bool]:
+    """``add_version`` for many items, each (previous version or None, new row), in a handful of statements
+    instead of three or four per item: a warehouse takes about a second for each, so saving the first drafts of
+    14 tables took most of 40 minutes (D-246).
+
+    Returns, for each, whether it was saved. Where ``add_version`` raises ``ChangedMeanwhile`` this says False:
+    that item keeps what the other one saved, and the rest go in. The audit log says the same as for one at a
+    time: an ``attempt`` and a ``done`` or ``failed`` row per item."""
+    t = ITEM_TYPES[item_type]
+    if not changes:
+        return []
+    if transactional(store):
+        saved = []
+        for previous, row in changes:
+            try:
+                add_version(
+                    store, item_type, previous, row, actor=actor, actor_type=actor_type, action=action
+                )
+                saved.append(True)
+            except ChangedMeanwhile:
+                saved.append(False)
+        return saved
+    if len(changes) > TOGETHER:
+        done = []
+        for start in range(0, len(changes), TOGETHER):
+            part = changes[start : start + TOGETHER]
+            done += add_versions(store, item_type, part, actor=actor, actor_type=actor_type, action=action)
+        return done
+    for previous, row in changes:
+        _number(t, previous, row)
+    ids = [str(row[t.id_col]) for _, row in changes]
+    if len(set(ids)) < len(ids):
+        raise ValueError(f"{item_type}: the same item is in one batch twice")
+
+    def log_row(i: int, outcome: str, after: Row) -> Row:
+        previous = changes[i][0]
+        return _audit_row(
+            store,
+            actor=actor,
+            actor_type=actor_type,
+            entity_type=item_type,
+            entity_id=ids[i],
+            action=action,
+            before={"version": previous["version"], "status": previous["status"]} if previous else None,
+            after=after,
+            outcome=outcome,
+            lineage=_lineage_of(t, previous) if outcome == "attempt" else None,
+        )
+
+    attempts = [
+        log_row(i, "attempt", {k: v for k, v in row.items() if k not in _NOT_AUDITED})
+        for i, (_, row) in enumerate(changes)
+    ]
+    store.insert("gaia_audit_log", attempts)
+
+    def put_back(which: Sequence[int]) -> None:
+        """The version each of these ended is current again, unless someone else's is by now."""
+        ended = {ids[i]: p["version"] for i in which if (p := changes[i][0]) is not None}
+        if not ended:
+            return
+        there = get_current_many(store, item_type, list(ended))
+        for iid, version in ended.items():
+            if iid not in there and iid not in not_ours:
+                store.update(t.table, {"is_current": True}, {t.id_col: iid, "version": version})
+
+    not_ours: set[str] = set()  # items whose version that was read wasn't the current one any more
+    try:
+        by_version: dict[int, list[str]] = {}
+        for i, (previous, _) in enumerate(changes):
+            if previous is not None:
+                by_version.setdefault(int(previous["version"]), []).append(ids[i])
+        for version, some in by_version.items():  # only the version that was read, as add_version does
+            where = {t.id_col: some, "version": version, "is_current": True}
+            now_current = {str(r[t.id_col]) for r in store.select(t.table, where)}
+            not_ours |= set(some) - now_current
+            if now_current:
+                store.update(t.table, {"is_current": False}, {**where, t.id_col: sorted(now_current)})
+        saved = store.insert_absent(t.table, [row for _, row in changes], (t.id_col, "version"))
+    except Exception as e:
+        said = scrub_error(e, 500)
+        try:
+            put_back(range(len(changes)))
+        except Exception as ue:  # the failed rows still record the attempts
+            log.warning("couldn't undo %s on %s %ss: %s", action, len(changes), item_type, ue)
+        try:
+            failed = [
+                log_row(i, "failed", {"attempt": a["event_id"], "error": said})
+                for i, a in enumerate(attempts)
+            ]
+            store.insert("gaia_audit_log", failed)
+        except Exception as le:
+            log.warning("couldn't record the failed %s: %s", action, le)
+        raise
+    lost = [i for i, ok in enumerate(saved) if not ok]
+    if lost:
+        try:
+            put_back(lost)
+        except Exception as ue:
+            log.warning("couldn't undo %s on %s %ss: %s", action, len(lost), item_type, ue)
+    try:
+        ends = [
+            log_row(i, "done", {"attempt": a["event_id"]})
+            if saved[i]
+            else log_row(i, "failed", {"attempt": a["event_id"], "error": str(ChangedMeanwhile())})
+            for i, a in enumerate(attempts)
+        ]
+        store.insert("gaia_audit_log", ends)
+    except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
+        log.warning("couldn't record the done %s: %s", action, le)
+    return saved
+
+
+def asked_note(before: Any, by: str, to: str, question: str | None) -> str:
+    """The review note after ``by`` asks ``to`` to decide: who asked, whom, and what they want to know (D-258)."""
+    line = f"[{now():%Y-%m-%d %H:%M} {by}] To {to}: {(question or '').strip() or 'Can you decide this one?'}"
+    return f"{before}\n{line}" if before else line
+
+
+def answered_note(before: Any, by: str, to: str, answer: str) -> str:
+    """The review note after ``by`` answered ``to`` in words (D-261)."""
+    line = f"[{now():%Y-%m-%d %H:%M} {by}] Answer to {to}: {answer.strip()}"
+    return f"{before}\n{line}" if before else line
+
+
+def handed_on(row: Mapping[str, Any], me: Collection[str]) -> bool:
+    """Whether one of ``me`` asked the person it is assigned to now, so it waits for that person and not for them."""
+    note, to = str(row.get("review_note") or "").lower(), str(row.get("assigned_to") or "").lower()
+    return bool(to) and to not in me and any(f" {who}] to {to}: " in note for who in me)

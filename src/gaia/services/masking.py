@@ -70,6 +70,9 @@ def _split_ref(ref: str) -> tuple[str | None, str]:
     return None, parts[-1]
 
 
+_PLACE = re.compile(r"(?i)(?:^|_)(?:city|town|county|state|province|region|country)(?:_|$)")
+
+
 class Sensitivity:
     """Verdicts for one job run or app rerun; reads each asset's meanings, stored flags and tags once.
 
@@ -165,14 +168,19 @@ class Sensitivity:
         return dict(c.tags) if c else None
 
     def name_alone(self, asset_id: str, column: str, v: Verdict) -> bool:
-        """Only a name like STR_NM says it could be a person's name, and the column's meaning says it is about
-        something else: a store. Gaia still hides the values, but that is no reason to change who can read them.
+        """Only a name like STR_NM or facility_city says it could be about a person, and the column's meaning says it
+        is about something else: a store. Gaia still hides the values, but that is no reason to change who can read them.
         A person has to have approved that meaning: what a model says is not enough to leave a name open."""
         from gaia.services.second_opinion import approved_by_gaia
 
         m = self._meaning(asset_id, column) or {}
+        about = name_category(column)
+        fits = {"stored", "name:person_name", "meaning:name=person_name", "meaning:type=name"}
+        if about in ("geo", "vehicle_id") or (about == "address" and _PLACE.search(column)):
+            # a warehouse's city or position, a truck's number; never a street, which can be somebody's home (D-258)
+            fits = {"stored", f"name:{about}", f"meaning:name={about}", f"meaning:type={about}"}
         return (
-            set(v.reasons) <= {"name:person_name", "meaning:name=person_name", "meaning:type=name", "stored"}
+            set(v.reasons) <= fits
             and set(v.reasons) != {"stored"}
             and says_not_personal(m)
             and not approved_by_gaia(m)

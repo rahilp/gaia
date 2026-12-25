@@ -577,6 +577,22 @@ def corrected_from(schema: TableSchema, table: str, fixes: Sequence[Correction])
     return f"({select_sql(schema, table, fixes)})" if fixes else table
 
 
+def copies_dropped(g: Gaia, row: Row) -> str:
+    """The query for the copies a ``drop_copies`` correction takes out, as the table's other corrections leave it."""
+    asset = AssetRef.parse(str(row["asset_id"]))
+    schema = g.collector.describe(asset)
+    good, _ = usable(schema, active(g, asset.asset_id))
+    done = [from_row(r) for r in good if r["correction_id"] != row["correction_id"]]
+    source = corrected_from(schema, g.engine.table_name(asset), done)
+    names = [_q(c.name) for c in schema.columns]
+    keys = [_q(str(k)) for k in from_row(row).params.get("key") or []]
+    cols, there = ", ".join(names), " AND ".join(f"{k} IS NOT NULL" for k in keys)
+    return (
+        f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY {cols} ORDER BY {keys[0]}) AS _gaia_rn "
+        f"FROM {source}) WHERE _gaia_rn > 1 AND {there}"
+    )
+
+
 @dataclass
 class Trial:
     before: int
@@ -1094,7 +1110,7 @@ def target_for(g: Gaia, asset: AssetRef) -> AssetRef:
         return AssetRef.parse(str(row["target_object"]))
     if not g.cfg.quality.corrected_schema:
         raise NotCorrectable(NO_SCHEMA)
-    cat, sch = g.cfg.quality.corrected_schema.split(".")
+    cat, sch = g.cfg.home(g.cfg.quality.corrected_schema, [asset.asset_id]).split(".")
     taken = made_views(g)
     base = _safe_name(asset.schema_, asset.table)
     for name in (base, _safe_name(asset.catalog, base), f"{base}_corrected"):

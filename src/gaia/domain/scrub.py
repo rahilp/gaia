@@ -57,6 +57,12 @@ _ERROR_TAIL = re.compile(
 _REFUSED = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES")
 
 
+_MAKE_SCHEMA = (  # Gaia never makes a schema for what it writes, so its error alone is a dead end (D-264)
+    "If Gaia should write there, an admin runs the script in Settings, Grants, which makes the schema. "
+    "Then try again."
+)
+
+
 def no_access(e: BaseException | str | None) -> str | None:
     """What to do when Databricks refuses a read, instead of its own text. None for any other error (D-226)."""
     if not _REFUSED.search(str(e or "")):
@@ -73,7 +79,8 @@ def plain_error(e: BaseException | str | None) -> str:
     and loses its code, search path, position and stack trace (D-227)."""
     if not isinstance(e, ValidationError):
         whole = scrub_error(e)  # before anything is cut, so no quote loses its other end
-        return _ERROR_TAIL.sub("", _ERROR_CODE.sub("", whole)).strip() or whole
+        said = _ERROR_TAIL.sub("", _ERROR_CODE.sub("", whole)).strip() or whole
+        return f"{said} {_MAKE_SCHEMA}" if "SCHEMA_NOT_FOUND" in whole and _MAKE_SCHEMA not in said else said
     out = []
     for err in e.errors(include_url=False, include_input=False):
         if err["type"] == "value_error":  # our own validators already say it in words

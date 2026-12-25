@@ -168,6 +168,7 @@ def approve_half(
     note: str | None,
     *,
     on_behalf: OnBehalf | None = None,
+    alone: bool = False,
 ) -> Row:
     """One approval: the owner's for the statement, then an engineer's for the SQL. Admins can give either,
     but never both for one rule (D-134 amends D-078); an admin giving the statement without the owner role is a
@@ -190,8 +191,9 @@ def approve_half(
             entity_type="business_rule",
             entity_id=str(row.get("rule_id") or ""),
         )
+    flags: tuple[str, ...] = ()
     if half == "sql":
-        separation.second_person(
+        flags = separation.second_person(
             store,
             who_acts,
             {row.get("statement_approved_by"), _statement_acting_for(store, row)},
@@ -199,9 +201,10 @@ def approve_half(
             entity_type="business_rule",
             entity_id=str(row.get("rule_id") or ""),
             what="this business rule (its statement)",
+            alone=alone,
         )
     approval = separation.override_for(
-        f"rule_{half}", roles, Role.OWNER if half == "statement" else Role.ENGINEER, row, on_behalf
+        f"rule_{half}", roles, Role.OWNER if half == "statement" else Role.ENGINEER, row, on_behalf, flags
     )
     stamp = {f"{half}_approved_by": actor, f"{half}_approved_at": items.now()}
     done = pending_half({**row, **stamp}) is None

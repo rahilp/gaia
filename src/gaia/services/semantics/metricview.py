@@ -29,6 +29,7 @@ SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YA
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
+GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
 STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
 log = logging.getLogger(__name__)
 _CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
@@ -47,7 +48,18 @@ def view_ref(g: Gaia, source_asset: str) -> AssetRef:
     if not cfg.metric_view_schema:
         raise NotPublishable("set semantics.metric_view_schema before publishing KPIs")
     table = AssetRef.parse(source_asset).table
-    return AssetRef.parse(f"{cfg.metric_view_schema}.{cfg.view_name_template.format(table=table).lower()}")
+    name = cfg.view_name_template.format(table=table).lower()
+    usual = AssetRef.parse(f"{cfg.metric_view_schema}.{name}")
+    here = AssetRef.parse(f"{g.cfg.home(cfg.metric_view_schema, [source_asset])}.{name}")
+    if here == usual:
+        return usual
+    try:  # one that is in use for this table stays where dashboards read it (D-264)
+        text = g.publisher.get_metric_view(usual) or ""
+        spec = yaml.safe_load(text) or {}
+    except Exception:
+        return here
+    mine = "certified in gaia" in str(spec.get("comment") or "").lower()
+    return usual if mine and str(spec.get("source") or "").lower() == source_asset.lower() else here
 
 
 def measure_comment(kpi: Row) -> str:
@@ -202,6 +214,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
             business_definition=_CERT.sub("", str(live.get("comment") or "")).strip()
             or row["business_definition"],
         )
+    ask = GONE_QUESTION if live is None else DRIFT_QUESTION
     current = items.get_current(g.store, "kpi", row["kpi_id"])
     aside = (  # the published version drifted while a change to it was waiting: this question comes first
         current is not None
@@ -213,7 +226,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
         confidence=1.0,
         evidence_json=items.dumps(
             [
-                DRIFT_QUESTION,
+                ask,
                 f"in the metric view now: {live.get('expr')!r}" if live else "the measure was removed",
                 f"certified: {row['expression_sql']!r}",
                 f"changed by: {who}",
@@ -227,7 +240,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
                 ),
             ]
         ),
-        rationale=DRIFT_QUESTION,
+        rationale=ask,
         proposed_by=f"drift:{who}",
         proposed_at=items.now(),
         assigned_role=Role.OWNER.value,
@@ -307,6 +320,8 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         if not published:
             continue
         mine = live.get(measure_name(str(k["name"])))
+        if mine is None and published[-1]["status"] == Status.RETIRED.value:
+            continue  # Gaia took it out itself when it was retired, and now it is wanted again (D-261)
         if entry_hash(mine) == published[-1]["published_hash"] or _reviewed(g, str(k["kpi_id"]), mine):
             continue
         stats.blocked_by_drift += 1

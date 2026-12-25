@@ -123,6 +123,17 @@ def test_a_row_goes_in_once(fresh_store: StateStore) -> None:
     ]
     with pytest.raises(ValueError, match="key column"):
         fresh_store.insert_if_absent("gaia_column_meanings", {**row, "meaning_id": None}, key)
+    many = [{**row, "meaning_id": m} for m in ("m1", "m8", "m9")]
+    assert fresh_store.insert_absent("gaia_column_meanings", many, key)[1:] == [True, True]
+    assert fresh_store.insert_absent(
+        "gaia_column_meanings", [{**m, "business_name": "ZIP"} for m in many], key
+    ) == [
+        False,
+        False,
+        False,
+    ]
+    got = fresh_store.select("gaia_column_meanings", {"meaning_id": ["m1", "m8", "m9"], "version": 1})
+    assert len(got) == 3
 
 
 def _at_once(stores: list[Any], rows: list[dict[str, Any]]) -> list[Any]:

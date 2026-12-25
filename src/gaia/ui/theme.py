@@ -131,8 +131,10 @@ CSS = f"""
   /* top bar: where you are, search, help */
   [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {{ position: sticky; top: 0; z-index: 900; }}
   .st-key-topbar {{ min-height: 61px; flex-wrap: nowrap; }}
-  .st-key-topbar::before {{ content: ""; position: absolute; inset: 0 -100vw; background: #fff;
-    border-bottom: 1px solid {BORDER}; z-index: -1; }}
+  /* White across the page with a line below. Drawn as a shadow: a box this wide made the page scroll sideways. */
+  .st-key-topbar::before, .st-key-topbar::after {{ content: ""; position: absolute; inset: 0; z-index: -1;
+    background: {BORDER}; box-shadow: 0 0 0 100vmax {BORDER}; clip-path: inset(0 -100vmax); }}
+  .st-key-topbar::after {{ bottom: 1px; background: #fff; box-shadow: 0 0 0 100vmax #fff; }}
   .stApp:has([data-testid="stExpandSidebarButton"]) .st-key-topbar {{ padding-left: 72px; }}
   /* the menu's open and close buttons: big enough for a thumb, without moving anything */
   [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button {{ position: relative; }}
@@ -282,6 +284,8 @@ CSS = f"""
   .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]::after {{ display: block; color: #A7A3BF;
     font-size: 12px; line-height: 1.4; }}
   /* it opens from the dark menu and took its dark background, with dark words on it */
+  /* a window opened from a popover lies over it */
+  body:has([data-testid="stDialog"]) [data-testid="stPopoverBody"] {{ visibility: hidden; }}
   [data-testid="stPopoverBody"]:has(.gaia-user) {{ background: #FFFFFF; color: {INK}; }}
   .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
   .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
@@ -486,7 +490,7 @@ CSS = f"""
     [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-panel_"], > [data-testid="stColumn"] .st-key-setnav) {{ flex-wrap: wrap; }}
     [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="st-key-panel_"], .st-key-setnav) {{ flex: 1 1 100% !important;
       min-width: 100% !important; width: 100% !important; }}
-    .st-key-setnav {{ flex-direction: row !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }}
+    .st-key-setnav {{ flex-direction: row !important; flex-wrap: wrap; }}
     .st-key-setnav > *:has(.setnav-group) {{ display: none; }}
     .st-key-setnav > * {{ flex: none; width: auto !important; }}
     [data-testid="stColumn"] {{ scroll-margin-top: 76px; }}

@@ -1,0 +1,101 @@
+"""The rows an approval leaves out, shown before it happens (D-254).
+
+Every button goes through ``screens._guard``: when what it does would leave rows out that this person hasn't seen, the
+model raises ``LookFirst`` with those rows instead of doing it, and this window shows them. Its own button does the
+same thing again, which then goes through."""
+
+from __future__ import annotations
+
+import html
+from collections.abc import Callable
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from gaia.services.leftout import LookFirst, Seen
+
+e = html.escape
+
+
+def look(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    (_deleted if x.deletes else _left_out)(x, fn, args, kwargs)
+
+
+@st.dialog("Look at these rows first", width="large")
+def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    st.markdown(
+        "If you approve, these rows won't be in the result. They stay in the table they come from. "
+        "If one of them should count, close this and change it first."
+    )
+    _rows(x.parts)
+    _go(x, "Leave these rows out and approve", "Approved.", fn, args, kwargs)
+
+
+@st.dialog("Rows that will be deleted", width="large")
+def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
+    _rows(x.parts)
+    _go(x, "Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
+
+
+@st.dialog("Rows this leaves out", width="large")
+def again(parts: list[Seen]) -> None:
+    """For something approved earlier: the same rows, with nothing to decide."""
+    if any(p.total or p.rows is None for p in parts):
+        _rows(parts)
+    else:
+        st.markdown("It leaves out no row of today's data.")
+
+
+def _rows(parts: list[Seen]) -> None:
+    for i, p in enumerate(parts):
+        if p.rows is None:
+            st.warning(p.why)
+            continue
+        n = f"{p.total:,} row{'' if p.total == 1 else 's'}"
+        some = f". Here are the first {len(p.rows):,}" if len(p.rows) < p.total else ""
+        st.markdown(
+            f'<div class="swname">{e(p.why)}</div><div class="gaia-meta">{n}{some}</div>',
+            unsafe_allow_html=True,
+        )
+        st.dataframe(
+            pd.DataFrame(p.rows), hide_index=True, width="stretch", height=min(320, 38 + 35 * len(p.rows))
+        )
+        if p.query:
+            all_rows(p.query, f"look_all_{i}")
+    said = (
+        "Personal data is masked."
+        if all(p.masked for p in parts)
+        else "Personal data is not masked right now."
+    )
+    st.markdown(f'<div class="gaia-meta">{said}</div>', unsafe_allow_html=True)
+
+
+def all_rows(query: str, key: str) -> None:
+    """Masked rows can look alike, and only the first ones are listed: the query shows them all, and to each
+    person only what their own access in Databricks allows (D-260)."""
+    with st.container(key=key), st.expander("Query for all of them with their real values"):
+        st.markdown(
+            '<div class="gaia-meta">Run this in the SQL editor in Databricks. You see what your own access '
+            "there allows.</div>",
+            unsafe_allow_html=True,
+        )
+        st.code(query, language="sql", wrap_lines=True)
+
+
+def _go(
+    x: LookFirst, label: str, done: str, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    from gaia.ui import screens as ui
+
+    with st.container(horizontal=True):
+        if st.button(label, type="primary", key="look_ok"):
+            with x.agreed():
+                out = ui._guard(fn, *args, **kwargs)
+            if out is not None:
+                ui._run().clear()
+                st.toast(done, icon=":material/check_circle:")
+                st.rerun()
+        if st.button("Cancel", key="look_no"):
+            st.rerun()

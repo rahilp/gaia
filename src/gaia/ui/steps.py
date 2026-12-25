@@ -15,7 +15,7 @@ from gaia.domain import rule_words
 from gaia.domain.scrub import plain_error
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
-from gaia.ui import desk, handoff, job_status, need
+from gaia.ui import desk, handoff, job_status, leaving, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -443,8 +443,14 @@ def meanings_sync(m: AppModel) -> None:
     with left:
         if not changes:
             with st.container(key="panel_nochange"):
-                title("Nothing has changed outside Gaia")
-                text("What people see in the catalog is what was approved here.")
+                if m.last_finished("gaia-core-drift"):
+                    title("Nothing has changed outside Gaia")
+                    text("What people see in the catalog is what was approved here.")
+                else:
+                    title("Not checked yet")
+                    text(
+                        "Gaia compares the catalog with what was approved once a day, or when you ask for it here."
+                    )
         elif len(changes) > 1:
             meta(f"{len(changes)} things were changed outside Gaia.")
         for ev in changes[:20]:
@@ -553,6 +559,7 @@ def _own_rule(m: AppModel) -> None:
             width="content",
         )
         if go:
+            ss.pop("own_made", None)  # the last one's line doesn't belong beside this one's answer
             says = "Writing the rule and trying it on today's data…"
             desk.start(m, "own_rule", says, lambda _: m.draft_rule(asset, words))
         desk.show(m, "own_rule", lambda got: ss.update(own_made=str(got["rule_id"])))
@@ -705,14 +712,16 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
     with left, st.container(key=f"panel_problem_{iid}"):
         title(str(inc.get("summary") or str(inc["kind"]).replace("_", " ").capitalize()).rstrip("."))
         looking = inc["status"] == "acknowledged"
+        looker = str(inc.get("assignee") or "")
+        state = f"{looker} is looking into it" if looker else "Being looked at"
         st.markdown(
-            f'<div class="gaia-meta">{chip("Being looked at", "mid") if looking else chip("Open problem", "lo")} '
+            f'<div class="gaia-meta">{chip(state, "mid") if looking else chip("Open problem", "lo")} '
             f"{e(names.get(aid) or ui._short(aid))}</div>"
             f'<div class="twobox"><div><span>Likely cause</span>{e(str(inc.get("likely_cause") or "Not known"))}</div>'
             f"<div><span>What to do</span>{e(str(inc.get('suggested_action') or 'Look at the latest load.'))}</div></div>",
             unsafe_allow_html=True,
         )
-        if m.read_only():
+        if not m.can_fix(aid):
             return
         a, b = st.columns([1, 1.3])
         people = list(dict.fromkeys(x for x in (str(inc.get("assignee") or ""), *m.reviewers()) if x))
@@ -740,7 +749,8 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             and bar.button("I am looking into it", key=f"{iid}_acknowledged")
             and ui._guard(m.set_incident, iid, "acknowledged") is not None
         ):
-            st.rerun()
+            ui._run().clear()
+            ui._done("Marked as being looked at. It stays open until someone resolves it.")
         with bar.popover("Not a problem", type="tertiary"):
             reason = st.text_input("Why?", key=f"{iid}_dismissed_why")
             if (
@@ -1239,8 +1249,14 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
     elif got.get("error"):
         st.error(ui._err(str(got["error"])))
     elif got.get("samples"):
+        n, bad = len(got["samples"]), int(got.get("rows_failed") or 0)
         ui._own_rows(got["samples"])
-        meta("A few of the rows that fail. Personal data is masked.")
+        meta(
+            f"{f'{n} of the {bad:,} rows that fail' if bad > n else 'The rows that fail'}. "
+            + ("Personal data is masked." if got.get("masked") else "Personal data is not masked right now.")
+        )
+        if q := m.failing_query(rule_id):
+            leaving.all_rows(q, "fail_all")
     else:
         text("This rule looks at the whole table, so there are no single rows to show.")
     if st.button("Open the rule", key="fail_open"):

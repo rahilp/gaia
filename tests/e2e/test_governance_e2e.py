@@ -70,10 +70,10 @@ def test_scan_proposes_and_changes_nothing(g) -> None:
     assert len(gov.controls(g)) == n and _row(g, "mask", "C_EML")["version"] == 1
 
 
-def test_only_security_approves(g) -> None:
+def test_only_security_or_an_admin_approves(g) -> None:
     job_scan(g)
     cid = _row(g, "mask", "C_EML")["control_id"]
-    for who in (ENGINEER, Actor(name=g.admin_principal()), VIEWER):
+    for who in (ENGINEER, VIEWER):
         with pytest.raises(PermissionError):
             AppModel(g, who).approve("gov_control", cid)
     m = AppModel(g, SEC)
@@ -91,7 +91,60 @@ def test_only_security_approves(g) -> None:
     assert any(w["action"] == "platform:governance_mask" for w in writes)
 
 
-def test_nobody_approves_their_own(g) -> None:
+def test_an_admin_approves_several_alone_and_the_log_says_so(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    own = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")["control_id"]
+    ids = [
+        own,
+        *(r["control_id"] for r in gov.controls(g) if r["kind"] == "mask" and r["status"] == "proposed"),
+    ]
+    assert {r["id"] for r in m.controls_to_approve()} >= set(ids) and len(ids) > 2
+    m.approve_controls(ids)
+    now = {r["control_id"]: r["status"] for r in gov.controls(g)}
+    assert {i: now[i] for i in ids} == dict.fromkeys(ids, "published"), [
+        (r["title"], r["publish_error"]) for r in gov.controls(g) if r["status"] == "approved"
+    ]
+    assert _live(g).owner == "erp-stewards" and "c_eml" in _live(g).masks
+    (mine,) = [
+        r
+        for r in g.store.select("gaia_audit_log", {"entity_id": own})
+        if "self_approval" in str(r.get("sod_exception"))
+    ]
+    assert mine["actor"] == g.admin_principal()
+
+
+def test_nothing_is_approved_that_gaia_could_not_carry_out(g) -> None:
+    """D-262: without a place for mask functions the approval came back turned down, as if the table had changed."""
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    g.cfg.governance.policy_schema = ""
+    with pytest.raises(ValueError, match="where mask functions are kept"):
+        m.approve("gov_control", cid)
+    done, left = m.approve_controls([cid])
+    assert done == [] and "where mask functions are kept" in left[cid]
+    assert _row(g, "mask", "C_EML")["status"] == "proposed"
+    g.cfg.governance.policy_schema = "gaia_demo.crm"  # chosen since, and a rejected one follows it
+    m.reject("gov_control", cid, "Not there")
+    again = gov.propose_again(g, cid, SEC2, reason="Now it can")
+    assert json.loads(again["params_json"])["function"].startswith("gaia_demo.crm.gaia_mask_")
+
+
+def test_two_people_when_the_company_asks_for_it(g) -> None:
+    g.cfg.review.two_people = True
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    own = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")["control_id"]
+    with pytest.raises(PermissionError):
+        m.approve("gov_control", own)
+    assert own not in {r["id"] for r in m.controls_to_approve()} and m.approve_controls([own])[0] == []
+    # Gaia's own suggestion was written by nobody, so the admin is the second person (D-262)
+    m.approve("gov_control", _row(g, "mask", "C_EML")["control_id"])
+    assert _row(g, "mask", "C_EML")["status"] == "published"
+
+
+def test_security_never_approves_their_own(g) -> None:
     m = AppModel(g, SEC)
     r = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")
     with pytest.raises(PermissionError):
@@ -149,10 +202,16 @@ def test_removal_is_approved_too_and_not_proposed_again(g) -> None:
     for undo in (m.retire_item, m.reopen_item):
         with pytest.raises(ValueError):
             undo("gov_control", cid, "x")
+    assert m.governance()["masked_since"] == 1  # the check that found it ran before
     AppModel(g, ENGINEER).propose_control_removal(cid, "column is empty")
     assert "c_eml" in _live(g).masks  # still masked while it waits
+    (kept,) = m.governance()["in_place"]  # and listed as in place, with what waits (D-259)
+    assert (kept["control_id"], kept["change_waiting"]) == (cid, "remove")
+    assert "c_eml" in m.masked_by_gaia(CUST)
+    assert "1 in place" in str(m.steps("governance")[3])
     m.approve("gov_control", cid)
     assert "c_eml" not in _live(g).masks
+    assert m.governance()["in_place"] == [] and not m.masked_by_gaia(CUST)
     job_scan(g)
     r = _row(g, "mask", "C_EML")
     assert (r["status"], r["operation"]) == ("published", "remove")

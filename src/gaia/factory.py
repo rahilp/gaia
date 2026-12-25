@@ -116,12 +116,14 @@ def build_databricks(
         engine=DatabricksEngine(runner),
         collector=DatabricksContextCollector(
             runner,
-            exclude_schemas=[state, cfg.semantics.metric_view_schema, cfg.audit.audit_schema],
+            exclude_schemas=[state, *cfg.homes(cfg.semantics.metric_view_schema), cfg.audit.audit_schema],
             exclude_principals=[principal],
             lineage_days=cfg.context.query_history_days,
             history_table=cfg.context.query_history_table,
         ),
-        publisher=DatabricksPublisher(runner, metric_view_schema=cfg.semantics.metric_view_schema),
+        publisher=DatabricksPublisher(
+            runner, metric_view_schemas=cfg.homes(cfg.semantics.metric_view_schema)
+        ),
         runtime=runtime,
         pipeline_ops=DatabricksPipelineOps(
             w,

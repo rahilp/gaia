@@ -19,6 +19,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.evidence import canonical_time
 from gaia.domain.mapping import TargetModel, sql_type
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
@@ -89,6 +90,8 @@ class Plan:
     rejected_sql: str = ""  # rows the null policy drops
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
     reconcile: dict[str, Any] = field(default_factory=dict)  # source-side SQL (reconcile.spec)
+    # each reason rows are left out: why (words), sql (those rows), asset (whose columns; None: the target's)
+    left_out: list[dict[str, Any]] = field(default_factory=list)
     branch_plans: list[Plan] = field(default_factory=list)  # a union's branches, each inlined in code_sql
 
     @property
@@ -113,7 +116,7 @@ def build_plan(
 ) -> Plan | list[str]:
     """The SELECT for a target, or the list of reasons it can't be generated yet. ``overrides`` (mapping id ->
     changed fields) tries other expressions without storing them."""
-    if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
+    if target_object(g, project).count(".") != 2:
         return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
     from gaia.services.mapping.union import build_union_plan, union_branches
 
@@ -304,6 +307,7 @@ def branch_plan(
     narrowed: dict[str, list[str]] = {}  # joined table -> its own row filters, applied before it is joined
     narrowed_names: dict[str, list[str]] = {}
     row_rules: list[str] = []
+    said: list[str] = []  # the filters in the WHERE, in words
     mine = {a.lower() for a in project.sources}
     for f in _current(g, "gaia_map_filters", project):
         owner = str(f["asset_id"]).lower()
@@ -324,6 +328,7 @@ def branch_plan(
             narrowed_names.setdefault(owner, []).append(name)
             continue
         where.append(f"({q})")
+        said.append(f"the row filter {name}")
         if tables <= {driving.lower()}:
             drv_where.append(f"({q})")
         else:  # it reads a joined table next to another one: the main rows it leaves out are meant
@@ -409,6 +414,19 @@ def branch_plan(
                 f"{' + '.join(keys)}, so several rows have to become one row of {project.entity}. Under Review "
                 "mappings, approve the roll-up that says how, or add a row filter that keeps one of them"
             ]
+    keyed = [f"{exprs[k]} IS NOT NULL" for k in keys]
+    try:
+        left_out = _kept_out(
+            g,
+            project,
+            driving,
+            path,
+            narrowed,
+            where + (keyed if agg else []),
+            said + ([f"a blank {' or '.join(keys)}"] if agg and keys else []),
+        )
+    except ExprError as e:
+        return [f"joins: {e}"]
     lines = ["WITH src AS (", "  SELECT"]
     descs = {
         c.name: " ".join(x for x in (c.description, notes.get(c.name)) if x) or None for c in model.columns
@@ -453,6 +471,7 @@ def branch_plan(
         clean = comment_text(note)
         lines.append(f"    {expr_sql}{comma}" + (f"  -- {clean}" if clean else ""))
     lines += ["  " + ln for ln in frm.splitlines()]
+    whose = len(lines)  # where the WHERE goes
     if conds:
         lines.append("  WHERE " + "\n    AND ".join(conds))
     if group_by:
@@ -463,6 +482,22 @@ def branch_plan(
     # but one of them before the check that takes such rows out (and counts or keeps them) ever saw it.
     apart = "".join(f"\n   OR {cond}" for _, cond in project.no_key)
     lines.append(f"SELECT {cols} FROM src" + (f" WHERE {RN} = 1{apart}" if dedupe else ""))
+    plain = ", ".join(_q(c.name) for c in model.columns)
+    if dedupe:
+        left_out.append(
+            {
+                "why": f"Rows not used, because another row has the same {' + '.join(keys)}",
+                "sql": "\n".join([*lines[:-1], f"SELECT {plain} FROM src WHERE {RN} > 1"]),
+            }
+        )
+    if keys and not agg and not project.keep_null_keys:
+        blank = " AND ".join([f"NOT ({' AND '.join(keyed)})", *where])
+        left_out.append(
+            {
+                "why": f"Rows without a value in {' or '.join(keys)}, which identifies a row of {project.entity}",
+                "sql": "\n".join([*lines[:whose], f"  WHERE {blank}", ")", f"SELECT {plain} FROM src"]),
+            }
+        )
     drv_alias = aliases[driving]
     main = f"SELECT COUNT(*) AS n FROM {main_table(g, project, driving)} AS {drv_alias}" + (
         f" WHERE {' AND '.join(drv_where)}" if drv_where else ""
@@ -527,7 +562,47 @@ def branch_plan(
         row_rules if main_rows else [],
         column_checks=checks,
         reconcile=rec,
+        left_out=left_out,
     )
+
+
+def _kept_out(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    path: list[dict[str, Any]],
+    narrowed: dict[str, list[str]],
+    keep: list[str],
+    said: list[str],
+) -> list[dict[str, Any]]:
+    """The main table's rows that no filter and inner join together let through, read in one pass: every join is
+    made a left join, and a main row is left out when none of its joined rows passes."""
+    aliases = {k.lower(): v for k, v in project.aliases().items()}
+    flags, why = list(keep), list(said)
+    for j in path:
+        pairs = items.loads(j.get("keys_json"), []) or []
+        if join_type(j) == "inner" and pairs:
+            right = str(j["right_asset"])
+            flags.append(f"{colref(aliases[right.lower()], str(pairs[0][1]))} IS NOT NULL")
+            why.append(f"the inner join to {AssetRef.parse(right).table}")
+    if not flags:
+        return []
+    alias = aliases[driving.lower()]
+    frm = from_clause(
+        g, project, driving, [{**j, "join_type": "left"} for j in path], narrowed=narrowed, row_id=ROW
+    )
+    names = [c.name for c in g.collector.describe(AssetRef.parse(driving)).columns]
+    n = f"{alias}.{ROW}"
+    sql = (
+        f"SELECT {', '.join(_q(c) for c in names)} FROM (\nSELECT {', '.join(colref(alias, c) for c in names)}, "
+        f"MAX(CASE WHEN {' AND '.join(flags)} THEN 1 ELSE 0 END) OVER (PARTITION BY {n}) AS _gaia_kept, "
+        f"ROW_NUMBER() OVER (PARTITION BY {n} ORDER BY {n}) AS _gaia_once\n{frm}\n) _gaia_all "
+        "WHERE _gaia_kept = 0 AND _gaia_once = 1"
+    )
+    by = " and ".join(why)
+    return [
+        {"why": f"Rows of {AssetRef.parse(driving).table} left out by {by}", "sql": sql, "asset": driving}
+    ]
 
 
 def column_checks(
@@ -766,6 +841,7 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         except Exception as e:  # a reconciliation query that can't run is a failed check, not a crash
             checks["reconciliation"] = {"ok": False, "error": scrub_error(str(e).splitlines()[0], 300)}
     report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
+    report["left_out"] = [{**p, "rows": _count_out(g, p)} for p in plan.left_out]
     # target quality rules, when the Quality module is installed and the target already has approved rules
     if "quality" in items.installed_modules(g.store):
         from gaia.services.quality.executor import RuleToRun, evaluate_asset
@@ -801,8 +877,87 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
     return report
 
 
+def _count_out(g: Gaia, part: dict[str, Any]) -> int | None:
+    """How many rows a reason leaves out, or None when they can't be counted: then a person has to look."""
+    try:
+        return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM (\n{part['sql']}\n) o")[0]["n"] or 0)
+    except Exception as e:
+        log.warning("couldn't count the rows left out (%s): %s", part["why"], scrub_error(e))
+        return None
+
+
 def inputs_hash(plan: Plan, mode: str) -> str:
     return hashlib.sha256(json.dumps([plan.select_sql, mode, plan.target_object]).encode()).hexdigest()
+
+
+MADE_FROM = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
+
+
+def made_from(g: Gaia, project_id: str) -> dict[str, int]:
+    """The approved decisions a project's code is made from: item -> version (D-263)."""
+    out: dict[str, int] = {}
+    for t in MADE_FROM:
+        it = items.ITEM_TYPES[t]
+        if g.store.table_exists(it.table):
+            for r in g.store.select(it.table, {"project_id": project_id, "is_current": True}):
+                if r["status"] in APPROVED:
+                    out[f"{t}:{r[it.id_col]}"] = int(r["version"])
+    return out
+
+
+def behind(g: Gaia, project_id: str) -> bool:
+    """Whether something this project's code is made from was decided differently since, so the code has to be
+    written again. Read from Gaia's own tables only: a page asks it each time it is drawn (D-263)."""
+    from gaia.services.mapping.project import load_project
+
+    arts = [
+        a
+        for a in g.store.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True})
+        if a["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
+    ]
+    if not arts:
+        return False
+    # code for a name the table had before stays on record: only the code for this name and place counts (D-264)
+    goes = target_object(g, load_project(g, project_id)).lower()
+    here = [a for a in arts if str(a.get("target_object") or goes).lower() == goes]
+    if not here:
+        return True
+    for art in here:
+        was = items.loads(art.get("validation_report_json"), {}).get("made_from")
+        if was is None:  # written before Gaia kept this: a later approval says enough
+            at = canonical_time(art.get("proposed_at")) or ""
+            for t in MADE_FROM:
+                table = items.ITEM_TYPES[t].table
+                if g.store.table_exists(table) and any(
+                    r["status"] in APPROVED and (canonical_time(r.get("reviewed_at")) or "") > at
+                    for r in g.store.select(table, {"project_id": project_id, "is_current": True})
+                ):
+                    return True
+            continue
+        now = made_from(g, project_id)
+        if any(was.get(k) != v for k, v in now.items()):
+            return True
+        for k in set(was) - set(now):  # taken away; one that waits for a decision leaves the code as it is
+            t, iid = k.split(":", 1)
+            row = items.get_current(g.store, t, iid)
+            if row is None or row["status"] not in items.WAITING:
+                return True
+    return False
+
+
+def _still_right(
+    g: Gaia, cur: dict[str, Any], report: dict[str, Any], made: dict[str, int]
+) -> dict[str, Any]:
+    """The same code from newer decisions: keep which ones, so it isn't called out of date."""
+    if report.get("made_from") == made:
+        return cur
+    kept = items.dumps({**report, "made_from": made})
+    g.store.update(
+        "gaia_map_artifacts",
+        {"validation_report_json": kept},
+        {"artifact_id": cur["artifact_id"], "version": cur["version"]},
+    )
+    return {**cur, "validation_report_json": kept}
 
 
 def _failing(report: dict[str, Any]) -> set[str]:
@@ -813,6 +968,7 @@ def generate_project(
     g: Gaia, project: Project, stats: CodegenStats, gateway: Gateway | None = None
 ) -> dict[str, Any] | None:
     stats.projects += 1
+    made = made_from(g, project.project_id)
     plan = build_plan(g, project)
     if isinstance(plan, list):
         stats.waiting[project.name] = plan
@@ -829,12 +985,16 @@ def generate_project(
         # The same code, and maybe not the same data: code nobody decided on is checked again (D-222).
         before = items.loads(cur["validation_report_json"], {})
         report = validate(g, plan) if cur["status"] in items.WAITING else before
-        if _failing(report) == _failing(before):
+        if cur["status"] not in items.WAITING:
             stats.unchanged.append(project.name)
-            return cur
+            return _still_right(g, cur, before, made)
+        if _failing(report) == _failing(before) and "left_out" in before:
+            stats.unchanged.append(project.name)
+            return _still_right(g, cur, before, made)
     else:
         report = validate(g, plan)
     report["inputs_hash"] = h
+    report["made_from"] = made
     report["business_keys"] = plan.business_keys
     report["columns"] = [n for n, _, _ in plan.columns]
     report["create_columns"] = plan.create_columns

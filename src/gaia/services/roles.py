@@ -14,7 +14,7 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain import audit_context, evidence
 from gaia.domain.config import RoleGrant
 from gaia.domain.enums import ActorType, Role
-from gaia.domain.review import Actor
+from gaia.domain.review import SELF_GRANT, Actor, Approval
 from gaia.services import items
 
 HISTORY = "gaia_role_history"
@@ -90,9 +90,11 @@ def grant(
     actor: str | Actor,
     reason: str,
     source: str = "app",
+    alone: bool = False,
 ) -> Row:
     """Add a role. Needs a reason; a role already held is refused, and so is a grant to the granting admin
-    or a group they belong to: another admin (or the install file) has to give it (D-135)."""
+    or a group they belong to: another admin (or the install file) has to give it (D-135). ``alone``: an admin
+    may give themselves one, and it's flagged (D-255)."""
     who = actor if isinstance(actor, Actor) else Actor(name=str(actor))
     actor = who.name
     principal, scope = principal.strip(), (scope or "*").strip() or "*"
@@ -105,7 +107,8 @@ def grant(
     k = _key(principal, role, scope)
     if any(_row_key(r) == k for r in store.select("gaia_roles")):
         raise ValueError(f"{principal} already has the {role} role on {scope}.")
-    if principal.lower() in {p.lower() for p in who.principals}:
+    own = principal.lower() in {p.lower() for p in who.principals}
+    if own and not alone:
         from gaia.services import access
 
         raise access.deny(
@@ -140,6 +143,7 @@ def grant(
         entity_id=f"{principal}:{role}:{scope}",
         action="grant",
         after=_plain(row),
+        approval=Approval(kind="role", exceptions=(SELF_GRANT,)) if own else None,
         reason=reason.strip(),
         undo=lambda: store.delete(
             "gaia_roles", {"principal": principal, "role": role, "scope_pattern": scope, "created_by": actor}
@@ -167,6 +171,27 @@ def _auditor_rules(store: StateStore, principal: str, role: str, scope: str) -> 
         raise ValueError(
             "This person is an auditor: remove their auditor role first. An auditor holds no other role."
         )
+
+
+def _is_admin(r: Row) -> bool:
+    return str(r.get("role")) == Role.ADMIN.value and everywhere(r.get("scope_pattern"))
+
+
+def keep_an_admin(store: StateStore, principal: str) -> None:
+    """Refuse to take the admin role from the only one who has it: nobody could give it back in the app."""
+    if not any(
+        _is_admin(r) and str(r["principal"]).strip().lower() != principal.strip().lower()
+        for r in store.select("gaia_roles")
+    ):
+        raise ValueError("This is the only admin. Make someone else an admin first.")
+
+
+def _taken_away(store: StateStore) -> set[tuple[str, str, str]]:
+    """Roles of the install file that an admin took away in the app: the next install doesn't bring them back."""
+    last: dict[tuple[str, str, str], Row] = {}
+    for r in history(store):
+        last[_row_key(r)] = r
+    return {k for k, r in last.items() if r.get("change_kind") == "revoke" and r.get("source") == "app"}
 
 
 def revoke(
@@ -198,6 +223,8 @@ def revoke(
             reason=reason.strip(),
         )
         return 0
+    if _is_admin(found[0]):
+        keep_an_admin(store, principal)
     ended = items.now()
 
     def apply() -> None:
@@ -248,6 +275,8 @@ def reload_config_roles(
     for gr in grants:
         wanted.setdefault(_key(gr.principal, gr.role, gr.scope), gr)
     now = items.now()
+    # a role taken away in the app stays away, unless that would leave Gaia without an admin (D-255)
+    away = _taken_away(store) if any(_is_admin(r) for r in store.select("gaia_roles")) else set()
     added = [
         {
             "principal": gr.principal,
@@ -258,7 +287,7 @@ def reload_config_roles(
             "created_at": now,
         }
         for k, gr in wanted.items()
-        if k not in current
+        if k not in current and k not in away
     ]
     removed = [r for k, r in current.items() if k not in wanted]
     if not added and not removed:

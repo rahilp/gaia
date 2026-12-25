@@ -245,3 +245,108 @@ Every change from `GAIA_PRD_and_Build_Spec.md` v0.2, with the reason. Newest las
 | D-243 | 2026-12-25 | **A match key has to be there in every row.** Found on the test workspace: the draft told the customers of one system apart by their number and an older number that 500 of 800 don't have. A row without a key is no record, so those 500 were left out of the matches, and only a folded note said so. Now a list whose drafted key is blank in some rows gets one that every row has: the declared key, the primary key Gaia counted, a column that never repeats, or two filled columns that together never repeat. When there is none, Gaia asks which columns identify every row. Step 1 of Match records says how many rows of a table the matches leave out, because a person can still choose such a key. | `services/matching/fromdata.py`, `ui/matches.py` |
 | D-244 | 2026-12-25 | **A filter for test rows looks for the test word, not for its shape.** Found on the test workspace: the model sees a customer name only as "[4 capitals] [8 capitals]", because names are hidden from it. From that it wrote the filter `NOT RLIKE '^[A-Z]{4} [A-Z]{8}$'`, "Exclude customers with placeholder test names", which leaves out TEST CUSTOMER and also NORA ANDERSON, ELLA MARTINEZ and ELLA ANDERSON: 29 rows, 4 of them real. The model now gets the condition that found the rows (`row_filters.v2`) and is told not to read a hidden value as a pattern. Whatever it writes, Gaia counts the rows a filter on such a column leaves out that hold no test word. When there are any, it proposes its own condition on the word instead. | `services/mapping/filters.py`, `llm/prompts/row_filters.v2.md` |
 | D-245 | 2026-12-25 | **"Which system wins" can be answered from its page.** Found on the test workspace: the page named the table and not the column, said `system_of_record`, and gave examples such as "999999a99: erp: Aaaa Aaaaa \| erp2: AAAA AAAAA", because names are hidden. Now the title names the column, the choice is written in words and is a list when it is edited, and an example is only shown when its values may be seen. Instead, the evidence says how many of the differences are only in capitals or spaces. | `services/mapping/union.py`, `ui/screens.py` |
+| D-246 | 2026-12-25 | **Drafts are saved a batch at a time.** Found on 14 unfamiliar tables: the first read took 46 minutes and drafting quality rules 27, and most of it was saving. Every draft was read back and written on its own, and each write is a commit of about a second on Delta. Now a table's meanings, keys and rules are read together and written with one statement for each step (`items.add_versions`, up to 100 at a time), with the same order as before: an audit row for the attempt, the change, an audit row for the result. `StateStore.insert_absent` writes many rows and says for each whether somebody had written it meanwhile, so a person's decision made during a run still wins. Counted on the same 14 tables, writes fall from 681 to 200 for the first read and from 465 to 93 for the rules, with the same drafts. | `services/items.py`, `services/meanings.py`, `services/table_keys.py`, `services/quality/drafting.py`, `adapters/*/state.py` |
+| D-247 | 2026-12-25 | **A column name in plain words is not a puzzle.** Names such as `trailer_id`, `weight_lbs` and `orderdate` were asked about as unreadable, and some as possibly personal. The word list now has everyday things, units and trade abbreviations, words written together are recognized when each part is a known word, and a one-letter table prefix is ignored. Whether a name reads as harmless for privacy does not use the glued-word rule, so nothing personal is let through by it. | `domain/unfamiliar.py` |
+| D-248 | 2026-12-25 | **A drafted rule finds errors and doesn't describe today.** Four faults on the same tables. The model was told to leave out rules that rows break, so it left out the real errors (a utilization rate over 100%, an on-time flag that disagrees with the times): `dq_rules.v4` asks for rules a few rows break and for flags checked against the columns they follow from. A list of allowed values is dropped when the model saw only part of the values, and so is a rule that a column always has its one value of today. A rule about a link names the table that Gaia counted the link to, and goes when it is the wrong way round. | `services/quality/drafting.py`, `services/quality/baseline.py`, `llm/prompts/dq_rules.v4.md` |
+| D-249 | 2026-12-25 | **The header no longer makes the page wider than the window.** Its background was stretched 100vw to both sides, which let every page scroll sideways. It is now painted with a clipped shadow, which takes no room. | `ui/theme.py` |
+| D-250 | 2026-12-25 | **A list of drafts can be narrowed to a whole catalog or schema.** With a second company's tables in scope, approving them meant choosing one table at a time. The filter offers "All of <catalog>" and "All of <schema>", and Approve all follows it. Settings also stops saying Gaia can't read a schema once its jobs have found tables there. | `ui/workbench.py`, `ui/model.py` |
+| D-251 | 2026-12-25 | **Mapping gets its similarity scores back.** All seven times a mapping was proposed on the test workspace, the embedding call timed out. The endpoint refuses a request with more than about 16 to 32 texts on a small workspace, however long one waits, and Gaia sent 64. It now sends 8 at a time. The missing similarity also counted as 0, which pushed good columns below the score that counts as a match, so a load count and an on-time rate were left blank with a question. It is now left out of the score. Checked with the same model and tables: both columns are filled. | `llm/backends/databricks.py`, `services/mapping/candidates.py` |
+| D-252 | 2026-12-25 | **A masked ID can still link tables.** The check for exposed data proposed "[hidden]" for `driver_id` in the drivers table and in the trips table, so for everyone outside the admin group each trip would have matched every driver. A plain ID that links tables is now proposed with a code that is the same for the same value. An ID that says who someone is, such as a social security or license number, is still hidden, and so is one whose column is too short for the code. Masks already proposed or approved stay as they are. | `domain/governance.py`, `services/governance.py` |
+| D-253 | 2026-12-25 | **A table that only points at a list needs no matching with it.** Gaia drafted rules to match trailers in the fleet table with trailers in the trips table, and asked whether the same `trailer_id` is the same trailer, for all 180 of them. Two lists that both count from 1 can mean different things, so that question stays for two lists. A table with no list of its own, that calls the ID the same and whose IDs are all in the list, uses the list's IDs. So does one whose link a person approved. | `services/matching/draft.py` |
+| D-254 | 2026-12-25 | **Nobody approves leaving rows out without seeing them.** Asked for by the product owner. A count can't tell a test record from a customer. `services/leftout.py` has one query for every place where Gaia's work takes rows out: a row filter, a join that keeps only matches or one row per key, generated code (no key, a repeated key, a blank required column, branches of a union), a pipeline check that sets rows aside or drops them, a correction that drops copies, and matching rules that skip rows without an ID. The first approval raises `LookFirst` with the rows (masked, logged as `rows_left_out`), and only the button in that window, for the same version, goes through. Closing the window is not a yes: the next Approve, on any page, shows it again. If the rows can't be read, nobody can approve. No window opens when nothing is left out today. Bulk approval skips these items. **Deleting:** old rows in streaming quarantines were purged after the retention days without anyone looking; now only rows a person saw and agreed to delete go (`approve:delete_quarantined`). **Replacing:** building a table refuses to replace one that Gaia didn't build. | `services/leftout.py`, `ui/leaving.py`, `mapping/codegen.py`, `mapping/target.py`, `pipelines/governance.py` |
+| D-255 | 2026-12-25 | **An admin can do everything, and it shows who the admins are.** Asked for by the product owner; replaces the parts of D-134, D-135 and D-171 that kept an admin from approving access changes, giving both halves of an approval or giving themselves a role. Each time an admin approves their own work the audit row carries `self_approval`. `review.two_people` (default off) brings the two-person rules back for admins as well, and turning it off needs a reason. The rules don't change for other roles. Settings → Users and roles lists every person and group with their roles and where each comes from, members of Databricks groups included, and every role can be changed there. A role from the install file that an admin takes away stays away after the next setup. The last admin can't be removed, and more than three admins gives a warning. **Approve several** approves the access changes a person ticked, each with its own audit row, and applies them in one run. | `services/roles.py`, `services/separation.py`, `ui/settings_page.py`, `ui/workbench.py` |
+| D-256 | 2026-12-25 | **An open question stays in the question box.** Found by the product owner: of two questions about one kind of column, answering one moved the other out of the box and into the list of drafts below, while the counter still said 14. Questions about one column each now have their own group in the box, with their buttons, and leave it only when they are answered. | `ui/questions.py` |
+| D-257 | 2026-12-25 | **Six small things that misled people.** Approve is off, with the reason, for a key that the data breaks. The line about an earlier decision with Undo goes away once something newer is decided. A new project's form starts empty. The percentage beside a table says that it is its quality. A business rule can be written in words, and Gaia drafts the SQL. An auditor can read who has which role (Audit → Who can do what). | `ui/workbench.py`, `ui/screens.py`, `ui/build.py`, `ui/browse.py`, `ui/audit_page.py` |
+| D-258 | 2026-12-25 | **What people trying whole jobs ran into.** Asking someone else to decide now moves the item to that person, with the question, and says before it is sent when they have no role to answer it on that table; Whoever Gaia or an admin asks may decide that one item: Gaia asks a table's owner in the catalog, who may have no role in Gaia, and until now they saw "decides it" with their own name and no buttons. An engineer or owner who passes an item on still gives nobody a role (D-227). Making a version of a KPI official can be undone, and reopening a KPI that was picked among versions brings all of them back. A guess that doesn't say what a column's codes mean says so, and Edit has one box for each code. Words that gave no rule are kept, so they can be changed and tried again. In the rows a decision leaves out, the columns that decide it come first, because masked rows look alike. No mask is suggested for a city, position or vehicle number whose meaning a person approved as not personal; a street still gets one. No freshness rule is drafted for data that ended more than 90 days ago, because it could only fail. |
+
+### D-259 What the access pages and the audit log say is what is true (2026-12-25)
+
+A security lead and a data engineer each tried to finish whole jobs and didn't trust what they read. So:
+
+- **Kept in place** lists a mask until it is really off the table. While its removal waits, it says so. Each line says who sees what, and Tables says which columns are masked and for whom. Columns masked after the last check count as protected.
+- The audit log names what was done: taking a mask off, approving the wording of a rule, withdrawing one's own request, turning two-person approval on or off. The changes file names each item, and "Download everything" includes who has which role and which access changes are in force.
+- **Approving one's own work is always flagged** (`self_approval`), not only for controls that need two people. What a person wrote is never in "Gaia is sure about these".
+- The security role reads the audit log and evidence packs. It still sees no values there.
+- A group that Databricks doesn't have is refused when someone proposes a change. When Gaia may not look at groups, it doesn't refuse.
+- An admin may turn masking off without naming someone else, and it stays an exception in the log. With two-person approval on, the name has to be someone with a role in Gaia.
+- A key the data doesn't allow yet can be **set aside until the data is fixed**. Gaia suggests it again once a check finds that the data allows it.
+- When no row fails a pipeline check today, Gaia says that it looked, instead of saying nothing.
+
+### D-260 Nothing an approval did goes out of sight (2026-12-25)
+What a person approves stays where they approved it, and a click with a large effect says first what it does.
+- Approved row filters are listed on the mapping's page under "Rows this table leaves out", with a way to see the rows, change the filter or take it back. The search in the top bar finds them too.
+- A release opens a window that says what the pipeline fills, what happens to rows that fail its checks and what is still to confirm. The release happens from there, or not at all.
+- Masked rows can look alike, so the window with the rows also has the query for all of them. Someone runs it in Databricks with their own access and sees what that allows. Gaia itself still shows personal data masked, and keeps at most five failing rows per check.
+- A quality rule that is changed while it is approved is tried on today's data again, and the result is said. Before, the page went on showing the numbers of the rule as it was.
+- An approval that couldn't be written to Databricks says so right away.
+- A typed business rule can only use columns Gaia knows. A KPI formula has to give a number, and the review page shows what it gives today.
+- In the form for a new table, an unfinished row is named instead of silently left out.
+- Lists keep their filter while another page is open. Going back in Settings also reaches the state before the first change. The search in Help finds a part by any of its words.
+
+An approved item that leaves rows out keeps a button that shows those rows again, and Mapping's review step also
+counts the code lists of the project's own tables, since they wait on the same page.
+
+### D-261 Whoever is asked can answer, and taking a KPI back takes all of it back (2026-12-25)
+
+- Someone who was asked about an item and has no role to decide it can write an answer. It goes back to whoever asked, who still decides. Answering takes no role and gives none, so D-227 and D-258 stand. Before, the item sat with a person who could do nothing with it, and the asker's Home said there was nothing left.
+- Taking back which version of a KPI is official also brings back the version Gaia suggested. The definition and the reason belong to that one. Before, the version a person had picked kept the words written for another one, and those words could be published above its formula.
+- A KPI that Gaia took out of its metric view when it was retired can be made official again without the question who removed it. The question is still asked when the measure went missing by itself.
+- What was just decided stays in sight with its Undo when it was the last one of its kind in To review.
+
+### D-262 An approval is only taken when Gaia can carry it out (2026-12-25)
+
+- An access change that needs something chosen in settings first (where mask functions live, who sees real values, the tag) isn't approved until it is chosen, and the page says what to choose. Before, it was approved, turned down a moment later, and the page blamed the table.
+- Proposing a turned down mask again uses the place for mask functions that is chosen now.
+- Saving business owners moves waiting items only on tables whose helper changed. A new job title used to take back what someone had been asked by name, and "Asked someone else" stood in the log for each.
+- "I am looking into it" puts the person's name on the problem.
+- The review step of Meanings counts everything its list holds, like the menu does.
+- With "Ask for two people" on, an admin still approves access changes Gaia or someone else proposed. Only their own needs another person, as the setting says.
+- Rows of failed checks that Gaia kept while masking was on are logged as masked, also when someone opens them while masking is off.
+- A role or a "sees real values" group Databricks doesn't know gets a warning about the spelling. It isn't refused, because Gaia may not see every account group.
+- When the table someone was filtering on is done, the list says so and waits. It used to switch to every table, and the button that approves many followed it.
+- A guess that only repeats the column's name, or leaves codes unexplained, offers "Approve anyway" beside Edit instead of Approve.
+- A table's page shows its approved key, or Gaia's suggestion while that is open, and none once it was turned down.
+- An action that returns nothing counts as done. After "I am looking into it" and Resolve the page used to stay as it was.
+
+### D-263 What a change makes out of date says so (2026-12-25)
+
+- A mapping's code keeps which approved decisions it was made from. Once one of them changes, Mapping calls the code out of date, the build step is open again and Approve and build waits for the new code. Before, the old code still said "Passed" and "Published".
+- A pipeline is out of step when a mapping it loads changed, like it already was for a check or a mask. Its release checklist says so and can't be started. Gaia compares only its own records for this, so a page draws as fast as before.
+- A quality rule someone is changing is tried on today's data before they approve it. The numbers beside it used to belong to the rule before the change.
+- "See all" on Home opens everything waiting for that person. A filter set by an earlier click used to stay on and could leave the list empty.
+- Match records says when a chosen ID column isn't unique, because rows with the same ID count as one record.
+- The release checklist lists sources nobody confirmed yet. It informs and doesn't block, as before.
+- A decided pipeline check can be opened and changed from the list of checks.
+- On Tables, the browser's Back goes to the table someone looked at before.
+- Leaving a settings page with unsaved changes says that they weren't kept.
+
+### D-264 What Gaia makes stays in the catalog its data comes from (2026-12-25)
+
+Each place in settings (mapped tables, match tables, metric views, mask functions, corrected copies, pipelines) was one
+schema for the whole workspace. With a second company's catalog in scope, a mapping of its tables would have been written
+into the first company's catalog.
+
+- When everything something is made from is in one catalog, and the place in settings is in another catalog Gaia also
+  reads, it goes to the schema of that name in its sources' catalog. Data from several catalogs goes to the place in settings.
+- A place in a catalog that isn't named in the scope is one people chose for everything, so nothing changes there. Settings →
+  Publishing can turn the rule off for a workspace that reads its output catalog too.
+- "Where the table goes" can be chosen for each mapping. The choice is kept in the project.
+- What exists stays where it is: a mapping with code, matches that were written, a metric view in use, a mask or a corrected
+  copy in place, and a pipeline that was drafted. A waiting mask that Gaia drafted for the wrong catalog is drafted again.
+- Giving a mapping another place or name makes its code out of date. The form and the review of the new code name the table
+  that stays behind with its rows.
+- A pipeline's production tables follow the same rule only when test and production share a catalog. With a catalog for each,
+  the production catalog in settings is used.
+- Landed files keep the one place in settings, because mappings from every catalog may read them.
+- Gaia doesn't create schemas itself. The access script makes and grants the schema in every catalog this can lead to, so an
+  admin runs it again after adding a catalog.
+
+### D-265 Asking someone who can't get in (2026-12-25)
+
+A question can be sent to anyone, but the app shows nothing to a person without a role. The form says so before it is
+sent, and names where an admin gives the role. Gaia doesn't let a person in because someone asked them something: only
+an admin decides who gets in. A question that was passed on stays where it was, and its row says whom you asked, or what
+they answered.
+When the last decision on a step opens the next step, that step says what was just decided, with its Undo.
+A table key or code list that was just approved can be taken back in one click: Gaia retires it and removes it from the
+catalog. It can be reopened on its own page.

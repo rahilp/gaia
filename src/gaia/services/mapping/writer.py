@@ -345,13 +345,17 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
             stats.errors.append(f"{row['target_object']}: {CHECK_FAILED}")
         return row
     target = AssetRef.parse(str(row["target_object"]))
-    from gaia.services.mapping.target import BATCH
+    from gaia.services.mapping.target import BATCH, not_ours
 
     batch = str(uuid.uuid4())
     mode = str(row["write_mode"])
     try:
         _same_as_checked(row, report)
         exists = g.engine.table_exists(target)
+        if mode == "table" and (
+            taken := not_ours(g, target.asset_id)
+        ):  # put there since the code was checked
+            raise ArtifactNotWritable(f"{taken}.")
         with platform_write(
             g.store,
             actor=WRITER,

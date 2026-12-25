@@ -443,6 +443,13 @@ def _result(s: dict[str, Any], *, asking: bool = False) -> None:
                 f"{'has' if gone == 1 else 'have'} no {e(key or 'ID')}, so the matches leave "
                 f"{'it' if gone == 1 else 'them'} out. Under <b>Change the rules</b> you can choose another ID column."
             )
+        if (same := int(x.get("shared") or 0)) > int(x["rows"]) // 2:
+            key = next((", ".join(k.key) for k in s["plan"].sources if k.asset == x["asset"]), "")
+            text(
+                f"<b>{same:,}</b> of the {int(x['rows']):,} rows in {e(ui._short(x['asset']))} have the same {e(key)} "
+                "as another row, so Gaia counts them as one record. If that's wrong, choose another ID column under "
+                "<b>Change the rules</b>."
+            )
     if s["open"] and not asking:
         one = s["open"] == 1
         text(

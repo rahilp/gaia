@@ -73,7 +73,7 @@ def test_admin_sees_the_audit_log(app_env) -> None:
 
 def test_others_are_refused(app_env) -> None:
     at = _run("Audit", "data-engineers@crunchyfit.example")
-    assert any("Only auditors and admins" in i.value for i in at.info)
+    assert any("Only auditors, admins and people with the security role" in i.value for i in at.info)
     assert app_env.store.select("gaia_audit_log", {"action": "denied:audit_view"})
     assert not app_env.store.select("gaia_access_log", {"purpose": "audit_view"})
 

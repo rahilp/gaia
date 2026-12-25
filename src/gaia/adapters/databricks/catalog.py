@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -304,9 +305,9 @@ class DatabricksContextCollector:
 class DatabricksPublisher:
     """Writes approved text into Unity Catalog and reads it back for drift (spec 8.8, 11.6)."""
 
-    def __init__(self, runner: SqlRunner, *, metric_view_schema: str = "") -> None:
+    def __init__(self, runner: SqlRunner, *, metric_view_schemas: Sequence[str] = ()) -> None:
         self.runner = runner
-        self.metric_view_schema = metric_view_schema
+        self.metric_view_schemas = [s for s in metric_view_schemas if s.count(".") == 1]
 
     @staticmethod
     def _name(asset: AssetRef) -> str:
@@ -451,9 +452,10 @@ class DatabricksPublisher:
         return str(text).strip() if text else None
 
     def list_metric_views(self) -> list[AssetRef]:
-        if not self.metric_view_schema or self.metric_view_schema.count(".") != 1:
-            return []
-        cat, sch = self.metric_view_schema.split(".")
+        return [v for s in self.metric_view_schemas for v in self._metric_views_in(s)]
+
+    def _metric_views_in(self, schema: str) -> list[AssetRef]:
+        cat, sch = schema.split(".")
         try:
             rows = self.runner.query(
                 f"SELECT table_catalog, table_schema, table_name FROM {quote_name(cat)}.information_schema.tables "
@@ -461,7 +463,7 @@ class DatabricksPublisher:
                 {"s": sch},
             )
         except Exception as e:
-            log.warning("cannot list metric views in %s: %s", self.metric_view_schema, e)
+            log.warning("cannot list metric views in %s: %s", schema, e)
             return []
         return [
             AssetRef(catalog=r["table_catalog"], schema_=r["table_schema"], table=r["table_name"])

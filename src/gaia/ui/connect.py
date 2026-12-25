@@ -92,10 +92,7 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
     sid = str(r["system_id"])
     if not m.can_connect():
         return
-    mine = (
-        m.g.cfg.pipelines.promotion_second_person
-        and str(r.get("reviewer") or "").lower() == m.actor.name.lower()
-    )
+    mine = m.two_to_release() and str(r.get("reviewer") or "").lower() == m.actor.name.lower()
     git = m.g.cfg.pipelines.deploy_mode() != "gaia"
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button(

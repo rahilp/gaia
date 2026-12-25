@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from gaia.domain.assets import AssetRef, ColumnProfile, TableProfile
+from gaia.domain.assets import AssetRef, ColumnProfile, TableProfile, ValueCount
 from gaia.domain.contracts import DraftedRule
 from gaia.domain.rule_words import after_edit, pattern_words, rule_words, said
 from gaia.services.quality.baseline import Draft
-from gaia.services.quality.drafting import _same_ground, todays_extremes
+from gaia.services.quality.drafting import Keys, _same_ground, points_elsewhere, todays_extremes
 
 NAMES = {"sts": "Status", "shp_dt": "Ship Date", "ord_dt": "Order Date", "qty": "Quantity"}
 
@@ -112,8 +112,8 @@ def _profile(**kw):
     )
 
 
-def _rule(type_, **params):
-    return DraftedRule(id="x", type=type_, column="X", params=params, rationale="r", confidence=0.9)
+def _rule(type_, column="X", **params):
+    return DraftedRule(id="x", type=type_, column=column, params=params, rationale="r", confidence=0.9)
 
 
 def test_todays_extremes_are_not_limits():
@@ -137,3 +137,58 @@ def test_an_allowed_list_is_the_only_question_about_what_values_look_like():
         Draft(_rule("not_null")),
     ]
     assert [d.rule.type for d in _same_ground(drafts)] == ["accepted_values", "not_null"]
+
+
+def _values(seen: int, distinct: int) -> TableProfile:
+    top = [ValueCount(value=f"V{i}", count=9) for i in range(seen)]
+    return _profile(distinct_count=distinct, top_values=top)
+
+
+def test_a_list_the_model_could_not_have_seen_is_a_guess():
+    """It is shown the 20 most frequent values. Of 23 it listed 23, made up the last ones and left out real ones
+    (D-248)."""
+    guess = _rule("accepted_values", values=[f"V{i}" for i in range(20)] + ["X", "Y", "Z"])
+    assert "20 of 23" in str(todays_extremes(guess, _values(20, 23), {}))
+    # one it knows from elsewhere is longer than what is there (all 50 states), and the test run checks it
+    known = _rule("accepted_values", values=[f"V{i}" for i in range(50)])
+    assert todays_extremes(known, _values(20, 23), {}) is None
+    # it saw every value and leaves one out on purpose: that is a finding
+    assert todays_extremes(_rule("accepted_values", values=["V0", "V1"]), _values(3, 3), {}) is None
+
+
+def test_the_same_value_in_every_row_is_not_a_rule():
+    one = _values(1, 1)
+    assert todays_extremes(_rule("accepted_values", values=["V0"]), one, {})
+    always = DraftedRule(
+        id="x", type="custom_sql", params={"row_condition": "X = 53"}, rationale="r", confidence=0.9
+    )
+    assert todays_extremes(always, one, {})
+    assert todays_extremes(always, _values(2, 2), {}) is None
+    always.params = {"row_condition": "X = 53 OR Y > 2"}
+    assert todays_extremes(always, one, {}) is None
+
+
+def test_a_link_rule_is_about_the_table_the_column_points_to():
+    """An incident's truck is in Trucks, though Trips has a truck column too (D-248)."""
+    keys = Keys(
+        ["incident_id"],
+        {"truck_id": ("co.fleet.trucks", "truck_id")},
+        {"co.fleet.trucks": ["truck_id"], "co.ops.trips": ["trip_id"]},
+    )
+    rule = _rule("referential", "truck_id", ref_asset="co.ops.trips", ref_column="truck_id")
+    assert points_elsewhere(rule, keys) is None
+    assert rule.params == {"ref_asset": "co.fleet.trucks", "ref_column": "truck_id"}
+    # a column Gaia found no link for: only another table's own key can be pointed at
+    assert points_elsewhere(_rule("referential", "dr", ref_asset="co.ops.trips", ref_column="dr"), keys)
+    assert not points_elsewhere(
+        _rule("referential", "t", ref_asset="co.ops.trips", ref_column="trip_id"), keys
+    )
+    assert not points_elsewhere(_rule("referential", "x", ref_asset="co.new.table", ref_column="x"), keys)
+
+
+def test_the_other_table_points_here_not_the_other_way_round():
+    keys = Keys(["driver_id"], {}, {"co.people.drivers": ["driver_id"], "co.ops.trips": ["trip_id"]})
+    why = points_elsewhere(
+        _rule("referential", "driver_id", ref_asset="co.ops.trips", ref_column="driver_id"), keys
+    )
+    assert why and "own key" in why

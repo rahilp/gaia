@@ -55,9 +55,9 @@ def test_a_count_shows_nobodys_values(sql, counts) -> None:
     assert only_counts(sql) is counts
 
 
-def _sens(meaning):
+def _sens(meaning, column="str_nm"):
     s = Sensitivity.__new__(Sensitivity)
-    s._meanings = {"c.s.t": {"str_nm": meaning}}
+    s._meanings = {"c.s.t": {column: meaning}}
     return s
 
 
@@ -88,6 +88,26 @@ def _sens(meaning):
 )
 def test_a_stores_name_is_not_a_persons_name(reasons, meaning, alone) -> None:
     assert _sens(meaning).name_alone("c.s.t", "STR_NM", Verdict(True, reasons)) is alone
+
+
+@pytest.mark.parametrize(
+    ("column", "reasons", "alone"),
+    [
+        ("facility_city", ("name:address", "meaning:name=address", "stored"), True),
+        ("latitude", ("name:geo", "meaning:name=geo"), True),
+        ("vin", ("name:vehicle_id", "stored"), True),
+        ("street", ("name:address",), False),  # can be somebody's home
+        ("home_addr", ("name:address",), False),
+        ("facility_city", ("name:address", "tag:pii"), False),
+        ("facility_city", ("name:address", "meaning:pii=likely"), False),
+    ],
+)
+def test_a_place_or_a_truck_said_not_to_be_personal_gets_no_mask(column, reasons, alone) -> None:
+    approved = {"pii": "none", "status": "approved"}
+    assert _sens(approved, column).name_alone("c.s.t", column, Verdict(True, reasons)) is alone
+    assert not _sens({**approved, "status": "proposed"}, column).name_alone(
+        "c.s.t", column, Verdict(True, reasons)
+    )
 
 
 def test_why_a_mask_is_suggested_reads_as_words() -> None:

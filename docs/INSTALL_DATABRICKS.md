@@ -229,7 +229,7 @@ Open the app URL from the summary. Then:
    choose the tables GAIA looks at (Settings → Tables shows the grants your Databricks admin runs), say who knows
    the data and pick what you want help with. The last two can wait. The list goes away when GAIA has read the
    first tables.
-2. **Settings → Roles**: add your engineers and table owners. GAIA's first admin came from the
+2. **Settings → Users and roles**: add your engineers and table owners. GAIA's first admin came from the
    answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
    Data quality → Put corrected tables in, Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
@@ -302,8 +302,9 @@ the module to the saved answers. Operators don't need it.)
 **Governance needs more than the others.** Once it's on, Settings → Grants adds section 9: `MANAGE` on the in-scope
 catalogs and schemas for the job principal, and a schema for the mask functions. Whoever holds `MANAGE` can give
 anyone access to those tables, so grant it only if the customer wants GAIA to change access, and run the jobs as a
-service principal. Nobody can approve a change until a group has the `security` role (Settings → Roles, or
-`governance.security_group` in the answers file).
+service principal. Admins can approve access changes. To let a security team do it, give its group the `security` role
+(Settings → Users and roles, or `governance.security_group` in the answers file). If the customer wants two people for
+every access change and release, turn on `review.two_people` (the switch is on the same page).
 
 ## 9. Manual install (fallback)
 

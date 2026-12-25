@@ -74,6 +74,26 @@ def _open_window(store: StateStore) -> Row | None:
     return None
 
 
+def was_off(store: StateStore, when: Any) -> bool:
+    """Whether masking was off at ``when``, so that what Gaia kept then holds real values. Unknown: it may."""
+    at = evidence.canonical_time(when)
+    if not at:
+        return True
+    rows = windows(store)
+    ended = {
+        str(r.get("masking_off_id")): evidence.canonical_time(r.get("recorded_at")) or ""
+        for r in rows
+        if r.get("state") == "on"
+    }
+    for r in rows:
+        if r.get("state") == "off":
+            until = evidence.canonical_time(r.get("expires_at")) or at
+            until = min(until, ended.get(str(r.get("masking_off_id")), until))
+            if (evidence.canonical_time(r.get("starts_at")) or "") <= at <= until:
+                return True
+    return False
+
+
 def current(g: Any, now: datetime | None = None) -> MaskingState:
     """Masking now: off only inside an open window that hasn't expired. Never expires anything itself."""
     now = now or items.now()

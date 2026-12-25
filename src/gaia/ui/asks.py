@@ -7,7 +7,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -304,8 +304,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     return None
 
 
-def waits_for(r: Mapping[str, Any]) -> str:
+def waits_for(r: Mapping[str, Any], is_me: Callable[[str], bool] = lambda _: False) -> str:
     """Said in place of the buttons to someone who can't decide this draft."""
+    if r.get("assigned_to") and is_me(str(r["assigned_to"])):  # asked, without the role it takes (D-258)
+        return (
+            '<div class="gaia-meta">This was sent to you. You don’t have the role to decide it on this table, but you '
+            "can write what you know.</div>"
+        )
     who = r.get("assigned_to") or (
         "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
     )
@@ -325,9 +330,29 @@ def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
     who, said = "A colleague", last
     if m := _STAMPED.match(last):
         who, said = m["who"], m["said"]
+    elif not last.rstrip().endswith("?"):
+        return ""  # a note about what happened, such as why it was reopened, isn't somebody's question
     if who.lower() == me.lower():
         return ""
+    if said.startswith("Answer to "):
+        answer = re.sub(r"^Answer to .+?: ", "", said, count=1)
+        return f'<div class="gaia-ask"><b>{e(who)} answered: {e(answer)}</b></div>'
+    said = re.sub(r"^To \S+: ", "", said)
     return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
+
+
+def passed_on(r: Mapping[str, Any], me: str = "") -> str:
+    """Where a question stands that was passed on: whom the reader asked, or what they were asked or answered."""
+    if asked := asked_by_someone(r, me):
+        return asked
+    if r.get("status") != "needs_owner":
+        return ""
+    note = str(r.get("review_note") or "")
+    last = _STAMPED.match(note[i + 1 :] if (i := note.rfind("\n[")) >= 0 else note)
+    to = re.match(r"To (\S+): ", last["said"]) if last else None
+    if not last or last["who"].lower() != me.lower() or not to:
+        return ""
+    return f'<div class="gaia-meta">You asked {e(to[1])}. You can still answer it yourself.</div>'
 
 
 def yours(r: Mapping[str, Any]) -> str:

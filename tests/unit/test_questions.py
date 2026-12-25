@@ -568,3 +568,13 @@ def test_only_the_question_gaia_adds_last_counts_as_asking() -> None:
 def test_the_count_for_home_is_families_plus_columns_asked_alone() -> None:
     rows = _rows(("a", {"unclear": True}), ("b", {"unclear": True}), ("c", {"own": "Which unit?"}), ("d", {}))
     assert q.count(rows) == 2 and q.count([]) == 0
+
+
+def test_a_guess_that_leaves_codes_unexplained_is_said() -> None:
+    from gaia.ui.questions import codes_unsaid
+
+    assert codes_unsaid("A, I, F, P", "Coded value for customer status.") == ["A", "I", "F", "P"]
+    assert codes_unsaid("A, I", "A = active, I = inactive") == []
+    assert codes_unsaid("A, I", "A means active") == ["I"]
+    for seen in ("1, 2, 3", "Chicago, Dallas", '<span class="gaia-chip">Hidden</span>', "A", "No values"):
+        assert codes_unsaid(seen, "Something") == []

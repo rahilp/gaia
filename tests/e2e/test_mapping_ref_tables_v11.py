@@ -119,3 +119,19 @@ def test_editing_values_makes_a_new_version_for_review(rg):
     assert "WHEN 'X' THEN 'closed'" in _plan(g).code_sql
     rule = g.store.select("gaia_dq_rules", {"rule_id": "ref-account-status", "is_current": True})[0]
     assert "X" in refdata.items.loads(rule["params_json"])["values"]
+
+
+def test_approving_a_code_list_approves_the_words_on_the_page(rg):
+    """D-258: a word changed on the page and not saved yet used to be left out of what was approved."""
+    from gaia.ui.model import AppModel
+
+    g, _ = rg
+    m, cur = AppModel(g, ADMIN), refdata.version_at(g.store, "account-status")
+    now = refdata.values(g.store, "account-status", int(cur["version"]))
+    rows = [{**v, "target_value": "trial" if v["source_code"] == "P" else v["target_value"]} for v in now]
+    got = m.approve_ref_values("account-status", rows, None)
+    assert got["status"] == "approved" and got["version"] == cur["version"] + 1
+    assert "WHEN 'P' THEN 'trial'" in _plan(g).code_sql
+    with pytest.raises(PermissionError):
+        AppModel(g, Actor(name="visitor@x.example")).approve_ref_values("account-status", rows, None)
+    assert refdata.items.get_current(g.store, "ref_table", "account-status")["version"] == got["version"]

@@ -492,9 +492,12 @@ def _tidy(plan: MatchPlan) -> MatchPlan:
     return plan.model_copy(update={"rules": rules})
 
 
-def drop_lined_up(g: Gaia, plan: MatchPlan) -> tuple[MatchPlan, list[str]]:
+def drop_lined_up(
+    g: Gaia, plan: MatchPlan, mentions: frozenset[str] = frozenset()
+) -> tuple[MatchPlan, list[str]]:
     """Tables that already use the same IDs need no matching. Of each such group the fullest table stays, so
-    that the group can still be matched with others. Returns what was left out and why."""
+    that the group can still be matched with others. ``mentions``: tables that only point at these things, as
+    trips do at trailers. Returns what was left out and why."""
     if len(plan.sources) < 2:
         return plan, []
     keyed = [
@@ -544,16 +547,16 @@ def drop_lined_up(g: Gaia, plan: MatchPlan) -> tuple[MatchPlan, list[str]]:
         compared, agree = agreement(plan, r, v)
         one, two = plan.sources[a], plan.sources[b]
         # The same numbers are the same things when the rest agrees. With nothing else to go by, two systems that
-        # both count from 1 look the same as two that share their ids. Then it takes a link in the catalog, or
-        # one schema that calls both keys the same (and not just "id").
+        # both count from 1 look the same as two that share their ids. Then it takes one schema that calls both
+        # keys the same (and not just "id"), or a table that calls it the same and has no list of its own: it
+        # counts nothing, it points at the other's list (D-253). A link that people declared or approved settles it.
         near = AssetRef.parse(one.asset).schema_ == AssetRef.parse(two.asset).schema_
         alike = [k.lower() for k in one.key] == [k.lower() for k in two.key] != ["id"]
-        sure = (
+        points = (one.asset.lower() in mentions) != (two.asset.lower() in mentions)
+        sure = frozenset((one.asset.lower(), two.asset.lower())) in declared or (
             agree / compared >= 0.9
             if compared >= min(ENOUGH, max(1, len(v)))
-            else not any(running(facts[f, i]) for i in (a, b))
-            or (near and alike)
-            or frozenset((one.asset.lower(), two.asset.lower())) in declared
+            else not any(running(facts[f, i]) for i in (a, b)) or (alike and (near or points))
         )
         if not sure:
             continue
@@ -574,7 +577,21 @@ def _is_key(s: MatchSource, cols: list[str] | None) -> bool:
 
 
 def _declared(g: Gaia, plan: MatchPlan) -> set[frozenset[str]]:
+    """Links between these tables that the catalog states or a person approved in Gaia."""
+    from gaia.domain.keys import columns_of
+    from gaia.services import table_keys as tk
+
     out = set()
+    if tk.installed(g):
+        agreed = (Status.APPROVED.value, Status.PUBLISHED.value)
+        keys = {x.asset.lower(): [k.lower() for k in x.key] for x in plan.sources}
+        for r in g.store.select(tk.TABLE, {"is_current": True}):
+            if r["kind"] == tk.PRIMARY or r["status"] not in agreed:
+                continue
+            here, there = str(r["asset_id"]).lower(), str(r["ref_asset"]).lower()
+            to = [str(c).lower() for c in items.loads(r.get("ref_columns_json"), []) or []]
+            if keys.get(here) == [c.lower() for c in columns_of(r)] and keys.get(there) == to:
+                out.add(frozenset((here, there)))  # on the very columns the records are listed by
     for s in plan.sources:
         try:
             for _, _, ref, _ in g.collector.foreign_keys(AssetRef.parse(s.asset)):
@@ -590,8 +607,15 @@ def _slug(name: str) -> str:
     return plain[:60] if len(plain) > 1 else "things_" + hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
-def default_target(g: Gaia, name: str, set_id: str) -> str | None:
-    schema = g.cfg.mapping.target_schema.strip()
+def default_target(
+    g: Gaia, name: str, set_id: str, sources: Iterable[str], old: Row | None = None
+) -> str | None:
+    """Where the matches go: where an earlier version of the rules put them, or beside the tables (D-264)."""
+    usual = g.cfg.mapping.target_schema.strip()
+    schema = g.cfg.home(usual, sources)
+    was = str((old or {}).get("target_object") or "")
+    if was and (schema == usual or not was.lower().startswith(f"{usual.lower()}.") or _written(g, set_id)):
+        return was
     if schema.count(".") != 1:
         return None
     for n in range(1, 50):
@@ -602,6 +626,10 @@ def default_target(g: Gaia, name: str, set_id: str) -> str | None:
             continue
         return target
     return None
+
+
+def _written(g: Gaia, set_id: str) -> bool:
+    return any(r.get("written_at") for r in g.store.select(sets.TABLE, {"set_id": set_id}))
 
 
 def draft_set(
@@ -638,7 +666,8 @@ def draft_set(
     if len(plan.sources) < 2:
         return nothing(NOTHING_SHARED, "Gaia found no column that identifies them in two of these tables.")
     had = {s.asset for s in plan.sources}
-    plan, lined = drop_lined_up(g, plan)
+    mentions = frozenset(str(t["table"]).lower() for t in use["tables"] if not t.get("list", True))
+    plan, lined = drop_lined_up(g, plan, mentions)
     left_out = [re.escape(short(a)) for a in had - {s.asset for s in plan.sources}]
     if left_out:  # what Gaia found in a table that isn't in the rules explains nothing
         about = re.compile(rf"(?<![\w.])({'|'.join(left_out)})(?!\w)")
@@ -693,7 +722,9 @@ def draft_set(
                 "name": thing["name"],
                 "description": thing["description"],
                 "plan_json": plan.model_dump_json(),
-                "target_object": (old or {}).get("target_object") or default_target(g, thing["name"], set_id),
+                "target_object": default_target(
+                    g, thing["name"], set_id, [s.asset for s in plan.sources], old
+                ),
                 "checks_json": items.dumps(checks),
                 "question_for_owner": question,
                 "status": routing.status.value,
@@ -1094,7 +1125,7 @@ def start_by_hand(g: Gaia, review: ReviewService, actor: Actor, thing_id: str) -
             "name": thing["name"],
             "description": thing["description"],
             "plan_json": MatchPlan(sources=sources, fields=[], rules=[]).model_dump_json(),
-            "target_object": default_target(g, thing["name"], set_id),
+            "target_object": default_target(g, thing["name"], set_id, [s.asset for s in sources]),
             "status": Status.PROPOSED.value,
             "confidence": 1.0,
             "evidence_json": items.dumps([f"started by {actor.name}"]),

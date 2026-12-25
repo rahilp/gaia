@@ -111,7 +111,7 @@ and say what the auditor sees.
    runs the grants and starts the app. 20 to 30 minutes on Free Edition. It refuses while a legal hold is on,
    so never turn on **Legal hold** in a demo.
 3. **Open the app as an admin.** Check the sidebar shows your name and the `admin` pill.
-4. **Give the other two logins their roles** in **Settings → Roles → Give someone a role** (a **Why** is
+4. **Give the other two logins their roles** in **Settings → Users and roles → Add someone** (a **Why** is
    required; it goes in the audit log):
    - the second engineer: **Role** `engineer`, **Tables** `*`;
    - the auditor: **Role** `auditor`, **Tables** `*`. Pick a user with no other Gaia role who isn't in an
@@ -471,7 +471,7 @@ approve a table description that becomes the Unity Catalog table comment.
 "aha" on `DT1`.
 
 **Questions**
-- *Who can approve what?* Roles in **Settings → Roles**: admin, engineer, owner, per table, and a
+- *Who can approve what?* Roles in **Settings → Users and roles**: admin, engineer, owner, per table, and a
   read-only auditor. Owners only see items for their tables.
 - *Can someone approve their own AI draft in bulk?* Only engineers and admins get bulk approve, only
   above the confidence bar, and every approval is logged.
@@ -587,8 +587,9 @@ producing a signed-off mapping document.
     `gaia_demo.crm.mbr_mstr.MBR_STS_CD` → **Propose the rule**.
 13. Show the card: two halves, owner approves the statement, engineer approves the SQL. Press **Approve
     the statement**. You're standing in for the owner, so GAIA flags it as an admin decision for the owner.
-14. Now press **Approve the SQL** yourself. GAIA refuses: "You gave the first approval of this business rule
-    (its statement), so someone else has to give the second." The refusal is logged.
+14. Now press **Approve the SQL** yourself. With **Ask for two people, even for admins** on (Settings → Users and
+    roles; turn it on before the demo), GAIA refuses: "You gave the first approval of this business rule (its statement),
+    so someone else has to give the second." The refusal is logged. With it off, an admin gives both and the log marks it.
 15. Switch to the **second engineer's** window → **Business rules** → open *Active member* → **Approve the
     SQL**. The rule is approved.
 16. Back in your window: **Mapping → Review mappings and joins → Add a row filter → Write the SQL
@@ -734,7 +735,7 @@ an approval.
 > pipelines, one per subject area, and every approved quality rule becomes a check on every load. Rows that
 > break a rule are kept aside, not silently dropped. You review the code and the diff like any pull
 > request. A breaking change, like a removed column or a new key, needs the business owner first.
-> Promotion is an approval too, by a second person: whoever approved the code can't promote it. With Git,
+> Promotion is an approval too, by a second person if you ask for two people: then whoever approved the code can't promote it. With Git,
 > GAIA opens the pull request with the approvals and test results in it, and your CI/CD releases it."
 
 **They see**
@@ -1110,7 +1111,7 @@ $G app                               # http://localhost:8501
   engineer") or a stewards group (owner). This picker is for local demos only, and every row it writes is
   marked `local_unverified`.
 - For Act 11, as the admin grant `auditor` (**Tables** `*`) to a new name such as
-  `auditor@crunchyfit.example` in **Settings → Roles**, then pick it in **Principal**.
+  `auditor@crunchyfit.example` in **Settings → Users and roles**, then pick it in **Principal**.
 - Audit locally: `$G audit-verify` checks and seals (rows younger than 6 hours aren't sealed, so a fresh
   setup shows few or no seals), `$G audit archive --as gaia-admin@insightglobal.example` runs the daily
   archive, and `$G audit export --out .gaia/audit_export --as gaia-admin@insightglobal.example` writes every

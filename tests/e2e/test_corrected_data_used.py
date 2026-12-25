@@ -136,3 +136,31 @@ def test_kpis_move_together_and_publish_the_number_people_saw(world) -> None:  #
     from gaia.services.semantics.metricview import view_ref
 
     assert f"source: {CAT}.fixed." in m.g.publisher.get_metric_view(view_ref(m.g, t))
+
+
+def test_code_from_before_a_mapping_changed_is_called_out_of_date(world) -> None:  # noqa: F811
+    """After an approved mapping changed, the page still said the old code had passed and was built (D-263)."""
+    from gaia.services.mapping.codegen import behind, made_from
+
+    m, t = corrected(world)
+    pid = mapped(m, t)
+    assert not behind(m.g, pid)  # no code yet, so none that is old
+    job_codegen(m.g)
+    aid = artifact_id(load_project(m.g, pid))
+    assert made_from(m.g, pid) and not behind(m.g, pid)
+
+    m.g.store.update("gaia_mappings", {"version": 2, "transform_expr": "upper(orders.`st code`)"},
+                     {"mapping_id": f"{pid}:state"})  # fmt: skip
+    assert behind(m.g, pid) and m.code_behind(pid)
+    steps = {s.key: s for s in m.steps("mapping", pid)}
+    assert not steps["build"].done and "Out of date" in {s.status for s in steps.values()}
+    job_codegen(m.g)
+    assert not behind(m.g, pid)
+    again = items.get_current(m.g.store, "map_artifact", aid)
+
+    # the same decision taken again changes no code, so the code that is there stands
+    m.g.store.update("gaia_mappings", {"version": 3}, {"mapping_id": f"{pid}:state"})
+    assert behind(m.g, pid)
+    job_codegen(m.g)
+    assert not behind(m.g, pid)
+    assert items.get_current(m.g.store, "map_artifact", aid)["version"] == again["version"]

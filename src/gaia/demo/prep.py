@@ -35,6 +35,7 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.review import DEMO_PREP_STAND_IN, Actor
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.leftout import agreeing
 
 log = logging.getLogger(__name__)
 
@@ -916,7 +917,7 @@ class _Prep:
                 id_col = next(c for k, _, c in MAP_TYPES if k == t)
                 with self.acting(self.decider(r), step.ref) as m:
                     try:
-                        m.approve(t, r[id_col], note="Demo prep")
+                        agreeing(m.approve, t, r[id_col], note="Demo prep")
                     except ValueError as e:
                         raise StepFailed(
                             f"Couldn't approve {t} {r[id_col]}: {e}. Decide it in Mapping."
@@ -935,7 +936,12 @@ class _Prep:
                 )
             if art["status"] in WAITING:
                 with self.acting(self.opts.prep_engineer, step.ref) as m:
-                    m.approve("map_artifact", artifact_id(load_project(self.g, name)), note="Demo prep")
+                    agreeing(
+                        m.approve,
+                        "map_artifact",
+                        artifact_id(load_project(self.g, name)),
+                        note="Demo prep",
+                    )
         if not self.done_order():
             self.publish(step)
         if not self.done_order():

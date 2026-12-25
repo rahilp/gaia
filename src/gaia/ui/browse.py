@@ -105,8 +105,7 @@ def tables() -> None:
         lens_banner(m, 0, 0, "", "asset")
     if want:
         ss["asset_pick"] = want
-    if ss.get("asset_pick") not in assets:
-        ss["asset_pick"] = assets[0]
+    _back_and_forth(assets)
     aid = str(ss["asset_pick"])
     ui._crumb(ui._short(aid))
     names, scores = m.table_names(), m.table_scores()
@@ -117,6 +116,24 @@ def tables() -> None:
         _one_table(m, aid, names.get(aid, ""), scores.get(aid))
 
 
+def _back_and_forth(assets: list[str]) -> None:
+    """The browser's Back goes to the table someone looked at before, not to the page before Tables (D-263). The
+    address names the table from the second one on: naming the first would add a step Back can't get past."""
+    ss = st.session_state
+    said, now = st.query_params.get("table"), ss.get("asset_pick")
+    chosen = now in assets and now != ss.get("_table_drawn")  # in the list or the search, just now
+    if ss.get("_page_drawn") != "asset":
+        if said in assets and not chosen:
+            now = said
+        ss["_table_first"], ss["_table_url"] = None if said else (now if now in assets else assets[0]), said
+    elif said != ss["_table_url"] and not chosen:  # Back or Forward
+        now, ss["_table_url"] = said or ss["_table_first"], said
+    ss["asset_pick"] = now = now if now in assets else assets[0]
+    if now != (said or ss["_table_first"] or now):
+        st.query_params["table"] = ss["_table_url"] = now
+    ss["_table_drawn"] = now
+
+
 def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]) -> None:
     ss = st.session_state
 
@@ -125,6 +142,7 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
 
     with st.container(key="panel_rows_tables"):
         with st.container(key="pad_small_tables"):
+            ui._keep("asset_find")
             q = st.text_input(
                 "Find a table",
                 key="asset_find",
@@ -145,7 +163,12 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
                         f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span></div>'
-                        + (f'<span class="score{bad}">{ui._score(score)}</span>' if score is not None else "")
+                        + (
+                            f'<span class="score{bad}" title="Data quality, from the last check">'
+                            f"{ui._score(score)} quality</span>"
+                            if score is not None
+                            else ""
+                        )
                         + "</div>",
                         unsafe_allow_html=True,
                     )
@@ -233,6 +256,13 @@ def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
 
 
 def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
+    hidden = m.masked_by_gaia(aid)
+
+    def personal(c: dict[str, Any]) -> str:
+        said = e(ui.PII_LABEL.get(str(c["pii"]), "No") if c.get("pii") else "Not known")
+        mask = hidden.get(str(c["column_name"]).lower())
+        return said + (f'<div class="gaia-meta">{e(str(mask["summary"]))}</div>' if mask else "")
+
     if not cols:
         with st.container(key="pad_columns"):
             st.markdown("Gaia hasn't described this table's columns yet.")
@@ -254,7 +284,7 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
                     f"<b>{e(str(c.get('business_name') or ''))}</b>",
                     e(str(c.get("description") or "")),
                     chip("Couldn't read", "lo") if not_read(c) else status_chip(c.get("status")),
-                    e(ui.PII_LABEL.get(str(c["pii"]), "No") if c.get("pii") else "Not known"),
+                    personal(c),
                 )
                 for c in cols
             ],
@@ -572,6 +602,17 @@ def rules() -> None:
         desk.show(m, "business_rules")
         if (res := desk.result(m, "business_rules")) is not None:
             ui._draft_result(res)
+            said = str(st.session_state.get("br_said") or "")
+            if res.proposed:
+                st.session_state.pop("br_said", None)
+            elif said:
+                st.markdown(
+                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
+                    "column it is about, or say which values count, and try again. Nothing was saved.</div>",
+                    unsafe_allow_html=True,
+                )
+                if st.button("Change the words", key="br_again"):
+                    _write_rule_dialog(m)
     with st.container(key="panel_rows_rules"):
         tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'}")
         show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
@@ -634,7 +675,39 @@ def _rule_dialog(m: AppModel, r: dict[str, Any]) -> None:
 
 @st.dialog("Write a rule", width="large")
 def _write_rule_dialog(m: AppModel) -> None:
-    ui._write_business_rule(m)
+    how = st.segmented_control(
+        "How", ["In your own words", "With SQL"], default="In your own words", key="br_how", required=True
+    )
+    if how == "With SQL":
+        ui._write_business_rule(m)
+        return
+    words = st.text_area(
+        "What is the rule?",
+        value=st.session_state.get("br_said", ""),
+        key="br_words",
+        height=110,
+        placeholder="A member is active when their status is A or F and they visited in the last 90 days.",
+    )
+    st.caption(
+        "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
+        "owner approves the words and an engineer approves the SQL."
+    )
+    if need.button(
+        "Draft the rule",
+        type="primary",
+        key="br_words_go",
+        needs=words,
+        say="Write the rule first.",
+        disabled=desk.going(m, "business_rules"),
+    ):
+        st.session_state["br_said"] = words
+        desk.start(
+            m,
+            "business_rules",
+            "Writing the SQL for your rule…",
+            lambda _: m.draft_business_rules("workshop_notes", words),
+        )
+        st.rerun()
 
 
 def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:

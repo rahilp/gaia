@@ -157,8 +157,8 @@ def grant_script(
         "-- in the account group databricks_pii_access. Add the service principal to that group in the account",
         "-- console if GAIA should learn from query history (DECISIONS D-041).",
     ]
-    if cfg.mapping.target_schema:
-        cat, sch = cfg.mapping.target_schema.split(".")
+    for place in cfg.homes(cfg.mapping.target_schema):
+        cat, sch = place.split(".")
         lines += [
             "",
             "-- 4. Mapping targets (written only after a person approves the generated code)",
@@ -169,8 +169,8 @@ def grant_script(
             "-- APPLY TAG: GAIA tags quarantine tables (PHI copies) after each pipeline update (D-126)",
         ]
     lines += pipeline_schema_grants(cfg, principal)
-    if cfg.semantics.metric_view_schema:
-        cat, sch = cfg.semantics.metric_view_schema.split(".")
+    for place in cfg.homes(cfg.semantics.metric_view_schema):
+        cat, sch = place.split(".")
         lines += [
             "",
             "-- 5. Metric views for certified KPIs",
@@ -178,8 +178,8 @@ def grant_script(
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, CREATE TABLE, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
-    if cfg.quality.corrected_schema:
-        cat, sch = cfg.quality.corrected_schema.split(".")
+    for place in cfg.homes(cfg.quality.corrected_schema):
+        cat, sch = place.split(".")
         lines += [
             "",
             "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-209).",
@@ -286,10 +286,11 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
     # A blank dev schema means the mapping target's name with _dev, whatever prod is.
     # Modules are turned on in the app, so the app passes the installed ones in cfg.modules (D-155).
     on = p.dev_schema or p.prod_schema or "pipelines" in cfg.modules
-    dev = cfg.pipeline_dev_schema() if on else ""
+    built = cfg.homes(cfg.mapping.target_schema) or [""]
+    dev = [cfg.pipeline_dev_schema(b) for b in built] if on else []
     # files land where mappings read
     landing = (p.dev_schema or cfg.mapping.target_schema) if on and p.file_drops else ""
-    schemas = list(dict.fromkeys(s for s in (dev, landing, p.prod_schema) if s))
+    schemas = list(dict.fromkeys(s for s in (*dev, landing, *cfg.prod_schemas()) if s))
     if not schemas:
         return []
     sp = _principal(principal)
@@ -321,7 +322,11 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
         "--    for changes that someone with the security role approved. To take it back, turn the module off and",
         "--    run the same lines as REVOKE ... FROM. Masks and filters already in place keep working.",
     ]
-    if home := cfg.governance.policy_schema:
+    if not cfg.governance.policy_schema:
+        out.append(
+            "--    Set governance.policy_schema (Settings → Modules → Governance), then download this script again."
+        )
+    for home in cfg.homes(cfg.governance.policy_schema):
         cat, sch = home.split(".")
         out += [
             "--    Mask and filter functions. Don't drop this schema: tables that use its functions become unreadable.",
@@ -330,10 +335,6 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
             f"GRANT USE SCHEMA, CREATE FUNCTION, EXECUTE ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
         out += _pipeline_mask_grants(cfg, principal, (cat, sch))
-    else:
-        out.append(
-            "--    Set governance.policy_schema (Settings → Modules → Governance), then download this script again."
-        )
     tags = cfg.governance.protect_with == "policy_tags"
     catalogs, schemas = scope_targets(cfg)
     targets = [f"CATALOG {quote_name(c)}" for c in catalogs] + [f"SCHEMA {quote_name(*s)}" for s in schemas]
@@ -353,7 +354,13 @@ def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]
     if not ("pipelines" in cfg.modules or p.prod_schema):
         return []
     out = ["--    Masks on the tables Gaia's pipelines build."]
-    for s in dict.fromkeys(x for x in (cfg.pipeline_dev_schema(), p.prod_schema) if x):
+    dev, prods = cfg.pipeline_dev_schema(), cfg.prod_schemas()
+    if (
+        home[0].lower() != cfg.governance.policy_schema.split(".")[0].lower()
+    ):  # another catalog's functions (D-264)
+        dev = cfg.pipeline_dev_schema(f"{home[0]}.{cfg.mapping.target_schema.partition('.')[2]}")
+        prods = [s for s in prods if s.split(".")[0].lower() == home[0].lower()]
+    for s in dict.fromkeys(x for x in (dev, *prods) if x):
         out.append(f"GRANT MANAGE ON SCHEMA {quote_name(*s.split('.', 1))} TO {_principal(principal)};")
     for who in dict.fromkeys(x for x in (p.run_as_dev, p.run_as_prod) if x and x != principal):
         out += [

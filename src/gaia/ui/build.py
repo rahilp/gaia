@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
@@ -80,8 +81,12 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
     if not new and (ss.get("np_loaded") != pid or "np_name" not in ss):
         ui._load_project_form(m, str(pid))
         ss["np_loaded"] = pid
-    if new:
-        ss.pop("np_loaded", None)
+    if new and (was := ss.pop("np_loaded", None)):
+        # the form still holds the project that was open here (D-257); a goal that brought its own name keeps it
+        names = {str(p["project_id"]): p["name"] for p in m.mapping_projects()}
+        if ss.get("np_name") == names.get(str(was)):
+            ui._clear_project_form()
+            ss.update({k: "" for k in ("np_name", "np_target", "np_desc", "np_goal")})
     if ss.pop("np_back", False):
         ss["np_how"] = HOW[0]
     row = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
@@ -206,6 +211,7 @@ def _from_file() -> None:
             if chk.model is not None and chk.ok:
                 _take(chk.model)
                 ss["np_existing"], ss["np_audit"] = chk.model.existing_table, chk.model.audit_columns
+                ss["np_home"] = chk.model.target_schema
                 if chk.model.purpose:
                     ss["np_goal"] = chk.model.purpose
                 ss["np_back"] = True
@@ -214,7 +220,7 @@ def _from_file() -> None:
 
 
 def _target_form(m: AppModel, *, editing: bool) -> None:
-    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, yaml_from_rows
+    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, tidy, unfinished, yaml_from_rows
 
     ss = st.session_state
     ss.setdefault(
@@ -304,26 +310,34 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             width="stretch",
             key=f"np_cols_{ss['np_grid']}",
             column_config={
-                "name": st.column_config.TextColumn("Name", required=True),
+                # not required=True: the grid then keeps an unfinished row to itself, and nobody hears of it
+                "name": st.column_config.TextColumn("Name"),
                 "type": st.column_config.SelectboxColumn(
                     "Type",
                     options=TARGET_TYPES
                     + sorted({str(r["type"]) for r in ss["np_rows"] if r.get("type")} - set(TARGET_TYPES)),
-                    required=True,
+                    default="string",
                 ),
                 "required": st.column_config.CheckboxColumn("Required"),
                 "business_key": st.column_config.CheckboxColumn("Identifies a row"),
                 "description": st.column_config.TextColumn("What it means", width="large"),
             },
         )
-        rows = grid.to_dict("records")
+        rows = [tidy(r) for r in grid.to_dict("records")]
+        unsaid = unfinished(rows)
         named = [r for r in rows if str(r.get("name") or "").strip()]
         if not editing:
             ss["np_kept"] = {
-                **{k: ss[k] for k in ("np_name", "np_target", "np_desc", "np_goal", "np_sources") if k in ss},
+                **{
+                    k: ss[k]
+                    for k in ("np_name", "np_target", "np_desc", "np_goal", "np_sources", "np_home")
+                    if k in ss
+                },
                 **({"np_list": ss["np_list"]} if ss.get("np_list") else {}),
                 "np_rows": named or ss["np_rows"],
             }
+        with slot_where:
+            place = _where_created(m, target.strip(), sources, editing=editing)
         yaml = yaml_from_rows(
             target,
             desc,
@@ -331,6 +345,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             {
                 "purpose": str(purpose or "").strip(),
                 "existing_table": ss.get("np_existing"),
+                "target_schema": m.said_place(place, sources),
                 "audit_columns": ss.get("np_audit"),
                 "one_row_per": ss.get("np_list"),
             },
@@ -364,6 +379,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 ),
             )
         with st.container(key="pad_small_np_issues"):
+            for says in unsaid:
+                st.warning(says, icon=":material/edit:")
             desk.show(
                 m, "draft_target", taken=True
             )  # under the button, not at the top, which is out of sight from here
@@ -382,14 +399,15 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 ui._issues(chk.at("columns") + chk.at("column"))
                 for w in chk.warnings:
                     st.warning(w.message, icon=":material/key:")
-        with slot_where:
-            place = _where_created(m, target.strip() if chk.ok else "")
         missing = [
             w
             for w, ok in (
                 ("a project name", bool(name.strip())),
                 ("at least one source table", bool(sources)),
-                ("the target table's columns", chk.ok),
+                (
+                    "a name for every column" if named and unsaid else "the target table's columns",
+                    chk.ok and not unsaid,
+                ),
             )
             if not ok
         ]
@@ -426,7 +444,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 "Save and propose mappings",
                 type="primary",
                 key="np_create",
-                disabled=bool(missing) or not place,
+                disabled=bool(missing) or place is None,
             )
     if not go:
         return
@@ -445,7 +463,9 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
     st.rerun()
 
 
-def _where_created(m: AppModel, target: str) -> bool:
+def _where_created(m: AppModel, target: str, sources: Sequence[str], *, editing: bool) -> str | None:
+    """Shows where the table goes, and lets people change it. Returns the catalog and schema, "" for an existing
+    table, None when there is no place yet."""
     ss = st.session_state
     if ss.get("np_existing"):
         lines([("Loads into", mono(ss["np_existing"]))])
@@ -454,16 +474,27 @@ def _where_created(m: AppModel, target: str) -> bool:
             ss.pop("np_existing", None)
             ss.pop("np_audit", None)
             st.rerun()
-        return True
+        return ""
     try:
-        place = m.target_location(target)
+        usual = m.target_location("x", sources).removesuffix(".x")
+        kept = str(ss.get("np_home") or "")
+        # its own key for each suggestion, so other source tables bring their own place
+        chosen = ui._pick("Where the table goes", "schemas", kept or usual, f"np_place_{kept or usual}")
+        place = m.target_location(target, sources, chosen)
     except ValueError as x:
         st.error(ui._err(x), icon=":material/block:")
-        return False
+        return None
+    schema = chosen or usual
+    ss["np_home"] = schema if schema != usual else None
     if target:
-        lines([("Creates", mono(ui._short(place)))])
-    meta("Nothing is created until you approve the code.")
-    return True
+        lines([("Creates", mono(place))])
+        for old in m.built_elsewhere(str(ss.get("np_loaded") or ""), place) if editing else []:
+            st.warning(
+                f"This project built {old} before. It stays with its rows, and Gaia won't update it any more.",
+                icon=":material/table:",
+            )
+    meta("Nothing is created until you approve the code. The schema has to exist by then.")
+    return schema
 
 
 # Mapping: propose, code, build ------------------------------------------------------------------------------
@@ -493,6 +524,8 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         )
         params: job_status.Params = {"project": pid}
         now = job_status.state(m, "gaia-map-propose", params)
+        if state["state"] in ("queued", "running") and now.state == job_status.FAILED:
+            state = {**state, "state": "failed", "detail": now.detail}  # as the Jobs page says it
         live = state["state"] in ("queued", "running") or now.busy
         row = st.container(horizontal=True, vertical_alignment="center", key="jobrow_propose")
         if (
@@ -582,17 +615,20 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             st.session_state["wizard_mapping"] = 2
             st.rerun()
     art = next(iter(w["artifacts"]), None)
+    old = bool(art) and m.code_behind(pid)
+    if old:
+        _old_code(m, pid)
     checks = _report(art).get("checks") or {}
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_code"):
-        head = panel_head("code", "The code Gaia will run")
+        head = panel_head("code", "The code before your change" if old else "The code Gaia will run")
         if art:
             with st.container(key="pad_code"):
                 _code(m, art, pid, head)
         else:
             nothing("code", "No code yet. Gaia writes it from the approved mappings and joins.")
     with right, st.container(key="panel_side"):
-        title("Checks before anyone builds it")
+        title("Checks of the code before your change" if old else "Checks before anyone builds it")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
         failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
         if failed:
@@ -629,6 +665,20 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                 for x in why:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
+
+
+def _old_code(m: AppModel, pid: str) -> None:
+    """A mapping changed after this code was written: what is on the page is about the old one (D-263)."""
+    going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
+    strip(
+        "code_old",
+        "A mapping was changed after this code was written, so the code and its checks are out of date. "
+        + (
+            "Gaia is writing it again. You approve the new version in the next step."
+            if going
+            else "Choose <b>Generate and check</b> in the step Generate code to write it again."
+        ),
+    )
 
 
 def _checked(c: dict[str, Any] | None) -> str:
@@ -729,6 +779,9 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
         return
     rep = _report(art)
     checks = rep.get("checks") or {}
+    old = m.code_behind(pid)
+    if old:
+        _old_code(m, pid)
     if ask := (rep.get("repair") or {}).get("question"):
         strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
     left, right = st.columns([2, 1], gap="medium")
@@ -810,7 +863,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if not m.review.may(m.actor, art, "map_artifact", "approve"):
-        st.markdown(asks.waits_for(art), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(art, m.is_me), unsafe_allow_html=True)
         return
     failed = art.get("validation_status") != "passed"  # the writer never builds code whose checks failed
     if failed:
@@ -826,7 +879,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             key=f"build_ok_{aid}",
             type="primary",
             width="stretch",
-            disabled=failed or not read,
+            disabled=failed or not read or m.code_behind(str(art["project_id"])),
         )
         and ui._guard(m.approve, "map_artifact", aid) is not None
     ):
@@ -879,6 +932,7 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
 
 def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
     ss, todo = st.session_state, lib["candidates"]
+    ui._undo_strip(m, "kpi_said")
     if not todo:
         none_yet(
             "choose",
@@ -911,7 +965,7 @@ def _reopen(m: AppModel, item_type: str, iid: str, name: str, why: Any) -> None:
     if (
         not m.read_only()
         and row.button("Reopen", key=f"reopen_{item_type}_{iid}")
-        and ui._guard(m.reopen_item, item_type, iid, "Reopened from the KPI page") is not None
+        and ui._guard(m.reopen_kpi, item_type, iid) is not None
     ):
         refresh()
 
@@ -1064,7 +1118,9 @@ def _official(
         unsafe_allow_html=True,
     )
     if not m.read_only() and not m.review.may(m.actor, cand, "kpi_candidate", "approve"):
-        st.markdown(asks.waits_for(cand), unsafe_allow_html=True)
+        st.markdown(asks.asked_by_someone(cand, m.actor.name), unsafe_allow_html=True)
+        st.markdown(asks.waits_for(cand, m.is_me), unsafe_allow_html=True)
+        ui.answer_form(m, "kpi_candidate", cid, cand)
         lines([("Definition", e(str(cand.get("proposed_definition") or "").split(": ", 1)[-1]))])
         if m.review.may(m.actor, cand, "kpi_candidate", "send_to_owner"):
             _ask_someone(m, cand, st)
@@ -1106,7 +1162,9 @@ def _official(
         lines([("Owner", e(str(cand["assigned_to"])))])
     if m.read_only():
         return
-    on_behalf = ui._on_behalf_form(cid, str(cand.get("assigned_to") or "") or None)
+    owner = str(cand.get("assigned_to") or "")
+    # their own decision isn't one that somebody else agreed to
+    on_behalf = None if m.is_me(owner) else ui._on_behalf_form(cid, owner or None)
     if (
         st.button(
             "Make it official" if len(chosen) < 2 else f"Make {len(chosen)} official",
@@ -1119,7 +1177,13 @@ def _official(
         and ui._guard(m.certify, cid, choices, on_behalf=on_behalf or None) is not None
     ):
         ui._run().clear()
-        ui._done("It's official. Gaia publishes it to the catalog.")
+        ui._remember(
+            "kpi_said",
+            f"{' and '.join(c.name for c in choices)} {'is' if len(choices) == 1 else 'are'} official. Gaia "
+            "publishes it to the catalog.",
+            [("kpi_candidate", cid, int(cand["version"]))],
+        )
+        st.rerun()
     if not cand.get("unfinished"):
         a, b = st.columns(2)
         with a.popover("Not a KPI", width="stretch"):
@@ -1141,23 +1205,17 @@ def _official(
 def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
     cid = str(cand["candidate_id"])
     with place.popover("Ask someone", width="stretch"):
-        who = st.selectbox(
-            "Who decides",
-            m.reviewers(),
-            index=None,
-            accept_new_options=True,
-            placeholder="A Databricks user or group",
-            key=f"kask_{cid}",
-        )
-        if st.button("Send", key=f"kaskb_{cid}", disabled=not who):
-            send = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
-            if ui._guard(send, "kpi_candidate", cid, str(who)) is not None:
-                ui._run().clear()
-                ui._done(f"Assigned to {who}.")
+        who, ask, send = ui.ask_form(m, f"kask_{cid}", [str(cand.get("source_asset") or "")])
+        fn = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
+        if send and ui._guard(fn, "kpi_candidate", cid, who, ask or None) is not None:
+            ui._run().clear()
+            ui._done(f"Sent to {who}. It waits for them now.")
 
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     ss = st.session_state
+    if "wizard_semantics" in ss:  # else the page has moved here by itself, and has said it above
+        ui._undo_strip(m, "kpi_said")
     # A KPI whose change is waiting keeps its certified version here: that one stays in use (D-198).
     live = sorted(
         [
@@ -1256,6 +1314,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                     need.button("Retire it", key=f"kretb_{kid}", needs=why)
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
+                    ui._forget_undo()
                     refresh()
         if agreed := _agreed(k):
             meta(agreed)

@@ -232,10 +232,21 @@ def evaluate_asset(
                     key_columns = _key_columns(g, schema, asset)
                 names = {x.lower(): x for x in c.columns if x}
                 shown = [k for k in key_columns if k.lower() not in names] + list(names.values())
+                if len(shown) == len(names):  # nothing here tells one row from another: add the first columns
+                    rest = [x.name for x in schema.columns if x.name.lower() not in names]
+                    shown = [*list(names.values()), *rest[:4]]
                 cols = ", ".join(_q(x) for x in shown) if names else ""
                 sql = f"SELECT {cols or '*'} FROM {table} WHERE {c.fail_expr} LIMIT {limit}"
             elif c.sample_sql:
                 sql = c.sample_sql.format(limit=limit)
+                if r.spec.type == "referential":  # one value alone doesn't lead anyone to the row
+                    if key_columns is None:
+                        key_columns = _key_columns(g, schema, asset)
+                    has = str(r.spec.column or "").lower()
+                    more = [k for k in key_columns if k.lower() != has] or [
+                        x.name for x in schema.columns if x.name.lower() != has
+                    ][:4]
+                    sql = sql.replace("SELECT t.", f"SELECT {''.join(f't.{_q(x)}, ' for x in more)}t.", 1)
             if sql:
                 try:
                     res.samples = _mask_samples(g, schema, engine.sql(sql))

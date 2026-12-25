@@ -179,7 +179,7 @@ def test_publisher_metric_view_roundtrip() -> None:
             ),
         ]
     )
-    p = DatabricksPublisher(r, metric_view_schema="main.metrics")
+    p = DatabricksPublisher(r, metric_view_schemas=["main.metrics"])
     view = AssetRef.parse("main.metrics.txn_metrics")
     p.create_metric_view(view, yaml_text)
     assert r.log[0][0].startswith(
@@ -210,7 +210,7 @@ def test_publisher_takes_a_metric_view_whose_kpi_text_has_dollar_signs() -> None
     }
     r = FakeRunner()
     view = AssetRef.parse("main.metrics.txn_metrics")
-    DatabricksPublisher(r, metric_view_schema="main.metrics").create_metric_view(
+    DatabricksPublisher(r, metric_view_schemas=["main.metrics"]).create_metric_view(
         view, build_yaml("main.pos.txn", [kpi])
     )
     stmt = r.log[0][0]
@@ -309,14 +309,16 @@ def test_llm_backend_chat_retries_rate_limit_and_reads_usage() -> None:
 
 
 def test_llm_backend_embeddings_batched_in_order() -> None:
-    texts = [f"t{i}" for i in range(70)]
+    texts = [f"t{i}" for i in range(18)]
 
     def answer(n: int, offset: int) -> dict[str, Any]:
         return {"data": [{"index": i, "embedding": [float(offset + i)]} for i in reversed(range(n))]}
 
-    api = FakeApi([answer(64, 0), answer(6, 64)])
+    api = FakeApi(
+        [answer(8, 0), answer(8, 8), answer(2, 16)]
+    )  # small requests: a bigger one is refused (D-251)
     vecs = DatabricksBackend(SimpleNamespace(api_client=api), "c", "e").embed(texts)
-    assert [v[0] for v in vecs] == [float(i) for i in range(70)]
+    assert [v[0] for v in vecs] == [float(i) for i in range(18)]
 
 
 def test_llm_backend_needs_endpoints() -> None:

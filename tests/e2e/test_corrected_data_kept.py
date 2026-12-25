@@ -117,7 +117,9 @@ def test_home_tells_whoever_decides_and_nobody_else(world) -> None:  # noqa: F81
 
 def test_a_value_of_a_column_is_not_shown_to_everyone(world) -> None:  # noqa: F811
     m, t = corrected(world)
-    with_kpi(m, t, "MAX(`st code`)")
+    k = with_kpi(m, t)
+    # written before a KPI had to be a number
+    m.g.store.update("gaia_kpis", {"expression_sql": "MAX(`st code`)"}, {"kpi_id": k["kpi_id"]})
     (row,) = as_(m, "nobody").kpis_on_corrected(t)
     assert row["hidden"] and row["loaded"] is None and row["corrected"] is None and "changes" in row
 

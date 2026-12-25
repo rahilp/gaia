@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
+
+from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
 from gaia.services import sqlsafe
@@ -67,6 +70,25 @@ def read_from(g: Gaia, asset: str) -> AssetRef:
     from gaia.services.quality import corrected_use
 
     return corrected_use.source(g, corrected_use.KPIS, asset, asset)
+
+
+TEXT = ("string", "varchar", "char", "text")
+
+
+def not_a_number(g: Gaia, asset: str, sql: str) -> str:
+    """Why a formula doesn't give a number on today's data, or nothing. Adding up text gives nothing at all, and
+    that isn't an error to the engine."""
+    value = measure_value(g, asset, sql)
+    if isinstance(value, str | date):
+        return "This formula gives text or a date. A KPI has to be a number."
+    if value is not None:
+        return ""
+    kinds = {c.name.lower(): c.data_type.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
+    for node in sqlsafe.parse_one(sql).find_all(exp.Sum, exp.Avg):
+        if isinstance(node.this, exp.Column) and kinds.get(node.this.name.lower(), "").startswith(TEXT):
+            what = "added up" if isinstance(node, exp.Sum) else "averaged"
+            return f"{node.this.name} holds text, so it can't be {what}. Pick a column with numbers."
+    return ""
 
 
 def measure_value(g: Gaia, asset: str, sql: str, *, table: str | None = None) -> Any:

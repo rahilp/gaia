@@ -71,6 +71,7 @@ def _stype(m: dict[str, Any] | None) -> str:
     return str((m or {}).get("semantic_type") or "")
 
 
+HISTORY = 90 * 24  # hours without a newer value: a finished set of data, not a late load
 OLD = 10  # times the expected cadence without a newer value: no longer "late"
 
 
@@ -144,6 +145,7 @@ def baseline_rules(
         # code-like name and few values is still a code (D-064), so it gets "one of these values",
         # never a pattern like "A" that only describes the shape of one letter.
         looks_code = st not in _NOT_CODE and bool(_CODE_NAME.search(col.name)) and 0 < p.distinct_count <= 20
+        # One value in every row doesn't say that another is wrong: the first trailer to be sold isn't an error (D-248).
         # "true or false" is what the type already says, and a line number goes on counting (D-222)
         counts = bool(_COUNTER.search(name)) and all(
             str(v.value).isdigit() for v in p.top_values if v.value is not None
@@ -153,7 +155,7 @@ def baseline_rules(
         sensitive = bool(v) or bool(p.sensitive) or bool(name_category(col.name))
         if is_code and sensitive:
             pass  # values not kept: the column is sensitive
-        elif is_code and 0 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
+        elif is_code and 1 < p.distinct_count <= 50 and p.distinct_count <= len(p.top_values):
             values = sorted(
                 v.value for v in p.top_values if v.value is not None and not surely_blank(v.value)
             )
@@ -235,6 +237,8 @@ def baseline_rules(
         ts_cols.sort(key=lambda c: (0 if _LOAD_NAME.search(c.name) else 1, c.name))
         c = ts_cols[0]
         newest = _old_data(profile, c.name, freshness_hours)
+        if _old_data(profile, c.name, HISTORY / OLD):
+            return out  # past data nobody adds to: the rule could only ever fail (D-258)
         out.append(
             Draft(
                 _mk(

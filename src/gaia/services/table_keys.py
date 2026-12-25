@@ -17,11 +17,19 @@ from datetime import datetime, timedelta
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import ById, Row
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.blanks import MAYBE, SURE
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.keys import GROUPING_NAME, approval_problem, checks_of, columns_of, generic_key, key_name
+from gaia.domain.keys import (
+    GROUPING_NAME,
+    UNTIL_FIXED,
+    approval_problem,
+    checks_of,
+    columns_of,
+    generic_key,
+    key_name,
+)
 from gaia.domain.scrub import scrub_error
 from gaia.services import items, key_evidence
 from gaia.services.container import Gaia
@@ -541,7 +549,7 @@ def _other_types(
 
 
 # --- proposing -------------------------------------------------------------------------------------------
-def _propose(
+def _draft(
     g: Gaia,
     kind: str,
     asset_id: str,
@@ -550,17 +558,20 @@ def _propose(
     confidence: float,
     ref_asset: str | None = None,
     ref_columns: list[str] | None = None,
-) -> bool:
+) -> tuple[Row | None, Row] | None:
+    """(the version there is, the new one) to save, or None when there is nothing new to say."""
     cols = list(checks["columns"])
     kid = pk_id(asset_id) if kind == PRIMARY else fk_id(asset_id, cols, ref_asset or "")
     cur = items.get_current(g.store, ITEM, kid)
     if cur is not None:
         if cur["status"] not in WAITING or cur.get("proposed_by") != KEYS:
-            return False  # a person decided, or is deciding on something they wrote
+            aside = cur["status"] == Status.REJECTED.value and cur.get("review_note") == UNTIL_FIXED
+            if not aside or checks.get("problem") or (kind == PRIMARY and not _clean(checks)):
+                return None  # a person decided, or is deciding on something they wrote
         old = checks_of(cur)
         facts = ("blank_rows", "repeated_rows", "orphan_rows")
         if columns_of(cur) == cols and all(old.get(k) == checks.get(k) for k in facts):
-            return False
+            return None
     row: Row = {
         "key_id": kid,
         "asset_id": asset_id,
@@ -586,10 +597,21 @@ def _propose(
         "publish_error": None,
     }
     row["rationale"] = approval_problem(row)
-    items.add_version(
-        g.store, ITEM, cur, row, actor=KEYS, actor_type=ActorType.SERVICE, action=f"propose:{kind}_key"
+    return cur, row
+
+
+def _save(g: Gaia, kind: str, drafts: list[tuple[Row | None, Row]]) -> int:
+    """Save the drafted keys of all tables together (D-246). Returns how many went in."""
+    once = {str(row["key_id"]): (cur, row) for cur, row in drafts}
+    saved = items.add_versions(
+        g.store,
+        ITEM,
+        list(once.values()),
+        actor=KEYS,
+        actor_type=ActorType.SERVICE,
+        action=f"propose:{kind}_key",
     )
-    return True
+    return sum(saved)
 
 
 def _sig(*parts: Any) -> str:
@@ -616,6 +638,7 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
     before = {str(r["asset_id"]): items.loads(r.get("keys_signature"), {}) or {} for r in assets}
     after = {k: dict(v) for k, v in before.items()}
     base = {str(r["asset_id"]): _sig(r.get("profile_signature"), r.get("meaning_signature")) for r in assets}
+    drafts: list[tuple[Row | None, Row]] = []
     for r in todo:
         aid = str(r["asset_id"])
         if not force and before[aid].get("pk") == base[aid]:
@@ -629,11 +652,14 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
                     c, why = found
                     conf = 0.4 if not _clean(c) else (0.95 if len(c["columns"]) == 1 else 0.85)
                     conf = min(conf, VALUES_CONFIDENCE) if c.get("by_value") else conf
-                    stats.primary += _propose(g, PRIMARY, aid, c, why, conf)
+                    if drafted := _draft(g, PRIMARY, aid, c, why, conf):
+                        drafts.append(drafted)
             after[aid]["pk"] = base[aid]
         except Exception as e:  # one table must not stop the run
             log.warning("no key worked out for %s: %s", aid, scrub_error(e))
             stats.errors.append(f"{aid} key: {scrub_error(e)}")
+    stats.primary += _save(g, PRIMARY, drafts)
+    drafts = []
     parents = _parents(g, [str(r["asset_id"]) for r in assets])
     around = _sig(sorted((k, v, base[k]) for k, v in parents.items()))
     for r in todo:
@@ -650,13 +676,19 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
                         if c.get("by_value")
                         else conf
                     )
-                    stats.foreign += _propose(g, FOREIGN, aid, c, why, round(conf, 2), ref, parents[ref])
+                    if drafted := _draft(g, FOREIGN, aid, c, why, round(conf, 2), ref, parents[ref]):
+                        drafts.append(drafted)
                 after[aid]["fk"] = want
             except Exception as e:
                 log.warning("no relationships worked out for %s: %s", aid, scrub_error(e))
                 stats.errors.append(f"{aid} relationships: {scrub_error(e)}")
-        if after[aid] != before[aid]:
-            g.store.update("gaia_assets", {"keys_signature": items.dumps(after[aid])}, {"asset_id": aid})
+    stats.foreign += _save(g, FOREIGN, drafts)
+    # only once the drafts are saved: a run that stopped before counts these tables again
+    counted = {a: items.dumps(after[a]) for r in todo if after[a := str(r["asset_id"])] != before[a]}
+    if counted:
+        g.store.update(
+            "gaia_assets", {"keys_signature": ById("asset_id", counted)}, {"asset_id": sorted(counted)}
+        )
     return stats
 
 

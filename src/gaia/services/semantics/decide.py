@@ -23,7 +23,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner, same_formula
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, variant_sql
+from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, not_a_number, variant_sql
 
 
 @dataclass
@@ -377,6 +377,54 @@ def certify(
     return out
 
 
+def _suggested(g: Gaia, cand: Row) -> Row:
+    """The version Gaia suggested, which the definition and the reason belong to. Approving wrote the version the
+    person picked over it (D-261)."""
+    drafts = [
+        h
+        for h in items.history(g.store, "kpi_candidate", str(cand["candidate_id"]))
+        if str(h.get("proposed_by") or "").startswith("ai:") and h.get("recommended_variant")
+    ]
+    same = [h for h in drafts if h.get("proposed_definition") == cand.get("proposed_definition")]
+    return {"recommended_variant": same[-1]["recommended_variant"]} if same else {}
+
+
+def choose_again(g: Gaia, rv: ReviewService, candidate_id: str, actor: Actor) -> tuple[Row, list[Row]]:
+    """(the candidate, waiting again with all its versions; the KPIs made from it, now retired). For someone who may
+    decide it (D-258)."""
+    cand = items.get_current(g.store, "kpi_candidate", candidate_id)
+    if cand is None:
+        raise KeyError(f"no KPI candidate {candidate_id}")
+    if cand["status"] != Status.APPROVED.value:
+        raise ValueError("No version of this KPI is official, so there is nothing to take back.")
+    rv._require(actor, cand, "kpi_candidate", action="approve")
+    made = g.store.select("gaia_kpis", {"is_current": True, "proposed_by": f"candidate:{candidate_id}"})
+    live = (Status.APPROVED.value, Status.PUBLISHED.value, Status.DRIFTED.value)
+    gone = [
+        rv.retire("kpi", str(k["kpi_id"]), actor, reason="Its official version is being chosen again.")
+        for k in made
+        if k["status"] in live
+    ]
+    back = Status.NEEDS_OWNER if cand.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+    row = items.add_version(
+        g.store,
+        "kpi_candidate",
+        cand,
+        {
+            **cand,
+            **_suggested(g, cand),
+            "status": back.value,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+        },
+        actor=actor.name,
+        actor_type=ActorType.USER,
+        action="undo",
+    )
+    return row, gone
+
+
 def fix_kpi(
     g: Gaia,
     rv: ReviewService,
@@ -553,6 +601,8 @@ def define_kpi(
     if current is not None and current.get("status") not in replaceable and not own_draft:
         raise ValueError(f"{name} already exists on this table; change it in the library instead")
     sql = check_measure(g, source_asset, expression_sql)
+    if why := not_a_number(g, source_asset, sql):
+        raise ValueError(why)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
     return _by_hand(
         g, actor, current, kid=kid, name=name, asset=source_asset, sql=sql, dims=dims, definition=definition

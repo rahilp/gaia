@@ -14,6 +14,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import (
     RESET_ALLOWED,
     ColumnDef,
@@ -25,7 +26,7 @@ from gaia.domain.pipelines import (
 )
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.mapping.codegen import Plan, artifact_id, build_plan, inputs_hash
+from gaia.services.mapping.codegen import Plan, artifact_id, behind, build_plan, inputs_hash
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
@@ -246,9 +247,21 @@ def _landed_in(g: Gaia, catalog: str, schema: str) -> tuple[str, str]:
     return (cat, sch) if sch else (catalog, schema)
 
 
+def _kept(g: Gaia, area: str, schema: str) -> str:
+    """A pipeline that is there already keeps the schema of the setting: its tables don't move by themselves."""
+    usual = g.cfg.pipelines.dev_schema
+    if not usual or schema.lower() == usual.lower():
+        return schema
+    row = items.get_current(g.store, "pipeline", pipeline_id(area))
+    if row is None or row["status"] in (Status.RETIRED.value, Status.REJECTED.value):
+        return schema
+    old = PipelineSpec.model_validate_json(row["spec_json"])
+    return usual if f"{old.catalog}.{old.schema_}".lower() == usual.lower() else schema
+
+
 def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
     first = AssetRef.parse(targets[0].plan.target_object)
-    schema = g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}")
+    schema = _kept(g, area, g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}"))
     catalog, sch = schema.split(".", 1)
     others = {t.plan.target_object: t.project.model.target for t in targets}
     names = {t.project.model.target.lower() for t in targets}
@@ -431,7 +444,9 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
     the mapping's SELECT as a MERGE or INSERT."""
     area_jobs = f"{area} jobs"
     first = AssetRef.parse(targets[0].plan.target_object)
-    schema = g.cfg.pipelines.dev_schema or f"{first.catalog}.{first.schema_}"
+    schema = _kept(g, area_jobs, g.cfg.home(g.cfg.pipelines.dev_schema, [first.asset_id])) or (
+        f"{first.catalog}.{first.schema_}"
+    )
     catalog, sch = schema.split(".", 1)
     extra: dict[str, Any] = {
         "expectations": 0,
@@ -824,8 +839,33 @@ def carry_actions(g: Gaia, spec: PipelineSpec) -> None:
     spec.datasets = [d for d in spec.datasets if d.expectations or not d.name.endswith("_key_check")]
 
 
+def mapping_moved(g: Gaia, pid: str) -> bool:
+    """Whether a mapping this pipeline loads was changed after the pipeline's code was written (D-263)."""
+    row = items.get_current(g.store, "pipeline", pid)
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    if not row or not art:
+        return False
+    at = canonical_time(art.get("proposed_at")) or ""
+    for project in items.loads(row.get("project_ids_json"), []) or []:
+        if behind(g, str(project)):
+            return True
+        for now in g.store.select("gaia_map_artifacts", {"project_id": str(project), "is_current": True}):
+            past = items.history(g.store, "map_artifact", str(now["artifact_id"]))
+            then = [v for v in past if (canonical_time(v.get("proposed_at")) or "") <= at]
+            if then and _made(then[-1]) != _made(now):
+                return True
+    return False
+
+
+def _made(art: dict[str, Any]) -> Any:
+    return items.loads(art.get("validation_report_json"), {}).get("inputs_hash")
+
+
 def out_of_step(g: Gaia, pid: str) -> bool:
-    """Whether a check or a mask was decided differently from what the code does, so it has to be written again."""
+    """Whether a check, a mask or a mapping was decided differently from what the code does, so it has to be written
+    again."""
+    if mapping_moved(g, pid):
+        return True
     art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
     if art and masks.out_of_step(g, pid, items.loads(art["files_json"], {})):
         return True

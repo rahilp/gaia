@@ -3,6 +3,7 @@ people, with the place kept between visits."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -280,7 +281,9 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
             )  # has to be answered
             rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER), edits=said)
     at = _app(g, monkeypatch, OWNER)
-    assert "Every question is answered" in _words(at) and "Answered for 7 of 7 columns" in _words(at)
+    assert "Every question about your columns is answered" in _words(
+        at
+    ) and "Answered for 7 of 7 columns" in _words(at)
 
 
 def test_each_question_says_what_is_wrong_why_it_matters_and_what_to_do(g, monkeypatch) -> None:
@@ -382,15 +385,23 @@ def test_only_an_engineer_can_send_a_question_on(g, monkeypatch) -> None:
     assert not any(b.label == "Send" and "_q_" in b.key for b in _app(g, monkeypatch, OWNER).button)
 
 
-def test_questions_about_one_column_each_are_pointed_to_in_the_list(g, monkeypatch) -> None:
+def test_questions_about_one_column_each_stay_in_the_box_until_answered(g, monkeypatch) -> None:
     g.store.update(
         "gaia_column_meanings",
         {"status": "rejected"},
         {"asset_id": T, "column_name": ["mdvis", "lfam", "nota", "lg"]},
     )
     at = _app(g, monkeypatch, OWNER)
-    assert not _folds(at) and "Gaia has 3 questions for you" in _words(at)
-    assert "3 questions about one column each are in the list below, marked" in _words(at)
+    assert "Gaia has 3 questions for you" in _words(at)
+    assert "3 questions about one column each" in [x.label for x in at.expander]
+
+    def asked() -> set[str]:  # D-256: each has its own buttons, whichever question it asks
+        return {m[1] for b in at.button if (m := re.match(r".*_q_alone_([0-9a-f]{8})_", str(b.key)))}
+
+    assert len(asked()) == 3
+    next(b for b in at.button if b.label == "Approve" and "_q_alone_" in b.key).click().run()
+    assert not at.exception, at.exception
+    assert len(asked()) == 2
 
 
 def test_the_answer_for_several_never_picks_a_column_that_isnt_on_the_screen(g, monkeypatch) -> None:

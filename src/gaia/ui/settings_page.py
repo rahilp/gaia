@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import re
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
@@ -16,6 +17,7 @@ from gaia.domain.enums import Role
 from gaia.services import module_setup
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
+from gaia.services.roles import everywhere
 from gaia.ui import job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
@@ -76,6 +78,10 @@ def _saved(words: str, *prefixes: str) -> None:
     ui._reload()
 
 
+WEBHOOK = re.compile(r"https://[^\s/]+\.[^\s/]+/\S+")
+NOT_A_WEBHOOK = "That isn't a webhook's address. It starts with https:// and you copy it from Teams or Slack."
+
+
 def save_bar(
     d: Draft,
     slug: str,
@@ -89,6 +95,7 @@ def save_bar(
     ss = st.session_state
     changes = d.changes()
     dirty = bool(changes or d.secrets or also)
+    ss["_set_unsaved"] = ss.get("set_page") if dirty else None
     need = must_note or _needs_note(changes)
     for i, msg in enumerate(ss.get(f"errs_{slug}", []) if dirty else []):
         strip(f"err_{slug}{i}", e(msg))
@@ -112,6 +119,9 @@ def save_bar(
         ss.pop(f"errs_{slug}", None)
         try:
             with st.spinner("Saving…"):
+                for _, field, _, value in d.secrets:  # all of them, before any is saved
+                    if field == "notify_webhook" and not WEBHOOK.fullmatch(value):
+                        raise ValueError(NOT_A_WEBHOOK)
                 for section, field, name, value in d.secrets:
                     changes.setdefault(section, {})[field] = d.m.set_secret(name, value)
                 if changes:
@@ -255,6 +265,14 @@ def page() -> None:
     with right, st.container(key="setbody"):
         ui._header(name, says, leaf=name)
         journey.back(m)
+        left_open, ss["_set_unsaved"] = ss.get("_set_unsaved"), None
+        if left_open in PAGES and left_open != here:
+            ss["_set_lost"] = (here, PAGES[left_open][0])
+        lost = ss.get("_set_lost")
+        if lost and lost[0] == here:
+            strip("set_lost", f"You left {e(lost[1])} without saving, so your changes there weren't kept.")
+        else:
+            ss.pop("_set_lost", None)
         draw(m, s, Draft(m, s["cfg"], s["saved"]))
 
 
@@ -342,6 +360,16 @@ def _review(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "Otherwise it waits until someone starts the publish job.",
         )
         d.put("publish", mode="auto_on_approve" if auto else "manual")
+        d.put(
+            "publish",
+            beside_sources=switch(
+                "Keep what Gaia makes in the catalog its data comes from",
+                pb.beside_sources,
+                "pub_beside",
+                "For tables, KPIs, masks and pipelines, when the place in Modules is in another catalog that Gaia "
+                "also reads. The schema keeps its name.",
+            ),
+        )
         d.put(
             "descriptions",
             draft=switch(
@@ -572,16 +600,19 @@ def _masking(m: AppModel, ms: dict[str, Any], masked: bool) -> None:
         top = int(ms.get("max_hours") or 24)
         hours = st.number_input("Turn it back on after (hours)", 1, top, min(24, top), key="mk_hours")
         who = st.text_input(
-            "Who approved showing personal data unmasked",
+            "Who approved showing personal data unmasked" + (" (optional)" if m.alone() else ""),
             key="mk_who",
-            help="Someone other than you. The audit log keeps the name and lists this as an exception.",
+            help="The audit log keeps the name, and lists this as an exception either way."
+            if m.alone()
+            else "Someone other than you who has a role in Gaia. The audit log keeps the name and lists this as "
+            "an exception.",
         )
         if (
             need.button(
                 "Turn masking off",
                 key="mk_go_off",
-                needs=who.strip() and reason.strip(),
-                say="Say why, and who approved it.",
+                needs=(who.strip() or m.alone()) and reason.strip(),
+                say="Say why." if m.alone() else "Say why, and who approved it.",
             )
             and ui._guard(m.turn_masking_off, reason, float(hours), who) is not None
         ):
@@ -788,6 +819,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     if run["state"] == module_setup.WAITING
                     else "Being turned " + ("on" if run["action"] == "install" else "off") + " now"
                 )
+            elif mod in on and run.get("state") == "started" and run.get("action") == "uninstall":
+                line += f" · Asked to turn it off {ui._near(run['at'])}. Its job hasn't finished"
             elif mod in on:
                 line += f" · version {rows[mod].get('version')}"
                 if mod == "quality" and not d.cfg.quality.corrected_schema:
@@ -829,7 +862,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 
     def carry_out(note: str) -> bool:
         if not ready:
-            st.error("Type the module's name to confirm turning it off.")
+            st.error("Type the module's name in the box under its switch to turn it off.")
             return False
         first = {"mapping": 0, "pipelines": 1}  # Pipelines builds on Mapping
         order = sorted(todo, key=lambda t: first.get(t[0], 2) * (1 if t[1] == "install" else -1))
@@ -912,7 +945,11 @@ def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:
             + (" A legal hold is on, so its tables can't be deleted." if hold else "")
         )
         why = st.text_input("Why", key=f"why_{mod}", placeholder="Goes in the audit log") if purge else ""
-        confirm = st.text_input(f'Type "{expected}" to confirm', key=f"conf_{mod}")
+        typed = st.text_input(f'Type "{f"purge {label}" if purge else label}" to confirm', key=f"conf_{mod}")
+        said = typed.strip().lower()
+        confirm = (
+            expected if said in (expected, f"purge {label}".lower() if purge else label.lower()) else typed
+        )
     return confirm.strip().lower() == expected and (not purge or bool(why.strip())), purge, confirm, why
 
 
@@ -1621,10 +1658,10 @@ def _schedule_row(r: dict[str, Any], now: dict[str, Any], zone: str, grid: list[
 
 # People -----------------------------------------------------------------------------------------------------
 ROLES = {
-    Role.ADMIN: ("Admin", "Everything, including settings"),
+    Role.ADMIN: ("Admin", "Everything: settings, roles and every approval. Keep this to two or three people"),
     Role.ENGINEER: ("Engineer", "Reviews meanings, mappings and code"),
     Role.OWNER: ("Business owner", "Decides about their own tables and KPIs"),
-    Role.SECURITY: ("Security", "Approves who can see data"),
+    Role.SECURITY: ("Security", "Approves who can see data in Databricks"),
     Role.AUDITOR: ("Auditor", "Reads the audit log, and changes nothing"),
     Role.DATA_VIEWER: ("Data viewer", "Sees sample values in Gaia"),
     Role.VIEWER: ("Viewer", "Looks around, and changes nothing"),
@@ -1636,85 +1673,184 @@ def _chips(words: Iterable[str], cls: str = "") -> str:
 
 
 def _where(pattern: Any) -> str:
-    p = str(pattern or "*")
-    return "" if p in ("*", "*.*.*") else f" on {p}"
+    return "" if everywhere(pattern) else f" on {pattern}"
+
+
+FEW = 3  # more admins than this and the page says so
+SHOW = 50  # people drawn at once
 
 
 def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
-    by: dict[str, list[dict[str, Any]]] = {}
-    for r in s["roles"]:
-        by.setdefault(str(r["role"]), []).append(r)
-    with st.container(key="panel_rows_roles"):
-        panel_head("roles", "Roles")
-        for kind, (name, says) in ROLES.items():
-            held = by.get(kind.value, [])
-            with st.container(
-                key=f"prow_role_{kind.value}",
-                horizontal=True,
-                vertical_alignment="center",
-                horizontal_alignment="distribute",
-            ):
-                st.markdown(
-                    f'<div class="swname">{name}</div><div class="gaia-meta">{says}</div>',
+    ss = st.session_state
+    u = m.users()
+    admins, held = u["admins"], u["people"]
+    n = len(admins)
+    if n > FEW:
+        strip(
+            "many_admins",
+            f"{n} people are admins, and an admin can do everything. Two or three is enough for most companies.",
+        )
+    grid = [3, 3.8, 1.2]
+    with st.container(key="panel_rows_people"):
+        tools = panel_head(
+            "people", "People and groups", f"{n} admin{'' if n == 1 else 's'}: {e(_few(admins))}"
+        )
+        if tools.button("Add someone", key="people_add", type="primary"):
+            _person(m, "", [])
+        find = ""
+        if len(held) > 8:
+            with st.container(key="prow_people_find"):
+                find = st.text_input(
+                    "Find",
+                    key="people_find",
+                    placeholder="Find a person or group",
+                    label_visibility="collapsed",
+                )
+        rows = [x for x in held if find.strip().lower() in x["name"].lower()]
+        with st.container(key="thead_people"):
+            for cell, head in zip(st.columns(grid), ("Name", "Can do", ""), strict=True):
+                cell.markdown(head)
+        cap = int(ss.get("people_cap", SHOW))
+        for i, x in enumerate(rows[:cap]):
+            with st.container(key=f"schrow_person_{i}"):
+                c = st.columns(grid, vertical_alignment="center")
+                c[0].markdown(
+                    f'<div class="swname">{e(x["name"])}</div><div class="gaia-meta">{e(_who(m, x))}</div>',
                     unsafe_allow_html=True,
                 )
-                with st.container(
-                    horizontal=True,
-                    horizontal_alignment="right",
-                    vertical_alignment="center",
-                    key=f"rolewho_{kind.value}",
-                ):
-                    st.markdown(
-                        _chips((f"{r['principal']}{_where(r['scope_pattern'])}" for r in held), "end")
-                        if held
-                        else '<div class="gaia-meta">Nobody yet</div>',
-                        unsafe_allow_html=True,
-                        width="stretch" if held else "content",
-                    )
-                    if held:
-                        _take_away(m, kind.value, name, held)
-    with st.container(key="panel_set_grant"):
-        title("Give someone a role")
-        a, b = st.columns(2)
-        who = ui._pick("Person or group", "principals", "", "role_who", blank="Start typing a name", where=a)
-        names = [x.value for x in ROLES]
-        role = b.selectbox(
-            "Role",
-            names,
-            names.index(Role.ENGINEER.value),
-            key="role_role",
-            format_func=lambda r: ROLES[Role(r)][0],
+                c[1].markdown(_held(x), unsafe_allow_html=True)
+                if c[2].button("Change", key=f"person_{x['name']}"):
+                    _person(m, x["name"], x["roles"])
+        if not rows:
+            with st.container(key="prow_people_none"):
+                st.markdown("Nobody here by that name. **Add someone** gives a person their first role.")
+        if len(rows) > cap and st.button(f"Show {min(SHOW, len(rows) - cap)} more", key="people_more"):
+            ss["people_cap"] = cap + SHOW
+            st.rerun()
+    with st.container(key="panel_set_roles"):
+        title("What each role can do")
+        st.markdown(
+            html_table(["Role", "What they do"], [[f"<b>{a}</b>", e(b)] for a, b in ROLES.values()]),
+            unsafe_allow_html=True,
         )
-        where = a.text_input(
-            "For these tables", "*", key="role_scope", help="Like sales.*.*, or * for everything."
+    with st.container(key="panel_set_two"):
+        d.put(
+            "review",
+            two_people=switch(
+                "Ask for two people, even for admins",
+                d.cfg.review.two_people,
+                "role_two",
+                "Off: an admin can do every step alone, and approving their own work is marked in the audit log. "
+                "On: access changes, production releases, business rules and KPIs people wrote need someone else "
+                "to approve them. Turning it off again needs a reason.",
+            ),
         )
-        why = b.text_input("Why", key="role_why", placeholder="Goes in the audit log")
-        if need.button(
-            "Add", key="role_add", needs=who and why.strip(), say="Say who gets the role, and why."
-        ) and ui._try(m.add_role, who, role, where, why):
-            _saved(f"{who} is now {ROLES[Role(role)][0].lower()}.", "role_")
+    save_bar(d, "roles", ("role_two",))
 
 
-def _take_away(m: AppModel, role: str, name: str, held: list[dict[str, Any]]) -> None:
-    with st.popover("Change", key=f"rolepop_{role}"):
-        mine = [r for r in held if r.get("created_by") != "config"]
-        st.markdown(f"**Take the {name.lower()} role away**")
-        if len(mine) < len(held):
-            fixed = ", ".join(str(r["principal"]) for r in held if r.get("created_by") == "config")
-            meta(f"Given when Gaia was installed, so the install file decides: {e(fixed)}.")
-        if not mine:
+def _few(names: list[str]) -> str:
+    return ", ".join(names[:FEW]) + (f" and {len(names) - FEW} more" if len(names) > FEW else "")
+
+
+def _who(m: AppModel, x: dict[str, Any]) -> str:
+    if x["group"]:
+        if x["members"] is None:
+            return "Databricks group"
+        k = len(x["members"])
+        return f"Group of {k}: {_few(x['members'])}" if k else "Group with nobody in it"
+    return "You" if x["name"].lower() == m.actor.name.lower() else "Person"
+
+
+def _held(x: dict[str, Any]) -> str:
+    own = [f"{ROLES[Role(r['role'])][0]}{_where(r['scope'])}" for r in x["roles"]]
+    by: dict[str, list[str]] = {}
+    for v in x["via"]:
+        name = ROLES[Role(v["role"])][0]
+        if name not in by.setdefault(v["from"], []):
+            by[v["from"]].append(name)
+    out = _chips(own) if own else ""
+    for source, names in by.items():
+        out += f'<div class="gaia-meta">{e(", ".join(names))} through {e(source)}</div>'
+    return out
+
+
+@st.dialog("Roles", width="large")
+def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
+    k = f"per_{name or 'new'}"
+    if name:
+        st.markdown(f'<div class="swname">{e(name)}</div>', unsafe_allow_html=True)
+    else:
+        name = ui._pick("Person or group", "principals", "", f"{k}_who", blank="Start typing a name")
+        have = next((x for x in m.users()["people"] if x["name"].lower() == name.lower()), None)
+        if name and have and have["roles"]:
+            st.info(f"{name} already has roles. Close this and use Change beside their name.")
             return
-        i = st.selectbox(
-            "From",
-            range(len(mine)),
-            key=f"rolerm_{role}",
-            format_func=lambda i: f"{mine[i]['principal']}{_where(mine[i]['scope_pattern'])}",
+    st.markdown("**On every table**")
+    want: list[tuple[str, str]] = []
+    now = {r["role"] for r in held if everywhere(r["scope"])}
+    for kind, (label, says) in ROLES.items():
+        if st.checkbox(f"**{label}**: {says}", kind.value in now, key=f"{k}_{kind.value}"):
+            want.append(
+                (
+                    kind.value,
+                    next(
+                        (x["scope"] for x in held if x["role"] == kind.value and everywhere(x["scope"])), "*"
+                    ),
+                )
+            )
+    st.markdown("**On some tables only**")
+    for i, r in enumerate(x for x in held if not everywhere(x["scope"])):
+        if st.checkbox(f"{ROLES[Role(r['role'])][0]} on {r['scope']}", True, key=f"{k}_some_{i}"):
+            want.append((r["role"], r["scope"]))
+    a, b = st.columns(2)
+    limited = [x.value for x in ROLES if x not in (Role.ADMIN, Role.AUDITOR, Role.SECURITY)]
+    extra = a.selectbox(
+        "Role",
+        ["", *limited],
+        key=f"{k}_xrole",
+        format_func=lambda r: ROLES[Role(r)][0] if r else "None",
+    )
+    tables = b.text_input(
+        "Tables",
+        key=f"{k}_xscope",
+        placeholder="main.sales.*",
+        help="One pattern, like main.sales.* for a schema.",
+    )
+    if extra and tables.strip():
+        want.append((extra, tables.strip()))
+        if not m.matches_a_table(tables.strip()):
+            st.warning(f"Gaia looks after no table that matches {tables.strip()} yet.")
+    for v in next((x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []):
+        st.info(
+            f"Also {ROLES[Role(v['role'])][0].lower()} through {v['from']}. Taking roles away here doesn't "
+            + (
+                "change that. Edit the area under **Business owners**."
+                if str(v["from"]).endswith("Business owners")
+                else "change that. Change the group's roles, or who is in the group."
+            )
         )
-        why = st.text_input("Why", key=f"rolewhy_{role}", placeholder="Goes in the audit log")
-        if need.button("Take it away", key=f"rolego_{role}", needs=why) and ui._try(
-            m.remove_role, mine[i]["principal"], role, mine[i]["scope_pattern"], why
-        ):
-            _saved("Done.", "role")
+    before = {(r["role"], r["scope"]) for r in held}
+    changed = set(want) != before and not (extra and not tables.strip())
+    if name and held and not want:
+        other: list[Any] = next(
+            (x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []
+        )
+        if not other:  # with a role from elsewhere they keep that one, which the line above says
+            st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
+    if m.is_me(name) and Role.ADMIN.value in now and Role.ADMIN.value not in {r for r, _ in want}:
+        st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
+    if want:
+        ui._unknown_names(m, [name])
+    why = st.text_input("Why", key=f"{k}_why", placeholder="Goes in the audit log")
+    if need.button(
+        "Save",
+        key=f"{k}_save",
+        type="primary",
+        disabled=not changed,
+        needs=name and why.strip(),
+        say="Say who, and why.",
+    ) and ui._try(m.set_roles, name, want, why):
+        _saved(f"Saved the roles of {name}.", "per_", "people_")
 
 
 def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -1835,6 +1971,9 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
         _forget(k)
         st.rerun()
     if not (save or gone):
+        return
+    if save and not any((name.strip(), tables.strip(), owner.strip(), mail.strip(), helpers)):
+        st.error("An area needs a name, its tables, an owner and at least one helper.")
         return
     rest = [x for j, x in enumerate(areas) if j != i]
     if save:
@@ -2120,6 +2259,7 @@ FIELDS = {
     ("autopilot", "retry_failed_jobs"): "Run a failed job again before asking anyone",
     ("autopilot", "max_retries_per_day"): "Most automatic retries of a job in a day",
     ("autopilot", "explain_failures"): "Let the model explain a failed job",
+    ("review", "two_people"): "Ask for two people, even for admins",
     ("review", "second_opinion"): "Have a second model check what Gaia is sure about",
     ("review", "auto_approve"): "Approve column meanings both models agree on",
     ("llm", "review_endpoint"): "Model that checks drafts",
@@ -2152,13 +2292,37 @@ def _value(section: str, field: str, v: Any) -> str:
     if isinstance(v, int | float):
         return f"{v:,}"
     if field == "domains":
-        return ", ".join(str(x.get("name")) for x in v)
+        return "; ".join(
+            f"{x.get('name')} ({x.get('owner')}, with {', '.join(x.get('stewards') or [])})" for x in v
+        )
     if isinstance(v, list) and all(isinstance(x, str) for x in v):
         return ", ".join(v[:3]) + (f" and {len(v) - 3} more" if len(v) > 3 else "")
     if field == "mode":
         return {"auto_on_approve": "Right away", "manual": "By hand"}.get(str(v), str(v))
     said = v if isinstance(v, str) else json.dumps(v, default=str)
     return said if len(said) <= 80 else said[:77] + "…"
+
+
+def _change(r: dict[str, Any]) -> tuple[str, str]:
+    """A change's two sides. For a list, what came in and what went out: its first entries say neither."""
+    a, b = r["before"], r["after"]
+    if (
+        isinstance(a, list)
+        and isinstance(b, list)
+        and max(len(a), len(b)) > 3
+        and all(isinstance(x, str) for x in [*a, *b])
+    ):
+        new, gone = [x for x in b if x not in a], [x for x in a if x not in b]
+        said = ([f"Added {', '.join(new)}"] if new else []) + (
+            [f"Took out {', '.join(gone)}"] if gone else []
+        )
+        return f"{len(a)} in the list", f"{len(b)} in the list. {'. '.join(said) or 'Another order'}"
+    if r["section"] == "schedules":  # with nothing stored, the job keeps the schedule it was installed with
+        said = [
+            "As installed" if x in (None, "", {}) else _value("schedules", str(r["field"]), x) for x in (a, b)
+        ]
+        return said[0], said[1]
+    return _value(r["section"], str(r["field"]), a), _value(r["section"], str(r["field"]), b)
 
 
 HISTORY_ROWS = 25
@@ -2175,7 +2339,9 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     with st.container(key="panel_rows_hist"):
         place = st.container()
         with place:
-            tools = panel_head("hist", f"{len(rows)} change{'' if len(rows) == 1 else 's'}")
+            head = st.session_state.get("hist_section") or ""
+            n = sum(not head or r["section"] == head for r in rows)
+            tools = panel_head("hist", f"{n} change{'' if n == 1 else 's'}")
         pick = tools.selectbox(
             "Section",
             ["", *have],
@@ -2195,8 +2361,7 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                         e(str(r["who"] or "")),
                         e(field_name(r["section"], str(r["field"])))
                         + (f'<div class="gaia-meta">{e(r["note"])}</div>' if r["note"] else ""),
-                        e(_value(r["section"], str(r["field"]), r["before"])),
-                        e(_value(r["section"], str(r["field"]), r["after"])),
+                        *(e(x) for x in _change(r)),
                     )
                     for r in rows[start:end]
                 ],
@@ -2205,6 +2370,7 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         )
         if len(rows) > HISTORY_ROWS:
             _draw_foot("hist", len(rows), HISTORY_ROWS)
+    meta("Who has which role is on its own page, Users and roles. Its changes are in the audit log.")
     with st.expander("Go back to an older version"):
         _go_back(m, d, pick)
 
@@ -2215,15 +2381,22 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         if section != "module"
         else []
     )
+    # and as it was before anyone changed the section, which has no version of its own
+    versions += [
+        {"section": x, "version": 0, "values": {}} for x in dict.fromkeys(r["section"] for r in versions)
+    ]
     if not versions:
         meta("Modules are turned on and off on the Modules page.")
         return
     i = st.selectbox(
         "Version",
         range(len(versions)),
-        key="hist_pick",
+        # another section has other versions, and so does this one after going back
+        key=f"hist_pick_{section}_{len(versions)}",
         format_func=lambda i: (
-            f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, version {versions[i]['version']}, "
+            f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, as Gaia was installed"
+            if not versions[i]["version"]
+            else f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, version {versions[i]['version']}, "
             f"{ui._near(versions[i].get('updated_at'))}, {versions[i].get('updated_by')}"
         ),
     )
@@ -2249,8 +2422,10 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         unsafe_allow_html=True,
     )
     note = st.text_input("Why go back", key="note_revert", placeholder="Goes in the audit log")
-    if st.button("Go back to this version", type="primary", key="hist_revert") and ui._guard(
-        m.revert_settings, sec, v["version"], note
+    if st.button("Go back to this version", type="primary", key="hist_revert") and (
+        ui._guard(m.revert_settings, sec, v["version"], note)
+        if v["version"]
+        else ui._guard(m.reset_settings, sec, None, note)
     ):
         _saved("Done. The older version is in force.", *(p for p in ALL_KEYS))
 
@@ -2279,7 +2454,11 @@ PAGES: dict[str, tuple[str, str, Drawer]] = {
     "modules": ("Modules", "Turn on what you want help with. Meanings always stays on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
     "alerts": ("Alerts", "Where Gaia sends a message when it needs someone.", _alerts),
-    "roles": ("Roles", "Who can do what. Use groups, so people come and go without changes here.", _roles),
+    "roles": (
+        "Users and roles",
+        "Everyone who can use Gaia and what they can do. Give roles to groups, so people come and go without changes here.",
+        _roles,
+    ),
     "owners": ("Business owners", "Who Gaia asks about each part of the business.", _owners),
     "ai": ("Models and budget", "Which models Gaia uses and how much it may spend.", _ai),
     "privacy": ("Privacy", "What the AI is allowed to see.", _privacy),

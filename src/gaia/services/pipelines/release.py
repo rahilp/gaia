@@ -16,7 +16,7 @@ from gaia.adapters.base import GitOps, PipelineOps
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
-from gaia.domain.review import SELF_PROMOTION, Actor, Approval
+from gaia.domain.review import SELF_APPROVAL, SELF_PROMOTION, Actor, Approval
 from gaia.domain.scrub import plain_error, scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
@@ -84,7 +84,7 @@ def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
         )
     if out_of_step(g, pid):
         return (
-            f"A check or a mask of {pid} was changed after this code was written. Draft the pipeline again, then approve "
+            f"A mapping, a check or a mask of {pid} was changed after this code was written. Draft the pipeline again, then approve "
             "the new code."
         )
     return None
@@ -129,7 +129,7 @@ def for_env(g: Gaia, spec: PipelineSpec, env: str) -> PipelineSpec:
     p = g.cfg.pipelines
     if env != "prod" or not p.prod_schema:
         return spec
-    cat, sch = p.prod_schema.split(".", 1)
+    cat, sch = g.cfg.pipeline_prod_schema(spec.catalog).split(".", 1)
     return spec.model_copy(update={"catalog": cat, "schema_": sch, "run_as": p.run_as_prod or spec.run_as})
 
 
@@ -493,11 +493,17 @@ def dev_failed(art: dict[str, Any]) -> bool:
 
 
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
+def alone(g: Gaia, actor: Actor) -> bool:
+    """An admin may give both halves of an approval, flagged, unless this company wants two people (D-255)."""
+    return not g.cfg.review.two_people and Role.ADMIN in ReviewService(g.store).global_roles(actor)
+
+
 def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> bool:
     """Refuse the code's reviewer as its promoter (D-135) unless an admin turned that off for a one-engineer
-    team. Returns whether it is a (flagged) self-promotion."""
+    team, or the reviewer is an admin who may do both. Returns whether it is a (flagged) self-promotion."""
     same = str(art.get("reviewer") or "").lower() == actor.name.lower()
-    if same and g.cfg.pipelines.promotion_second_person:
+    strict = g.cfg.pipelines.promotion_second_person or g.cfg.review.two_people
+    if same and strict and not alone(g, actor):
         raise access.deny(
             g.store,
             actor,
@@ -921,9 +927,11 @@ def full_refresh(
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
     locked = [n for n in names if not spec.dataset(n).resettable()]
     approval_ref: str | None = None
+    flags: tuple[str, ...] = ()
     if locked:
         usable = _owner_approvals(g, pid, locked)
-        others = [a for a in usable if str(a.get("actor")).lower() != actor.name.lower()]
+        both = alone(g, actor)
+        others = [a for a in usable if both or str(a.get("actor")).lower() != actor.name.lower()]
         if usable and not others:
             raise access.deny(
                 g.store,
@@ -942,6 +950,8 @@ def full_refresh(
                 "is used once."
             )
         approval_ref = str(others[0]["event_id"])
+        if str(others[0].get("actor")).lower() == actor.name.lower():
+            flags = (SELF_APPROVAL,)
     items.audit(
         g.store,
         actor=actor.name,
@@ -956,7 +966,7 @@ def full_refresh(
             "history_lost": locked,
             "owner_approval": approval_ref,
         },
-        approval=Approval(kind="refresh_engineer"),
+        approval=Approval(kind="refresh_engineer", exceptions=flags),
     )
     if approval_ref:  # consumed before anything changes: a failed refresh still uses it (D-135)
         items.audit(

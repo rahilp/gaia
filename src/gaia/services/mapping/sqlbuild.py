@@ -117,17 +117,19 @@ def tie_break(columns: Iterable[ColumnSchema]) -> str:
     return "".join(f", {x}" for x in by)
 
 
-def one_row_per_key(table: str, keys: list[str], newest: str | None, columns: Iterable[ColumnSchema]) -> str:
+def one_row_per_key(
+    table: str, keys: list[str], newest: str | None, columns: Iterable[ColumnSchema], *, others: bool = False
+) -> str:
     """``table`` with one row for each value of its key columns: the one with the greatest ``newest`` if a
     column is named, and among rows that tie the first by every column (``tie_break``). Without that last
-    part Spark may keep another row each time the join runs."""
+    part Spark may keep another row each time the join runs. ``others``: the rows that aren't kept instead."""
     part = ", ".join(_q(k) for k in keys) or "1"
     first = f"{_q(newest)} DESC NULLS LAST, " if newest else ""
     named = {k.lower() for k in [*keys, newest or ""]}
     rest = tie_break(c for c in columns if c.name.lower() not in named)
     return (
         f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} "
-        f"ORDER BY {first}{part}{rest}) AS _gaia_rn FROM {table}) WHERE _gaia_rn = 1)"
+        f"ORDER BY {first}{part}{rest}) AS _gaia_rn FROM {table}) WHERE _gaia_rn {'>' if others else '='} 1)"
     )
 
 

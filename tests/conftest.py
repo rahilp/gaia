@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import sys
 from datetime import date
 from pathlib import Path
@@ -23,6 +25,24 @@ def demo_data(tmp_path_factory: pytest.TempPathFactory) -> Path:
     as_of = date.today()
     gen.write(gen.build(as_of, 42), out, as_of, 42)
     return out
+
+
+@pytest.fixture(scope="module", autouse=True)
+def tables_of_its_own(request: pytest.FixtureRequest) -> None:
+    """Every file starts without the tables an earlier one built. The Spark session and the demo data are shared,
+    and Gaia refuses to build over a table it didn't build itself (D-254)."""
+    from gaia.adapters.local import engine
+
+    if engine._SPARK is None:
+        return
+    for db in engine._SPARK.catalog.listDatabases():
+        if db.name != "default":
+            engine._SPARK.sql(f"DROP DATABASE IF EXISTS `{db.name}` CASCADE")
+    data = request.getfixturevalue("demo_data")
+    ours = {t.split(".")[0] for t in json.loads((data / "manifest.json").read_text())["tables"]}
+    for d in data.iterdir():
+        if d.is_dir() and not d.name.startswith("_") and d.name not in ours:
+            shutil.rmtree(d)
 
 
 @pytest.fixture()

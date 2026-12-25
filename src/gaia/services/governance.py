@@ -104,6 +104,22 @@ def _job_principal(g: Gaia) -> str:
 
 
 # -- building a control -----------------------------------------------------------------------------------
+def _function(
+    g: Gaia, kind: gov.Kind, asset_id: str, column: str | None = None, home: dict[str, str] | None = None
+) -> str:
+    """The function's name, in the catalog of the table it protects (D-264). One that is in place keeps its name:
+    under another, Gaia would take its own mask for somebody else's."""
+    usual = g.cfg.governance.policy_schema
+    place = g.cfg.home(usual, [asset_id])
+    if place != usual:
+        params = {"pipeline": home} if home else {}
+        probe = Control(kind=kind, asset_id=asset_id, column_name=column, params=params)
+        for r in items.history(g.store, ITEM, probe.control_id()):
+            if r.get("published_at") and (was := control_of(r).function):
+                return str(was)
+    return gov.function_name(place, kind, asset_id, column, home)
+
+
 def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] | None = None) -> Control:
     """``groups`` None: the groups in settings, followed when they change. On a table one of Gaia's pipelines
     builds, the mask is for that table wherever the pipeline puts it (D-230)."""
@@ -118,7 +134,7 @@ def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] |
         "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
         "groups_from": "settings" if groups is None else "chosen",
         "exempt": exempt_principals(g),
-        "function": gov.function_name(g.cfg.governance.policy_schema, "mask", asset_id, column, home),
+        "function": _function(g, "mask", asset_id, column, home),
         **({"pipeline": home} if home else {}),
     }
     return Control(kind="mask", asset_id=asset_id, column_name=column, params=params)
@@ -141,7 +157,7 @@ def row_filter(
         "rules": clean,
         "full_access_groups": [check_group(x) for x in full_access_groups],
         "exempt": exempt_principals(g),
-        "function": gov.function_name(g.cfg.governance.policy_schema, "row_filter", asset_id),
+        "function": _function(g, "row_filter", asset_id),
     }
     return Control(kind="row_filter", asset_id=asset_id, params=params)
 
@@ -192,8 +208,8 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
         if str(st.owner or "").lower() == str(c.params["owner"]).lower():
             return f"{c.params['owner']} already owns it."
         return None
-    if not c.params.get("tag"):
-        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     live = st.tags.get(str(c.column_name).lower(), {}).get(str(c.params["tag"]))
     if c.operation == "remove":
         return None if live is not None else "The column doesn't have this tag."
@@ -212,17 +228,29 @@ def _built_problem(g: Gaia, c: Control, kind: str) -> str | None:
     return pipeline_masks.problem(g, t)
 
 
+def not_chosen(g: Gaia, c: Control) -> str | None:
+    """What an admin has to choose in settings before Gaia can carry out ``c``, None when nothing is missing. It is
+    about Gaia, not about the table, so it can be said before anyone approves (D-262)."""
+    if c.operation == "remove":
+        return None
+    if c.kind == "policy_tag" and not c.params.get("tag"):
+        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
+    if c.kind in ("mask", "row_filter") and not g.cfg.governance.policy_schema:
+        what = "mask" if c.kind == "mask" else "filter"
+        return f"Choose where {what} functions are kept first (Settings → Modules → Governance)."
+    if c.kind == "mask" and not c.params.get("clear_groups"):
+        return "Choose which groups see real values first (Settings → Modules → Governance)."
+    return None
+
+
 def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
-    home = g.cfg.governance.policy_schema
     live = st.masks.get(str(c.column_name).lower())
     if c.operation == "remove":
         if live is None or live.function != c.function:
             return "Gaia has no mask on this column."
         return None
-    if not home:
-        return "Choose where mask functions are kept first (Settings → Modules → Governance)."
-    if not c.params.get("clear_groups"):
-        return "Choose which groups see real values first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     if c.params.get("strategy") not in gov.strategies_for(st.column_type(c.column_name)):
         return f"This mask doesn't work on a {st.column_type(c.column_name)} column."
     if live is not None and live.function != c.function:
@@ -243,8 +271,8 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
         if live is None or live.function != c.function:
             return "Gaia has no row filter on this table."
         return None
-    if not g.cfg.governance.policy_schema:
-        return "Choose where filter functions are kept first (Settings → Modules → Governance)."
+    if why := not_chosen(g, c):
+        return why
     if not st.column(col):
         return f"The table has no column {col}."
     if not gov.filterable(st.column_type(col)):
@@ -596,7 +624,12 @@ def propose_again(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row
     row = _current(g, control_id)
     if row["status"] not in (Status.REJECTED.value, Status.DRIFTED.value):
         raise CantPropose("Only rejected or changed controls can be proposed again.")
-    return propose(g, control_of(row), actor, reason=reason)
+    c = control_of(row)
+    if c.operation == "apply" and c.kind in ("mask", "row_filter") and g.cfg.governance.policy_schema:
+        # it goes where functions are kept now, which may have been chosen since
+        name = _function(g, c.kind, c.asset_id, c.column_name, c.params.get("pipeline"))
+        c = c.model_copy(update={"params": {**c.params, "function": name}})
+    return propose(g, c, actor, reason=reason)
 
 
 def propose_removal(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row:
@@ -745,7 +778,9 @@ def _scan_table(
     def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
         row = current.get(c.control_id())
         if row is not None:
-            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value):
+            moved = c.kind == "mask" and row["status"] in _PENDING and row["proposed_by"] == SCANNER
+            moved = moved and control_of(row).function != c.function  # Gaia's own draft, for another catalog
+            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value) and not moved:
                 return
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
                 return
@@ -779,6 +814,7 @@ def _scan_table(
 
     open_columns = 0
     n_sensitive = 0
+    joined: set[str] | None = None
     for name, dtype in st.columns.items():
         tags = st.tags.get(name.lower(), {})
         v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
@@ -822,7 +858,14 @@ def _scan_table(
                 policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
             )
         else:
-            c = mask(g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles))
+            if joined is None:
+                joined = _joined_on(g, st.asset_id)
+            links = name.lower() in joined
+            c = mask(
+                g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles, links=links)
+            )
+            if c.params.get("strategy") == "hash" and links:
+                evidence.append("Tables are linked by it, so the same value always becomes the same code")
             draft(c, why, evidence, 0.9 if sure else 0.7)
     stats.sensitive_columns += n_sensitive
     if open_columns and cfg.broad_groups:
@@ -837,6 +880,25 @@ def _scan_table(
             [f"Owner now: {st.owner or 'unknown'}"],
             0.9,
         )
+
+
+def _joined_on(g: Gaia, asset_id: str) -> set[str]:
+    """This table's columns that link it to others, on either side, unless a person turned the link down."""
+    from gaia.domain.keys import columns_of
+    from gaia.services import table_keys as tk
+
+    out: set[str] = set()
+    if not tk.installed(g):
+        return out
+    gone = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
+    for r in g.store.select(tk.TABLE, {"is_current": True}):
+        if r["status"] in gone or r["kind"] == tk.PRIMARY:
+            continue
+        if str(r["asset_id"]).lower() == asset_id.lower():
+            out |= {c.lower() for c in columns_of(r)}
+        if str(r["ref_asset"]).lower() == asset_id.lower():
+            out |= {str(c).lower() for c in items.loads(r.get("ref_columns_json"), []) or []}
+    return out
 
 
 def said_kind(category: str | None) -> str:
@@ -1092,8 +1154,20 @@ def _rewrite_code(g: Gaia, pid: str) -> None:
         log.warning("couldn't draft %s again: %s", pid, scrub_error(e))
 
 
+def _alone(g: Gaia, row: Row) -> bool:
+    """Whether the approval was given as an admin's own, with that flag in the audit log (D-255). The row alone could
+    have been written by anything; the review service is what writes the flag, after checking the role."""
+    return any(
+        "self_approval" in str(r.get("sod_exception") or "")
+        for r in g.store.select(
+            "gaia_audit_log",
+            {"entity_type": ITEM, "entity_id": str(row["control_id"]), "actor": str(row["reviewer"])},
+        )
+    )
+
+
 def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
-    if not row.get("reviewer") or _same(row["reviewer"], proposer(row)):
+    if not row.get("reviewer") or (_same(row["reviewer"], proposer(row)) and not _alone(g, row)):
         raise PermissionError("It wasn't approved by a second person, so Gaia won't run it.")
     c = control_of(row)
     c, st, others = placed(g, c)
@@ -1125,7 +1199,11 @@ def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
         entity_type=ITEM,
         entity_id=str(row["control_id"]),
         op=f"governance_{c.kind}",
-        target={"object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}", "kind": c.kind},
+        target={
+            "object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}",
+            "kind": c.kind,
+            "operation": c.operation,
+        },
         before=live,
         intended={"operation": c.operation, "statements": now},
         approval_ref=f"{ITEM}:{row['control_id']}:v{row['version']} by {row['reviewer']}",
@@ -1218,7 +1296,7 @@ def _back_to_review(
     """The table isn't as the approver saw it: nothing runs, and the approver decides on it again."""
     stats.back_to_review += 1
     if blocked:
-        _turn_down(g, row, blocked, f"Not applied: the table changed after approval. {blocked}")
+        _turn_down(g, row, blocked, f"Not applied. {blocked}")
         return
     _write(
         g,
@@ -1242,6 +1320,19 @@ def _back_to_review(
 # -- for the app -------------------------------------------------------------------------------------------
 def in_place(row: Row) -> bool:
     return row["status"] == Status.PUBLISHED.value and row["operation"] == "apply"
+
+
+def in_force(g: Gaia, rows: list[Row]) -> dict[str, Row]:
+    """Control id -> the version still on the table under a waiting or approved change (``rows``): nothing
+    changes there until the new one is applied."""
+    ids = [str(r["control_id"]) for r in rows if int(r.get("version") or 1) > 1]
+    if not ids:
+        return {}
+    older = g.store.select(TABLE, {"control_id": ids, "status": Status.PUBLISHED.value, "is_current": False})
+    out: dict[str, Row] = {}
+    for r in sorted(older, key=lambda r: int(r["version"])):
+        out[str(r["control_id"])] = r
+    return {k: r for k, r in out.items() if r["operation"] == "apply"}
 
 
 def controls(g: Gaia) -> list[Row]:

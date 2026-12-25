@@ -162,13 +162,41 @@ def test_masking_comes_back_on_mid_job(g) -> None:
 def test_who_agreed_is_kept_and_listed_as_an_exception(g) -> None:
     from gaia.services import separation
 
+    g.cfg.review.two_people = True  # a company that asks for two people
     with pytest.raises(ValueError, match="someone other than you"):
         _model(g, ADMIN).turn_masking_off("look", 1, ADMIN.name)
     with pytest.raises(ValueError, match="someone other than you"):
         _model(g, ADMIN).turn_masking_off("look", 1)
+    with pytest.raises(ValueError, match="has a role in Gaia"):
+        _model(g, ADMIN).turn_masking_off("look", 1, "Dana, privacy office")
+    g.cfg.review.two_people = False
     _model(g, ADMIN).turn_masking_off("look at a mismatch", 1, "Dana, privacy office")
     (row,) = masking_window.windows(g.store)[:1]
     assert "Approved by Dana, privacy office" in row["reason"]
     assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
         "masking_off"
     ]
+
+
+def test_an_admin_alone_may_turn_masking_off_and_it_is_an_exception(g) -> None:
+    from gaia.services import separation
+
+    _model(g, ADMIN).turn_masking_off("look at a mismatch", 1)
+    assert not masking_window.current(g).on
+    assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
+        "masking_off"
+    ]
+
+
+def test_what_was_kept_while_masked_stays_masked(g) -> None:
+    """D-262: the log said "Real values" for rows that Gaia had kept masked before masking was turned off."""
+    before = "2020-01-01T00:00:00+00:00"
+    assert not masking_window.was_off(g.store, before) and masking_window.was_off(g.store, None)
+    now = items.now()
+    row = masking_window._row(
+        "off", "w1", "a", starts_at=now - timedelta(hours=1), expires_at=now + timedelta(hours=1)
+    )
+    g.store.insert("gaia_masking_windows", [row])
+    assert masking_window.was_off(g.store, now)
+    assert not masking_window.was_off(g.store, now - timedelta(hours=2))
+    assert not masking_window.was_off(g.store, now + timedelta(hours=2))

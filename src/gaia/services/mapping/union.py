@@ -643,6 +643,24 @@ def build_union_plan(
     portable = assemble([p.code_sql for p in plans])
     expected = f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {part} FROM (\n{stacked([p.select_sql for p in plans])}\n) s) d"
     first = plans[0]
+    # Rows of several systems with one key become one row, each column from the system that wins. Two rows of the
+    # same system with one key are repeats, and only the newer one's values are sure to be used.
+    twice = (
+        f"SELECT {cols} FROM (SELECT u.*, ROW_NUMBER() OVER (PARTITION BY _source_system, {part} ORDER BY "
+        f"_gaia_ts DESC NULLS LAST{tie}) AS _gaia_rn FROM (\n{stacked([p.select_sql for p in plans])}\n) u "
+        f"WHERE {' AND '.join(f'{k} IS NOT NULL' for k in keys)}) WHERE _gaia_rn > 1"
+    )
+    left_out = [
+        {**x, "why": f"{b.branch}: {x['why'][:1].lower()}{x['why'][1:]}"}
+        for b, p in zip([b for b in branches if b.branch], plans, strict=False)
+        for x in p.left_out
+    ]
+    left_out.append(
+        {
+            "why": f"Rows not used, because a newer row of the same system has the same {' + '.join(c.name for c in model.business_keys)}",
+            "sql": twice,
+        }
+    )
     return Plan(
         project,
         first.driving,
@@ -662,4 +680,5 @@ def build_union_plan(
             for k in ("truncated", "precision_lost")
         },
         branch_plans=plans,
+        left_out=left_out,
     )

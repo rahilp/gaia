@@ -19,6 +19,7 @@ from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_setup
 from gaia.jobs.quality import job_run
 from gaia.services import items
+from gaia.services.leftout import LookFirst
 from gaia.services.publish import publish_pending
 from gaia.services.quality import correct, origin
 from gaia.services.quality.correct import NotCorrectable
@@ -313,7 +314,13 @@ def test_exact_copies_are_dropped_and_rows_that_differ_are_left(world) -> None:
     (d,) = drafts(m, rid)
     assert (d["kind"], d["before_failed"], d["after_failed"]) == ("drop_copies", 2, 1)
     assert "nothing in the table shows which one is right" in why(m, rid)
-    approve(m, rid)
+    with pytest.raises(LookFirst) as look:  # D-254: a person sees the row that goes before it goes
+        approve(m, rid)
+    (part,) = look.value.parts
+    assert part.total == 1 and part.rows and len(part.rows) == 1 and not look.value.deletes
+    assert not m.g.engine.spark.catalog.tableExists("fixed.t_u_inv")
+    with look.value.agreed():
+        approve(m, rid)
     assert len(world.rows("SELECT * FROM fixed.t_u_inv")) == 5
 
 
