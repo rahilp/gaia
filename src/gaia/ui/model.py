@@ -988,6 +988,7 @@ READ_ACTIONS = frozenset(
         "alone",
         "can_approve_access",
         "access_changes_need",
+        "suggest_protection",
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
@@ -1148,6 +1149,8 @@ READ_ACTIONS = frozenset(
         "waiting",
     }
 )
+# what customers usually call the schema their masks live in
+PROTECTION_SCHEMAS = ("governance", "policies", "policy", "masking", "masks", "security")
 SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
@@ -5721,6 +5724,34 @@ class AppModel:
     # -- Governance (D-170): who may see data ---------------------------------------------------------
     def can_approve_access(self, asset: str | None = None) -> bool:
         return bool(self.roles(asset) & {Role.SECURITY, Role.ADMIN})
+
+    def suggest_protection(self) -> dict[str, Any]:
+        """What Gaia would choose where Governance isn't set up yet, for an admin to change or save (D-268):
+        ``schema`` for the mask functions ("" when one is set), whether it exists, and the ``groups`` that see real
+        values: the ones that decide on access, else the admins, so nobody new gets to see them."""
+        cfg, out = self.g.cfg, {"schema": "", "exists": True, "groups": []}
+        if not cfg.governance.policy_schema:
+            try:
+                known = self.options("schemas")
+            except Exception:  # can't be listed: a name can still be suggested
+                known = []
+            reads = cfg.catalogs_read() or list(dict.fromkeys(x.split(".")[0] for x in known))
+            home = cfg.mapping.target_schema.split(".")[0]
+            cat = home if home in reads else next(iter(reads), home)
+            if cat:
+                fits = [x for x in known if x.lower() in {f"{cat}.{w}".lower() for w in PROTECTION_SCHEMAS}]
+                out["schema"] = fits[0] if fits else f"{cat}.governance"
+                out["exists"] = bool(fits)
+        if not self._clear_groups():
+            held = self.g.store.select("gaia_roles", {"role": ["security", "admin"]})
+            by = {
+                role: sorted(
+                    {str(r["principal"]) for r in held if r["role"] == role and is_group(r["principal"])}
+                )
+                for role in ("security", "admin")
+            }
+            out["groups"] = by["security"] or by["admin"]
+        return out
 
     def access_changes_need(self) -> str | None:
         """What has to be chosen before any waiting access change can be carried out, None when nothing is missing

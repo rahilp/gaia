@@ -366,3 +366,12 @@ When no waiting change can be carried out until something is chosen, the page sa
 the step where an admin chooses it, and hides "Approve several". The first step is ready only when Gaia knows where
 mask functions live and who sees real values. A pipeline's first version is shown as plain code, since there is
 nothing to compare it with, and a step that counts across pipelines or projects says so.
+
+### D-268 A recommendation to correct instead of an empty form (2026-12-25)
+
+Gaia drafts and a person approves, so a person shouldn't start from a blank box where Gaia can suggest something.
+**Governance:** the first step comes filled in with a schema for the mask functions and the groups that see real values:
+those that decide on access, else the admins, so nobody new sees them. Nothing is set until an admin saves it.
+**Codes:** the description still never states what a code stands for without evidence. The model gives its guesses apart
+from it (`column_meanings.v4`), and the answer form shows them filled in and marked as guesses. They are left out for
+personal data, and nothing is saved until a person approves the answer.

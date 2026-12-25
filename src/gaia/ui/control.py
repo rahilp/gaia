@@ -54,6 +54,25 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
     if not m.is_admin():
         _who_read_only(gov, tags)
         return
+    ours = m.suggest_protection()
+    if tags:
+        ours["schema"] = ""
+    picks = [
+        *([f"keep the mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
+        *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
+    ]
+    if picks:
+        strip(
+            "gov_suggest",
+            f"Gaia suggests to {' and '.join(picks)}. Change it if you like, then choose <b>Save</b>. "
+            + (
+                ""
+                if ours["groups"] or gov["sees_values"]
+                else "Also name a group that sees real values: Gaia knows no group here yet. "
+            )
+            + "Nobody sees anything different until you approve a change.",
+            "notestrip",
+        )
     left, right = st.columns([2, 1], gap="medium")
     roles = sorted({str(r["principal"]) for r in m.g.store.select("gaia_roles")}, key=str.lower)
     with left:
@@ -80,8 +99,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             )
             clear = b.multiselect(
                 "Groups that see real values",
-                list(dict.fromkeys([*gov["sees_values"], *cfg.clear_groups, *filter(is_group, roles)])),
-                cfg.clear_groups or gov["sees_values"],
+                list(
+                    dict.fromkeys(
+                        [*gov["sees_values"], *cfg.clear_groups, *ours["groups"], *filter(is_group, roles)]
+                    )
+                ),
+                cfg.clear_groups or gov["sees_values"] or ours["groups"],
                 key="gw_clear",
                 accept_new_options=True,
                 placeholder="A Databricks group",
@@ -99,12 +122,14 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             schema = ui._pick(
                 "Where mask functions live",
                 "schemas",
-                cfg.policy_schema,
+                cfg.policy_schema or ours["schema"],
                 "gw_schema",
                 blank="Not set",
                 help="A schema only for these functions, not Gaia's own. Never delete it: tables that use the "
                 "functions can't be read without them.",
             )
+            if schema and schema == ours["schema"] and not ours["exists"]:
+                meta("This schema isn't there yet. Save, then run the grant script: it creates it.")
         strip(
             "gov_manage",
             "Gaia needs the Manage permission on each schema it protects. An admin grants it once.",
@@ -118,7 +143,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             key="gw_grants",
             width="stretch",
         )
-        note = st.text_input("Why this change", key="gw_note", placeholder="Goes in the audit log")
+        note = st.text_input(
+            "Why this change",
+            "First setup" if picks else "",
+            key="gw_note",
+            placeholder="Goes in the audit log",
+        )
         old = {str(x) for x in gov["approvers"]}
         added, gone = (
             [x for x in approvers if x not in old],

@@ -15,6 +15,13 @@ class Alternative(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
 
 
+class CodeGuess(BaseModel):
+    """What a code may stand for, from its letters alone. Shown as a guess to correct, never published (D-268)."""
+
+    value: str
+    meaning: str
+
+
 class ColumnMeaningProposal(BaseModel):
     column_name: str
     business_name: str
@@ -26,6 +33,7 @@ class ColumnMeaningProposal(BaseModel):
     evidence: list[str] = Field(min_length=2, max_length=5)
     alternatives: list[Alternative] = Field(default_factory=list)
     question_for_owner: str | None = None
+    code_guesses: list[CodeGuess] = Field(default_factory=list)
 
     @field_validator("question_for_owner")
     @classmethod

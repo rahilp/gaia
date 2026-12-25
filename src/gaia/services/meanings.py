@@ -19,6 +19,7 @@ from gaia.domain.questions import (
     HIDDEN_QUESTION,  # noqa: F401  (used by callers that read a draft's question)
     UNCLEAR_NOTE,
     UNCLEAR_QUESTION,
+    code_note,
     compose,
     only_numbers_otherwise,
 )
@@ -603,6 +604,8 @@ def _proposal_row(
     if hidden:
         # Approving this shows the values, so a person has to be asked: never approved in bulk or by two models.
         evidence.append(HIDDEN_NOTE)
+    elif p.pii == PII.NONE and (guessed := code_note([(x.value, x.meaning) for x in p.code_guesses])):
+        evidence.append(guessed)
     # Put together in one place, so the questions of a table can be read back and asked once (D-217).
     question = compose(p.question_for_owner, unclear=unclear, blank=ask, hidden=hidden)
     routing = route_proposal(
