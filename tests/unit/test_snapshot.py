@@ -347,3 +347,121 @@ def test_what_a_page_just_learned_it_needs_is_fetched_side_by_side(inner: Counti
         assert {n.startswith("gaia-read") for _, n in inner.asked} == {True} and len(inner.asked) == 2
         assert s.select("a", {"id": "x"}) and s.select("b") == []
         assert len(inner.asked) == 2
+
+
+# -- a narrower question, what a decision keeps, and the log beside it --------------------------------------
+class Wide(Counting):
+    def __init__(self) -> None:
+        super().__init__()
+        self.execute_script("CREATE TABLE gaia_audit_log (id TEXT)")
+        self.execute_script("CREATE TABLE gaia_runs (id TEXT)")
+        self.execute_script("CREATE TABLE m (meaning_id TEXT, status TEXT, is_current INTEGER, n INTEGER)")
+        super().insert(
+            "m",
+            [
+                {"meaning_id": "a", "status": "approved", "is_current": 1, "n": 2},
+                {"meaning_id": "B", "status": "proposed", "is_current": 1, "n": 1},
+                {"meaning_id": "c", "status": None, "is_current": 1, "n": None},
+                {"meaning_id": "a", "status": "proposed", "is_current": 0, "n": 0},
+            ],
+        )
+
+    def inner_rows(self, where: Any, more: Any) -> list[dict[str, Any]]:
+        return SQLiteStateStore.select(self, "m", where, **more)
+
+
+def test_a_narrower_question_is_answered_from_a_wider_answer() -> None:
+    inner = Wide()
+    s = SnapshotStore(inner)
+    asks: list[tuple[Any, dict[str, Any]]] = [
+        ({"is_current": True, "status": "approved"}, {}),
+        ({"is_current": True, "status": ["approved", "proposed"]}, {"order_by": "meaning_id"}),
+        ({"is_current": True, "status": None}, {}),
+        ({"is_current": True, "meaning_id": "a"}, {"limit": 1}),
+        ({"is_current": True, "meaning_id": "A"}, {}),  # another item: capitals count
+        ({"is_current": True}, {"order_by": "status DESC, meaning_id"}),
+    ]
+    with s.page("p"):
+        s.select("m", {"is_current": True})
+        for where, more in asks:
+            assert s.select("m", where, **more) == inner.inner_rows(where, more), where
+        assert inner.times("m") == 1
+        assert [r["n"] for r in s.select("m", {"is_current": True}, order_by="n")] == [None, 1, 2]
+        assert inner.times("m") == 2  # how a store sorts numbers is the store's to say
+        assert (
+            s.select("m", {"is_current": True, "n": 1}) and inner.times("m") == 3
+        )  # and so is comparing them
+        assert len(s.select("m", {"is_current": False})) == 1 and inner.times("m") == 4
+    with s.page("q"):
+        s.select("m", {"is_current": True}, limit=1)  # a part of the answer answers nothing else
+        assert len(s.select("m", {"is_current": True, "status": "proposed"})) == 1
+        assert inner.times("m") == 6
+
+
+def test_a_decision_keeps_what_it_read_until_it_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = Wide()
+    s = SnapshotStore(inner)
+    with s.page("p"):
+        s.select("a")
+        with snapshot.fresh(keep=True):
+            s.select("a")  # past the page: asked again
+            s.select("a")
+            assert inner.times("a") == 2
+            s.insert("b", [{"id": "z"}])
+            s.select("a")
+            assert inner.times("a") == 2
+            s.insert("a", [{"id": "y", "n": 2}])
+            assert len(s.select("a")) == 2 and inner.times("a") == 3
+            for _ in range(2):  # another process changes these
+                s.select("gaia_runs")
+            assert inner.times("gaia_runs") == 2
+            with snapshot.fresh():  # an action that keeps nothing, and nothing from before it afterwards
+                s.select("a")
+                s.select("a")
+            assert inner.times("a") == 5
+            s.select("a")
+            assert inner.times("a") == 6
+            clock = time.monotonic() + snapshot.KEEP_S + 1
+            monkeypatch.setattr(snapshot.time, "monotonic", lambda: clock)
+            s.select("a")
+            assert inner.times("a") == 7  # too long ago
+            other = threading.Thread(target=lambda: s.select("a"))
+            snapshot.aside(lambda: s.select("a"), "beside").join()  # type: ignore[arg-type, func-returns-value]
+            other.start()
+            other.join()
+            assert inner.times("a") == 9
+        s.select("a")
+        assert inner.times("a") == 10  # the page looks again after a decision
+    with snapshot.fresh(keep=True):
+        s.select("a")
+    with snapshot.fresh(keep=True):
+        s.select("a")
+    assert inner.times("a") == 12  # every decision for itself
+
+
+def test_whoever_reads_the_log_waits_for_the_row_on_its_way() -> None:
+    inner = Wide()
+    s = SnapshotStore(inner, workers=2)
+    inner.execute_script("CREATE VIEW gaia_v_log AS SELECT * FROM gaia_audit_log")
+    go, real, failed = threading.Event(), inner.insert, []
+
+    def slow(table: str, rows: Any) -> None:
+        assert go.wait(5)
+        if rows[0]["id"] == "bad":
+            raise RuntimeError("no")
+        real(table, rows)
+
+    inner.insert = slow  # type: ignore[method-assign]
+    s.insert_meanwhile("gaia_audit_log", [{"id": "1"}], failed.append)
+    assert inner.select("gaia_audit_log") == []  # not there yet, and nothing waited
+    assert s.select("a")  # another table needn't wait
+    threading.Timer(0.05, go.set).start()
+    assert s.select("gaia_audit_log") == [{"id": "1"}] and s.select("gaia_v_log") == [{"id": "1"}]
+    s.insert_meanwhile("gaia_audit_log", [{"id": "bad"}], failed.append)
+    assert len(s.select("gaia_audit_log")) == 1 and [str(e) for e in failed] == ["no"]
+
+
+def test_a_store_without_side_by_side_reads_writes_the_log_row_at_once() -> None:
+    inner, failed = Wide(), []
+    SnapshotStore(inner).insert_meanwhile("gaia_audit_log", [{"id": "1"}], failed.append)
+    assert inner.select("gaia_audit_log") == [{"id": "1"}] and not failed

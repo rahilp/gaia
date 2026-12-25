@@ -1021,6 +1021,7 @@ READ_ACTIONS = frozenset(
         "last_module_action",
         "verify_archive",
         "asset",
+        "asset_lineage",
         "assets",
         "audit_context",
         "audit_download",
@@ -1160,6 +1161,8 @@ SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
 
+LINEAGE_SECONDS = 600  # how long the tables around a table are shown before Databricks is asked again
+
 # Decisions on one item: what they check is read together once, and kept for the few seconds they take. What
 # they write names the version and status that was read, so a decision someone else made in between stays.
 DECISIONS = frozenset(
@@ -1182,6 +1185,13 @@ DECISIONS = frozenset(
         "dont_know",
         "decide_match",
         "write_description",
+        # Not a decision on one item, but the same holds: a role or setting is read once and then written at once,
+        # and what was read about a table is forgotten when that table is written.
+        "reassign",
+        "set_roles",
+        "save_ownership",
+        "save_settings",
+        "save_settings_all",
     }
 )
 
@@ -1189,14 +1199,16 @@ DECISIONS = frozenset(
 def _reading(m: AppModel, action: str, args: tuple[Any, ...]) -> contextlib.AbstractContextManager[None]:
     if action not in WRITE_ACTIONS:
         return contextlib.nullcontext()
-    return _deciding(m, args) if action in DECISIONS else snapshot.fresh()
+    return _deciding(m, action, args) if action in DECISIONS else snapshot.fresh()
 
 
 @contextlib.contextmanager
-def _deciding(m: AppModel, args: tuple[Any, ...]) -> Iterator[None]:
+def _deciding(m: AppModel, action: str, args: tuple[Any, ...]) -> Iterator[None]:
     with snapshot.fresh(keep=True):
-        if len(args) > 1 and args[0] in ITEM_TYPES:
+        if len(args) > 1 and isinstance(args[0], str) and args[0] in ITEM_TYPES:
             snapshot.together(m.g.store, first_reads.decision(str(args[0]), str(args[1])))
+        elif action.startswith("save_"):
+            snapshot.together(m.g.store, first_reads.saving(action))
         yield
 
 
@@ -3162,8 +3174,9 @@ class AppModel:
     def assets(self) -> list[str]:
         return sorted(r["asset_id"] for r in self.g.store.select("gaia_assets", {"in_scope": True}))
 
-    def asset(self, asset_id: str) -> dict[str, Any]:
+    def asset(self, asset_id: str, *, lineage: bool = True) -> dict[str, Any]:
         s = self.g.store
+        snapshot.together(s, first_reads.table(asset_id, self.installed()))
         info = s.select("gaia_assets", {"asset_id": asset_id})
         out: dict[str, Any] = {
             "asset": info[0] if info else {"asset_id": asset_id},
@@ -3172,15 +3185,8 @@ class AppModel:
                 key=lambda r: str(r["column_name"]).lower(),
             ),
         }
-        try:
-            lin = self.g.collector.lineage(AssetRef.parse(asset_id))
-            out["lineage"] = {
-                "upstream": lin.upstream_tables,
-                "downstream": lin.downstream_tables,
-                "unread": lin.unread,
-            }
-        except Exception as e:  # lineage is context, never a reason to fail the page
-            out["lineage"] = {"error": scrub_error(e)}
+        if lineage:
+            out["lineage"] = self.asset_lineage(asset_id)
         if "quality" in self.installed():
             out["rules"] = s.select("gaia_dq_rules", {"asset_id": asset_id, "is_current": True})
             out["scores"] = s.select(
@@ -3190,6 +3196,23 @@ class AppModel:
                 "gaia_dq_incidents", {"asset_id": asset_id}, order_by="opened_at DESC"
             )
         return out
+
+    def asset_lineage(self, asset_id: str) -> dict[str, Any]:
+        """The tables one step before and after this one. Databricks' lineage log is slow to read and changes when
+        jobs run, so an answer is kept for ten minutes; one that couldn't be read isn't."""
+        kept: Any = self.g.extras.setdefault("asset_lineage", {})
+        at, was = kept.get(asset_id.lower(), (None, None))
+        if at is not None and time.monotonic() - at < LINEAGE_SECONDS:
+            return dict(was)
+        ask = getattr(self.g.collector, "tables_beside", self.g.collector.lineage)
+        try:
+            lin = ask(AssetRef.parse(asset_id))
+        except Exception as e:  # lineage is context, never a reason to fail the page
+            return {"error": scrub_error(e)}
+        out = {"upstream": lin.upstream_tables, "downstream": lin.downstream_tables, "unread": lin.unread}
+        if not lin.unread:
+            kept[asset_id.lower()] = (time.monotonic(), out)
+        return dict(out)
 
     # -- Table descriptions (D-140) ---------------------------------------------------------------
     def can_describe(self, asset_id: str) -> bool:
@@ -7776,7 +7799,9 @@ class AppModel:
     def route_to_stewards(self, tables: set[str] | None = None) -> int:
         """Reassign waiting owner decisions whose domain stewards changed. ``tables``: only on these, so that a new
         job title doesn't take back what someone was asked by name (D-262)."""
-        moved = 0
+        if tables is not None and not tables:
+            return 0
+        wanted: list[tuple[str, str, str]] = []
         for r in self.review.queue():
             if tables is not None and str(r["asset"]) not in tables:
                 continue
@@ -7784,11 +7809,8 @@ class AppModel:
                 continue
             want = owner_for(self.g, str(r["asset"])).reviewer
             if r.get("assigned_to") != want:
-                self.review.reassign(
-                    r["item_type"], r["item_id"], self.actor, assigned_to=want, role=Role.OWNER
-                )
-                moved += 1
-        return moved
+                wanted.append((str(r["item_type"]), str(r["item_id"]), str(want)))
+        return self.review.reassign_many(wanted, self.actor)
 
     def can_pass_on(self, item_type: str, row: Row) -> bool:
         """Whether this person may ask someone else to decide it."""

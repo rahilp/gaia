@@ -180,7 +180,7 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
 
 
 def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
-    own, a = m.owner_of(aid), m.asset(aid)
+    own, a = m.owner_of(aid), m.asset(aid, lineage=False)
     info, cols = a["asset"], a["columns"]
     with st.container(key="panel_table"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
@@ -232,7 +232,8 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             with tab["Quality"]:
                 _quality(m, aid, a)
         with tab["Where it comes from"], st.container(key="pad_lineage"):
-            ui._asset_lineage(a)
+            # last: Databricks takes seconds to say it, and the rest of the table needn't wait
+            ui._asset_lineage({"lineage": m.asset_lineage(aid)})
 
 
 def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:

@@ -43,6 +43,7 @@ NARROW = frozenset(
     {
         "is_current",
         "status",
+        "reviewer",
         "module",
         "role",
         "item_type",
@@ -51,6 +52,7 @@ NARROW = frozenset(
         "column_name",
         "project_id",
         "job",
+        "section",
     }
     | {t.id_col for t in items.ITEM_TYPES.values()}
 )

@@ -109,6 +109,20 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
             read("gaia_column_meanings", NOW),
             read("gaia_drift_events", {"status": "open"}),
         ],
+        "To review": [
+            read("gaia_assets", {"in_scope": True}),
+            *(
+                read(f"gaia_{t}", NOW)
+                for t in ("column_meanings", "table_meanings", "table_keys", "mappings")
+            ),
+            read("gaia_second_opinions", {"item_type": "column_meaning"}, order_by="checked_at"),
+        ],
+        "Tables": [
+            read("gaia_assets", {"in_scope": True}),
+            *(read(f"gaia_{t}", NOW) for t in ("table_meanings", "table_descriptions")),
+            read("gaia_column_meanings", NOW),
+            *([read("gaia_dq_scores", order_by="scored_at")] if "quality" in installed else []),
+        ],
         "Data quality": [
             read("gaia_dq_rules", NOW),
             read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
@@ -169,6 +183,34 @@ def decision(item_type: str, item_id: str) -> list[Read]:
         read("gaia_roles"),
         read(t.table, {t.id_col: item_id}, order_by="version"),
         ("column_types", "gaia_audit_log", None, {}),
+    ]
+
+
+def table(asset_id: str, installed: Iterable[str]) -> list[Read]:
+    """One table on Tables: what is known about it, what waits on it and how its checks went."""
+    of = {"asset_id": asset_id}
+    out = [
+        read("gaia_assets", of),
+        *(read(f"gaia_{t}", {**of, **NOW}) for t in ("column_meanings", "table_keys")),
+        read("gaia_table_descriptions", of),
+    ]
+    if "quality" in installed:
+        out += [
+            read("gaia_dq_rules", {**of, **NOW}),
+            read("gaia_dq_incidents", of, order_by="opened_at DESC"),
+            read("gaia_dq_results", of, order_by="evaluated_at DESC", limit=2000),
+        ]
+    return out
+
+
+def saving(action: str) -> list[Read]:
+    """What saving settings reads before it writes; the business owners also look at what waits for someone."""
+    return [
+        read("gaia_roles"),
+        read("gaia_settings"),
+        ("column_types", "gaia_settings", None, {}),
+        ("column_types", "gaia_audit_log", None, {}),
+        *([read(QUEUE_VIEW)] if action == "save_ownership" else []),
     ]
 
 

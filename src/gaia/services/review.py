@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -1125,6 +1125,33 @@ class ReviewService:
             after={"assigned_to": assigned_to, "assigned_role": role.value},
         )
         return self.get(item_type, item_id)
+
+    def reassign_many(self, wanted: Sequence[tuple[str, str, str]], actor: Actor) -> int:
+        """``reassign`` to other owners for many items (type, id, to whom): what each one needs is read, logged and
+        changed together, because on a SQL warehouse four statements an item take seconds each. Returns how many."""
+        if any(kind in SECURITY_ITEMS for kind, _, _ in wanted):
+            raise ValueError("Access changes stay with the security role.")
+        if items.transactional(self.store):
+            for item_type, iid, to in wanted:
+                self.reassign(item_type, iid, actor, assigned_to=to, role=Role.OWNER)
+            return len(wanted)
+        moved, given = 0, self.store.select("gaia_roles")
+        for item_type in dict.fromkeys(x[0] for x in wanted):
+            t = ITEM_TYPES[item_type]
+            to_whom = {iid: to for kind, iid, to in wanted if kind == item_type}
+            rows = items.get_current_many(self.store, item_type, list(to_whom))
+            for iid, row in rows.items():
+                if not self.roles_for(actor, row.get(t.asset_sql), given=given) & {Role.ADMIN, Role.ENGINEER}:
+                    said = f"{actor.name} can't reassign items"
+                    raise self._deny(actor, "reassign", "engineer or admin", said, item_type, iid)
+            moved += items.reassign_many(
+                self.store,
+                item_type,
+                [(row, to_whom[iid]) for iid, row in rows.items()],
+                role=Role.OWNER.value,
+                actor=actor.name,
+            )
+        return moved
 
     def asker(self, actor: Actor, row: Row, item_type: str) -> str | None:
         """Who asked this person about a waiting item, when they may answer in words: the item was sent to them, or
