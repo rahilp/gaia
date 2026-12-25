@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from gaia.domain.intent import GoalType, IntentResponse, ObjRef
+from gaia.llm import templates
 from gaia.services.intent.catalog import Catalog
 from gaia.services.intent.interpret import context, interpret
 from gaia.services.intent.parse import parse
@@ -63,6 +64,7 @@ def test_the_model_not_knowing_still_gives_a_plan(said: str) -> None:
             )
 
     g = SimpleNamespace(gateway=lambda **_: Gateway())
+    templates.render("intent", {"text": REFUNDS})  # the prompt itself can be used
     goal = interpret(g, _cat(), REFUNDS)
     assert goal.goal_type is GoalType.KPI and goal.clarification is None and goal.guess
 
