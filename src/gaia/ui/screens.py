@@ -2488,7 +2488,7 @@ def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
         return
     f = st.selectbox(f"File ({len(files)})", sorted(files), key=f"pfile_{key}")
     with st.container(height=440, border=False):
-        st.code(files[f], language="yaml" if f.endswith((".yml", ".yaml")) else "sql")
+        st.code(files[f], language=_code_language(f))
     if pid:
         _download(
             st,
@@ -3540,6 +3540,10 @@ def _close_popover() -> None:
             "bubbles: true}));</script>",
             unsafe_allow_javascript=True,
         )
+
+
+def _code_language(name: str) -> str:
+    return {"yml": "yaml", "yaml": "yaml", "py": "python"}.get(name.rsplit(".", 1)[-1], "sql")
 
 
 def _done(msg: str) -> None:
