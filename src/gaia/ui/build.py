@@ -958,11 +958,11 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
             "What Gaia has found",
             [
                 ("Queries read by the last run", did.get("statements")),
-                ("KPIs found", len(found)),
+                ("KPIs found in them", len(found)),
                 ("With more than one version", sum(len(loads(c["variants_json"], [])) > 1 for c in found)),
                 ("Waiting for a choice", len(lib["candidates"])),
                 (
-                    "Certified",
+                    "Certified, with the ones added by hand",
                     sum(k["status"] in ("approved", "published", "drifted") for k in lib["kpis"])
                     + len(lib.get("in_use") or []),
                 ),
@@ -981,6 +981,9 @@ def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
             "Nothing is waiting for you here",
             "New KPIs Gaia finds show here with the ways people calculate them.",
         )
+        if m.kpi_tables() and not m.read_only() and st.button("Add a KPI by hand", key="kpi_to_hand"):
+            ss["wizard_semantics"] = 2  # the library step
+            st.rerun()
     else:
         ids = [str(c["candidate_id"]) for c in todo]
         if ss.get("kpi_at") not in ids:
@@ -1427,11 +1430,12 @@ def _new_kpi(m: AppModel) -> None:
         if guess in tables:
             ss["nkpi_asset"] = guess
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
+    called = m.table_names()
     asset = st.selectbox(
         "Table",
         tables,
         index=None,
-        format_func=ui._short,
+        format_func=lambda a: f"{called[a]} ({ui._short(a)})" if called.get(a) else ui._short(a),
         key="nkpi_asset",
         placeholder="The table it is calculated from",
     )
