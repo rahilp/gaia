@@ -49,7 +49,6 @@ UNDOABLE = {
     "map_join",
     "map_branch",
     "map_filter",
-    "ref_table",
 }
 TAKEN_BACK = {
     "kpi_candidate"
