@@ -399,6 +399,10 @@ def test_questions_about_one_column_each_stay_in_the_box_until_answered(g, monke
         return {m[1] for b in at.button if (m := re.match(r".*_q_alone_([0-9a-f]{8})_", str(b.key)))}
 
     assert len(asked()) == 3
+    said = _words(at)
+    assert (
+        said.count("Gaia asks because") == 3 and said.count("Gaia recommends: ") == 2
+    )  # the third is its guess
     next(b for b in at.button if b.label == "Approve" and "_q_alone_" in b.key).click().run()
     assert not at.exception, at.exception
     assert len(asked()) == 2

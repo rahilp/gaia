@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -52,6 +53,70 @@ def doubt_question(label: str, off: bool) -> str:
     """What Gaia asks about a rule that the data can't confirm. The page offers its answers (D-219)."""
     why = "differ in most other things" if off else "have nothing else that confirms it"
     return f"Do these systems use the same {label} for the same thing? The records that share it {why}."
+
+
+def possible_pairs(plan: MatchPlan, rule: MatchRule, checks: dict[str, Any]) -> int:
+    """How many pairs ``rule`` would find if every record of the smaller table of each two had its match."""
+    fields = [p.field for p in rule.parts]
+    have = [
+        min(int((s.get("filled") or {}).get(f) or 0) for f in fields)
+        for s in checks.get("sources") or []
+        if all((s.get("filled") or {}).get(f) for f in fields)
+    ]
+    return sum(min(a, b) for i, a in enumerate(have) for b in have[i + 1 :])
+
+
+def advice(
+    plan: MatchPlan, rule: MatchRule, checks: dict[str, Any], off: bool, decided: int = 0
+) -> tuple[str, str]:
+    """(answer, why): what Gaia recommends to someone it asks whether ``rule`` always means the same thing:
+    "yes", or "unsure", which has a person answer pair by pair. It is only shown; nobody's answer is filled in."""
+    label = " and ".join(p.field.replace("_", " ") for p in rule.parts)
+    if off:
+        return "unsure", f"the {label} agrees but most other things don't, so each pair needs a look"
+    kinds = {plan.field(p.field).kind for p in rule.parts}
+    if any(p.how == "similar" for p in rule.parts) or not kinds & {"id", "email"}:
+        return "unsure", f"two different things can have the same {label}"
+    if any(r.get("counted") for r in checks.get("rules") or [] if r.get("rule") == rule.label()):
+        return (
+            "unsure",
+            f"the {label} is a plain number that goes up by one, and two systems that both count have the same "
+            "numbers for different things",
+        )
+    possible = possible_pairs(plan, rule, checks)
+    found = int(checks.get("unclear") or 0) + decided
+    if sum(r.outcome == "ask" for r in plan.rules) > 1 or not possible or not found:
+        return "yes", f"the {label} looks like one that is given out once, and nothing speaks against it"
+    if found > 1.05 * possible:
+        return (
+            "unsure",
+            f"several records of one table have the same {label}, so it doesn't stand for one thing",
+        )
+    share = found / possible
+    if share < 0.5:
+        return "unsure", f"only {share:.0%} of the records that could match have the same {label}"
+    n = min(found, possible)
+    how = "all of the" if n == possible else f"{n:,} of the"
+    return (
+        "yes",
+        f"{how} {possible:,} pairs there could be have the same {label}, and nothing speaks against it",
+    )
+
+
+def lean(verdicts: Iterable[str]) -> tuple[str, str] | None:
+    """(same or different, why) for one pair, from what was compared. None when nothing could be."""
+    seen = [v for v in verdicts if v != "missing"]
+    if not seen:
+        return None
+    against = sum(v == "different" for v in seen)
+    if not against:
+        return "same", "nothing that could be compared is different"
+    if len(seen) - against > against:
+        return "same", "more of what was compared agrees than differs"
+    return (
+        "different",
+        "not more agrees than differs, and two records kept separate can still be matched later",
+    )
 
 
 def one_of(name: str) -> str:

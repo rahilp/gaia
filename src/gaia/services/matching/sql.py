@@ -484,7 +484,8 @@ def counting(v: str) -> str:
     n = f"CASE WHEN length({digits}) BETWEEN 1 AND 18 THEN CAST({digits} AS BIGINT) END"
     return (
         f"count(DISTINCT {v}) AS vals, count(DISTINCT {n}) AS ints, min({n}) AS lo, max({n}) AS hi, "
-        f"avg(length({_loose(v)})) AS size"
+        f"avg(length({_loose(v)})) AS size, "
+        f"avg(CASE WHEN {_loose(v)} RLIKE '[^0-9]' THEN 1.0 ELSE 0.0 END) AS lettered"
     )
 
 

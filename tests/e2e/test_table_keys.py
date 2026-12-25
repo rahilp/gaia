@@ -165,7 +165,10 @@ def test_settings_roles_and_bulk(core) -> None:
     g = core
     with pytest.raises(PermissionDenied):
         _review(g).approve("table_key", pk_id(LOC), Actor(name="someone@x.example"))
-    assert _review(g).bulk_approve("table_key", [pk_id(LOC)], ENGINEER).approved == []
+    skipped = _review(g).bulk_approve(
+        "table_key", [pk_id(MBR), pk_id(HDR)], ENGINEER
+    )  # the data contradicts them
+    assert skipped.approved == [] and len(skipped.skipped) == 2
     detail = AppModel(g, ENGINEER).item("table_key", pk_id(HDR))
     assert detail["key"]["columns"] == ["TXN_ID"] and "40 rows" in detail["key"]["problem"]
     g.cfg.keys.write_to_catalog = False
@@ -191,3 +194,43 @@ def test_a_key_just_approved_can_be_taken_back(core) -> None:
     assert _key(g, pk_id(LOC))["status"] == "retired"
     assert g.collector.primary_key(AssetRef.parse(LOC)) == []
     assert m.reopen_item("table_key", pk_id(LOC))["status"] in ("proposed", "needs_owner")
+
+
+def _keys_list() -> None:
+    from gaia.ui import screens, workbench
+
+    screens._run().clear()
+    workbench.review(screens._model(), ["table_meaning", "table_description", "table_key"], "t")
+
+
+def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> None:
+    """D-272: 48 names and keys had to be approved one by one, each with the same sentence."""
+    import time
+
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    def get():
+        return core
+
+    get.clear = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(screens, "_gaia", get)
+    at = AppTest.from_function(_keys_list, default_timeout=180)
+    at.session_state["act_as"] = ENGINEER.name
+    at.run()
+    assert not at.exception, at.exception
+    next(b for b in at.button if b.label.startswith("Approve all")).click().run()
+    assert not at.exception, at.exception
+    said = " ".join(x.value for x in at.markdown)
+    assert "Gaia recommends approving these" in said and "erp.loc" in said
+    assert "rows has its own value, and none is blank" in said
+    assert "a load that leaves a key blank fails" in " ".join(x.value for x in at.info)
+    assert _key(core, pk_id(LOC))["status"] == "proposed"  # seeing them isn't a yes
+    next(b for b in at.button if b.key == "t_keys_ok").click().run()
+    for _ in range(60):
+        if _key(core, pk_id(LOC))["status"] != "proposed":
+            break
+        time.sleep(1)
+    assert _key(core, pk_id(LOC))["status"] in ("approved", "published")
+    assert _key(core, pk_id(MBR))["status"] == "proposed"  # its rows have blanks, so it waits

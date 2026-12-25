@@ -686,7 +686,7 @@ def command_css() -> str:
   [class*="st-key-qline_head_"] {{ border-top: 0; padding: 0 252px 0 0; }}
   [class*="st-key-qline_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 0% !important; min-width: 0; }}
   [class*="st-key-qline_"] .qrow {{ border-top: 0; padding: 0; }}
-  [class*="st-key-qacts_"] {{ flex: 0 0 auto; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }}
+  [class*="st-key-qacts_"] {{ flex: 0 0 auto; gap: 6px; justify-content: flex-end; flex-wrap: wrap !important; }}
   [class*="st-key-qacts_"] button {{ min-height: 36px; padding: 0 12px; font-size: 13px; white-space: nowrap; }}
   [class*="st-key-qacts_"] button p {{ font-size: 13px; }}
   [class*="st-key-qform_"] {{ background: {CANVAS}; border-radius: 10px; padding: 14px 16px 16px; margin-bottom: 12px; }}

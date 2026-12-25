@@ -19,9 +19,12 @@ from gaia.domain.questions import (
     HIDDEN_QUESTION,  # noqa: F401  (used by callers that read a draft's question)
     UNCLEAR_NOTE,
     UNCLEAR_QUESTION,
+    VALUES_SAY,
+    asks_what_values_mean,
     code_note,
     compose,
     only_numbers_otherwise,
+    values_say,
 )
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
@@ -606,8 +609,12 @@ def _proposal_row(
         evidence.append(HIDDEN_NOTE)
     elif p.pii == PII.NONE and (guessed := code_note([(x.value, x.meaning) for x in p.code_guesses])):
         evidence.append(guessed)
+    own = p.question_for_owner
+    if own and not hidden and asks_what_values_mean(own) and values_say(prof):
+        own = None  # "What do Active and Inactive mean?": they say it
+        evidence.append(VALUES_SAY)
     # Put together in one place, so the questions of a table can be read back and asked once (D-217).
-    question = compose(p.question_for_owner, unclear=unclear, blank=ask, hidden=hidden)
+    question = compose(own, unclear=unclear, blank=ask, hidden=hidden)
     routing = route_proposal(
         confidence,
         [a.confidence - (p.confidence - confidence) for a in p.alternatives],  # the gap the model saw
@@ -718,11 +725,22 @@ def infer_meanings(
         log.exception("working out keys failed")
         stats.errors.append(f"keys: {e}")
     try:
-        from gaia.services.link_meanings import follow_links
+        from gaia.services.link_meanings import follow_links, settle_questions
 
         stats.links_followed = follow_links(
             g.store, asset_ids
         )  # a guess the links contradict gives way (D-221)
+        rv = g.cfg.review
+        settle_questions(
+            g.store,
+            asset_ids,
+            {
+                "high_confidence": rv.high_confidence,
+                "owner_threshold": rv.owner_threshold,
+                "close_alternative_gap": rv.close_alternative_gap,
+                "bulk_approve_min_confidence": rv.bulk_approve_min_confidence,
+            },
+        )
     except Exception as e:
         log.exception("comparing the drafts with the links failed")
         stats.errors.append(f"links: {e}")

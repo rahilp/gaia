@@ -3529,6 +3529,14 @@ KEY_EFFECT = (
 )
 
 
+def unique_note(checks: dict[str, Any]) -> str:
+    """Why these columns can be the key: what Gaia counted in this table."""
+    n = int(checks.get("rows") or 0)
+    if not n:
+        return "Gaia hasn't counted its values yet."
+    return f"Each of the {n:,} rows has its own value, and none is blank."
+
+
 def orphan_note(checks: dict[str, Any]) -> str:
     n, total = int(checks.get("orphan_rows") or 0), int(checks.get("rows") or 0)
     if not n:
@@ -3572,8 +3580,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if r.get("kind") == "primary":
             title = f"{e(cols)} identifies each row of {name}"
             sub = ["Primary key", _raw(table)]
-            body = e(key_problem(r) or KEY_EFFECT)
-            meta.append(f"{int(checks.get('rows') or 0):,} rows checked")
+            body = e(key_problem(r) or unique_note(checks))
         else:
             ref = _short(r.get("ref_asset"))
             title = f"{name} points to {e(ref)}"
@@ -3918,11 +3925,14 @@ def _undo_strip(m: AppModel, key: str) -> None:
             _open_item(*last["open"])
         if decided and st.button("Undo", key=f"{key}_undo_go", type="tertiary"):
             res = _guard(m.undo_decisions, decided)
+            keys_ = [] if last.get("rejected") else [d for d in last["decided"] if d[0] in RETIRED_TO_UNDO]
+            if res is not None and keys_ and _guard(m.take_back, keys_) is None:
+                keys_ = []  # the message above says why; the rest is undone
             if res is not None:
                 st.session_state.pop(f"{key}_undo", None)
                 for t in {d[0] for d in decided}:
                     _recheck_due(t)
-                n, kept = res["undone"], res["kept"]
+                n, kept = res["undone"] + len(keys_), res["kept"]
                 _run().clear()
                 if kept:
                     st.session_state[f"{key}_undo"] = {
@@ -4032,6 +4042,58 @@ def _approved_many(key: str, result: Any) -> None:
     st.rerun()
 
 
+@st.dialog("Approve these together", width="large")
+def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable[[], None]) -> None:
+    """Approving a key also changes how a table can be loaded, so everything is listed before the one approval."""
+    e = html.escape
+    keys = [r for r in sure if r["item_type"] == "table_key"]
+    primary = [r for r in keys if r.get("kind") == "primary"]
+    links = [r for r in keys if r.get("kind") != "primary"]
+    rest = len(sure) - len(keys)
+
+    def line(r: dict[str, Any], says: str) -> str:
+        cols, table = ", ".join(columns_of(r)), _short(r.get("asset_id"))
+        return f"<li><b>{e(table)}</b>: {e(cols)}{e(says)}</li>"
+
+    st.markdown(
+        "Gaia recommends approving these, because it checked each one on your data and is sure about it."
+        + (
+            f" {rest:,} other draft{'s' if rest != 1 else ''} it is sure about {'go' if rest != 1 else 'goes'} with them."
+            if rest
+            else ""
+        )
+    )
+    if primary:
+        st.markdown(f"**What tells the rows of a table apart ({len(primary):,})**")
+        st.markdown(
+            '<ul class="gaia-list">'
+            + "".join(line(r, f". {unique_note(checks_of(r))}") for r in primary)
+            + "</ul>",
+            unsafe_allow_html=True,
+        )
+        st.info(
+            "Unity Catalog shows these as the tables' keys. From then on, a load that leaves a key blank fails. "
+            "Repeated values aren't blocked."
+        )
+    if links:
+        st.markdown(f"**What connects two tables ({len(links):,})**")
+        st.markdown(
+            '<ul class="gaia-list">'
+            + "".join(
+                line(r, f" points to {_short(r.get('ref_asset'))}. {orphan_note(checks_of(r))}")
+                for r in links
+            )
+            + "</ul>",
+            unsafe_allow_html=True,
+        )
+    with st.container(horizontal=True, key=f"decide2_{key}_keys"):
+        if st.button(f"Approve all {len(sure):,}", key=f"{key}_keys_ok", type="primary"):
+            go()
+            st.rerun()
+        if st.button("Cancel", key=f"{key}_keys_cancel"):
+            st.rerun()
+
+
 def _sure_banner(
     m: AppModel,
     rows: list[dict[str, Any]],
@@ -4117,11 +4179,18 @@ def _sure_banner(
             type="primary",
             disabled=desk.going(m, f"approve_{key}"),
         ):
-            for t in types:
-                _recheck_due(t)
             todo = {t: [str(r["item_id"]) for r in sure if r["item_type"] == t] for t in types}
             version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
-            _approve_many(m, key, {t: ids for t, ids in todo.items() if ids}, version)
+
+            def go() -> None:
+                for t in types:
+                    _recheck_due(t)
+                _approve_many(m, key, {t: ids for t, ids in todo.items() if ids}, version)
+
+            if n > 1 and "table_key" in types:
+                _keys_dialog(m, key, sure, go)
+            else:
+                go()
     if show:  # these first, so that they are the ones someone looks at
         first = {(r["item_type"], r["item_id"]) for r in sure}
         return sorted(rows, key=lambda r: (r["item_type"], r["item_id"]) not in first), False

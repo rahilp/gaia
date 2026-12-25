@@ -12,7 +12,15 @@ from typing import Any
 
 import streamlit as st
 
-from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
+from gaia.domain.matching import (
+    SIMILAR_KINDS,
+    MatchPlan,
+    advice,
+    approval_problem,
+    doubt_question,
+    lean,
+    one_of,
+)
 from gaia.domain.scrub import scrub_error
 from gaia.services.matching.draft import FAILED, LATER, to_combine
 from gaia.ui import handoff, job_status, need
@@ -55,13 +63,13 @@ def page() -> None:
     current = str(st.session_state.get("match_set") or "")
     if current in by:
         s = by[current]
-        head = ui._header(f"Match {s['row']['name']}", _purpose(s), leaf=str(s["row"]["name"]))
+        head = ui._header(f"Match {s['row']['name']}", _purpose(s), leaf=_title(s["row"]["name"]))
         if len(by) > 1:
             head.selectbox(
                 "Records",
                 list(by),
                 index=list(by).index(current),
-                format_func=lambda x: f"{by[x]['row']['name']}: {_state(by[x])[0].lower()}",
+                format_func=lambda x: f"{_title(by[x]['row']['name'])}: {_state(by[x])[0].lower()}",
                 key=f"match_pick_{current}",
                 on_change=lambda: _pick(by, f"match_pick_{current}"),
                 label_visibility="collapsed",
@@ -139,7 +147,7 @@ def _sets(m: AppModel, sets: list[dict[str, Any]], *, elsewhere: bool = False) -
                 ask = f"<br>{total:,} for a person to decide, the likeliest {s['open']:,} first"
             with st.container(key=f"pick_match_{sid}"):
                 st.markdown(
-                    f'<div class="rowk"><b>{e(str(row["name"]))}</b>'
+                    f'<div class="rowk"><b>{e(_title(row["name"]))}</b>'
                     f"<span>{e(', '.join(dict.fromkeys(x.system or ui._short(x.asset) for x in s['plan'].sources)))}</span>"
                     f"<span>{_said(s)}{ask}</span><span>{chip(*_state(s))}</span></div>",
                     unsafe_allow_html=True,
@@ -177,7 +185,7 @@ def _rest(m: AppModel, seen: dict[str, Any]) -> None:
             left, right, hand = st.columns([5, 1, 1.3], vertical_alignment="center")
             tables = ", ".join(ui._short(x["table"]) for x in t["tables"])
             left.markdown(
-                f"**{ui.md_plain(t['name'])}** · {ui.md_plain(t['reason'] or '')}  \n:gray[{ui.md_plain(tables)}]"
+                f"**{ui.md_plain(_title(t['name']))}** · {ui.md_plain(t['reason'] or '')}  \n:gray[{ui.md_plain(tables)}]"
             )
             again = t["outcome"] in (LATER, FAILED) or len(t["tables"]) > 1
             if again and m.can_run_jobs():
@@ -387,6 +395,10 @@ def _ask_doubts(m: AppModel, s: dict[str, Any], doubts: list[tuple[int, Any, boo
         }
         if off:  # they differ in most other things, so a yes would be stopped by the check
             del words[YES]
+        answer, because = advice(s["plan"], r, s["checks"], off, s["decided"])
+        text(
+            f"Gaia recommends: <b>{'Yes, always' if answer == YES else 'the last answer, pair by pair'}</b>, because {e(because)}."
+        )
         said[i] = st.radio(
             ui.md_plain(f"If {rule_words(r)}, is it always the same {_one(s)}?"), list(words), index=None,
             format_func=words.__getitem__, key=f"mdoubt_{sid}_{s['row']['version']}_{i}",
@@ -411,6 +423,12 @@ def _name(s: dict[str, Any]) -> str:
     """What the set matches, as inside a sentence: "members"."""
     name = str(s["row"]["name"])
     return name[:1].lower() + name[1:] if name[1:] == name[1:].lower() else name
+
+
+def _title(name: Any) -> str:
+    """A name at the start of a line: "store locations" -> "Store locations"."""
+    text = str(name)
+    return text[:1].upper() + text[1:] if text.split(" ")[0].islower() else text
 
 
 def _one(s: dict[str, Any]) -> str:
@@ -639,6 +657,29 @@ def _ask_about_rules(
             f"Do records that meet these rules always mean the same {e(_one(s))}? If yes, approve the rules. If no, or if you "
             "aren't sure, change or reject them.",
         )
+    if s["plan"].rules and not unchecked and not problem and not _doubts(s):
+        _recommend_rules(s)
+
+
+def _recommend_rules(s: dict[str, Any]) -> None:
+    """What Gaia would do with rules nothing speaks against, and the counts behind it."""
+    same = [r for r in s["checks"].get("rules") or [] if r.get("outcome") == "same"]
+    seen, ok = (sum(int(r.get(k) or 0) for r in same) for k in ("compared", "agree"))
+    if s["checks"].get("warnings"):
+        if not str(s["row"].get("proposed_by") or "").startswith("user:"):
+            text(
+                "Gaia recommends: <b>Change the rules</b> so that a person answers these pairs, because nothing else "
+                "in your tables confirms them."
+            )
+            return
+        because = "someone who knows the data said so, and nothing in the tables speaks against it"
+    elif seen:
+        because = f"in {ok:,} of the {seen:,} pairs it could check, other details agree too"
+    elif same:
+        because = "the values they compare are hardly ever the same by chance"
+    else:
+        because = "they match nothing by themselves. A person answers each pair they find"
+    text(f"Gaia recommends: <b>Approve the rules</b>, because {e(because)}.")
 
 
 def _change_button(where: Any, sid: str) -> None:
@@ -888,7 +929,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 )
             hidden = _pair(m, s, p, ask=answers, show=1)
             if answers:
-                bar = button_row(f"mpair_{sid}")  # neither answer is suggested, so neither stands out
+                bar = button_row(f"mpair_{sid}")  # Gaia only says its guess, so neither button stands out
                 if bar.button("Same", key=f"msame_{pid}"):
                     _answer(m, pid, "same")
                 if bar.button("Different", key=f"mdiff_{pid}"):
@@ -1114,6 +1155,10 @@ def _pair(
             f"Choose <b>Same</b> if they are one and the same {e(_one(s))}, and Gaia matches them, or <b>Different</b> if they aren't, "
             "and Gaia keeps them separate.",
         )
+        if best := lean([f["verdict"] for f in d["fields"]]):
+            text(
+                f"Gaia’s best guess: <b>{'Same' if best[0] == 'same' else 'Different'}</b>, because {e(best[1])}."
+            )
     else:
         text(_why(s, p, d["fields"]))
     withheld = d.get("withheld")

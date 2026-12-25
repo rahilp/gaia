@@ -18,7 +18,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.domain.assets import ColumnProfile
-from gaia.domain.unfamiliar import EMPTY_WORDS, ID_WORDS, says_something, words
+from gaia.domain.unfamiliar import (
+    EMPTY_WORDS,
+    ID_WORDS,
+    PERSON_WORDS,
+    PLAIN_WORDS,
+    reads_as_harmless,
+    says_something,
+    words,
+)
 
 HIDDEN, UNCLEAR, BLANK, OWN = "hidden", "unclear", "blank", "own"
 # The causes one answer can settle for several columns. What the model asked in its own words isn't one: the
@@ -175,6 +183,44 @@ def without(row: Mapping[str, Any], cause: str) -> str | None:
         blank=next((p.text for p in left if p.cause == BLANK), None),
         hidden=any(p.cause == HIDDEN for p in left),
     )
+
+
+# What a model asks although Gaia can work the answer out itself. Only a plain "what ...?" counts: a question that
+# offers a choice ("a status or a flag?") is about something else.
+_ASKS_LINK = re.compile(r"what\b[^.?]*\b(?:refer(?:s|ence|ences)?|points?|belongs?|links?)\b[^.?]*\?", re.I)
+_ASKS_VALUES = re.compile(
+    r"what\b[^.?]*\b(?:values?|codes?|they|these)\b[^.?]*\b(?:mean|represent|stand for|signify)\b[^.?]*\?",
+    re.I,
+)
+VALUES_SAY = "The values are plain words that say what they mean"
+MOST_WORDS = 12  # a column with more different values than this isn't a list of choices
+
+
+def asks_what_it_links_to(own: str) -> bool:
+    return bool(_ASKS_LINK.fullmatch(own.strip()))
+
+
+def asks_what_values_mean(own: str) -> bool:
+    return bool(_ASKS_VALUES.fullmatch(own.strip()))
+
+
+def values_say(p: ColumnProfile | None) -> bool:
+    """Whether every value of the column is made of plain words ("Active", "In transit"), so nobody has to explain
+    them. Only when Gaia may look at them and has seen each one."""
+    values = [str(x.value) for x in p.top_values if x.value is not None] if p and not p.sensitive else []
+    if p is None or not 0 < p.distinct_count <= min(len(values), MOST_WORDS):
+        return False
+    seen = [words(v) for v in values]
+    return all(w and all(x in PLAIN_WORDS for x in w) and any(len(x) >= 4 for x in w) for w in seen)
+
+
+def likely_personal(row: Mapping[str, Any]) -> bool:
+    """What Gaia recommends when it can't tell whether a column is personal: hidden, unless its draft reads as being
+    about a thing. A wrong "not personal" shows values, a wrong "personal" only hides some."""
+    if row.get("pii") not in (None, "", "none"):
+        return True
+    name = str(row.get("business_name") or "")
+    return bool(set(words(name)) & (PERSON_WORDS | {"name", "names"})) or not reads_as_harmless(name)
 
 
 _NUMBER_SHAPE = re.compile(r"[-+]?9+(?:[.,]9+)?%?")

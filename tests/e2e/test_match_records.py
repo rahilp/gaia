@@ -428,10 +428,11 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     assert "The issue" in _says(page) and "What you decide" in _says(page)
 
     next(b for b in page.button if b.label == "Approve the rules").click().run()
-    # Then the pair. Neither answer is suggested, and saying whether a hidden column is personal is optional.
+    # Then the pair. Gaia says its guess, neither button stands out, and saying whether a hidden column is personal is optional.
     assert _main(page) == [] and "Look both records up in your systems" in _says(page)
     assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
     assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
+    assert "Gaia’s best guess: <b>" in _says(page)
     assert ">Hidden<" in _says(page) and "Aaaa" not in _says(page)
 
     m = AppModel(g, ADMIN)
@@ -537,6 +538,7 @@ def test_one_answer_settles_what_gaia_asks_about_a_rule(g, page):
     (ask,) = page.radio
     assert "Part number is the same" in ask.label and len(ask.options) == 3 and ask.value is None
     assert _main(page) == ["Save my answer"] and "nothing else in your tables confirms" in _says(page)
+    assert "Gaia recommends: <b>" in _says(page)  # said, and nothing is picked
 
     # "Not sure" changes nothing, so the usual approval is there. "Yes" makes the rule match by itself
     ask.set_value("unsure").run()
