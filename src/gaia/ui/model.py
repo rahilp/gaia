@@ -5574,8 +5574,8 @@ class AppModel:
             art = self.item_counts("pipeline_artifact")
             exp = self.item_counts("pipeline_expectation")
             waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
-            open_ = {"is_current": True, "status": ["proposed", "needs_owner"]}
-            unsure = s.select("gaia_pipeline_sources", open_) if pls else []
+            asked = {"is_current": True, "status": ["proposed", "needs_owner"]}
+            unsure = s.select("gaia_pipeline_sources", asked) if pls else []
             sources, where = len(unsure), len({r["pipeline_id"] for r in unsure})
             from gaia.services.pipelines.release import deployed
 
