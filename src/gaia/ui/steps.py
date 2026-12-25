@@ -17,7 +17,7 @@ from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.ui import desk, handoff, job_status, leaving, need
 from gaia.ui import screens as ui
-from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
+from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
 
 e = html.escape
@@ -367,10 +367,16 @@ def in_catalog(
 ) -> None:
     """What is in the catalog now, a page at a time."""
     with st.container(key=f"panel_rows_{key}"):
-        panel_head(key, "In the catalog now")
+        head = panel_head(key, "In the catalog now")
         if not rows:
             nothing(key, empty)
             return
+        if len(rows) > size:  # a decided one isn't in the list of what waits: here it is found again
+            find = _filter(head, f"{key}_find")
+            rows = [r for r in rows if find in html.unescape(re.sub(r"<[^>]+>", " ", " ".join(r))).lower()]
+            if not rows:
+                nothing(key, "Nothing in the catalog matches that.")
+                return
         a, b = _page_foot(key, len(rows), size)
         st.markdown(html_table(heads, rows[a:b]), unsafe_allow_html=True)
         if len(rows) > size:

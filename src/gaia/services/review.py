@@ -49,12 +49,13 @@ UNDOABLE = {
     "map_join",
     "map_branch",
     "map_filter",
+    "table_key",  # the publisher takes the key off the catalog again
 }
 TAKEN_BACK = {
     "kpi_candidate"
 }  # its choice of a version is undone as a whole (``decide.choose_again``, D-258)
 # Taking one back right after its approval retires it: the publisher removes what the catalog already has (D-265)
-RETIRED_TO_UNDO = {"table_key", "ref_table"}
+RETIRED_TO_UNDO = {"ref_table"}
 UNDO_MINUTES = 60
 # Approving one of these without changing it only sets its status, so many can go in one statement (D-227).
 TOGETHER = {"column_meaning", "table_meaning", "table_description", "dq_rule", "mapping"}
@@ -605,7 +606,7 @@ class ReviewService:
                     *(["the certified formula stays in use until this one is approved"] if certified else []),
                 ]
             ),
-            "rationale": "A person changed the formula, so someone else has to approve it.",
+            "rationale": "A person changed the formula, so it is approved before it is used.",
             "reviewer": None,
             "reviewed_at": None,
             "review_note": note,
@@ -937,6 +938,8 @@ class ReviewService:
             if now != version + 1 or before is None or before["status"] not in waiting:
                 raise gone
             draft = before
+        if item_type == "table_key":  # what the publisher needs to take off again what it put there
+            draft = {**draft, **{k: row.get(k) for k in ("constraint_name", "not_null_set_json")}}
         back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
         return items.add_version(
             self.store,
