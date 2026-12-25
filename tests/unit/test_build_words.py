@@ -239,3 +239,48 @@ def test_after_a_release_it_says_when_the_first_run_is_and_offers_it(monkeypatch
     assert len(said) == 1  # it has run, so there is nothing to say
     control._first_run(m, _live(runs=[{"env": "dev"}]), "p")
     assert len(said) == 2
+
+
+def test_the_window_before_production_names_what_the_mapping_leaves_out(monkeypatch) -> None:
+    import streamlit as st
+
+    from gaia.ui import control
+
+    monkeypatch.setattr(st, "session_state", {})
+    rows = [
+        {"item_type": "map_filter", "item_id": "f", "asset_id": "c.s.customers", "filter_sql": "x <> 'Y'"},
+        {"item_type": "map_join", "item_id": "j", "left_asset": "c.s.orders", "right_asset": "c.s.stores"},
+    ]
+    seen = {"f": [leftout.Seen("a", 25, [{"x": "Y"}])], "j": [leftout.Seen("b", 0, [])]}
+    m = SimpleNamespace(pipeline_narrows=lambda pid: rows, rows_left_out=lambda kind, iid: seen[iid])
+    (one, a), (two, b) = control._mapping_leaves_out(m, "p")
+    assert "customers" in one and "x &lt;&gt; &#x27;Y&#x27;" in one
+    assert control._out_words(a) == "It leaves out 25 rows today."
+    assert "orders" in two and "stores" in two and control._out_words(b) == "It leaves out no row today."
+
+
+def test_a_pipelines_filters_and_joins_come_from_the_mappings_it_loads(monkeypatch) -> None:
+    from gaia.services.pipelines import draft
+    from gaia.ui.model import AppModel
+
+    row = {"is_current": True, "status": "approved", "version": 1}
+    tables = {
+        "gaia_map_artifacts": [
+            {"project_id": "a", "target_object": "c.s.Cust"},
+            {"project_id": "b", "target_object": "c.s.other"},
+        ],
+        "gaia_map_filters": [
+            {**row, "filter_id": "f1", "project_id": "a"},
+            {**row, "filter_id": "f2", "project_id": "b"},
+            {**row, "filter_id": "f3", "project_id": "a", "status": "rejected"},
+        ],
+        "gaia_map_joins": [
+            {**row, "join_id": "j1", "project_id": "a", "join_type": "inner"},
+            {**row, "join_id": "j2", "project_id": "a", "join_type": "left"},
+        ],
+    }
+    store = SimpleNamespace(table_exists=lambda t: True, select=lambda t, where: tables[t])
+    spec = SimpleNamespace(datasets=[SimpleNamespace(target="c.s.cust"), SimpleNamespace(target=None)])
+    monkeypatch.setattr(draft, "load_spec", lambda g, pid: spec)
+    got = AppModel.pipeline_narrows.__wrapped__(SimpleNamespace(g=SimpleNamespace(store=store)), "p")
+    assert [r["item_id"] for r in got] == ["f1", "j1"]

@@ -933,6 +933,7 @@ WRITE_ACTIONS = frozenset(
 READ_ACTIONS = frozenset(
     {
         "failing_query",
+        "pipeline_narrows",
         "suggest_landing",
         "after_system",
         "grouping_sql",
@@ -2582,6 +2583,26 @@ class AppModel:
         if found:
             raise leftout.LookFirst(found, new)
         self.tried_clean = len(new)  # tried on today's rows, and none is left out
+
+    def pipeline_narrows(self, pid: str) -> list[Row]:
+        """The approved filters and joins that can leave rows out, of the mappings whose tables this pipeline
+        fills."""
+        from gaia.services.pipelines.draft import load_spec
+
+        s = self.g.store
+        fills = {str(x.target).lower() for x in load_spec(self.g, pid).datasets if x.target}
+        projects = {
+            str(a["project_id"])
+            for a in s.select("gaia_map_artifacts", {"is_current": True})
+            if str(a["target_object"]).lower() in fills
+        }
+        return [
+            {**r, "item_type": t, "item_id": str(r[ITEM_TYPES[t].id_col])}
+            for t in ("map_filter", "map_join")
+            if projects and s.table_exists(ITEM_TYPES[t].table)
+            for r in s.select(ITEM_TYPES[t].table, {"is_current": True})
+            if str(r.get("project_id")) in projects and r["status"] in DONE and leftout.takes_out(t, r)
+        ]
 
     def rows_left_out(self, item_type: str, item_id: str) -> list[leftout.Seen]:
         """The rows an approved item leaves out of today's data, to look at again (D-260)."""
