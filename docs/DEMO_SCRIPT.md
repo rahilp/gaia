@@ -562,8 +562,8 @@ producing a signed-off mapping document.
 *Two ERPs with precedence*
 4. **Project**: `customer_master`. Show the two **Source system** cards (`erp`, `erp2`) and the
    **Row filter** "Leave out test records" (25 of 800 rows).
-5. Open the **Precedence rule** for `customer_name` with **Review**: "82 of 300 keys found in several systems have
-   different customer_name values", for example *Ryan Martin* vs *RYAN MARTIN*. Strategy: **System of
+5. Open **Which system wins for customer_name** with **Review**: "82 of 300 keys found in several systems have
+   different customer_name values", and how many differ only in capitals or spaces. **How to choose**: **System of
    record first, others fill gaps**, `erp` then `erp2`. It waits for the business owner. Approve it as
    the owner. Show `region` (237 of 300 differ) and `email` (**First system that has a value**).
 

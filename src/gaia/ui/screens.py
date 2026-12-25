@@ -1085,7 +1085,7 @@ KIND_LABEL = {
     "kpi": "Certified KPI",
     "map_branch": "Source rows",
     "map_filter": "Row filter",
-    "map_precedence": "Which source wins",
+    "map_precedence": "Which system wins",
     "map_aggregation": "Roll-up",
     "ref_table": "Code list",
     "business_rule": "Business rule",
@@ -1406,7 +1406,7 @@ ITEM_LABELS = {
     "kpi_candidate": "KPI versions",
     "map_branch": "Source rows",
     "map_filter": "Row filter",
-    "map_precedence": "Which source wins",
+    "map_precedence": "Which system wins",
     "map_aggregation": "Roll-up",
     "ref_table": "Code list",
     "business_rule": "Business rule",
@@ -1459,7 +1459,7 @@ FIELD_LABELS = {
     "key_prefix": "Prefix for keys",
     "filter_sql": "Rows to keep (SQL condition)",
     "rule_id": "Business rule",
-    "strategy": "Which system wins",
+    "strategy": "How to choose",
     "system_order_json": "Order of systems",
     "recency_column": "Column that says which is newest",
 }
@@ -1472,6 +1472,7 @@ FIELD_CHOICES: dict[str, list[str]] = {
     "join_type": ["left", "inner"],  # what Gaia builds; "right" and "full" were written as inner until D-198
     "transform_type": list(get_args(TransformType)),
     "write_mode": ["view", "table", "merge"],
+    "strategy": ["system_of_record", "most_complete", "most_recent"],
 }
 
 # A choice in plain words, where its name alone doesn't say what it does.
@@ -1479,6 +1480,11 @@ CHOICE_WORDS: dict[str, dict[str, str]] = {
     "join_type": {
         "left": "Left: keep every row of the main table",
         "inner": "Inner: only rows that have a match",
+    },
+    "strategy": {
+        "system_of_record": "System of record first, others fill gaps",
+        "most_recent": "Most recently changed value",
+        "most_complete": "First system that has a value",
     },
 }
 FIELD_HELP: dict[str, str] = {
@@ -1658,6 +1664,8 @@ def _item_heading(item_type: str, row: dict[str, Any], asset: str | None) -> str
     if item_type == "table_key":
         what = "Primary key of" if row.get("kind") == "primary" else "Relationship from"
         return f"{what} {asset or row.get('asset_id') or ''}"
+    if item_type == "map_precedence":
+        return f"{kind} for {row.get('target_column')} in {asset or row.get('target_entity') or ''}"
     if item_type in ("table_meaning", "table_description"):
         return f"{kind} for {asset or row.get('asset_id') or ''}"
     return f"{kind}: {asset or ''}"
@@ -1673,7 +1681,7 @@ def _show_fields(fields: dict[str, Any]) -> None:
             continue
         label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
         if k in FIELD_CHOICES:
-            v = str(v).replace("_", " ").capitalize()
+            v = CHOICE_WORDS.get(k, {}).get(str(v)) or str(v).replace("_", " ").capitalize()
         elif k == "ingestion_path":
             v = INGEST_LABEL.get(str(v), str(v))
         if k.endswith("_json") and isinstance(v, str):
@@ -2297,7 +2305,7 @@ def _decide(
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
-            f'<div class="gaia-meta">{html.escape(str(who))} owns this'
+            f'<div class="gaia-meta">{html.escape(str(who))} {"owns" if "@" in str(who) else "own"} this'
             + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
             + ".</div>",
             unsafe_allow_html=True,
@@ -2698,11 +2706,7 @@ def _join_panel(m: Any, join_id: str, row: dict[str, Any], j: dict[str, Any]) ->
             _guard(m.revise_join, join_id, join_type=jt, join_filter_sql=flt)
 
 
-PRECEDENCE = {
-    "system_of_record": "System of record first, others fill gaps",
-    "most_recent": "Most recently changed value",
-    "most_complete": "First system that has a value",
-}
+PRECEDENCE = CHOICE_WORDS["strategy"]
 
 GLOSSARY_KIND = {"column": "Column meaning", "kpi": "KPI", "glossary": "Business term"}
 

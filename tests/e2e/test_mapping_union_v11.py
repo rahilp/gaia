@@ -107,6 +107,13 @@ def test_precedence_examples_are_masked(ug):
     t = g.engine.table_name(AssetRef.parse("gaia_demo.erp.cust"))
     raw = {str(v) for r in g.engine.sql(f"SELECT CUST_NO, CUST_NM FROM {t}") for v in r.values() if v}
     assert not [e for e in ex for v in raw if len(v) > 3 and v in e]
+    # nor a hidden name as "Aaaa Aaaaa": a person is told how many of them only look different (D-245)
+    name = next(
+        json.loads(r["evidence_json"])
+        for r in g.store.select("gaia_map_precedence", {"is_current": True})
+        if r["target_column"] == "customer_name"
+    )
+    assert "of them differ only in capitals or spaces" in name[1] and "Aaa" not in " ".join(name)
 
 
 def test_union_has_no_duplicate_keys_and_reconciles(ug):
