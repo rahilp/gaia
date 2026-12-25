@@ -13,7 +13,7 @@ from gaia.domain.enums import ActorType, Status
 from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.pipelines import bundle
+from gaia.services.pipelines import bundle, masks
 from gaia.services.pipelines.draft import load_spec
 from gaia.services.pipelines.release import (
     PROMOTERS,
@@ -218,6 +218,11 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     _, files = _ops(g).current_spec(ref)
     code = _code(files)
+    if masks.out_of_step(g, pid, code):
+        raise ReleaseError(
+            "This code isn't in step with the masks the security role approved. Restore the approved code, or "
+            "draft the pipeline again. To take a mask off, propose removing it in Governance."
+        )
     cur = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
     row = {
         **(cur or {}),

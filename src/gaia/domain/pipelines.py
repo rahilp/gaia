@@ -75,6 +75,9 @@ class Dataset(BaseModel):
     expectations: list[Expectation] = Field(default_factory=list)
     comment: str = ""
     columns: list[ColumnDef] = Field(default_factory=list)  # the full output schema, when declared
+    masks: dict[str, str] = Field(
+        default_factory=dict
+    )  # column -> mask function (catalog.schema.name), D-230
     properties: dict[str, str] = Field(default_factory=dict)
     path: str | None = None  # files: the volume folder
     format: str = "csv"
@@ -160,6 +163,9 @@ class PipelineSpec(BaseModel):
 
     def spec_hash(self) -> str:
         body = self.model_dump(mode="json", by_alias=True)
+        for d in body["datasets"]:
+            if not d["masks"]:  # a spec from before masks keeps its hash
+                del d["masks"]
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
 

@@ -756,6 +756,12 @@ and applying, nothing runs and the change comes back to the approver.
 
 Good to know:
 
+- A mask can also go on a table that one of Gaia's pipelines builds. One approval covers it in dev and production, and
+  the rows its checks set aside. Gaia puts the mask on straight away and writes it into the pipeline's code, so an
+  engineer approves and releases the new code. **Release it soon: until then, an update of the old code can take the
+  mask off.** To remove a mask, release the code without it; Gaia then finishes at its next daily check.
+- Gaia can't mask tables that take files as they arrive or tables that keep every version of a row. Limit who can
+  read those.
 - Copies of the data in other tables aren't covered by a mask or filter. Time travel, clones and Delta Sharing stop
   working on a masked or filtered table.
 - Gaia's own jobs keep seeing real values, so profiles, rules and loads stay right. You can turn that off.

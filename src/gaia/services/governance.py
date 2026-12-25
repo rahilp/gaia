@@ -28,6 +28,7 @@ from gaia.domain.sensitivity import name_category
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity
+from gaia.services.pipelines import masks as pipeline_masks
 from gaia.services.platform_writes import platform_write
 
 log = logging.getLogger(__name__)
@@ -104,13 +105,21 @@ def _job_principal(g: Gaia) -> str:
 
 # -- building a control -----------------------------------------------------------------------------------
 def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] | None = None) -> Control:
-    """``groups`` None: the groups in settings, followed when they change."""
+    """``groups`` None: the groups in settings, followed when they change. On a table one of Gaia's pipelines
+    builds, the mask is for that table wherever the pipeline puts it (D-230)."""
+    built = pipeline_masks.find(g, asset_id)
+    if built and built.is_copy(asset_id):
+        raise CantPropose(
+            f"This is a copy the pipeline keeps of {built.name}. Mask {built.name}, and this is masked with it."
+        )
+    home = {"id": built.pipeline_id, "table": built.name} if built else None
     params: dict[str, Any] = {
         "strategy": strategy,
         "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
         "groups_from": "settings" if groups is None else "chosen",
         "exempt": exempt_principals(g),
-        "function": gov.function_name(g.cfg.governance.policy_schema, "mask", asset_id, column),
+        "function": gov.function_name(g.cfg.governance.policy_schema, "mask", asset_id, column, home),
+        **({"pipeline": home} if home else {}),
     }
     return Control(kind="mask", asset_id=asset_id, column_name=column, params=params)
 
@@ -156,7 +165,12 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
     """Why ``c`` can't go on this table now, in words for the person; None when it can."""
     if st.table_type.upper() not in gov.TABLE_TYPES:
         kind = st.table_type.lower().replace("_", " ") or "object"
-        return f"This is a {kind}. Gaia only changes access on ordinary tables."
+        if st.table_type.upper() not in gov.PIPELINE_TYPES:
+            return f"This is a {kind}. Gaia only changes access on ordinary tables."
+        if c.kind != "mask":
+            return f"This is a {kind}, and a pipeline builds it. Gaia can only mask its columns."
+        if why := _built_problem(g, c, kind):
+            return why
     if c.kind in ("mask", "policy_tag") and not st.column(c.column_name):
         return f"The table has no column {c.column_name}."
     if c.kind == "mask":
@@ -184,6 +198,18 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
     if c.operation == "remove":
         return None if live is not None else "The column doesn't have this tag."
     return "The column already has this tag." if live == str(c.params.get("value") or "") else None
+
+
+def _built_problem(g: Gaia, c: Control, kind: str) -> str | None:
+    if c.operation == "remove":
+        return None
+    t = pipeline_masks.find(g, c.asset_id)
+    if t is None or not c.params.get("pipeline"):
+        return (
+            f"This is a {kind} that Gaia's pipelines don't build. Its own pipeline would take a mask off again, so "
+            "add the mask in that pipeline's code."
+        )
+    return pipeline_masks.problem(g, t)
 
 
 def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
@@ -248,6 +274,65 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
     return None
 
 
+# -- a pipeline's table, wherever it is ---------------------------------------------------------------------
+def placed(
+    g: Gaia, c: Control, known: dict[str, TableState] | None = None
+) -> tuple[Control, TableState, list[tuple[Control, TableState]]]:
+    """``c`` on its table as it is now, and on the other places it covers: for a table a pipeline builds, the same
+    table in the other environment and the copies the pipeline keeps. A place that isn't built yet is left out:
+    it gets the mask from the pipeline's code."""
+    home = c.params.get("pipeline")
+    if not home:
+        return c, read_state(g, c.asset_id, grants=c.kind == "grant"), []
+    t = pipeline_masks.get(g, home["id"], home["table"])
+    col = str(c.column_name).lower()
+    mains = [c.asset_id] + [a for a in (t.assets if t else []) if not _same(a, c.asset_id)]
+    copies = [a for a, only in (t.copies if t else {}).items() if not only or col in map(str.lower, only)]
+    found = dict(known or {})
+    # ``known``: the scan has read every place already, and what isn't in it isn't there
+    if known is None and (ask := [AssetRef.parse(a) for a in (*mains, *copies)]):
+        found |= ops(g).states(ask)[0]
+    here = [a for a in (*mains, *copies) if a.lower() in found and found[a.lower()].column(c.column_name)]
+    if not here or here[0] in copies:  # the table itself isn't there: say so as for any other
+        return c, read_state(g, c.asset_id), []
+    spots = [(c.model_copy(update={"asset_id": a}), found[a.lower()]) for a in here]
+    return *spots[0], spots[1:]
+
+
+def steps(
+    g: Gaia, c: Control, st: TableState, others: list[tuple[Control, TableState]]
+) -> list[tuple[Control, list[str]]]:
+    """The statements for each place. The function is made before the first mask and dropped after the last."""
+    first = (c, ops(g).statements(c, st))
+    rest = [(o, [s for s in ops(g).statements(o, s_) if s.startswith("ALTER")]) for o, s_ in others]
+    rest = [(o, s) for o, s in rest if s]
+    return [*rest, first] if c.operation == "remove" else [first, *rest]
+
+
+def _flat(todo: list[tuple[Control, list[str]]]) -> list[str]:
+    return [s for _, ss in todo for s in ss]
+
+
+def _before(c: Control, st: TableState, others: list[tuple[Control, TableState]]) -> dict[str, Any]:
+    out = gov.before(c, st)
+    if others:
+        out["also"] = {o.asset_id: gov.before(o, s) for o, s in others}
+    return out
+
+
+def _problem_anywhere(
+    g: Gaia, c: Control, st: TableState, others: list[tuple[Control, TableState]]
+) -> str | None:
+    if why := problem(g, c, st):
+        return why
+    for o, s in others:
+        if s.column_type(o.column_name).lower() != st.column_type(c.column_name).lower():
+            return f"{o.column_name} has another type in {o.asset_id}. Release the pipeline's current code there first."
+        if c.operation == "apply" and (why := _mask_problem(g, o, s)):
+            return f"{o.asset_id}: {why}"
+    return None
+
+
 def read_state(g: Gaia, asset_id: str, *, grants: bool = False) -> TableState:
     asset = AssetRef.parse(asset_id)
     states, errors = ops(g).states([asset])
@@ -275,6 +360,17 @@ def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
             warn.append(f"Gaia's jobs still see everything (they run as {', '.join(c.params['exempt'])}).")
         else:
             warn.append("Gaia's own jobs see the masked data too, so profiles and rules will change.")
+    if home := c.params.get("pipeline"):
+        warn.append(
+            "This covers the table in dev and production, and the rows its checks set aside."
+            if applying
+            else "This goes for dev and production, and for the rows its checks set aside."
+        )
+        warn.append(
+            f"The mask {'also goes into' if applying else 'comes off once it is out of'} the pipeline's code. "
+            f"Draft {home['id'].removeprefix('pl:')} again and release it"
+            + (": until then an update can take the mask off." if applying else " to finish this.")
+        )
     if c.kind == "mask" and applying:
         if str(c.column_name).lower() in _join_columns(g, c.asset_id):
             warn.append(
@@ -346,7 +442,9 @@ def _write(
     confidence: float,
     action: str,
     previous: Row | None,
+    others: list[tuple[Control, TableState]] | None = None,
 ) -> Row:
+    also = others or []
     new: Row = {
         "control_id": c.control_id(),
         "kind": c.kind,
@@ -357,8 +455,8 @@ def _write(
         "summary": gov.summary(c),
         "params_json": items.dumps(c.params),
         # st None: a request the job still has to check
-        "statements_json": items.dumps(ops(g).statements(c, st) if st else []),
-        "before_json": items.dumps(gov.before(c, st) if st else {}),
+        "statements_json": items.dumps(_flat(steps(g, c, st, also)) if st else []),
+        "before_json": items.dumps(_before(c, st, also) if st else {}),
         "impact_json": items.dumps(impact(g, c, st) if st else {}),
         "applied_json": None,
         "status": Status.PROPOSED.value,
@@ -400,16 +498,18 @@ def propose(g: Gaia, c: Control, actor: Actor, *, reason: str) -> Row:
         (r for r in g.store.select("gaia_assets", {"in_scope": True}) if _same(r["asset_id"], c.asset_id)),
         None,
     )
-    if row is None:
+    if row is None and not c.params.get("pipeline"):
         raise CantPropose(f"{c.asset_id} isn't one of the tables Gaia looks after.")
-    c = c.model_copy(update={"asset_id": row["asset_id"]})
+    if row is not None:
+        c = c.model_copy(update={"asset_id": row["asset_id"]})
     current = items.get_current(g.store, ITEM, c.control_id())
     if current and current["status"] == Status.APPROVED.value:
         raise CantPropose("A change here is approved and about to be applied. Try again when it's done.")
-    st = None
+    st: TableState | None = None
+    others: list[tuple[Control, TableState]] = []
     if not deferred(g):
-        st = read_state(g, c.asset_id, grants=c.kind == "grant")
-        if why := problem(g, c, st):
+        c, st, others = placed(g, c)
+        if why := _problem_anywhere(g, c, st, others):
             raise CantPropose(why)
     return _write(
         g,
@@ -423,6 +523,7 @@ def propose(g: Gaia, c: Control, actor: Actor, *, reason: str) -> Row:
         confidence=1.0,
         action="propose",
         previous=current,
+        others=others,
     )
 
 
@@ -440,8 +541,8 @@ def check_requests(g: Gaia, stats: ApplyStats) -> None:
             c = control_of(row)
             if c.kind in ("mask", "row_filter") and c.operation == "apply":
                 c = c.model_copy(update={"params": {**c.params, "exempt": exempt_principals(g)}})
-            st = read_state(g, c.asset_id, grants=c.kind == "grant")
-            if why := problem(g, c, st):
+            c, st, others = placed(g, c)
+            if why := _problem_anywhere(g, c, st, others):
                 _turn_down(g, row, why, f"Gaia couldn't propose this. {why}")
                 stats.turned_down += 1
                 continue
@@ -457,6 +558,7 @@ def check_requests(g: Gaia, stats: ApplyStats) -> None:
                 confidence=float(row.get("confidence") or 0),
                 action="check",
                 previous=row,
+                others=others,
             )
             stats.checked += 1
         except Exception as e:
@@ -575,16 +677,32 @@ MAX_INHERITED = 200
 
 
 def scan(g: Gaia, *, run_id: str | None = None) -> ScanStats:
+    with pipeline_masks.remembered(g) as built:
+        return _scan(g, built)
+
+
+def _scan(g: Gaia, built: list[pipeline_masks.Table]) -> ScanStats:
     stats = ScanStats()
     asked = ApplyStats()
     check_requests(g, asked)
+    # approved removals that waited for a pipeline's new code
+    left = g.store.select(
+        TABLE, {"is_current": True, "status": Status.APPROVED.value, "kind": "mask", "operation": "remove"}
+    )
+    _run(g, [r for r in left if control_of(r).params.get("pipeline")], asked)
     stats.errors += asked.errors
     assets = [
         AssetRef.parse(r["asset_id"])
         for r in g.store.select("gaia_assets", {"in_scope": True}, order_by="asset_id")
     ]
-    states, errors = ops(g).states(assets)
-    stats.errors += [f"{a}: {e}" for a, e in sorted(errors.items())]
+    listed = {a.asset_id.lower() for a in assets}
+    # tables Gaia's own pipelines build count even when nobody put their schema in scope
+    ours = [AssetRef.parse(a) for t in built for a in t.assets if a.lower() not in listed]
+    kept = [AssetRef.parse(a) for t in built for a in t.copies if a.lower() not in listed]
+    states, errors = ops(g).states([*assets, *ours, *kept])
+    unbuilt = {a.asset_id.lower() for a in (*ours, *kept)}  # drafted, or not released there yet
+    stats.errors += [f"{a}: {e}" for a, e in sorted(errors.items()) if a not in unbuilt]
+    assets += ours
     stats.drifted = check_drift(g, states, stats)
     current = {str(r["control_id"]): r for r in g.store.select(TABLE, {"is_current": True})}
     rejected: dict[str, set[str]] = defaultdict(set)
@@ -598,7 +716,7 @@ def scan(g: Gaia, *, run_id: str | None = None) -> ScanStats:
             continue
         stats.tables += 1
         try:
-            _scan_table(g, st, sens, current, rejected, stats)
+            _scan_table(g, st, sens, current, rejected, stats, states, pipeline_masks.find(g, st.asset_id))
         except Exception as e:
             log.warning("governance scan failed for %s: %s", a.asset_id, scrub_error(e))
             stats.errors.append(f"{a.asset_id}: {scrub_error(e)}")
@@ -616,8 +734,13 @@ def _scan_table(
     current: dict[str, Row],
     rejected: dict[str, set[str]],
     stats: ScanStats,
+    states: dict[str, TableState],
+    built: pipeline_masks.Table | None = None,
 ) -> None:
     cfg = g.cfg.governance
+    if built and built.is_copy(st.asset_id):  # masked with the table it is a copy of
+        return
+    from_sources = pipeline_masks.from_sources(g, built) if built else {}
 
     def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
         row = current.get(c.control_id())
@@ -634,13 +757,14 @@ def _scan_table(
                 return  # people took it off on purpose
         if c.fingerprint() in rejected.get(c.control_id(), ()):
             return
-        if blocked := problem(g, c, st):
+        c, at, others = placed(g, c, states) if c.params.get("pipeline") else (c, st, [])
+        if blocked := _problem_anywhere(g, c, at, others):
             _skip(stats, blocked)
             return
-        _write(
+        current[c.control_id()] = _write(
             g,
             c,
-            st,
+            at,
             actor=SCANNER,
             actor_type=ActorType.SERVICE,
             proposed_by=SCANNER,
@@ -649,6 +773,7 @@ def _scan_table(
             confidence=confidence,
             action="propose",
             previous=row,
+            others=others,
         )
         stats.proposed += 1
 
@@ -657,6 +782,11 @@ def _scan_table(
     for name, dtype in st.columns.items():
         tags = st.tags.get(name.lower(), {})
         v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
+        source = from_sources.get(name.lower())
+        if source is not None and (not v.sensitive or v.unchecked):
+            v = source
+        else:
+            source = None
         if (
             not v.sensitive or v.unchecked
         ):  # "can't tell" hides values in Gaia; it's no reason to mask a table
@@ -682,6 +812,8 @@ def _scan_table(
             for r in v.reasons
         )
         evidence = list(dict.fromkeys(_reason(r) for r in v.reasons))
+        if source is not None:
+            evidence = ["It is made from a column that holds personal data", *evidence]
         why = (
             f"{name} {'holds' if sure else 'may hold'} {kind}, and everyone who can read the table sees them."
         )
@@ -751,7 +883,9 @@ def _reason(r: str) -> str:
 
 def _follow_settings(g: Gaia, st: TableState, column: str, current: dict[str, Row], draft: Any) -> None:
     """GAIA's own mask whose groups come from settings: propose the update when settings changed."""
-    probe = Control(kind="mask", asset_id=st.asset_id, column_name=column)
+    built = pipeline_masks.find(g, st.asset_id) if st.table_type.upper() in gov.PIPELINE_TYPES else None
+    home = {"pipeline": {"id": built.pipeline_id, "table": built.name}} if built else {}
+    probe = Control(kind="mask", asset_id=st.asset_id, column_name=column, params=home)
     row = current.get(probe.control_id())
     if row is None or row["status"] != Status.PUBLISHED.value or row["operation"] != "apply":
         return
@@ -807,6 +941,13 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
         if c.operation == "remove" and c.kind != "grant":
             continue
         st = states.get(c.asset_id.lower())
+        others: list[tuple[Control, TableState]] = []
+        if c.params.get("pipeline"):
+            try:
+                c, st, others = placed(g, c, states)
+            except Exception as e:
+                stats.errors.append(f"{c.asset_id}: {scrub_error(e)}")
+                continue
         if st is None:
             continue  # out of scope, or unreadable (in errors): never reported as changed
         try:
@@ -816,11 +957,11 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
             stats.errors.append(f"{c.asset_id}: couldn't read who has access: {scrub_error(e)}")
             continue
         applied = items.loads(row.get("applied_json"), {}) or {}
-        if gov.satisfied(c, st, applied.get("body")):
+        if gov.satisfied(c, st, applied.get("body")) and all(gov.satisfied(o, s) for o, s in others):
             if row["status"] == Status.DRIFTED.value:  # someone put it back
                 _keep(g, row)
             continue
-        live = gov.before(c, st)
+        live = _before(c, st, others)
         if row["status"] == Status.PUBLISHED.value:
             g.store.insert(
                 "gaia_drift_events",
@@ -845,7 +986,7 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
             )
             items.set_status(g.store, ITEM, row, Status.DRIFTED, actor=SCANNER, actor_type=ActorType.SERVICE)
             out.append(f"{c.asset_id}: {gov.title(c)}")
-        if blocked := problem(g, c, st):
+        if blocked := _problem_anywhere(g, c, st, others):
             _skip(stats, blocked)
             items.set_fields(
                 g.store, ITEM, row, {"publish_error": blocked}, actor=SCANNER, action="publish_error"
@@ -858,11 +999,17 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
             actor=SCANNER,
             actor_type=ActorType.SERVICE,
             proposed_by=DRIFT,
-            rationale="Someone changed this outside Gaia. Approve to put it back, reject to accept the change.",
+            rationale=(
+                "The mask is gone from a table the pipeline builds: an update of code without the mask took it off, or "
+                "someone did. Approve to put it back, and release the pipeline's new code so that it stays."
+                if c.params.get("pipeline")
+                else "Someone changed this outside Gaia. Approve to put it back, reject to accept the change."
+            ),
             evidence=[f"Approved: {gov.summary(c)}", f"The table now: {items.dumps(live)}"],
             confidence=1.0,
             action="drift_proposal",
             previous=row,
+            others=others,
         )
     return out
 
@@ -888,6 +1035,7 @@ class ApplyStats:
     checked: int = 0  # requests from the app that now have their statements
     turned_down: int = 0
     applied: int = 0
+    waiting: int = 0  # masks to take off once the pipeline's code no longer has them
     back_to_review: int = 0
     failed: int = 0
     errors: list[str] = field(default_factory=list)
@@ -902,9 +1050,17 @@ def apply_approved(g: Gaia, control_ids: Iterable[str] | None = None) -> ApplySt
     rows = g.store.select(
         TABLE, {"is_current": True, "status": Status.APPROVED.value}, order_by="reviewed_at"
     )
+    todo = []
     for row in rows:
-        if only is not None and str(row["control_id"]) not in only:
-            continue
+        if only is None or str(row["control_id"]) in only:
+            todo.append(row)
+    _run(g, todo, stats)
+    return stats
+
+
+def _run(g: Gaia, rows: list[Row], stats: ApplyStats) -> None:
+    rewrite: set[str] = set()
+    for row in rows:
         try:
             _apply(g, row, stats)
         except Exception as e:
@@ -914,26 +1070,54 @@ def apply_approved(g: Gaia, control_ids: Iterable[str] | None = None) -> ApplySt
             items.set_fields(
                 g.store, ITEM, row, {"publish_error": msg}, actor=APPLIER, action="publish_error"
             )
-    return stats
+        if home := control_of(row).params.get("pipeline"):
+            rewrite.add(str(home["id"]))
+    for pid in sorted(rewrite):
+        _rewrite_code(g, pid)
+
+
+def _rewrite_code(g: Gaia, pid: str) -> None:
+    """Draft the pipeline again when its code lacks a mask or still has one. An engineer approves the code."""
+    from gaia.services.pipelines import draft
+
+    try:
+        if not draft.out_of_step(g, pid):
+            return
+        projects = [str(p) for p in draft.load_spec(g, pid).project_ids]
+        names = [
+            str(r["name"]) for r in g.store.select("gaia_map_projects") if str(r["project_id"]) in projects
+        ]
+        draft.draft(g, sorted(set(names)))
+    except Exception as e:  # the mask stands, and the release says what is missing
+        log.warning("couldn't draft %s again: %s", pid, scrub_error(e))
 
 
 def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
     if not row.get("reviewer") or _same(row["reviewer"], proposer(row)):
         raise PermissionError("It wasn't approved by a second person, so Gaia won't run it.")
     c = control_of(row)
-    st = read_state(g, c.asset_id, grants=c.kind == "grant")
+    c, st, others = placed(g, c)
     approved = items.loads(row["statements_json"], [])
-    seen, live = items.loads(row["before_json"], {}), items.loads(items.dumps(gov.before(c, st)), {})
+    seen, live = items.loads(row["before_json"], {}), items.loads(items.dumps(_before(c, st, others)), {})
     retry = bool(row.get("publish_error"))
-    # A run that stopped half way may have done it already: nothing is left but recording it.
-    if retry and _done_already(g, c, st):
-        _published(g, row, c, st, stats)
-        return
     # The statements are built again from the reviewed settings, never taken from the stored text alone.
-    now = ops(g).statements(c, st)
-    blocked = problem(g, c, st)
-    if seen != live or now != approved or blocked:
-        _back_to_review(g, row, c, st, blocked, stats)
+    todo = steps(g, c, st, others)
+    now = _flat(todo)
+    if c.params.get("pipeline") and c.operation == "remove":
+        if _wait_for_code(g, row, c, stats):
+            return
+        # The new code may have taken the mask off by itself: what is left to run was approved.
+        blocked = None
+        changed = not set(now) <= set(approved)
+    else:
+        # A run that stopped half way may have done it already: nothing is left but recording it.
+        if retry and _done_already(g, c, st) and all(gov.satisfied(o, s) for o, s in others):
+            _published(g, row, c, st, stats)
+            return
+        blocked = _problem_anywhere(g, c, st, others)
+        changed = seen != live or now != approved
+    if changed or blocked:
+        _back_to_review(g, row, c, st, blocked, stats, others)
         return
     with platform_write(
         g.store,
@@ -943,15 +1127,32 @@ def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
         op=f"governance_{c.kind}",
         target={"object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}", "kind": c.kind},
         before=live,
-        intended={"operation": c.operation, "statements": approved},
+        intended={"operation": c.operation, "statements": now},
         approval_ref=f"{ITEM}:{row['control_id']}:v{row['version']} by {row['reviewer']}",
     ) as w:
-        ops(g).apply(c, approved)
-        after = read_state(g, c.asset_id, grants=c.kind == "grant")
-        if not gov.satisfied(c, after):
+        for where, sql in todo:
+            ops(g).apply(where, sql)
+        c, after, rest = placed(g, c)
+        if not all(gov.satisfied(o, s) for o, s in [(c, after), *rest]):
             raise RuntimeError("Databricks accepted the change, but the table doesn't show it yet.")
-        w.note(result=gov.before(c, after))
+        w.note(result=_before(c, after, rest))
     _published(g, row, c, after, stats)
+
+
+def _wait_for_code(g: Gaia, row: Row, c: Control, stats: ApplyStats) -> bool:
+    """A pipeline whose code still has the mask would put it back, and would fail once the function is gone. So
+    the function goes last, after the new code is deployed everywhere."""
+    where = pipeline_masks.still_deployed(g, c.params["pipeline"]["id"], c.function)
+    if not where:
+        return False
+    stats.waiting += 1
+    msg = (
+        f"Approved. Waiting for the pipeline's new code, without this mask, in {' and '.join(where)}. Draft and "
+        "release the pipeline; Gaia finishes this at its next daily check."
+    )
+    if row.get("publish_error") != msg:
+        items.set_fields(g.store, ITEM, row, {"publish_error": msg}, actor=APPLIER, action="waiting_for_code")
+    return True
 
 
 def _done_already(g: Gaia, c: Control, st: TableState) -> bool:
@@ -1006,7 +1207,13 @@ def _published(g: Gaia, row: Row, c: Control, st: TableState, stats: ApplyStats)
 
 
 def _back_to_review(
-    g: Gaia, row: Row, c: Control, st: TableState, blocked: str | None, stats: ApplyStats
+    g: Gaia,
+    row: Row,
+    c: Control,
+    st: TableState,
+    blocked: str | None,
+    stats: ApplyStats,
+    others: list[tuple[Control, TableState]] | None = None,
 ) -> None:
     """The table isn't as the approver saw it: nothing runs, and the approver decides on it again."""
     stats.back_to_review += 1
@@ -1028,6 +1235,7 @@ def _back_to_review(
         confidence=float(row.get("confidence") or 0),
         action="back_to_review",
         previous=row,
+        others=others,
     )
 
 

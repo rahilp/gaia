@@ -575,7 +575,7 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
         if art and d["out_of_step"]:
             strip(
                 "outofstep",
-                "A check was changed, so this code is out of date. Gaia is writing it again, and you approve the new "
+                "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you approve the new "
                 "version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
             )
     left, right = st.columns([2, 1], gap="medium")

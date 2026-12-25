@@ -29,7 +29,7 @@ from gaia.services.mapping.codegen import Plan, artifact_id, build_plan, inputs_
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
 from gaia.services.ownership import domain_for
-from gaia.services.pipelines import change, governance, ingest, render
+from gaia.services.pipelines import change, governance, ingest, masks, render
 from gaia.services.profiling import _q
 from gaia.services.quality import corrected_use
 
@@ -623,6 +623,7 @@ def save(
     cur = items.get_current(g.store, "pipeline", pid)
     version = int(cur["version"]) + 1 if cur else 1
     carry_actions(g, spec)
+    masks.write_into(g, spec)
     if cur is not None and cur["status"] in APPROVED:  # the schedule a person agreed to, not the default
         spec.schedule, spec.timezone = cur["schedule"] or spec.schedule, cur["timezone"] or spec.timezone
     files = render.files(spec, header(spec, version), g.cfg.pipelines.quarantine_retention_days)
@@ -818,7 +819,10 @@ def carry_actions(g: Gaia, spec: PipelineSpec) -> None:
 
 
 def out_of_step(g: Gaia, pid: str) -> bool:
-    """Whether a check was decided differently from what the code does, so the code has to be written again."""
+    """Whether a check or a mask was decided differently from what the code does, so it has to be written again."""
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    if art and masks.out_of_step(g, pid, items.loads(art["files_json"], {})):
+        return True
     in_code = {
         f"{pid}:{d.name}:{e.name}": e.action for d in load_spec(g, pid).datasets for e in d.expectations
     }
