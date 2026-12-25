@@ -1849,7 +1849,7 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         type="primary",
         disabled=not changed,
         needs=name and why.strip(),
-        say="Say who, and why.",
+        say=need.WHY if name else "Pick a person or group, and say why.",
     ) and ui._try(m.set_roles, name, want, why):
         _saved(f"Saved the roles of {name}.", "per_", "people_")
 
