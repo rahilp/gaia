@@ -4104,14 +4104,14 @@ def _review_list(
                     help=problem,
                 ) and _guard(m.approve, t, iid):
                     _recheck_due(t)
-                    _remember(key, "Approved.", [(t, str(iid), int(r["version"]))])
+                    _remember(key, f"Approved: {r.get('title') or iid}.", [(t, str(iid), int(r["version"]))])
                     st.rerun()
                 with act.popover("Reject"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
                     if need.button("Reject", key=f"{key}_no_{iid}", needs=reason) and _guard(
                         m.reject, t, iid, reason
                     ):
-                        _remember_rejected(key, r)
+                        _remember_rejected(key, r, f"Rejected: {r.get('title') or iid}.")
                         st.rerun()
                 if act.button("Details", key=f"{key}_open_{iid}", type="tertiary"):
                     _open_item(t, iid)
@@ -4976,7 +4976,7 @@ def governance_screen() -> None:
     m = _model()
     head = _header(
         "Governance",
-        "Control who can see sensitive data. Gaia suggests changes, and your security team approves them.",
+        "Control who can see sensitive data. Gaia suggests changes, and nothing changes until someone approves them.",
     )
     _from_goal("Governance", "governance")
     gov = m.governance()

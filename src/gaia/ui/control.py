@@ -69,11 +69,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 placeholder="A person or a Databricks group",
             )
             a.markdown(
-                '<div class="gaia-meta">They get every proposal in Review changes. Nobody approves their own. '
+                '<div class="gaia-meta">They get every proposal in Review changes. '
                 + (
-                    "An admin can approve them too, and that is marked in the audit log.</div>"
+                    "Admins can approve them too. Only an admin can approve a change they proposed themselves, and "
+                    "the audit log marks it.</div>"
                     if m.alone()
-                    else "You can't add yourself or a group you're in: another admin does that.</div>"
+                    else "Nobody approves their own. You can't add yourself or a group you're in: another admin does that.</div>"
                 ),
                 unsafe_allow_html=True,
             )

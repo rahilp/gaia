@@ -189,9 +189,15 @@ def _form(m) -> None:  # type: ignore[no-untyped-def]
     st.text(f"kept: {place} / {m.said_place(place, ['acme.ops.trucks'])}")
 
 
-def test_the_form_lets_people_choose_and_names_what_stays_behind(g: Any) -> None:
+def test_the_form_lets_people_choose_and_names_what_stays_behind(
+    g: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from streamlit.testing.v1 import AppTest
 
+    from gaia.ui import screens
+
+    # the list is cached for the whole process, so another test's schemas could show here
+    monkeypatch.setattr(screens, "_option_list", lambda kind, arg="": ["acme.curated", "acme.gold"])
     pid = _project(g)
     _built(g, pid, "acme.curated.daily")
     m = AppModel(g, N(name="a", groups=[]))  # type: ignore[arg-type]
