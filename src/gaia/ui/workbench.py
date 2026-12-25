@@ -15,13 +15,14 @@ from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
-from gaia.ui import asks, desk, need, questions
+from gaia.ui import asks, desk, job_status, need, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
 MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
 PAGE = 8
 PERSONAL = {"yes": "Personal data.", "likely": "Likely personal data.", "possible": "May be personal data."}
+PERSONAL_CHIP = {"yes": "Personal data", "likely": "Likely personal", "possible": "Maybe personal"}
 e = html.escape
 
 
@@ -91,9 +92,7 @@ def _personal(r: dict[str, Any]) -> str:
     pii = str(r.get("pii") or "none")
     if pii in ("", "none"):
         return ""
-    return (
-        f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(ui.PII_LABEL.get(pii, pii))}</span>'
-    )
+    return f'<span class="gaia-chip {"mid" if pii != "possible" else ""}">{e(PERSONAL_CHIP.get(pii, pii))}</span>'
 
 
 PERSONAL_ANSWER = {"Personal": "likely", "Not personal": "none"}
@@ -137,7 +136,7 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
         ui._undo_strip(m, key)
         if asks:
             questions.panel(m, [], key, in_focus)
-        ui._nothing_waiting(in_focus)
+        ui._nothing_waiting(m, in_focus)
         return
     tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
     rows, closer = ui._sure_banner(m, rows, key, in_focus, within=_within(rows, key, tables))
@@ -528,6 +527,17 @@ def _table_name(asset: Any) -> str:
 def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     """One project's joins, drawn with what they do to the rows, and its target table (D-176)."""
     w = m.mapping_workbench(pid)
+    if job_status.state(m, "gaia-map-propose", {"project": pid}).busy:
+        # one system's columns are drafted before the next one's, and their keys last: approved now, half a table
+        # looks whole and its keys keep a form that the finished draft changes (D-240)
+        job_status.watch(m, {"gaia-map-propose": {"project": pid}})
+        st.info(
+            "Gaia is still working out these mappings. They show up here together when they're ready. "
+            "You can leave this page.",
+            icon=":material/hourglass_top:",
+        )
+        if not any(x["status"] in ("approved", "published") for x in w["mappings"]):
+            return
     sources = set(_loads(m.project(pid).get("sources_json")))
     rows, in_focus = ui._waiting_rows(m, ["mapping", "map_join", *OTHER_MAPPING], key)
     mine = [
@@ -799,6 +809,8 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
 def _how(x: dict[str, Any], main: str) -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
     refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
+    if t == "unmapped" and x.get("status") in ("approved", "published"):
+        return "Stays empty"
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
     if t == "constant" and expr:
@@ -891,22 +903,29 @@ def _target_row(
         )
         act = st.container(
             horizontal=True,
-            width=178,
+            width=200,
             horizontal_alignment="right",
             key=f"small_{key}_{mid or t['target_column']}",
         )
         if not mid:
             return
-        may = waiting and x.get("transform_type") != "unmapped" and not m.read_only()
+        # nothing fills it: agreed for a column that may be blank, and a question for one that may not
+        blank = x.get("transform_type") == "unmapped"
+        needed = t.get("required") or t.get("is_business_key")
+        may = waiting and not (blank and needed) and not m.read_only()
         may = may and m.review.may(m.actor, x, "mapping", "approve")
         if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)
         if (
             may
-            and act.button("Approve", key=f"{key}_ok_{mid}")
+            and act.button("Leave it empty" if blank else "Approve", key=f"{key}_ok_{mid}")
             and ui._guard(m.approve, "mapping", mid) is not None
         ):
-            ui._remember(key, f"{t['target_column']} approved.", [("mapping", mid, int(x["version"]))])
+            ui._remember(
+                key,
+                f"{t['target_column']} {'stays empty' if blank else 'approved'}.",
+                [("mapping", mid, int(x["version"]))],
+            )
             _again("mapping")
 
 
@@ -921,7 +940,7 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
     if not rows:
         if said:
             _said(said, key)
-        ui._nothing_waiting(in_focus)
+        ui._nothing_waiting(m, in_focus)
         return
     ss = st.session_state
     ids = [str(r["item_id"]) for r in rows]

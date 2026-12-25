@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from gaia.adapters.base import Row, StateStore
+from gaia.adapters.base import ById, Row, StateStore
 from gaia.domain import ai_lineage, audit_context, evidence
 from gaia.domain.enums import ActorType, Module, Status
 from gaia.domain.review import Approval, check_transition
@@ -473,6 +473,11 @@ def _audit_row(
     return evidence.stamp(store, "gaia_audit_log", row)
 
 
+def audit_rows(store: StateStore, events: list[dict[str, Any]]) -> list[Row]:
+    """Audit rows ready to insert together, each with what ``audit`` takes."""
+    return [_audit_row(store, **e) for e in events]
+
+
 # The note on a draft whose approval was taken back; publishing withdraws what that approval had written (D-177)
 UNDONE = "Approval undone, back for review"
 
@@ -665,18 +670,33 @@ def set_status_many(
     status: Status,
     *,
     actor: str,
+    actor_type: ActorType = ActorType.USER,
     extra: Row | None = None,
+    each: dict[str, Row] | None = None,
 ) -> list[Row]:
     """``set_status`` for many items that change the same way, in a handful of statements instead of three per
     item: on a SQL warehouse each one takes about a second, so approving 150 items took a quarter of an hour
-    (D-227). The audit log says the same as for one at a time: an ``attempt`` and a ``done`` row per item."""
+    (D-227). The audit log says the same as for one at a time: an ``attempt`` and a ``done`` row per item.
+    ``each``: fields that differ per item, by its id; every item has the same ones."""
+    t = ITEM_TYPES[item_type]
+    own = {str(r[t.id_col]): (each or {}).get(str(r[t.id_col]), {}) for r, _ in changes}
     if transactional(store):
         return [
-            set_status(store, item_type, r, status, actor=actor, extra=extra, approval=a) for r, a in changes
+            set_status(
+                store,
+                item_type,
+                r,
+                status,
+                actor=actor,
+                actor_type=actor_type,
+                extra={**(extra or {}), **own[str(r[t.id_col])]},
+                approval=a,
+            )
+            for r, a in changes
         ]
-    t = ITEM_TYPES[item_type]
     values: Row = {"status": status.value, **(extra or {})}
-    keys = ("status", "version", *values.keys())
+    differ = list(dict.fromkeys(k for x in own.values() for k in x))
+    keys = ("status", "version", *values.keys(), *differ)
     for r, _ in changes:
         check_transition(r["status"], status)
 
@@ -685,7 +705,7 @@ def set_status_many(
             _audit_row(
                 store,
                 actor=actor,
-                actor_type=ActorType.USER,
+                actor_type=actor_type,
                 entity_type=item_type,
                 entity_id=str(r[t.id_col]),
                 action=f"status:{status.value}",
@@ -700,14 +720,17 @@ def set_status_many(
     groups: dict[tuple[int, str], list[Any]] = {}
     for r, _ in changes:
         groups.setdefault((int(r["version"]), str(r["status"])), []).append(r[t.id_col])
-    done = [{**r, **values} for r, _ in changes]
+    done = [{**r, **values, **own[str(r[t.id_col])]} for r, _ in changes]
     attempts = log_rows("attempt", lambda i, r: {k: done[i][k] for k in keys if k in done[i]})
     store.insert("gaia_audit_log", attempts)
     mine = {k: v for k, v in values.items() if k in _MINE and v is not None}
     sure = True
     try:
         for (version, was), ids in groups.items():  # only from the status that was read, as set_status does
-            n = store.update(t.table, values, {t.id_col: ids, "version": version, "status": was})
+            per_item = {k: ById(t.id_col, {i: own[str(i)].get(k) for i in ids}) for k in differ}
+            n = store.update(
+                t.table, {**values, **per_item}, {t.id_col: ids, "version": version, "status": was}
+            )
             sure = sure and n == len(ids)
     except Exception as e:
         said = scrub_error(e, 500)
@@ -715,7 +738,7 @@ def set_status_many(
             for r, _ in changes:
                 store.update(
                     t.table,
-                    {k: r.get(k) for k in values},
+                    {k: r.get(k) for k in (*values, *differ)},
                     {t.id_col: r[t.id_col], "version": r["version"], **mine},
                 )
         except Exception as ue:  # the failed rows still record the attempts

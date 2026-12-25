@@ -30,6 +30,7 @@ from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
 from gaia.services.mapping.joins import colref, current_joins
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
+from gaia.services.mapping.matched import branch_list
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
 from gaia.services.mapping.reads import as_sql
@@ -257,9 +258,12 @@ def branch_plan(
             or not m["transform_expr"]
         ):
             exprs[c.name] = f"CAST(NULL AS {sql_type(c.type)})"
-            warnings.append(
-                f"{c.name} is not mapped yet ({m['status'] if m else 'no proposal'}); written as NULL"
-            )
+            if not (
+                union and m is not None and m["status"] == Status.SUPERSEDED.value
+            ):  # another system fills it
+                warnings.append(
+                    f"{c.name} is not mapped yet ({m['status'] if m else 'no proposal'}); written as NULL"
+                )
             continue
         try:
             expr = expand_rules(g, project, str(m["transform_expr"]), "mapping", str(m["mapping_id"]))
@@ -280,6 +284,7 @@ def branch_plan(
         if c.business_key and driving is None:
             refs = items.loads(m["source_refs_json"], [])
             driving = mapped_asset(refs[0]) if refs else None
+    driving = branch_list(g, project) or driving  # the key is in the match table, the rows are in the list
     if driving is None:  # no business key: the source most columns come from
         counts: dict[str, int] = {}
         for m in maps.values():

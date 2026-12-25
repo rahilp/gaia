@@ -85,6 +85,18 @@ def plain_error(e: BaseException | str | None) -> str:
     return scrub_error(" ".join(dict.fromkeys(out)))
 
 
+_RAISED = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception): ", re.M)
+
+
+def error_of_trace(trace: str) -> str:
+    """What went wrong, for people, from the traceback a failed run keeps: the last error's own words. Its last
+    line alone can be Spark's advice instead ("To tolerate the error on drop use ...")."""
+    raised = list(_RAISED.finditer(trace))
+    if raised:
+        return plain_error(trace[raised[-1].end() :])
+    return plain_error("".join(trace.strip().splitlines()[-1:]))
+
+
 _CODE_LITERAL = re.compile(r"'(?:[^'\\\n]|\\.|'')*'|\"(?:[^\"\\\n]|\\.)*\"")
 
 

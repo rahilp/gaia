@@ -227,7 +227,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         ss.update(kept)
         ss["np_grid"] += 1
     # before the fields are drawn: a drawn field can't be filled in
-    desk.show(m, "draft_target", _take_draft)
+    desk.take(m, "draft_target", _take_draft)
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_np_need"):
         title("The table you need")
@@ -268,6 +268,18 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             if opts
             else "Gaia hasn't found any tables yet. Run Meanings, Find and describe first."
         )
+        if (found := m.matches_of(sources)) is not None and found[1] in opts:
+            what, table_ = found
+            text(
+                f"Match records already knows which <b>{e(what)}</b> in these tables are the same. "
+                "Without it, one that is in two tables gets two rows."
+            )
+            st.button(
+                "Use the matches",
+                key="np_matched",
+                icon=":material/join_inner:",
+                on_click=lambda: ss.update(np_sources=[*sources, table_]),
+            )
         lists = [x for a in sources for x in m.lists_in(a)]
         if ss.get("np_list") and ss["np_list"] not in lists:
             lists.append(ss["np_list"])
@@ -352,7 +364,12 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 ),
             )
         with st.container(key="pad_small_np_issues"):
-            if not named:  # nothing wrong yet: they haven't started on the columns
+            desk.show(
+                m, "draft_target", taken=True
+            )  # under the button, not at the top, which is out of sight from here
+            if desk.going(m, "draft_target"):
+                pass
+            elif not named:  # nothing wrong yet: they haven't started on the columns
                 meta(
                     "Type the columns in the table above, or let AI draft them from your source tables."
                     if sources
@@ -492,7 +509,8 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
             st.rerun()
         word, cls = PROPOSE_STATE.get(state["state"], ("", ""))
         row.markdown(
-            f'<div class="gaia-meta">Last run: {chip(word, cls)} {e(ui._near(state.get("requested_at")))}</div>'
+            f'<div class="gaia-meta">{"" if live else "Last run: "}{chip(word, cls)} {"started " if live else ""}'
+            f"{e(ui._near(state.get('requested_at')))}</div>"
             if word
             else "",
             unsafe_allow_html=True,
@@ -1285,7 +1303,7 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
         ss["nkpi_dims"], ss["nkpi_open"] = draft["dimensions"], table_
 
-    desk.show(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
+    desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
     asset = st.selectbox(
         "Table",
@@ -1313,6 +1331,7 @@ def _new_kpi(m: AppModel) -> None:
     ):
         says = "Writing the formula and trying it on the table…"
         desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words)))
+    desk.show(m, "draft_kpi", taken=True)
     if not opened:
         if need.button(
             "Write the formula",

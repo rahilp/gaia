@@ -82,6 +82,8 @@ resources:
         - { name: correlation_id, default: "" }
       tasks:
         - task_key: teardown
+          max_retries: 0
+          disable_auto_optimization: true  # serverless retries a failed task otherwise (D-235)
           python_wheel_task:
             package_name: gaia
             entry_point: gaia_teardown

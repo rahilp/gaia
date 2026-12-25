@@ -42,6 +42,8 @@ resources:
         - { name: confirm, default: "" }       # empty = the job refuses
       tasks:
         - task_key: load
+          max_retries: 0
+          disable_auto_optimization: true  # serverless retries a failed task otherwise (D-235)
           python_wheel_task:
             package_name: gaia
             entry_point: demo_load
@@ -65,6 +67,8 @@ resources:
         - { name: confirm, default: "" }
       tasks:
         - task_key: drop
+          max_retries: 0
+          disable_auto_optimization: true  # serverless retries a failed task otherwise (D-235)
           python_wheel_task:
             package_name: gaia
             entry_point: demo_drop
@@ -92,6 +96,8 @@ resources:
         - { name: correlation_id, default: "" }
       tasks:
         - task_key: prep
+          max_retries: 0
+          disable_auto_optimization: true  # serverless retries a failed task otherwise (D-235)
           python_wheel_task:
             package_name: gaia
             entry_point: demo_prep

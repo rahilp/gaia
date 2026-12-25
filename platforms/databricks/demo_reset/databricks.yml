@@ -42,6 +42,7 @@ resources:
       tasks:
         - task_key: reset
           max_retries: 0
+          disable_auto_optimization: true  # serverless retries a failed task otherwise (D-235)
           python_wheel_task:
             package_name: gaia
             entry_point: demo_reset

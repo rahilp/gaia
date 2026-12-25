@@ -711,12 +711,17 @@ def test_one_table_is_built_on_the_match_id(g):
 
     _, _, target = _published(g)
     lists = [WERK, ERP]
+    # Mapping offers the matches to whoever picks the lists by hand (D-240)
+    m = AppModel(g, ADMIN)
+    assert m.matches_of(lists) == ("Parts", target)
+    assert m.matches_of([WERK, SITES]) is None and m.matches_of([*lists, target]) is None
     model = """target: part
 description: One row per part.
 columns:
   - {name: part_key, type: string, required: true, business_key: true, description: "Which part it is"}
   - {name: part_name, type: string, description: "Name of the part"}
   - {name: records_matched, type: bigint, description: "How many records are this part"}
+  - {name: contact_email, type: string, description: "Kontakt email"}
 """
     create_project(g, "One part", model, [*lists, target], "eng")
     stats = propose(g, ["One part"])
@@ -750,3 +755,9 @@ columns:
     assert sorted(r["part_key"] for r in rows) == sorted(set(ids.values()))
     assert max(r["records_matched"] for r in rows) == 2
     assert not _failing(validate(g, plan))
+    # a person or the model may name only the match table as the key's source: the rows still come from the list
+    only = json.dumps([f"{target}.match_id"])
+    g.store.update(
+        "gaia_mappings", {"source_refs_json": only}, {"target_column": "part_key", "is_current": True}
+    )
+    assert not isinstance(build_plan(g, project), list)

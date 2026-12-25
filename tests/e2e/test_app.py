@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -144,6 +146,25 @@ def test_a_publish_run_waiting_to_start_is_enough(demo) -> None:
     demo.runtime.job_waiting = broken  # can't tell: starts one, as before
     hook("column_meaning", {})
     assert len(demo.runtime.triggered) == 4
+
+
+def test_two_approvals_at_once_start_one_publish_run(demo) -> None:
+    demo.cfg.adapter = "databricks"
+    hook = PublishTrigger(demo, min_interval_s=0)
+    demo.runtime.job_waiting = lambda job: bool(demo.runtime.triggered)
+    started = demo.runtime.trigger_job
+
+    def slow(job: str, *a, **kw):
+        time.sleep(0.2)
+        return started(job, *a, **kw)
+
+    demo.runtime.trigger_job = slow
+    at_once = [threading.Thread(target=hook.withdraw, args=("column_meaning", {})) for _ in range(3)]
+    for t in at_once:
+        t.start()
+    for t in at_once:
+        t.join()
+    assert demo.runtime.triggered == [("gaia-core-publish", None)]
 
 
 def test_the_app_says_how_soon_the_publish_job_runs_as_the_bundle_set_it(demo, monkeypatch) -> None:

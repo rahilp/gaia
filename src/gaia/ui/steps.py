@@ -1239,7 +1239,7 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
     elif got.get("error"):
         st.error(ui._err(str(got["error"])))
     elif got.get("samples"):
-        ui._table(ui._df(got["samples"]), hide_index=True)
+        ui._own_rows(got["samples"])
         meta("A few of the rows that fail. Personal data is masked.")
     else:
         text("This rule looks at the whole table, so there are no single rows to show.")

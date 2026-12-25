@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from gaia.domain.sql_patterns import WrittenSql, keep_escapes
 
 RuleType = Literal[
     "not_null",
@@ -37,6 +39,12 @@ class RuleSpec(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     severity: Severity = "warn"
     description: str | None = None
+
+    @field_validator("params")
+    @classmethod
+    def _patterns(cls, v: dict[str, Any]) -> dict[str, Any]:
+        own_sql = ("row_condition", "dataset_sql")
+        return {k: keep_escapes(x) if k in own_sql and isinstance(x, str) else x for k, x in v.items()}
 
 
 class DraftedRule(RuleSpec):
@@ -85,7 +93,7 @@ class MappingDecision(BaseModel):
     target_column: str
     source_refs: list[str] = Field(default_factory=list)
     transform_type: TransformTypeV1
-    transform_expr: str | None = None
+    transform_expr: WrittenSql | None = None
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
     question_for_owner: str | None = None
@@ -104,7 +112,7 @@ class KPIDifferencesResponse(BaseModel):
 
     diff_summary: str
     proposed_definition: str
-    proposed_sql: str
+    proposed_sql: WrittenSql
     proposed_dimensions: list[str] = Field(default_factory=list)
     recommended_variant: str
     rationale: str
@@ -141,7 +149,7 @@ class KPIFormulaResponse(BaseModel):
 class KPIDraftResponse(BaseModel):
     """Output of ``kpi_draft.v1``: a person's words as one KPI on one table, or a question."""
 
-    expression_sql: str | None = None  # None when the table can't answer it
+    expression_sql: WrittenSql | None = None  # None when the table can't answer it
     definition: str = ""
     dimensions: list[str] = Field(default_factory=list)
     question: str | None = None
@@ -151,7 +159,7 @@ class KPIFixResponse(BaseModel):
     """Output of ``kpi_fix.v1``: a certified KPI rewritten so it can be published, or a question."""
 
     fixable: bool
-    expression_sql: str | None = None
+    expression_sql: WrittenSql | None = None
     dimensions: list[str] = Field(default_factory=list)
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
@@ -168,7 +176,7 @@ class DraftedBusinessRule(BaseModel):
     name: str
     statement: str
     rule_type: Literal["derivation", "classification", "filter", "precedence", "code_map", "validation"]
-    expression_sql: str | None = None
+    expression_sql: WrittenSql | None = None
     inputs: list[DraftedRuleInput] = Field(default_factory=list)
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
@@ -199,7 +207,7 @@ class GrainResponse(BaseModel):
 
 class ProposedRowFilter(BaseModel):
     asset_id: str
-    filter_sql: str  # rows to keep, e.g. "COALESCE(IS_TEST, 'N') <> 'Y'"
+    filter_sql: WrittenSql  # rows to keep, e.g. "COALESCE(IS_TEST, 'N') <> 'Y'"
     description: str
     kind: Literal["test_records", "soft_deletes", "status", "date_range", "other"]
     rationale: str
@@ -216,7 +224,7 @@ class RowFiltersResponse(BaseModel):
 class RowFilterDraftResponse(BaseModel):
     """Output of ``row_filter_draft.v1``: a person's plain words as one row filter."""
 
-    filter_sql: str | None = None  # rows to keep; None when no column can answer it
+    filter_sql: WrittenSql | None = None  # rows to keep; None when no column can answer it
     description: str = ""
     rationale: str = ""
     question: str | None = None
@@ -228,7 +236,7 @@ class JoinFixResponse(BaseModel):
 
     choice: Literal["option", "filter", "none"]
     option_id: str | None = None  # choice "option": an id from the measured options
-    filter_sql: str | None = None  # choice "filter": right-table rows to join
+    filter_sql: WrittenSql | None = None  # choice "filter": right-table rows to join
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
 
@@ -237,7 +245,7 @@ class MappingDecisionV2(BaseModel):
     target_column: str
     source_refs: list[str] = Field(default_factory=list)
     transform_type: TransformType
-    transform_expr: str | None = None
+    transform_expr: WrittenSql | None = None
     ref_table: str | None = None  # code_map: the reference table named in CODE_MAP('<ref_table>', col)
     rationale: str
     confidence: float = Field(ge=0.0, le=1.0)

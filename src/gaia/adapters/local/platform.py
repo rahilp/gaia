@@ -77,6 +77,13 @@ class LocalPlatform:
             ).fetchone()
         return row[0] if row else None
 
+    def comments_under(self, key: str) -> dict[str, str]:
+        """What is right under this object (a table's columns), by name."""
+        with self._lock:
+            rows = self._db.execute("SELECT object_key, text FROM uc_comments").fetchall()
+        start = key.lower() + "."
+        return {str(k)[len(start) :]: str(t) for k, t in rows if str(k).startswith(start) and t}
+
     # tags ---------------------------------------------------------------------------------------
     def set_tag(self, key: str, tag: str, value: str, *, actor: str) -> None:
         now = datetime.now(UTC).isoformat()

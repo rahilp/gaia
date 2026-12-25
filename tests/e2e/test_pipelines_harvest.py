@@ -134,6 +134,21 @@ def test_failed_update_raises_an_incident(hv) -> None:
     assert len(inc) == 1 and "failed" in inc[0]["summary"]
 
 
+def test_a_failure_that_a_later_run_got_over_asks_nobody(hv) -> None:
+    g = hv
+    ref = release.deployed(g, PID)["dev"]
+    path = g.pipeline_ops._dir(ref.platform_id) / "spec.json"
+    spec = json.loads(path.read_text())
+    failed = g.pipeline_ops.start_update(ref, full_refresh=["order_line_hv"])
+    ds = next(d for d in spec["datasets"] if d["name"] == "order_line_hv")
+    ds["expectations"] = [e for e in ds["expectations"] if e["name"] != "never_true"]
+    path.write_text(json.dumps(spec))
+    fine = g.pipeline_ops.start_update(ref, full_refresh=["order_line_hv"])
+    assert [g.pipeline_ops.update_status(ref, u).state for u in (failed, fine)] == ["FAILED", "COMPLETED"]
+    out = harvest(g, PID)
+    assert out.runs == 2 and "pipeline_failed" not in out.incidents
+
+
 def test_cost_cap_alerts_at_80_and_100_percent_once(hv) -> None:
     g = hv
     spent = sum(float(r["cost_estimate"]) for r in g.store.select("gaia_pipeline_runs", {"pipeline_id": PID}))
