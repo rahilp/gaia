@@ -14,6 +14,7 @@ UsedByType = Literal[
     "mapping", "map_filter", "map_precedence", "ref_table", "map_aggregation", "kpi", "dq_rule"
 ]
 
+_BLANK_VALUE = re.compile(r"'\s*<[^'<>]+>\s*'")  # '<state>', '<masked>': a value the drafter never saw
 _BRACED = re.compile(r"\{([^{}]*)\}")
 _INPUT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -54,6 +55,8 @@ class BusinessRule(BaseModel):
             out.append("a rule needs a plain-English statement")
         if self.rule_type != "precedence" and not (self.expression_sql or "").strip():
             out.append("a rule needs its SQL (the engineer's half)")
+        if gap := _BLANK_VALUE.search(self.expression_sql or ""):
+            out.append(f"{gap[0]} in the SQL isn't a value: say which one counts")
         declared = {i.name for i in self.inputs}
         missing = [p for p in self.placeholders() if p not in declared]
         missing += [

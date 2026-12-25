@@ -598,3 +598,34 @@ def test_users_and_roles_changes_a_person_in_a_window(app_env) -> None:
     assert not at.exception, at.exception
     held = {r["role"] for r in app_env.store.select("gaia_roles") if r["principal"] == group}
     assert held == {"engineer", "data_viewer"}
+
+
+def test_an_area_starts_from_a_schema_without_an_owner(app_env, monkeypatch) -> None:
+    """Nobody types a pattern for tables Gaia already knows have no owner: one button fills the form."""
+    from gaia.ui.model import AppModel
+
+    monkeypatch.setattr(AppModel, "assets", lambda self: ["main.fleet_ops.trucks"])
+    at = _settings_app(app_env, "owners")
+    start = next(b for b in at.button if str(b.key).startswith("own_start_"))
+    schema = str(start.key).removeprefix("own_start_")
+    start.click().run()
+    assert not at.exception, at.exception
+    tables = next(x for x in at.text_input if x.label == "Tables")
+    assert tables.value == f"{schema}.*"
+    next(x for x in at.text_input if x.label == "Owner").set_value("Dana Lee, VP Finance").run()
+    at.button(key="own_save").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert [f"{schema}.*"] in [d.tables for d in _live().cfg.ownership.domains]
+
+
+def test_the_versions_to_go_back_to_leave_out_the_one_in_force(app_env) -> None:
+    at = _settings_app(app_env, "privacy")
+    at.toggle(key="pv_send").set_value(False).run()
+    _save(at, "privacy")
+    at.session_state["set_page"] = "history"
+    at.run()
+    assert not at.exception, at.exception
+    pick = next(x for x in at.selectbox if x.label == "Version")
+    assert "as Gaia was installed" in pick.options[0]
+    assert not any("version 1" in o and o.startswith("Privacy") for o in pick.options)

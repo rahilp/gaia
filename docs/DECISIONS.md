@@ -383,3 +383,6 @@ A count has no source column, so a model often left it "unmapped", and the only 
 
 ### D-270 A page whose sign-in ran out loads itself again (2026-12-25)
 Databricks sends the user's token when a page opens and doesn't renew it there. After about an hour Gaia couldn't read the person's groups, and an admin whose role comes from a group read "You don't have access yet". Gaia now remembers, per browser session, only that the groups could be read before; when that stops working it reloads the page, which signs in again. It doesn't keep using the old groups, so leaving a group still takes effect.
+
+### D-271 Match records leaves out what only uses another table's IDs, also in old drafts (2026-12-25)
+On a trucking company's tables Gaia asked whether the same `truck_id` is the same truck, 500 times, because trips, incidents and monthly numbers mention trucks. D-253 settled that for new drafts, and drafts made before it stayed. Now every daily run looks at its own drafts that nobody approved, changed or answered, and takes back those whose tables share their IDs; the reason is under "Nothing to match", where a person can still write rules. A field that has another value each time in such a table, like the city where a driver bought fuel, says nothing about the thing and no longer counts against it.

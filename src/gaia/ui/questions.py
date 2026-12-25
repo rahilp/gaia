@@ -732,10 +732,15 @@ def panel(
                 unsafe_allow_html=True,
                 width="content",
             )
-            if n and st.button(
-                "Group them again" if one_by_one else "Show them one by one",
-                key=f"{key}_qtoggle",
-                type="tertiary",
+            grouped = one_by_one or any(len(f.rows) > 1 for f in asked.families)
+            if (
+                n
+                and grouped
+                and st.button(
+                    "Group them again" if one_by_one else "Show them one by one",
+                    key=f"{key}_qtoggle",
+                    type="tertiary",
+                )
             ):
                 st.session_state[f"{key}_qlist"] = not one_by_one
                 st.rerun()

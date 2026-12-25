@@ -93,7 +93,7 @@ def _probe(
     return int(r["n"] or 0), int(r["hit"] or 0)
 
 
-NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so Gaia can't follow it back."
+NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so there is no single place it went wrong. See the rows that fail it, and fix them where they come from."
 
 
 def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict[str, Any]:

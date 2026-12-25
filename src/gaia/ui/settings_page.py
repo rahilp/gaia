@@ -1876,6 +1876,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         tools = panel_head("areas", f"{n} area{'' if n == 1 else 's'}" if n else "No areas yet")
         if tools.button("Add an area", key="own_add"):
             ss["own_open"] = n
+            ss.pop("own_start", None)
         if areas:
             with st.container(key="thead_areas"):
                 for cell, head in zip(
@@ -1918,14 +1919,24 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             f"{len(out)} table{'' if one else 's'} in {where} {'has' if one else 'have'} no business owner, so "
             f"questions about {'it' if one else 'them'} go to the catalog owner or an admin.",
         )
+        with st.container(horizontal=True, key="own_starts"):
+            for x in schemas[:STARTS]:
+                name = x.rsplit(".", 1)[-1].replace("_", " ").capitalize()
+                if st.button(f"Add {name}", key=f"own_start_{x}", help=f"Starts an area with {x}.*"):
+                    ss["own_open"] = n
+                    ss["own_start"] = {"name": name, "tables": [f"{x}.*"], "stewards": [m.actor.name]}
+                    st.rerun()
         with st.expander("Show them" if len(out) > 1 else "Show it"):
             st.code("\n".join(out), language=None)
 
 
+STARTS = 6  # schemas without an owner that get their own button
+
+
 def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
     new = i >= len(areas)
-    a = {} if new else areas[i]
-    k = f"own_{'new' if new else i}"
+    a = (st.session_state.get("own_start") or {}) if new else areas[i]
+    k = f"own_{'new' + str(a.get('name', '')) if new else i}"
     with st.container(key="panel_set_area"):
         title("Add an area" if new else f"Edit {a['name']}")
         left, right = st.columns(2)
@@ -2279,6 +2290,50 @@ FIELDS = {
     ("llm", "reserve_for_drafts"): "Share of the AI budget kept for drafting",
     ("ownership", "domains"): "Areas and their owners",
     ("governance", "policy_schema"): "Where mask functions live",
+    ("governance", "clear_groups"): "Groups that see real values",
+    ("governance", "protect_with"): "How Gaia hides values",
+    ("governance", "broad_groups"): "Groups that count as everyone",
+    ("governance", "owner_groups"): "Groups that may own tables",
+    ("governance", "mask_styles"): "What others see instead of the value",
+    ("governance", "exempt_gaia_jobs"): "Gaia's jobs see real values",
+    ("governance", "policy_tag_key"): "Tag that marks sensitive columns",
+    ("governance", "policy_tag_value"): "Value of the tag that marks sensitive columns",
+    ("context", "query_history_days"): "Days of query history Gaia reads",
+    ("context", "query_history_table"): "Table with the query history",
+    ("context", "lineage_hops"): "Steps back when Gaia reads where data comes from",
+    ("profile", "max_rows"): "Most rows read from a table",
+    ("profile", "top_k_values"): "Most common values kept for a column",
+    ("profile", "exact_distinct_max_rows"): "Count different values exactly up to this many rows",
+    ("llm", "max_columns_per_call"): "Most columns in one model call",
+    ("llm", "concurrency"): "Model calls at the same time",
+    ("llm", "cost_per_1k_input"): "Price of 1,000 tokens in",
+    ("llm", "cost_per_1k_output"): "Price of 1,000 tokens out",
+    ("privacy", "max_sample_values"): "Most sample values for a column",
+    ("privacy", "max_value_chars"): "Longest sample value",
+    ("privacy", "mask_pii"): "Hide personal data",
+    ("privacy", "masking_off_max_hours"): "Most hours masking can be off",
+    ("privacy", "allow_masking_off"): "Masking can be turned off for a while",
+    ("publish", "write_tags"): "Write tags to the catalog",
+    ("publish", "overwrite_existing_column_comments"): "Replace column text someone else wrote",
+    ("descriptions", "draft"): "Draft table descriptions",
+    ("descriptions", "write_to_catalog"): "Write table descriptions to the catalog",
+    ("descriptions", "overwrite_existing"): "Replace table text someone else wrote",
+    ("keys", "propose"): "Suggest keys",
+    ("keys", "write_to_catalog"): "Write keys to the catalog",
+    ("mapping", "target_schema"): "Schema for new tables",
+    ("semantics", "metric_view_schema"): "Schema for KPIs",
+    ("pipelines", "prod_deploy"): "How a release reaches production",
+    ("pipelines", "dev_schema"): "Schema for testing pipelines",
+    ("pipelines", "prod_schema"): "Schema for released pipelines",
+    ("pipelines", "git_remote"): "Git repository for pipeline code",
+    ("pipelines", "release_branch"): "Git branch for releases",
+    ("pipelines", "quarantine_retention_days"): "Days to keep rows set aside",
+    ("pipelines", "dbu_price"): "Price of a DBU",
+    ("audit", "legal_hold"): "Keep everything (legal hold)",
+    ("audit", "auditor_group"): "Group that can read the audit log",
+    ("audit", "history_retention_days"): "Days to keep old versions",
+    ("audit", "archive_path"): "Where the audit evidence is kept",
+    ("logs", "level"): "How much Gaia writes in its logs",
 }
 
 
@@ -2401,6 +2456,11 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
     if not versions:
         meta("Modules are turned on and off on the Modules page.")
         return
+    # what is in force now is no version to go back to
+    versions = [v for v in versions if settings_svc.diff(d.saved.get(v["section"], {}), v["values"])]
+    if not versions:
+        meta("Nothing to go back to: everything is as it was before.")
+        return
     i = st.selectbox(
         "Version",
         range(len(versions)),
@@ -2416,9 +2476,6 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
     v = versions[i]
     sec = v["section"]
     changes = settings_svc.diff(d.saved.get(sec, {}), v["values"])
-    if not changes:
-        meta("This is what is in force now.")
-        return
     default = (
         getattr(m.base_cfg, sec).model_dump() if hasattr(getattr(m.base_cfg, sec, None), "model_dump") else {}
     )

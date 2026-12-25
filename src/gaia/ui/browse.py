@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -532,15 +533,23 @@ def glossary() -> None:
                 )
         else:
             start, end = _page_foot("gl", len(shown), TERMS_PAGE)
+            same = Counter(
+                str(r["term"]).lower() for r in rows
+            )  # two alike are told apart by where they are used
             st.markdown(
                 html_table(
                     ["Term", "Definition", "Comes from", "Owner"],
                     [
                         (
                             f'<b title="{e(str(r.get("used_in") or ""))}">{e(str(r["term"]))}</b>',
-                            e(str(r.get("definition") or "")),
+                            e(str(r.get("definition") or ""))
+                            + (
+                                f'<div class="gaia-meta">{e(str(r["used_in"]))}</div>'
+                                if r.get("used_in") and same[str(r["term"]).lower()] > 1
+                                else ""
+                            ),
                             chip(FROM_CHIP.get(str(r["kind"]), str(r["kind"]))),
-                            e(str(r.get("owner") or "").split("@")[0]),
+                            e(_whose(str(r.get("owner") or ""))),
                         )
                         for r in shown[start:end]
                     ],
@@ -589,9 +598,13 @@ def _term_actions(m: AppModel, head: Any, rows: list[dict[str, Any]]) -> None:
                 ui._done(f"Imported {n} terms.")
 
 
+def _whose(owner: str) -> str:
+    return "Gaia" if owner.startswith(("gaia:", "ai:", "rule:")) else owner.split("@")[0]
+
+
 def _rule_status(r: dict[str, Any]) -> str:
     if r["status"] in ("proposed", "needs_owner"):
-        half = "Waiting for the owner" if not r.get("statement_approved_by") else "Waiting for the SQL"
+        half = "Statement to approve" if not r.get("statement_approved_by") else "SQL to approve"
         return chip(half, "mid")
     return status_chip(r["status"])
 
@@ -632,7 +645,7 @@ def rules() -> None:
                 if st.button("Change the words", key="br_again"):
                     _write_rule_dialog(m)
     with st.container(key="panel_rows_rules"):
-        tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'}")
+        tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'} in all")
         show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
         words = _filter(tools, "br_q").split()
         want = {"Waiting": ("proposed", "needs_owner"), "Approved": ("approved", "published")}.get(show)
@@ -658,6 +671,10 @@ def rules() -> None:
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
         for r in shown[start:end]:
             _rule_row(m, r)
+        if again := st.session_state.pop("br_reopen", None):  # the statement was just approved: on to the SQL
+            for r in every:
+                if str(r["rule_id"]) == again:
+                    _rule_dialog(m, r)
         if len(shown) > TERMS_PAGE:
             _draw_foot("br", len(shown), TERMS_PAGE)
     if edit:

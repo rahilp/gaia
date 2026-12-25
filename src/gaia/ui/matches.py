@@ -63,7 +63,7 @@ def page() -> None:
                 index=list(by).index(current),
                 format_func=lambda x: f"{by[x]['row']['name']}: {_state(by[x])[0].lower()}",
                 key=f"match_pick_{current}",
-                on_change=lambda: show(st.session_state.get(f"match_pick_{current}")),
+                on_change=lambda: _pick(by, f"match_pick_{current}"),
                 label_visibility="collapsed",
                 width=260,
             )
@@ -226,6 +226,13 @@ def show(sid: str | None, step: int | None = None) -> None:
         return
     st.session_state["match_set"] = str(sid)
     _go(str(sid), step)
+
+
+def _pick(by: dict[str, Any], key: str) -> None:
+    """Open the picked match. The labels say where each one stands, and the browser sends the label: after a
+    decision the old one names nothing, and the page stays where it is."""
+    if (sid := st.session_state.get(key)) in by:
+        show(sid)
 
 
 def _go(sid: str, step: int | None) -> None:

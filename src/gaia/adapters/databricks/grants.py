@@ -68,7 +68,7 @@ def grant_script(
     state_cat, state_schema = cfg.state.catalog, cfg.state.schema_
     catalogs, schemas = scope_targets(cfg)
     lines = [
-        f"-- GAIA grants for service principal {principal}. Review, then run as a metastore or catalog admin.",
+        f"-- GAIA grants for {principal}, who its jobs run as. Review, then run as a metastore or catalog admin.",
         "-- GAIA does not run these itself (spec 13.1).",
         "",
         "-- 0. Jobs as a service principal (bundle target customer_sp, D-113)",

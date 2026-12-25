@@ -681,7 +681,7 @@ def after_reject(store: Any, row: Row, actor: str) -> Row | None:
     if live is None:
         return None
     current = items.get_current(store, ITEM, str(row["control_id"]))
-    note = f"still in place; a change to it was rejected: {row.get('review_note') or ''}".strip(": ")
+    note = f"Still in place. A change to it was rejected: {row.get('review_note') or ''}".strip(": ")
     return items.add_version(
         store,
         ITEM,

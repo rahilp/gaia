@@ -253,7 +253,9 @@ class Matcher:
 
     def filled(self) -> str:
         cols = ", ".join(
-            f"sum(CASE WHEN size(f{j}) > 0 THEN 1 ELSE 0 END) AS f{j}" for j in range(len(self.plan.fields))
+            f"sum(CASE WHEN size(f{j}) > 0 THEN 1 ELSE 0 END) AS f{j}, "
+            f"avg(CASE WHEN size(f{j}) > 0 THEN size(f{j}) END) AS s{j}"
+            for j in range(len(self.plan.fields))
         )
         return f"WITH recs AS ({self.records()}) SELECT src, count(*) AS n, {cols} FROM recs GROUP BY src"
 

@@ -58,6 +58,8 @@ COLUMNS_FULL = 60
 COMPARED = 30  # columns of a table whose values are compared with the other tables'
 MAX_TABLES = 12  # in one set of rules
 LINED_UP = 0.95
+LINED_UP_SAYS = "These tables already use the same IDs, so there is nothing to match."
+SETTLED = 1.5  # values a thing has in a field on average; with more, the field is about what happened to it
 TRIES = 3  # runs that ask again by themselves about what went wrong; after that a person has to
 ALL_VALUES = 5_000_000  # above this many rows, overlap is measured on a fixed share of the values
 
@@ -510,7 +512,14 @@ def drop_lined_up(
         update={"rules": [MatchRule(parts=[RulePart(field=f.name)], outcome="same") for f in keyed]}
     )
     m = matcher(g, "trial", trial)
-    size = {int(r["src"]): int(r["n"] or 0) for r in g.engine.sql(m.filled())}
+    full = {int(r["src"]): r for r in g.engine.sql(m.filled())}
+    size = {i: int(r["n"] or 0) for i, r in full.items()}
+
+    def tells(i: int, j: int) -> bool:
+        """Whether a field says something about the thing: where a driver bought fuel is another city each time,
+        so it says nothing about the driver."""
+        return plan.sources[i].asset.lower() not in mentions or float(full[i][f"s{j}"] or 0) <= SETTLED
+
     where = [plan.fields.index(f) for f in keyed]
     shared = {
         (int(r["f"]), int(r["l"]), int(r["r"])): (int(r["ln"]), int(r["rn"]))
@@ -539,8 +548,9 @@ def drop_lined_up(
     facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())}
     for f, a, b, part in close:
         r = trial.rules[where.index(f)]
+        said = [tells(a, j) and tells(b, j) for j in range(len(plan.fields))]
         v = [
-            x["v"]
+            [y if ok else "missing" for y, ok in zip(x["v"], said, strict=True)]
             for x in joined
             if int(x["rule"]) == where.index(f) and (int(x["ls"]), int(x["rs"])) == (a, b)
         ]
@@ -570,6 +580,42 @@ def drop_lined_up(
     ]
     left = [s for i, s in enumerate(plan.sources) if i not in gone]
     return _tidy(plan.model_copy(update={"sources": left})), notes
+
+
+def give_way(g: Gaia, row: Row, thing: Row) -> bool:
+    """Take back a draft of Gaia's own when its tables turn out to use the same IDs already: a list of trucks and
+    the trips they made (D-271). Never one that a person approved, changed or answered questions about."""
+    if (
+        row["status"] not in sets.WAITING
+        or not str(row["proposed_by"]).startswith("ai:")
+        or sets.in_use(g, row) is not None
+        or any(sets.decided(g, str(row["set_id"])))
+    ):
+        return False
+    tables = items.loads(thing["tables_json"], [])
+    mentions = frozenset(str(t["table"]).lower() for t in tables if not t.get("list", True))
+    left, _ = drop_lined_up(g, sets.plan_of(row), mentions)
+    if len(left.sources) > 1:
+        return False
+    _take_back(g, row, thing)
+    return True
+
+
+def _take_back(g: Gaia, row: Row, thing: Row) -> None:
+    items.set_status(
+        g.store,
+        sets.ITEM,
+        row,
+        Status.RETIRED,
+        actor="gaia",
+        actor_type=ActorType.SERVICE,
+        extra={"review_note": LINED_UP_SAYS},
+        check=False,
+        action="retire",
+    )
+    sets.keep_pairs(g, str(row["set_id"]), [])
+    _outcome(g, thing, SAME_IDS, LINED_UP_SAYS)
+    g.store.update(sets.THINGS, {"set_id": None}, {"thing_id": thing["thing_id"]})
 
 
 def _is_key(s: MatchSource, cols: list[str] | None) -> bool:
@@ -674,7 +720,7 @@ def draft_set(
         notes = [n for n in notes if not about.search(n)]
     notes += lined
     if len(plan.sources) < 2:
-        return SAME_IDS, "These tables already use the same IDs, so there is nothing to match.", None
+        return SAME_IDS, LINED_UP_SAYS, None
     if not plan.rules:
         return nothing(
             NOTHING_SHARED, "These tables have nothing in common that says two records are the same."
@@ -1046,6 +1092,10 @@ def draft_thing(
         stats.failed += 1
         stats.errors.append(f"{row['name']}: {scrub_error(e, 500)}")
         _outcome(g, row, FAILED, "Gaia couldn't draft rules for these. It tries again on the next run.")
+        return
+    if old is not None and made is None and outcome == SAME_IDS:
+        _take_back(g, old, row)
+        stats.nothing_to_match += 1
         return
     if old is not None and made is None:
         reason, outcome = f"A new draft found nothing better, so the old one stays. {reason}", DRAFTED

@@ -540,7 +540,14 @@ def _own_rule(m: AppModel) -> None:
     with st.container(key="panel_ownrule"):
         title("Write your own rule")
         a, b = st.columns([2, 3])
-        asset = a.selectbox("Table", m.assets(), format_func=ui._short, key="own_t")
+        tables = m.assets()
+        if (said := str(ss.get("own_words") or "").strip()) and ss.get("own_read") != said:
+            ss["own_read"] = said  # the table the sentence is about; the person can pick another
+            if not ss.get("own_t") and (guess := m.rule_table_for(said)):
+                ss["own_t"] = guess
+        asset = a.selectbox(
+            "Table", tables, index=None, format_func=ui._short, key="own_t", placeholder="Pick a table"
+        )
         words = b.text_input(
             "What must be true", key="own_words", placeholder="An order never ships before it was placed"
         )
@@ -549,8 +556,8 @@ def _own_rule(m: AppModel) -> None:
             "Draft it",
             key="own_go",
             disabled=desk.going(m, "own_rule"),
-            needs=words,
-            say="Say what the rule checks first.",
+            needs=words and asset,
+            say="Pick the table first." if words else "Say what the rule checks first.",
             on=row,
         )
         row.markdown(
@@ -558,7 +565,7 @@ def _own_rule(m: AppModel) -> None:
             unsafe_allow_html=True,
             width="content",
         )
-        if go:
+        if go and asset:
             ss.pop("own_made", None)  # the last one's line doesn't belong beside this one's answer
             says = "Writing the rule and trying it on today's data…"
             desk.start(m, "own_rule", says, lambda _: m.draft_rule(asset, words))

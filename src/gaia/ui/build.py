@@ -792,7 +792,8 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
 def _total_name(col: str) -> str:
     """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
     words = col.replace("_", " ")
-    return words.capitalize() if words.lower().startswith("total ") else f"Total {words}"
+    said = words.lower().startswith("total ") or words.lower().endswith(" total")
+    return words.capitalize() if said else f"Total {words}"
 
 
 def _sampled(checks: dict[str, Any]) -> str:
@@ -1345,7 +1346,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
             with bar.popover("Edit"):
                 meta(
                     "Saving makes a new version and publishes it again. If you change the calculation, "
-                    "someone else approves it first, and this one stays in use until then."
+                    f"{ui._who_checks(m)} approve{'' if m.alone() else 's'} it first, and this one stays in use until then."
                 )
                 ui._kpi_form(m, k, "edit", "Save changes")
             with bar.popover("Retire"):
@@ -1364,7 +1365,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         cols = m.kpi_columns(str(k["source_asset"])) if dims else {}
         split = ", ".join(cols.get(d, d).rsplit(" (", 1)[0] for d in dims)
         facts = [
-            f"Split by {e(split)}" if split else "",
+            f"Broken down by {e(split)}" if split else "",
             f"Owner {e(str(k['owner']))}" if k.get("owner") else "",
             f"Version {k['version']}",
             mono(view or ui._short(k["source_asset"])),
@@ -1476,7 +1477,7 @@ def _new_kpi(m: AppModel) -> None:
         )
     cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
-        "Split it by (optional)",
+        "Break it down by (optional)",
         list(cols),
         format_func=lambda x: cols.get(x, x),
         key="nkpi_dims",

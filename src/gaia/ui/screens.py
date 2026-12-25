@@ -1797,8 +1797,8 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 st.caption(
                     "Saving makes a new approved version and publishes it again. The old one stays in History."
                     + (
-                        " If you change the formula, someone else approves it first, and this one stays in use "
-                        "until then."
+                        f" If you change the formula, {_who_checks(m)} approve{'' if m.alone() else 's'} it first, and "
+                        "this one stays in use until then."
                         if item_type == "kpi"
                         else ""
                     )
@@ -2069,8 +2069,13 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
         if word and row.get("confidence") is not None
         else ""
     )
+    mine = waiting and (
+        m.can_approve_access()
+        if item_type == "gov_control"
+        else m.review.may(m.actor, {**row, "item_type": item_type}, item_type, "approve")
+    )
     state = (
-        f"Waiting for {who.split('@')[0]}"
+        f"Waiting for {'you' if mine else who.split('@')[0]}"
         if waiting
         else ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize())
     )
@@ -2320,7 +2325,7 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
         rows.append((name, rest) if sep and len(name) <= 24 else ("", str(ev)))
     if d.get("samples"):
         shown = "  ".join(str(x.get("value") or "") for x in d["samples"][:8])
-        rows.append(("Masked samples", f"\0{shown}"))
+        rows.append(("Examples", f"\0{shown}"))
     if (op := d.get("second_opinion")) and str(op.get("verdict")) in SECOND_OPINION:
         words = SECOND_OPINION[str(op["verdict"])][0].removeprefix("A second model ").capitalize()
         rows.append(("Second model", f"{words}. {op.get('reason') or ''}".strip()))
@@ -2356,20 +2361,34 @@ def _waits(row: Any) -> bool:
     return isinstance(row, dict) and "kpi_id" in row and row.get("status") in WAITING
 
 
-def _formula_waits(row: Any) -> None:
-    """Say so after such a save, on the page that is drawn next (D-198)."""
+def _who_checks(m: AppModel) -> str:
+    """Who approves a formula this person writes: an admin may do it too, as its own step (D-255)."""
+    return "you" if m.alone() else "someone else"
+
+
+def _formula_said() -> str:
     from gaia.services.review import FORMULA_WAITS
 
+    mine = "Saved. Because you changed the formula, it waits for your approval before it is used."
+    return mine if _model().alone() else FORMULA_WAITS
+
+
+def _formula_waits(row: Any) -> None:
+    """Say so after such a save, on the page that is drawn next (D-198)."""
     if _waits(row):
-        st.toast(FORMULA_WAITS, icon=":material/hourglass_top:")
+        st.toast(_formula_said(), icon=":material/hourglass_top:")
 
 
 def _approved_words(row: Any, changed: bool) -> str:
-    from gaia.services.review import FORMULA_WAITS
-
     if _waits(row):
-        return FORMULA_WAITS
-    return "Approved with your changes." if changed else "Approved."
+        return _formula_said()
+    name = (
+        str((row or {}).get("name") or (row or {}).get("business_name") or "")
+        if isinstance(row, dict)
+        else ""
+    )
+    said = "Approved with your changes" if changed else "Approved"
+    return f"{said}: {name}." if name else f"{said}."
 
 
 def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None:
@@ -2431,7 +2450,7 @@ def _decide(
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
-            f'<div class="gaia-meta">{html.escape(str(who))} {"owns" if "@" in str(who) else "own"} this'
+            f'<div class="gaia-meta">{html.escape(str(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
             + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
             + ".</div>",
             unsafe_allow_html=True,
@@ -2529,7 +2548,10 @@ def _decide(
         with a.popover("Edit and approve"):
             edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
             if item_type == "kpi":
-                st.caption("If you change the formula, it is saved and someone else approves it.")
+                st.caption(
+                    "If you change the formula, it is saved and "
+                    + ("waits here for your approval." if m.alone() else "someone else approves it.")
+                )
             if (
                 st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False)
                 and (
@@ -2953,6 +2975,9 @@ def _rule_halves(r: dict[str, Any]) -> str:
     )
 
 
+APPROVED_NOW = ("approved", "published")
+
+
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
@@ -2976,7 +3001,19 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
         + (f" · owner {r['owner']}" if r.get("owner") else "")
         + f" · version {r['version']}"
     )
-    st.markdown(_rule_halves(r))
+    if r["status"] in ("rejected", "retired"):
+        said = f"{status} by {r.get('reviewer') or 'Gaia'}, {_near(r.get('reviewed_at'))}"
+        st.markdown(said + (f": {r['review_note']}" if r.get("review_note") else "."))
+        if (
+            m.review.may(m.actor, r, "business_rule", "reopen")
+            and st.button("Put it back in review", key=f"br_back_{rid}")
+            and _guard(m.reopen_item, "business_rule", rid) is not None
+        ):
+            _run().clear()
+            st.toast(f"{r['name']} waits for a decision again.", icon=":material/check_circle:")
+            st.rerun()
+    else:
+        st.markdown(_rule_halves(r))
     uses = m.rule_uses(rid)
     if uses:
         st.markdown("**Used by**")
@@ -3004,6 +3041,18 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 st.button(label, key=f"br_ok_{rid}", type="primary")
                 and _guard(m.approve, "business_rule", rid) is not None
             ):
+                _run().clear()
+                now = m.review.get("business_rule", rid) or {}
+                if m.rule_approvals({**r, **now})["can_approve"]:  # the same person may go on with the SQL
+                    st.session_state["br_reopen"] = rid
+                    st.toast("The statement is approved. Now check the SQL.", icon=":material/check_circle:")
+                else:
+                    said = (
+                        "waits for an engineer to approve its SQL"
+                        if now.get("status") not in APPROVED_NOW
+                        else "is approved"
+                    )
+                    st.toast(f"{r['name']} {said}.", icon=":material/check_circle:")
                 st.rerun()
         elif ap["pending"]:
             st.caption(
@@ -3074,7 +3123,9 @@ def business_rules_screen() -> None:
 def _draft_result(res: Any) -> None:
     if res.proposed:
         st.success(
-            f"Drafted {len(res.proposed)} rule{'s' if len(res.proposed) != 1 else ''}. Review them below."
+            f"Drafted {len(res.proposed)} rules. Review them below."
+            if len(res.proposed) > 1
+            else "Drafted one rule. Review it below."
         )
     elif res.errors:
         st.error(" ".join(res.errors))
@@ -3222,7 +3273,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
         ):
             says = BUSY["regenerate_description"]
             desk.start(m, work, says, lambda _: m.regenerate_description(aid))
-        desk.show(m, work, lambda _: _done("New suggestion ready to review."))
+        desk.show(m, work, lambda _: _done(f"Gaia drafted a description of {_short(aid)}."))
 
 
 def asset_view() -> None:
@@ -3427,6 +3478,8 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
         return '<span class="gaia-chip mid">Needs your answer</span>'
     if by_a_person(str(r["item_type"]), r):
         return '<span class="gaia-chip">Written by a person</span>'
+    if _doubted(r):  # the second model's doubt counts, whatever the first one's confidence
+        return '<span class="gaia-chip mid">Look closely</span>'
     return _conf_chip(r.get("confidence"), sure)
 
 
@@ -3804,6 +3857,7 @@ def _forget_undo() -> None:
 def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     """The decision just made on a list, said on the next draw with an Undo (D-177)."""
     _forget_undo()
+    _shut()  # an open Reject box would now belong to the next draft
     st.session_state[f"{key}_undo"] = {
         "text": text,
         "decided": decided,
@@ -4045,7 +4099,11 @@ def _sure_banner(
         )
         act = st.container(horizontal=True, width="content", vertical_alignment="center")
         if left and look_first:
-            act.button("Hide them" if show else "Look at them first", key=f"{key}_look", on_click=look)
+            act.button(
+                "Hide" if show else ("Look at them first" if n > 1 else "Look at it first"),
+                key=f"{key}_look",
+                on_click=look,
+            )
         if act.button(
             (f"Approve all {n:,}" if n > 1 else "Approve it")
             + (
@@ -4888,7 +4946,11 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
     if not m.can_propose_access() or not (removable or status in ("rejected", "drifted")):
         return
     verb = "Propose removing it" if removable else "Propose it again"
-    st.caption("Someone with the security role approves this too.")
+    st.caption(
+        "Nothing changes yet. It waits under Governance, Review changes, until it's approved there."
+        if removable
+        else "Gaia checks the table again, and the change waits under Governance, Review changes."
+    )
     why = st.text_input("Why", key=f"gv_why_{item_id}")
     fn = m.propose_control_removal if removable else m.propose_control_again
     if need.button(verb, needs=why) and _guard(fn, item_id, why) is not None:
@@ -5141,7 +5203,11 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         _kpi_repair(m, k)
         fix, remove = st.tabs(["Change it yourself", "Remove from the library"])
         with fix:
-            st.caption("A calculation you change is approved by someone else before it publishes.")
+            st.caption(
+                "A calculation you change waits for your approval before it publishes."
+                if m.alone()
+                else "A calculation you change is approved by someone else before it publishes."
+            )
             _kpi_form(m, k, "fix", "Save")
         with remove:
             st.caption(

@@ -1078,6 +1078,7 @@ READ_ACTIONS = frozenset(
         "kpi_tables",
         "suggest_kpis",
         "kpi_table_for",
+        "rule_table_for",
         "last_run",
         "last_finished",
         "failing_rules",
@@ -1734,6 +1735,7 @@ class AppModel:
     # -- Matching records across systems (D-211) -----------------------------------------------------
     def matches(self) -> dict[str, Any]:
         """Every set of rules with what was counted, and what Gaia found nothing to match for."""
+        from gaia.domain.enums import Status
         from gaia.services.matching import draft, sets
 
         if not sets.installed(self.g):
@@ -1744,7 +1746,10 @@ class AppModel:
         news = {
             str(t["set_id"]): t["reason"] for t in things if t["set_id"] and t["outcome"] == draft.DRAFTED
         }
+        same = {t["thing_id"] for t in things if t["outcome"] == draft.SAME_IDS and not t["set_id"]}
         for row in sets.current(self.g):
+            if row["status"] == Status.RETIRED.value and row.get("thing_id") in same:
+                continue  # Gaia took its own draft back: it is under "Nothing to match", with the reason
             sid, plan = str(row["set_id"]), sets.plan_of(row)
             use = sets.in_use(self.g, row)
             out.append(
@@ -5070,6 +5075,12 @@ class AppModel:
         return mixed[:limit]
 
     def kpi_table_for(self, text: str) -> str | None:
+        return self._table_said(text, self.kpi_tables())
+
+    def rule_table_for(self, text: str) -> str | None:
+        return self._table_said(text, self.assets())
+
+    def _table_said(self, text: str, tables: list[str]) -> str | None:
         """The table whose name and columns say most of what this person wrote. None when nothing stands out."""
         from gaia.domain.unfamiliar import words as name_words_of
 
@@ -5080,7 +5091,7 @@ class AppModel:
             columns.setdefault(str(c["asset_id"]).lower(), set()).update(
                 name_words_of(f"{c['column_name']} {c.get('business_name') or ''}")
             )
-        for a in self.kpi_tables():
+        for a in tables:
             score[a] = len(said & columns.get(a.lower(), set())) * 2 + len(
                 said & set(name_words_of(a.rsplit(".", 1)[-1]))
             )

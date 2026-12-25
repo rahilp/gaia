@@ -91,8 +91,14 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
     put(LAGER, "SELECT concat('s-', id) AS ort, concat('halle ', id * 3) AS name FROM range(1, 40)")
     put(A, "SELECT id, concat('pump ', id * 7) AS label FROM range(1, 60)")
     put(B, "SELECT id, concat('valve number ', id * 13) AS label FROM range(1, 60)")
-    put(TRAILERS, "SELECT concat('TRL', id) AS trailer_id, 'Dry Van' AS kind FROM range(1, 60)")
-    put(TRIPS, "SELECT id AS trip_id, concat('TRL', 1 + id % 59) AS trailer_id FROM range(300)")
+    put(
+        TRAILERS,
+        "SELECT concat('TRL', id) AS trailer_id, 'Dry Van' AS kind, concat('Town ', id) AS home FROM range(1, 60)",
+    )
+    put(
+        TRIPS,
+        "SELECT id AS trip_id, concat('TRL', 1 + id % 59) AS trailer_id, concat('Port ', id) AS left_from FROM range(300)",
+    )
     put(READINGS, "SELECT id AS n, id * 1.5D AS bar FROM range(30)")
     return out
 
@@ -714,6 +720,53 @@ def test_a_table_that_only_points_at_a_list_uses_its_ids(g):
     }  # fmt: skip
     g.store.insert(tk.TABLE, [link])
     assert len(draft.drop_lined_up(g, plan)[0].sources) == 1  # a person said they are linked
+
+
+def test_what_differs_each_time_says_nothing_about_the_thing(g, monkeypatch):
+    """Trips start in another city each time. That a trailer is kept in one city and left from another doesn't
+    make it another trailer, and an old draft that asks about it goes away by itself (D-271)."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft, run, sets
+
+    monkeypatch.setattr(draft, "discover", lambda *a, **k: None)
+    both = (TRAILERS, TRIPS)
+    plan = MatchPlan(
+        sources=[MatchSource(asset=a, system=a.split(".")[1], key=["trailer_id"]) for a in both],
+        fields=[
+            MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both}),
+            MatchField(name="City", kind="text", columns={TRAILERS: ["home"], TRIPS: ["left_from"]}),
+        ],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="ask")],
+    )
+    assert len(draft.drop_lined_up(g, plan)[0].sources) == 2
+    assert len(draft.drop_lined_up(g, plan, frozenset({TRIPS}))[0].sources) == 1
+
+    def drafted(name: str, by: str) -> str:
+        sid = f"set-{name}"
+        thing = {
+            "thing_id": f"thing-{name}", "name": name, "description": "", "outcome": draft.DRAFTED, "reason": "",
+            "tables_json": json.dumps([{"table": a, "system": "", "by": ["trailer_id"], "list": a == TRAILERS} for a in both]),
+            "set_id": sid, "inputs_hash": "x", "added_by": None, "tries": 0, "updated_at": items.now(),
+        }  # fmt: skip
+        g.store.insert(sets.THINGS, [thing])
+        row = {
+            "set_id": sid, "thing_id": thing["thing_id"], "asset_id": TRAILERS, "name": name, "description": "",
+            "plan_json": plan.model_dump_json(), "target_object": f"gaia_demo.curated.{name}", "status": "proposed",
+            "confidence": 0.5, "proposed_by": by, "proposed_at": items.now(),
+        }  # fmt: skip
+        items.add_version(g.store, sets.ITEM, None, row, actor=by, actor_type="ai", action="propose:ai")
+        return sid
+
+    old, mine = drafted("trailers", "ai:fake:match_plan"), drafted("wagons", "user:Priya")
+    stats = run.run(g)
+    assert not stats.errors
+    assert items.get_current(g.store, sets.ITEM, old)["status"] == "retired" and not sets.pairs(g, old)
+    assert items.get_current(g.store, sets.ITEM, mine)["status"] == "proposed"  # a person wrote these rules
+    seen = AppModel(g, ADMIN).matches()
+    assert [s["row"]["name"] for s in seen["sets"]] == ["wagons"]
+    assert [(t["name"], t["reason"]) for t in seen["things"]] == [("trailers", draft.LINED_UP_SAYS)]
+    again = AppModel(g, ADMIN).start_match_by_hand("thing-trailers")  # a person may still know better
+    assert again != old and again in {str(s["row"]["set_id"]) for s in AppModel(g, ADMIN).matches()["sets"]}
 
 
 def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):

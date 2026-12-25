@@ -412,7 +412,9 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
 
     if control.kind == "mask":
         dtype = str(live.get("type") or "string")
-        if category in ("address", "street_address") and "city" in str(control.column_name or "").lower():
+        if category in ("address", "street_address") and re.search(
+            r"(^|_)(city|cty|town)(_|$)", str(control.column_name or ""), re.I
+        ):
             category = "city"
         real, how = sample_value(category, dtype), str(p.get("strategy") or "redact")
         hidden = masked_sample(how, real, dtype)
@@ -428,7 +430,7 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
         clear = _who(p.get("clear_groups"))
         return [
             side(
-                f"{clear} see{'s' if len(p.get('clear_groups') or []) == 1 else ''}",
+                f"People in {clear} see",
                 real,
                 "The real value, as today",
             )
@@ -447,7 +449,7 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
         more = f" and {len(rules) - 3} more groups" if len(rules) > 3 else ""
         return [
             side(
-                f"{full or 'No group'} sees" if len(p.get("full_access_groups") or []) < 2 else f"{full} see",
+                f"People in {full} see" if full else "No group sees",
                 "Every row",
                 "As today" if full else "Nobody is set to see all rows",
             ),

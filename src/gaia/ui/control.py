@@ -551,7 +551,8 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
                         (
                             f"<b>{e(_area(p))}</b><br><span class='gaia-meta'>"
                             f"{_count(len(_tables(every[str(p['pipeline_id'])])), 'table')}, code version "
-                            f"{(every[str(p['pipeline_id'])]['artifact'] or {}).get('pipeline_version') or p['version']}</span>",
+                            f"{(every[str(p['pipeline_id'])]['artifact'] or {}).get('pipeline_version') or p['version']}"
+                            f"{_unsure(every[str(p['pipeline_id'])])}</span>",
                             chip(*_state(every[str(p["pipeline_id"])])),
                         )
                         for p in pls
@@ -565,7 +566,28 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
                 st.markdown(f"**{e(str(name))}**: {e('; '.join(str(x) for x in why))}")
     connect.panel(m)
     if pid:
-        _sources(m, _all(m, pls)[pid], pid)
+        every = _all(m, pls)
+        _sources(m, every[pid], pid)
+        # the step says how many sources wait in all pipelines, and this page shows those of one
+        for p in pls:
+            other = str(p["pipeline_id"])
+            n = 0 if other == pid else _to_confirm(every[other])
+            if n and st.button(
+                f"Show the {_count(n, 'source')} to confirm in {_area(p)}",
+                key=f"psrc_other_{other}",
+                icon=":material/arrow_forward:",
+            ):
+                st.session_state["pipe_next"] = other
+                st.rerun()
+
+
+def _to_confirm(d: dict[str, Any]) -> int:
+    return sum(r["status"] in WAITING for r in d["sources"])
+
+
+def _unsure(d: dict[str, Any]) -> str:
+    n = _to_confirm(d)
+    return f"<br><b>{_count(n, 'source')} to confirm</b>" if n else ""
 
 
 ARRIVES = {

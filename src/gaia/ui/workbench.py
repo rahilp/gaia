@@ -552,7 +552,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
             if need.button("Reject it", key=f"{key}_no", needs=reason) and ui._guard(
                 m.reject, t, iid, reason
             ):
-                _decided(r, key, at, lambda: ui._remember_rejected(key, r))
+                _decided(r, key, at, lambda: ui._remember_rejected(key, r, f"Rejected: {_name(d)}."))
 
 
 # Mapping: the join drawn, then the target table line by line ------------------------------------------------
@@ -822,7 +822,7 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                     if need.button("Reject it", key=f"{key}_no_{jid}", needs=why) and ui._guard(
                         m.reject, "map_join", jid, why
                     ):
-                        ui._remember_rejected(key, r)
+                        ui._remember_rejected(key, r, f"Rejected: {title}.")
                         _again("map_join")
             if m.can_run_jobs():
                 with act.popover("Change the join"):
