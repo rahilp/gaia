@@ -135,7 +135,7 @@ def test_a_step_says_when_a_job_runs_only_if_it_runs_by_itself(core) -> None:
     assert schedule(m, "gaia-dq-draft") == ""
 
 
-def test_access_changes_are_put_in_front_of_security_only(core) -> None:
+def test_access_changes_are_put_in_front_of_who_can_approve_them(core) -> None:
     core.cfg.governance.policy_schema = "gaia_demo.policies"
     core.cfg.governance.clear_groups = ["member-care"]
     job_setup(core, "governance")
@@ -151,7 +151,9 @@ def test_access_changes_are_put_in_front_of_security_only(core) -> None:
     assert n and asked(Actor(name="sam@crunchyfit.example", groups=["data-security"])) == [
         f"Review {n} access changes"
     ]
-    assert asked(admin) == asked(ENGINEER) == []
+    assert asked(admin) == [f"Review {n} access changes"] and asked(ENGINEER) == []  # D-247
+    core.cfg.review.two_people = True
+    assert asked(admin) == []
 
 
 def test_a_failed_job_stops_showing_once_it_works_again(core) -> None:

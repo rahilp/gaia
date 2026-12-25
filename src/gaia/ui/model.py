@@ -2462,8 +2462,8 @@ class AppModel:
         )
 
     def _look_first(self, asked: list[tuple[str, str, Row | None]], *, changing: bool = False) -> None:
-        """Raise ``LookFirst`` with the rows these approvals leave out, unless this person has been shown them
-        (D-246). Nothing left out today: there is nothing to show, and it goes on. ``changing``: the items are
+        """Raise ``LookFirst`` with the rows these approvals leave out, unless this person has just agreed to
+        them in the window that shows them (D-246). Nothing left out today: there is nothing to show, and it goes on. ``changing``: the items are
         approved already, so only a change of what is left out counts."""
         found: list[leftout.Seen] = []
         new: list[str] = []
@@ -2475,7 +2475,7 @@ class AppModel:
             what = leftout.signature(item_type, item_id, then)
             if (
                 not leftout.takes_out(item_type, then)
-                or leftout.was_shown(self.actor.name, what)
+                or leftout.is_agreed(what)
                 or (changing and what == leftout.signature(item_type, item_id, row))
                 or not self.review.may(self.actor, row, item_type, "approve")
             ):
@@ -2489,10 +2489,8 @@ class AppModel:
                     raise
                 # those rows are kept aside, so they can still be looked at
                 found.append(leftout.Seen(str(e), 0, None))
-        for what in new:
-            leftout.show(self.actor.name, what)
         if found:
-            raise leftout.LookFirst(found)
+            raise leftout.LookFirst(found, new)
 
     def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
         from gaia.services import masking_window
@@ -2584,12 +2582,11 @@ class AppModel:
             )
         tables = [t for t in self.set_aside(pid) if self._there(t)]
         what = leftout.signature("quarantine", pid, {"before": before}) + before
-        if not leftout.was_shown(self.actor.name, what):
+        if not leftout.is_agreed(what):
             seen = [self._left_out(pg.old_rows(self.g, t, before), "pipeline", pid) for t in tables]
             if not (seen := [x for x in seen if x.total]):
                 return 0
-            leftout.show(self.actor.name, what)
-            raise leftout.LookFirst(seen, deletes=True)
+            raise leftout.LookFirst(seen, [what], deletes=True)
         for t in tables:
             pg.agree_to_delete(self.g, t, before, self.actor.name)
         return len(tables)

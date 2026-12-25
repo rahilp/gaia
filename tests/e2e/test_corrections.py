@@ -319,7 +319,8 @@ def test_exact_copies_are_dropped_and_rows_that_differ_are_left(world) -> None:
     (part,) = look.value.parts
     assert part.total == 1 and part.rows and len(part.rows) == 1 and not look.value.deletes
     assert not m.g.engine.spark.catalog.tableExists("fixed.t_u_inv")
-    approve(m, rid)
+    with look.value.agreed():
+        approve(m, rid)
     assert len(world.rows("SELECT * FROM fixed.t_u_inv")) == 5
 
 

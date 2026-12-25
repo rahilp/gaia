@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,30 +50,28 @@ class Seen:
 
 
 class LookFirst(ValueError):
-    """Raised instead of doing it: ``parts`` are the rows it leaves out, for a person to look at. Doing the same
-    again goes through, because they have been shown now."""
+    """Raised instead of doing it: ``parts`` are the rows it leaves out, for a person to look at. Only doing it
+    again inside ``agreed()``, which the window's own button does, goes through. Having seen the window and closed it
+    is not a yes, so the next Approve anywhere shows it again."""
 
-    def __init__(self, parts: list[Seen], *, deletes: bool = False) -> None:
+    def __init__(self, parts: list[Seen], what: list[str], *, deletes: bool = False) -> None:
         super().__init__(LOOK_FIRST)
-        self.parts, self.deletes = parts, deletes
+        self.parts, self.what, self.deletes = parts, what, deletes
+
+    @contextmanager
+    def agreed(self) -> Iterator[None]:
+        token = _agreed.set(_agreed.get() | set(self.what))
+        try:
+            yield
+        finally:
+            _agreed.reset(token)
 
 
-_shown: dict[tuple[str, str], float] = {}  # (who, what) -> when; one process holds a whole browser session
-_lock = threading.Lock()
-KEPT = 3600.0  # after an hour the rows can be other ones, so they are shown again
+_agreed: ContextVar[frozenset[str]] = ContextVar("gaia_rows_agreed", default=frozenset())
 
 
-def was_shown(who: str, what: str) -> bool:
-    with _lock:
-        return time.monotonic() - _shown.get((who.lower(), what), -KEPT) < KEPT
-
-
-def show(who: str, what: str) -> None:
-    now = time.monotonic()
-    with _lock:
-        for k in [k for k, at in _shown.items() if now - at >= KEPT]:
-            del _shown[k]
-        _shown[(who.lower(), what)] = now
+def is_agreed(what: str) -> bool:
+    return what in _agreed.get()
 
 
 @dataclass(frozen=True)
@@ -332,10 +331,9 @@ __all__ = [
     "LookFirst",
     "Part",
     "Seen",
+    "is_agreed",
     "look",
     "parts",
-    "show",
     "signature",
     "takes_out",
-    "was_shown",
 ]

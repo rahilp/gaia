@@ -187,7 +187,7 @@ def test_identity_key_is_created_then_loaded(tg):
 
 def test_the_rows_an_approval_leaves_out_are_shown_first(tg):
     """D-246: a filter and the code each show the exact rows once, and never take part in approving many."""
-    from gaia.services import items, leftout
+    from gaia.services import items
     from gaia.services.leftout import LookFirst
     from gaia.ui.model import AppModel
 
@@ -209,11 +209,13 @@ def test_the_rows_an_approval_leaves_out_are_shown_first(tg):
     assert part.total == f["rows_removed"] and part.rows and len(part.rows) == part.total
     assert {str(r["IS_TEST"]).upper() for r in part.rows} == {"Y"}
     assert items.get_current(g.store, "map_filter", fid)["status"] == "proposed"
-    # seen by one person isn't seen by another, and another condition leaves out other rows
-    assert not leftout.was_shown("eng@x", leftout.signature("map_filter", fid, f))
+    # having seen the window isn't a yes: closed and approved from another page, it comes back
     with pytest.raises(LookFirst):
-        m.approve("map_filter", fid, edits={"filter_sql": "cust_hdr.IS_TEST = 'Y'"})
-    m.approve("map_filter", fid)
+        m.approve("map_filter", fid)
+    with look.value.agreed():
+        with pytest.raises(LookFirst):  # another condition leaves out other rows
+            m.approve("map_filter", fid, edits={"filter_sql": "cust_hdr.IS_TEST = 'Y'"})
+        m.approve("map_filter", fid)
     assert items.get_current(g.store, "map_filter", fid)["status"] == "approved"
 
 

@@ -29,14 +29,14 @@ def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwarg
         "If one of them should count, close this and change it first."
     )
     _rows(x)
-    _go("Leave these rows out and approve", "Approved.", fn, args, kwargs)
+    _go(x, "Leave these rows out and approve", "Approved.", fn, args, kwargs)
 
 
 @st.dialog("Rows that will be deleted", width="large")
 def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
     _rows(x)
-    _go("Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
+    _go(x, "Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
 
 
 def _rows(x: LookFirst) -> None:
@@ -56,13 +56,18 @@ def _rows(x: LookFirst) -> None:
     st.markdown('<div class="gaia-meta">Personal data is masked.</div>', unsafe_allow_html=True)
 
 
-def _go(label: str, done: str, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+def _go(
+    x: LookFirst, label: str, done: str, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
     from gaia.ui import screens as ui
 
     with st.container(horizontal=True):
-        if st.button(label, type="primary", key="look_ok") and ui._guard(fn, *args, **kwargs) is not None:
-            ui._run().clear()
-            st.toast(done, icon=":material/check_circle:")
-            st.rerun()
+        if st.button(label, type="primary", key="look_ok"):
+            with x.agreed():
+                out = ui._guard(fn, *args, **kwargs)
+            if out is not None:
+                ui._run().clear()
+                st.toast(done, icon=":material/check_circle:")
+                st.rerun()
         if st.button("Cancel", key="look_no"):
             st.rerun()

@@ -99,7 +99,7 @@ def test_an_admin_approves_several_alone_and_the_log_says_so(g) -> None:
         own,
         *(r["control_id"] for r in gov.controls(g) if r["kind"] == "mask" and r["status"] == "proposed"),
     ]
-    assert {r["control_id"] for r in m.controls_to_approve()} >= set(ids) and len(ids) > 2
+    assert {r["id"] for r in m.controls_to_approve()} >= set(ids) and len(ids) > 2
     m.approve_controls(ids)
     now = {r["control_id"]: r["status"] for r in gov.controls(g)}
     assert {now[i] for i in ids} == {"published"}
