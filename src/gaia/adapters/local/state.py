@@ -18,6 +18,9 @@ from gaia.adapters.base import ById, Row
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+_ADD_COLUMN = re.compile(r"^ALTER TABLE (\w+) ADD COLUMN (\w+) (\w+);", re.M | re.I)
+
+
 def _ident(name: str) -> str:
     if not _IDENT.match(name):
         raise ValueError(f"bad identifier {name!r}")
@@ -98,8 +101,16 @@ class SQLiteStateStore:
     def execute_script(self, sql: str) -> None:
         with self._lock:
             assert not self._tx, "execute_script commits implicitly; not inside transaction()"
-            self._conn.executescript(sql)
+            self._conn.executescript(_ADD_COLUMN.sub(self._unless_there, sql))
             self._types.clear()
+
+    def _unless_there(self, m: re.Match[str]) -> str:
+        """An ADD COLUMN for a column that is there is left out: the script was interrupted and runs again."""
+        have = {
+            str(r["name"]).lower(): str(r["type"] or "").lower()
+            for r in self._conn.execute(f"PRAGMA table_info({_ident(m.group(1))})")
+        }
+        return "" if have.get(m.group(2).lower()) == m.group(3).lower() else m.group(0)
 
     def column_types(self, table: str) -> dict[str, str]:
         """Column name (lower case) -> declared type, read once per table."""
