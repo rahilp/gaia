@@ -122,7 +122,9 @@ ON_BEHALF = "on_behalf"
 SELF_CERTIFIED = "self_certified"
 SELF_PROMOTION = "self_promotion"
 SELF_GRANT = "self_grant"
-SELF_APPROVAL = "self_approval"  # an admin gave both halves of a two-person approval (D-255)
+SELF_APPROVAL = (
+    "self_approval"  # approved their own work, or gave both halves of a two-person approval (D-255)
+)
 MASKING_OFF = "masking_off"  # personal data shown unmasked on one admin's word (D-227)
 DEMO_PREP_STAND_IN = "demo_prep_stand_in"  # dev-only demo prep approved as a stand-in (D-153)
 

@@ -183,10 +183,16 @@ def test_removal_is_approved_too_and_not_proposed_again(g) -> None:
     for undo in (m.retire_item, m.reopen_item):
         with pytest.raises(ValueError):
             undo("gov_control", cid, "x")
+    assert m.governance()["masked_since"] == 1  # the check that found it ran before
     AppModel(g, ENGINEER).propose_control_removal(cid, "column is empty")
     assert "c_eml" in _live(g).masks  # still masked while it waits
+    (kept,) = m.governance()["in_place"]  # and listed as in place, with what waits (D-259)
+    assert (kept["control_id"], kept["change_waiting"]) == (cid, "remove")
+    assert "c_eml" in m.masked_by_gaia(CUST)
+    assert "1 in place" in str(m.steps("governance")[3])
     m.approve("gov_control", cid)
     assert "c_eml" not in _live(g).masks
+    assert m.governance()["in_place"] == [] and not m.masked_by_gaia(CUST)
     job_scan(g)
     r = _row(g, "mask", "C_EML")
     assert (r["status"], r["operation"]) == ("published", "remove")

@@ -280,7 +280,10 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             [
                 ("Tables checked", scan.get("tables")),
                 ("Columns with personal data", scan.get("sensitive_columns")),
-                ("Already protected", scan.get("protected_columns")),
+                (
+                    "Already protected",
+                    max(0, int(scan.get("protected_columns") or 0) + int(gov["masked_since"])),
+                ),
                 ("Masks to decide", kinds.count("mask") + kinds.count("policy_tag")),
                 ("Group access to decide", kinds.count("grant")),
                 ("Table owners to decide", kinds.count("owner")),
@@ -350,13 +353,27 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
     rows = [
         *((r, "Changed", "lo") for r in outside),
         *((r, "Being applied", "mid") for r in gov["applying"]),
-        *((r, "In place", "hi") for r in gov["in_place"]),
+        *(
+            (r, "In place", "hi")
+            if not r.get("change_waiting")
+            else (
+                r,
+                "In place, removal waiting"
+                if r["change_waiting"] == "remove"
+                else "In place, change waiting",
+                "mid",
+            )
+            for r in gov["in_place"]
+        ),
     ]
     with st.container(key="panel_rows_kept"):
         head = panel_head("kept", "Kept in place")
         find = _filter(head, "kept_find") if rows else ""
         shown = [
-            x for x in rows if find in f"{x[0]['title']} {x[0]['asset_id']} {x[0].get('reviewer')}".lower()
+            x
+            for x in rows
+            if find
+            in f"{x[0]['title']} {x[0]['asset_id']} {x[0].get('summary')} {x[0].get('reviewer')}".lower()
         ]
         if not rows:
             nothing(
@@ -368,7 +385,7 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
         else:
             with st.container(key="thead_kept"):
                 st.markdown(
-                    '<div class="rowk"><div>Change</div><div>Table</div><div>Approved by</div><div>Status</div></div>',
+                    '<div class="rowk"><div>Change</div><div>Who sees what</div><div>Approved by</div><div>Status</div></div>',
                     unsafe_allow_html=True,
                 )
         limit = int(st.session_state.get("kept_shown", 25))
@@ -376,7 +393,8 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
             cid = str(r["control_id"])
             with st.container(key=f"pick_kept_{cid}"):
                 st.markdown(
-                    f'<div class="rowk"><b>{e(str(r["title"]))}</b>{mono(ui._short(r["asset_id"]))}'
+                    f'<div class="rowk"><div><b>{e(str(r["title"]))}</b><br>{mono(ui._short(r["asset_id"]))}</div>'
+                    f"<span>{e(str(r.get('summary') or ''))}</span>"
                     f"<span>{e(str(r.get('reviewer') or ''))}</span><span>{chip(word, cls)}</span></div>",
                     unsafe_allow_html=True,
                 )
@@ -673,6 +691,8 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
         return
     todo = [r for r in rows if r["status"] in WAITING]
     may = m.can_run_jobs() and not m.read_only()
+    if said := st.session_state.pop("pexp_said", None):
+        st.success(said)
     if todo and may:
         with st.container(key="prow_job_pexp_all", horizontal=True, vertical_alignment="center"):
             st.markdown(
@@ -687,6 +707,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 if res is not None and res.skipped:
                     ui._issues(list(dict.fromkeys(str(x) for x in res.skipped.values())))
                 elif res is not None:
+                    _none_fail(m)
                     refresh()
     for r in rows:
         xid = str(r["expectation_id"])
@@ -717,6 +738,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                     st.button("Approve", key=f"pexp_ok_{xid}")
                     and ui._guard(m.approve, "pipeline_expectation", xid, edits=_fail_edit(r)) is not None
                 ):
+                    _none_fail(m)
                     refresh()
                 with st.popover("Reject"):
                     why = st.text_input("Why", key=f"pexp_why_{xid}")
@@ -725,6 +747,16 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                         and ui._guard(m.reject, "pipeline_expectation", xid, why) is not None
                     ):
                         refresh()
+
+
+def _none_fail(m: AppModel) -> None:
+    """The window with the rows opens only when there are some, so say that Gaia looked and found none."""
+    if n := m.tried_clean:
+        st.session_state["pexp_said"] = (
+            "Approved. No row fails it today, so nothing is set aside now."
+            if n == 1
+            else f"Approved. No row fails these {n} checks today, so nothing is set aside now."
+        )
 
 
 def _old_rows(m: AppModel, pid: str) -> None:

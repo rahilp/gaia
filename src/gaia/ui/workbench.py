@@ -13,8 +13,8 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.domain.keys import UNTIL_FIXED, columns_of
 from gaia.domain.keys import approval_problem as key_problem
-from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
@@ -496,14 +496,22 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
                 disabled=desk.going(m, f"fix_join_{iid}"),
             ):
                 ui._fix_join(m, iid)
+        elif problem:
+            if st.button(
+                "Set aside until the data is fixed",
+                key=f"{key}_later",
+                type="primary",
+                width="stretch",
+                help="It leaves this list. Gaia suggests it again once a check finds the data allows it.",
+            ) and ui._guard(m.reject, t, iid, UNTIL_FIXED):
+                _decided(r, key, at, lambda: ui._remember_rejected(key, r))
         elif st.button(
             "Save and approve" if changed else "Approve",
             key=f"{key}_ok",
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=unanswered or bool(problem) or (text is not None and not text.strip()),
-            help=problem,
+            disabled=unanswered or (text is not None and not text.strip()),
         ) and ui._guard(m.approve, t, iid, edits=edits or None):
             said = "Approved with your changes" if changed else "Approved"
             _decided(
@@ -1026,7 +1034,8 @@ def _several(m: AppModel, key: str) -> None:
                 {
                     "Change": r["title"],
                     "Table": r["asset"],
-                    **{str(x["who"]): str(x["value"]) for x in r["sees"]},
+                    "Who sees what after this": r["summary"],
+                    "Before you approve": " ".join(r["warnings"]),
                 }
                 for r in rows
             ]
@@ -1039,8 +1048,8 @@ def _several(m: AppModel, key: str) -> None:
         key=f"{key}_pickmany",
     )
     st.markdown(
-        '<div class="gaia-meta">Example values, not your data. Time travel, clones and Delta Sharing stop working '
-        "on a table that gets a mask.</div>",
+        '<div class="gaia-meta">Time travel, clones and Delta Sharing stop working on a table that gets a mask.'
+        "</div>",
         unsafe_allow_html=True,
     )
     ids = [rows[i]["id"] for i in picked["selection"]["rows"] if i < len(rows)]
@@ -1084,14 +1093,19 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
     d = m.item("gov_control", cid)
     row, c = d["row"], d["control"]
     col, conf = str(row.get("column_name") or ""), float(row.get("confidence") or 0)
+    by_person = str(row.get("proposed_by") or "").startswith("user:")
     ui._crumb(col or str(row.get("title") or ""))
     with st.container(key="panel_rows_gv_detail"):
         with st.container(key=f"pad_{key}"):
             where = " · ".join(e(x) for x in (col, str(row.get("asset_id") or "")) if x)
             st.markdown(
                 f'<div class="side-title big"><b>{e(str(row.get("title") or ""))}</b>'
-                f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{conf:.0%} confident</span></div>'
-                f'<span class="mono">{where}</span>',
+                + (
+                    f'<span class="gaia-chip">Asked for by {e(c["proposer"])}</span></div>'
+                    if by_person
+                    else f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{conf:.0%} confident</span></div>'
+                )
+                + f'<span class="mono">{where}</span>',
                 unsafe_allow_html=True,
             )
             if ask := asks.ask_for("gov_control", row):
@@ -1109,7 +1123,11 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
             )
             impact = c["impact"]
             why = [re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x)) for x in d["evidence"] if x]
-            two = [_bullets("Why Gaia suggests it", why)] if why else []
+            if by_person:
+                why = [str(row.get("rationale") or "")]
+            two = (
+                [_bullets("Why they asked" if by_person else "Why Gaia suggests it", why)] if any(why) else []
+            )
             if impact.get("days") is not None:
                 two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))
             if two:
@@ -1148,6 +1166,33 @@ def _readers(impact: dict[str, Any]) -> list[str]:
     return [str(x) for x in readers] + ([f"{more:,} more"] if more > 0 else [])
 
 
+def _other_mask(m: AppModel, row: dict[str, Any], key: str) -> None:
+    """Hide the column another way without turning the suggestion down first."""
+    from gaia.domain.governance import strategies_for
+
+    cid, col = str(row["control_id"]), str(row["column_name"])
+    p = json.loads(str(row.get("params_json") or "{}"))
+    now = str(p.get("strategy") or "")
+    kinds = {k.lower(): v for k, v in m.column_types(str(row["asset_id"])).items()}
+    with st.popover("Hide it another way"):
+        pick = st.selectbox(
+            "What others see",
+            strategies_for(kinds.get(col.lower(), "string")),
+            index=None,
+            placeholder=ui.STRATEGY_LABEL.get(now, "Choose"),
+            format_func=lambda x: ui.STRATEGY_LABEL[x],
+            key=f"{key}_how_{cid}",
+        )
+        if st.button("Change it", key=f"{key}_how_ok", disabled=not pick or pick == now):
+            values: dict[str, Any] = {"column": col, "strategy": pick}
+            if p.get("groups_from") == "chosen":
+                values["groups"] = p.get("clear_groups") or []
+            why = str(row.get("rationale") or "") or "Hidden another way"
+            if ui._guard(m.propose_control, "mask", str(row["asset_id"]), values, why) is not None:
+                ui._run().clear()
+                st.rerun()
+
+
 def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str, at: int) -> None:
     cid, title = str(row["control_id"]), str(row.get("title") or "")
 
@@ -1160,9 +1205,12 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
 
     if not c["can_approve"]:
         mine = c["proposer"] == m.actor.name
-        who = ", ".join(c["approvers"]) or "nobody yet. An admin adds them in Settings, under Users and roles"
+        who = (
+            ", ".join(c["approvers"])
+            or "nobody else yet. An admin adds them in Settings, under Users and roles"
+        )
         st.markdown(
-            f'<div class="gaia-meta">{"You proposed this, so someone else approves it" if mine else "Only people with the security role decide this"}: '
+            f'<div class="gaia-meta">{"You proposed this, so someone else approves it" if mine else "Someone who approves access decides this"}: '
             f"{e(who)}.</div>",
             unsafe_allow_html=True,
         )
@@ -1175,6 +1223,8 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                     decided(f"Withdrawn: {title}.")
         return
     with st.container(horizontal=True, vertical_alignment="center"):
+        if row["kind"] == "mask" and row["operation"] == "apply" and not c["unchecked"]:
+            _other_mask(m, row, key)
         note = st.text_input(
             "Note",
             key=f"{key}_note_{cid}",
@@ -1195,7 +1245,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                 now = (m.review.get("gov_control", cid) or {}).get("status")
                 decided(
                     {
-                        "published": f"In place: {title}. To take it back, open it under Watch for changes.",
+                        "published": f"In place: {title}. To take it off again, open it under Kept in place, in the step Watch for changes, and propose removing it.",
                         "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
                     }.get(str(now), f"The table changed since, so this came back to you: {title}.")
                 )

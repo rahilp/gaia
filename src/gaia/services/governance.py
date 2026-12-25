@@ -1164,7 +1164,11 @@ def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
         entity_type=ITEM,
         entity_id=str(row["control_id"]),
         op=f"governance_{c.kind}",
-        target={"object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}", "kind": c.kind},
+        target={
+            "object": f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}",
+            "kind": c.kind,
+            "operation": c.operation,
+        },
         before=live,
         intended={"operation": c.operation, "statements": now},
         approval_ref=f"{ITEM}:{row['control_id']}:v{row['version']} by {row['reviewer']}",
@@ -1281,6 +1285,19 @@ def _back_to_review(
 # -- for the app -------------------------------------------------------------------------------------------
 def in_place(row: Row) -> bool:
     return row["status"] == Status.PUBLISHED.value and row["operation"] == "apply"
+
+
+def in_force(g: Gaia, rows: list[Row]) -> dict[str, Row]:
+    """Control id -> the version still on the table under a waiting or approved change (``rows``): nothing
+    changes there until the new one is applied."""
+    ids = [str(r["control_id"]) for r in rows if int(r.get("version") or 1) > 1]
+    if not ids:
+        return {}
+    older = g.store.select(TABLE, {"control_id": ids, "status": Status.PUBLISHED.value, "is_current": False})
+    out: dict[str, Row] = {}
+    for r in sorted(older, key=lambda r: int(r["version"])):
+        out[str(r["control_id"])] = r
+    return {k: r for k, r in out.items() if r["operation"] == "apply"}
 
 
 def controls(g: Gaia) -> list[Row]:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import fnmatch
 import functools
 import hashlib
 import inspect
@@ -973,6 +974,9 @@ READ_ACTIONS = frozenset(
         "search_index",
         "next_waiting",
         "access_approvers",
+        "who_else_approves_access",
+        "matches_a_table",
+        "masked_by_gaia",
         "alone",
         "can_approve_access",
         "controls_to_approve",
@@ -1205,6 +1209,7 @@ class AppModel:
             self.auth_method = (
                 audit_context.AUTH_HEADERS if self.g.cfg.adapter == "databricks" else audit_context.AUTH_LOCAL
             )
+        self.tried_clean = 0  # checks tried on today's rows by the last approval that no row fails
         self.review = ReviewService(
             self.g.store,
             bulk_min_confidence=self.g.cfg.review.bulk_approve_min_confidence,
@@ -1268,7 +1273,8 @@ class AppModel:
             s
             for s in SCREENS
             if (s not in MODULE_SCREENS or MODULE_SCREENS[s] in mods)
-            and (s not in ("Settings", "Audit") or admin)
+            and (s != "Settings" or admin)
+            and (s != "Audit" or self.can_audit())
         ]
 
     def read_only(self) -> bool:
@@ -1280,7 +1286,7 @@ class AppModel:
 
     def can_audit(self) -> bool:
         try:
-            return bool(self.review.global_roles(self.actor) & {Role.AUDITOR, Role.ADMIN})
+            return bool(self.review.global_roles(self.actor) & {Role.AUDITOR, Role.ADMIN, Role.SECURITY})
         except Exception:
             return False
 
@@ -2491,6 +2497,7 @@ class AppModel:
         approved already, so only a change of what is left out counts."""
         found: list[leftout.Seen] = []
         new: list[str] = []
+        self.tried_clean = 0
         for item_type, item_id, edits in asked:
             row = items.get_current(self.g.store, item_type, item_id)
             if row is None:
@@ -2515,6 +2522,7 @@ class AppModel:
                 found.append(leftout.Seen(str(e), 0, None))
         if found:
             raise leftout.LookFirst(found, new)
+        self.tried_clean = len(new)  # tried on today's rows, and none is left out
 
     def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
         from gaia.services import masking_window
@@ -5144,7 +5152,7 @@ class AppModel:
         }
         return sum(
             str(r["project_id"]) in ids
-            for t in ("mapping", "map_join")
+            for t in ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
             for r in self.g.store.select(
                 ITEM_TYPES[t].table, {"is_current": True, "status": ["proposed", "needs_owner"]}
             )
@@ -5222,6 +5230,12 @@ class AppModel:
             )
             open_inc = sum(1 for i in q["incidents"] if i["status"] in ("open", "acknowledged"))
             checked = bool(q["results"])
+            ran_ids = {str(r["rule_id"]) for r in q["results"]}
+            unrun = sum(
+                1
+                for r in s.select("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]})
+                if str(r["rule_id"]) not in ran_ids and r.get("reviewed_at")
+            )
             return [
                 Step(
                     "draft",
@@ -5240,8 +5254,12 @@ class AppModel:
                 Step(
                     "run",
                     "Run checks",
-                    checked,
-                    self._checked_when("gaia-dq-run") if checked else not_yet("gaia-dq-run"),
+                    checked and not unrun,
+                    f"{_n(unrun, 'rule')} not checked yet"
+                    if checked and unrun
+                    else self._checked_when("gaia-dq-run")
+                    if checked
+                    else not_yet("gaia-dq-run"),
                 ),
                 Step(
                     "fix",
@@ -5390,6 +5408,7 @@ class AppModel:
             ]
         if module == "governance":
             c, gov = self.item_counts("gov_control"), self.g.cfg.governance
+            kept = len(self._kept(self._controls()))
             ready = (
                 bool(gov.policy_schema or gov.protect_with == "policy_tags")
                 and self.someone_approves_access()
@@ -5424,8 +5443,8 @@ class AppModel:
                 Step(
                     "watch",
                     "Watch for changes",
-                    c["published"] > 0 and c["approved"] == 0 and changed == 0,
-                    f"{c['published']} in place" + (f", {changed} changed outside Gaia" if changed else ""),
+                    kept > 0 and c["approved"] == 0 and changed == 0,
+                    f"{kept} in place" + (f", {changed} changed outside Gaia" if changed else ""),
                 ),
             ]
         raise ValueError(f"unknown module {module}")
@@ -5459,6 +5478,11 @@ class AppModel:
                     "title": str(r["title"]),
                     "asset": str(r["asset_id"]),
                     "sees": sees,
+                    "kind": str(r["kind"]),
+                    "summary": str(r.get("summary") or ""),
+                    "warnings": [
+                        str(w) for w in (_loads(r.get("impact_json"), {}) or {}).get("warnings") or []
+                    ],
                 }
             )
         return out
@@ -5499,6 +5523,14 @@ class AppModel:
         """Who holds the security role."""
         return sorted({str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "security"})})
 
+    def who_else_approves_access(self) -> list[str]:
+        """Everyone but this person who can approve an access change now, admins too unless two people are
+        wanted."""
+        held = ["security"] if self.g.cfg.review.two_people else ["security", "admin"]
+        me = self.actor.name.lower()
+        rows = self.g.store.select("gaia_roles", {"role": held})
+        return sorted({str(r["principal"]) for r in rows if str(r["principal"]).lower() != me}, key=str.lower)
+
     def someone_approves_access(self) -> bool:
         """An admin can, unless two people are wanted: then someone with the security role has to be there."""
         return bool(self.access_approvers()) or not self.g.cfg.review.two_people
@@ -5520,9 +5552,10 @@ class AppModel:
             "sees_values": self._clear_groups(),
             "approvers": self.access_approvers(),
             "scan": self._last_scan(),
+            "masked_since": self._masked_since(rows),
             "waiting": [r for r in rows if r["status"] in WAITING],
             "applying": [r for r in rows if r["status"] == "approved"],
-            "in_place": [r for r in rows if r["status"] == "published" and r["operation"] == "apply"],
+            "in_place": self._kept(rows),
             "removed": [r for r in rows if r["status"] == "published" and r["operation"] == "remove"],
             "rejected": [r for r in rows if r["status"] == "rejected"],
             "drifted": [r for r in rows if r["status"] == "drifted"],
@@ -5531,6 +5564,45 @@ class AppModel:
                 r for r in rows if r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:")
             ],
         }
+
+    def _kept(self, rows: list[Row]) -> list[Row]:
+        """What is in force on the tables now. A change that waits doesn't take away what is there, so the
+        version in force is listed with ``change_waiting``: "remove" or "apply"."""
+        from gaia.services import governance
+
+        changing = [
+            r
+            for r in rows
+            if r["status"] in (*WAITING, "approved") and not str(r["proposed_by"]).startswith("drift:")
+        ]
+        under = governance.in_force(self.g, changing)
+        return [
+            *(r for r in rows if governance.in_place(r)),
+            *(
+                {**under[str(r["control_id"])], "change_waiting": str(r["operation"])}
+                for r in changing
+                if str(r["control_id"]) in under
+            ),
+        ]
+
+    def _masked_since(self, rows: list[Row]) -> int:
+        """Columns protected after the last check, which that check couldn't count."""
+        last = self.last_finished("gaia-gov-scan") or {}
+        seen = str(last.get("started_at") or "")
+        return sum(
+            1 if r["operation"] == "apply" else -1
+            for r in rows
+            if r["kind"] in ("mask", "policy_tag")
+            and r["status"] == "published"
+            and str(r.get("published_at") or "") > seen
+        )
+
+    def masked_by_gaia(self, asset: str) -> dict[str, Row]:
+        """Column -> the mask Gaia keeps on it."""
+        rows = [
+            r for r in self._controls() if r["kind"] == "mask" and str(r["asset_id"]).lower() == asset.lower()
+        ]
+        return {str(r["column_name"]).lower(): r for r in self._kept(rows)}
 
     def _clear_groups(self) -> list[str]:
         from gaia.services import governance
@@ -5555,7 +5627,7 @@ class AppModel:
             "in_place": governance.in_place(row),
             "can_approve": self.can_approve_access(str(row["asset_id"]))
             and (governance.proposer(row) != self.actor.name or self.alone()),
-            "approvers": self.access_approvers(),
+            "approvers": self.who_else_approves_access(),
         }
 
     def column_types(self, asset: str) -> dict[str, str]:
@@ -5574,11 +5646,41 @@ class AppModel:
             self.review.on_approved("gov_control", row)
         return items.get_current(self.g.store, "gov_control", str(row["control_id"])) or row
 
+    def _real_groups(self, kind: str, values: dict[str, Any]) -> None:
+        """A name nobody has would hide the data from everyone, or give access to no one."""
+        named = [
+            *(values.get("groups") or []),
+            *(values.get("full_access") or []),
+            *(r["group"] for r in values.get("rules") or []),
+            *([values["group"]] if kind in ("grant", "owner") and values.get("group") else []),
+        ]
+        if kind == "grant" and values.get("remove"):
+            return  # a group that is gone can still be taken off
+        missing = [str(n) for n in dict.fromkeys(named) if self._group_exists(str(n)) is False]
+        if missing:
+            raise ValueError(f"Databricks has no group called {', '.join(missing)}. Check the name.")
+
+    def _group_exists(self, name: str) -> bool | None:
+        """None: Gaia can't tell here."""
+        w: Any = self.g.extras.get("workspace")
+        if w is None or name.strip().lower() in ("account users", "users", "admins"):
+            return None
+        try:
+            quoted = name.strip().replace("\\", "\\\\").replace('"', '\\"')
+            if list(w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName")):
+                return True
+            # nothing at all to see means no permission to look, not that this one is missing
+            return False if list(w.groups.list(attributes="displayName", count=1)) else None
+        except Exception as e:
+            log.warning("couldn't look up a group: %s", scrub_error(e))
+            return None
+
     def propose_control(self, kind: str, asset: str, values: dict[str, Any], reason: str) -> Row:
         """A person asks for a mask, row filter, group access, owner or policy tag. Nothing changes until the
         security role approves it."""
         from gaia.services import governance as gov
 
+        self._real_groups(kind, values)
         if kind == "mask":
             c = gov.mask(self.g, asset, str(values["column"]), str(values["strategy"]), values.get("groups"))
         elif kind == "row_filter":
@@ -6706,7 +6808,49 @@ class AppModel:
         )
         return {**res, "checked": True}
 
-    def audit_download_all(self, filters: dict[str, Any] | None = None, fmt: str = "csv") -> bytes:
+    def _who_may(self, fmt: str) -> list[dict[str, Any]]:
+        """Who has which role and which access changes are in force, as files of the whole download."""
+        from gaia.services import audit_view
+
+        held = [
+            {
+                "principal": r["principal"],
+                "role": r["role"],
+                "tables": r.get("scope_pattern"),
+                "given_by": r.get("created_by"),
+                "given_at": str(r.get("created_at") or ""),
+            }
+            for r in self.g.store.select("gaia_roles", order_by="principal")
+        ]
+        kept = [
+            {
+                "table": r["asset_id"],
+                "column": r.get("column_name"),
+                "change": r["title"],
+                "who_sees_what": r.get("summary"),
+                "approved_by": r.get("reviewer"),
+                "in_place_since": str(r.get("published_at") or ""),
+            }
+            for r in self._kept(self._controls())
+        ]
+        return [
+            {
+                "file": f"gaia_audit_{name}.{fmt}",
+                "source": name,
+                "table": table,
+                "format": fmt,
+                "rows": len(rows),
+                "data": audit_view.SERIALIZERS[fmt](rows),
+            }
+            for name, table, rows in (
+                ("roles", "gaia_roles", held),
+                ("access_in_place", "gaia_gov_controls", kept),
+            )
+        ]
+
+    def audit_download_all(
+        self, filters: dict[str, Any] | None = None, fmt: str = "csv", file_name: str = ""
+    ) -> bytes:
         """Every audit source plus integrity and a manifest, as one zip; logged once in the export log."""
         import io
         import zipfile
@@ -6717,7 +6861,7 @@ class AppModel:
         if fmt not in ("csv", "json"):
             raise ValueError("download as csv or json")
         f = audit_view.AuditFilters.from_dict(filters)
-        files = audit_view.export_files(self.g, f, fmt)
+        files = [*audit_view.export_files(self.g, f, fmt), *self._who_may(fmt)]
         manifest = audit_view.export_manifest(
             self.g, files, f, actor=self.actor.name, channel="app", ctx=audit_context.current()
         )
@@ -6732,7 +6876,7 @@ class AppModel:
         return self._export(
             what="audit_export_all",
             fmt="zip",
-            file_name=f"gaia_audit_export_{stamp}.zip",
+            file_name=file_name or f"gaia_audit_export_{stamp}.zip",
             content=buf.getvalue(),
             items_=[
                 {
@@ -6829,7 +6973,11 @@ class AppModel:
     def _audit_guard(self, action: str, entity_id: str = "") -> None:
         if not self.can_audit():
             raise self._deny(
-                action, "auditor or admin", "Only auditors and admins see the audit log.", "audit", entity_id
+                action,
+                "auditor, security or admin",
+                "Only auditors, admins and people with the security role see the audit log.",
+                "audit",
+                entity_id,
             )
 
     def audit_sources(self) -> dict[str, str]:
@@ -6936,7 +7084,9 @@ class AppModel:
         self._audit_logged("integrity", {"source": "integrity"}, len(out.get("open_findings") or []))
         return out
 
-    def audit_download(self, source: str, filters: dict[str, Any] | None = None, fmt: str = "csv") -> bytes:
+    def audit_download(
+        self, source: str, filters: dict[str, Any] | None = None, fmt: str = "csv", file_name: str = ""
+    ) -> bytes:
         """A whole audit source as CSV or JSON (integrity: JSON only), logged in the export log."""
         from gaia.services import audit_view
 
@@ -6951,12 +7101,23 @@ class AppModel:
             if fmt not in ("csv", "json"):
                 raise ValueError("download as csv or json")
             rows = audit_view.rows_all(self.g.store, source, f, names=self.audit_item_names)
+            if source == "changes":
+                called = self.audit_item_names(rows)
+                rows = [
+                    {
+                        **r,
+                        "item_name": called.get(
+                            (str(r.get("entity_type") or ""), str(r.get("entity_id") or "")), ""
+                        ),
+                    }
+                    for r in rows
+                ]
             content = audit_view.SERIALIZERS[fmt](rows)
             n = len(rows)
         return self._export(
             what=f"audit_{source}",
             fmt=fmt,
-            file_name=f"gaia_audit_{source}_{stamp}.{fmt}",
+            file_name=file_name or f"gaia_audit_{source}_{stamp}.{fmt}",
             content=content,
             items_=[{"type": "audit_query", "source": source, "filters": f.to_dict(), "rows": n}],
             includes_values=False,
@@ -7000,8 +7161,11 @@ class AppModel:
                 "masking_off", "admin", "only admins turn masking off", "settings", "privacy.mask_pii"
             )
         who, me = approved_by.strip().lower(), self.actor.name.lower()
-        if not who or who in (me, me.split("@")[0]):
-            raise ValueError("Name the person who agreed. It has to be someone other than you.")
+        if not self.alone():
+            if not who or who in (me, me.split("@")[0]):
+                raise ValueError("Name the person who agreed. It has to be someone other than you.")
+            if who not in {str(x["name"]).lower() for x in self.users()["people"]}:
+                raise ValueError("Pick someone who has a role in Gaia, so the log names a real person.")
         st = masking_window.turn_off(self.g, self.actor, reason=reason, hours=hours, approved_by=approved_by)
         masking_window.refresh(self.g, force=True)
         return st.as_dict()
@@ -7409,6 +7573,9 @@ class AppModel:
             log.warning("couldn't read who is in a group: %s", scrub_error(e))
         kept[group.lower()] = (time.monotonic(), who)
         return who
+
+    def matches_a_table(self, pattern: str) -> bool:
+        return any(fnmatch.fnmatch(a.lower(), pattern.lower()) for a in self.assets())
 
     def set_roles(self, principal: str, want: list[tuple[str, str]], reason: str) -> int:
         """Make ``want`` (role, scope) exactly what this person or group holds. Returns how many changed."""

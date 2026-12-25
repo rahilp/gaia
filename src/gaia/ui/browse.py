@@ -238,6 +238,13 @@ def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
 
 
 def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
+    hidden = m.masked_by_gaia(aid)
+
+    def personal(c: dict[str, Any]) -> str:
+        said = e(ui.PII_LABEL.get(str(c["pii"]), "No") if c.get("pii") else "Not known")
+        mask = hidden.get(str(c["column_name"]).lower())
+        return said + (f'<div class="gaia-meta">{e(str(mask["summary"]))}</div>' if mask else "")
+
     if not cols:
         with st.container(key="pad_columns"):
             st.markdown("Gaia hasn't described this table's columns yet.")
@@ -259,7 +266,7 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
                     f"<b>{e(str(c.get('business_name') or ''))}</b>",
                     e(str(c.get("description") or "")),
                     chip("Couldn't read", "lo") if not_read(c) else status_chip(c.get("status")),
-                    e(ui.PII_LABEL.get(str(c["pii"]), "No") if c.get("pii") else "Not known"),
+                    personal(c),
                 )
                 for c in cols
             ],

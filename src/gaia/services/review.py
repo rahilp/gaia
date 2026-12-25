@@ -97,6 +97,7 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
     that say how many Gaia is sure about count the same drafts, so the button does what it says."""
     return (
         item_type not in NO_BULK
+        and not str(row.get("proposed_by") or "").startswith("user:")  # Gaia isn't sure of it, a person is
         and row.get("status") == Status.PROPOSED.value
         and row.get("assigned_role") == Role.ENGINEER.value
         and float(row.get("confidence") or 0) >= min_confidence
@@ -210,6 +211,11 @@ def _refs(raw: Any) -> set[str]:
     except ValueError:  # typed text that isn't a list
         got = None if raw is None else [raw]
     return {str(x).strip().lower() for x in (got if isinstance(got, list | tuple) else [got]) if x}
+
+
+def wrote_it(row: Row, actor: Actor) -> bool:
+    """Whether this person wrote what is waiting: approving it is flagged, turning it down is withdrawing it."""
+    return str(row.get("proposed_by") or "").lower() == f"user:{actor.name}".lower()
 
 
 class ReviewService:
@@ -470,6 +476,8 @@ class ReviewService:
             )
         self._require(actor, row, item_type, action="approve")
         approval = self._approval(actor, row, item_type, "approve", on_behalf)
+        if not exceptions and wrote_it(row, actor):
+            exceptions = (separation.SELF_APPROVAL,)
         if exceptions:
             approval = Approval(
                 approval.kind,
@@ -958,6 +966,7 @@ class ReviewService:
                 actor=actor.name,
                 extra={"reviewer": actor.name, "reviewed_at": items.now(), "review_note": reason},
                 approval=self._approval(actor, row, item_type, "reject", on_behalf),
+                action="withdraw" if wrote_it(row, actor) else None,
             )
             if item_type in SECURITY_ITEMS:
                 from gaia.services import governance
@@ -1281,7 +1290,8 @@ class ReviewService:
                 continue
             roles = self.roles_for(actor, row.get(t.asset_sql), given=given)
             if self._bulk_ok(item_type, iid, row, roles, actor, res, opinions):
-                plain.append((row, separation.override_for("approve", roles, Role.ENGINEER, row)))
+                own = (separation.SELF_APPROVAL,) if wrote_it(row, actor) else ()
+                plain.append((row, separation.override_for("approve", roles, Role.ENGINEER, row, None, own)))
         if not plain:
             return
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": "bulk approve"}

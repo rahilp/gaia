@@ -37,6 +37,9 @@ def checks_of(row: dict[str, Any]) -> dict[str, Any]:
     return dict(_loads(row.get("checks_json"), {}))
 
 
+UNTIL_FIXED = "Set aside until the data is fixed"  # a key turned down only because of today's rows
+
+
 def approval_problem(row: dict[str, Any]) -> str | None:
     """Why this key can't be approved, or None. Counts taken for other columns say nothing about these."""
     try:

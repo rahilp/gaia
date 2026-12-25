@@ -183,7 +183,7 @@ def keep_an_admin(store: StateStore, principal: str) -> None:
         _is_admin(r) and str(r["principal"]).strip().lower() != principal.strip().lower()
         for r in store.select("gaia_roles")
     ):
-        raise ValueError(f"{principal} is the only admin. Make someone else an admin first.")
+        raise ValueError("This is the only admin. Make someone else an admin first.")
 
 
 def _taken_away(store: StateStore) -> set[tuple[str, str, str]]:

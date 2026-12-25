@@ -1810,7 +1810,7 @@ EXCEPTION_LABEL = {
     "self_certified": "Defined and certified by one person",
     "self_promotion": "Reviewed and promoted by one person",
     "self_grant": "Gave themselves a role",
-    "self_approval": "An admin gave both approvals",
+    "self_approval": "Approved their own work",
     "masking_off": "Showed personal data unmasked",
     "demo_prep_stand_in": "Approved by a demo-prep stand-in",
     "blocked_same_person": "Refused: same person for both approvals",
@@ -3817,6 +3817,12 @@ def _sure_banner(
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
     show = bool(st.session_state.get(f"{key}_showsure")) or not left
+    fail = sum(1 for r in sure if "would fail" in str(r.get("evidence_json") or r.get("evidence") or ""))
+    if fail:
+        second += (
+            f" {fail:,} of these rules {'finds' if fail == 1 else 'find'} rows that break "
+            f"{'it' if fail == 1 else 'them'} today."
+        )
 
     def look() -> None:
         st.session_state[f"{key}_showsure"] = not show
@@ -4624,11 +4630,13 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
 def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
     mine = c["proposer"] == m.actor.name
     if not c["can_approve"]:
-        who = ", ".join(c["approvers"]) or "nobody yet (an admin adds them in Settings → Users and roles)"
+        who = (
+            ", ".join(c["approvers"]) or "nobody else yet (an admin adds them in Settings → Users and roles)"
+        )
         st.info(
             f"You proposed this, so someone else has to approve it. Who can: {who}."
             if mine
-            else f"Only people with the security role decide this: {who}."
+            else f"Someone who approves access decides this: {who}."
         )
         if mine:
             why = st.text_input("Why withdraw it", key="reason")
@@ -4726,6 +4734,12 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
                 placeholder=", ".join(gov["sees_values"]) or "e.g. hr-analysts",
                 help="Separate groups with commas. Empty uses the groups in Settings → Modules → Governance.",
             )
+            if not _groups(who):
+                st.caption(
+                    f"Left empty: {', '.join(gov['sees_values'])} will see the real values."
+                    if gov["sees_values"]
+                    else "Left empty, nobody sees the real values: no group is set in Settings yet."
+                )
             if _groups(who):
                 values["groups"] = _groups(who)
         elif kind == "row_filter":

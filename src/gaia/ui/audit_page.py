@@ -47,6 +47,7 @@ ACTIONS = {
     "Suggested": "propose*",
     "Approved": "status:approved, approve*, edit_and_approve, bulk_approve, certify",
     "Rejected": "status:rejected, reject",
+    "Withdrawn": "withdraw",
     "Published": "status:published",
     "Undone": "undo",
     "Answered": "answer*, ask_again*",
@@ -118,6 +119,7 @@ VERB = {
     "edit_and_approve": "Changed and approved",
     "certify": "Made official:",
     "reject": "Rejected",
+    "withdraw": "Withdrew",
     "undo": "Undid a decision on",
     "back_to_review": "Sent back to review:",
     "create": "Created",
@@ -178,7 +180,23 @@ PLATFORM = {
     "validate_pipeline": "Checked a pipeline in Databricks",
     "start_update": "Started a pipeline",
     "governance_mask": "Set a mask on a column",
+    "governance_row_filter": "Set a row filter on a table",
+    "governance_grant": "Gave a group access to a table",
+    "governance_owner": "Changed who owns a table",
+    "governance_policy_tag": "Tagged a column",
     "job_schedule": "Changed a job's schedule",
+}
+TAKEN_OFF = {
+    "governance_mask": "Took a mask off a column",
+    "governance_row_filter": "Took a row filter off a table",
+    "governance_grant": "Took a group's access to a table away",
+    "governance_policy_tag": "Took a tag off a column",
+}
+# An approval that is one of two leaves the item waiting, so its status alone reads as sent back
+FIRST_HALF = {
+    "rule_statement": "Approved the wording of",
+    "rule_sql": "Approved the SQL of",
+    "pipeline_impact": "Accepted the impact of",
 }
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
@@ -192,6 +210,16 @@ def humanize(x: Any) -> str:
 INITIALS = {"ai": "AI", "dq": "quality", "kpi": "KPI", "kpis": "KPIs", "pii": "personal data", "sql": "SQL"}
 
 
+def _part(r: Row, key: str) -> dict[str, Any]:
+    v = r.get(key)
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = None
+    return v if isinstance(v, dict) else {}
+
+
 def said(r: Row) -> str:
     """One audit row as a sentence: "Approved a join"."""
     action, kind = str(r.get("action") or ""), str(r.get("entity_type") or "")
@@ -199,9 +227,18 @@ def said(r: Row) -> str:
     head, _, tail = action.partition(":")
     end = OUTCOME.get(str(r.get("outcome") or ""), "")
     if head == "platform":
+        target = _part(r, "after").get("target") or {}
+        if tail in TAKEN_OFF and isinstance(target, dict) and target.get("operation") == "remove":
+            return TAKEN_OFF[tail] + end
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
     if head == "denied":
         return f"Was refused: {humanize(tail).lower()}"
+    if (
+        head == "status"
+        and tail == "proposed"
+        and (half := FIRST_HALF.get(str(r.get("approval_kind") or "")))
+    ):
+        return f"{half} {noun}" + end
     if head == "status":
         return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
     if head in ("propose", "regenerate", "draft"):
@@ -214,6 +251,10 @@ def said(r: Row) -> str:
         return f"Opened Gaia's question again about {noun}" + end
     if action == "roles_config_reload":
         return "Updated who has which role from the settings" + end
+    if kind == "settings" and action in ("update", "reset"):
+        was, now = _part(r, "before"), _part(r, "after")
+        if bool(was.get("two_people")) != bool(now.get("two_people")):
+            return f"Turned two-person approval {'on' if now.get('two_people') else 'off'}" + end
     if verb := VERB.get(action):
         return f"{verb} {noun}" + end
     return f"{humanize(action)}: {noun}" + end
@@ -348,7 +389,7 @@ def page() -> None:
     if not m.can_audit():
         with contextlib.suppress(PermissionError):
             m.audit_view("changes", {})  # writes the denied:audit_view row
-        st.info("Only auditors and admins see the audit log.")
+        st.info("Only auditors, admins and people with the security role see the audit log.")
         return
     if m.read_only():
         head.html('<span class="gaia-ro">Read only</span>')
@@ -369,11 +410,12 @@ def page() -> None:
         _people(m)
     else:
         f = _happened(m)
+    name = f"gaia_audit_export_{_stamp()}.zip"  # the log names the file as the person gets it
     ui._download(
         download,
         "Download everything",
-        lambda: m.audit_download_all({k: f.get(k) for k in ("since", "until")}, "csv"),
-        f"gaia_audit_export_{_stamp()}.zip",
+        lambda: m.audit_download_all({k: f.get(k) for k in ("since", "until")}, "csv", name),
+        name,
         "application/zip",
         key="audit_all_dl",
         icon=":material/download:",
@@ -501,11 +543,12 @@ def _source(m: AppModel, src: str, f: Row) -> None:
         right = panel_head("audit", f"{total:,} {COUNTED[src]}{'' if total == 1 else 's'}")
         everything = right.toggle("All columns", key=f"{key}_all") if rows else False
         for fmt, mime in (("csv", "text/csv"), ("json", "application/json")):
+            name = f"gaia_audit_{src}_{_stamp()}.{fmt}"
             ui._download(
                 right,
                 fmt.upper(),
-                lambda fmt=fmt: m.audit_download(src, f, fmt),
-                f"gaia_audit_{src}_{_stamp()}.{fmt}",
+                lambda fmt=fmt, name=name: m.audit_download(src, f, fmt, name),
+                name,
                 mime,
                 key=f"{key}_dl_{fmt}",
                 icon=":material/download:",
@@ -668,15 +711,18 @@ def _integrity(m: AppModel) -> None:
         with st.expander(f"Accepted findings ({len(accepted)})"):
             ui._table(ui._df(accepted, ["kind", "table", "detail", "acked_by", "acked_at"]))
     if windows:
-        with st.expander(f"Times masking was turned off ({len(windows)})"):
+        with st.expander(
+            f"Times masking was turned off ({sum(1 for w in windows if w.get('state') == 'off')})"
+        ):
             ui._table(
                 ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
             )
+    name = f"gaia_audit_integrity_{_stamp()}.json"
     ui._download(
         st.container(horizontal=True),
         "This report as JSON",
-        lambda: m.audit_download("integrity", {}, "json"),
-        f"gaia_audit_integrity_{_stamp()}.json",
+        lambda: m.audit_download("integrity", {}, "json", name),
+        name,
         "application/json",
         key="audit_integrity_dl",
         icon=":material/download:",

@@ -573,16 +573,19 @@ def _masking(m: AppModel, ms: dict[str, Any], masked: bool) -> None:
         top = int(ms.get("max_hours") or 24)
         hours = st.number_input("Turn it back on after (hours)", 1, top, min(24, top), key="mk_hours")
         who = st.text_input(
-            "Who approved showing personal data unmasked",
+            "Who approved showing personal data unmasked" + (" (optional)" if m.alone() else ""),
             key="mk_who",
-            help="Someone other than you. The audit log keeps the name and lists this as an exception.",
+            help="The audit log keeps the name, and lists this as an exception either way."
+            if m.alone()
+            else "Someone other than you who has a role in Gaia. The audit log keeps the name and lists this as "
+            "an exception.",
         )
         if (
             need.button(
                 "Turn masking off",
                 key="mk_go_off",
-                needs=who.strip() and reason.strip(),
-                say="Say why, and who approved it.",
+                needs=(who.strip() or m.alone()) and reason.strip(),
+                say="Say why." if m.alone() else "Say why, and who approved it.",
             )
             and ui._guard(m.turn_masking_off, reason, float(hours), who) is not None
         ):
@@ -1782,6 +1785,17 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
     )
     if extra and tables.strip():
         want.append((extra, tables.strip()))
+        if not m.matches_a_table(tables.strip()):
+            st.warning(f"Gaia looks after no table that matches {tables.strip()} yet.")
+    for v in next((x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []):
+        st.info(
+            f"Also {ROLES[Role(v['role'])][0].lower()} through {v['from']}. Taking roles away here doesn't "
+            + (
+                "change that. Edit the area under **Business owners**."
+                if str(v["from"]).endswith("Business owners")
+                else "change that. Change the group's roles, or who is in the group."
+            )
+        )
     before = {(r["role"], r["scope"]) for r in held}
     changed = set(want) != before and not (extra and not tables.strip())
     if name and held and not want:

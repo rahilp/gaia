@@ -21,7 +21,15 @@ from gaia.adapters.base import ById, Row
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.blanks import MAYBE, SURE
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.keys import GROUPING_NAME, approval_problem, checks_of, columns_of, generic_key, key_name
+from gaia.domain.keys import (
+    GROUPING_NAME,
+    UNTIL_FIXED,
+    approval_problem,
+    checks_of,
+    columns_of,
+    generic_key,
+    key_name,
+)
 from gaia.domain.scrub import scrub_error
 from gaia.services import items, key_evidence
 from gaia.services.container import Gaia
@@ -557,7 +565,9 @@ def _draft(
     cur = items.get_current(g.store, ITEM, kid)
     if cur is not None:
         if cur["status"] not in WAITING or cur.get("proposed_by") != KEYS:
-            return None  # a person decided, or is deciding on something they wrote
+            aside = cur["status"] == Status.REJECTED.value and cur.get("review_note") == UNTIL_FIXED
+            if not aside or checks.get("problem") or (kind == PRIMARY and not _clean(checks)):
+                return None  # a person decided, or is deciding on something they wrote
         old = checks_of(cur)
         facts = ("blank_rows", "repeated_rows", "orphan_rows")
         if columns_of(cur) == cols and all(old.get(k) == checks.get(k) for k in facts):
