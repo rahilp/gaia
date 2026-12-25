@@ -12,7 +12,7 @@ import streamlit as st
 from gaia.domain.config import is_group
 from gaia.services import items, job_state
 from gaia.services.pipelines.draft import LANDING
-from gaia.ui import asks, connect, desk, job_status, need, redraw
+from gaia.ui import asks, check_words, connect, desk, job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -97,6 +97,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 list(dict.fromkeys([*gov["approvers"], *(r for r in roles if m.alone() or not m.is_me(r))])),
                 gov["approvers"],
                 key="gw_approvers",
+                wrap=True,
                 accept_new_options=True,
                 placeholder="A person or a Databricks group",
             )
@@ -121,6 +122,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 ),
                 ours["groups"] or seen,
                 key="gw_clear",
+                wrap=True,  # in one line the second address was out of sight
                 accept_new_options=True,
                 placeholder="A Databricks account group, or a person's email",
             )
@@ -789,7 +791,8 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
             a, b, c = st.columns([1.2, 1.1, 1.05], gap="small", vertical_alignment="center")
             name = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
             a.markdown(
-                f"<b>{e(name)}</b><br><span class='gaia-meta'>{e(str(r['dataset']))}: </span>{mono(r['expectation_sql'])}",
+                f"<b>{e(name)}</b><br><span class='gaia-meta'>{e(str(r['dataset']))}: "
+                f"{e(check_words.said(str(r['expectation_sql'])))}</span>",
                 unsafe_allow_html=True,
             )
             if r not in todo or not may:
