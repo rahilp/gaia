@@ -2161,6 +2161,9 @@ def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str
     return {**edits, **got} if ok and got is not None else None
 
 
+RULE_ITSELF = {"params_json", "rule_type", "column_name"}
+
+
 def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, Any]:
     """The numbers for the rule as the person has just changed it, before they approve it (D-263)."""
     key, told = f"tried_{item_id}", json.dumps(edits, sort_keys=True, default=str)
@@ -2170,8 +2173,6 @@ def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, A
     got: dict[str, Any] = st.session_state[key]
     if got.get("error"):
         st.warning(f"The rule can't run with your change: {got['error']}")
-    else:
-        st.caption("With your change:")
     return got
 
 
@@ -2199,13 +2200,14 @@ def _item_details(
         )
     if d.get("dry_run"):
         dr = d["dry_run"]
-        if edits and set(edits) & {"params_json", "rule_type", "column_name"}:
-            dr = _try_change(m, item_id, edits)
+        words = "Tried on today's data"
+        if edits and set(edits) & RULE_ITSELF:
+            dr, words = _try_change(m, item_id, edits), "Your change, tried on today's data"
         rate = dr["fail_rate"]
         st.markdown(
-            f"**Tried on today's data:** {rate:.1%} of rows would fail ({dr['rows_failed']} of {dr['rows_checked']})"
+            f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
             if rate is not None
-            else "**Tried on today's data:** not yet"
+            else f"**{words}:** not yet"
         )
         if dr["samples"]:
             _own_rows(dr["samples"])
@@ -2397,7 +2399,17 @@ def _decide(
     ``in_place``: the fields are open on the page, so there is no separate edit form."""
     from gaia.ui.workbench import PERSONAL, _note, personal_answer
 
-    ask = asks.ask_for(item_type, row, question(item_type, row))
+    # what the rule finds as it was just changed, not as it was drafted
+    shown = row
+    if item_type == "dq_rule" and inline and set(inline) & RULE_ITSELF:
+        got = st.session_state.get(f"tried_{item_id}") or {}
+        shown = {
+            **row,
+            "dryrun_rows_failed": got.get("rows_failed"),
+            "dryrun_rows_checked": got.get("rows_checked"),
+            **({"evidence_json": '["dry run: could not run"]'} if got.get("error") else {}),
+        }
+    ask = asks.ask_for(item_type, shown, question(item_type, shown))
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if owner_call:

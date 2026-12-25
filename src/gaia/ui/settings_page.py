@@ -2307,8 +2307,11 @@ def _change(r: dict[str, Any]) -> tuple[str, str]:
             [f"Took out {', '.join(gone)}"] if gone else []
         )
         return f"{len(a)} in the list", f"{len(b)} in the list. {'. '.join(said) or 'Another order'}"
-    if r["section"] == "schedules" and a in (None, "", {}):
-        return "As installed", _value(r["section"], str(r["field"]), b)
+    if r["section"] == "schedules":  # with nothing stored, the job keeps the schedule it was installed with
+        said = [
+            "As installed" if x in (None, "", {}) else _value("schedules", str(r["field"]), x) for x in (a, b)
+        ]
+        return said[0], said[1]
     return _value(r["section"], str(r["field"]), a), _value(r["section"], str(r["field"]), b)
 
 
