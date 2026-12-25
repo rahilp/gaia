@@ -45,6 +45,9 @@ SQL = {
     "gaia_demo.v_a.torihiki": "SELECT concat('T', 60000 + id * 29) AS `コード`, concat('株式会社', id * 3) AS `名称`, cast(4000000000000 + id * 7919 AS string) AS `法人番号` FROM range(1, 81)",
     "gaia_demo.v_b.accounts": "SELECT concat('AC', 15000 + id * 31) AS acct, concat('Company ', id * 3, ' K.K.') AS acct_name, cast(4000000000000 + id * 7919 AS string) AS corp_no FROM range(1, 81)",
     "gaia_demo.v_a.stock": "SELECT concat('P', id div 50 + 1) AS plant, concat('M', 1000 + (id % 50) * 7) AS material, concat('bin ', id) AS bin FROM range(0, 200)",
+    # An old number only half of the rows carry, and numbers that repeat from company to company
+    "gaia_demo.w_a.buyers": "SELECT concat('C', 70000 + id * 13) AS cust_no, concat('Buyer ', id * 3) AS buyer FROM range(1, 81)",
+    "gaia_demo.w_b.kunden": "SELECT concat('CO', id div 60 + 1) AS company, concat('N', 9000 + (id % 60) * 7) AS cust_no, if(id < 60, concat('C', 70000 + (id + 1) * 13), NULL) AS legacy_no, concat('BUYER ', (id % 60 + 1) * 3) AS kunde FROM range(0, 120)",
     "gaia_demo.v_b.inventory": "SELECT concat('P', id div 50 + 1) AS werk, concat('M', 1000 + (id % 50) * 7) AS matnr, concat('platz ', id * 3) AS platz FROM range(0, 180)",
 }  # fmt: skip
 
@@ -306,3 +309,21 @@ def test_a_good_answer_isnt_made_worse(other):
     plan = _plan([(a, ["client_id"]), (b, ["member_id"])], [code], [(["Postcode"], "same")])
     s = next(s for s in _look(other, both, plan)["sets"] if a in {x.asset for x in s["plan"].sources})
     assert _joined(s) == 0 and s["row"]["status"] == "needs_owner"
+
+
+def test_a_key_that_is_blank_in_some_rows_leaves_nobody_out(cfg, world):
+    """The model picked a number half of the customers don't have; the matches would have missed them (D-243)."""
+    got = _gaia(cfg, world, "w")
+    a, b = "gaia_demo.w_a.buyers", "gaia_demo.w_b.kunden"
+    both = _things((a, "Customers", ["cust_no"], True), (b, "Customers", ["cust_no", "legacy_no"], True))
+    code = ("Customer number", "id", {a: ["cust_no"], b: ["legacy_no"]})
+    name = ("Customer name", "name", {a: ["buyer"], b: ["kunde"]})
+    plan = _plan(
+        [(a, ["cust_no"]), (b, ["cust_no", "legacy_no"])], [code, name], [(["Customer number"], "same")]
+    )
+    (s,) = _look(got, both, plan)["sets"]
+    key = next(x.key for x in s["plan"].sources if x.asset == b)
+    seen = next(x for x in s["checks"]["sources"] if x["asset"] == b)
+    assert sorted(key) == ["company", "cust_no"], key
+    assert (seen["records"], seen["blank"]) == (120, 0)
+    assert _joined(s) == 60
