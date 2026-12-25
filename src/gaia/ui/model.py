@@ -987,6 +987,7 @@ READ_ACTIONS = frozenset(
         "masked_by_gaia",
         "alone",
         "can_approve_access",
+        "access_changes_need",
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
@@ -5674,7 +5675,8 @@ class AppModel:
         if module == "governance":
             c, gov = self.item_counts("gov_control"), self.g.cfg.governance
             kept = len(self._kept(self._controls()))
-            ready = bool(gov.policy_schema or gov.protect_with == "policy_tags")
+            seen = bool(self._clear_groups())  # without them no mask can be suggested either
+            ready = gov.protect_with == "policy_tags" or bool(gov.policy_schema and seen)
             # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
             again = ready and unmasked(self._last_scan()) > 0
             checked = ran("gaia-gov-scan") and not again
@@ -5685,7 +5687,12 @@ class AppModel:
                 or (r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:"))
             )
             return [
-                Step("who", "Choose who decides", ready, "Ready" if ready else "Not set yet"),
+                Step(
+                    "who",
+                    "Choose who decides",
+                    ready,
+                    "Ready" if ready else "Say who sees real values" if gov.policy_schema else "Not set yet",
+                ),
                 Step(
                     "find",
                     "Find what's exposed",
@@ -5714,6 +5721,18 @@ class AppModel:
     # -- Governance (D-170): who may see data ---------------------------------------------------------
     def can_approve_access(self, asset: str | None = None) -> bool:
         return bool(self.roles(asset) & {Role.SECURITY, Role.ADMIN})
+
+    def access_changes_need(self) -> str | None:
+        """What has to be chosen before any waiting access change can be carried out, None when nothing is missing
+        or some of them can go ahead without it."""
+        from gaia.services import governance
+
+        why = [
+            governance.not_chosen(self.g, governance.control_of(r))
+            for r in self._controls()
+            if r["status"] in WAITING
+        ]
+        return why[0] if why and all(why) else None
 
     def controls_to_approve(self) -> list[dict[str, Any]]:
         """The waiting access changes this person can approve now, each with what other people will see."""
