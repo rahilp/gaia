@@ -161,7 +161,11 @@ def test_a_failed_reset_says_what_went_wrong_not_sparks_advice() -> None:
         "found. Verify the spelling and correctness of the schema and catalog.\n"
         "To tolerate the error on drop use DROP SCHEMA IF EXISTS. SQLSTATE: 42704"
     )
-    assert said == "The schema `a`.`b` cannot be found."
+    assert (
+        said.startswith("The schema `a`.`b` cannot be found. If Gaia")
+        and "Verify" not in said
+        and "DROP" not in said
+    )
     assert error_of_trace("compute went away") == "compute went away"
 
 
@@ -173,3 +177,12 @@ def test_a_column_nothing_fills_is_asked_about_in_those_words():
     said = asks.ask_for("mapping", row)
     assert said is not None and "Should it stay empty?" in said.question
     assert _how(row, "") == "No source found yet" and _how({**row, "status": "approved"}, "") == "Stays empty"
+
+
+def test_a_missing_schema_says_who_makes_it() -> None:
+    said = plain_error(
+        "[SCHEMA_NOT_FOUND] The schema `acme`.`governance` cannot be found. Verify the spelling and correctness "
+        "of the schema and catalog. SQLSTATE: 42704"
+    )
+    assert said.startswith("The schema `acme`.`governance` cannot be found. If Gaia should write there")
+    assert "Settings, Grants" in said and "42704" not in said and plain_error(said) == said

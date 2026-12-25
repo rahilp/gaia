@@ -2741,7 +2741,7 @@ class AppModel:
             return self._try_again(item_id)
         now = items.get_current(self.g.store, item_type, item_id) or {}
         if now.get("status") == "approved" and now.get("publish_error"):
-            return f"Approved, but it isn't in Databricks yet: {scrub_error(str(now['publish_error']), 200)}"
+            return f"Approved, but it isn't in Databricks yet: {plain_error(str(now['publish_error']))}"
         return ""
 
     def try_change(self, rule_id: str, edits: Row) -> dict[str, Any]:
