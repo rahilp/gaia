@@ -194,12 +194,12 @@ def test_two_erps_one_history_table(cg):
     master = _spec_with(g, "customer_master")
     ref = _run(g, master)
     assert ops.update_status(ref, ops.start_update(ref)).state == "COMPLETED"
-    first = _rows(g, "SELECT customer_key, __END_AT FROM curated.customer_master")
+    first = _rows(g, "SELECT customer_key, __END_AT FROM curated_dev.customer_master")
     assert len(first) == gold["target_rows"] and all(r["__END_AT"] is None for r in first)
     assert len({r["customer_key"] for r in first}) == len(first)  # no duplicate business keys
 
     ops.start_update(ref)  # nothing changed: no new versions
-    assert len(_rows(g, "SELECT 1 FROM curated.customer_master")) == len(first)
+    assert len(_rows(g, "SELECT 1 FROM curated_dev.customer_master")) == len(first)
     with pytest.raises(FullRefreshRefused):
         ops.start_update(ref, full_refresh=["*"])
 
@@ -210,7 +210,7 @@ def test_gold_aggregation_matches_the_mapping(cg):
     spec = _spec_with(g, "erp2_order")
     ref = _run(g, spec)
     ops.start_update(ref)
-    n = _rows(g, "SELECT COUNT(*) AS n FROM curated.erp2_order")[0]["n"]
+    n = _rows(g, "SELECT COUNT(*) AS n FROM curated_dev.erp2_order")[0]["n"]
     art = items.get_current(g.store, "map_artifact", artifact_id(load_project(g, "erp2_order")))
     assert n == items.loads(art["validation_report_json"], {})["checks"]["row_count"]["target_rows"]
 
@@ -223,11 +223,11 @@ def test_soft_delete_and_address_change_version_the_account(cg):
     spec = _spec_with(g, "erp2_account_h")
     ref = _run(g, spec)
     ops.start_update(ref)
-    before = _rows(g, "SELECT * FROM curated.erp2_account_h")
+    before = _rows(g, "SELECT * FROM curated_dev.erp2_account_h")
     changed = apply_change_batch(g.extras["data"])
     g.engine.refresh()
     ops.start_update(ref)
-    rows = _rows(g, "SELECT company_code, customer_no, email, __END_AT FROM curated.erp2_account_h")
+    rows = _rows(g, "SELECT company_code, customer_no, email, __END_AT FROM curated_dev.erp2_account_h")
     closed = [r for r in rows if r["__END_AT"] is not None]
     moved, deleted = set(changed["moved"]), set(changed["deleted"])
     assert len(closed) == len(moved) + len(deleted)  # a new email or a soft delete closes the version
@@ -242,7 +242,7 @@ def test_latest_row_per_key_from_a_stream(cg):
     spec = _spec_with(g, "order_line_latest")
     ref = _run(g, spec)
     ops.start_update(ref)
-    rows = _rows(g, "SELECT company_code, order_no, line_no FROM curated.order_line_latest")
+    rows = _rows(g, "SELECT company_code, order_no, line_no FROM curated_dev.order_line_latest")
     keys = {(r["company_code"], r["order_no"], r["line_no"]) for r in rows}
     assert len(keys) == len(rows)
     src = _rows(

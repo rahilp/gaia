@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -25,6 +25,7 @@ from gaia.domain.pipelines import (
     ValidationResult,
     code_hash,
 )
+from gaia.domain.scrub import plain_error
 
 _STATE = {
     "COMPLETED": "COMPLETED",
@@ -35,6 +36,7 @@ _STATE = {
     "WAITING_FOR_RESOURCES": "QUEUED",
 }
 _GONE = re.compile(r"does not exist|not found|was deleted", re.IGNORECASE)
+_TAKEN = re.compile(r"Could not materialize (\S+) because a \w+ table already exists")
 _RESOURCE = re.compile(r"^\$\{resources\.pipelines\.(\w+)\.id\}$")
 CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
 
@@ -45,6 +47,34 @@ def _ts(v: Any) -> datetime | None:
     if isinstance(v, int | float):
         return datetime.fromtimestamp(v / 1000)
     return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+def _why(e: Any) -> str:
+    """What went wrong, for an event that carries its reason: Databricks keeps it in ``error.exceptions``, and the
+    message alone says only that a flow couldn't be resolved."""
+    text = e.message or ""
+    causes = [x.message for x in (e.error.exceptions if e.error else None) or [] if x.message]
+    if not causes:
+        return text
+    why = plain_error(causes[0])
+    if taken := _TAKEN.search(why):
+        name = taken[1].replace("`", "")
+        why = (
+            f"{name} is already a table that this pipeline didn't make, and a pipeline can't replace it. Choose "
+            "another schema for the pipeline's tables under Settings, Modules."
+        )
+    flow = e.origin.flow_name if e.origin else None
+    return f"{flow.rsplit('.', 1)[-1]}: {why}" if flow else why
+
+
+def _said_once(messages: Iterable[str]) -> list[str]:
+    """Each reason once: Databricks reports the same one for the flow and again for the whole run."""
+    out: list[str] = []
+    for m in messages:
+        if any(m in x for x in out):
+            continue
+        out = [*(x for x in out if x not in m), m]
+    return out
 
 
 def _with_ids(value: Any, ids: dict[str, str]) -> Any:
@@ -101,6 +131,7 @@ class DatabricksPipelineOps:
                 code_hash=code_hash(files),
                 spec_hash=spec.spec_hash(),
             )
+        self._schema(spec.catalog, spec.schema_)
         # Raw REST body: the SDK preinstalled on job compute can predate glob libraries and root_path
         body: dict[str, Any] = {
             "name": name,
@@ -234,12 +265,7 @@ class DatabricksPipelineOps:
 
         uid = self.w.pipelines.start_update(ref.platform_id, validate_only=True).update_id
         state = wait(self, ref, uid, timeout_s=1800, poll_s=10)
-        errors = (
-            []
-            if state == "COMPLETED"
-            else [e.message for e in self.events(ref) if e.update_id == uid and e.level == "ERROR"]
-            or [f"validation {state.lower()}"]
-        )
+        errors = [] if state == "COMPLETED" else self._errors(ref, uid) or [f"validation {state.lower()}"]
         datasets = sorted(
             {
                 e.dataset
@@ -262,6 +288,20 @@ class DatabricksPipelineOps:
                 raise FullRefreshRefused(f"full refresh isn't allowed for {', '.join(blocked)}")
             return str(self.w.pipelines.start_update(ref.platform_id, full_refresh_selection=names).update_id)
         return str(self.w.pipelines.start_update(ref.platform_id).update_id)
+
+    def _errors(self, ref: DeployedRef, update_id: str) -> list[str]:
+        return _said_once(
+            e.message for e in self.events(ref) if e.update_id == update_id and e.level == "ERROR"
+        )
+
+    def _schema(self, catalog: str, schema: str) -> None:
+        """A pipeline doesn't make the schema it publishes to."""
+        from databricks.sdk.errors import NotFound
+
+        try:
+            self.w.schemas.get(f"{catalog}.{schema}")
+        except NotFound:
+            self.w.schemas.create(name=schema, catalog_name=catalog)
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus:
         if ref.platform_id.startswith("job:"):
@@ -287,6 +327,7 @@ class DatabricksPipelineOps:
         return UpdateStatus(
             update_id=update_id,
             state=_STATE.get(raw, "RUNNING"),
+            error=" ".join(self._errors(ref, update_id)) or None if raw == "FAILED" else None,
             started_at=_ts(getattr(u, "creation_time", None)),
             full_refresh=list(getattr(u, "full_refresh_selection", None) or []),
         )
@@ -322,7 +363,7 @@ class DatabricksPipelineOps:
                     update_id=(o.update_id if o else "") or "",
                     dataset=(o.flow_name or o.dataset_name) if o else None,
                     level=e.level.value if e.level else "INFO",
-                    message=e.message or "",
+                    message=_why(e),
                     details=e.as_dict().get("details", {}),
                 )
             )

@@ -41,10 +41,16 @@ class Measured:
 
 
 def matcher(
-    g: Gaia, set_id: str, plan: MatchPlan, same: Sequence[Pair] = (), apart: Sequence[Pair] = ()
+    g: Gaia,
+    set_id: str,
+    plan: MatchPlan,
+    same: Sequence[Pair] = (),
+    apart: Sequence[Pair] = (),
+    columns: dict[str, dict[str, str]] | None = None,
 ) -> Matcher:
-    schemas = SchemaCache(g)
-    columns = {s.asset: schemas.columns(s.asset) or {} for s in plan.sources}
+    if columns is None:
+        schemas = SchemaCache(g)
+        columns = {s.asset: schemas.columns(s.asset) or {} for s in plan.sources}
     tables = {s.asset: g.engine.table_name(AssetRef.parse(s.asset)) for s in plan.sources}
     limits = Limits(g.cfg.mapping.match_max_shared, g.cfg.mapping.match_max_repeated)
     m = Matcher(set_id, plan, tables, columns, same, apart, limits)

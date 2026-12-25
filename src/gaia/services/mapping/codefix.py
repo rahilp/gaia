@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 PURPOSE = "code_fix"
 MAX_ROUNDS = 3
+MADE_UP = "it fills in a made-up value"
 MAX_CONFIDENCE = 0.85  # it replaces something a person approved: never in "approve all confident"
 _LOSSY = (exp.Left, exp.Right, exp.Substring, exp.Round, exp.Floor, exp.Ceil, exp.Trunc)
 _LOSSY_NAMES = {"BROUND", "TRUNCATE", "OVERLAY", "TRY_TO_NUMBER"}
@@ -137,7 +138,7 @@ def hides(old: str, new: str) -> str | None:
     if _lossy(b) - _lossy(a):
         return "it cuts or rounds the values, which loses data; that is the owner's choice"
     if _defaults(b) - _defaults(a):
-        return "it fills in a made-up value; that is the owner's choice"
+        return f"{MADE_UP}; that is the owner's choice"
     if set(business_rules.refs(old)) - set(business_rules.refs(new)):
         return "it drops an approved business rule"
     if set(refdata.refs(old)) != set(refdata.refs(new)):
@@ -340,6 +341,12 @@ def repair_code(
             )
     if best is None:
         n = sum(len(b.tried) - 1 for b in todo.values())
+        filled = next((t for b in todo.values() for t in b.tried if MADE_UP in t["error"]), None)
+        if filled and not question:
+            question = (
+                "The only fix it found puts a fixed value where the data is blank: "
+                f"{filled['transform_expr']}. If that is right, change the mapping to it under Review mappings."
+            )
         return {
             "tried": {b.column: b.tried for b in todo.values()},
             "question": question

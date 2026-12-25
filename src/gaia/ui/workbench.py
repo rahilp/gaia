@@ -801,6 +801,8 @@ def _how(x: dict[str, Any], main: str) -> str:
     refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
+    if t == "constant" and expr:
+        return f'{e(HOW[t])}: <span class="mono">{e(expr)}</span>'
     if t in HOW and t not in ("conditional", "concat"):
         return e(HOW[t])
     return f'<span class="mono clip" title="{e(expr)}">{e(expr or HOW.get(t, t))}</span>'
@@ -862,6 +864,7 @@ def _target_row(
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
     refs = [".".join(parts_of(r)[2:]) for r in _loads(x.get("source_refs_json"))]
+    none = "No column needed" if x.get("transform_type") == "constant" else "Nothing yet"
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'
@@ -880,7 +883,7 @@ def _target_row(
     ):
         st.markdown(
             f'<div class="row5"><div><span class="mono ink">{e(str(t["target_column"]))}</span>{tag}{frm}</div>'
-            f'<div class="mono">{"<br>".join(e(r) for r in refs) or "Nothing yet"}</div>'
+            f'<div class="mono">{"<br>".join(e(r) for r in refs) or none}</div>'
             f"<div>{_how(x, main) if x else ''}</div>"
             f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>',
             unsafe_allow_html=True,

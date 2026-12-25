@@ -369,7 +369,9 @@ def test_grant_script_creates_target_schemas_and_pipeline_section() -> None:
     )
     cfg.pipelines.prod_schema = ""
     text = grant_script(cfg, "gaia-sp")  # pipelines installed, dev defaults to the mapping target
-    assert "CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA `acme_curated`.`targets`" in text
+    assert (
+        "CREATE MATERIALIZED VIEW, MODIFY, SELECT, APPLY TAG ON SCHEMA `acme_curated`.`targets_dev`" in text
+    )
     assert "CAN QUERY on both endpoints" in text
 
 

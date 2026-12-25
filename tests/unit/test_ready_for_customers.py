@@ -140,3 +140,13 @@ def test_a_colleagues_question_is_shown_to_the_one_who_is_asked() -> None:
     assert "eng@x asks: Is this\nthe home ZIP?" in asked_by_someone(r, "owner@x")
     assert asked_by_someone(r, "ENG@x") == "" and asked_by_someone({**r, "status": "proposed"}) == ""
     assert "A colleague asks: Which one?" in asked_by_someone({**r, "review_note": "Which one?"}, "owner@x")
+
+
+def test_the_app_brings_its_own_fonts() -> None:
+    """No request to a font service: a customer's network may block it, and it would tell others who uses Gaia."""
+    from gaia.ui import theme
+
+    css = theme.font_css()
+    assert css.count("@font-face") == 5 and "url(data:font/woff2;base64," in css
+    said = css + theme.CSS + theme.config_toml() + "".join(theme.env().values())
+    assert "googleapis" not in said and "gstatic" not in said

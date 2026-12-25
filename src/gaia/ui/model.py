@@ -927,6 +927,8 @@ READ_ACTIONS = frozenset(
         "job_busy",
         "decides",
         "wrote",
+        "is_me",
+        "next_pipeline",
         "sees_values_as",
         "can_pass_on",
         "closed_schemas",
@@ -1778,22 +1780,23 @@ class AppModel:
             }
             for asset, column in unsure
         ]
-        for side, asset in zip(sides, assets, strict=True):
-            access_log.record_view(
-                self.g.store,
-                self.actor,
-                purpose="match_pair",
-                entity_type="match_pair",
-                entity_id=pair_id,
-                asset_id=asset,
-                shown=[
+        views = [
+            {
+                "purpose": "match_pair",
+                "entity_type": "match_pair",
+                "entity_id": pair_id,
+                "asset_id": asset,
+                "shown": [
                     Shown(c, masked=hidden and mask.on, sensitive=hidden) for c, hidden in got["shown"][side]
                 ],
-                row_count=got[f"{side}_rows"],
-                masking_on=mask.on,
-                masking_off_id=None if mask.on else mask.masking_off_id,
-                dedupe_extra=side,
-            )
+                "row_count": got[f"{side}_rows"],
+                "masking_on": mask.on,
+                "masking_off_id": None if mask.on else mask.masking_off_id,
+                "dedupe_extra": side,
+            }
+            for side, asset in zip(sides, assets, strict=True)
+        ]
+        access_log.record_views(self.g.store, self.actor, views)
         return got
 
     def sees_values_as(self, assets: Collection[str]) -> str:
@@ -1823,21 +1826,22 @@ class AppModel:
             )
 
         keys, shown = show.labels(self.g, self.review.get("match_set", set_id), pairs, hide)
-        for asset, (columns, hidden) in shown.items():
-            access_log.record_view(
-                self.g.store,
-                self.actor,
-                purpose="match_pair_list",
-                entity_type="match_set",
-                entity_id=set_id,
-                asset_id=asset,
-                shown=[Shown(c, masked=hidden and mask.on, sensitive=hidden) for c in columns],
-                row_count=sum(1 for a, _ in keys if a == asset),
-                masking_on=mask.on,
-                masking_off_id=None if mask.on else mask.masking_off_id,
-                detail={"pairs": [str(p["pair_id"]) for p in pairs]},
-                dedupe_extra=(asset, *sorted(str(p["pair_id"]) for p in pairs)),
-            )
+        views = [
+            {
+                "purpose": "match_pair_list",
+                "entity_type": "match_set",
+                "entity_id": set_id,
+                "asset_id": asset,
+                "shown": [Shown(c, masked=hidden and mask.on, sensitive=hidden) for c in columns],
+                "row_count": sum(1 for a, _ in keys if a == asset),
+                "masking_on": mask.on,
+                "masking_off_id": None if mask.on else mask.masking_off_id,
+                "detail": {"pairs": [str(p["pair_id"]) for p in pairs]},
+                "dedupe_extra": (asset, *sorted(str(p["pair_id"]) for p in pairs)),
+            }
+            for asset, (columns, hidden) in shown.items()
+        ]
+        access_log.record_views(self.g.store, self.actor, views)
         return {
             str(p["pair_id"]): (
                 keys.get((str(p["left_asset"]), str(p["left_rid"])), ""),
@@ -1903,6 +1907,10 @@ class AppModel:
     def _me(self) -> set[str]:
         return {p.lower() for p in self.actor.principals}
 
+    def is_me(self, who: str) -> bool:
+        """This person, or a group they are in: nobody gives either of those a role (D-134)."""
+        return who.strip().lower() in self._me()
+
     # -- Review queue ------------------------------------------------------------------------------
     def queue(
         self,
@@ -1946,7 +1954,15 @@ class AppModel:
         return [r for r in rows if mine(r)]
 
     def wrote(self, item_type: str, row: Row) -> bool:
-        """A new KPI formula of this person's own, which only someone else can make official (D-135)."""
+        """What only someone else can approve now: this person's own new KPI formula (D-135), or the SQL of a
+        business rule whose words they approved (D-134)."""
+        if item_type == "business_rule":
+            from gaia.services import business_rules
+
+            if "statement_approved_by" not in row:
+                row = items.get_current(self.g.store, "business_rule", str(row.get("item_id") or "")) or {}
+            first = str(row.get("statement_approved_by") or "").lower()
+            return first == self.actor.name.lower() and business_rules.pending_half(row) == "sql"
         if item_type != "kpi":
             return False
         if "expression_sql" not in row or "proposed_by" not in row:
@@ -2461,7 +2477,11 @@ class AppModel:
         return out
 
     def _redraft(self, item_type: str, row: Row) -> None:
-        """A pipeline check that was changed or rejected isn't what the code does: write the code again (D-222)."""
+        """A pipeline check that was changed or rejected isn't what the code does: write the code again (D-222).
+        So is the code of a mapping that changed (D-229)."""
+        if item_type in ("mapping", "map_join", "map_filter", "map_aggregation", "map_branch"):
+            self._code_again(str(row.get("project_id") or ""))
+            return
         if item_type != "pipeline_expectation" or not self.can_run_jobs():
             return
         from gaia.services.pipelines.draft import out_of_step
@@ -2471,6 +2491,17 @@ class AppModel:
                 self.start_job("gaia-pipe-draft", again=True)
         except Exception as e:  # the decision stands, and the release says what is missing
             log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
+
+    def _code_again(self, pid: str) -> None:
+        """Write and check a project's code again after a change to what it was made from."""
+        if not pid or not self.can_run_jobs():
+            return
+        if not self.g.store.select("gaia_map_artifacts", {"project_id": pid, "is_current": True}):
+            return  # no code yet: it is written once every mapping is decided
+        try:
+            self.start_job("gaia-map-codegen", {"project": pid}, again=True)
+        except Exception as e:  # the change stands; "Generate and check" does the same by hand
+            log.warning("couldn't start code generation for %s: %s", pid, e)
 
     def _regenerate(self, mapping: Row) -> None:
         """Once every mapping Gaia changed to fix a project's code is approved, write the code again (D-165)."""
@@ -2991,6 +3022,15 @@ class AppModel:
         if not s.table_exists("gaia_pipelines"):
             return []
         return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
+
+    def next_pipeline(self, pid: str) -> Row | None:
+        """Another pipeline whose code waits for a decision, to move on to after this one."""
+        waits = {
+            str(a["pipeline_id"])
+            for a in self.g.store.select("gaia_pipeline_artifacts", {"is_current": True})
+            if a["status"] in items.WAITING
+        }
+        return next((p for p in self.pipelines() if str(p["pipeline_id"]) in waits - {pid}), None)
 
     def pipeline(self, pid: str) -> dict[str, Any]:
         """Everything the Pipelines screen shows for one pipeline."""
@@ -3666,7 +3706,11 @@ class AppModel:
 
         from gaia.services.quality.rules import slug
 
-        name = slug(f"{rule_type}_{column}" if column else rule_type) + "_manual"
+        # the settings are part of the name: a second condition on the same table is a rule of its own (D-229)
+        told = hashlib.sha256(json.dumps([rule_type, column, params], sort_keys=True).encode()).hexdigest()[
+            :6
+        ]
+        name = f"{slug(f'{rule_type}_{column}' if column else rule_type)}_manual_{told}"
         rule: dict[str, Any] = {"id": name, "type": rule_type, "severity": severity}
         if column:
             rule["column"] = column
@@ -4965,7 +5009,9 @@ class AppModel:
             )
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
-            built = art["approved"] + art["published"]
+            built = f"{art['published']} built" + (
+                f", {art['approved']} on the way" if art["approved"] else ""
+            )
             return [
                 Step(
                     "project",
@@ -4993,9 +5039,7 @@ class AppModel:
                     art["total"] > 0,
                     _n(art["total"], "table") if art["total"] else not_yet("gaia-map-codegen"),
                 ),
-                Step(
-                    "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, f"{built} built"
-                ),
+                Step("build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, built),
             ]
         if module == "pipelines":
             pls = self.pipelines()
@@ -5048,7 +5092,10 @@ class AppModel:
                     f"{waiting} waiting" if pls else none_yet("gaia-pipe-draft"),
                 ),
                 Step(
-                    "dev", "Test in dev", bool(pls) and in_dev == len(pls), f"{in_dev} of {len(pls)} tested"
+                    "dev",
+                    "Test in dev",
+                    bool(pls) and in_dev == len(pls),
+                    f"{in_dev} of {len(pls)} tested" if pls else "Nothing to test yet",
                 ),
                 Step(
                     "release",

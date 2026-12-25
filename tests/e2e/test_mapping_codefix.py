@@ -155,3 +155,35 @@ def test_a_made_up_default_is_refused_and_the_owner_is_asked(g):
 )
 def test_what_counts_as_hiding_the_problem(old, new, hidden):
     assert bool(hides(old, new)) is hidden
+
+
+def test_whether_a_blank_means_zero_is_asked_not_decided(g):
+    """``amount - refund`` is blank without a refund. The SQL stays as drafted and the owner is asked (D-229)."""
+    txn = "gaia_demo.pos.txn_hdr"
+    target = """target: sale
+description: One row per sale.
+grain: one row per sale
+columns:
+  - {name: transaction_id, type: string, required: true, business_key: true}
+  - {name: net_amount, type: "decimal(18,2)", required: true}
+"""
+
+    def mappings(ctx):
+        out = DEFAULT_RESPONDERS["mappings"](ctx)
+        answer = {
+            **_answer("net_amount", "CAST(txn_hdr.AMT - txn_hdr.RFND_AMT AS DECIMAL(18,2))"),
+            "source_refs": [f"{txn}.AMT", f"{txn}.RFND_AMT"],
+        }
+        out["mappings"] = [answer if m["target_column"] == "net_amount" else m for m in out["mappings"]]
+        return out
+
+    backend = FakeBackend(responders={**DEFAULT_RESPONDERS, "mappings": mappings})
+    g = dataclasses.replace(g, llm_backend=backend)
+    create_project(g, "sale", target, [txn], "eng")
+    propose(g, ["sale"])
+    pid = load_project(g, "sale").project_id
+    mid = mapping_id(pid, "net_amount")
+    row = items.get_current(g.store, "mapping", mid)
+    assert "COALESCE" not in row["transform_expr"] and row["status"] == "needs_owner"
+    asked = [str(v) for k, v in row.items() if v and "mean 0?" in str(v)]
+    assert asked and "COALESCE(txn_hdr.RFND_AMT, 0)" in asked[0], row

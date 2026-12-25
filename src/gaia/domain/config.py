@@ -225,7 +225,7 @@ class PipelinesConfig(BaseModel):
     git_token_secret: str = ""
     # Decision 5: bundle files live in the customer's workspace.
     workspace_path: str = "/Workspace/Shared/gaia/pipelines"
-    dev_schema: str = ""  # catalog.schema targets land in for dev; defaults to mapping.target_schema
+    dev_schema: str = ""  # catalog.schema targets land in for dev; see GaiaConfig.pipeline_dev_schema
     prod_schema: str = ""
     schedule: str = "0 0 5 * * ?"  # Quartz cron, daily 05:00
     timezone: str = "UTC"
@@ -624,6 +624,14 @@ class GaiaConfig(BaseModel):
     genie: GenieConfig = Field(default_factory=GenieConfig)
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
+
+    def pipeline_dev_schema(self, built_in: str = "") -> str:
+        """The schema a pipeline's dev tables go to. Mapping builds its approved tables in ``built_in``, and a
+        pipeline can't replace a table it didn't make, so dev never shares that schema (D-229)."""
+        built_in, dev = built_in or self.mapping.target_schema, self.pipelines.dev_schema
+        if dev and dev.lower() != built_in.lower():
+            return dev
+        return f"{built_in}_dev" if built_in else ""
 
     @model_validator(mode="after")
     def _policy_schema_apart(self) -> GaiaConfig:

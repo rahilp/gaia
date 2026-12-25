@@ -50,7 +50,7 @@ def test_a_hand_written_rule_is_test_run_and_reviewed(g, admin) -> None:
     rule = next(
         r
         for r in g.store.select("gaia_dq_rules", {"asset_id": TABLE, "is_current": True})
-        if str(r["rule_id"]).endswith("_manual")
+        if "_manual_" in str(r["rule_id"])
     )
     assert rule["status"] in ("proposed", "needs_owner") and rule["dryrun_fail_rate"] is not None
     bad = admin.write_rule(TABLE, "not_null", "NO_SUCH_COLUMN", {}, "warn", "")

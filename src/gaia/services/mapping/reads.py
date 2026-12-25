@@ -209,6 +209,10 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
         "sample_null_rate": None,
         "sample_type_ok": None,
     }
+    measured = ("sample of ", "expression does not run", "repaired: ")  # said of the SQL that is replaced
+    ev = items.loads(row.get("evidence_json"), []) or []
+    if any(str(x).startswith(measured) for x in ev):
+        out["evidence_json"] = items.dumps([x for x in ev if not str(x).startswith(measured)])
     if row.get("transform_type") in ("direct", "rename", "unmapped"):
         out["transform_type"] = "derive"
     return out

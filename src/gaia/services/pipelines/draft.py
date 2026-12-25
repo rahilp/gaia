@@ -239,9 +239,16 @@ def expectations(g: Gaia, t: Target) -> tuple[list[Expectation], list[str], list
     return out, dataset_rules, no_key
 
 
+def _landed_in(g: Gaia, catalog: str, schema: str) -> tuple[str, str]:
+    """Where the landing pipeline puts files: mappings read them there, in every environment."""
+    home = g.cfg.pipelines.dev_schema or g.cfg.mapping.target_schema
+    cat, _, sch = home.partition(".")
+    return (cat, sch) if sch else (catalog, schema)
+
+
 def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
     first = AssetRef.parse(targets[0].plan.target_object)
-    schema = g.cfg.pipelines.dev_schema or f"{first.catalog}.{first.schema_}"
+    schema = g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}")
     catalog, sch = schema.split(".", 1)
     others = {t.plan.target_object: t.project.model.target for t in targets}
     names = {t.project.model.target.lower() for t in targets}
@@ -388,7 +395,7 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
     sources = [a for t in targets for a in t.project.sources] + [
         a for t in targets for bp in t.plan.branch_plans for a in bp.project.sources
     ]
-    extra["sources"] = ingest.advise(g, catalog, sch, sources, names)
+    extra["sources"] = ingest.advise(g, *_landed_in(g, catalog, sch), sources, names)
     p = g.cfg.pipelines
     spec = PipelineSpec(
         pipeline_id=pipeline_id(area),
@@ -454,7 +461,9 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
         "SQL job: blocking rules stop the job before the write; warnings are reported only."
     )
     sources = [a for t in targets for a in t.project.sources]
-    extra["sources"] = ingest.advise(g, catalog, sch, sources, {d.name.lower() for d in datasets})
+    extra["sources"] = ingest.advise(
+        g, *_landed_in(g, catalog, sch), sources, {d.name.lower() for d in datasets}
+    )
     p = g.cfg.pipelines
     spec = PipelineSpec(
         pipeline_id=pipeline_id(area_jobs),
@@ -519,7 +528,9 @@ def landing_spec(g: Gaia) -> PipelineSpec | None:
     p = g.cfg.pipelines
     if not p.file_drops:
         return None
-    schema = p.dev_schema or g.cfg.mapping.target_schema
+    schema = (
+        p.dev_schema or g.cfg.mapping.target_schema
+    )  # mappings read these tables here in every environment
     if not schema or "." not in schema:
         return None
     catalog, sch = schema.split(".", 1)

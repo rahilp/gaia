@@ -501,7 +501,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             ui._decided(m, "match_set", sid, row, [])
         elif not waiting and row.get("reviewer"):
             did = {"rejected": "Rejected", "retired": "Retired"}.get(str(row["status"]), "Approved")
-            meta(f"{did} by {e(str(row['reviewer']))} on {e(ui._when(row.get('reviewed_at')))}.")
+            meta(f"{did} by {e(str(row['reviewer']))}, {e(ui._near(row.get('reviewed_at')))}.")
         if not waiting and not ro and s["may"]:
             _change_button(st, sid)
     if not ro and s["may"]:
@@ -741,7 +741,9 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         system = a.text_input(
             ui._short(x.asset), x.system, key=f"{key}_s{i}", help="What people call the system"
         )
-        cols = b.multiselect("ID column", options[x.asset], x.key, key=f"{key}_k{i}", max_selections=4)
+        cols = b.multiselect(
+            "ID column", options[x.asset], x.key, key=f"{key}_k{i}", max_selections=4, select_all=False
+        )
         if not c.checkbox("Leave out", key=f"{key}_x{i}"):
             new["sources"].append({"asset": x.asset, "system": system, "key": cols})
     if closed:

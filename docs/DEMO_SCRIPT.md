@@ -126,7 +126,7 @@ and say what the auditor sees.
 5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
    script** and run it if the scope changed. **Settings → Models and budget → Test the connection** must pass.
 6. **Settings → Modules → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
-   `gaia_demo.curated` and `gaia_demo.curated_prod`). For **How code reaches production**, *No Git: Gaia
+   `gaia_demo.curated_dev` and `gaia_demo.curated_prod`; Mapping builds its own tables in `curated`). For **How code reaches production**, *No Git: Gaia
    deploys after approval* is simplest for a demo. Pick a pull request mode only if a demo Git repository
    is set up. Leave **A second engineer promotes to production** on, unless you present alone (2.1).
 7. **Settings → Review and publishing → Publishing**: leave **Replace column comments someone else wrote** off.

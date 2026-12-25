@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -10,6 +11,7 @@ from gaia.domain.matching import MatchPlan
 from gaia.domain.sensitivity import SENSITIVE_VALUE_PATTERNS, is_sensitive_value, name_category
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.context import SchemaCache
 from gaia.services.masking import mask_value
 from gaia.services.matching.check import matcher
 from gaia.services.matching.paths import leaves, resolve
@@ -19,6 +21,7 @@ SIDES = ("left", "right")
 # A number or code is often as long as a phone or card number (1234567890). In a column that isn't personal it is
 # shown, as nobody can look a record up without it (D-219). These two are still what they look like.
 IN_CODES = ("email", "ssn")
+KEPT_S = 300.0
 MORE = 6  # other columns of a record that help to recognize it
 
 
@@ -30,6 +33,20 @@ def nearly(a: list[str], b: list[str]) -> bool:
     except (ValueError, IndexError):
         return False
     return len(a) == len(b) == 1 and abs(x - y) <= 0.01 * max(abs(x), abs(y))
+
+
+def _columns(g: Gaia, plan: MatchPlan) -> dict[str, dict[str, str]]:
+    """The tables' columns, kept for five minutes: a person who answers pair after pair doesn't wait for Gaia to
+    describe the same tables again each time (D-229)."""
+    kept: Any = g.extras.setdefault("match_columns", {})  # table -> (when, column -> type)
+    out, schemas = {}, SchemaCache(g)
+    for s in plan.sources:
+        at, cols = kept.get(s.asset, (0.0, {}))
+        if not cols or time.monotonic() - at > KEPT_S:
+            cols = schemas.columns(s.asset) or {}
+            kept[s.asset] = (time.monotonic(), cols)
+        out[s.asset] = cols
+    return out
 
 
 def _source(plan: MatchPlan, asset: str) -> Any:
@@ -51,7 +68,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
     """The records as their tables have them now. ``sensitive`` judges one column of one table;
     with ``ask=False`` nobody is asked about a column it isn't sure of."""
     plan = plan_of(row)
-    m = matcher(g, str(row["set_id"]), plan)
+    m = matcher(g, str(row["set_id"]), plan, columns=_columns(g, plan))
     out = verdicts(row, pair)
     shown: dict[str, list[tuple[str, bool]]] = {}
     keys: list[str] = []
@@ -133,7 +150,7 @@ def labels(
     """What tells the records of ``pairs`` apart in a list (D-227): (table, record) -> its key, "" when the key is
     hidden; and per table its key columns and whether they are hidden. One query per table."""
     plan = plan_of(row)
-    m = matcher(g, str(row["set_id"]), plan)
+    m = matcher(g, str(row["set_id"]), plan, columns=_columns(g, plan))
     out: dict[tuple[str, str], str] = {}
     shown: dict[str, tuple[list[str], bool]] = {}
     for s in plan.sources:

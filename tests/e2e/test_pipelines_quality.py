@@ -17,6 +17,7 @@ from gaia.services.mapping.codegen import artifact_id
 from gaia.services.mapping.project import create_project, load_project
 from gaia.services.mapping.propose import propose
 from gaia.services.pipelines.draft import draft, load_spec, pipeline_id
+from gaia.services.publish import auto_publish_hook
 from gaia.services.quality.drafting import import_yaml
 from gaia.services.review import ReviewService
 
@@ -67,18 +68,20 @@ def qg(tmp_path_factory, demo_data):
             if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
                 rs.approve(k, r[i], ADMIN)
     job_codegen(g)
-    rs.approve("map_artifact", artifact_id(load_project(g, "erp2_lines")), ADMIN)
+    built = ReviewService(g.store, on_approved=auto_publish_hook(g))  # Mapping builds the table rules are for
+    built.approve("map_artifact", artifact_id(load_project(g, "erp2_lines")), ADMIN)
     draft(g, ["erp2_lines"])
     ops = g.pipeline_ops
     ref = ops.deploy(load_spec(g, PID), _files(g), "dev")
-    ops.start_update(ref)  # the target exists, so rules can be written for it
+    ops.start_update(ref)
     g.engine.refresh()
     stats = import_yaml(g, RULES, "eng")
     assert stats.proposed == 3, stats.errors
     for r in g.store.select(
         "gaia_dq_rules", {"asset_id": "gaia_demo.curated.order_line_dq", "is_current": True}
     ):
-        rs.approve("dq_rule", r["rule_id"], ADMIN)
+        if r["rule_id"].rsplit(":", 1)[-1] in RULES:  # not the ones Mapping proposed for its table
+            rs.approve("dq_rule", r["rule_id"], ADMIN)
     assert draft(g, ["erp2_lines"]).pipelines == ["gaia_general"]
     return g, rs
 
@@ -114,13 +117,13 @@ def test_bad_rows_are_quarantined_with_reasons_and_good_rows_load(qg):
     spec = load_spec(g, PID)
     ref = ops.deploy(spec, _files(g), "dev")
     assert ops.validate(ref).ok, ops.validate(ref).errors
-    before = g.engine.sql("SELECT COUNT(*) AS n FROM curated.order_line_dq")[0]["n"]
+    before = g.engine.sql("SELECT COUNT(*) AS n FROM curated_dev.order_line_dq")[0]["n"]
     inject_bad_rows(g.extras["data"], now=datetime.now(UTC) + timedelta(days=1))
     g.engine.refresh()
     uid = ops.start_update(ref)
     assert ops.update_status(ref, uid).state == "COMPLETED"
     g.engine.refresh()
-    q = g.engine.sql("SELECT ORDER_NO, _gaia_failed_rules FROM curated.order_line_dq_quarantine")
+    q = g.engine.sql("SELECT ORDER_NO, _gaia_failed_rules FROM curated_dev.order_line_dq_quarantine")
     reasons = (
         {r["ORDER_NO"]: r["_gaia_failed_rules"] for r in q}
         if q and "ORDER_NO" in q[0]
@@ -128,9 +131,9 @@ def test_bad_rows_are_quarantined_with_reasons_and_good_rows_load(qg):
     )
     assert reasons == {None: "order_number_present", "SO999999": "order_date_not_future"}
     assert (
-        g.engine.sql("SELECT COUNT(*) AS n FROM curated.order_line_dq")[0]["n"] == before
+        g.engine.sql("SELECT COUNT(*) AS n FROM curated_dev.order_line_dq")[0]["n"] == before
     )  # nothing bad loaded
-    assert g.engine.sql("SELECT COUNT(*) AS n FROM curated.order_line_dq_key_check")[0]["n"] == 0
+    assert g.engine.sql("SELECT COUNT(*) AS n FROM curated_dev.order_line_dq_key_check")[0]["n"] == 0
 
 
 def test_dataset_rules_run_after_the_update_with_a_pipe_run_id(qg):

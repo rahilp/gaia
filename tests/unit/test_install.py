@@ -836,7 +836,7 @@ def test_minimal_answers_leave_the_rest_to_the_app(env: dict[str, Any]) -> None:
 # -- review fixes ---------------------------------------------------------------------------------------
 
 
-def test_pipeline_dev_schema_defaults_to_mapping_target_when_prod_is_set() -> None:
+def test_pipeline_dev_schema_is_apart_from_the_mapping_target_when_prod_is_set() -> None:
     from gaia.adapters.databricks.grants import grant_script
 
     cfg = load_config(TEMPLATE).model_copy(deep=True)
@@ -844,7 +844,7 @@ def test_pipeline_dev_schema_defaults_to_mapping_target_when_prod_is_set() -> No
     cfg.pipelines.dev_schema, cfg.pipelines.prod_schema = "", "prod.c"
     cfg.modules = ["quality", "mapping", "pipelines"]
     mv = [ln for ln in grant_script(cfg, SP).splitlines() if "CREATE MATERIALIZED VIEW" in ln]
-    assert any("`cur`.`t`" in ln for ln in mv) and any("`prod`.`c`" in ln for ln in mv)
+    assert any("`cur`.`t_dev`" in ln for ln in mv) and any("`prod`.`c`" in ln for ln in mv)
 
 
 def test_first_upgrade_after_admin_install_does_not_pause(env: dict[str, Any]) -> None:

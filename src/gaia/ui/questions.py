@@ -298,11 +298,12 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
             new["unit"] = st.text_input("Unit (leave empty if it has none)", old["unit"], key=f"{rk}_un_{v}")
         new = {x: str(y).strip() for x, y in new.items()}
         with st.container(horizontal=True, key=f"small_{rk}_edit"):
-            save = st.button(
+            save = need.button(
                 "Save and approve",
                 key=f"{rk}_save",
                 type="primary",
-                disabled=not (new["business_name"] and new["description"]),
+                needs=bool(new["business_name"] and new["description"]),
+                say="Give it a name and say what it holds.",
             )
             st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=act, args=("",))
         if save:

@@ -50,25 +50,25 @@ GOALS: dict[GoalType, GoalInfo] = {
     GoalType.QUALITY: GoalInfo(
         "Check data quality",
         "make sure data is valid, complete and fresh",
-        "Make sure @pos.txn_hdr has no bad dates",
+        "Make sure @sales.orders has no bad dates",
         ("core", "quality"),
     ),
     GoalType.FIX: GoalInfo(
         "Fix bad data",
         "correct wrong, misspelled or missing values, in a corrected copy of a table",
-        "Fix the wrong states in @crm.mbr_addr",
+        "Fix the wrong states in @crm.addresses",
         ("core", "quality"),
     ),
     GoalType.MATCH: GoalInfo(
         "Match records",
         "recognize records of the same thing (a customer, a part, a supplier, anything) in different systems",
-        "Match the same records across @crm and @erp2",
+        "Match the same records across @crm and @billing",
         ("core", "mapping"),
     ),
     GoalType.BUILD: GoalInfo(
         "Build a table",
         "combine and clean source tables into a new target table",
-        "Build a clean customer table from @crm.mbr_mstr and @erp2",
+        "Build a clean customer table from @crm.accounts and @billing",
         ("core", "mapping"),
     ),
     GoalType.PIPELINE: GoalInfo(
@@ -80,25 +80,25 @@ GOALS: dict[GoalType, GoalInfo] = {
     GoalType.KPI: GoalInfo(
         "Define a KPI",
         "define and certify a business metric",
-        "Define net revenue from @pos",
+        "Define net revenue from @sales",
         ("core", "semantics"),
     ),
     GoalType.RULE: GoalInfo(
         "Write a business rule",
         "capture a reusable business definition or rule",
-        "A member is active when status is A or F",
+        "An account is active when its status is A or F",
         ("core",),
     ),
     GoalType.PROTECT: GoalInfo(
         "Protect data",
         "hide sensitive columns or rows, or change who can see a table",
-        "Hide the birth dates in @crm.mbr_mstr",
+        "Hide the birth dates in @crm.contacts",
         ("core", "governance"),
     ),
     GoalType.EXPLAIN: GoalInfo(
         "Explain a difference",
         "find out why numbers or definitions differ",
-        "Why does net revenue differ between @pos and the finance report?",
+        "Why does net revenue differ between @sales and the finance report?",
         ("core",),
     ),
 }
