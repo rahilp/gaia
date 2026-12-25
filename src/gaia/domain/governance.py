@@ -328,7 +328,7 @@ def summary(control: Control) -> str:
             return "Access from the schema, the catalog or another group stays."
         return "Access policies that look for this tag stop covering the column."
     if control.kind == "mask":
-        return f"{_names(p.get('clear_groups'))} see real values. Everyone else sees {STRATEGIES[p['strategy']]}."
+        return f"{_names(p.get('clear_groups'))} {_see(p.get('clear_groups'))} real values. Everyone else sees {STRATEGIES[p['strategy']]}."
     if control.kind == "row_filter":
         parts = [
             f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in p.get("rules") or []
@@ -345,6 +345,11 @@ def summary(control: Control) -> str:
 def _names(groups: Any) -> str:
     g = [str(x) for x in groups or []]
     return " and ".join([", ".join(g[:-1]), g[-1]] if len(g) > 1 else g)
+
+
+def _see(groups: Any) -> str:
+    g = [str(x) for x in groups or []]
+    return "sees" if len(g) == 1 and "@" in g[0] else "see"
 
 
 # -- what each side sees (D-176) ---------------------------------------------------------------------------
@@ -427,10 +432,12 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
                 side("Today, most people see", hidden or "(empty)", note),
                 side("After this, everyone sees", real, "The real value"),
             ]
-        clear = _who(p.get("clear_groups"))
+        named = [str(x) for x in p.get("clear_groups") or []]
+        clear = _who(named)
+        people = [x for x in named if "@" in x]
         return [
             side(
-                f"People in {clear} see",
+                f"{clear} {_see(named)}" if people else f"People in {clear} see",
                 real,
                 "The real value, as today",
             )

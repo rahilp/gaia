@@ -4993,10 +4993,10 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
                 ),
             }
             who = st.text_input(
-                "Groups that see real values",
+                "Who sees real values",
                 key="gv_clear",
                 placeholder=", ".join(gov["sees_values"]) or "e.g. hr-analysts",
-                help="Separate groups with commas. Empty uses the groups in Settings → Modules → Governance.",
+                help="Databricks account groups, or people by email, with commas between them. Empty uses the ones in Settings → Modules → Governance.",
             )
             if not _groups(who):
                 st.caption(

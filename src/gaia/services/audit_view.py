@@ -474,7 +474,8 @@ def _once(rows: list[Row], col: str) -> list[Row]:
         if str(r.get("event_id")) in ended:
             continue
         end = ends.get(str(r.get("event_id"))) if r.get(col) == "attempt" else None
-        out.append({**r, col: end[col]} if end else r)
+        why = {"error": end["error"]} if end and end.get("error") else {}
+        out.append({**r, col: end[col], **why} if end else r)
     return out
 
 

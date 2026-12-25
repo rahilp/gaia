@@ -1322,11 +1322,11 @@ def _governance_fields(d: Draft) -> None:
         "governance",
         clear_groups=ui._groups(
             a.text_input(
-                "Groups that see real values",
+                "Who sees real values",
                 ", ".join(g.clear_groups),
                 key="gs_clear",
                 placeholder=d.cfg.privacy.data_viewer_group,
-                help="Separate with commas. Empty: the group on the Privacy page.",
+                help="Databricks account groups, or people by email. Separate with commas. Empty: the group on the Privacy page.",
             )
         ),
         broad_groups=ui._groups(
@@ -2290,7 +2290,7 @@ FIELDS = {
     ("llm", "reserve_for_drafts"): "Share of the AI budget kept for drafting",
     ("ownership", "domains"): "Areas and their owners",
     ("governance", "policy_schema"): "Where mask functions live",
-    ("governance", "clear_groups"): "Groups that see real values",
+    ("governance", "clear_groups"): "Who sees real values",
     ("governance", "protect_with"): "How Gaia hides values",
     ("governance", "broad_groups"): "Groups that count as everyone",
     ("governance", "owner_groups"): "Groups that may own tables",

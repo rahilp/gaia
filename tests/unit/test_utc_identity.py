@@ -88,3 +88,18 @@ def test_a_page_whose_sign_in_ran_out_is_loaded_again_not_refused() -> None:
     assert (
         session.databricks_actor(h, groups, {}).groups == []
     )  # never read here: no reload that repeats itself
+
+
+def test_a_hiccup_keeps_the_groups_and_a_refused_token_does_not() -> None:
+    said: list[object] = [["admins"], RuntimeError("429 slow down"), RuntimeError("403 Invalid Token")]
+
+    def read(_h: str, _t: str) -> list[str]:
+        x = said.pop(0)
+        if isinstance(x, Exception):
+            raise x
+        return x  # type: ignore[return-value]
+
+    assert session.user_groups("h", "tok-hiccup", read) == ["admins"]
+    assert session.user_groups("h", "tok-hiccup", read) == ["admins"]
+    with pytest.raises(RuntimeError):
+        session.user_groups("h", "tok-hiccup", read)

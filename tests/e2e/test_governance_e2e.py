@@ -144,11 +144,45 @@ def test_the_first_step_comes_with_a_recommendation(g) -> None:
     g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "", []
     g.cfg.privacy.data_viewer_group = ""
     ours = m.suggest_protection()
-    assert ours == {"schema": "gaia_demo.governance", "exists": False, "groups": ours["groups"]}
-    assert ours["groups"] and all("@" not in x for x in ours["groups"])  # groups only, never one person
+    assert ours == {"schema": "gaia_demo.governance", "exists": False, "groups": ours["groups"], "unseen": []}
+    assert ours["groups"] and all("@" not in x for x in ours["groups"])  # a group comes before people
     assert g.cfg.governance.policy_schema == "" and not g.cfg.governance.clear_groups
     g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "gaia_demo.crm", ["member-care"]
-    assert m.suggest_protection() == {"schema": "", "exists": True, "groups": []}
+    assert m.suggest_protection() == {"schema": "", "exists": True, "groups": [], "unseen": []}
+
+
+def test_a_group_no_mask_can_see_is_replaced_by_its_people(g, monkeypatch) -> None:
+    """D-272: Databricks' own admins group exists only in the workspace, so a mask hid values from the admin too."""
+    from types import SimpleNamespace as N
+
+    kinds = {"admins": "WorkspaceGroup", "local-team": "WorkspaceGroup", "hr": "Group"}
+    person = N(display="Ana Example", value="7", ref="Users/7")
+
+    def groups(filter: str, attributes: str) -> list[N]:
+        name = filter.split('"')[1]
+        return (
+            [N(display_name=name, meta=N(resource_type=kinds[name]), members=[person])]
+            if name in kinds
+            else []
+        )
+
+    monkeypatch.setitem(
+        g.extras,
+        "workspace",
+        N(groups=N(list=groups), users=N(get=lambda i: N(user_name="Ana@X.example"))),
+    )
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    assert m.only_in_this_workspace(["local-team", "hr", "ana@x.example"]) == ["local-team"]
+    for r in g.store.select("gaia_roles", {"role": ["security", "admin"]}):
+        g.store.delete("gaia_roles", {"principal": r["principal"], "role": r["role"]})
+    g.store.insert("gaia_roles", [{"principal": "local-team", "role": "admin", "scope_pattern": "*"}])
+    g.cfg.governance.clear_groups = ["local-team"]
+    ours = m.suggest_protection()
+    assert ours["unseen"] == ["local-team"] and ours["groups"] == ["ana@x.example"]
+    m2 = AppModel(g, Actor(name="ana@x.example", groups=["local-team"]))
+    with pytest.raises(ValueError, match="only in this workspace"):
+        g.cfg.governance.clear_groups = []
+        m2.save_settings("governance", {"clear_groups": ["local-team"]}, "try")
 
 
 def test_two_people_when_the_company_asks_for_it(g) -> None:

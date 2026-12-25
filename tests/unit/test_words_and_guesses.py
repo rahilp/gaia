@@ -9,7 +9,7 @@ from gaia.domain.business_rules import BusinessRule
 
 @pytest.mark.parametrize(
     ("sql", "wrong"),
-    [("STATE = '<state>'", True), ("CODE IN ('<masked>', 'A')", True), ("a < b AND c > 'x'", False), ("s = 'A'", False)],
+    [("STATE = '<state>'", True), ("CODE IN ('<masked>', 'A')", True), ("a < b AND c > 'x'", False), ("s = '<unknown>'", False), ("s = 'A'", False)],
 )  # fmt: skip
 def test_a_rule_drafted_from_a_value_nobody_saw_says_so(sql: str, wrong: bool) -> None:
     rule = BusinessRule(

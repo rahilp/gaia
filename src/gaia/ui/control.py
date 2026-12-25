@@ -61,6 +61,18 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         *([f"keep the mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
         *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
     ]
+    if lost := ours["unseen"]:
+        strip(
+            "gov_unseen",
+            f"{mono(', '.join(lost))} exist{'s' if len(lost) == 1 else ''} only in this workspace, and a mask can't tell "
+            "who is in a group like that. The people in it see <b>masked</b> values too. "
+            + (
+                "Gaia filled in who should see them instead. Check it and choose <b>Save</b>."
+                if ours["groups"]
+                else "Choose a group from your Databricks account, or name people by email."
+            ),
+            "warnstrip",
+        )
     if picks:
         strip(
             "gov_suggest",
@@ -68,13 +80,14 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             + (
                 ""
                 if ours["groups"] or gov["sees_values"]
-                else "Also name a group that sees real values: Gaia knows no group here yet. "
+                else "Also say who sees real values: a Databricks account group, or people by email. "
             )
             + "Nobody sees anything different until you approve a change.",
             "notestrip",
         )
     left, right = st.columns([2, 1], gap="medium")
     roles = sorted({str(r["principal"]) for r in m.g.store.select("gaia_roles")}, key=str.lower)
+    seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in ours["unseen"]]
     with left:
         with st.container(key="panel_gov_who"):
             title("Who decides")
@@ -98,16 +111,18 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 unsafe_allow_html=True,
             )
             clear = b.multiselect(
-                "Groups that see real values",
+                "Who sees real values",
                 list(
                     dict.fromkeys(
-                        [*gov["sees_values"], *cfg.clear_groups, *ours["groups"], *filter(is_group, roles)]
+                        x
+                        for x in [*seen, *ours["groups"], *filter(is_group, roles)]
+                        if x not in ours["unseen"] and not m.only_in_this_workspace([x])
                     )
                 ),
-                cfg.clear_groups or gov["sees_values"] or ours["groups"],
+                ours["groups"] or seen,
                 key="gw_clear",
                 accept_new_options=True,
-                placeholder="A Databricks group",
+                placeholder="A Databricks account group, or a person's email",
             )
             b.markdown(
                 '<div class="gaia-meta">Everyone else sees masked values.</div>', unsafe_allow_html=True

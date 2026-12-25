@@ -30,7 +30,7 @@ from gaia.adapters.base import Row
 from gaia.domain import audit_context, evidence, rule_words
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
-from gaia.domain.config import is_group
+from gaia.domain.config import check_viewer, is_group
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
@@ -1216,6 +1216,26 @@ def unmasked(scan: dict[str, Any] | None) -> int:
         for why, n in ((scan or {}).get("skipped") or {}).items()
         if "(Settings → Modules → Governance)" in why
     )
+
+
+def _can_view(name: str) -> bool:
+    """Whether a mask can name them: a group or a person, not a service principal."""
+    try:
+        return bool(check_viewer(name))
+    except ValueError:
+        return False
+
+
+def _email(w: Any, member: Any) -> str:
+    """A group member's sign-in name. Databricks lists members by display name, and Gaia knows people by email."""
+    shown = str(member.display)
+    if "@" in shown or "Users/" not in str(getattr(member, "ref", "") or ""):
+        return shown
+    try:
+        return str(w.users.get(member.value).user_name or shown)
+    except Exception as e:  # may not read people: the name shown is still better than none
+        log.warning("couldn't read a group member: %s", scrub_error(e))
+        return shown
 
 
 @_audited_actions
@@ -5035,7 +5055,7 @@ class AppModel:
             for k in self.g.store.select(t, {"is_current": True})
         }
         rows = {
-            str(a["asset_id"]).lower(): int(a.get("row_count") or 0)
+            str(a["asset_id"]).lower(): int(a.get("row_count_est") or 0)
             for a in self.g.store.select("gaia_assets")
         }
         order = {"amount": 0, "flag": 1, "percentage": 2}
@@ -5866,8 +5886,11 @@ class AppModel:
     def suggest_protection(self) -> dict[str, Any]:
         """What Gaia would choose where Governance isn't set up yet, for an admin to change or save (D-268):
         ``schema`` for the mask functions ("" when one is set), whether it exists, and the ``groups`` that see real
-        values: the ones that decide on access, else the admins, so nobody new gets to see them."""
-        cfg, out = self.g.cfg, {"schema": "", "exists": True, "groups": []}
+        values: the ones that decide on access, else the admins, so nobody new gets to see them. A mask can't see who
+        is in a group that exists only in this workspace, like Databricks' own admins, so its people are named
+        instead (D-272); ``unseen``: groups like that which are chosen now."""
+        cfg = self.g.cfg
+        out: dict[str, Any] = {"schema": "", "exists": True, "groups": [], "unseen": []}
         if not cfg.governance.policy_schema:
             try:
                 known = self.options("schemas")
@@ -5880,15 +5903,50 @@ class AppModel:
                 fits = [x for x in known if x.lower() in {f"{cat}.{w}".lower() for w in PROTECTION_SCHEMAS}]
                 out["schema"] = fits[0] if fits else f"{cat}.governance"
                 out["exists"] = bool(fits)
-        if not self._clear_groups():
+        now = self._clear_groups()
+        out["unseen"] = self.only_in_this_workspace(now)
+        if not now or out["unseen"]:
             held = self.g.store.select("gaia_roles", {"role": ["security", "admin"]})
-            by = {
-                role: sorted(
-                    {str(r["principal"]) for r in held if r["role"] == role and is_group(r["principal"])}
-                )
-                for role in ("security", "admin")
-            }
-            out["groups"] = by["security"] or by["admin"]
+            by: dict[str, list[str]] = {}
+            for role in ("security", "admin"):
+                names = sorted({str(r["principal"]) for r in held if r["role"] == role}, key=str.lower)
+                local = set(self.only_in_this_workspace(names))
+                who = [x for n in names for x in ((self._members(n) or []) if n in local else [n])]
+                by[role] = list(dict.fromkeys(x.lower() if "@" in x else x for x in who if _can_view(x)))
+            kept = [x for x in now if x not in out["unseen"]]
+            groups = [x for x in by["security"] if "@" not in x] or [x for x in by["admin"] if "@" not in x]
+            people = [x for x in [*by["security"], *by["admin"]] if "@" in x]  # only when there is no group
+            out["groups"] = list(dict.fromkeys([*kept, *(groups or people)]))
+        return out
+
+    def only_in_this_workspace(self, names: Iterable[str]) -> list[str]:
+        """The groups among ``names`` that Databricks knows only here. ``is_account_group_member``, which masks and
+        row filters use, is false for everyone in them (D-272)."""
+        w: Any = self.g.extras.get("workspace")
+        kept: Any = self.g.extras.setdefault("workspace_groups", {})
+        out: list[str] = []
+        for name in dict.fromkeys(n for n in names if is_group(n)):
+            if name.lower() in ("admins", "users"):  # Databricks makes these two in every workspace
+                if self.g.cfg.adapter == "databricks":
+                    out.append(name)
+                continue
+            if w is None:
+                continue
+            at, here = kept.get(name.lower(), (0.0, False))
+            if not at or time.monotonic() - at >= 300:
+                quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+                try:
+                    got = list(
+                        w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName,meta")
+                    )
+                    kinds = {str(getattr(x.meta, "resource_type", "") or "") for x in got if x.meta}
+                    here = kinds == {"WorkspaceGroup"}
+                except Exception as e:  # may not list them: nothing to warn about
+                    log.warning("couldn't look up a group: %s", scrub_error(e))
+                    here = False
+                kept[name.lower()] = (time.monotonic(), here)
+            if here:
+                out.append(name)
         return out
 
     def access_changes_need(self) -> str | None:
@@ -6053,6 +6111,14 @@ class AppModel:
 
         return governance.clear_groups(self.g)
 
+    def _mask_groups(self, want: Iterable[str], had: Iterable[str] = ()) -> None:
+        """Stops a new choice whose people would see masked values although the page says they see real ones."""
+        if here := self.only_in_this_workspace(x for x in want if x not in set(had)):
+            raise ValueError(
+                f"{' and '.join(here)} {'exists' if len(here) == 1 else 'exist'} only in this workspace, and a mask "
+                "can't tell who is in a group like that. Choose a group from your Databricks account, or people by email."
+            )
+
     def _control_detail(self, row: Row) -> dict[str, Any]:
         from gaia.domain.governance import who_sees
         from gaia.domain.sensitivity import name_category
@@ -6214,6 +6280,8 @@ class AppModel:
     def save_settings(self, section: str, values: dict[str, Any], note: str = "") -> bool:
         """Validated, versioned, audited; every job uses it from its next run."""
         self._admin("save_settings")
+        if section == "governance":
+            self._mask_groups(values.get("clear_groups") or [], self.g.cfg.governance.clear_groups)
         before = _dump(getattr(self.g.cfg, section, None))
         self.g.cfg = settings_svc.save(self.g.store, self.base_cfg, section, values, self.actor.name, note)
         changed = settings_svc.sensitive_changes(section, before, _dump(getattr(self.g.cfg, section, None)))
@@ -8043,10 +8111,9 @@ class AppModel:
             quoted = group.replace("\\", "\\\\").replace('"', '\\"')
             found = list(w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName,members"))
             if found:  # an account that may see a group but not who is in it gets the group without members
-                who = (
-                    sorted({str(x.display) for x in found[0].members or [] if x.display}, key=str.lower)
-                    or None
-                )
+                in_it = [x for x in found[0].members or [] if x.display]
+                look = sum("@" not in str(x.display) for x in in_it) <= 50  # one question each
+                who = sorted({_email(w, x) if look else str(x.display) for x in in_it}, key=str.lower) or None
         except Exception as e:  # no permission to read groups: the group itself is still listed
             log.warning("couldn't read who is in a group: %s", scrub_error(e))
         kept[group.lower()] = (time.monotonic(), who)

@@ -14,7 +14,11 @@ UsedByType = Literal[
     "mapping", "map_filter", "map_precedence", "ref_table", "map_aggregation", "kpi", "dq_rule"
 ]
 
-_BLANK_VALUE = re.compile(r"'\s*<[^'<>]+>\s*'")  # '<state>', '<masked>': a value the drafter never saw
+# '<state>', '<masked>': a value the drafter never saw. Real data does hold '<unknown>' and the like.
+_BLANK_VALUE = re.compile(
+    r"'\s*<(?!\s*(?:unknown|none|null|blank|empty|missing|other|undefined|n/?a|not[ _][a-z]+)\s*>)[^'<>]+>\s*'",
+    re.I,
+)
 _BRACED = re.compile(r"\{([^{}]*)\}")
 _INPUT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 

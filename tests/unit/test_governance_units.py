@@ -37,6 +37,13 @@ def test_mask_is_created_then_attached() -> None:
     )
 
 
+def test_a_person_can_see_real_values_without_a_group() -> None:
+    create = statements(_mask(clear_groups=["hr", "ana@x.example"], exempt=[]), _state())[0]
+    assert "is_account_group_member('hr') OR lower(session_user()) IN ('ana@x.example') THEN v" in create
+    assert GovernanceConfig(clear_groups=["Ana@X.example", "hr"]).clear_groups == ["ana@x.example", "hr"]
+    assert gov.summary(_mask(clear_groups=["ana@x.example"])).startswith("ana@x.example sees real values")
+
+
 def test_changing_a_mask_never_takes_it_off() -> None:
     st = _state(masks={"email": MaskState(function=FN)})
     out = statements(_mask("hash"), st)

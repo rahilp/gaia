@@ -19,7 +19,7 @@ from gaia.adapters.base import GovernanceOps, Row
 from gaia.domain import audit_context
 from gaia.domain import governance as gov
 from gaia.domain.assets import AssetRef, ColumnSchema
-from gaia.domain.config import check_group
+from gaia.domain.config import check_group, check_viewer
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.governance import Control, TableState
 from gaia.domain.review import Actor
@@ -131,7 +131,7 @@ def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] |
     home = {"id": built.pipeline_id, "table": built.name} if built else None
     params: dict[str, Any] = {
         "strategy": strategy,
-        "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
+        "clear_groups": [check_viewer(x) for x in (groups if groups is not None else clear_groups(g))],
         "groups_from": "settings" if groups is None else "chosen",
         "exempt": exempt_principals(g),
         "function": _function(g, "mask", asset_id, column, home),
@@ -239,7 +239,7 @@ def not_chosen(g: Gaia, c: Control) -> str | None:
         what = "mask" if c.kind == "mask" else "filter"
         return f"Choose where {what} functions are kept first (Settings → Modules → Governance)."
     if c.kind == "mask" and not c.params.get("clear_groups"):
-        return "Choose which groups see real values first (Settings → Modules → Governance)."
+        return "Choose who sees real values first (Settings → Modules → Governance)."
     return None
 
 

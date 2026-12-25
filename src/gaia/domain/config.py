@@ -366,6 +366,15 @@ def check_group(name: str) -> str:
     return v
 
 
+def check_viewer(name: str) -> str:
+    """Who sees real values under a mask: a group, or one person by email (D-272). A workspace may have no group a
+    mask can check, and its admin still has to see the values. Service principals are left out by their own setting."""
+    v = str(name or "").strip()
+    if re.fullmatch(r"[^\s`'\"\\@]+@[^\s`'\"\\@]+", v):
+        return v.lower()
+    return check_group(v)
+
+
 class GovernanceConfig(BaseModel):
     """Governance module (D-170): who may see data. Nothing here changes a table; each change is a proposal
     that someone with the security role approves."""
@@ -373,7 +382,7 @@ class GovernanceConfig(BaseModel):
     # catalog.schema that holds the mask and filter functions. Not GAIA's own schema: dropping a function a
     # table still uses makes the table unreadable.
     policy_schema: str = ""
-    # Groups that see real values in masked columns. Empty = privacy.data_viewer_group.
+    # Groups, or people by email, that see real values in masked columns. Empty = privacy.data_viewer_group.
     clear_groups: list[str] = Field(default_factory=list)
     # masks: GAIA attaches a mask to each column. policy_tags: the customer already runs tag-based (ABAC)
     # policies, so GAIA only proposes the tag those policies look for.
@@ -406,7 +415,12 @@ class GovernanceConfig(BaseModel):
             raise ValueError("governance.policy_schema must be catalog.schema")
         return v
 
-    @field_validator("clear_groups", "broad_groups")
+    @field_validator("clear_groups")
+    @classmethod
+    def _viewers(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(check_viewer(x) for x in v if str(x).strip()))
+
+    @field_validator("broad_groups")
     @classmethod
     def _groups(cls, v: list[str]) -> list[str]:
         return list(dict.fromkeys(check_group(x) for x in v if str(x).strip()))
