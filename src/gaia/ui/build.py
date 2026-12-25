@@ -1075,7 +1075,9 @@ def _official(
         unsafe_allow_html=True,
     )
     if not m.read_only() and not m.review.may(m.actor, cand, "kpi_candidate", "approve"):
+        st.markdown(asks.asked_by_someone(cand, m.actor.name), unsafe_allow_html=True)
         st.markdown(asks.waits_for(cand, m.is_me), unsafe_allow_html=True)
+        ui.answer_form(m, "kpi_candidate", cid, cand)
         lines([("Definition", e(str(cand.get("proposed_definition") or "").split(": ", 1)[-1]))])
         if m.review.may(m.actor, cand, "kpi_candidate", "send_to_owner"):
             _ask_someone(m, cand, st)
@@ -1134,7 +1136,8 @@ def _official(
         ui._run().clear()
         ui._remember(
             "kpi_said",
-            f"{kpi} is official. Gaia publishes it to the catalog.",
+            f"{' and '.join(c.name for c in choices)} {'is' if len(choices) == 1 else 'are'} official. Gaia "
+            "publishes it to the catalog.",
             [("kpi_candidate", cid, int(cand["version"]))],
         )
         st.rerun()
@@ -1267,6 +1270,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                     need.button("Retire it", key=f"kretb_{kid}", needs=why)
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
+                    ui._forget_undo()
                     refresh()
         if agreed := _agreed(k):
             meta(agreed)

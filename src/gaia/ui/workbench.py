@@ -426,6 +426,7 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         st.markdown(_note(said + hide), unsafe_allow_html=True)
     if not may and not m.read_only():
         st.markdown(asks.waits_for(r, m.is_me), unsafe_allow_html=True)
+        ui.answer_form(m, t, iid, r)
     with st.container(key=f"sidefoot_{key}", horizontal=True, horizontal_alignment="distribute"):
         inline = here or not may
         if st.button(

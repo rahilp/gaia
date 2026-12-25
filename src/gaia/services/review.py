@@ -316,7 +316,13 @@ class ReviewService:
             return False
         if Role.AUDITOR in self.roles_for(actor, None):
             return False
-        asked = [
+        asked = self._askings(row, item_type)
+        return not asked or Role.ADMIN.value in (items.loads(asked[0].get("roles_json"), []) or [])
+
+    def _askings(self, row: Row, item_type: str) -> list[Row]:
+        """The times a person asked whoever this item is assigned to now, newest first."""
+        to = str(row.get("assigned_to") or "").lower()
+        return [
             r
             for r in self.store.select(
                 "gaia_audit_log",
@@ -330,7 +336,6 @@ class ReviewService:
             )
             if str((items.loads(r.get("after_json"), {}) or {}).get("assigned_to") or "").lower() == to
         ]
-        return not asked or Role.ADMIN.value in (items.loads(asked[0].get("roles_json"), []) or [])
 
     def _approval(
         self, actor: Actor, row: Row, item_type: str, kind: str, on_behalf: OnBehalf | None = None
@@ -1116,6 +1121,52 @@ class ReviewService:
             action="reassign",
             before={"assigned_to": row["assigned_to"], "assigned_role": row["assigned_role"]},
             after={"assigned_to": assigned_to, "assigned_role": role.value},
+        )
+        return self.get(item_type, item_id)
+
+    def asker(self, actor: Actor, row: Row, item_type: str) -> str | None:
+        """Who asked this person about a waiting item, when they may answer in words: the item was sent to them, or
+        to their group. None for an access change, for an auditor and when nobody asked."""
+        to = str(row.get("assigned_to") or "").lower()
+        if item_type in SECURITY_ITEMS or not to or to not in {p.lower() for p in actor.principals}:
+            return None
+        if row["status"] not in items.WAITING or Role.AUDITOR in self.roles_for(actor, None):
+            return None
+        asked = self._askings(row, item_type)
+        return str(asked[0]["actor"]) if asked else None
+
+    def reply(self, item_type: str, item_id: str, actor: Actor, *, answer: str) -> Row:
+        """Answer a colleague's question in words. The item goes back to whoever asked, who still decides it, so
+        this takes no role and gives none (D-261)."""
+        row = self.get(item_type, item_id)
+        back_to = self.asker(actor, row, item_type)
+        if back_to is None:
+            raise self._deny(
+                actor,
+                "reply",
+                "the person who was asked",
+                "Only the person this was sent to can answer it.",
+                item_type,
+                item_id,
+            )
+        if not answer.strip():
+            raise ValueError("Write your answer first.")
+        t = ITEM_TYPES[item_type]
+        line = items.answered_note(row.get("review_note"), actor.name, back_to, answer)
+        items.logged_change(
+            self.store,
+            lambda: self.store.update(
+                t.table,
+                {"assigned_to": back_to, "review_note": line},
+                {t.id_col: item_id, "version": row["version"]},
+            ),
+            actor=actor.name,
+            actor_type=ActorType.USER,
+            entity_type=item_type,
+            entity_id=item_id,
+            action="reply",
+            before={"assigned_to": row["assigned_to"]},
+            after={"version": row["version"], "assigned_to": back_to},  # as the audit check reads it
         )
         return self.get(item_type, item_id)
 

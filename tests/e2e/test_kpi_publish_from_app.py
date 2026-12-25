@@ -315,6 +315,22 @@ def test_an_official_version_can_be_taken_back_and_picked_again(kg) -> None:
     assert m.undo_decisions([("kpi_candidate", REVENUE, 1)]) == {"undone": 1, "kept": []}
     assert state() == ("needs_owner", {"retired"})
     assert REVENUE in {c["candidate_id"] for c in m.kpi_library()["candidates"]}
+    first = kg.store.select("gaia_kpi_candidates", {"candidate_id": REVENUE}, order_by="version")[0]
+    other = next(
+        v["variant_id"]
+        for v in items.loads(first["variants_json"], [])
+        if v["variant_id"] != first["recommended_variant"]
+    )
+    made = m.certify(REVENUE, [KPIChoice(name="Revenue twice", variant=other)])[0]
+    m.undo_decisions([("kpi_candidate", REVENUE, 1)])
+    # the version Gaia suggested, with its words, and not the one that was picked (D-261)
+    now = items.get_current(kg.store, "kpi_candidate", REVENUE)
+    assert now["recommended_variant"] == first["recommended_variant"]
+    # Gaia took it out of the metric view itself, so making it official again asks nothing
+    made = m.certify(REVENUE, [KPIChoice(name="Revenue twice", variant=other)])[0]
+    assert not str(items.get_current(kg.store, "kpi", made["kpi_id"])["proposed_by"]).startswith("drift:")
+    assert items.get_current(kg.store, "kpi", made["kpi_id"])["status"] == "published"
+    m.undo_decisions([("kpi_candidate", REVENUE, 1)])
     made = m.certify(REVENUE, [KPIChoice(name="Revenue again", variant="v1")])[0]
     m.retire_item("kpi", made["kpi_id"], "Wrong version")
     m.reopen_kpi("kpi", made["kpi_id"])

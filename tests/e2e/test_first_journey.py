@@ -144,6 +144,11 @@ def test_the_page_asks_before_it_approves(g: Any, monkeypatch: Any, page: str) -
     def approve() -> Any:
         return next(b for b in at.button if b.label == "Approve")
 
+    if page == "Review queue":  # asked in the question box, with a button for each answer (D-256)
+        next(b for b in at.button if b.label == "Personal").click().run()
+        assert not at.exception, at.exception
+        assert _now(g, row)["pii"] == "likely" and "Ask again" in [b.label for b in at.button]
+        return
     ask = next(r for r in at.radio if r.label == "Is this personal data?")
     assert ask.value is None and approve().disabled
     shown = " ".join(x.value for x in at.markdown)
@@ -282,7 +287,7 @@ def test_half_finished_mappings_are_not_offered_for_approval(g: Any, monkeypatch
     monkeypatch.setattr(workbench.ui, "_sure_banner", lambda *_, **__: None)
     monkeypatch.setattr(workbench, "_target", lambda *_: drawn.append("table"))
     m: Any = SimpleNamespace(
-        mapping_workbench=lambda _: {"mappings": [{"status": state["status"]}], "joins": []},
+        mapping_workbench=lambda _: {"mappings": [{"status": state["status"]}], "joins": [], "choices": []},
         project=lambda _: {"sources_json": "[]"},
     )
     workbench.mapping_review(m, "p", "k")

@@ -143,6 +143,7 @@ VERB = {
     "open": "Opened",
     "resolved": "Closed",
     "reassign": "Asked someone else about",
+    "reply": "Answered a question about",
     "send_to_owner": "Asked the business owner about",
     "assign": "Assigned",
     "deployed_ref": "Recorded the release of",

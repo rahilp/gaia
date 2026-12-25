@@ -308,8 +308,8 @@ def waits_for(r: Mapping[str, Any], is_me: Callable[[str], bool] = lambda _: Fal
     """Said in place of the buttons to someone who can't decide this draft."""
     if r.get("assigned_to") and is_me(str(r["assigned_to"])):  # asked, without the role it takes (D-258)
         return (
-            '<div class="gaia-meta">This was sent to you, but you don’t have the role to decide it on this table. '
-            "Ask an admin for it, in Settings under Users and roles.</div>"
+            '<div class="gaia-meta">This was sent to you. You don’t have the role to decide it on this table, but you '
+            "can write what you know.</div>"
         )
     who = r.get("assigned_to") or (
         "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"
@@ -334,6 +334,9 @@ def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
         return ""  # a note about what happened, such as why it was reopened, isn't somebody's question
     if who.lower() == me.lower():
         return ""
+    if said.startswith("Answer to "):
+        answer = re.sub(r"^Answer to .+?: ", "", said, count=1)
+        return f'<div class="gaia-ask"><b>{e(who)} answered: {e(answer)}</b></div>'
     said = re.sub(r"^To \S+: ", "", said)
     return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
 

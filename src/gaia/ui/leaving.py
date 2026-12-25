@@ -70,7 +70,7 @@ def _rows(parts: list[Seen]) -> None:
 def all_rows(query: str, key: str) -> None:
     """Masked rows can look alike, and only the first ones are listed: the query shows them all, and to each
     person only what their own access in Databricks allows (D-260)."""
-    with st.container(key=key), st.expander("See all of them with their real values"):
+    with st.container(key=key), st.expander("Query for all of them with their real values"):
         st.markdown(
             '<div class="gaia-meta">Run this in the SQL editor in Databricks. You see what your own access '
             "there allows.</div>",

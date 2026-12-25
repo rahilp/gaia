@@ -377,6 +377,18 @@ def certify(
     return out
 
 
+def _suggested(g: Gaia, cand: Row) -> Row:
+    """The version Gaia suggested, which the definition and the reason belong to. Approving wrote the version the
+    person picked over it (D-261)."""
+    drafts = [
+        h
+        for h in items.history(g.store, "kpi_candidate", str(cand["candidate_id"]))
+        if str(h.get("proposed_by") or "").startswith("ai:") and h.get("recommended_variant")
+    ]
+    same = [h for h in drafts if h.get("proposed_definition") == cand.get("proposed_definition")]
+    return {"recommended_variant": same[-1]["recommended_variant"]} if same else {}
+
+
 def choose_again(g: Gaia, rv: ReviewService, candidate_id: str, actor: Actor) -> tuple[Row, list[Row]]:
     """(the candidate, waiting again with all its versions; the KPIs made from it, now retired). For someone who may
     decide it (D-258)."""
@@ -398,7 +410,14 @@ def choose_again(g: Gaia, rv: ReviewService, candidate_id: str, actor: Actor) ->
         g.store,
         "kpi_candidate",
         cand,
-        {**cand, "status": back.value, "reviewer": None, "reviewed_at": None, "review_note": None},
+        {
+            **cand,
+            **_suggested(g, cand),
+            "status": back.value,
+            "reviewer": None,
+            "reviewed_at": None,
+            "review_note": None,
+        },
         actor=actor.name,
         actor_type=ActorType.USER,
         action="undo",

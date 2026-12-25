@@ -1024,6 +1024,12 @@ def asked_note(before: Any, by: str, to: str, question: str | None) -> str:
     return f"{before}\n{line}" if before else line
 
 
+def answered_note(before: Any, by: str, to: str, answer: str) -> str:
+    """The review note after ``by`` answered ``to`` in words (D-261)."""
+    line = f"[{now():%Y-%m-%d %H:%M} {by}] Answer to {to}: {answer.strip()}"
+    return f"{before}\n{line}" if before else line
+
+
 def handed_on(row: Mapping[str, Any], me: Collection[str]) -> bool:
     """Whether one of ``me`` asked the person it is assigned to now, so it waits for that person and not for them."""
     note, to = str(row.get("review_note") or "").lower(), str(row.get("assigned_to") or "").lower()

@@ -115,6 +115,17 @@ def test_asking_someone_moves_it_to_them_and_says_when_they_could_not_answer(g) 
     assert admin.cannot_decide(new.name, [item["asset"]]) == [item["asset"]]
     with pytest.raises(PermissionDenied):  # another owner's asking gives nobody a role
         lee.approve(t, iid)
+    # their answer in words goes back to the owner who asked, who still decides (D-261)
+    with pytest.raises(PermissionDenied):
+        AppModel(g, Actor(name="visitor@crunchyfit.example")).reply(t, iid, "Yes")
+    with pytest.raises(ValueError, match="Write your answer"):
+        lee.reply(t, iid, " ")
+    back = lee.reply(t, iid, "Yes: store 1 is Austin")
+    assert back["assigned_to"] == OPS.name and ops._asking_me([{**row, **back}])
+    assert f"{new.name} answered: Yes: store 1 is Austin" in asks.asked_by_someone(back, OPS.name)
+    assert ops.review.may(OPS, back, t, "approve") and not lee.review.may(new, back, t, "approve")
+    with pytest.raises(PermissionDenied):  # answered once: it isn't theirs any more
+        lee.reply(t, iid, "And one more thing")
     admin.reassign(t, iid, new.name)
     assert lee.approve(t, iid)["status"] in ("approved", "published")  # an admin's does, for this one item
 

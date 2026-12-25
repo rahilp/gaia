@@ -838,6 +838,7 @@ WRITE_ACTIONS = frozenset(
         "reassign",
         "choose_again",
         "approve_ref_values",
+        "reply",
         "reopen_kpi",
         "bulk_approve",
         "approve_confident",
@@ -957,6 +958,7 @@ READ_ACTIONS = frozenset(
         "sees_values_as",
         "can_pass_on",
         "cannot_decide",
+        "asker",
         "closed_schemas",
         "approved_by_gaia",
         "genie_space",
@@ -7416,6 +7418,13 @@ class AppModel:
             item_type, item_id, self.actor, assigned_to=to.strip(), role=Role.OWNER, question=question
         )
 
+    def asker(self, item_type: str, row: Row) -> str | None:
+        """Who wants this person's answer in words on an item they can't decide."""
+        return None if self.read_only() else self.review.asker(self.actor, row, item_type)
+
+    def reply(self, item_type: str, item_id: str, answer: str) -> Row:
+        return self.review.reply(item_type, item_id, self.actor, answer=answer)
+
     def cannot_decide(self, who: str, assets: Iterable[str]) -> list[str]:
         """The tables among ``assets`` where ``who`` holds no role that decides for the owner. A person who has it
         through a group looks the same as one who doesn't, unless Gaia can read the group's members (D-258)."""
@@ -7485,7 +7494,8 @@ class AppModel:
             cache[key] = [
                 r
                 for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
-                if (assets is None or str(r["asset_id"]) in assets) and decides(str(r["asset_id"]))
+                if (assets is None or str(r["asset_id"]) in assets)
+                and (decides(str(r["asset_id"])) or self.is_me(str(r.get("assigned_to") or "")))
             ]
         return cache[key]
 

@@ -285,3 +285,10 @@ What a person approves stays where they approved it, and a click with a large ef
 
 An approved item that leaves rows out keeps a button that shows those rows again, and Mapping's review step also
 counts the code lists of the project's own tables, since they wait on the same page.
+
+### D-261 Whoever is asked can answer, and taking a KPI back takes all of it back (2026-12-25)
+
+- Someone who was asked about an item and has no role to decide it can write an answer. It goes back to whoever asked, who still decides. Answering takes no role and gives none, so D-227 and D-258 stand. Before, the item sat with a person who could do nothing with it, and the asker's Home said there was nothing left.
+- Taking back which version of a KPI is official also brings back the version Gaia suggested. The definition and the reason belong to that one. Before, the version a person had picked kept the words written for another one, and those words could be published above its formula.
+- A KPI that Gaia took out of its metric view when it was retired can be made official again without the question who removed it. The question is still asked when the measure went missing by itself.
+- What was just decided stays in sight with its Undo when it was the last one of its kind in To review.

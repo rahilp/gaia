@@ -309,6 +309,8 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         if not published:
             continue
         mine = live.get(measure_name(str(k["name"])))
+        if mine is None and published[-1]["status"] == Status.RETIRED.value:
+            continue  # Gaia took it out itself when it was retired, and now it is wanted again (D-261)
         if entry_hash(mine) == published[-1]["published_hash"] or _reviewed(g, str(k["kpi_id"]), mine):
             continue
         stats.blocked_by_drift += 1

@@ -385,6 +385,7 @@ BUSY = {
     "reject": "Rejecting…",
     "send_to_owner": "Sending to the owner…",
     "reassign": "Reassigning…",
+    "reply": "Sending your answer…",
     "change_item": "Saving the change…",
     "retire_item": "Retiring…",
     "reopen_item": "Reopening…",
@@ -1365,6 +1366,9 @@ def review_queue() -> None:
     )
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
     order = [k for k in QUEUE_GROUPS if size[k]]
+    for k in QUEUE_GROUPS:  # the last one of its kind was just decided, so its own list isn't drawn any more
+        if not size[k]:
+            _undo_strip(m, f"queue_{k}")
     if not order:
         from gaia.ui import questions
 
@@ -2403,6 +2407,7 @@ def _decide(
         return
     if not m.review.may(m.actor, row, item_type, "approve"):
         st.markdown(asks.waits_for(row, m.is_me), unsafe_allow_html=True)
+        answer_form(m, item_type, item_id, row)
         if m.review.may(m.actor, row, item_type, "send_to_owner"):
             _ask_someone(
                 m, st.container(horizontal=True, key="decide_more"), item_type, item_id, row, own, None
@@ -2499,11 +2504,25 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
     if lacks:
         where = _short(lacks[0]) if len(lacks) == 1 else f"{len(lacks):,} of these tables"
         st.warning(
-            f"Gaia finds no role for {who} on {where}, so they may be able to read this but not answer. An admin "
-            "can send it instead, or give them the business owner role."
+            f"Gaia finds no role for {who} on {where}. They can write you an answer, and then it comes back to "
+            "you to decide."
         )
     send = st.button("Send", key=f"{key}_send", type="primary", disabled=not who)
     return str(who or ""), ask.strip(), send
+
+
+def answer_form(m: AppModel, item_type: str, item_id: str, row: dict[str, Any]) -> None:
+    """For someone who was asked and can't decide: their answer goes back to whoever asked (D-261)."""
+    who = m.asker(item_type, row)
+    if not who:
+        return
+    said = st.text_area("Your answer", key=f"reply_{item_id}", height=90)
+    if (
+        need.button(f"Send to {who}", key=f"replyb_{item_id}", needs=said, type="primary")
+        and _guard(m.reply, item_type, item_id, said) is not None
+    ):
+        _run().clear()
+        _done(f"Sent to {who}, who decides it.")
 
 
 def _ask_someone(

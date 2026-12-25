@@ -119,8 +119,9 @@ def test_only_an_engineer_promotes(rel) -> None:
         release.promote(g, pid, ANALYST)
 
 
-def test_the_code_reviewer_cannot_promote_it(rel) -> None:
+def test_the_code_reviewer_cannot_promote_it(rel, monkeypatch) -> None:
     g, _, pid = rel
+    monkeypatch.setattr(g.cfg.review, "two_people", True)  # off, an admin may give both (D-255)
     g.cfg.pipelines.prod_deploy = "gaia"
     with pytest.raises(PermissionError):
         release.promote(g, pid, ADMIN)  # ADMIN approved the code (D-135)
@@ -131,11 +132,12 @@ def test_the_code_reviewer_cannot_promote_it(rel) -> None:
     ]
 
 
-def test_the_reviewer_asks_another_engineer_and_nothing_deploys(rel) -> None:
+def test_the_reviewer_asks_another_engineer_and_nothing_deploys(rel, monkeypatch) -> None:
     """D-179: an ask shows and notifies. Only the second engineer's own approval deploys."""
     from gaia.services.pipelines import requests
 
     g, _, pid = rel
+    monkeypatch.setattr(g.cfg.review, "two_people", True)
     sent: list[str] = []
     with pytest.raises(PermissionError):
         requests.ask_release(g, pid, ANALYST)
