@@ -286,8 +286,6 @@ def propose(
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
         ev = dryrun_evidence(res, g.cfg.quality.max_dryrun_fail_rate)
-        if doubtful:
-            stats.flagged_high_fail += 1
         row: dict[str, Any] = {
             "rule_id": rid,
             "asset_id": asset.asset_id,
@@ -316,18 +314,58 @@ def propose(
             "published_hash": None,
             "publish_error": None,
         }
-        items.add_version(
-            g.store,
-            "dq_rule",
-            cur,
-            row,
-            actor=proposed_by,
-            actor_type=actor_type,
-            action=f"propose:{d.origin}",
-        )
+        if not _saved(g, cur, row, d, proposed_by, actor_type, stats):
+            continue
+        if doubtful:
+            stats.flagged_high_fail += 1
         stats.proposed += 1
         written.append(row)
     return written
+
+
+def _stands(cur: dict[str, Any], rule: RuleSpec) -> str | None:
+    """Why a draft isn't put on top of the rule that is there: it is decided, or the same check already
+    waits. None when the draft is still wanted."""
+    same = signature(spec_from_row(cur)) == signature(rule)
+    if cur["status"] in DECIDED or (same and cur["status"] == Status.REJECTED.value):
+        return "decided"
+    return "unchanged" if same and cur["status"] in REPLACEABLE else None
+
+
+def _saved(
+    g: Gaia,
+    cur: dict[str, Any] | None,
+    row: dict[str, Any],
+    d: Draft,
+    by: str,
+    actor_type: ActorType,
+    stats: DraftStats,
+) -> bool:
+    """Save a draft as the next version of its rule. False when another job saved that rule in the same
+    moment and this draft adds nothing to it (D-242).
+
+    The job that builds a mapping's table proposes the rules of the target model, and the drafting job
+    starts on the new table as soon as it is described: both found no ``not_null_store_id`` and both saved
+    version 1. The store now lets one in. The other looks at what is there, as it would have a moment later:
+    the same check, or one that is decided, stays as it is, and a different check that still waits gets this
+    one on top."""
+    rid = str(row["rule_id"])
+    for last in (False, True):
+        try:
+            items.add_version(
+                g.store, "dq_rule", cur, row, actor=by, actor_type=actor_type, action=f"propose:{d.origin}"
+            )
+            return True
+        except items.ChangedMeanwhile:
+            cur = items.get_current(g.store, "dq_rule", rid)
+            # no current version: the other job is between two versions, and the next run looks again
+            stands = _stands(cur, d.rule) if cur is not None else "unchanged"
+            if stands or last:
+                log.info("%s was saved by another job in the same moment; this draft is left out", rid)
+                stats.kept_decided += stands == "decided"
+                stats.unchanged += stands != "decided"
+                return False
+    return False
 
 
 def _valid(rule: RuleSpec, schema: TableSchema, g: Gaia) -> str | None:

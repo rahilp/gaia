@@ -43,6 +43,12 @@ class StateStore(Protocol):
 
     def insert(self, table: str, rows: Sequence[Row]) -> None: ...
 
+    def insert_if_absent(self, table: str, row: Row, key: Sequence[str]) -> bool:
+        """Insert ``row`` unless a row with its ``key`` values is there already, as one statement: of two
+        writers at the same moment, one row goes in (D-242). True when this call's row is the one there. (A
+        row that is the same in every column can't be told from it, and counts.)"""
+        ...
+
     def select(
         self,
         table: str,

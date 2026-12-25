@@ -133,6 +133,21 @@ class SQLiteStateStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def insert_if_absent(self, table: str, row: Row, key: Sequence[str]) -> bool:
+        """One statement, so no other writer's row can arrive between the look and the insert."""
+        _ident(table)
+        cols = [_ident(c) for c in row]
+        if any(row.get(k) is None for k in key):
+            raise ValueError(f"{table}: a key column has no value")
+        there = " AND ".join(f"{_ident(k)} = ?" for k in key)
+        sql = (
+            f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join('?' for _ in cols)} "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE {there})"
+        )
+        params = [_to_db(row[c]) for c in cols] + [_to_db(row[k]) for k in key]
+        with self._lock:
+            return self._conn.execute(sql, params).rowcount == 1
+
     def select(
         self,
         table: str,

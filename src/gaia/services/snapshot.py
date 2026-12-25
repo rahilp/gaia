@@ -271,6 +271,12 @@ class SnapshotStore:
         finally:
             self._changed(table)
 
+    def insert_if_absent(self, table: str, row: Row, key: Sequence[str]) -> bool:
+        try:
+            return bool(self.inner.insert_if_absent(table, row, key))
+        finally:
+            self._changed(table)
+
     def update(self, table: str, values: Row, where: Row) -> int:
         try:
             return self.inner.update(table, values, where)

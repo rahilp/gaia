@@ -602,7 +602,8 @@ _MINE = ("status", "reviewer", "reviewed_at")
 
 
 class ChangedMeanwhile(ValueError):
-    """Someone else decided the item between reading it and changing it (D-227)."""
+    """Someone else decided the item between reading it and changing it (D-227), or saved the version this
+    change was about to save (D-242)."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -815,6 +816,11 @@ def add_version(
 ) -> Row:
     """Insert ``new_row`` as the current version; the previous current version stays as history.
 
+    One version of an item is one row (D-242). Whoever read the item before someone else saved this version
+    (two jobs that draft the same rule, two people who change one item) gets ``ChangedMeanwhile``, and
+    nothing of theirs is saved: the insert is one statement that looks and inserts, and of two at the same
+    moment the store lets one in. The audit log keeps the attempt and that it failed.
+
     Lineage (D-132): by default the AI call of the enclosing ``drafted_by`` block, and the previous version
     this one was derived from."""
     t = ITEM_TYPES[item_type]
@@ -829,20 +835,30 @@ def add_version(
         new_row[t.id_col] = previous[t.id_col]
         new_row["version"] = int(previous["version"]) + 1
     else:
-        new_row.setdefault(t.id_col, new_id())
+        if new_row.get(t.id_col) is None:  # not given, or given as nothing
+            new_row[t.id_col] = new_id()
         new_row["version"] = 1
     new_row["is_current"] = True
+    item = {t.id_col: new_row[t.id_col]}
+    ended = [-1]  # how many rows this call stopped being the current one; -1: the store didn't say
 
     def apply() -> None:
         if previous is not None:
-            store.update(t.table, {"is_current": False}, {t.id_col: previous[t.id_col], "is_current": True})
-        store.insert(t.table, [new_row])
+            # Only the version that was read: a newer one that someone else saved meanwhile stays current.
+            ended[0] = store.update(
+                t.table, {"is_current": False}, {**item, "version": previous["version"], "is_current": True}
+            )
+        if not store.insert_if_absent(t.table, new_row, (t.id_col, "version")):
+            raise ChangedMeanwhile
 
     def undo() -> None:
-        if previous is not None:
-            store.update(
-                t.table, {"is_current": True}, {t.id_col: previous[t.id_col], "version": previous["version"]}
-            )
+        # Back to what it was, but only what this call itself ended, and only while the item has no current
+        # version: beside someone else's, the old one would be a second.
+        if previous is None or ended[0] == 0:
+            return
+        if store.select(t.table, {**item, "is_current": True}, limit=1):
+            return
+        store.update(t.table, {"is_current": True}, {**item, "version": previous["version"]})
 
     logged_change(
         store,

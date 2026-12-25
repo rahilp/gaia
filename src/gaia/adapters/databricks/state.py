@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import date, datetime
 from enum import Enum
 from typing import Any
@@ -20,6 +21,18 @@ INSERT_BATCH = 200
 # Table schemas are cached this long, so a running app sees columns a newer setup added (D-111).
 TYPES_TTL_S = 600.0
 _TABLE_REF = re.compile(r"\$\{catalog\}\.\$\{schema\}\.(\w+)")
+# What Delta answers when a statement that read the table lost to another writer's commit. Nothing of the
+# statement was written, so it is run again and then sees what the other one wrote (D-242).
+_LOST_TO_ANOTHER = re.compile(
+    r"DELTA_CONCURRENT_(APPEND|DELETE_READ|DELETE_DELETE|WRITE)|DELTA_(METADATA|PROTOCOL)_CHANGED|"
+    r"Concurrent(Append|DeleteRead|DeleteDelete|Write)Exception|(Metadata|Protocol)ChangedException"
+)
+# Delta checks a statement that has a subquery against everything written to its table meanwhile, not row by
+# row, so two jobs that save different items into one table at once keep meeting. Each waits longer every
+# time, about a quarter of a minute in all, before the clash is passed on.
+CONFLICT_TRIES = 12
+CONFLICT_WAIT_S = 0.1  # at most, before the second try; doubles up to CONFLICT_WAIT_MAX_S
+CONFLICT_WAIT_MAX_S = 2.0
 
 
 def _to_param(value: Any) -> Any:
@@ -123,6 +136,21 @@ class DeltaStateStore:
                 clauses.append(f"{col} = {self._cast(table, col, p)}")
         return " WHERE " + " AND ".join(clauses)
 
+    def _settled(self, run: Callable[[], int]) -> int:
+        """``run``, and again while another writer's commit keeps coming first. Only for a statement that
+        reads the table (UPDATE, DELETE, an INSERT with a condition): Delta refuses those whole."""
+        tries = 0
+        while True:
+            tries += 1
+            try:
+                return run()
+            except Exception as e:
+                if tries >= CONFLICT_TRIES or not _LOST_TO_ANOTHER.search(str(e)):
+                    raise
+            time.sleep(
+                random.uniform(0.5, 1.0) * min(CONFLICT_WAIT_MAX_S, CONFLICT_WAIT_S * 2 ** (tries - 1))
+            )
+
     # -- StateStore --------------------------------------------------------------------------------
     def execute_script(self, sql: str) -> None:
         # Each table goes to its home schema (audit tables may live elsewhere), then any other placeholder.
@@ -153,6 +181,37 @@ class DeltaStateStore:
             self.runner.execute(
                 f"INSERT INTO {self.qualified(table)} ({', '.join(cols)}) VALUES {', '.join(tuples)}", params
             )
+
+    def insert_if_absent(self, table: str, row: Row, key: Sequence[str]) -> bool:
+        """One statement that reads the table and inserts. A plain INSERT never conflicts with another, which
+        is how one item version came to be in its table twice. Delta refuses the later of two of these that
+        commit at the same moment, and run again it finds the other's row and inserts nothing (D-242)."""
+        cols = list(row)
+        if any(row.get(k) is None for k in key):
+            raise ValueError(f"{table}: a key column has no value")
+        params: dict[str, Any] = {}
+        vals = []
+        for j, c in enumerate(cols):
+            plain_ident(c)
+            params[f"p{j}"] = _to_param(row[c])
+            vals.append(self._cast(table, c, f"p{j}"))
+        there = self._where(table, {k: row[k] for k in key}, params)
+        name = self.qualified(table)
+        sql = (
+            f"INSERT INTO {name} ({', '.join(cols)}) SELECT {', '.join(vals)} "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {name}{there})"
+        )
+        n = self._settled(lambda: self.runner.execute(sql, params))
+        if n >= 0:
+            return n > 0
+        # The engine didn't say how many rows went in (Spark outside Databricks). Ours did if a row holds
+        # everything this call wrote.
+        same: dict[str, Any] = {}
+        held = []
+        for j, c in enumerate(cols):
+            same[f"s{j}"] = _to_param(row[c])
+            held.append(f"{c} <=> {self._cast(table, c, f's{j}')}")
+        return bool(self.runner.query(f"SELECT 1 FROM {name} WHERE {' AND '.join(held)} LIMIT 1", same))
 
     def select(
         self,
@@ -231,12 +290,14 @@ class DeltaStateStore:
             params[p] = _to_param(v)
             sets.append(f"{c} = {self._cast(table, c, p)}")
         clause = self._where(table, where, params)
-        return self.runner.execute(f"UPDATE {self.qualified(table)} SET {', '.join(sets)}{clause}", params)
+        sql = f"UPDATE {self.qualified(table)} SET {', '.join(sets)}{clause}"
+        return self._settled(lambda: self.runner.execute(sql, params))
 
     def delete(self, table: str, where: Row) -> int:
         params: dict[str, Any] = {}
         clause = self._where(table, where, params)
-        return self.runner.execute(f"DELETE FROM {self.qualified(table)}{clause}", params or None)
+        sql = f"DELETE FROM {self.qualified(table)}{clause}"
+        return self._settled(lambda: self.runner.execute(sql, params or None))
 
     def create_or_replace_view(self, name: str, select_sql: str) -> None:
         self.runner.execute(f"CREATE OR REPLACE VIEW {self.qualified(name)} AS {select_sql}")

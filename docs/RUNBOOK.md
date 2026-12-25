@@ -126,6 +126,13 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   (`DESCRIBE HISTORY <catalog>.<schema>.<table>`) for the write and who made it. To make the item match the
   log again, change it in the app, so the change is reviewed and logged; don't edit the table. The notice names
   columns and never values. Not compared: times, scores, the review note, and what the list in D-196 names.
+- **An item version that is there twice (D-242).** The same notice, worded "... version 1 is in gaia_dq_rules 2
+  times, and one version is one row", with the saves the log recorded for it. Until D-242 two writers that saved
+  the same new item at the same moment both got in: for example the job that builds a mapping's table and the
+  rule drafting that autopilot started for that table. Gaia treats the two rows as one item: a decision changes
+  both, and the next change makes both history. Nothing needs doing, and the notice stays while both rows are
+  there. Since D-242 the second save is refused, so a version that turns up twice after the upgrade was written
+  outside Gaia: look at the table's Delta history as above.
 - **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
@@ -366,6 +373,23 @@ Deploy the new code. There is no migration.
 - **A KPI whose definition, formula or dimension holds `$$`** no longer stops its table's metric view. If one
   failed with "metric view YAML cannot contain $$", it publishes on the next `gaia-core-publish`; nothing needs
   changing in the KPI.
+
+## Upgrading to one row for each item version (D-242)
+
+Deploy the new code. There is no migration, and no table or setting changes.
+
+- **"Someone else just changed this one, so nothing was saved."** A save that finds its version already in the
+  table is refused: someone else saved it between this save's read and its write. Their row stays, nothing of
+  the refused save is kept, and the audit log has the attempt with `outcome = 'failed'`. In the app the person
+  opens the item again. Rule drafting (the drafting job, a mapping build, an import) goes by the row that is
+  there and carries on. Any other job stops with this message: run it again, as autopilot does by itself, and it
+  finds the item.
+- **A job that ends with `DELTA_CONCURRENT_APPEND`, `DELTA_CONCURRENT_DELETE_READ` or a similar error.** Gaia
+  runs a statement again when Delta refuses it because another writer's commit came first, up to 12 times over
+  about a quarter of a minute. A job that still ends with one of these errors was writing the same Gaia table as
+  another job for all that time. Run it again.
+- **Versions that are already there twice** are named by the nightly check and left as they are. See "An item
+  version that is there twice" under Audit evidence.
 
 ## Upgrading to fix suggestions (D-189)
 
