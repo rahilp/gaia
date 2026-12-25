@@ -14,8 +14,9 @@ from gaia.llm.gateway import Gateway
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
+from gaia.services.mapping import matched
 from gaia.services.mapping.grain import unique_keys
-from gaia.services.mapping.joins import colref
+from gaia.services.mapping.joins import colref, current_joins
 from gaia.services.mapping.project import Project
 from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.ownership import reviewer_for
@@ -50,6 +51,8 @@ def _key_like(g: Gaia, asset_id: str, column: str) -> bool:
 def union_systems(g: Gaia, project: Project, cands: dict[str, list[Any]]) -> dict[str, list[str]]:
     """Systems that each hold the whole entity: a good, key-like candidate for every business key column.
     Two or more of them make the project a union."""
+    if by_match := matched.branches(g, project):
+        return by_match
     groups = systems_of(project)
     keys = project.model.business_keys
     if len(groups) < 2 or not keys:
@@ -151,6 +154,10 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
         return
     k = keys[0]
     strategy = project.model.key_collision
+    if all(matched.branch_list(g, sub) for sub, _ in branches):
+        for sub, drv in branches:
+            _match_key(g, sub, drv, k.name)
+        return
     natural: list[tuple[Project, str, list[str]]] = []
     for sub, drv in branches:
         m = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{k.name.lower()}")
@@ -194,41 +201,75 @@ def rewrite_keys(g: Gaia, project: Project, branches: list[tuple[Project, str]])
             continue
         if cur is not None and cur["status"] in APPROVED and cur["proposed_by"] == "rule:union":
             continue
-        row = {
-            **(cur or {}),
-            "mapping_id": mid,
-            "branch_id": sub.item_prefix,
-            "project_id": project.project_id,
-            "target_entity": project.entity,
-            "target_column": k.name,
-            "source_refs_json": items.dumps(refs),
-            "transform_type": "derive",
-            "transform_expr": expr,
-            "question_for_owner": None,
-            "status": Status.PROPOSED.value,
-            "confidence": 0.8,
-            "evidence_json": items.dumps(ev),
-            "rationale": f"Business key for the {sub.branch} branch of a union ({strategy}).",
-            "proposed_by": "rule:union",
-            "proposed_at": items.now(),
-            "assigned_role": Role.ENGINEER.value,
-            "assigned_to": None,
-            "reviewer": None,
-            "reviewed_at": None,
-            "review_note": None,
-            "published_at": None,
-            "published_hash": None,
-            "publish_error": None,
-        }
-        items.add_version(
-            g.store,
-            "mapping",
+        _write_key(
+            g,
+            sub,
+            k.name,
             cur,
-            row,
-            actor="rule:union",
-            actor_type=ActorType.SERVICE,
-            action="propose:union-key",
+            refs,
+            expr,
+            ev,
+            f"Business key for the {sub.branch} branch of a union ({strategy}).",
         )
+
+
+def _match_key(g: Gaia, sub: Project, driving: str, column: str) -> None:
+    """A branch of matched records gets its key from the match table, whatever the model drafted (D-232)."""
+    m = matched.matched(g, sub)
+    if m is None:
+        return
+    table = AssetRef.parse(m.table).table
+    cur = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{column.lower()}")
+    expr = colref(sub.aliases()[m.table], matched.MATCH_ID)
+    if cur is not None and (cur["status"] in APPROVED or cur["transform_expr"] == expr):
+        return
+    # the list first: its rows are what the branch starts from
+    refs = [*(ref_of(*driving.split("."), c) for c in m.lists[driving].key), f"{m.table}.{matched.MATCH_ID}"]
+    ev = [
+        f"{table} gives every {AssetRef.parse(driving).table} record a match ID",
+        "Gaia wrote that table from the approved matching rules",
+    ]
+    _write_key(g, sub, column, cur, refs, expr, ev, "Records with the same match ID become one row.")
+
+
+def _write_key(
+    g: Gaia, sub: Project, column: str, cur: Any, refs: list[str], expr: str, ev: list[str], why: str
+) -> None:
+    row = {
+        **(cur or {}),
+        "mapping_id": f"{sub.item_prefix}:{column.lower()}",
+        "branch_id": sub.item_prefix,
+        "project_id": sub.project_id,
+        "target_entity": sub.entity,
+        "target_column": column,
+        "source_refs_json": items.dumps(refs),
+        "transform_type": "derive",
+        "transform_expr": expr,
+        "question_for_owner": None,
+        "status": Status.PROPOSED.value,
+        "confidence": 0.8,
+        "evidence_json": items.dumps(ev),
+        "rationale": why,
+        "proposed_by": "rule:union",
+        "proposed_at": items.now(),
+        "assigned_role": Role.ENGINEER.value,
+        "assigned_to": None,
+        "reviewer": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "published_at": None,
+        "published_hash": None,
+        "publish_error": None,
+    }
+    items.add_version(
+        g.store,
+        "mapping",
+        cur,
+        row,
+        actor="rule:union",
+        actor_type=ActorType.SERVICE,
+        action="propose:union-key",
+    )
 
 
 # -- precedence ------------------------------------------------------------------------------------------
@@ -273,11 +314,7 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
             sel.append(f"{expr} AS {_q(c.name)}")
         drv = items.get_current(g.store, "map_branch", sub.item_prefix)
         driving = str(drv["driving_asset"]) if drv else sub.sources[0]
-        joins = [
-            j
-            for j in g.store.select("gaia_map_joins", {"project_id": project.project_id, "is_current": True})
-            if j["status"] in statuses and not j.get("fan_out")
-        ]
+        joins = [j for j in current_joins(g, sub) if j["status"] in statuses and not j.get("fan_out")]
         try:
             path = join_path(joins, driving, used - {driving})
             frm = from_clause(g, sub, driving, path)

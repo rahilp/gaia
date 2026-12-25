@@ -13,7 +13,15 @@ from typing import Any
 
 from gaia.adapters.base import PlatformChange, QueryRecord, Row
 from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
-from gaia.domain.assets import AssetRef, ColumnEdge, ColumnSchema, Lineage, Scope, TableSchema
+from gaia.domain.assets import (
+    AssetRef,
+    ColumnEdge,
+    ColumnSchema,
+    Lineage,
+    Scope,
+    TableSchema,
+    is_pipeline_own,
+)
 from gaia.readers.sql_mask import mask_sql_literals
 
 log = logging.getLogger(__name__)
@@ -92,6 +100,8 @@ class DatabricksContextCollector:
         for r in rows:
             a = AssetRef(catalog=r["table_catalog"], schema_=r["table_schema"], table=r["table_name"])
             if f"{a.catalog}.{a.schema_}".lower() in self.exclude_schemas:
+                continue
+            if is_pipeline_own(a.table):
                 continue
             if a.asset_id.lower() == self.history_table:  # the query log is context, not data to describe
                 continue

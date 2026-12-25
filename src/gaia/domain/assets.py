@@ -5,10 +5,24 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import re
 from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+# What a Databricks pipeline keeps next to its tables: the event log, and copies that live only while an update
+# runs (one that failed can leave them behind, and reading them is then an error).
+_PIPELINE_OWN = re.compile(
+    r"^(?:__(?:staging|materiali[sz]ation|dlt|apply_changes|auto_cdc|databricks)_.*"
+    r"|event_log_[0-9a-f]{8}(?:_[0-9a-f]{4}){3}_[0-9a-f]{12})$",
+    re.IGNORECASE,
+)
+
+
+def is_pipeline_own(table: str) -> bool:
+    """A table Databricks made for its own use: never data to describe, check or match (D-232)."""
+    return bool(_PIPELINE_OWN.match(table))
 
 
 class AssetRef(BaseModel):

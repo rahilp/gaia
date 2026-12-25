@@ -16,6 +16,7 @@ from gaia.domain.review import route_proposal
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, query_usage
+from gaia.services.mapping.matched import SOURCE_KEY, edge, matched
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import JOIN_TYPES, checked
 from gaia.services.masking import Sensitivity
@@ -69,6 +70,7 @@ class JoinEdge:
     fix: AppliedFix | None = None
     unfixed: str = ""  # why Gaia couldn't fix it
     tried: list[dict[str, str]] = field(default_factory=list)
+    left_sql: str | None = None  # to a match table: the left key as it is written there, over {t} (D-232)
 
     @property
     def keys(self) -> list[tuple[str, str]]:
@@ -80,6 +82,8 @@ class JoinEdge:
 
     def condition(self, aliases: dict[str, str]) -> str:
         la, ra = aliases[self.left_asset], aliases[self.right_asset]
+        if self.left_sql:
+            return f"{self.left_sql.replace('{t}', la)} = {colref(ra, self.right_column)}"
         return " AND ".join(f"{colref(la, lc)} = {colref(ra, rc)}" for lc, rc in self.keys)
 
     def row_impact(self) -> dict[str, Any]:
@@ -297,6 +301,12 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
                 if twin and key_name(col) and not generic_key(col) and not GROUPING_NAME.search(col):
                     e = add(a, col, b, twin)
                     e.evidence.append(f"both tables have a {col} key column")
+    if (match := matched(g, project)) is not None:
+        # the match table holds rows of every table it matched: only its own rows and key join a list to it
+        found = {k: e for k, e in found.items() if match.table.lower() not in (k[0], k[2])}
+        for a in match.lists:
+            e = edge(g, project, match, a)
+            found[(a.lower(), e.left_column.lower(), match.table.lower(), e.right_column)] = e
     return list(found.values())
 
 
@@ -313,6 +323,8 @@ def _counts(
     """Row counts of the left table, its left join and its inner join to the right table."""
     lt, rt = _tables(g, e)
     on = " AND ".join(f"l.{_q(lc)} = r.{_q(rc)}" for lc, rc in keys)
+    if e.left_sql:
+        on = f"{e.left_sql.replace('{t}', 'l')} = r.{_q(e.right_column)}"
     if join_filter:  # typed by a person or written by the model: one checked expression, never raw text
         on += f" AND ({checked(join_filter, 'join filter')})"
     right = rt
@@ -658,10 +670,18 @@ def _write(g: Gaia, cur: dict[str, Any] | None, row: dict[str, Any], by: str, ca
 
 
 def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:
+    """The project's joins; for a branch only those between its own sources, because two branches can both read
+    a table, each through its own join."""
+    mine = {a.lower() for a in project.sources} if project.branch else None
     rows = g.store.select(
         "gaia_map_joins", {"project_id": project.project_id, "is_current": True}, order_by="join_id"
     )
-    return [r for r in rows if r["status"] != Status.SUPERSEDED.value]
+    return [
+        r
+        for r in rows
+        if r["status"] != Status.SUPERSEDED.value
+        and (mine is None or {str(r["left_asset"]).lower(), str(r["right_asset"]).lower()} <= mine)
+    ]
 
 
 def drop_unplanned(g: Gaia, project: Project, planned: list[dict[str, Any]]) -> None:
@@ -704,7 +724,15 @@ def _edge_from_row(row: dict[str, Any]) -> JoinEdge:
         str(rc),
         extra_keys=[(str(a), str(b)) for a, b in extra],
         join_filter=row.get("join_filter_sql") or None,
+        left_sql=_left_sql(str(row["condition_sql"])),
     )
+
+
+def _left_sql(condition: str) -> str | None:
+    """``JoinEdge.left_sql`` of a stored join to a match table."""
+    m = re.match(rf"^(.*) = \w+\.{SOURCE_KEY}$", condition, re.S)
+    alias = re.search(r"CAST\((\w+)\.", m.group(1)) if m else None
+    return re.sub(rf"\b{alias.group(1)}\.", "{t}.", m.group(1)) if m and alias else None
 
 
 def revise_join(
@@ -726,7 +754,7 @@ def revise_join(
     aliases = project.aliases()
     if keys:
         (e.left_column, e.right_column), *rest = keys
-        e.extra_keys = list(rest)
+        e.extra_keys, e.left_sql = list(rest), None
     was = json.loads(cur.get("fix_json") or "{}")
     # a join type change keeps the one-row-per-key fix; a new filter or new keys replace it
     keep = (

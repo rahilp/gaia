@@ -6,6 +6,7 @@ Layout only: what to show and every action live in ``gaia.ui.model.AppModel``.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import html
 import json
 import math
@@ -1665,6 +1666,8 @@ def _show_fields(fields: dict[str, Any]) -> None:
         label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
         if k in FIELD_CHOICES:
             v = str(v).replace("_", " ").capitalize()
+        elif k == "ingestion_path":
+            v = INGEST_LABEL.get(str(v), str(v))
         if k.endswith("_json") and isinstance(v, str):
             with contextlib.suppress(ValueError):
                 v = json.loads(v)
@@ -4438,9 +4441,17 @@ def mapping_workbench() -> None:
             return
         mapping_review(m, pid, "wiz_map", others=m.mapping_waiting_elsewhere(pid))
 
+    steps = m.steps("mapping", project=pid)
+    if (
+        pid and ss.get("np_open") and not ss.get("wizard_mapping")
+    ):  # the form is for a table that isn't there yet
+        steps = [
+            dataclasses.replace(x, done=False, status="New table" if i == 0 else "Not started")
+            for i, x in enumerate(steps)
+        ]
     _wizard(
         "mapping",
-        m.steps("mapping", project=pid),
+        steps,
         {
             "project": lambda: build.mapping_target(m, pid, projects),
             "propose": lambda: build.mapping_propose(m, pid),
@@ -5462,7 +5473,7 @@ PIPE_ACTION = {
 }
 INGEST_LABEL = {
     "unity_catalog": "Already in Unity Catalog",
-    "auto_loader": "File drop (Auto Loader)",
+    "auto_loader": "Files dropped in a folder (Auto Loader)",
     "lakeflow_connect": "Managed connector (Lakeflow Connect)",
     "flag": "Not landed yet",
 }
@@ -5492,8 +5503,10 @@ def _pipe_job(
     primary: bool = True,
     where: Any = None,
     say: Any = None,
+    about: str = "",
 ) -> None:
-    """``say`` is where its answer shows, when the button sits in a row too narrow for a sentence."""
+    """``say`` is where its answer shows, when the button sits in a row too narrow for a sentence, and
+    ``about`` names the pipeline there, since several can run at once."""
     say = say or st
     if not m.can_run_jobs():
         return
@@ -5502,7 +5515,7 @@ def _pipe_job(
     params: job_status.Params = {"pipeline": pid}
     if (now := job_status.state(m, job, params)).busy or now.state == job_status.FAILED:
         with say.container():
-            st.markdown(f"**{html.escape(label)}**")
+            st.markdown(f"**{html.escape(f'{about}: {label.lower()}' if about else label)}**")
             job_status.line(m, job, params=params)
             job_status.busy_note(now)
             job_status.went_wrong(m, now)

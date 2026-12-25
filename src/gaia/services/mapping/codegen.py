@@ -28,7 +28,7 @@ from gaia.services.context import APPROVED
 from gaia.services.mapping import reconcile, refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
-from gaia.services.mapping.joins import colref
+from gaia.services.mapping.joins import colref, current_joins
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
 from gaia.services.mapping.project import Project, list_projects, load_project
 from gaia.services.mapping.propose import mapped_asset
@@ -343,7 +343,7 @@ def branch_plan(
                 f"aggregation: {', '.join(loose)} can vary within one {project.entity}; "
                 "add them to the group-by or aggregate them"
             ]
-    joins = [j for j in _current(g, "gaia_map_joins", project) if j["status"] in APPROVED]
+    joins = [j for j in current_joins(g, project) if j["status"] in APPROVED]
     needed = used - {driving}
     for j in joins:
         # An approved inner join says "only rows that have a match", whether or not a column is read from the

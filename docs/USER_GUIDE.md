@@ -588,8 +588,10 @@ decide, and has at most one main button.
    values: the button opens that column, and you come back to the pair after your decision.
 4. **Step 3, use the matches.** Gaia writes a table with one row per record: the system, the table, the record's own key
    and a `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next.
-   **Combine them into one table** starts a mapping with your tables and the matches. **For your data team** says how
-   to query it: join on `source_key`. Your own tables never change.
+   **Combine them into one table** starts a mapping with your tables and the matches: each of your tables is joined
+   to its own records, and records with the same `match_id` become one row. Where systems disagree about a value, Gaia
+   asks which one wins. **For your data team** says how to query the matches: join on `source_key`, for the rows whose
+   `source_table` is your table. Your own tables never change.
 
 After that, Gaia updates the table every day, and when you press **Update now**. If you change the rules, the table
 keeps using the approved ones until the new ones are approved, and goes on with them if the change is rejected.

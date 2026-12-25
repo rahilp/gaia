@@ -11,6 +11,7 @@ import streamlit as st
 
 from gaia.domain.config import is_group
 from gaia.services import items, job_state
+from gaia.services.pipelines.draft import LANDING
 from gaia.ui import asks, connect, desk, job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
@@ -916,7 +917,14 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
     with right, st.container(key="panel_side"):
         _last_test(every[pid])
     dev, prod = m.g.cfg.pipeline_dev_schema(), m.g.cfg.pipelines.prod_schema
-    if dev and dev != prod:
+    if _area(next((p for p in pls if str(p["pipeline_id"]) == pid), pls[0])) == LANDING:
+        home = m.g.cfg.pipelines.dev_schema or m.g.cfg.mapping.target_schema
+        strip(
+            "devnote",
+            f"New files are loaded into {home}, also in a test, because your mappings read them there.",
+            "notestrip",
+        )
+    elif dev and dev != prod:
         strip(
             "devnote",
             f"Dev uses its own schema, {dev}, so a test never touches the tables people report from.",
@@ -954,6 +962,7 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             primary=chosen and not approved,
             where=bar,
             say=said,
+            about=_area(p),
         )
         ui._pipe_job(
             m,
@@ -965,6 +974,7 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             primary=chosen and approved and not _here(d, "dev"),
             where=bar,
             say=said,
+            about=_area(p),
         )
 
 

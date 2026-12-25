@@ -657,3 +657,96 @@ def test_any_pair_can_be_opened_from_the_list(g, page):
     _press(page, "Different")  # it is the one that was open that gets the answer
     assert [p["pair_id"] for p in sets.pairs(g, sid, "different")] == [rows[2]["pair_id"]]
     assert "Pair 2 of 2" in _says(page)
+
+
+def test_of_two_lists_with_the_same_ids_the_one_that_says_more_stays(g, monkeypatch):
+    """A company's list of addresses and its list of members have the same members: the match needs the second."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft
+
+    plan = MatchPlan(
+        sources=[MatchSource(asset=a, system=s, key=[k]) for a, s, k in ((SITES, "ERP", "site"), (LAGER, "Lager", "ort"))],
+        fields=[MatchField(name=n, kind=k, columns=c) for n, k, c in PLANS["Places"]["fields"]],
+        rules=[MatchRule(parts=[RulePart(field="Place")], outcome="same")],
+    )  # fmt: skip
+    first, _ = draft.drop_lined_up(g, plan)
+    assert [s.asset for s in first.sources] == [SITES]  # nothing between them: the first one named
+
+    real = draft.SchemaCache.columns
+    more = {f"c{i}": "string" for i in range(5)}
+    monkeypatch.setattr(
+        draft.SchemaCache, "columns", lambda self, aid: {**(real(self, aid) or {}), **(more if aid == LAGER else {})}
+    )  # fmt: skip
+    richer, notes = draft.drop_lined_up(g, plan)
+    assert [s.asset for s in richer.sources] == [LAGER] and "w_erp.sites already uses" in notes[0]
+
+
+def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):
+    from gaia.services.matching.draft import to_combine
+    from gaia.services.matching.sets import plan_of
+
+    job_match(g)
+    row = AppModel(g, ADMIN).matches()["sets"][0]["row"]
+    plan = plan_of(row)
+    assert to_combine(g, row, plan) == [WERK, ERP]
+    told = [
+        {"table": t, "system": "x", "by": [], "list": lists}
+        for t, lists in ((WERK, True), (ERP, True), (SITES, True), (READINGS, False))
+    ]
+    g.store.update("gaia_match_things", {"tables_json": json.dumps(told)}, {"thing_id": row["thing_id"]})
+    more = plan.model_copy(
+        update={"sources": [*plan.sources, plan.sources[0].model_copy(update={"asset": READINGS})]}
+    )
+    assert to_combine(g, row, more) == [WERK, ERP, SITES]
+
+
+def test_one_table_is_built_on_the_match_id(g):
+    """D-232: each list is joined to its own rows of the match table on the key written there, and the records
+    with one match ID become one row."""
+    from gaia.services.mapping.codegen import _failing, build_plan, validate
+    from gaia.services.mapping.joins import revise_join
+    from gaia.services.mapping.project import create_project, load_project
+    from gaia.services.mapping.propose import propose
+    from gaia.services.review import ReviewService
+
+    _, _, target = _published(g)
+    lists = [WERK, ERP]
+    model = """target: part
+description: One row per part.
+columns:
+  - {name: part_key, type: string, required: true, business_key: true, description: "Which part it is"}
+  - {name: part_name, type: string, description: "Name of the part"}
+  - {name: records_matched, type: bigint, description: "How many records are this part"}
+"""
+    create_project(g, "One part", model, [*lists, target], "eng")
+    stats = propose(g, ["One part"])
+    assert not stats.errors
+    project = load_project(g, "One part")
+    keys = {
+        r["branch_id"]: r
+        for r in g.store.select("gaia_mappings", {"target_column": "part_key", "is_current": True})
+    }
+    assert len(keys) == 2
+    assert all(r["transform_expr"].endswith(".match_id") for r in keys.values())
+    joins = g.store.select("gaia_map_joins", {"project_id": project.project_id, "is_current": True})
+    assert {j["left_asset"] for j in joins} == set(lists) and not any(j["fan_out"] for j in joins)
+    assert all(j["expected_match_rate"] == 1 for j in joins)
+    again = revise_join(g, project, joins[0]["join_id"], "eng", join_type="inner")
+    assert again["condition_sql"] == joins[0]["condition_sql"] and again["expected_match_rate"] == 1
+    rs = ReviewService(g.store)
+    for table, kind, idc in (
+        ("gaia_map_joins", "map_join", "join_id"),
+        ("gaia_mappings", "mapping", "mapping_id"),
+        ("gaia_map_branches", "map_branch", "branch_id"),
+        ("gaia_map_precedence", "map_precedence", "precedence_id"),
+    ):
+        for r in g.store.select(table, {"is_current": True}):
+            if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
+                rs.approve(kind, r[idc], ADMIN)
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    rows = g.engine.sql(plan.select_sql)
+    ids = _table(g, target)
+    assert sorted(r["part_key"] for r in rows) == sorted(set(ids.values()))
+    assert max(r["records_matched"] for r in rows) == 2
+    assert not _failing(validate(g, plan))
