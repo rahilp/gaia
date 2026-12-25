@@ -10,7 +10,7 @@ import base64
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 from urllib.parse import quote
@@ -41,12 +41,18 @@ _RESOURCE = re.compile(r"^\$\{resources\.pipelines\.(\w+)\.id\}$")
 CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
 
 
+_LONG_AGO = datetime.min.replace(tzinfo=UTC)
+
+
 def _ts(v: Any) -> datetime | None:
+    """Always with a time zone: the jobs API counts milliseconds and the event log writes text, and one of each
+    is subtracted for how long a run took."""
     if v in (None, ""):
         return None
     if isinstance(v, int | float):
-        return datetime.fromtimestamp(v / 1000)
-    return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return datetime.fromtimestamp(v / 1000, UTC)
+    at = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _why(e: dict[str, Any]) -> str:
@@ -360,7 +366,7 @@ class DatabricksPipelineOps:
                     out.append(
                         PipelineEvent(
                             id=str(r.run_id),
-                            timestamp=st.ended_at or st.started_at or datetime.min,
+                            timestamp=st.ended_at or st.started_at or _LONG_AGO,
                             event_type="update_progress",
                             update_id=str(r.run_id),
                             level="ERROR" if st.state == "FAILED" else "INFO",
@@ -374,7 +380,7 @@ class DatabricksPipelineOps:
             out.append(
                 PipelineEvent(
                     id=str(e.get("id") or ""),
-                    timestamp=_ts(e.get("timestamp")) or datetime.min,
+                    timestamp=_ts(e.get("timestamp")) or _LONG_AGO,
                     event_type=str(e.get("event_type") or ""),
                     update_id=str(o.get("update_id") or ""),
                     dataset=_short(o.get("flow_name") or o.get("dataset_name")) or None,

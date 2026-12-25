@@ -492,7 +492,7 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
             st.rerun()
         word, cls = PROPOSE_STATE.get(state["state"], ("", ""))
         row.markdown(
-            f'<div class="gaia-meta">Last run {chip(word, cls)} {e(ui._near(state.get("requested_at")))}</div>'
+            f'<div class="gaia-meta">Last run: {chip(word, cls)} {e(ui._near(state.get("requested_at")))}</div>'
             if word
             else "",
             unsafe_allow_html=True,

@@ -36,6 +36,7 @@ from gaia.services.mapping.joins import (
 )
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.mapfix import Attempt, repair
+from gaia.services.mapping.matched import branch_list
 from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
 from gaia.services.mapping.reads import COPIES, canonical, read_refs, settle
 from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
@@ -741,7 +742,11 @@ def propose_branch(
         sources = load_sources(g, project)
         cands = retrieve(g, gateway, project, sources)
     rows = list_rows(g, project)
-    driving = rows.asset_id if rows else driving_source(project, cands, candidate_edges(g, project))
+    driving = (
+        rows.asset_id
+        if rows
+        else branch_list(g, project) or driving_source(project, cands, candidate_edges(g, project))
+    )
     owner = reviewer_for(g, driving)
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)

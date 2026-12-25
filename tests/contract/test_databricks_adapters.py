@@ -87,6 +87,7 @@ def test_list_assets_filters_scope_and_gaia_schema() -> None:
         {"table_catalog": "main", "table_schema": "crm", "table_name": "mbr_mstr"},
         {"table_catalog": "main", "table_schema": "gaia", "table_name": "gaia_runs"},
         {"table_catalog": "main", "table_schema": "tmp", "table_name": "scratch"},
+        {"table_catalog": "main", "table_schema": "crm", "table_name": "__staging_1_mbr_key_check"},
     ]
     r = FakeRunner([(r"information_schema\.tables", rows)])
     c = DatabricksContextCollector(r, exclude_schemas=["main.gaia"])

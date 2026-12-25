@@ -14,7 +14,7 @@ import streamlit as st
 
 from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
 from gaia.domain.scrub import scrub_error
-from gaia.services.matching.draft import FAILED, LATER
+from gaia.services.matching.draft import FAILED, LATER, to_combine
 from gaia.ui import handoff, job_status, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
@@ -1196,8 +1196,13 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 rest = max(0, sum(int(x["records"]) for x in s["checks"].get("sources") or []) - matched)
                 text(
                     f"<b>{_count(matched, 'record')}</b> turned out to be <b>{_count(things, 'thing')}</b> kept in more "
-                    f"than one table. The records of each one now share an ID. The other {_count(rest, 'record')} "
-                    f"{'matches' if rest == 1 else 'match'} nothing in another table."
+                    "than one table. The records of each one now share an ID."
+                    + (
+                        f" The other {_count(rest, 'record')} {'matches' if rest == 1 else 'match'} nothing in "
+                        "another table."
+                        if rest
+                        else ""
+                    )
                     if things
                     else "No record matches one in another table."
                 )
@@ -1215,7 +1220,7 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 if st.button(
                     "Combine them into one table", type="primary", key=f"muse_{sid}", icon=":material/merge:"
                 ):
-                    combine(row, s["plan"], target)
+                    combine(m, row, s["plan"], target)
             when = runs_when(m, MATCH_JOB)
             by = f" Gaia updates it {e(when)}." if when and "own schedule" not in when else ""
             meta(f"Updated {e(ui._near(written))}.{by}")
@@ -1235,15 +1240,15 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         with st.container(key=f"fold_mteam_{sid}"), st.expander("For your data team: how to query it"):
             text(
                 f"{mono(target)} has one row for each record: its system, its table, its key ({mono('source_key')}) and "
-                f"a {mono('match_id')}. Join each of your tables to it on {mono('source_key')}. Records with the same "
-                f"{mono('match_id')} are the same thing."
+                f"a {mono('match_id')}. Join each of your tables to it on {mono('source_key')}, only for the rows "
+                f"where {mono('source_table')} is that table. Records with the same {mono('match_id')} are the same thing."
             )
 
 
-def combine(row: dict[str, Any], plan: Any, target: str) -> None:
+def combine(m: AppModel, row: dict[str, Any], plan: Any, target: str) -> None:
     """Start a mapping with the matched tables and the matches as its sources (D-218)."""
     name = str(row["name"])
-    sources = list(dict.fromkeys([*(x.asset for x in plan.sources), target]))
+    sources = list(dict.fromkeys([*to_combine(m.g, row, plan), target]))
     handoff.go(
         "Mapping workbench",
         {
@@ -1252,7 +1257,7 @@ def combine(row: dict[str, Any], plan: Any, target: str) -> None:
             "sources": sources,
             "name": f"One table of {name}"[:80],
             "goal": f"One row for each of the {name}, whichever system it comes from. Records with the same match_id in "
-            f"{target} are the same one: join each source to it on source_key.",
+            f"{target} are the same one: join each source to its own rows there (source_table) on source_key.",
         },
         ui._pages(),
     )

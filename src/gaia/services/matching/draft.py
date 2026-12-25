@@ -524,6 +524,14 @@ def drop_lined_up(g: Gaia, plan: MatchPlan) -> tuple[MatchPlan, list[str]]:
         return plan, []
     joined = g.engine.sql(m.joined(AGREE_SAMPLE))
     gone: dict[int, tuple[int, float]] = {}
+    cache = SchemaCache(g)
+
+    def standing(i: int, most: int) -> tuple[int, int, int, int]:
+        """Of two that list the same, the one that says most about each: names and contacts, not an address."""
+        aid, n = plan.sources[i].asset, size.get(i, 0)
+        says = sum(aid in f.columns for f in plan.fields)
+        return most if n >= 0.99 * most else n, says, len(cache.columns(aid) or {}), -index[aid]
+
     declared = _declared(g, plan)
     facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())}
     for f, a, b, part in close:
@@ -549,7 +557,7 @@ def drop_lined_up(g: Gaia, plan: MatchPlan) -> tuple[MatchPlan, list[str]]:
         )
         if not sure:
             continue
-        small, big = sorted((a, b), key=lambda i: (size.get(i, 0), -index[plan.sources[i].asset]))
+        small, big = sorted((a, b), key=lambda i: standing(i, max(size.get(a, 0), size.get(b, 0))))
         if small not in gone and big not in gone:
             gone[small] = (big, part)
     notes = [
@@ -1028,6 +1036,21 @@ def draft_again(g: Gaia, gateway: Gateway, thing_id: str, stats: MatchStats) -> 
         stats.errors.append(f"{row['name']}: the approved rules are in use; retire them to start again")
         return
     draft_thing(g, gateway, row, stats, old=old)
+
+
+def to_combine(g: Gaia, row: Row, plan: MatchPlan) -> list[str]:
+    """The tables to build one table of the things from: those that list them, also the ones left out of the
+    match because they already share ids. A table that only refers to them (its orders, its visits) has nothing
+    to say about each, so it is left out when two lists are there."""
+    used = [s.asset for s in plan.sources]
+    kept = next(iter(g.store.select(sets.THINGS, {"thing_id": row.get("thing_id")})), None)
+    if kept is None:
+        return used
+    t, tables = Tables(g, SchemaCache(g)), thing_of(kept)["tables"]
+    lists = [x["table"] for x in tables if is_list(t, x)]
+    only_refer = {x["table"] for x in tables} - set(lists)
+    out = list(dict.fromkeys([*(a for a in used if a not in only_refer), *lists]))
+    return out if len(out) > 1 else used
 
 
 def start_by_hand(g: Gaia, review: ReviewService, actor: Actor, thing_id: str) -> str:

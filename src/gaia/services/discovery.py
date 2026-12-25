@@ -143,6 +143,7 @@ class DiscoverStats:
     changed: list[str] = field(default_factory=list)
     unchanged: int = 0
     removed: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)  # tables that couldn't be read: they stay as they were
 
 
 def discover(g: Gaia) -> DiscoverStats:
@@ -151,11 +152,19 @@ def discover(g: Gaia) -> DiscoverStats:
     existing = {r["asset_id"].lower(): r for r in g.store.select("gaia_assets")}
     from gaia.services.quality.correct import made_views
 
+    failed: Exception | None = None
     ours = made_views(g)  # corrected copies of tables that are already here (D-209)
     for asset in g.collector.list_assets(g.cfg.scope):
         if asset.asset_id.lower() in ours:
             continue
-        schema = g.collector.describe(asset)
+        try:
+            schema = g.collector.describe(asset)
+        except Exception as e:  # one table that can't be read never stops the others (D-232)
+            log.warning("couldn't read %s: %s", asset.asset_id, scrub_error(e))
+            stats.errors.append(f"{asset.asset_id}: {scrub_error(e, 300)}")
+            seen.add(asset.asset_id.lower())
+            failed = e
+            continue
         h = schema.schema_hash()
         aid = asset.asset_id
         seen.add(aid.lower())
@@ -197,6 +206,8 @@ def discover(g: Gaia) -> DiscoverStats:
             _scope_audit(g, cur, "scope:in", {"in_scope": False}, {"in_scope": True})
         if (cur.get("owner") or None) != (values["owner"] or None):
             _scope_audit(g, cur, "owner_change", {"owner": cur.get("owner")}, {"owner": values["owner"]})
+    if failed is not None and len(stats.errors) == len(seen):  # none could be read: that is the job failing
+        raise failed
     for key, row in existing.items():
         if key not in seen and row["in_scope"]:
             g.store.update("gaia_assets", {"in_scope": False}, {"asset_id": row["asset_id"]})

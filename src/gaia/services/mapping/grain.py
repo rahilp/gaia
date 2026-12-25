@@ -468,7 +468,7 @@ def propose_grain(
         "branch_id": bid,
         "project_id": project.project_id,
         "target_entity": project.entity,
-        "source_system": AssetRef.parse(driving).schema_,
+        "source_system": project.branch or AssetRef.parse(driving).schema_,
         "driving_asset": driving,
         "sources_json": items.dumps(project.sources),
         "key_prefix": project.branch.upper() if project.branch else None,

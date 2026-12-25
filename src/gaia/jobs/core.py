@@ -13,6 +13,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import traceback
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -156,10 +157,12 @@ def run_job(
             result = fn(run_id)
         except Exception as e:
             access.note_unaudited(g.store, ctx.principal or actor, e, action=job)
-            tail = scrub_error("".join(traceback.format_exception(e)))  # errors can quote row values (D-121)
+            tail = _error_text(
+                scrub_error("".join(traceback.format_exception(e)))
+            )  # errors can quote row values (D-121)
             n = g.store.update(
                 "gaia_runs",
-                {"status": "failed", "ended_at": items.now(), "error": tail[-4000:]},
+                {"status": "failed", "ended_at": items.now(), "error": tail},
                 {"run_id": run_id, "status": "running"},
             )
             items.run_event(
@@ -201,6 +204,17 @@ _ALWAYS_RUN = frozenset({"gaia-pipe-precheck", "gaia-pipe-checks", "gaia-pipe-ac
 
 
 _MODULES = ("quality", "mapping", "semantics", "pipelines", "governance")  # core and demo jobs always run
+
+
+_JVM_TRACE = re.compile(
+    r"\n\s*JVM stacktrace:.*?(?=\n\n(?:During handling of|The above exception)|\Z)", re.DOTALL
+)
+
+
+def _error_text(trace: str) -> str:
+    """What a failed run keeps: the end of the traceback, without the pages of Spark's own stack trace that
+    follow its message. With them the end named nothing, and the explanation was a guess (D-232)."""
+    return _JVM_TRACE.sub("", trace)[-4000:]
 
 
 def _module_off(g: Gaia, module: str, job: str) -> bool:

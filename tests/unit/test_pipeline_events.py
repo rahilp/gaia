@@ -83,3 +83,13 @@ def test_a_failed_validation_is_not_a_run() -> None:
         ]
     )[0].events(REF)
     assert _validate_only(evs)
+
+
+def test_a_runs_start_in_milliseconds_and_its_end_as_text_can_be_subtracted() -> None:
+    """The jobs API counts milliseconds, the event log writes UTC as text: a run's length needs both (D-232)."""
+    ops, _ = _ops(RUN)
+    began = 1_798_192_740_000  # 2026-12-25T09:59:00Z
+    got = N(update=N(state=N(value="COMPLETED"), creation_time=began, full_refresh_selection=None))
+    ops.w.pipelines = N(get_update=lambda pid, uid: got)
+    st = ops.update_status(REF, "u1")
+    assert st.started_at and (ops.events(REF)[-1].timestamp - st.started_at).total_seconds() == 180
