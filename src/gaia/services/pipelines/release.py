@@ -84,7 +84,7 @@ def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
         )
     if out_of_step(g, pid):
         return (
-            f"A check or a mask of {pid} was changed after this code was written. Draft the pipeline again, then approve "
+            f"A mapping, a check or a mask of {pid} was changed after this code was written. Draft the pipeline again, then approve "
             "the new code."
         )
     return None

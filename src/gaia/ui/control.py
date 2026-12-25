@@ -477,6 +477,8 @@ def _state(d: dict[str, Any]) -> tuple[str, str]:
         return "Code waiting", "mid"
     if art["status"] not in DONE:
         return "Sent back", "lo"
+    if d["out_of_step"]:
+        return "Code out of date", "lo"
     if _here(d, "prod"):
         return "Live", "hi"
     return ("In dev", "hi") if _here(d, "dev") else ("Code approved", "hi")
@@ -603,8 +605,11 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
         if art and d["out_of_step"]:
             strip(
                 "outofstep",
-                "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you approve the new "
-                "version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
+                "A mapping this pipeline loads was changed, so this code is out of date. Approve the mapping's new code "
+                "under Mapping first. Then choose Draft pipelines now in step 1."
+                if d["mapping_moved"]
+                else "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you "
+                "approve the new version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
             )
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_pcode"):
@@ -1115,6 +1120,8 @@ def _missing(d: dict[str, Any]) -> tuple[str, int, str]:
     art = d["artifact"]
     if not art or art["status"] not in DONE:
         return "The code is still waiting for review." if art else "There is no code yet.", 1, "Review code"
+    if d["out_of_step"]:
+        return "Something it is made from changed after the code was written.", 1, "Review code"
     if not _here(d, "dev"):
         return "This version hasn't run in dev.", 2, "Test in dev"
     return "", 3, ""
@@ -1172,6 +1179,8 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     ask = m.release_ask(pid) if approved else None
     late = bool(d["schedule_waits"])
     out = _here(d, "prod") and not late
+    old = bool(art) and d["out_of_step"]
+    unsure = sum(r["status"] in WAITING for r in d["sources"])
     pr = next(
         (r for r in d["deployments"] if r.get("pr_url") and r.get("release_state") in ("pending", "merged")),
         None,
@@ -1191,7 +1200,17 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
             else "None",
         ),
         (agreed, "Schedule agreed", _when(d) if agreed else "Not decided"),
+        (
+            not unsure,
+            "Sources confirmed",
+            f"{unsure} of {_count(len(d['sources']), 'source')} to confirm, in the first step"
+            if unsure
+            else _count(len(d["sources"]), "source"),
+        ),
     ]
+    if old:
+        what = "A mapping" if d["mapping_moved"] else "A check or a mask"
+        steps.insert(1, (False, "Code is up to date", f"{what} changed since"))
     if two and not out:
         # whoever may press the button below is that second engineer
         steps.append(
@@ -1211,6 +1230,11 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         + "</div>",
         unsafe_allow_html=True,
     )
+    if out and old:
+        text(
+            "Production runs the code from before your change. The new code comes through these steps again."
+        )
+        return
     if out:
         meta("The version you see here is the one that runs. New code comes through these steps again.")
         return
@@ -1256,12 +1280,14 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         "Approve and open the pull request" if git else "Deploy to production",
         key=f"promote_{pid}",
         type="secondary" if mine else "primary",
-        disabled=mine or not tested or not settled,
+        disabled=mine or old or not tested or not settled,
     ):
         _before_release(m, d, pid, note, git)
     meta(
         "You approved the code, so a different engineer has to deploy it."
         if mine
+        else "This code is out of date. Approve the new code first."
+        if old
         else "Approve the code and test this version in dev first."
         if not tested
         else "Decide the checks and the schedule in the steps before this one first."

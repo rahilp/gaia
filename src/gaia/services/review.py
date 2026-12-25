@@ -420,7 +420,7 @@ class ReviewService:
     def get(self, item_type: str, item_id: str) -> Row:
         row = items.get_current(self.store, item_type, item_id)
         if row is None:
-            raise KeyError(f"no current {item_type} {item_id}")
+            raise KeyError("This item isn't in Gaia any more, or the link to it is wrong.")
         return row
 
     # -- actions ----------------------------------------------------------------------------------

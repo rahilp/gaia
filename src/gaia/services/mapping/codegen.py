@@ -19,6 +19,7 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.evidence import canonical_time
 from gaia.domain.mapping import TargetModel, sql_type
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import Gateway
@@ -889,6 +890,64 @@ def inputs_hash(plan: Plan, mode: str) -> str:
     return hashlib.sha256(json.dumps([plan.select_sql, mode, plan.target_object]).encode()).hexdigest()
 
 
+MADE_FROM = ("mapping", "map_join", "map_branch", "map_filter", "map_aggregation", "map_precedence")
+
+
+def made_from(g: Gaia, project_id: str) -> dict[str, int]:
+    """The approved decisions a project's code is made from: item -> version (D-263)."""
+    out: dict[str, int] = {}
+    for t in MADE_FROM:
+        it = items.ITEM_TYPES[t]
+        if g.store.table_exists(it.table):
+            for r in g.store.select(it.table, {"project_id": project_id, "is_current": True}):
+                if r["status"] in APPROVED:
+                    out[f"{t}:{r[it.id_col]}"] = int(r["version"])
+    return out
+
+
+def behind(g: Gaia, project_id: str) -> bool:
+    """Whether something this project's code is made from was decided differently since, so the code has to be
+    written again. Read from Gaia's own tables only: a page asks it each time it is drawn (D-263)."""
+    for art in g.store.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}):
+        if art["status"] in (Status.REJECTED.value, Status.RETIRED.value):
+            continue
+        was = items.loads(art.get("validation_report_json"), {}).get("made_from")
+        if was is None:  # written before Gaia kept this: a later approval says enough
+            at = canonical_time(art.get("proposed_at")) or ""
+            for t in MADE_FROM:
+                table = items.ITEM_TYPES[t].table
+                if g.store.table_exists(table) and any(
+                    r["status"] in APPROVED and (canonical_time(r.get("reviewed_at")) or "") > at
+                    for r in g.store.select(table, {"project_id": project_id, "is_current": True})
+                ):
+                    return True
+            continue
+        now = made_from(g, project_id)
+        if any(was.get(k) != v for k, v in now.items()):
+            return True
+        for k in set(was) - set(now):  # taken away; one that waits for a decision leaves the code as it is
+            t, iid = k.split(":", 1)
+            row = items.get_current(g.store, t, iid)
+            if row is None or row["status"] not in items.WAITING:
+                return True
+    return False
+
+
+def _still_right(
+    g: Gaia, cur: dict[str, Any], report: dict[str, Any], made: dict[str, int]
+) -> dict[str, Any]:
+    """The same code from newer decisions: keep which ones, so it isn't called out of date."""
+    if report.get("made_from") == made:
+        return cur
+    kept = items.dumps({**report, "made_from": made})
+    g.store.update(
+        "gaia_map_artifacts",
+        {"validation_report_json": kept},
+        {"artifact_id": cur["artifact_id"], "version": cur["version"]},
+    )
+    return {**cur, "validation_report_json": kept}
+
+
 def _failing(report: dict[str, Any]) -> set[str]:
     return {k for k, c in (report.get("checks") or {}).items() if not c.get("ok")}
 
@@ -897,6 +956,7 @@ def generate_project(
     g: Gaia, project: Project, stats: CodegenStats, gateway: Gateway | None = None
 ) -> dict[str, Any] | None:
     stats.projects += 1
+    made = made_from(g, project.project_id)
     plan = build_plan(g, project)
     if isinstance(plan, list):
         stats.waiting[project.name] = plan
@@ -915,13 +975,14 @@ def generate_project(
         report = validate(g, plan) if cur["status"] in items.WAITING else before
         if cur["status"] not in items.WAITING:
             stats.unchanged.append(project.name)
-            return cur
+            return _still_right(g, cur, before, made)
         if _failing(report) == _failing(before) and "left_out" in before:
             stats.unchanged.append(project.name)
-            return cur
+            return _still_right(g, cur, before, made)
     else:
         report = validate(g, plan)
     report["inputs_hash"] = h
+    report["made_from"] = made
     report["business_keys"] = plan.business_keys
     report["columns"] = [n for n, _, _ in plan.columns]
     report["create_columns"] = plan.create_columns

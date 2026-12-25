@@ -303,3 +303,7 @@ counts the code lists of the project's own tables, since they wait on the same p
 - With "Ask for two people" on, an admin still approves access changes Gaia or someone else proposed. Only their own needs another person, as the setting says.
 - Rows of failed checks that Gaia kept while masking was on are logged as masked, also when someone opens them while masking is off.
 - A role or a "sees real values" group Databricks doesn't know gets a warning about the spelling. It isn't refused, because Gaia may not see every account group.
+- When the table someone was filtering on is done, the list says so and waits. It used to switch to every table, and the button that approves many followed it.
+- A guess that only repeats the column's name, or leaves codes unexplained, offers "Approve anyway" beside Edit instead of Approve.
+- A table's page shows its approved key, or Gaia's suggestion while that is open, and none once it was turned down.
+- An action that returns nothing counts as done. After "I am looking into it" and Resolve the page used to stay as it was.

@@ -988,6 +988,7 @@ READ_ACTIONS = frozenset(
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
+        "code_behind",
         "two_to_release",
         "can_propose_access",
         "column_types",
@@ -2812,6 +2813,12 @@ class AppModel:
         except Exception as e:  # the decision stands, and the release says what is missing
             log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
 
+    def code_behind(self, project: str) -> bool:
+        """Whether this project's mappings were decided differently after its code was written (D-263)."""
+        from gaia.services.mapping.codegen import behind
+
+        return behind(self.g, project)
+
     def _code_again(self, pid: str) -> None:
         """Write and check a project's code again after a change to what it was made from."""
         if not pid or not self.can_run_jobs():
@@ -3069,6 +3076,20 @@ class AppModel:
     def can_describe(self, asset_id: str) -> bool:
         return bool(self.roles(asset_id) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
+    def _table_keys(self, asset_id: str, row: Row | None) -> tuple[str, list[str]]:
+        """("Key", its columns) once one is approved; ("Suggested key", ...) while Gaia's guess is open; nothing after
+        it was turned down (D-262)."""
+        guess = [str(c) for c in _loads((row or {}).get("key_columns_json"), []) or []]
+        if self.g.store.table_exists("gaia_table_keys"):
+            found = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
+            mine = [k for k in found if k.get("kind") != "foreign"]
+            for k in mine:
+                if k["status"] in ("approved", "published"):
+                    return "Key", [str(c) for c in _loads(k.get("columns_json"), []) or []]
+            if any(k["status"] in ("rejected", "retired") for k in mine):
+                return "", []
+        return ("Suggested key", guess) if guess else ("", [])
+
     def table_description(self, asset_id: str) -> dict[str, Any]:
         """The table's current description, and what approving or publishing it does to the table comment."""
         from gaia.services import table_descriptions as td
@@ -3084,6 +3105,7 @@ class AppModel:
             "write_back": cfg.write_to_catalog,
             "overwrite": cfg.overwrite_existing,
             "can_edit": self.can_describe(asset_id),
+            "keys": self._table_keys(asset_id, row),
         }
         live = row is not None and row.get("description") and row["status"] not in ("rejected", "retired")
         if live and row is not None:
@@ -3379,7 +3401,7 @@ class AppModel:
     def pipeline(self, pid: str) -> dict[str, Any]:
         """Everything the Pipelines screen shows for one pipeline."""
         from gaia.services.pipelines import drift, release, requests
-        from gaia.services.pipelines.draft import out_of_step
+        from gaia.services.pipelines.draft import mapping_moved, out_of_step
 
         s = self.g.store
         row = items.get_current(s, "pipeline", pid) or {}
@@ -3419,6 +3441,7 @@ class AppModel:
             "deployed": release.deployed(self.g, pid) if row else {},
             "schedule_waits": bool(row) and release.schedule_waits(self.g, pid),
             "out_of_step": bool(row) and out_of_step(self.g, pid),
+            "mapping_moved": bool(row) and mapping_moved(self.g, pid),
             "deployments": s.select(
                 "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
             ),
@@ -5428,6 +5451,7 @@ class AppModel:
                 self._code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
             )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
+            old = bool(project) and self.code_behind(str(project))
             built = f"{art['published']} built" + (
                 f", {art['approved']} on the way" if art["approved"] else ""
             )
@@ -5455,10 +5479,16 @@ class AppModel:
                 Step(
                     "code",
                     "Generate code",
-                    art["total"] > 0,
-                    _n(art["total"], "table") if art["total"] else not_yet("gaia-map-codegen"),
+                    art["total"] > 0 and not old,
+                    "Out of date"
+                    if old
+                    else _n(art["total"], "table")
+                    if art["total"]
+                    else not_yet("gaia-map-codegen"),
                 ),
-                Step("build", "Approve and build", art["total"] > 0 and art["waiting"] == 0, built),
+                Step(
+                    "build", "Approve and build", art["total"] > 0 and art["waiting"] == 0 and not old, built
+                ),
             ]
         if module == "pipelines":
             pls = self.pipelines()

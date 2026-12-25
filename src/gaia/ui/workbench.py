@@ -143,6 +143,9 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
         ui._nothing_waiting(m, in_focus)
         return
     tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
+    if (picked := _filters(key)[0]) and not any(_in(r, picked) for r in rows):
+        _finished(m, key, picked, len(rows))
+        return
     rows, closer = ui._sure_banner(m, rows, key, in_focus, within=_within(rows, key, tables))
     if not _from_side(key):
         ui._undo_strip(m, key)
@@ -151,6 +154,24 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
         if not rows:
             return
     _list_and_side(m, rows, key, closer, tables)
+
+
+def _finished(m: AppModel, key: str, picked: str, left: int) -> None:
+    """The table someone was working through is done. The list doesn't move on to the other tables by itself: the
+    button that approves many would then approve theirs (D-262)."""
+
+    def everything() -> None:
+        for x in ("table", "page", "at", "sel"):
+            st.session_state.pop(f"{key}_{x}", None)
+
+    ui._undo_strip(m, key)
+    with st.container(key=f"panel_{key}_finished"):
+        st.markdown(
+            f'<div class="panel-title">Nothing is waiting in {e(_picked_name(picked).removeprefix("all of "))} any '
+            "more</div>",
+            unsafe_allow_html=True,
+        )
+        st.button(f"Show the other {left:,}", key=f"{key}_everything", on_click=everything)
 
 
 def _filters(key: str) -> tuple[str, str]:
@@ -191,8 +212,6 @@ def _matches(r: dict[str, Any], table: str, text: str) -> bool:
 def _within(rows: list[dict[str, Any]], key: str, tables: list[str]) -> tuple[set[str], str] | None:
     """The drafts the list's filter shows, for the button that approves many of them (D-227)."""
     table, text = _filters(key)
-    if table not in (*tables, *_groups(tables)):
-        table = ""
     st.session_state[f"{key}_applied"] = (table, text)
     if not table and not text:
         return None
@@ -243,11 +262,15 @@ def _draw_list_and_side(
             if tables is None:
                 tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
             groups = _groups(tables)
-            if ss.get(f"{key}_table") not in ("", *groups, *tables):
-                ss.pop(f"{key}_table", None)
+            now = str(ss.get(f"{key}_table") or "")
+            if now and now not in (
+                *groups,
+                *tables,
+            ):  # one table of the group is left, or the questions hold the rest
+                groups = [*groups, now]
             table = (
                 ""
-                if len(tables) < 2
+                if len(tables) < 2 and not now
                 else tools.selectbox(
                     "Table",
                     ["", *groups, *tables],
@@ -506,7 +529,12 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
                 width="stretch",
                 help="It leaves this list. Gaia suggests it again once a check finds the data allows it.",
             ) and ui._guard(m.reject, t, iid, UNTIL_FIXED):
-                _decided(r, key, at, lambda: ui._remember_rejected(key, r))
+                _decided(
+                    r,
+                    key,
+                    at,
+                    lambda: ui._remember_rejected(key, r, f"Set aside until the data is fixed: {_name(d)}."),
+                )
         elif st.button(
             "Save and approve" if changed else "Approve",
             key=f"{key}_ok",

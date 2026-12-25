@@ -199,6 +199,10 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         for line in q._evidence(r):
             if line.startswith(first):  # the link between the tables spoke against it (D-221)
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
+        if says_nothing(
+            str(r.get("description") or ""), str(r["column_name"]), str(r.get("business_name") or "")
+        ):
+            guess += '<span class="txt"><b>It only repeats the name.</b> Choose Edit to say what the column holds.</span>'
         if unsaid := codes_unsaid(seen, str(r.get("description") or "")):
             guess += (
                 f'<span class="txt"><b>It doesn’t say what {e(", ".join(unsaid))} mean{"s" if len(unsaid) == 1 else ""}.'
@@ -234,6 +238,56 @@ def codes_unsaid(seen: str, description: str) -> list[str]:
         return []
     said = {w.strip("'\"“”‘’") for w in re.split(r"[\s,;:=()/.]+", description)}
     return [v for v in values if v not in said]
+
+
+_FILLER = set(
+    [
+        "a",
+        "an",
+        "and",
+        "of",
+        "the",
+        "for",
+        "is",
+        "are",
+        "in",
+        "on",
+        "to",
+        "or",
+        "this",
+        "that",
+        "each",
+        "it",
+        "its",
+        "coded",
+        "code",
+        "value",
+        "values",
+        "column",
+        "field",
+    ]
+)
+_FILLER |= {
+    "holds",
+    "contains",
+    "stores",
+    "category",
+    "flag",
+    "indicator",
+    "whether",
+    "name",
+    "number",
+    "date",
+}
+
+
+def says_nothing(description: str, column: str, name: str) -> bool:
+    """Whether a description is only the column's name again: "Coded value for company code" (D-262)."""
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower()))
+
+    return not words(description) - words(column) - words(name) - _FILLER
 
 
 def _choices(cause: str, detail: str) -> list[tuple[str, str, str]]:
@@ -323,16 +377,41 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                     if st.button(SHORT.get(choice, word), key=f"{rk}_{choice}", help=f"{word}: {plain}"):
                         answer(cause, choice, did)
             else:
+                said = str(r.get("description") or "")
+                empty = bool(codes_unsaid(seen, said)) or says_nothing(
+                    said, str(r["column_name"]), str(r.get("business_name") or "")
+                )
+                # a guess that answers nothing isn't approved by the first click (D-262)
                 if st.button(
-                    "Approve", key=f"{rk}_ok", help=f"Approve this meaning for {plain}"
+                    "Approve anyway" if empty else "Approve",
+                    key=f"{rk}_ok",
+                    type="tertiary" if empty else "secondary",
+                    help=f"Approve this meaning for {plain}",
                 ) and ui._guard(m.approve, "column_meaning", iid):
                     _said(key, f"Approved: {name}.", [(iid, int(r["version"]))], True)
                 st.button("Edit", key=f"{rk}_edit", on_click=act, args=("edit",), help=f"Edit {plain}")
                 st.button("Reject", key=f"{rk}_no", on_click=act, args=("reject",), help=f"Reject {plain}")
+            if m.can_pass_on("column_meaning", r):
+                st.button(
+                    "Ask someone else",
+                    key=f"{rk}_ask",
+                    on_click=act,
+                    args=("ask",),
+                    type="tertiary",
+                    help=plain,
+                )
     if doing == (iid, "edit") and f.cause == q.UNCLEAR and not _held(f, r):
         _edit(m, r, name, key, rk, act, codes_unsaid(seen, str(r.get("description") or "")))
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
         _reject(m, r, name, key, rk, act)
+    elif doing == (iid, "ask"):
+        with st.container(key=f"qform_{rk}"):
+            who, ask, send = ui.ask_form(m, f"{rk}_ask", [str(r["asset_id"])], "")
+            st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=act, args=("",))
+            fn = m.reassign if r.get("status") == "needs_owner" else m.send_to_owner
+            if send and ui._guard(fn, "column_meaning", iid, who, ask or None) is not None:
+                act("")
+                _said(key, f"Sent to {who}: {name}. It waits for them now.", [], False)
 
 
 def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
@@ -600,10 +679,10 @@ def panel(
         ):
             n = asked.count
             lead = (
-                "Every question about your columns is answered"
-                if done == total
-                else f"Gaia has {n:,} question{'' if n == 1 else 's'} for you"
+                f"Gaia has {n:,} question{'' if n == 1 else 's'} for you"
                 if n
+                else "Every question about your columns is answered"
+                if done == total
                 else "No question about a column is waiting for you"
             )
             left = " What you leave open stays a draft." if n else ""

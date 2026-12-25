@@ -415,6 +415,8 @@ BUSY = {
 def _err(e: BaseException | str) -> str:
     """Error text as shown: data values stripped (D-121), validation errors in plain words. Who may
     do something is Gaia's own sentence, and the person it names is the point of it (D-227)."""
+    if isinstance(e, KeyError) and e.args:
+        e = str(e.args[0])  # Python shows the text of a KeyError in quotes, which reads as a data value
     return str(e) if isinstance(e, PermissionDenied) else plain_error(e)
 
 
@@ -446,7 +448,9 @@ def _download(
 
 
 def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwargs: Any) -> Any:
-    """Run an action under a spinner and report the outcome. ``_said``: the outcome in words, from the result."""
+    """Run an action under a spinner and report the outcome. ``_said``: the outcome in words, from the result.
+    None only when it failed: an action that gives nothing back returns True, or the page would stay as it was
+    after "Done." (D-262)."""
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             out = fn(*args, **kwargs)
@@ -468,7 +472,7 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
         st.toast(note, icon=":material/info:", duration="long")
         fn.__self__.after_note = ""
     st.success(_said(out) if _said else "Done.")
-    return out
+    return True if out is None else out
 
 
 def _try(fn: Any, *args: Any) -> bool:
@@ -3050,9 +3054,9 @@ def _description_panel(m: AppModel, aid: str) -> None:
                 meta.insert(0, _conf_chip(row.get("confidence")))
             if who.startswith("user:"):
                 meta.append(f"<span>Written by {html.escape(who[5:])}</span>")
-            keys = json.loads(row.get("key_columns_json") or "[]")
+            word, keys = d["keys"]
             if keys:
-                meta.append(f"<span>Keys: {html.escape(', '.join(keys))}</span>")
+                meta.append(f"<span>{word}: {html.escape(', '.join(keys))}</span>")
             if row.get("source_system"):
                 meta.append(f"<span>Source: {html.escape(str(row['source_system']))}</span>")
             with st.container():
@@ -3703,8 +3707,8 @@ def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     st.session_state[f"{key}_undo"] = {"text": text, "decided": decided}
 
 
-def _remember_rejected(key: str, r: dict[str, Any]) -> None:
-    _remember(key, "Rejected.", [(str(r["item_type"]), str(r["item_id"]), int(r["version"]))])
+def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> None:
+    _remember(key, said, [(str(r["item_type"]), str(r["item_id"]), int(r["version"]))])
     st.session_state[f"{key}_undo"]["rejected"] = True
 
 
@@ -3724,6 +3728,12 @@ def _undo_strip(m: AppModel, key: str) -> None:
             unsafe_allow_html=True,
             width="stretch",
         )
+        if last["decided"] and not decided:
+            st.markdown(
+                '<span class="gaia-meta">To take it back, open it from the table and retire it.</span>',
+                unsafe_allow_html=True,
+                width="content",
+            )
         if decided and st.button("Undo", key=f"{key}_undo_go", type="tertiary"):
             res = _guard(m.undo_decisions, decided)
             if res is not None:

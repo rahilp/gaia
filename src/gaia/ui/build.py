@@ -592,17 +592,20 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             st.session_state["wizard_mapping"] = 2
             st.rerun()
     art = next(iter(w["artifacts"]), None)
+    old = bool(art) and m.code_behind(pid)
+    if old:
+        _old_code(m, pid)
     checks = _report(art).get("checks") or {}
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_code"):
-        head = panel_head("code", "The code Gaia will run")
+        head = panel_head("code", "The code before your change" if old else "The code Gaia will run")
         if art:
             with st.container(key="pad_code"):
                 _code(m, art, pid, head)
         else:
             nothing("code", "No code yet. Gaia writes it from the approved mappings and joins.")
     with right, st.container(key="panel_side"):
-        title("Checks before anyone builds it")
+        title("Checks of the code before your change" if old else "Checks before anyone builds it")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
         failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
         if failed:
@@ -639,6 +642,20 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                 for x in why:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
+
+
+def _old_code(m: AppModel, pid: str) -> None:
+    """A mapping changed after this code was written: what is on the page is about the old one (D-263)."""
+    going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
+    strip(
+        "code_old",
+        "A mapping was changed after this code was written, so the code and its checks are out of date. "
+        + (
+            "Gaia is writing it again. You approve the new version in the next step."
+            if going
+            else "Choose <b>Generate and check</b> in the step Generate code to write it again."
+        ),
+    )
 
 
 def _checked(c: dict[str, Any] | None) -> str:
@@ -739,6 +756,9 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
         return
     rep = _report(art)
     checks = rep.get("checks") or {}
+    old = m.code_behind(pid)
+    if old:
+        _old_code(m, pid)
     if ask := (rep.get("repair") or {}).get("question"):
         strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
     left, right = st.columns([2, 1], gap="medium")
@@ -836,7 +856,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             key=f"build_ok_{aid}",
             type="primary",
             width="stretch",
-            disabled=failed or not read,
+            disabled=failed or not read or m.code_behind(str(art["project_id"])),
         )
         and ui._guard(m.approve, "map_artifact", aid) is not None
     ):
