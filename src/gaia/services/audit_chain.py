@@ -789,6 +789,7 @@ class _Played:
     made_at: str  # when the row of its creation was written
     newest: str = ""  # when the last audit row of the item was written
     unsure: set[str] = field(default_factory=set)  # columns last written by an attempt with no outcome
+    saves: list[Row] = field(default_factory=list)  # every row of its creation: more than one on a reinstall
 
 
 # Besides the version it names, a row that changes a version holds only columns of the item's table, and
@@ -843,7 +844,8 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
                         (earlier.unsure - {"is_current"}) if landed else (earlier.unsure | {"is_current"})
                     )
                 current = str(a["version"])
-                state[current] = _Played(dict(a), r, at)
+                before = state[current].saves if current in state else []
+                state[current] = _Played(dict(a), r, at, saves=[*before, r])
                 continue
             if a.get("version") is not None and set(a) <= change_keys:
                 v = str(a["version"])
@@ -863,6 +865,27 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
     return out
 
 
+def _twice(t: Any, key: tuple[str, str], n: int, p: _Played) -> Finding:
+    """One version of an item in ``n`` rows, with what the audit log knows about how it got there."""
+    saves = "; ".join(
+        f"{r.get('action')} by {r.get('actor')} at {_ts(r.get('event_at'))}" for r in p.saves[-3:]
+    )
+    if len(p.saves) > 1:
+        why = (
+            f"The audit log records {len(p.saves)} saves of it: {saves}. Two writers that saved a version in "
+            "the same moment both got it in, before Gaia refused the second."
+        )
+    else:
+        why = f"The audit log records one save of it ({saves}), so the other row has no record."
+    return _finding(
+        "item_changed",
+        t.table,
+        f"{t.name}:{key[0]}:v{key[1]}",
+        f"rows:{n}",
+        f"{t.name} {key[0]} version {key[1]} is in {t.table} {n} times, and one version is one row. {why}",
+    )
+
+
 def item_changes(
     store: StateStore,
     *,
@@ -880,18 +903,31 @@ def item_changes(
     audit row ever wrote isn't compared: a later migration may have added and filled it. An item with an audit
     row newer than ``now - grace`` (a change may still be landing) and a version made before ``since`` aren't
     compared. Reported as notices, which never fail the check: two changes written in the same instant by two
-    processes can be played in the other order."""
+    processes can be played in the other order.
+
+    A version that is in its table more than once is said to be that, once (D-242): before Gaia refused the
+    second of two saves at the same moment, the rows read as one that "no longer holds" what the other's
+    audit row recorded."""
     cutoff = _ts(now - grace)
     since_t = _ts(since) if since else ""
     out: list[Finding] = []
     for t, versions, rows in item_logs(store) if logs is None else logs:
         expected = played(rows, versions[0].keys() if versions else ())
+        held: dict[tuple[str, str], int] = {}
+        for row in versions:
+            key = (str(row[t.id_col]), str(row["version"]))
+            held[key] = held.get(key, 0) + 1
         for row in versions:
             key = (str(row[t.id_col]), str(row["version"]))
             p = expected.get(key)
             if p is None:  # no row of its creation: reconcile_items reports it
                 continue
             if p.newest > cutoff or (since_t and p.made_at < since_t):
+                continue
+            if (n := held.get(key, 1)) != 1:
+                if n > 1:
+                    out.append(_twice(t, key, n, p))
+                    held[key] = 0  # said once, whichever of its rows comes next
                 continue
             differ = sorted(
                 k

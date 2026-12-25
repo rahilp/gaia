@@ -7,6 +7,7 @@ workspace are covered with recorded responses in ``test_databricks_adapters.py``
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -96,6 +97,93 @@ def test_a_row_may_leave_out_what_the_first_one_has_no_value_for(fresh_store: St
     fresh_store.insert("gaia_runs", [{"run_id": "a", **base}, {"run_id": "b", **base, "error": "why"}])
     got = fresh_store.select("gaia_runs", order_by="run_id")
     assert [(r["run_id"], r["error"]) for r in got] == [("a", None), ("b", "why")]
+
+
+def test_a_row_goes_in_once(fresh_store: StateStore) -> None:
+    """One version of an item is one row (D-242): the second writer is told that theirs didn't go in."""
+    apply_migrations(fresh_store, "core")
+    now = datetime.now(UTC)
+    row = {"meaning_id": "m1", "version": 1, "asset_id": "c.s.t", "column_name": "ZIP", "confidence": 0.95,
+           "proposed_at": now, "is_current": True, "unit": None, "business_name": "Postal code"}  # fmt: skip
+    key = ("meaning_id", "version")
+    assert fresh_store.insert_if_absent("gaia_column_meanings", dict(row), key) is True
+    assert fresh_store.insert_if_absent("gaia_column_meanings", {**row, "business_name": "ZIP"}, key) is False
+    assert fresh_store.insert_if_absent("gaia_column_meanings", {**row, "version": 2}, key) is True
+    assert fresh_store.insert_if_absent("gaia_column_meanings", {**row, "meaning_id": "m2"}, key) is True
+    got = fresh_store.select("gaia_column_meanings", order_by="meaning_id, version")
+    assert [(r["meaning_id"], int(r["version"]), r["business_name"], r["unit"]) for r in got] == [
+        ("m1", 1, "Postal code", None),
+        ("m1", 2, "Postal code", None),
+        ("m2", 1, "Postal code", None),
+    ]
+    with pytest.raises(ValueError, match="key column"):
+        fresh_store.insert_if_absent("gaia_column_meanings", {**row, "meaning_id": None}, key)
+
+
+def _at_once(stores: list[Any], rows: list[dict[str, Any]]) -> list[Any]:
+    """Each store saves its row in the same moment. What each was told, or the error it got."""
+    import threading
+
+    start, told = threading.Barrier(len(stores)), [None] * len(stores)
+
+    def save(n: int) -> None:
+        start.wait()
+        try:
+            told[n] = stores[n].insert_if_absent("t_once", rows[n], ("id", "version"))
+        except Exception as e:  # shown by the assert that reads ``told``
+            told[n] = e
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in range(len(stores))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return told
+
+
+@pytest.mark.spark
+def test_two_writers_at_the_same_moment_leave_one_row_on_delta() -> None:
+    """What went wrong on the test workspace on Dec 24: two jobs each inserted version 1 of one rule, and a
+    plain INSERT lets both in. Of two statements that look and insert, Delta refuses the one that commits
+    second; it is run again, finds the other's row and inserts nothing. Two different rows both go in."""
+    from gaia.adapters.databricks import DeltaStateStore, SparkRunner
+    from gaia.adapters.local.engine import get_spark
+
+    one = _delta()
+    two = DeltaStateStore(
+        SparkRunner(get_spark()), one.catalog, one.schema
+    )  # another job: its own session lock
+    one.runner.execute(
+        f"CREATE TABLE {one.qualified('t_once')} (id STRING, version INT, body STRING) USING delta"
+    )
+    plain = _plain_inserts(one, two)
+    assert plain == 2, "a plain INSERT is expected to let both in: that is what this guards against"
+    for n in range(4):
+        same = [{"id": f"same{n}", "version": 1, "body": who} for who in ("a", "b")]
+        told = _at_once([one, two], same)
+        rows = one.select("t_once", {"id": f"same{n}"})
+        assert sorted(told, key=str) == [False, True], told
+        assert [r["body"] for r in rows] == [same[told.index(True)]["body"]]
+        told = _at_once([one, two], [{"id": f"{who}{n}", "version": 1, "body": who} for who in ("a", "b")])
+        assert told == [True, True], told
+    assert len(one.select("t_once")) == 2 + 4 * 3
+
+
+def _plain_inserts(one: Any, two: Any) -> int:
+    import threading
+
+    start = threading.Barrier(2)
+
+    def save(store: Any) -> None:
+        start.wait()
+        store.insert("t_once", [{"id": "plain", "version": 1, "body": "x"}])
+
+    threads = [threading.Thread(target=save, args=(s,)) for s in (one, two)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return len(one.select("t_once", {"id": "plain"}))
 
 
 @pytest.mark.spark

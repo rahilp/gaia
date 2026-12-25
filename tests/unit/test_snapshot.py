@@ -66,6 +66,11 @@ def test_a_write_forgets_the_table_and_the_views(inner: Counting) -> None:
         assert s.select("a", {"id": "y"})[0]["n"] == 5
         s.delete("a", {"id": "y"})
         assert len(s.select("a")) == 1
+        # a row that goes in once (D-242) is a write too, and is told whether it went in
+        assert s.insert_if_absent("a", {"id": "z", "n": 3}, ("id",)) is True
+        assert len(s.select("a")) == len(s.select("gaia_v_a")) == 2
+        assert s.insert_if_absent("a", {"id": "z", "n": 4}, ("id",)) is False
+        assert s.select("a", {"id": "z"})[0]["n"] == 3
 
 
 def test_an_action_reads_what_is_stored_now(inner: Counting) -> None:

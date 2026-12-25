@@ -69,6 +69,11 @@ class NoTx:
             raise RuntimeError(f"{table} insert failed")
         self._inner.insert(table, rows)
 
+    def insert_if_absent(self, table: str, row: Any, key: Any) -> bool:
+        if table == self.fail_table:
+            raise RuntimeError(f"{table} insert failed")
+        return bool(self._inner.insert_if_absent(table, row, key))
+
 
 def test_audit_first_without_transactions(g) -> None:
     s = NoTx(g.store)

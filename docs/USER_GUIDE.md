@@ -868,7 +868,7 @@ sealed yet (an entry is sealed about six hours after it is written), the seals, 
 masking was ever off, and whether a legal hold is on. **Notices from the last check** lists what the check
 reported without failing: a run that stopped without saying so, a change to a sensitive audit setting, an
 item whose row no longer holds what the log recorded for it (someone changed the table directly; the notice
-names the columns, never the values), a write to one of Gaia's tables that looks like Databricks' own table
+names the columns, never the values), an item version that is in its table twice, a write to one of Gaia's tables that looks like Databricks' own table
 maintenance, such as a vacuum, but that Databricks hasn't listed yet (if Databricks still doesn't list it a day
 and a half later, it is reported as a problem), and job runs that Databricks ended before Gaia's own records begin, which Gaia
 can't compare with anything (expected after a first install or after the demo is started over; the notice
