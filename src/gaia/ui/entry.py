@@ -95,6 +95,33 @@ def signed_out(message: str) -> None:
         meta(e(message))
 
 
+RELOAD_JS = """
+export default function(component) {
+  const { parentElement } = component;
+  const button = document.createElement("button");
+  button.textContent = "Reload the page";
+  button.addEventListener("click", () => window.location.reload());
+  parentElement.replaceChildren(button);
+  const timer = setTimeout(() => window.location.reload(), 1500);
+  return () => clearTimeout(timer);
+}
+"""
+_reload: Any = None
+
+
+def expired() -> None:
+    """The page was open so long that Databricks' sign-in on it ran out. Loading it again signs in by itself."""
+    global _reload
+    with _card(
+        "Signing you in again",
+        "This page was open for a while, so Databricks needs to check who you are. It reloads by itself. "
+        "Everything you saved or approved is kept.",
+    ):
+        if _reload is None:
+            _reload = st.components.v2.component("gaia_reload", css=COPY_CSS, js=RELOAD_JS)
+        _reload(key="reload_page")
+
+
 def no_role(m: AppModel) -> None:
     """Signed in, but no role: nothing in Gaia is shown until an admin gives one."""
     name = m.actor.name

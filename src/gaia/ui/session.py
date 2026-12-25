@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from typing import Any
 
 from gaia.adapters.base import StateStore
@@ -79,21 +79,42 @@ def behind_apps_proxy() -> bool:
     return bool(os.environ.get("DATABRICKS_APP_NAME") or os.environ.get("DATABRICKS_APP_PORT"))
 
 
-def databricks_actor(headers: Mapping[str, str], groups_for: Any = None) -> Actor:
+def databricks_actor(
+    headers: Mapping[str, str], groups_for: Any = None, kept: MutableMapping[str, Any] | None = None
+) -> Actor:
     """The signed-in user from ``X-Forwarded-Email`` (trimmed, lower case); refused without it. ``groups_for(token)``
-    lists their groups (for group roles); a failed lookup is logged and the user carries on with none."""
+    lists their groups (for group roles); a failed lookup is logged and the user carries on with none, unless
+    ``kept``, the browser session's memory, says it worked before: then their page has to be loaded again."""
     name = (_get(headers, "X-Forwarded-Email") or "").strip().lower()
     if not name:
         raise PermissionError(NO_EMAIL)
     groups: list[str] = []
+    unread = False
     token = _get(headers, TOKEN_HEADER)
     if token and groups_for is not None:
         try:
             groups = list(groups_for(token))
         except Exception as e:  # group roles don't apply this time; the user's own roles still do
             log.warning("group lookup failed for %s: %s", name, scrub_error(e))
-            groups = []
-    return Actor(name=name, groups=groups)
+            groups, unread = [], True
+    actor = Actor(name=name, groups=groups)
+    return actor if kept is None else still_signed_in(actor, token, unread, kept)
+
+
+class SignInExpired(PermissionError):
+    """An open page's sign-in token has run out, so Gaia can't tell which groups the person is in any more."""
+
+
+def still_signed_in(actor: Actor, token: str | None, unread: bool, kept: MutableMapping[str, Any]) -> Actor:
+    """The token Databricks sends comes with the page and runs out after a while. Without groups, a person whose
+    role comes from one would read that they have no access (D-270). ``kept``: this browser session's own memory
+    of whether their groups could be read before; never the groups themselves, so leaving a group still counts."""
+    if not unread:
+        kept["_groups_read"] = bool(token)
+        return actor
+    if kept.get("_groups_read"):
+        raise SignInExpired("Your sign-in on this page has expired.")
+    return actor
 
 
 def user_groups(host: str, token: str) -> list[str]:

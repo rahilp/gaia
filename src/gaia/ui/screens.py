@@ -14,10 +14,10 @@ import re
 import time
 import zlib
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import altair as alt
 import pandas as pd
@@ -40,6 +40,7 @@ from gaia.ui import asks, brand, desk, first_reads, leaving, need, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
+    SignInExpired,
     behind_apps_proxy,
     build_app_gaia,
     config_from_env,
@@ -75,7 +76,7 @@ def _actor(g: Any) -> Actor:
 
         if st.session_state.pop("_groups_again", False):
             groups.clear()
-        return databricks_actor(headers, groups)
+        return databricks_actor(headers, groups, cast("MutableMapping[str, Any]", st.session_state))
     # Local demo: no sign-in. Pick a principal from gaia_roles (or type one).
     known = sorted(
         {str(r.principal) for r in g.cfg.roles}
@@ -6141,6 +6142,9 @@ def _main() -> None:
 
     try:
         m = _model()
+    except SignInExpired:
+        entry.expired()
+        return
     except PermissionError as e:  # no signed-in user
         entry.signed_out(_err(e))
         with contextlib.suppress(Exception):  # logging must not hide the message
