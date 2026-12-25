@@ -916,6 +916,7 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "matches_of",
         "answers_given",
         "asked",
         "lists_in",
