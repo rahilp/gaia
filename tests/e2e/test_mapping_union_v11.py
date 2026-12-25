@@ -179,3 +179,39 @@ def test_most_recent_strategy_orders_by_change_time(ug):
     plan = build_plan(g, project)
     assert not isinstance(plan, list)
     assert "ORDER BY _gaia_ts DESC NULLS LAST" in plan.select_sql
+
+
+def test_the_built_table_takes_only_what_both_systems_call_a_column(ug):
+    """Live, load_timestamp was called "Updated Timestamp", the name of the last system's column. What one system
+    marks as personal stays personal, whichever system is read last (D-241)."""
+    from gaia.domain.assets import AssetRef
+    from gaia.services.mapping.writer import flow_back_meanings
+
+    g, _, project = ug
+    refs: dict[tuple[str, str], tuple[str, str]] = {}
+    for m in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True}):
+        for ref in json.loads(m["source_refs_json"] or "[]")[:1]:
+            asset, _, col = ref.rpartition(".")
+            refs[(m["target_column"], asset.split(".")[1])] = (asset, col)
+
+    def call(target: str, system: str, **values: str) -> None:
+        asset, col = refs[(target, system)]
+        where = {"asset_id": asset, "column_name": col, "is_current": True}
+        assert g.store.select("gaia_column_meanings", where)
+        g.store.update("gaia_column_meanings", values, where)
+
+    call("region", "erp", business_name="Sales Territory")
+    call("region", "erp2", business_name="Ship Region")
+    for system in ("erp", "erp2"):
+        call("customer_name", system, business_name="Account Name")
+    call("region", "erp", pii="likely")
+    call("region", "erp2", pii="none")
+    target = AssetRef.parse("gaia_demo.curated.named")
+    flow_back_meanings(g, project.project_id, target, "a@x")
+    rows = g.store.select("gaia_column_meanings", {"asset_id": target.asset_id, "is_current": True})
+    got = {r["column_name"]: r for r in rows}
+    assert got["region"]["business_name"] == "Region"
+    assert got["customer_name"]["business_name"] == "Account Name"
+    assert got["region"]["pii"] == "likely"
+    said = got["region"]["evidence_json"]
+    assert "erp.cust." in said and "erp2.cust_hdr." in said

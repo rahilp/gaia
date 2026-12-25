@@ -115,10 +115,12 @@ def flow_back_meanings(
         else f"approved with the mapping artifact by {approver}"
     )
     project = load_project(g, project_id)
-    maps = {
-        str(m["target_column"]).lower(): m
-        for m in g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
-    }
+    # one mapping for each system the table is made from, in a steady order
+    maps: dict[str, list[Row]] = {}
+    for m in g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True}):
+        maps.setdefault(str(m["target_column"]).lower(), []).append(m)
+    for of_column in maps.values():
+        of_column.sort(key=lambda m: str(m.get("branch_id") or ""))
     written = []
     known: dict[str, dict[str, dict[str, Any]]] = {}  # asset (lower case) -> its columns' meanings
     by_lower = {a.lower(): a for a in project.sources}
@@ -134,17 +136,24 @@ def flow_back_meanings(
 
     sens = Sensitivity(g)
     for c in project.model.columns:
-        m = maps.get(c.name.lower())
-        refs = items.loads(m["source_refs_json"], []) if m else []
-        src_meaning: dict[str, Any] = {}
-        if refs:
-            aid, col = table_and_column(refs[0])
-            src_meaning = source_meanings(g, aid).get(col.lower(), {})
-            if inside_a_column(refs[0]):  # the column's meaning isn't the meaning of a part of it
-                src_meaning = {}
-        shown = [*(shown_refs(m, project) if m else []), *rolled_up_refs(g, project, c.name)]
+        ms = maps.get(c.name.lower(), [])
+        filled = [m for m in ms if items.loads(m["source_refs_json"], [])]
+        sources: list[dict[str, Any]] = []
+        for m in filled:
+            first = items.loads(m["source_refs_json"], [])[0]
+            # the column's meaning isn't the meaning of a part of it
+            sources.append({} if inside_a_column(first) else meaning(first))
+        # with several systems, only what their columns agree on is true of the target (D-241)
+        src_meaning: dict[str, Any] = {
+            k: sources[0].get(k)
+            for k in ("business_name", "semantic_type", "unit", "description")
+            if sources and len({str(x.get(k) or "").strip().lower() for x in sources}) == 1
+        }
+        shown = [*(r for m in ms for r in shown_refs(m, project)), *rolled_up_refs(g, project, c.name)]
         pii = _strongest_pii(shown, meaning, sens, c.name)
-        direct = m is not None and m["transform_type"] in ("direct", "cast", "rename", "default")
+        direct = bool(filled) and all(
+            m["transform_type"] in ("direct", "cast", "rename", "default") for m in filled
+        )
         bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
             "_", " "
         ).title()
@@ -156,13 +165,14 @@ def flow_back_meanings(
         if c.business_key:
             stype = "identifier"
         ev = [f"target model {project.name}: {c.description or c.name}"]
-        if m:
+        for m in ms:
+            refs = items.loads(m["source_refs_json"], [])
             ev.append(
                 f"mapped from {', '.join(refs) or 'nothing'} via {m['transform_type']}"
                 + (f" ({m['transform_expr']})" if m["transform_expr"] else "")
                 + f", mapping approved by {m['reviewer']}"
             )
-        else:
+        if not ms:
             ev.append("no mapping: written as NULL")
         cur = next(
             (
