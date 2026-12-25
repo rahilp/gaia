@@ -55,6 +55,7 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
         for e in events:
             if e.update_id:
                 by.setdefault(e.update_id, []).append(e)
+        fine = _last_fine(by)
         for uid, evs in by.items():
             if run_id(env, uid) in done:
                 continue
@@ -73,13 +74,27 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
                 continue
             if not _is_run(evs) and not ref.platform_id.startswith("job:"):
                 continue  # nothing ran
-            _record(g, spec, ref, st, evs, stats, actor=actor)
+            over = fine is not None and evs[0].timestamp < fine  # a later run went well: nothing to fix
+            _record(g, spec, ref, st, evs, stats, actor=actor, over=over)
     _cost_cap(g, spec, stats, actor=actor)
     return stats
 
 
 def _validate_only(evs: list[PipelineEvent]) -> bool:
     return any(e.event_type == "create_update" and e.details.get("validate_only") for e in evs)
+
+
+def _last_fine(by: dict[str, list[PipelineEvent]]) -> datetime | None:
+    """When the last update that finished well began."""
+    began = [
+        evs[0].timestamp
+        for uid, evs in by.items()
+        if _is_run(evs)
+        and not _validate_only(evs)
+        and (st := _from_events(uid, evs))
+        and st.state == "COMPLETED"
+    ]
+    return max(began, default=None)
 
 
 def _from_events(uid: str, evs: list[PipelineEvent]) -> UpdateStatus | None:
@@ -107,6 +122,7 @@ def _record(
     stats: HarvestStats,
     *,
     actor: str,
+    over: bool = False,
 ) -> None:
     quarantine = {d.quarantine_name() for d in spec.datasets if d.quarantine}
     writes = {f.name: d.name for d in spec.datasets for f in d.flows}  # a flow's own name -> its table
@@ -153,7 +169,7 @@ def _record(
     g.store.insert("gaia_pipeline_runs", [row])
     stats.runs += 1
     stats.results += _results(g, spec, st.update_id, exp_stats)
-    if st.state == "FAILED":
+    if st.state == "FAILED" and not over:
         target = next((d.target for d in spec.published() if d.target), spec.pipeline_id)
         _incident(
             g,

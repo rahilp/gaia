@@ -3782,7 +3782,11 @@ class AppModel:
         s = self.g.store
         return {
             "targets": s.select("gaia_map_target_columns", {"project_id": project_id}),
-            "mappings": s.select("gaia_mappings", {"project_id": project_id, "is_current": True}),
+            "mappings": [  # nor is a column that another system fills
+                x
+                for x in s.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+                if x["status"] != "superseded"
+            ],
             "joins": [  # one Gaia took back isn't part of the project any more
                 j
                 for j in s.select("gaia_map_joins", {"project_id": project_id, "is_current": True})

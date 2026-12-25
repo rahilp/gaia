@@ -221,10 +221,13 @@ def _match_key(g: Gaia, sub: Project, driving: str, column: str) -> None:
     table = AssetRef.parse(m.table).table
     cur = items.get_current(g.store, "mapping", f"{sub.item_prefix}:{column.lower()}")
     expr = colref(sub.aliases()[m.table], matched.MATCH_ID)
-    if cur is not None and (cur["status"] in APPROVED or cur["transform_expr"] == expr):
-        return
     # the list first: its rows are what the branch starts from
     refs = [*(ref_of(*driving.split("."), c) for c in m.lists[driving].key), f"{m.table}.{matched.MATCH_ID}"]
+    if cur is not None and (
+        cur["status"] in APPROVED
+        or (cur["transform_expr"], items.loads(cur["source_refs_json"], [])) == (expr, refs)
+    ):
+        return
     ev = [
         f"{table} gives every {AssetRef.parse(driving).table} record a match ID",
         "Gaia wrote that table from the approved matching rules",
@@ -360,6 +363,8 @@ def propose_precedence(
             r["_sys"]: int(r["n"] or 0)
             for r in g.engine.sql(f"SELECT _sys, COUNT({col}) AS n FROM ({u}) u GROUP BY _sys")
         }
+        if sum(n > 0 for n in filled.values()) < 2:
+            continue  # only one system keeps it, so there is nothing to choose (D-233)
         if gaps > conflicts:
             strategy = "most_complete"
             sys_order = sorted(order, key=lambda s: -filled.get(s, 0))
@@ -441,6 +446,41 @@ def propose_precedence(
     return out
 
 
+def _filled_elsewhere(g: Gaia, project: Project, branches: list[Project]) -> None:
+    """Nobody is asked where one system keeps a column that another one fills (D-233). A person may still map it."""
+    needed = {c.name.lower() for c in project.model.columns if c.business_key or c.required}
+    rows = [
+        m
+        for b in branches
+        for m in g.store.select("gaia_mappings", {"branch_id": b.item_prefix, "is_current": True})
+    ]
+    by = {b.item_prefix: str(b.branch) for b in branches}
+    fills: dict[str, list[str]] = {}
+    for m in rows:
+        if m["status"] in LIVE and m["transform_expr"]:
+            fills.setdefault(str(m["target_column"]).lower(), []).append(by[str(m["branch_id"])])
+    for m in rows:
+        col = str(m["target_column"]).lower()
+        if (
+            m["status"] in items.WAITING
+            and m["transform_type"] == "unmapped"
+            and col in fills
+            and col not in needed
+        ):
+            items.set_status(
+                g.store,
+                "mapping",
+                m,
+                Status.SUPERSEDED,
+                actor="rule:union",
+                actor_type=ActorType.SERVICE,
+                extra={
+                    "review_note": f"Not in {by[str(m['branch_id'])]}. {' and '.join(fills[col])} fills it."
+                },
+                check=False,
+            )
+
+
 def propose_union(
     g: Gaia, gateway: Gateway, project: Project, systems: dict[str, list[str]], stats: Any, run_id: str | None
 ) -> None:
@@ -454,6 +494,7 @@ def propose_union(
             return
         branches.append((sub, drv))
     rewrite_keys(g, project, branches)
+    _filled_elsewhere(g, project, [b for b, _ in branches])
     for sub, drv in branches:
         shape_rows(g, gateway, sub, drv, reviewer_for(g, drv), stats)
     stats.precedence_proposed += len(
