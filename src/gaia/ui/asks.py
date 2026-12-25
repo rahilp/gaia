@@ -153,6 +153,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The code Gaia writes joins the two tables this way. Nothing is built until the code is approved.",
             "Gaia doesn't use this join. If the new table needs both tables, its code waits for another join.",
         )
+    if t == "mapping" and r.get("transform_type") == "unmapped":
+        return Ask(
+            f"Gaia found nothing that fills {column} in {target}. Should it stay empty?",
+            "If you know where it comes from, use Edit and approve to say so.",
+            "The column is there and stays empty. Code for a column that is required waits until something fills it.",
+            f"{column} has no source, which has the same effect. Gaia looks again when you propose mappings again.",
+        )
     if t == "mapping":
         return Ask(
             f"Is this where {column} in {target} should come from?",

@@ -809,6 +809,8 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
 def _how(x: dict[str, Any], main: str) -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
     refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
+    if t == "unmapped" and x.get("status") in ("approved", "published"):
+        return "Stays empty"
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
     if t == "constant" and expr:
@@ -901,22 +903,29 @@ def _target_row(
         )
         act = st.container(
             horizontal=True,
-            width=178,
+            width=200,
             horizontal_alignment="right",
             key=f"small_{key}_{mid or t['target_column']}",
         )
         if not mid:
             return
-        may = waiting and x.get("transform_type") != "unmapped" and not m.read_only()
+        # nothing fills it: agreed for a column that may be blank, and a question for one that may not
+        blank = x.get("transform_type") == "unmapped"
+        needed = t.get("required") or t.get("is_business_key")
+        may = waiting and not (blank and needed) and not m.read_only()
         may = may and m.review.may(m.actor, x, "mapping", "approve")
         if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)
         if (
             may
-            and act.button("Approve", key=f"{key}_ok_{mid}")
+            and act.button("Leave it empty" if blank else "Approve", key=f"{key}_ok_{mid}")
             and ui._guard(m.approve, "mapping", mid) is not None
         ):
-            ui._remember(key, f"{t['target_column']} approved.", [("mapping", mid, int(x["version"]))])
+            ui._remember(
+                key,
+                f"{t['target_column']} {'stays empty' if blank else 'approved'}.",
+                [("mapping", mid, int(x["version"]))],
+            )
             _again("mapping")
 
 
