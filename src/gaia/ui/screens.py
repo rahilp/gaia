@@ -6137,6 +6137,7 @@ def _page(m: AppModel) -> None:
     snapshot.ahead(m.g.store, title, m.actor.name, usual=lambda: first_reads.screen(title, m.installed()))
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
+    st.session_state["_page_drawn"] = page.url_path  # so a page knows when someone has just come to it
     _close_popover()
 
 

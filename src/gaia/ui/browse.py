@@ -105,8 +105,7 @@ def tables() -> None:
         lens_banner(m, 0, 0, "", "asset")
     if want:
         ss["asset_pick"] = want
-    if ss.get("asset_pick") not in assets:
-        ss["asset_pick"] = assets[0]
+    _back_and_forth(assets)
     aid = str(ss["asset_pick"])
     ui._crumb(ui._short(aid))
     names, scores = m.table_names(), m.table_scores()
@@ -115,6 +114,24 @@ def tables() -> None:
         _table_list(assets, aid, names, scores)
     with right:
         _one_table(m, aid, names.get(aid, ""), scores.get(aid))
+
+
+def _back_and_forth(assets: list[str]) -> None:
+    """The browser's Back goes to the table someone looked at before, not to the page before Tables (D-263). The
+    address names the table from the second one on: naming the first would add a step Back can't get past."""
+    ss = st.session_state
+    said, now = st.query_params.get("table"), ss.get("asset_pick")
+    chosen = now in assets and now != ss.get("_table_drawn")  # in the list or the search, just now
+    if ss.get("_page_drawn") != "asset":
+        if said in assets and not chosen:
+            now = said
+        ss["_table_first"], ss["_table_url"] = None if said else (now if now in assets else assets[0]), said
+    elif said != ss["_table_url"] and not chosen:  # Back or Forward
+        now, ss["_table_url"] = said or ss["_table_first"], said
+    ss["asset_pick"] = now = now if now in assets else assets[0]
+    if now != (said or ss["_table_first"] or now):
+        st.query_params["table"] = ss["_table_url"] = now
+    ss["_table_drawn"] = now
 
 
 def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]) -> None:

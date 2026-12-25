@@ -317,4 +317,5 @@ counts the code lists of the project's own tables, since they wait on the same p
 - Match records says when a chosen ID column isn't unique, because rows with the same ID count as one record.
 - The release checklist lists sources nobody confirmed yet. It informs and doesn't block, as before.
 - A decided pipeline check can be opened and changed from the list of checks.
+- On Tables, the browser's Back goes to the table someone looked at before.
 - Leaving a settings page with unsaved changes says that they weren't kept.
