@@ -53,6 +53,8 @@ UNDOABLE = {
 TAKEN_BACK = {
     "kpi_candidate"
 }  # its choice of a version is undone as a whole (``decide.choose_again``, D-258)
+# Taking one back right after its approval retires it: the publisher removes what the catalog already has (D-265)
+RETIRED_TO_UNDO = {"table_key", "ref_table"}
 UNDO_MINUTES = 60
 # Approving one of these without changing it only sets its status, so many can go in one statement (D-227).
 TOGETHER = {"column_meaning", "table_meaning", "table_description", "dq_rule", "mapping"}

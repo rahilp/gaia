@@ -832,6 +832,7 @@ WRITE_ACTIONS = frozenset(
         "undo_decisions",
         "change_item",
         "retire_item",
+        "take_back",
         "reopen_item",
         "send_to_owner",
         "ask",
@@ -2975,6 +2976,19 @@ class AppModel:
         if last is not None:
             self._withdraw(*last)
         return {"undone": undone, "kept": kept}
+
+    def take_back(self, decided: list[tuple[str, str, int]]) -> list[Row]:
+        """Retire what this person approved a moment ago and that can't wait again as a draft (D-265)."""
+        rows = []
+        for item_type, item_id, version in decided:
+            row = self.review.get(item_type, item_id)
+            if (
+                int(row["version"]) not in (version, version + 1)
+                or str(row.get("reviewer")) != self.actor.name
+            ):
+                raise ValueError("This has changed since, so it can't be undone here. Open it to change it.")
+            rows.append(self.retire_item(item_type, item_id, "Taken back right after it was approved"))
+        return rows
 
     def approved_by_gaia(self, days: int = 7) -> list[tuple[str, str, int]]:
         """Column meanings Gaia approved without a person in the last ``days`` that still stand, as

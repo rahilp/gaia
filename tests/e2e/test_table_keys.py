@@ -171,3 +171,23 @@ def test_settings_roles_and_bulk(core) -> None:
     g.cfg.keys.write_to_catalog = False
     assert _approve(g, pk_id(LOC))["status"] == "approved"
     assert g.collector.primary_key(AssetRef.parse(LOC)) == []
+
+
+def test_a_key_just_approved_can_be_taken_back(core) -> None:
+    """D-265: there was no Undo, only a hint to look for it on another page and retire it there."""
+    from gaia.ui.model import AppModel
+
+    g = core
+    m = AppModel(g, ENGINEER)
+    before = int(_key(g, pk_id(LOC))["version"])
+    m.approve("table_key", pk_id(LOC))
+    job_publish(g)
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == ["LOC_NO"]
+    with pytest.raises(ValueError, match="changed since"):
+        AppModel(g, Actor(name="other@x.example", groups=ENGINEER.groups)).take_back(
+            [("table_key", pk_id(LOC), before)]
+        )
+    m.take_back([("table_key", pk_id(LOC), before)])
+    assert _key(g, pk_id(LOC))["status"] == "retired"
+    assert g.collector.primary_key(AssetRef.parse(LOC)) == []
+    assert m.reopen_item("table_key", pk_id(LOC))["status"] in ("proposed", "needs_owner")

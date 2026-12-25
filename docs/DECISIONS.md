@@ -348,3 +348,5 @@ sent, and names where an admin gives the role. Gaia doesn't let a person in beca
 an admin decides who gets in. A question that was passed on stays where it was, and its row says whom you asked, or what
 they answered.
 When the last decision on a step opens the next step, that step says what was just decided, with its Undo.
+A table key or code list that was just approved can be taken back in one click: Gaia retires it and removes it from the
+catalog. It can be reopened on its own page.

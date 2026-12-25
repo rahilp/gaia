@@ -3786,26 +3786,41 @@ def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> 
 
 def _undo_strip(m: AppModel, key: str) -> None:
     """What was just decided here, with Undo. It stays until the next decision, or until it's undone."""
-    from gaia.services.review import TAKEN_BACK, UNDOABLE
+    from gaia.services.review import RETIRED_TO_UNDO, TAKEN_BACK, UNDOABLE
 
     last = st.session_state.get(f"{key}_undo")
     if not last:
         return
     decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE | TAKEN_BACK]
+    retired = [d for d in last["decided"] if not decided and d[0] in RETIRED_TO_UNDO]
     with st.container(
         key=f"okstrip_{key}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
     ):
         st.markdown(
-            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{html.escape(last["text"])}',
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{html.escape(last["text"])}'
+            + (  # one text, which wraps in a narrow panel
+                ' <span class="gaia-meta">To take it back, open it from the table and retire it.</span>'
+                if last["decided"] and not decided and not retired
+                else ""
+            ),
             unsafe_allow_html=True,
             width="stretch",
         )
-        if last["decided"] and not decided:
-            st.markdown(
-                '<span class="gaia-meta">To take it back, open it from the table and retire it.</span>',
-                unsafe_allow_html=True,
-                width="content",
+        if (
+            retired
+            and st.button("Take it back", key=f"{key}_back_go", type="tertiary")
+            and _guard(m.take_back, retired) is not None
+        ):
+            _run().clear()
+            _remember(
+                key,
+                "Taken back. If the catalog has it already, Gaia removes it there within minutes.",
+                [],
             )
+            st.session_state[f"{key}_undo"]["open"] = retired[0][:2]
+            st.rerun()
+        if last.get("open") and st.button("Open it", key=f"{key}_open_go", type="tertiary"):
+            _open_item(*last["open"])
         if decided and st.button("Undo", key=f"{key}_undo_go", type="tertiary"):
             res = _guard(m.undo_decisions, decided)
             if res is not None:
