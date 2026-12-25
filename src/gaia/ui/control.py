@@ -1515,7 +1515,11 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     rows = _tables(d)
     text(
         "Gaia never does this on its own. Tables that keep history lose anything the sources no longer hold, so "
-        "they also need the business owner's approval, from a second person."
+        + (
+            "accept that first, with the button that shows when you pick one."
+            if m.alone()
+            else "they also need the business owner's approval, from a second person."
+        )
     )
     locked = {str(r["dataset"]) for r in rows if not r.get("resettable")}
     pick = st.multiselect(
@@ -1566,7 +1570,7 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
         except Exception as x:  # its rules explain themselves
             st.error(ui._err(x))
         else:
-            ui._done("Recorded. A second person can run the rebuild now.")
+            ui._done(f"Recorded. {'You' if m.alone() else 'A second person'} can run the rebuild now.")
 
 
 def _runs(runs: list[dict[str, Any]]) -> None:

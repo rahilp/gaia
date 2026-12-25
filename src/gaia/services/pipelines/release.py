@@ -946,8 +946,13 @@ def full_refresh(
         if not others:
             raise ReleaseError(
                 f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
-                "older history. The business owner has to approve that first (a second person); each approval "
-                "is used once."
+                "older history. "
+                + (
+                    "Accept that first"
+                    if both
+                    else "The business owner has to approve that first (a second person)"
+                )
+                + "; each approval is used once."
             )
         approval_ref = str(others[0]["event_id"])
         if str(others[0].get("actor")).lower() == actor.name.lower():
