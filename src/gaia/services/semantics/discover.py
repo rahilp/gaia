@@ -36,10 +36,10 @@ from gaia.services.context import SchemaCache, history
 from gaia.services.mapping.candidates import cosine, dice, tokens
 from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
+from gaia.services.semantics.metricview import GAIA_MARK
 from gaia.services.semantics.sql import SQLCheckError, check_measure, variant_sql
 
 PURPOSE = "kpi_differences"
-GAIA_MARK = "certified in gaia"  # matched case-insensitively: older views say "Certified in GAIA"
 
 
 @dataclass
