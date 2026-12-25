@@ -347,3 +347,4 @@ A question can be sent to anyone, but the app shows nothing to a person without 
 sent, and names where an admin gives the role. Gaia doesn't let a person in because someone asked them something: only
 an admin decides who gets in. A question that was passed on stays where it was, and its row says whom you asked, or what
 they answered.
+When the last decision on a step opens the next step, that step says what was just decided, with its Undo.

@@ -3763,7 +3763,20 @@ def _forget_undo() -> None:
 def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     """The decision just made on a list, said on the next draw with an Undo (D-177)."""
     _forget_undo()
-    st.session_state[f"{key}_undo"] = {"text": text, "decided": decided}
+    st.session_state[f"{key}_undo"] = {
+        "text": text,
+        "decided": decided,
+        "at": st.session_state.get("_step_at"),
+    }
+
+
+def _said_on_the_step_before(m: AppModel, module: str, idx: int) -> None:
+    """The last decision on a step makes the page open the next one, which said nothing about it and had no Undo
+    (D-265). ``idx``: the step that is open now."""
+    for k, v in list(st.session_state.items()):
+        at = v.get("at") if str(k).endswith("_undo") and isinstance(v, dict) else None
+        if at and at[0] == module and at[1] != idx:
+            _undo_strip(m, str(k).removesuffix("_undo"))
 
 
 def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> None:
@@ -4208,6 +4221,9 @@ def _wizard(
                         f"Go to step {i + 1}: {s.title}", key=f"{key}_go_{s.key}", on_click=go, args=(i,)
                     )
     step = steps[idx]
+    st.session_state["_step_at"] = (module, idx)
+    if key not in st.session_state:
+        _said_on_the_step_before(_model(), module, idx)
     _crumb(step.title)
     if idx > 0 and moves:
         (right or st).button("Back", key=f"{key}_back", on_click=go, args=(idx - 1,), type="tertiary")
@@ -6099,6 +6115,7 @@ def _page(m: AppModel) -> None:
         st.error(_err(e))
         return
     _sidebar(m)
+    st.session_state["_step_at"] = None  # set by a page that has steps
     # The default page is served at "/" only, so a read-only user's Audit page gets a landing that
     # forwards to it and keeps /audit routable.
     home = "" if m.read_only() else "Home"

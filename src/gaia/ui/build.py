@@ -1214,7 +1214,8 @@ def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     ss = st.session_state
-    ui._undo_strip(m, "kpi_said")
+    if "wizard_semantics" in ss:  # else the page has moved here by itself, and has said it above
+        ui._undo_strip(m, "kpi_said")
     # A KPI whose change is waiting keeps its certified version here: that one stays in use (D-198).
     live = sorted(
         [
