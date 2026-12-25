@@ -779,6 +779,7 @@ def _scan_table(
 
     open_columns = 0
     n_sensitive = 0
+    joined: set[str] | None = None
     for name, dtype in st.columns.items():
         tags = st.tags.get(name.lower(), {})
         v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
@@ -822,7 +823,14 @@ def _scan_table(
                 policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
             )
         else:
-            c = mask(g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles))
+            if joined is None:
+                joined = _joined_on(g, st.asset_id)
+            links = name.lower() in joined
+            c = mask(
+                g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles, links=links)
+            )
+            if c.params.get("strategy") == "hash" and links:
+                evidence.append("Tables are linked by it, so the same value always becomes the same code")
             draft(c, why, evidence, 0.9 if sure else 0.7)
     stats.sensitive_columns += n_sensitive
     if open_columns and cfg.broad_groups:
@@ -837,6 +845,25 @@ def _scan_table(
             [f"Owner now: {st.owner or 'unknown'}"],
             0.9,
         )
+
+
+def _joined_on(g: Gaia, asset_id: str) -> set[str]:
+    """This table's columns that link it to others, on either side, unless a person turned the link down."""
+    from gaia.domain.keys import columns_of
+    from gaia.services import table_keys as tk
+
+    out: set[str] = set()
+    if not tk.installed(g):
+        return out
+    gone = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
+    for r in g.store.select(tk.TABLE, {"is_current": True}):
+        if r["status"] in gone or r["kind"] == tk.PRIMARY:
+            continue
+        if str(r["asset_id"]).lower() == asset_id.lower():
+            out |= {c.lower() for c in columns_of(r)}
+        if str(r["ref_asset"]).lower() == asset_id.lower():
+            out |= {str(c).lower() for c in items.loads(r.get("ref_columns_json"), []) or []}
+    return out
 
 
 def said_kind(category: str | None) -> str:

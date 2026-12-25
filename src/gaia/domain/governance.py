@@ -186,11 +186,16 @@ def strategies_for(data_type: str) -> list[str]:
     return ["null"]
 
 
-def default_strategy(category: str | None, data_type: str, styles: Mapping[str, str] | None = None) -> str:
-    """How GAIA proposes to mask this kind of data. ``styles``: what the customer chose in settings."""
+def default_strategy(
+    category: str | None, data_type: str, styles: Mapping[str, str] | None = None, *, links: bool = False
+) -> str:
+    """How GAIA proposes to mask this kind of data. ``styles``: what the customer chose in settings.
+    ``links``: a plain ID that tables are joined on. One "[hidden]" for all of them would match every row with
+    every other, so each keeps a code of its own (D-252). An ID that says who someone is stays hidden."""
     allowed = strategies_for(data_type)
     kind = str(category or "")
-    want = (styles or {}).get(kind) or _BY_CATEGORY.get(kind, "redact")
+    usual = "hash" if links and not kind else "redact"
+    want = (styles or {}).get(kind) or _BY_CATEGORY.get(kind, usual)
     return want if want in allowed else ("redact" if "redact" in allowed else "null")
 
 
