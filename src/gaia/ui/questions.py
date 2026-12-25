@@ -19,7 +19,7 @@ import streamlit as st
 from gaia.domain import questions as q
 from gaia.domain.unfamiliar import CHECK, shares_a_word
 from gaia.services.link_meanings import FIRST_GUESS, shown_by
-from gaia.ui import need
+from gaia.ui import asks, need
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -181,8 +181,8 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     if (
         alone and f.cause != q.UNCLEAR
     ):  # what this one asks is said beside it: the box holds several questions
-        asks = "Is this personal data?" if f.cause == q.HIDDEN else f"Does {f.detail} mean “no value” here?"
-        guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(asks)}</b></span>'
+        ask = "Is this personal data?" if f.cause == q.HIDDEN else f"Does {f.detail} mean “no value” here?"
+        guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(ask)}</b></span>'
     if f.cause == q.UNCLEAR:
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
@@ -221,6 +221,7 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     chip = f' <span class="gaia-chip mid">{e(says)}</span>' if says else ""
     if _held(f, r):
         chip += f' <span class="gaia-chip">{e(q.FIRST)}</span>'
+    guess += asks.passed_on(r, m.actor.name)
     return (
         f'<div class="row3 qrow"><div><span class="mono">{e(_label(whole, r))}</span>{chip}</div>'
         f"<div>{guess}</div><div class='txt'>{seen}</div></div>"

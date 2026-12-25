@@ -341,6 +341,20 @@ def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
     return f'<div class="gaia-ask"><b>{e(who)} asks: {e(said)}</b></div>'
 
 
+def passed_on(r: Mapping[str, Any], me: str = "") -> str:
+    """Where a question stands that was passed on: whom the reader asked, or what they were asked or answered."""
+    if asked := asked_by_someone(r, me):
+        return asked
+    if r.get("status") != "needs_owner":
+        return ""
+    note = str(r.get("review_note") or "")
+    last = _STAMPED.match(note[i + 1 :] if (i := note.rfind("\n[")) >= 0 else note)
+    to = re.match(r"To (\S+): ", last["said"]) if last else None
+    if not last or last["who"].lower() != me.lower() or not to:
+        return ""
+    return f'<div class="gaia-meta">You asked {e(to[1])}. You can still answer it yourself.</div>'
+
+
 def yours(r: Mapping[str, Any]) -> str:
     """Said in place of the buttons to the person who wrote it, when someone else has to approve it (D-227)."""
     if r.get("statement_approved_by"):

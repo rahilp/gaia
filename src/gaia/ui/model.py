@@ -958,6 +958,7 @@ READ_ACTIONS = frozenset(
         "sees_values_as",
         "can_pass_on",
         "cannot_decide",
+        "shut_out",
         "asker",
         "closed_schemas",
         "approved_by_gaia",
@@ -7559,6 +7560,16 @@ class AppModel:
             for a in {str(x) for x in assets if x}
             if not self.review.roles_for(actor, a, given=given) & {Role.OWNER, Role.ADMIN}
         )
+
+    def shut_out(self, who: str) -> bool:
+        """Whether Gaia finds no role at all for ``who``: they can't open the app, so they'd never see a question
+        sent to them (D-265). As above, a group whose members Gaia can't read isn't counted."""
+        given = self.g.store.select("gaia_roles")
+        held = {str(r["principal"]) for r in given}
+        held |= {s for d in self.review.domains() for s in d.stewards}
+        me = who.strip().lower()
+        groups = [x for x in held if "@" not in x and me in {n.lower() for n in self._members(x) or []}]
+        return not self.review.roles_for(Actor(name=who.strip(), groups=groups), None, given=given)
 
     # -- Questions about several columns (D-217) ---------------------------------------------------
     def asked(self, rows: list[Row]) -> Any:

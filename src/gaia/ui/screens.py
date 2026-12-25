@@ -2554,8 +2554,15 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
     )
     ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
     # what an admin asks someone, that person may decide; from anyone else it takes a role on the table
-    lacks = m.cannot_decide(str(who), assets) if who and not m.is_admin() else []
-    if lacks:
+    out = bool(who) and m.shut_out(str(who))
+    lacks = m.cannot_decide(str(who), assets) if who and not out and not m.is_admin() else []
+    if out:
+        st.warning(
+            f"Gaia finds no role for {who}. Unless they are in a group that has one, they can't open Gaia to answer. "
+            + ("Give them one first" if m.is_admin() else "An admin gives them one")
+            + " in Settings, under Users and roles. Viewer is enough to read the question and answer it."
+        )
+    elif lacks:
         where = _short(lacks[0]) if len(lacks) == 1 else f"{len(lacks):,} of these tables"
         st.warning(
             f"Gaia finds no role for {who} on {where}. They can write you an answer, and then it comes back to "

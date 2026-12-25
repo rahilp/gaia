@@ -122,6 +122,13 @@ def test_asking_someone_moves_it_to_them_and_says_when_they_could_not_answer(g) 
     assert ops._asking_me([row]) == [] and AppModel(g, new)._asking_me([row]) == [row]
     assert f"{OPS.name} asks: Is this the store number?" in asks.asked_by_someone(row, new.name)
     assert "sent to you" in asks.waits_for(row, AppModel(g, new).is_me)
+    # the row in the question box says where it stands, to both (D-265)
+    assert f"You asked {new.name}. You can still answer" in asks.passed_on(row, OPS.name)
+    assert "Is this the store number?" in asks.passed_on(row, new.name)
+    assert asks.passed_on({**row, "status": "proposed"}, OPS.name) == ""
+    assert (
+        admin.shut_out(new.name) and not admin.shut_out(OPS.groups[0]) and not ops.shut_out(admin.actor.name)
+    )
     lee = AppModel(g, new)
     assert admin.cannot_decide(new.name, [item["asset"]]) == [item["asset"]]
     with pytest.raises(PermissionDenied):  # another owner's asking gives nobody a role

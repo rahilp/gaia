@@ -340,3 +340,10 @@ into the first company's catalog.
 - Landed files keep the one place in settings, because mappings from every catalog may read them.
 - Gaia doesn't create schemas itself. The access script makes and grants the schema in every catalog this can lead to, so an
   admin runs it again after adding a catalog.
+
+### D-265 Asking someone who can't get in (2026-12-25)
+
+A question can be sent to anyone, but the app shows nothing to a person without a role. The form says so before it is
+sent, and names where an admin gives the role. Gaia doesn't let a person in because someone asked them something: only
+an admin decides who gets in. A question that was passed on stays where it was, and its row says whom you asked, or what
+they answered.
