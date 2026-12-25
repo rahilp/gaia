@@ -189,8 +189,15 @@ def _form(m) -> None:  # type: ignore[no-untyped-def]
     st.text(f"kept: {place} / {m.said_place(place, ['acme.ops.trucks'])}")
 
 
-def test_the_form_lets_people_choose_and_names_what_stays_behind(g: Any) -> None:
+def test_the_form_lets_people_choose_and_names_what_stays_behind(
+    g: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    # the names come from whichever app ran before in the same process
+    monkeypatch.setattr(screens, "_option_list", lambda kind, arg="": ["acme.curated", "acme.gold"])
 
     pid = _project(g)
     _built(g, pid, "acme.curated.daily")
@@ -198,15 +205,15 @@ def test_the_form_lets_people_choose_and_names_what_stays_behind(g: Any) -> None
     m.project_id = pid  # type: ignore[attr-defined]
     at = AppTest.from_function(_form, args=(m,)).run(timeout=60)
     assert not at.exception and not at.warning
-    (field,) = [*at.selectbox, *at.text_input]
+    (field,) = at.selectbox
     assert field.value == "acme.curated"
-    (field.set_value if hasattr(field, "set_value") else field.input)("acme.gold")
+    field.set_value("acme.gold")
     for _ in range(3):  # the choice holds on later runs
         at.run(timeout=60)
         assert not at.exception
         assert at.text[0].value == "kept: acme.gold / acme.gold"
         assert "acme.curated.daily" in at.warning[0].value
-    (field,) = [*at.selectbox, *at.text_input]
+    (field,) = at.selectbox
     field.set_value("acme.curated")
     for _ in range(3):
         at.run(timeout=60)
