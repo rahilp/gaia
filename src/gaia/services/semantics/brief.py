@@ -108,6 +108,11 @@ def _failed(x: BaseException) -> str:
 
 
 def _day(v: Any) -> date | None:
+    if isinstance(v, str):  # Databricks' runners return dates and times as ISO text
+        try:
+            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
     if isinstance(v, datetime):
         return v.date()
     return v if isinstance(v, date) else None

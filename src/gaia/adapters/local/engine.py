@@ -207,4 +207,11 @@ class LocalSparkEngine:
         return created
 
     def sql(self, query: str) -> list[Row]:
-        return [r.asDict(recursive=True) for r in self.spark.sql(query).collect()]
+        """Values in the shapes Databricks' runners return: dates and times as ISO text, decimals as floats. Code
+        that only worked with this engine's own passed every test and failed there (D-237)."""
+        from gaia.adapters.databricks.sql import normalize_value
+
+        return [
+            {k: normalize_value(v) for k, v in r.asDict(recursive=True).items()}
+            for r in self.spark.sql(query).collect()
+        ]

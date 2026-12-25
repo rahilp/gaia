@@ -135,6 +135,19 @@ class LocalPublisher:
     def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None:
         self.platform.set_comment(f"{asset.asset_id}.{column}", text, actor=self.principal)
 
+    def set_column_comments(self, asset: AssetRef, texts: dict[str, str]) -> dict[str, Exception]:
+        failed: dict[str, Exception] = {}
+        for c, t in texts.items():
+            try:
+                self.set_column_comment(asset, c, t)
+            except Exception as e:
+                failed[c] = e
+        return failed
+
+    def get_column_comments(self, asset: AssetRef) -> dict[str, str]:
+        found = self.platform.comments_under(asset.asset_id)
+        return {c.lower(): t for c, t in found.items() if t}
+
     def get_column_comment(self, asset: AssetRef, column: str) -> str | None:
         return self.platform.get_comment(f"{asset.asset_id}.{column}")
 

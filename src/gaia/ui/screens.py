@@ -273,6 +273,14 @@ def _table(
     return st.dataframe(df, column_config=cfg, **kw)
 
 
+def _own_rows(rows: list[dict[str, Any]]) -> None:
+    """Rows of the company's own table, under its own column names. ``_table`` is for Gaia's rows: it would hide,
+    rename or reword a column of theirs that has the name of one of Gaia's, such as ``status``."""
+    df = pd.DataFrame(rows).astype(object)
+    df = df.where(df.notna(), "")
+    st.dataframe(df, column_config={str(c): str(c) for c in df.columns}, hide_index=True, width="stretch")
+
+
 WORD_COLUMNS = {"status", "semantic_type", "severity", "rule_type", "pii", "join_type", "transform_type"}
 
 
@@ -821,7 +829,7 @@ def _home_head(
     busy += [titles.get(j, "") for j in started]
     names = list(dict.fromkeys(x for x in busy if x))
     sub = (
-        f'<span class="cc-spin"></span> Running now: {html.escape(", ".join(names[:3]).lower())}.'
+        f'<span class="cc-spin"></span> Running now: {html.escape(", ".join(x[0].lower() + x[1:] for x in names[:3]))}.'
         if names
         else "Your questions show up here once an admin has chosen tables and Gaia has read them."
         if not todo and not c["assets_in_scope"]
@@ -1332,7 +1340,7 @@ def review_queue() -> None:
         from gaia.ui import questions
 
         questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
-        _nothing_waiting(None)
+        _nothing_waiting(m, None)
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
     ss = st.session_state
@@ -2106,7 +2114,7 @@ def _item_details(
             else "**Tried on today's data:** not yet"
         )
         if dr["samples"]:
-            _table(_df(dr["samples"]), hide_index=True)
+            _own_rows(dr["samples"])
     if item_type == "dq_correction":
         from gaia.ui.steps import corrected_home, correction_values
 
@@ -3694,7 +3702,15 @@ def _waiting_rows(
     return rows, in_focus
 
 
-def _nothing_waiting(in_focus: set[str] | None) -> None:
+def _nothing_waiting(m: AppModel, in_focus: set[str] | None) -> None:
+    from gaia.ui import job_status
+
+    if in_focus is None and job_status.state(m, "gaia-core-discover").busy:
+        st.info(
+            "Gaia is reading your tables now. Its drafts and questions show up here as they are ready.",
+            icon=":material/hourglass_top:",
+        )
+        return
     st.success(
         "Nothing in focus is waiting. Show everything to see the rest."
         if in_focus is not None
@@ -3836,7 +3852,7 @@ def _review_list(
         rows = [r for r in rows if keep(r)]
     if not rows:
         _undo_strip(m, key)
-        _nothing_waiting(in_focus)
+        _nothing_waiting(m, in_focus)
         return
     thr = m.g.cfg.review.bulk_approve_min_confidence
     rows, closer = _sure_banner(m, rows, key, in_focus)

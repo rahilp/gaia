@@ -9,8 +9,8 @@ import pytest
 
 from gaia.adapters.databricks.catalog import DatabricksContextCollector
 from gaia.domain import AssetRef
-from gaia.domain.scrub import plain_error, scrub_error
-from gaia.ui import job_status, screens, steps
+from gaia.domain.scrub import error_of_trace, plain_error, scrub_error
+from gaia.ui import asks, job_status, screens, steps
 from gaia.ui.audit_page import humanize
 from gaia.ui.model import _n
 
@@ -150,3 +150,26 @@ def test_the_app_brings_its_own_fonts() -> None:
     assert css.count("@font-face") == 5 and "url(data:font/woff2;base64," in css
     said = css + theme.CSS + theme.config_toml() + "".join(theme.env().values())
     assert "googleapis" not in said and "gstatic" not in said
+
+
+def test_a_failed_reset_says_what_went_wrong_not_sparks_advice() -> None:
+    said = error_of_trace(
+        "Traceback (most recent call last):\n  File reset.py, line 1, in run\nValueError: first\n\n"
+        "The above exception was the direct cause of the following exception:\n\n"
+        "Traceback (most recent call last):\n  File reset.py, line 2, in run\n"
+        "pyspark.errors.exceptions.connect.AnalysisException: [SCHEMA_NOT_FOUND] The schema `a`.`b` cannot be "
+        "found. Verify the spelling and correctness of the schema and catalog.\n"
+        "To tolerate the error on drop use DROP SCHEMA IF EXISTS. SQLSTATE: 42704"
+    )
+    assert said == "The schema `a`.`b` cannot be found."
+    assert error_of_trace("compute went away") == "compute went away"
+
+
+def test_a_column_nothing_fills_is_asked_about_in_those_words():
+    """D-240: "Is this where it should come from?" makes no sense where Gaia found nothing."""
+    from gaia.ui.workbench import _how
+
+    row = {"target_entity": "t", "target_column": "email", "transform_type": "unmapped", "status": "proposed"}
+    said = asks.ask_for("mapping", row)
+    assert said is not None and "Should it stay empty?" in said.question
+    assert _how(row, "") == "No source found yet" and _how({**row, "status": "approved"}, "") == "Stays empty"

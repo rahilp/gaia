@@ -55,7 +55,6 @@ v11:
     precedence:
       customer_name: { strategy: system_of_record, order: [erp, erp2] }
       region: { strategy: system_of_record, order: [erp, erp2] }
-      email: { strategy: most_complete, order: [erp2, erp] }
     target_rows: 1985
     rows_from: { erp: 1500, erp2: 775 }
   # acceptance 10.11 #4: an existing table is imported and loaded with merge

@@ -225,11 +225,16 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
     # without the choices of step 1 nothing can be masked, and "0 to decide" would read as all is well
     if held := unmasked(scan):
         cfg = m.g.cfg.governance
+        checking = any(r["job"] == "gaia-gov-scan" for r in m.running_jobs())
         bar = strip(
             "unprotected",
             f"{held:,} column{'s' if held != 1 else ''} with personal data {'have' if held != 1 else 'has'} no mask. "
             + (
-                "The choices are made now, so check again to get suggestions."
+                (
+                    "Gaia is checking now, and its suggestions come under Review changes."
+                    if checking
+                    else "The choices are made now, so check again to get suggestions."
+                )
                 if cfg.policy_schema and gov["sees_values"]
                 else "Gaia can suggest one after you choose who decides and where mask functions live."
             ),

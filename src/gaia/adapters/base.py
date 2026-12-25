@@ -5,7 +5,7 @@ The contract test suite in ``tests/contract`` runs against every implementation.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -22,6 +22,15 @@ from gaia.domain.pipelines import (
 )
 
 Row = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ById:
+    """A value for ``StateStore.update`` that differs per row: ``values`` by what ``column`` holds. The update's
+    ``where`` must keep to rows whose ``column`` is one of them."""
+
+    column: str
+    values: Mapping[str, Any]
 
 
 @runtime_checkable
@@ -49,7 +58,9 @@ class StateStore(Protocol):
         limit: int | None = None,
     ) -> list[Row]: ...
 
-    def update(self, table: str, values: Row, where: Row) -> int: ...
+    def update(self, table: str, values: Row, where: Row) -> int:
+        """Rows changed, or -1 when the platform can't say. A value may be ``ById``."""
+        ...
 
     def delete(self, table: str, where: Row) -> int: ...
 
@@ -166,6 +177,14 @@ class Publisher(Protocol):
     def set_column_comment(self, asset: AssetRef, column: str, text: str) -> None: ...
 
     def get_column_comment(self, asset: AssetRef, column: str) -> str | None: ...
+
+    def set_column_comments(self, asset: AssetRef, texts: dict[str, str]) -> dict[str, Exception]:
+        """Several columns of one table together; the ones that failed and why."""
+        ...
+
+    def get_column_comments(self, asset: AssetRef) -> dict[str, str]:
+        """Lower-case column name -> its comment, for the columns that have one."""
+        ...
 
     def set_table_comment(self, asset: AssetRef, text: str) -> None: ...
 

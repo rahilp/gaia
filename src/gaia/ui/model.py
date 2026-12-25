@@ -31,7 +31,14 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
-from gaia.domain.scrub import has_code_literals, no_access, plain_error, redact_code_literals, scrub_error
+from gaia.domain.scrub import (
+    error_of_trace,
+    has_code_literals,
+    no_access,
+    plain_error,
+    redact_code_literals,
+    scrub_error,
+)
 from gaia.domain.sensitivity import Verdict
 from gaia.services import access, access_log, items, job_state, module_setup, snapshot
 from gaia.services import settings as settings_svc
@@ -592,6 +599,7 @@ class PublishTrigger:
         self._last = 0.0
         self._lock = threading.Lock()
         self._later: threading.Timer | None = None
+        self._starting = threading.Lock()  # one looks for a waiting run and starts one before the next looks
         self.runs: list[str | None] = []
 
     def __call__(self, item_type: str, row: Row) -> None:
@@ -631,15 +639,18 @@ class PublishTrigger:
                     self._later.start()
                 return
             self._last = time.monotonic()
-        if not self._waiting():
-            self._start(PUBLISH_JOB, item_type, rows[-1])
+        self._start_unless_waiting(item_type, rows[-1])
+
+    def _start_unless_waiting(self, item_type: str, row: Row) -> None:
+        with self._starting:
+            if not self._waiting():
+                self._start(PUBLISH_JOB, item_type, row)
 
     def _catch_up(self, item_type: str, row: Row) -> None:
         with self._lock:
             self._later, self._last = None, time.monotonic()
         try:
-            if not self._waiting():
-                self._start(PUBLISH_JOB, item_type, row)
+            self._start_unless_waiting(item_type, row)
         except Exception as e:  # the next approval or the job's schedule publishes them
             log.warning("couldn't start publishing: %s", scrub_error(e, 200))
 
@@ -650,8 +661,7 @@ class PublishTrigger:
             return
 
         def go() -> None:
-            if not self._waiting():
-                self._start(PUBLISH_JOB, item_type, row)
+            self._start_unless_waiting(item_type, row)
 
         if self.aside:
             snapshot.aside(lambda: self._quietly(go), "gaia-withdraw")
@@ -3782,7 +3792,11 @@ class AppModel:
         s = self.g.store
         return {
             "targets": s.select("gaia_map_target_columns", {"project_id": project_id}),
-            "mappings": s.select("gaia_mappings", {"project_id": project_id, "is_current": True}),
+            "mappings": [  # nor is a column that another system fills
+                x
+                for x in s.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+                if x["status"] != "superseded"
+            ],
             "joins": [  # one Gaia took back isn't part of the project any more
                 j
                 for j in s.select("gaia_map_joins", {"project_id": project_id, "is_current": True})
@@ -4157,6 +4171,22 @@ class AppModel:
                 }
             )
         return out
+
+    def matches_of(self, sources: list[str]) -> tuple[str, str] | None:
+        """What Match records already matched across two or more of these tables, and the table that holds it, when
+        it isn't one of them. Without it, a new table lists the same customer once for each system."""
+        if len(sources) < 2 or not self.g.store.table_exists("gaia_match_sets"):
+            return None
+        from gaia.services.matching import sets
+
+        picked = {a.lower() for a in sources}
+        for row in sets.current(self.g):
+            table = str(row.get("target_object") or "")
+            if not row.get("written_at") or not table or table.lower() in picked:
+                continue
+            if len(picked & {s.asset.lower() for s in sets.plan_of(row).sources}) > 1:
+                return str(row["name"]), table
+        return None
 
     def target_location(self, target: str) -> str:
         """Where the approved code will create the target. Raises ValueError, saying exactly what to set,
@@ -5009,6 +5039,7 @@ class AppModel:
             )
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
+            proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             built = f"{art['published']} built" + (
                 f", {art['approved']} on the way" if art["approved"] else ""
             )
@@ -5022,16 +5053,16 @@ class AppModel:
                 Step(
                     "propose",
                     "Propose mappings",
-                    mp["total"] > 0,
+                    mp["total"] > 0 and not proposing,
                     f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
-                    if mp["total"]
+                    if mp["total"] and not proposing
                     else not_yet("gaia-map-propose"),
                 ),
                 Step(
                     "review",
                     "Review mappings",
-                    mp["total"] > 0 and waiting == 0,
-                    f"{waiting} waiting" if mp["total"] else none_yet("gaia-map-propose"),
+                    mp["total"] > 0 and waiting == 0 and not proposing,
+                    f"{waiting} waiting" if mp["total"] and not proposing else none_yet("gaia-map-propose"),
                 ),
                 Step(
                     "code",
@@ -6074,8 +6105,8 @@ class AppModel:
             if mine and mine[0].get("status") == "failed":
                 error = str(mine[0].get("error") or "").strip()
                 at = error.rfind("DemoRefused: ")
-                detail = error[at + len("DemoRefused: ") :] if at >= 0 else error.splitlines()[-1:]
-                run = {"state": "failed", "detail": detail if isinstance(detail, str) else "".join(detail)}
+                detail = error[at + len("DemoRefused: ") :] if at >= 0 else error_of_trace(error)
+                run = {"state": "failed", "detail": detail}
             run = {**run, "at": asked["event_at"], "by": asked.get("actor")}
         done = {**json.loads(last.get("after_json") or "{}"), "at": last["event_at"]} if last else None
         return {"problems": why, "phrase": reset.PHRASE, "run": run, "last": done}

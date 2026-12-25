@@ -468,7 +468,8 @@ def measure_edge(
     _apply(e, _counts(g, e, e.keys, local_filter, dedupe))
     if composite and not e.join_filter and e.left_join_rows > e.left_rows:
         _add_composite_keys(g, e, SchemaCache(g))
-    ru = _side_unique(g, e, e.keys, 1)
+    # a match table holds every table's keys: this list's own are unique when no row is multiplied
+    ru = not e.fan_out if e.left_sql else _side_unique(g, e, e.keys, 1)
     lu = _side_unique(g, e, e.keys, 0) if e.extra_keys else _unique(g, e.left_asset, e.left_column)
     if ru or dedupe:
         e.cardinality = "one_to_one" if lu else "many_to_one"

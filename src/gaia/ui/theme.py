@@ -252,6 +252,11 @@ CSS = f"""
   [data-testid="stNavSectionHeader"] [data-testid="stIconMaterial"] {{ color: #A7A3BF; opacity: 0; }}
   [data-testid="stNavSectionHeader"]:hover [data-testid="stIconMaterial"] {{ opacity: 1; }}
   [data-testid="stSidebarUserContent"] {{ margin-top: auto; padding: 16px 0 18px; }}
+  /* a laptop's window: the person's name was cut off under its edge */
+  @media (min-width: 769px) and (max-height: 890px) {{
+    [data-testid="stSidebarNavLink"] {{ height: 35px; margin-bottom: 1px; }}
+    [data-testid="stSidebarUserContent"] {{ padding: 8px 0 10px; }}
+  }}
   /* a table's own tools stay on the table: above it they covered the button in the card's head (D-222) */
   [data-testid="stElementToolbar"] {{ top: 2px; right: 4px; }}
   .gaia-why-failed {{ font-size: 13px; line-height: 1.55; padding: 12px 14px; border-radius: 8px; background: #FDECEC;
@@ -276,6 +281,8 @@ CSS = f"""
     text-overflow: ellipsis; text-align: left; }}
   .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]::after {{ display: block; color: #A7A3BF;
     font-size: 12px; line-height: 1.4; }}
+  /* it opens from the dark menu and took its dark background, with dark words on it */
+  [data-testid="stPopoverBody"]:has(.gaia-user) {{ background: #FFFFFF; color: {INK}; }}
   .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
   .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
     font-size: 12px; margin: 4px 4px 0 0; }}

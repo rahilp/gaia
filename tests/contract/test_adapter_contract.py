@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from gaia.adapters.base import ContextCollector, Engine, Publisher, StateStore
+from gaia.adapters.base import ById, ContextCollector, Engine, Publisher, StateStore
 from gaia.domain import AssetRef, Scope
 from gaia.migrations import apply_migrations, current_version
 
@@ -86,6 +86,11 @@ def test_crud_roundtrip(fresh_store: StateStore) -> None:
     assert fresh_store.select("gaia_runs", {"ended_at": None})[0]["run_id"] == "a"
     assert fresh_store.update("gaia_runs", {"status": "failed"}, {"run_id": "a"}) == 1
     assert [r["run_id"] for r in fresh_store.select("gaia_runs", order_by="run_id DESC", limit=1)] == ["b"]
+    each = ById("run_id", {"a": "it's one", "b": None})
+    changed = fresh_store.update("gaia_runs", {"error": each, "status": "x"}, {"run_id": ["a", "b"]})
+    assert changed in (2, -1)
+    rows = fresh_store.select("gaia_runs", order_by="run_id")
+    assert [(r["error"], r["status"]) for r in rows] == [("it's one", "x"), (None, "x")]
     assert fresh_store.delete("gaia_runs", {"run_id": "b"}) == 1
     assert fresh_store.select("gaia_runs", {"run_id": []}) == []
 

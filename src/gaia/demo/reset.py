@@ -456,16 +456,25 @@ def drop_tables(g: Gaia, res: ResetResult, catalog: str, ours: set[str]) -> None
 
 
 def drop_functions(g: Gaia, res: ResetResult, catalog: str) -> None:
-    """The mask and row filter functions GAIA made for tables that are gone now. One whose table stayed is kept:
-    a table whose function is missing can't be read."""
-    gone = set(res.dropped) | {f"{catalog}.{t}" for t in DEMO_TABLES}
+    """The mask and row filter functions GAIA made for tables that are gone now, whichever try at a reset dropped
+    them. One whose table stayed is kept:
+    a table whose function is missing can't be read. A mask that was only drafted has no schema for its function
+    yet, and Databricks refuses DROP FUNCTION IF EXISTS in a schema that isn't there."""
+    stayed = {f"{catalog}.{t}" for t in _objects(g, catalog)}
     runner: Any = g.extras["runner"]
+    schemas = {
+        str(s["schema_name"]).lower()
+        for s in _sql(g, f"SELECT schema_name FROM {quote_name(catalog)}.information_schema.schemata")
+    }
     for r in _all(g, "gaia_gov_controls"):
         name = str((items.loads(r.get("params_json"), {}) or {}).get("function") or "").lower()
         parts = name.split(".")
         if len(parts) != 3 or parts[0] != catalog or not parts[2].startswith(("gaia_mask_", "gaia_filter_")):
             continue
-        if str(r["asset_id"]).lower() in gone:
+        if parts[1] not in schemas:
+            continue
+        table = str(r["asset_id"]).lower()
+        if catalog_of(table) == catalog and table not in stayed:
             runner.execute(f"DROP FUNCTION IF EXISTS {quote_name(*parts)}")
         elif (kept := f"function {name}") not in res.left_alone:
             res.left_alone.append(kept)

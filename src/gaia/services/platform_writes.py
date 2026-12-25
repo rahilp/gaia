@@ -107,6 +107,69 @@ def platform_write(
         log.warning("couldn't record the done %s on %s %s: %s", op, entity_type, entity_id, le)
 
 
+@dataclass(frozen=True)
+class ManyWrites:
+    """One item's part of a platform write that covers several."""
+
+    entity_id: str
+    target: dict[str, Any]
+    before: Any = None
+    intended: Any = None
+
+
+def platform_writes_many(
+    store: StateStore,
+    writes: list[ManyWrites],
+    do: Callable[[], dict[int, BaseException]],
+    *,
+    actor: str,
+    entity_type: str,
+    op: str,
+    done: Callable[[ManyWrites], dict[str, Any]],
+) -> dict[int, BaseException]:
+    """``platform_write`` for several items that are written together (D-236): every item has its own ``attempt``
+    row before anything is written and its own outcome after. ``do`` writes and returns what failed, by position;
+    if it raises, everything failed. Returns the same."""
+    if items.in_transaction():
+        raise PlatformWriteInTransaction(f"platform write {op} on {entity_type}s inside a transaction")
+
+    def rows(outcomes: list[str], afters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return items.audit_rows(
+            store,
+            [
+                dict(
+                    actor=actor,
+                    actor_type=ActorType.SERVICE,
+                    entity_type=entity_type,
+                    entity_id=w.entity_id,
+                    action=PREFIX + op,
+                    outcome=o,
+                    before=w.before,
+                    after=a,
+                )
+                for w, o, a in zip(writes, outcomes, afters, strict=True)
+            ],
+        )
+
+    first = rows(["attempt"] * len(writes), [{"target": w.target, "intended": w.intended} for w in writes])
+    store.insert("gaia_audit_log", first)  # fail closed
+    try:
+        failed = do()
+    except Exception as e:
+        failed = dict.fromkeys(range(len(writes)), e)
+    afters = [
+        {"attempt": first[i]["event_id"], "target": w.target}
+        | ({"error": scrub_error(failed[i], 500)} if i in failed else done(w))
+        for i, w in enumerate(writes)
+    ]
+    try:
+        ends = rows(["failed" if i in failed else "done" for i in range(len(writes))], afters)
+        store.insert("gaia_audit_log", ends)
+    except Exception as le:  # the writes landed; verify reports the attempts as unconfirmed
+        log.warning("couldn't record the %s of %s %ss: %s", op, len(writes), entity_type, le)
+    return failed
+
+
 def gaia_principals(g: Gaia) -> set[str]:
     """Identities GAIA writes to the platform as: the trusted list, plus the publisher's own principal."""
     from gaia.services.platform_audit import known_principals

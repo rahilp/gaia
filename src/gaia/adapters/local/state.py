@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import ById, Row
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -223,12 +223,18 @@ class SQLiteStateStore:
 
     def update(self, table: str, values: Row, where: Row) -> int:
         _ident(table)
-        sets = ", ".join(f"{_ident(c)} = ?" for c in values)
+        sets, given = [], []
+        for c, v in values.items():
+            if isinstance(v, ById):
+                whens = " ".join("WHEN ? THEN ?" for _ in v.values)
+                sets.append(f"{_ident(c)} = CASE {_ident(v.column)} {whens} END")
+                given += [_to_db(x) for pair in v.values.items() for x in pair]
+            else:
+                sets.append(f"{_ident(c)} = ?")
+                given.append(_to_db(v))
         clause, params = self._where(where)
         with self._lock:
-            cur = self._conn.execute(
-                f"UPDATE {table} SET {sets}{clause}", [_to_db(v) for v in values.values()] + params
-            )
+            cur = self._conn.execute(f"UPDATE {table} SET {', '.join(sets)}{clause}", given + params)
             return cur.rowcount
 
     def delete(self, table: str, where: Row) -> int:
