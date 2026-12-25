@@ -468,8 +468,13 @@ def test_a_job_it_cannot_tell_apart_stops_the_reset(demo: Demo) -> None:
 def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
     ran: list[str] = []
     rows = [
+        ("main.sales.orders", "gaia_demo.policies.gaia_mask_orders_6"),  # the demo can't tell if it's in use
         ("gaia_demo.crm.mbr_mstr", "gaia_demo.policies.gaia_mask_mbr_1"),
         ("gaia_demo.curated.already_there", "gaia_demo.policies.gaia_mask_there_2"),
+        (
+            "gaia_demo.curated.went_last_time",
+            "gaia_demo.policies.gaia_mask_went_5",
+        ),  # an earlier try dropped it
         ("gaia_demo.crm.mbr_mstr", "gaia_demo.policies.someones_mask"),
         ("gaia_demo.crm.mbr_mstr", "main.policies.gaia_mask_mbr_3"),
         ("gaia_demo.crm.mbr_mstr", "gaia_demo.governance.gaia_mask_mbr_4"),  # drafted: no such schema yet
@@ -480,6 +485,11 @@ def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
             raise RuntimeError("[SCHEMA_NOT_FOUND] The schema `gaia_demo`.`governance` cannot be found.")
         ran.append(sql)
 
+    def query(sql: str) -> list[dict[str, str]]:
+        if "schemata" in sql:
+            return [{"schema_name": "policies"}]
+        return [{"table_schema": "curated", "table_name": "already_there", "table_type": "MANAGED"}]
+
     g = SimpleNamespace(
         store=SimpleNamespace(
             table_exists=lambda t: True,
@@ -488,13 +498,19 @@ def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
             ],
         ),
         extras={
-            "runner": SimpleNamespace(execute=execute, query=lambda sql: [{"schema_name": "policies"}]),
+            "runner": SimpleNamespace(execute=execute, query=query),
         },
     )
     res = reset.ResetResult()
     reset.drop_functions(g, res, "gaia_demo")  # type: ignore[arg-type]
-    assert ran == ["DROP FUNCTION IF EXISTS `gaia_demo`.`policies`.`gaia_mask_mbr_1`"]
-    assert res.left_alone == ["function gaia_demo.policies.gaia_mask_there_2"]
+    assert ran == [
+        "DROP FUNCTION IF EXISTS `gaia_demo`.`policies`.`gaia_mask_mbr_1`",
+        "DROP FUNCTION IF EXISTS `gaia_demo`.`policies`.`gaia_mask_went_5`",
+    ]
+    assert res.left_alone == [
+        "function gaia_demo.policies.gaia_mask_orders_6",
+        "function gaia_demo.policies.gaia_mask_there_2",
+    ]
 
 
 # ---- stopping halfway ------------------------------------------------------------------------------

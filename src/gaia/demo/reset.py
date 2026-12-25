@@ -456,10 +456,11 @@ def drop_tables(g: Gaia, res: ResetResult, catalog: str, ours: set[str]) -> None
 
 
 def drop_functions(g: Gaia, res: ResetResult, catalog: str) -> None:
-    """The mask and row filter functions GAIA made for tables that are gone now. One whose table stayed is kept:
+    """The mask and row filter functions GAIA made for tables that are gone now, whichever try at a reset dropped
+    them. One whose table stayed is kept:
     a table whose function is missing can't be read. A mask that was only drafted has no schema for its function
     yet, and Databricks refuses DROP FUNCTION IF EXISTS in a schema that isn't there."""
-    gone = set(res.dropped) | {f"{catalog}.{t}" for t in DEMO_TABLES}
+    stayed = {f"{catalog}.{t}" for t in _objects(g, catalog)}
     runner: Any = g.extras["runner"]
     schemas = {
         str(s["schema_name"]).lower()
@@ -472,7 +473,8 @@ def drop_functions(g: Gaia, res: ResetResult, catalog: str) -> None:
             continue
         if parts[1] not in schemas:
             continue
-        if str(r["asset_id"]).lower() in gone:
+        table = str(r["asset_id"]).lower()
+        if catalog_of(table) == catalog and table not in stayed:
             runner.execute(f"DROP FUNCTION IF EXISTS {quote_name(*parts)}")
         elif (kept := f"function {name}") not in res.left_alone:
             res.left_alone.append(kept)
