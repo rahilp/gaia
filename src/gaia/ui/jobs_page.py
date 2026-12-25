@@ -8,7 +8,7 @@ from typing import Any
 
 import streamlit as st
 
-from gaia.services.job_state import FAILED, QUEUED, RUNNING, STOPPED, JobState, when
+from gaia.services.job_state import FAILED, QUEUED, RUNNING, STOPPED, JobState, ended_ids, when
 from gaia.ui import desk, job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import _recent, panel_head
@@ -65,7 +65,10 @@ def _now(m: AppModel) -> None:
 
     runs, recorded = m.active_jobs(), {str(r.get("platform_run_id") or ""): r for r in m.running_runs()}
     rows: list[tuple[JobState, str, dict[str, Any] | None]] = []
+    over = ended_ids(m.recent_runs())  # finished, though the platform still lists it
     for r in runs or []:
+        if str(r["run_id"]) in over:
+            continue
         p = r.get("params") or {}
         s = JobState(
             str(r["job"]),

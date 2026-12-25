@@ -13,6 +13,7 @@ from gaia.services.intent.catalog import norm
 LIMIT = 8
 KINDS = ("table", "column", "kpi", "candidate", "rule", "filter", "term")
 LIVE = ("proposed", "needs_owner", "approved", "published", "drifted")
+SET_ASIDE = {"rejected": "Rejected", "retired": "Retired"}  # a business rule can be brought back
 
 
 @dataclass(frozen=True)
@@ -76,10 +77,10 @@ def build(store: Any) -> list[Hit]:
         src = str(r.get("asset_id") or "").split(".", 1)[-1]
         out.append(_hit("candidate", r["candidate_id"], r["kpi_name"], src, [], r.get("diff_summary")))
     for r in rows("gaia_business_rules", {"is_current": True}):
-        if r.get("status") in LIVE and r.get("name"):
-            out.append(
-                _hit("rule", r["rule_id"], r["name"], str(r.get("asset_id") or ""), [], r.get("statement"))
-            )
+        aside = SET_ASIDE.get(str(r.get("status")), "")
+        if (aside or r.get("status") in LIVE) and r.get("name"):
+            sub = " · ".join(x for x in (aside, str(r.get("asset_id") or "")) if x)
+            out.append(_hit("rule", r["rule_id"], r["name"], sub, [], r.get("statement")))
     projects = {str(p["project_id"]): str(p.get("name") or "") for p in rows("gaia_map_projects", {})}
     for r in rows("gaia_map_filters", {"is_current": True}):
         if r.get("status") in LIVE:

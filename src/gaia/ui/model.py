@@ -299,6 +299,12 @@ def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
     return picks, other
 
 
+def plain_scope(patterns: Iterable[str]) -> set[str]:
+    """The patterns in one spelling, to compare two lists: `cat.*.*` and `cat.*` take in the same tables."""
+    picks, other = scope_picks([str(p) for p in patterns])
+    return {p.lower() for p in (*picks, *other)}
+
+
 def tables_in(tree: dict[str, dict[str, list[str]]], include: list[str], exclude: list[str]) -> int:
     """How many listed tables a scope takes in."""
     from gaia.domain.assets import Scope
@@ -1014,6 +1020,7 @@ READ_ACTIONS = frozenset(
         "can_finish_setup",
         "get_started",
         "scope_catalog",
+        "built_tables",
         "schedules",
         "secret_scope",
         "updates",
@@ -6533,9 +6540,17 @@ class AppModel:
         """Every table the app can see, as catalog -> schema -> tables, for the Scope picker."""
         self._admin("scope_catalog")
         from gaia.domain.assets import Scope
+        from gaia.services.made_tables import made_tables
 
+        made = made_tables(
+            self.g
+        )  # a pipeline's own copies aren't offered, and built tables come in by themselves
         try:
-            assets = self.g.collector.list_assets(Scope(include=["*"]))
+            assets = [
+                a
+                for a in self.g.collector.list_assets(Scope(include=["*"]))
+                if a.asset_id.lower() not in made.own
+            ]
         except Exception as e:
             return {"tree": {}, "readable": False, "error": scrub_error(str(e))[:300]}
         tree: dict[str, dict[str, list[str]]] = {}
@@ -6546,21 +6561,34 @@ class AppModel:
                 ts.sort()
         return {"tree": {c: dict(sorted(v.items())) for c, v in sorted(tree.items())}, "readable": True}
 
+    def built_tables(self) -> list[str]:
+        """The tables Gaia built for people, lower case: they are in without a pattern that names them."""
+        self._admin("built_tables")
+        from gaia.services.made_tables import made_tables
+
+        return sorted(made_tables(self.g).built)
+
     def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
-        """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""
+        """What a scope change would do: tables coming in, tables dropping out, schemas needing grants.
+
+        Compared with the tables Gaia works on now, and by the same rules as the job that finds tables.
+        ``anyway``: those coming in that the saved scope takes in too, because they are new since the last run."""
         self._admin("scope_preview")
         from gaia.domain.assets import Scope
+        from gaia.services.made_tables import made_tables
 
-        new = Scope(include=include, exclude=exclude)
-        known = [str(r["asset_id"]) for r in self.g.store.select("gaia_assets")]
-        now_in = {a for a in known if self.g.cfg.scope.matches(a)}
+        new, made = Scope(include=include, exclude=exclude), made_tables(self.g)
+        rows = self.g.store.select("gaia_assets")
+        known = [str(r["asset_id"]) for r in rows]
+        now_in = {str(r["asset_id"]) for r in rows if r.get("in_scope")}
         try:
-            listed = {a.asset_id for a in self.g.collector.list_assets(new)}
+            listed = {a.asset_id for a in made.list(self.g, new)}
             readable = True
         except Exception:  # the app can't see the new catalog or schema yet
-            listed, readable = {a for a in known if new.matches(a)}, False
-        added = sorted(listed - now_in)
-        dropped = sorted(a for a in now_in if not new.matches(a))
+            listed, readable = {a for a in known if made.takes_in(new, a)}, False
+        have = {a.lower() for a in now_in}
+        added = sorted(a for a in listed if a.lower() not in have)
+        dropped = sorted(a for a in now_in if not made.takes_in(new, a))
         seen = {".".join(a.split(".")[:2]) for a in known}
         new_schemas = sorted(
             {
@@ -6578,6 +6606,7 @@ class AppModel:
         )
         return {
             "added": added,
+            "anyway": [a for a in added if made.takes_in(self.g.cfg.scope, a)],
             "dropped": dropped,
             "readable": readable,
             "needs_grants": new_schemas
@@ -6586,8 +6615,14 @@ class AppModel:
         }
 
     def save_scope(self, include: list[str], exclude: list[str], note: str = "") -> dict[str, Any]:
-        """Save the scope; schemas Gaia can't read yet are flagged "waiting for grants"."""
+        """Save the scope; schemas Gaia can't read yet are flagged "waiting for grants". The same choice in other
+        words saves nothing, and a pattern that stays keeps its spelling."""
         preview = self.scope_preview(include, exclude)
+        old = self.g.cfg.scope
+        if plain_scope(include) == plain_scope(old.include) and set(exclude) == set(old.exclude):
+            return preview
+        spelled = {next(iter(plain_scope([p]))): p for p in old.include}
+        include = [spelled.get(next(iter(plain_scope([p]))), p) for p in include]
         self.save_settings("scope", {"include": include, "exclude": exclude}, note)
         waiting = sorted(set(settings_svc.waiting_for_grants(self.g.store)) | set(preview["needs_grants"]))
         settings_svc.set_waiting(self.g.store, waiting, self.actor.name)
@@ -7726,6 +7761,9 @@ class AppModel:
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["term", "definition", "synonyms", "owner"])
+        if not owner.strip():  # whoever adds a term answers for it, and a change keeps the owner it has
+            was = self.g.store.select("gaia_glossary_terms", {"term": term.strip()})
+            owner = str((was[0].get("owner") if was else "") or self.actor.name)
         w.writerow([term.strip(), definition.strip(), synonyms.strip(), owner.strip()])
         return self.import_glossary(buf.getvalue())
 
@@ -8092,10 +8130,20 @@ class AppModel:
             for x in out
             if any(r["role"] == Role.ADMIN.value and everywhere(r["scope"]) for r in x["roles"])
         ]
-        admins: set[str] = set()
-        for x in full:
-            admins |= set(x["members"] or [x["name"]]) if x["group"] else {x["name"]}
-        return {"people": out, "admins": sorted(admins, key=str.lower)}
+        admins = {p for x in full for p in ((x["members"] or []) if x["group"] else [x["name"]])}
+        admins |= {  # the group Gaia can't look into, seen from the person who is in it
+            x["name"]
+            for x in out
+            if not x["group"]
+            and any(
+                v["role"] == Role.ADMIN.value and v["from"] in {f["name"] for f in full} for v in x["via"]
+            )
+        }
+        return {
+            "people": out,
+            "admins": sorted(admins, key=str.lower),
+            "admin_groups": [x["name"] for x in full if x["group"] and not x["members"]],
+        }
 
     def _members(self, group: str) -> list[str] | None:
         """Who is in a Databricks group, asked at most every five minutes. None: Gaia can't see it here."""

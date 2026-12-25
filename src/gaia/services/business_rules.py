@@ -148,12 +148,13 @@ def pending_half(row: Row) -> str | None:
 
 
 def _statement_acting_for(store: StateStore, row: Row) -> str | None:
-    """Whom this version's statement half was given for (on-behalf), from its latest audit row."""
+    """Whom the standing statement approval was given for (on-behalf), from its latest audit row. An edit of only
+    the SQL keeps the approval in a new version, so the version isn't compared."""
+    if not row.get("statement_approved_by"):
+        return None
     best: Row | None = None
     for r in store.select("gaia_audit_log", {"entity_type": "business_rule", "entity_id": row["rule_id"]}):
         if r.get("approval_kind") != "rule_statement":
-            continue
-        if str((items.loads(r.get("after_json"), {}) or {}).get("version")) != str(row["version"]):
             continue
         if best is None or str(r.get("event_at")) > str(best.get("event_at")):
             best = r
@@ -180,7 +181,7 @@ def approve_half(
     half = pending_half(row)
     if half is None:
         raise ValueError("both halves of this rule are already approved")
-    if Role.ADMIN not in roles and (Role.OWNER if half == "statement" else Role.ENGINEER) not in roles:
+    if not _gives(half, roles):
         who = "the business owner (or a steward)" if half == "statement" else "an engineer"
         raise access.deny(
             store,
@@ -218,6 +219,63 @@ def approve_half(
     return items.set_status(
         store, "business_rule", row, Status.PROPOSED, actor=actor, extra=extra, check=False, approval=approval
     )
+
+
+def _gives(half: str | None, roles: set[Role]) -> bool:
+    return bool(roles & {Role.ADMIN, Role.OWNER if half == "statement" else Role.ENGINEER})
+
+
+def edit_waiting(
+    store: StateStore,
+    row: Row,
+    edits: Row,
+    actor: Actor,
+    roles: set[Role],
+    note: str | None,
+    *,
+    on_behalf: OnBehalf | None = None,
+    alone: bool = False,
+) -> Row:
+    """Edit a rule that still waits, and approve what the person was asked to approve, as they changed it. New
+    words need the statement's approval again; a change to only the SQL keeps the one it has."""
+    from gaia.services import separation
+
+    edits = {k: v for k, v in edits.items() if v != row.get(k)}
+    if not edits:
+        raise ValueError("Nothing changed.")
+    half = pending_half(row)
+    if not _gives(half, roles):  # refuses, and records it
+        return approve_half(store, row, actor, roles, note, on_behalf=on_behalf, alone=alone)
+    new = {**row, **edits}
+    if problems := _model(new).problems():
+        raise ValueError("; ".join(problems))
+    if half == "sql" and set(edits) == {"expression_sql"}:
+        separation.second_person(  # before anything is saved; approve_half records the exception
+            store,
+            actor,
+            {row.get("statement_approved_by"), _statement_acting_for(store, row)},
+            action="approve_rule_sql_same_person",
+            entity_type="business_rule",
+            entity_id=str(row.get("rule_id") or ""),
+            what="this business rule (its statement)",
+            alone=alone,
+        )
+    else:
+        new.update(_fresh_review(store, row.get("owner"), row.get("asset_id")))
+    new.update(
+        proposed_by=f"user:{actor.name}",
+        proposed_at=items.now(),
+        review_note=note,
+        evidence_json=items.dumps(
+            [*items.loads(row.get("evidence_json"), []), f"edited by {actor.name}", *_diff(row, edits)]
+        ),
+    )
+    row = items.add_version(
+        store, "business_rule", row, new, actor=actor.name, actor_type=ActorType.USER, action="change"
+    )
+    if not _gives(pending_half(row), roles):  # an engineer changed the words: the business owner goes first
+        return row
+    return approve_half(store, row, actor, roles, note, on_behalf=on_behalf, alone=alone)
 
 
 def change_rule(store: StateStore, rule_id: str, edits: Row, actor: str, note: str | None = None) -> Row:
