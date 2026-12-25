@@ -9,8 +9,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 
+from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
@@ -461,6 +463,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
     unanswered = False
+    problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-249)
     if asks_if_personal(t, r):
         pii = personal_answer(r, f"{key}_pii_{t}_{iid}_{r['version']}")
         unanswered = pii is None
@@ -485,7 +488,8 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=unanswered or (text is not None and not text.strip()),
+            disabled=unanswered or bool(problem) or (text is not None and not text.strip()),
+            help=problem,
         ) and ui._guard(m.approve, t, iid, edits=edits or None):
             said = "Approved with your changes" if changed else "Approved"
             _decided(
@@ -966,6 +970,13 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
                 f'<div class="panel-title">{n:,} change{"" if n == 1 else "s"} to review</div>',
                 unsafe_allow_html=True,
             )
+            if (
+                n > 1
+                and not m.read_only()
+                and m.can_approve_access()
+                and st.button("Approve several", key=f"{key}_several")
+            ):
+                _several(m, key)
         for i, r in enumerate(rows[:shown]):
             c = float(r.get("confidence") or 0)
             cls = ui._conf_word(c)[1]
@@ -983,6 +994,61 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
         if said:
             _said(said, key)
         _access_change(m, ids[at], key, at)
+
+
+@st.dialog("Approve several changes", width="large")
+def _several(m: AppModel, key: str) -> None:
+    rows = m.controls_to_approve()
+    if not rows:
+        st.markdown("Gaia is still checking these against the tables. Try again in a few minutes.")
+        return
+    st.markdown(
+        "Tick the ones to approve, or the box at the top for all of them. Nobody's data is changed or removed: "
+        "this decides who sees the real values."
+    )
+    picked = st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Change": r["title"],
+                    "Table": r["asset"],
+                    **{str(x["who"]): str(x["value"]) for x in r["sees"]},
+                }
+                for r in rows
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+        height=min(460, 38 + 35 * len(rows)),
+        on_select="rerun",
+        selection_mode="multi-row",
+        key=f"{key}_pickmany",
+    )
+    st.markdown(
+        '<div class="gaia-meta">Example values, not your data. Time travel, clones and Delta Sharing stop working '
+        "on a table that gets a mask.</div>",
+        unsafe_allow_html=True,
+    )
+    ids = [rows[i]["id"] for i in picked["selection"]["rows"] if i < len(rows)]
+    n = len(ids)
+    if not st.button(
+        f"Approve {n:,} change{'' if n == 1 else 's'}" if n else "Approve",
+        type="primary",
+        disabled=not n,
+        key=f"{key}_many_ok",
+    ):
+        return
+    bar = st.progress(0.0, "Approving…")
+    out = ui._guard(m.approve_controls, ids, lambda i, of: bar.progress(i / of, f"Approved {i:,} of {of:,}"))
+    if out is None:
+        return
+    done, left = out
+    said = f"{len(done):,} approved. Gaia applies them in a few minutes."
+    if left:
+        said += f" {len(left):,} still wait: {next(iter(left.values()))}"
+    st.session_state[f"{key}_said"] = said
+    ui._run().clear()
+    st.rerun()
 
 
 def _said(text: str, key: str) -> None:
@@ -1080,7 +1146,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
 
     if not c["can_approve"]:
         mine = c["proposer"] == m.actor.name
-        who = ", ".join(c["approvers"]) or "nobody yet. An admin adds them in Settings, under People"
+        who = ", ".join(c["approvers"]) or "nobody yet. An admin adds them in Settings, under Users and roles"
         st.markdown(
             f'<div class="gaia-meta">{"You proposed this, so someone else approves it" if mine else "Only people with the security role decide this"}: '
             f"{e(who)}.</div>",

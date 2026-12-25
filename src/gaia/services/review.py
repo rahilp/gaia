@@ -14,7 +14,7 @@ from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
 from gaia.domain.review import Actor, Approval, OnBehalf, route_proposal
-from gaia.services import access, business_rules, items, separation, sqlread, sqlsafe
+from gaia.services import access, business_rules, items, leftout, separation, sqlread, sqlsafe
 from gaia.services import roles as role_grants
 from gaia.services.access import PermissionDenied
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
@@ -99,6 +99,7 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and float(row.get("confidence") or 0) >= min_confidence
         and not asks_if_personal(item_type, row)
         and not (item_type == "dq_rule" and could_not_run(row))
+        and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-246)
     )
 
 
@@ -216,11 +217,14 @@ class ReviewService:
         bulk_min_confidence: float = 0.9,
         on_approved: OnApproved | None = None,
         domains: Callable[[], list[Domain]] | None = None,
+        two_people: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
         self.bulk_min_confidence = bulk_min_confidence
         self.on_approved = on_approved
         self.domains = domains or (lambda: [])
+        # ``review.two_people`` (D-247). Not given: the strict rules, for admins too
+        self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
 
@@ -258,6 +262,11 @@ class ReviewService:
         }
         return {Role.AUDITOR} if Role.AUDITOR in out else out
 
+    def alone(self, roles: set[Role]) -> bool:
+        """Whether someone with ``roles`` may do every step alone, with each one flagged: an admin, unless this
+        company wants two people (D-247)."""
+        return Role.ADMIN in roles and not self.two_people()
+
     def _roles_ok(self, actor: Actor, row: Row, item_type: str, action: str) -> tuple[bool, str, set[Role]]:
         """(allowed, the role it needs, the actor's roles). Checks only; logs nothing."""
         t = ITEM_TYPES[item_type]
@@ -272,7 +281,11 @@ class ReviewService:
             own = (
                 action == "reject" and str(row.get("proposed_by") or "") == f"user:{actor.name}"
             )  # withdraw it
-            ok = Role.AUDITOR not in roles and (Role.SECURITY in roles or own) and action != "send_to_owner"
+            ok = (
+                Role.AUDITOR not in roles
+                and (Role.SECURITY in roles or own or self.alone(roles))
+                and action != "send_to_owner"
+            )
             return ok, Role.SECURITY.value, roles
         if action == "send_to_owner":
             need = Role.ENGINEER
@@ -383,14 +396,15 @@ class ReviewService:
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
             raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+        alone = self.alone(self._roles_ok(actor, row, item_type, "approve")[2])
         if item_type in SECURITY_ITEMS:
-            self._check_control(row, actor, item_type, edits, on_behalf)
+            exceptions += self._check_control(row, actor, item_type, edits, on_behalf, alone)
         if item_type == "business_rule":
             return self._approve_rule(row, actor, note, edits, on_behalf)
         if item_type == "pipeline_artifact" and "owner" in items.loads(row.get("approvals_needed_json"), []):
             return self._approve_impact(row, actor, note, on_behalf)
         if item_type == "pipeline_artifact" and row.get("change_class") == "breaking":
-            separation.second_person(
+            exceptions += separation.second_person(
                 self.store,
                 actor,
                 self._impact_approver(row),
@@ -398,6 +412,7 @@ class ReviewService:
                 entity_type="pipeline_artifact",
                 entity_id=str(row["artifact_id"]),
                 what="this breaking change (you accepted its impact)",
+                alone=alone,
             )
         # A KPI formula a person wrote is certified by someone else (D-135, D-198). Changing the formula here
         # is not an approval: it is saved as that person's proposal, further down.
@@ -410,7 +425,7 @@ class ReviewService:
         by = str(row.get("proposed_by") or "")
         if item_type == "kpi" and not rewrites and (not row.get("certified_at") or by.startswith("drift:")):
             outside = by.startswith("drift:")  # the formula someone put in the metric view outside Gaia
-            separation.second_person(
+            exceptions += separation.second_person(
                 self.store,
                 actor,
                 {by.removeprefix("drift:") if outside else formula_author(self.store, row)},
@@ -420,6 +435,7 @@ class ReviewService:
                 what="this KPI (you changed it in the metric view)"
                 if outside
                 else "this KPI's formula (you wrote it)",
+                alone=alone,
             )
         self._require(actor, row, item_type, action="approve")
         approval = self._approval(actor, row, item_type, "approve", on_behalf)
@@ -592,12 +608,18 @@ class ReviewService:
         return result
 
     def _check_control(
-        self, row: Row, actor: Actor, item_type: str, edits: Row | None, on_behalf: OnBehalf | None
-    ) -> None:
+        self,
+        row: Row,
+        actor: Actor,
+        item_type: str,
+        edits: Row | None,
+        on_behalf: OnBehalf | None,
+        alone: bool,
+    ) -> tuple[str, ...]:
         from gaia.services import governance
 
         self._require(actor, row, item_type, action="approve")
-        separation.second_person(
+        flags = separation.second_person(
             self.store,
             actor,
             {governance.proposer(row)},
@@ -605,6 +627,7 @@ class ReviewService:
             entity_type=item_type,
             entity_id=str(row["control_id"]),
             what="this access change (you proposed it)",
+            alone=alone,
         )
         if edits:
             raise ValueError("Access changes are approved exactly as shown. Reject it and propose another.")
@@ -612,6 +635,7 @@ class ReviewService:
             raise ValueError("Someone with the security role has to approve access changes themselves.")
         if problem := governance.approval_problem(row):
             raise ValueError(problem)
+        return flags
 
     def _approve_rule(
         self, row: Row, actor: Actor, note: str | None, edits: Row | None, on_behalf: OnBehalf | None = None
@@ -621,7 +645,9 @@ class ReviewService:
         if edits:
             raise ValueError("Edit a business rule before it's approved by rejecting it with what to change.")
         roles = self.roles_for(actor, row.get("asset_id"))
-        result = business_rules.approve_half(self.store, row, actor, roles, note, on_behalf=on_behalf)
+        result = business_rules.approve_half(
+            self.store, row, actor, roles, note, on_behalf=on_behalf, alone=self.alone(roles)
+        )
         if result["status"] == Status.APPROVED.value:
             if int(result["version"]) > 1:
                 business_rules.apply_rule_change(self.store, result, actor.name)
@@ -1275,6 +1301,10 @@ class ReviewService:
             return False
         if asks_if_personal(item_type, row):
             res.skipped[iid] = "someone has to say whether this column is personal"
+            return False
+        if item_type != "pipeline_expectation" and leftout.takes_out(item_type, row):
+            # the Pipelines page shows the rows of every check it approves together (AppModel.bulk_approve)
+            res.skipped[iid] = "it leaves rows out, so someone looks at them first"
             return False
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"

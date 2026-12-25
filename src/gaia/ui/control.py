@@ -62,7 +62,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             a, b = st.columns(2)
             approvers = a.multiselect(
                 "People who approve access changes",
-                list(dict.fromkeys([*gov["approvers"], *(r for r in roles if not m.is_me(r))])),
+                list(dict.fromkeys([*gov["approvers"], *(r for r in roles if m.alone() or not m.is_me(r))])),
                 gov["approvers"],
                 key="gw_approvers",
                 accept_new_options=True,
@@ -70,7 +70,11 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             )
             a.markdown(
                 '<div class="gaia-meta">They get every proposal in Review changes. Nobody approves their own. '
-                "You can't add yourself or a group you're in: another admin does that.</div>",
+                + (
+                    "An admin can approve them too, and that is marked in the audit log.</div>"
+                    if m.alone()
+                    else "You can't add yourself or a group you're in: another admin does that.</div>"
+                ),
                 unsafe_allow_html=True,
             )
             clear = b.multiselect(
@@ -142,7 +146,9 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
-    if mine := [x for x in added if m.is_me(x)]:  # before anything is saved, so it is all or nothing
+    if mine := [
+        x for x in added if m.is_me(x) and not m.alone()
+    ]:  # before anything is saved, so it is all or nothing
         st.error(
             f"You can't add {' and '.join(mine)}, because that gives the role to yourself. Another admin can. "
             "Nothing was saved."
@@ -202,10 +208,7 @@ def _who_read_only(gov: dict[str, Any], tags: bool) -> None:
     cfg = gov["cfg"]
     with st.container(key="panel_gov_ro"):
         title("Who decides")
-        text(
-            "Only people with the security role approve these changes, one at a time, and never their own. "
-            "An admin sets this up."
-        )
+        text("People with the security role and admins approve these changes. An admin sets this up.")
         lines(
             [
                 ("Who approves", e(", ".join(gov["approvers"]) or "Nobody yet")),
@@ -611,6 +614,7 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
                 ui._files_view(m, pid, code["files"], key=pid)
         with checks:
             _checks(m, d)
+            _old_rows(m, pid)
         with when, st.container(key="pad_pwhen"):
             _schedule(m, d["row"], pid)
     with right, st.container(key="panel_side"):
@@ -679,23 +683,11 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 width="stretch",
             )
             if len(todo) > 1 and st.button("Approve them all", key="pexp_all"):
-                changed = [r for r in todo if _fail_edit(r)]
-                same = [str(r["expectation_id"]) for r in todo if not _fail_edit(r)]
-                ok = [
-                    ui._guard(
-                        m.approve, "pipeline_expectation", str(r["expectation_id"]), edits=_fail_edit(r)
-                    )
-                    for r in changed
-                ]
-                if same:  # together: one save for all of them
-                    res = ui._guard(m.bulk_approve, "pipeline_expectation", same)
-                    ok.append(res)
-                    if res is not None and res.skipped:
-                        ok.append(None)
-                        ui._issues(list(dict.fromkeys(str(x) for x in res.skipped.values())))
-                if all(x is not None for x in ok):
+                res = ui._guard(m.approve_checks, [(str(r["expectation_id"]), _fail_edit(r)) for r in todo])
+                if res is not None and res.skipped:
+                    ui._issues(list(dict.fromkeys(str(x) for x in res.skipped.values())))
+                elif res is not None:
                     refresh()
-    actions = list(ui.PIPE_ACTION)
     for r in rows:
         xid = str(r["expectation_id"])
         with st.container(key=f"prow_exp_{xid}"):
@@ -710,6 +702,8 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 b.markdown(e("Left out" if r["status"] == "rejected" else says), unsafe_allow_html=True)
                 c.markdown(status_chip(r["status"]), unsafe_allow_html=True)
                 continue
+            # rows that are dropped are gone before anyone could see them, so Gaia doesn't offer it (D-246)
+            actions = [x for x in ui.PIPE_ACTION if x != "drop" or r["action"] == "drop"]
             b.selectbox(
                 f"If this fails: {name}",
                 actions,
@@ -731,6 +725,29 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                         and ui._guard(m.reject, "pipeline_expectation", xid, why) is not None
                     ):
                         refresh()
+
+
+def _old_rows(m: AppModel, pid: str) -> None:
+    """Failing rows are kept until someone looks at them and deletes them."""
+    if not m.can_run_jobs() or m.read_only() or not m.set_aside(pid):
+        return
+    days = int(m.g.cfg.pipelines.quarantine_retention_days)
+    before = (items.now().date() - dt.timedelta(days=days)).isoformat()
+    with st.container(key="prow_job_old_rows", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            f'<div class="gaia-meta">Failing rows stay in their own table until someone deletes them. You see the '
+            f"rows older than {days} days first.</div>",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if st.button("Delete old failing rows", key=f"oldrows_{pid}"):
+            n = ui._guard(m.delete_set_aside, pid, before, _said=lambda n: OLD_ROWS if n else NO_OLD_ROWS)
+            if n:
+                refresh()
+
+
+OLD_ROWS = "Gaia deletes them after the next load."
+NO_OLD_ROWS = "No failing rows are that old."
 
 
 def _fail_edit(r: dict[str, Any]) -> dict[str, Any] | None:
@@ -1083,7 +1100,7 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     n_open, agreed = _open_parts(d)
     live = [x for x in d["expectations"] if x["status"] in DONE or x["status"] in WAITING]
     reviewer = str((art or {}).get("reviewer") or "")
-    two = m.g.cfg.pipelines.promotion_second_person
+    two = m.two_to_release()
     mine = approved and two and reviewer.lower() == m.actor.name.lower()
     ask = m.release_ask(pid) if approved else None
     late = bool(d["schedule_waits"])

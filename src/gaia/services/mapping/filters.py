@@ -94,8 +94,8 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
     return out
 
 
-def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[str, int, int]:
-    """(filter qualified with the source alias, rows in the table, rows the filter removes)."""
+def applied(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[str, str, str]:
+    """(the condition as it runs, the table it runs on, the table's alias)."""
     alias = project.aliases()[asset_id]
     cols = source_columns(g, project)[alias]
     rows = list_rows(g, project)
@@ -112,6 +112,13 @@ def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[
         {},
     )
     q, _ = qualify_expr(expanded, {alias: cols})
+    return q, t, alias
+
+
+def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[str, int, int]:
+    """(filter qualified with the source alias, rows in the table, rows the filter removes)."""
+    q, t, alias = applied(g, project, asset_id, filter_sql)
+    cols = source_columns(g, project)[alias]
     row = g.engine.sql(
         f"SELECT COUNT(*) AS n, SUM(CASE WHEN ({q}) THEN 1 ELSE 0 END) AS kept FROM {t} AS {alias}"
     )[0]

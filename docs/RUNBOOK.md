@@ -512,7 +512,7 @@ that has one. Drafts it agreed with are not read again.
    elsewhere set `audit.archive_path` and give the job principal write access there. Deploy core to get the
    `gaia-core-audit-archive` job. History purge now deletes only archived rows, so run the archive once before the
    next nightly verify if you expect a purge.
-4. **Auditors.** Grant the `auditor` role (Settings → Roles, scope `*`, reason required) to each auditor; they
+4. **Auditors.** Grant the `auditor` role (Settings → Users and roles, scope `*`, reason required) to each auditor; they
    must hold no other role. Auditors work in the app (Audit screen, downloads, evidence packs): the app's
    principal reads the tables, withholds values and writes the access and export log rows. Auditors get no
    direct SELECT: raw evidence rows hold values (rule parameters, code lists, drift values). If an earlier
@@ -525,9 +525,9 @@ that has one. Drafts it agreed with are not read again.
 
 ## Auditors
 
-- **Give access.** Settings → Roles → add `auditor` with scope `*` and a reason. The person sees Audit, Review item
+- **Give access.** Settings → Users and roles → add `auditor` with scope `*` and a reason. The person sees Audit, Review item
   (status, history and the evidence pack, no values) and Help, and can change nothing.
-- **Lock out an auditor.** Settings → Roles → revoke `auditor` with a reason (they have no table grants of
+- **Lock out an auditor.** Settings → Users and roles → revoke `auditor` with a reason (they have no table grants of
   their own; section 1d revokes any old `audit.auditor_group` read). The revoke is in
   `gaia_role_history`; their views stay in `gaia_access_log`.
 - **Export.** Auditors: Audit screen → CSV or JSON on each tab, or **Download everything** (every source and
@@ -588,8 +588,10 @@ GAIA's own tables are treated as a PHI store (D-126), even with masking on.
   they were masked) and `gaia_export_log` (every download and CLI export, with the sha256 of the bytes). To check a
   file someone holds: `sha256sum file` and look the hash up in `gaia_export_log`.
 - **Retention.** Access and export logs: 6 years, append-only, sealed, under legal hold like the other evidence
-  tables. Quarantine tables: `pipelines.quarantine_retention_days` (default 30) of Delta history; rows older than
-  that are deleted from streaming quarantines after each pipeline update.
+  tables. Quarantine tables: `pipelines.quarantine_retention_days` (default 30) of Delta history. Rows in a streaming
+  quarantine stay until an engineer or admin looks at them and agrees to delete them (Pipelines → Checks → **Delete old
+  failing rows**, audit action `approve:delete_quarantined`); the next governance run after a pipeline update deletes the
+  rows before the agreed date. Before D-246 Gaia deleted them by itself after the retention days.
 - **Upgrade steps.**
   1. Run `gaia-core-setup` before deploying the new app: it adds migration 0011 and re-masks stored profiles.
      Until then the app hides sample values ("finish setup").

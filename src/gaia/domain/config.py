@@ -102,6 +102,9 @@ class ReviewConfig(BaseModel):
     # holds nothing personal (D-187). Off unless an admin turns it on; every approval is in the audit log and
     # anyone who may approve can undo it.
     auto_approve: bool = False
+    # Off: an admin can do every step alone, both halves of a two-person approval too, and each one is flagged in
+    # the audit log. On: the same rules for admins as for everyone else (D-247).
+    two_people: bool = False
 
 
 class PublishConfig(BaseModel):

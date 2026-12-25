@@ -70,10 +70,10 @@ def test_scan_proposes_and_changes_nothing(g) -> None:
     assert len(gov.controls(g)) == n and _row(g, "mask", "C_EML")["version"] == 1
 
 
-def test_only_security_approves(g) -> None:
+def test_only_security_or_an_admin_approves(g) -> None:
     job_scan(g)
     cid = _row(g, "mask", "C_EML")["control_id"]
-    for who in (ENGINEER, Actor(name=g.admin_principal()), VIEWER):
+    for who in (ENGINEER, VIEWER):
         with pytest.raises(PermissionError):
             AppModel(g, who).approve("gov_control", cid)
     m = AppModel(g, SEC)
@@ -91,7 +91,39 @@ def test_only_security_approves(g) -> None:
     assert any(w["action"] == "platform:governance_mask" for w in writes)
 
 
-def test_nobody_approves_their_own(g) -> None:
+def test_an_admin_approves_several_alone_and_the_log_says_so(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    own = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")["control_id"]
+    ids = [
+        own,
+        *(r["control_id"] for r in gov.controls(g) if r["kind"] == "mask" and r["status"] == "proposed"),
+    ]
+    assert {r["control_id"] for r in m.controls_to_approve()} >= set(ids) and len(ids) > 2
+    m.approve_controls(ids)
+    now = {r["control_id"]: r["status"] for r in gov.controls(g)}
+    assert {now[i] for i in ids} == {"published"}
+    assert _live(g).owner == "erp-stewards" and "c_eml" in _live(g).masks
+    (mine,) = [
+        r
+        for r in g.store.select("gaia_audit_log", {"entity_id": own})
+        if "self_approval" in str(r.get("sod_exception"))
+    ]
+    assert mine["actor"] == g.admin_principal()
+
+
+def test_two_people_when_the_company_asks_for_it(g) -> None:
+    g.cfg.review.two_people = True
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    with pytest.raises(PermissionError):
+        m.approve("gov_control", _row(g, "mask", "C_EML")["control_id"])
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    assert m.controls_to_approve() == [] and m.approve_controls([cid])[0] == []
+    assert _row(g, "mask", "C_EML")["status"] == "proposed"
+
+
+def test_security_never_approves_their_own(g) -> None:
     m = AppModel(g, SEC)
     r = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")
     with pytest.raises(PermissionError):

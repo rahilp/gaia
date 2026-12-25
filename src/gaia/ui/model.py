@@ -27,6 +27,7 @@ from gaia.adapters.base import Row
 from gaia.domain import audit_context, evidence, rule_words
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
+from gaia.domain.config import is_group
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
@@ -40,7 +41,7 @@ from gaia.domain.scrub import (
     scrub_error,
 )
 from gaia.domain.sensitivity import Verdict
-from gaia.services import access, access_log, items, job_state, module_setup, snapshot
+from gaia.services import access, access_log, items, job_state, leftout, module_setup, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
@@ -50,6 +51,7 @@ from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, m
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together, formula_author
+from gaia.services.roles import everywhere
 from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
@@ -882,7 +884,11 @@ WRITE_ACTIONS = frozenset(
         "save_ownership",
         "route_to_stewards",
         "add_role",
+        "approve_checks",
+        "approve_controls",
+        "delete_set_aside",
         "remove_role",
+        "set_roles",
         "propose_business_rule",
         "draft_business_rules",
         "regenerate_description",
@@ -963,7 +969,11 @@ READ_ACTIONS = frozenset(
         "search_index",
         "next_waiting",
         "access_approvers",
+        "alone",
         "can_approve_access",
+        "controls_to_approve",
+        "someone_approves_access",
+        "two_to_release",
         "can_propose_access",
         "column_types",
         "governance",
@@ -1098,7 +1108,9 @@ READ_ACTIONS = frozenset(
         "running_runs",
         "scope_preview",
         "screens",
+        "set_aside",
         "settings",
+        "users",
         "settings_history",
         "settings_changes",
         "month_tokens",
@@ -1194,6 +1206,7 @@ class AppModel:
             bulk_min_confidence=self.g.cfg.review.bulk_approve_min_confidence,
             on_approved=on_approved_hook(self.g),
             domains=lambda: self.g.cfg.ownership.domains,
+            two_people=lambda: self.g.cfg.review.two_people,
         )
         self.review.mapping_edit = self._mapping_edit
 
@@ -1274,6 +1287,10 @@ class AppModel:
         """An admin of everything. Settings, roles, masking, the audit log and the admin jobs aren't about one
         table, so the admin role given for some tables only doesn't open them."""
         return Role.ADMIN in self.review.global_roles(self.actor)
+
+    def alone(self) -> bool:
+        """An admin who may do every step alone, two-person approvals too: each one is flagged (D-247)."""
+        return self.is_admin() and not self.g.cfg.review.two_people
 
     def _assigned(self, queue: list[Row]) -> dict[str, Any]:
         """The waiting items assigned to this person or to a group they are in: how many of each type, how
@@ -1966,7 +1983,9 @@ class AppModel:
 
     def wrote(self, item_type: str, row: Row) -> bool:
         """What only someone else can approve now: this person's own new KPI formula (D-135), or the SQL of a
-        business rule whose words they approved (D-134)."""
+        business rule whose words they approved (D-134). Nothing, for an admin who may give both (D-247)."""
+        if self.alone():
+            return False
         if item_type == "business_rule":
             from gaia.services import business_rules
 
@@ -2442,6 +2461,142 @@ class AppModel:
             prof.get("top_values") or [], sensitive_column=sensitive, privacy=self.g.cfg.privacy
         )
 
+    def _look_first(self, asked: list[tuple[str, str, Row | None]], *, changing: bool = False) -> None:
+        """Raise ``LookFirst`` with the rows these approvals leave out, unless this person has been shown them
+        (D-246). Nothing left out today: there is nothing to show, and it goes on. ``changing``: the items are
+        approved already, so only a change of what is left out counts."""
+        found: list[leftout.Seen] = []
+        new: list[str] = []
+        for item_type, item_id, edits in asked:
+            row = items.get_current(self.g.store, item_type, item_id)
+            if row is None:
+                continue
+            then = {**row, **(edits or {})}
+            what = leftout.signature(item_type, item_id, then)
+            if (
+                not leftout.takes_out(item_type, then)
+                or leftout.was_shown(self.actor.name, what)
+                or (changing and what == leftout.signature(item_type, item_id, row))
+                or not self.review.may(self.actor, row, item_type, "approve")
+            ):
+                continue
+            new.append(what)
+            try:
+                parts = leftout.parts(self.g, item_type, then)
+                found += [x for p in parts if (x := self._left_out(p, item_type, item_id)).total]
+            except leftout.CantShow as e:
+                if then.get("action") != "quarantine":
+                    raise
+                # those rows are kept aside, so they can still be looked at
+                found.append(leftout.Seen(str(e), 0, None))
+        for what in new:
+            leftout.show(self.actor.name, what)
+        if found:
+            raise leftout.LookFirst(found)
+
+    def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
+        from gaia.services import masking_window
+
+        if not self.can_view_values(part.asset):
+            access_log.record_denial(
+                self.g.store,
+                self.actor,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                purpose="rows_left_out",
+            )
+            raise leftout.CantShow(
+                "This leaves rows out, and you may not see them. Someone who may see values has to approve it."
+            )
+        try:
+            total, rows = leftout.look(self.g, part)
+        except Exception as e:
+            why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
+            raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
+        if not total:
+            return leftout.Seen(part.why, 0, [])
+        mask = masking_window.refresh(self.g)
+        sens = Sensitivity(self.g, describe=False)
+        project = None
+        if part.project_id:
+            from gaia.services.mapping.project import load_project
+
+            project = load_project(self.g, part.project_id)
+        verdicts: dict[str, Verdict] = {}
+        for c in rows[0]:
+            if c.lower() in part.personal:
+                v = Verdict(True, ("personal",))
+            elif part.asset:
+                v = self._display_verdict(sens, part.asset, c)
+            elif project is not None:
+                v = sens.target(project, c)
+            else:
+                v = sens.verdict(None, c)
+            verdicts[c.lower()] = v
+        try:
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="rows_left_out",
+                entity_type=entity_type,
+                entity_id=entity_id,
+                asset_id=part.asset,
+                shown=[
+                    Shown(c, masked=mask.on and v.sensitive, sensitive=v.sensitive)
+                    for c, v in verdicts.items()
+                ],
+                row_count=len(rows),
+                masking_on=mask.on,
+                masking_off_id=None if mask.on else mask.masking_off_id,
+                dedupe_extra=(part.why,),
+            )
+        except AccessLogUnavailable as e:
+            raise leftout.CantShow(VALUES_UNLOGGED) from e
+        return leftout.Seen(part.why, total, mask_rows(rows, verdicts, self.g.cfg.privacy))
+
+    def approve_checks(self, checks: list[tuple[str, Row | None]]) -> Any:
+        """Several checks of a pipeline at once, each with what a person picked for a failing row."""
+        kind = "pipeline_expectation"
+        self._look_first([(kind, x, edits) for x, edits in checks])
+        for x, edits in checks:
+            if edits:
+                self.approve(kind, x, edits=edits)
+        return self.review.bulk_approve(kind, [x for x, edits in checks if not edits], self.actor)
+
+    def set_aside(self, pid: str) -> list[str]:
+        """The tables of this pipeline that keep failing rows until someone deletes them."""
+        from gaia.services.pipelines import governance as pg
+        from gaia.services.pipelines.draft import load_spec
+        from gaia.services.pipelines.release import deployed
+
+        spec = load_spec(self.g, pid)
+        out = [t for env in deployed(self.g, pid) for t in pg.quarantine_tables(self.g, spec, env)]
+        return list(dict.fromkeys(t.fq_name for t in out if t.streaming))
+
+    def delete_set_aside(self, pid: str, before: str) -> int:
+        """Agree to delete the failing rows this pipeline set aside before ``before`` (a date), once this person
+        has seen them. The pipeline's next check deletes them (D-246)."""
+        from gaia.services.pipelines import governance as pg
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "delete_set_aside", "engineer", "only engineers and admins delete rows", "pipeline", pid
+            )
+        tables = [t for t in self.set_aside(pid) if self._there(t)]
+        what = leftout.signature("quarantine", pid, {"before": before}) + before
+        if not leftout.was_shown(self.actor.name, what):
+            seen = [self._left_out(pg.old_rows(self.g, t, before), "pipeline", pid) for t in tables]
+            if not (seen := [x for x in seen if x.total]):
+                return 0
+            leftout.show(self.actor.name, what)
+            raise leftout.LookFirst(seen, deletes=True)
+        for t in tables:
+            pg.agree_to_delete(self.g, t, before, self.actor.name)
+        return len(tables)
+
+    def _there(self, table: str) -> bool:
+        return bool(self.g.engine.table_exists(AssetRef.parse(table)))
+
     def approve(
         self,
         item_type: str,
@@ -2478,6 +2633,7 @@ class AppModel:
             ):
                 raise ValueError(why)
         edits = self._unlocked(item_type, item_id, edits)
+        self._look_first([(item_type, item_id, edits)])
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         out = self.review.approve(
             item_type, item_id, self.actor, note=note, edits=edits or None, on_behalf=ob
@@ -2575,6 +2731,7 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
             )
+        self._look_first([(item_type, item_id, edits)], changing=True)
         row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
         self._redraft(item_type, row)
         return row
@@ -5167,8 +5324,9 @@ class AppModel:
             ]
         if module == "governance":
             c, gov = self.item_counts("gov_control"), self.g.cfg.governance
-            ready = bool(gov.policy_schema or gov.protect_with == "policy_tags") and bool(
-                self.access_approvers()
+            ready = (
+                bool(gov.policy_schema or gov.protect_with == "policy_tags")
+                and self.someone_approves_access()
             )
             # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
             again = ready and unmasked(self._last_scan()) > 0
@@ -5208,7 +5366,63 @@ class AppModel:
 
     # -- Governance (D-170): who may see data ---------------------------------------------------------
     def can_approve_access(self, asset: str | None = None) -> bool:
-        return Role.SECURITY in self.roles(asset)
+        held = self.roles(asset)
+        return Role.SECURITY in held or self.review.alone(held)
+
+    def controls_to_approve(self) -> list[dict[str, Any]]:
+        """The waiting access changes this person can approve now, each with what other people will see."""
+        from gaia.domain.governance import who_sees
+        from gaia.domain.sensitivity import name_category
+        from gaia.services import governance
+
+        out = []
+        for r in self._controls():
+            own = governance.proposer(r) == self.actor.name and not self.alone()
+            if r["status"] not in WAITING or governance.unchecked(r) or own:
+                continue
+            if not self.can_approve_access(str(r["asset_id"])):
+                continue
+            sees = who_sees(
+                governance.control_of(r),
+                _loads(r.get("before_json"), {}) or {},
+                name_category(str(r.get("column_name") or "")),
+            )
+            out.append(
+                {
+                    "id": str(r["control_id"]),
+                    "title": str(r["title"]),
+                    "asset": str(r["asset_id"]),
+                    "sees": sees,
+                }
+            )
+        return out
+
+    def approve_controls(self, ids: list[str], progress: Any = None) -> tuple[list[str], dict[str, str]]:
+        """Approve the access changes a person picked, each with its own row in the audit log, and apply them in
+        one run. Returns the approved ones and why the others weren't."""
+        done: list[str] = []
+        left: dict[str, str] = {}
+        hook, last = self.review.on_approved, None
+        self.review.on_approved = None  # one run for all of them, not one each
+        try:
+            for i, cid in enumerate(ids):
+                try:
+                    last = self.review.approve("gov_control", cid, self.actor, note="Approved with others")
+                    done.append(cid)
+                except (access.PermissionDenied, ValueError, KeyError) as e:
+                    left[cid] = str(e.args[0] if e.args else e)
+                if progress:
+                    progress(i + 1, len(ids))
+        finally:
+            self.review.on_approved = hook
+            if hook is not None and last is not None:
+                hook("gov_control", last)
+        return done, left
+
+    def two_to_release(self) -> bool:
+        """Whether whoever approved the code can't release it."""
+        two = self.g.cfg.pipelines.promotion_second_person or self.g.cfg.review.two_people
+        return two and not self.alone()
 
     def can_propose_access(self) -> bool:
         from gaia.services.governance import PROPOSERS
@@ -5216,7 +5430,12 @@ class AppModel:
         return bool(self.roles() & PROPOSERS)
 
     def access_approvers(self) -> list[str]:
+        """Who holds the security role."""
         return sorted({str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "security"})})
+
+    def someone_approves_access(self) -> bool:
+        """An admin can, unless two people are wanted: then someone with the security role has to be there."""
+        return bool(self.access_approvers()) or not self.g.cfg.review.two_people
 
     def _controls(self) -> list[Row]:
         from gaia.services import governance
@@ -5269,7 +5488,7 @@ class AppModel:
             "proposer": governance.proposer(row),
             "in_place": governance.in_place(row),
             "can_approve": self.can_approve_access(str(row["asset_id"]))
-            and governance.proposer(row) != self.actor.name,
+            and (governance.proposer(row) != self.actor.name or self.alone()),
             "approvers": self.access_approvers(),
         }
 
@@ -7037,8 +7256,109 @@ class AppModel:
                 "grant_role", "admin", "only admins change roles", "role", f"{principal}:{role}:{scope}"
             )
         roles.grant(
-            self.g.store, principal, role, scope or "*", actor=self.actor, reason=reason, source="app"
+            self.g.store,
+            principal,
+            role,
+            scope or "*",
+            actor=self.actor,
+            reason=reason,
+            source="app",
+            alone=self.alone(),
         )
+
+    def users(self) -> dict[str, Any]:
+        """Everyone who can do something in Gaia, a person or a group, with their roles and where each one comes
+        from; people in a group that holds roles are listed too, with what the group gives them (D-247)."""
+        if not self.can_audit():
+            self._admin("users")
+        held: dict[str, dict[str, Any]] = {}
+
+        def of(name: str) -> dict[str, Any]:
+            blank = {"name": name, "group": is_group(name), "members": None, "roles": [], "via": []}
+            return held.setdefault(name.lower(), blank)
+
+        for r in self.g.store.select("gaia_roles", order_by="role"):
+            scope = str(r.get("scope_pattern") or "*")
+            of(str(r["principal"]))["roles"].append({"role": str(r["role"]), "scope": scope})
+        for d in self.g.cfg.ownership.domains:
+            for s in d.stewards:
+                of(s)["via"].append({"role": Role.OWNER.value, "from": f"{d.name} in Business owners"})
+        for x in list(held.values()):
+            if not x["group"]:
+                continue
+            x["members"] = self._members(x["name"])
+            for person in x["members"] or []:
+                p = of(person)
+                p["group"] = False
+                p["via"] += [{"role": r["role"], "from": x["name"]} for r in x["roles"]]
+                p["via"] += [{"role": v["role"], "from": x["name"]} for v in x["via"]]
+        out = sorted(held.values(), key=lambda x: (not x["group"], x["name"].lower()))
+        full = [
+            x
+            for x in out
+            if any(r["role"] == Role.ADMIN.value and everywhere(r["scope"]) for r in x["roles"])
+        ]
+        admins: set[str] = set()
+        for x in full:
+            admins |= set(x["members"] or [x["name"]]) if x["group"] else {x["name"]}
+        return {"people": out, "admins": sorted(admins, key=str.lower)}
+
+    def _members(self, group: str) -> list[str] | None:
+        """Who is in a Databricks group, asked at most every five minutes. None: Gaia can't see it here."""
+        w: Any = self.g.extras.get("workspace")
+        if w is None:
+            return None
+        kept: Any = self.g.extras.setdefault("group_members", {})
+        at, was = kept.get(group.lower(), (0.0, None))
+        if time.monotonic() - at < 300 and at:
+            return cast("list[str] | None", was)
+        who: list[str] | None = None
+        try:
+            quoted = group.replace("\\", "\\\\").replace('"', '\\"')
+            found = list(w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName,members"))
+            if found:
+                who = sorted({str(x.display) for x in found[0].members or [] if x.display}, key=str.lower)
+        except Exception as e:  # no permission to read groups: the group itself is still listed
+            log.warning("couldn't read who is in a group: %s", scrub_error(e))
+        kept[group.lower()] = (time.monotonic(), who)
+        return who
+
+    def set_roles(self, principal: str, want: list[tuple[str, str]], reason: str) -> int:
+        """Make ``want`` (role, scope) exactly what this person or group holds. Returns how many changed."""
+        from gaia.services import roles
+
+        if not self.is_admin():
+            raise self._deny("set_roles", "admin", "only admins change roles", "role", principal)
+        if not principal.strip():
+            raise ValueError("Name the person or group.")
+        if not reason.strip():
+            raise ValueError("Say why. It goes in the audit log.")
+        now = {
+            (str(r["role"]), str(r.get("scope_pattern") or "*"))
+            for r in self.g.store.select("gaia_roles")
+            if str(r["principal"]).strip().lower() == principal.strip().lower()
+        }
+        new = {(Role(r).value, s.strip() or "*") for r, s in want}
+        if Role.AUDITOR.value in {r for r, _ in new} and len(new) > 1:
+            raise ValueError("An auditor only reads, so they can't hold another role. Pick one or the other.")
+        if (Role.ADMIN.value, "*") not in new and any(
+            r == Role.ADMIN.value and everywhere(s) for r, s in now
+        ):
+            roles.keep_an_admin(self.g.store, principal)  # before anything is saved
+        for r, s in sorted(now - new):
+            self.remove_role(principal, r, s, reason)
+        for r, s in sorted(new - now):
+            roles.grant(
+                self.g.store,
+                principal,
+                r,
+                s,
+                actor=self.actor,
+                reason=reason,
+                source="app",
+                alone=self.alone(),
+            )
+        return len(now ^ new)
 
     # -- business rules (spec 10.9) -------------------------------------------------------------------
     def business_rules(self) -> list[Row]:

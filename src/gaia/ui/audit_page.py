@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 e = html.escape
 Row = dict[str, Any]
 VERIFY = "gaia-core-audit-verify"
-TABS = ("What happened", "Is the log intact?")
+TABS = ("What happened", "Is the log intact?", "Who can do what")
 CHANNEL_WORD = {"app": "App", "cli": "Command line", "job": "Job", "system": "System"}
 SHORT = {"exceptions": "Exceptions"}
 COUNTED = {
@@ -364,6 +364,9 @@ def page() -> None:
     if tab == TABS[1]:
         f = {k: v for k, v in _kept().items() if k != "action"}
         _integrity(m)
+    elif tab == TABS[2]:
+        f = {k: v for k, v in _kept().items() if k != "action"}
+        _people(m)
     else:
         f = _happened(m)
     ui._download(
@@ -588,6 +591,20 @@ def _open_one(m: AppModel, key: str, rows: list[Row]) -> None:
 
 
 # Is the log intact? -----------------------------------------------------------------------------------------
+def _people(m: AppModel) -> None:
+    """Everyone with a role, to read (D-249). An admin changes them in Settings."""
+    from gaia.ui import settings_page as sp
+
+    held = m.users()["people"]
+    _list(
+        "People and groups",
+        "people",
+        ["Name", "", "Can do"],
+        [[f"<b>{e(x['name'])}</b>", e(sp._who(m, x)), sp._held(x)] for x in held],
+    )
+    st.caption("An admin changes these in Settings → Users and roles. Every change is in What happened.")
+
+
 def _integrity(m: AppModel) -> None:
     try:
         d = m.audit_integrity()

@@ -1,0 +1,341 @@
+"""The rows a decision takes out, so that a person sees them before approving it (D-246).
+
+Every place where Gaia's work leaves rows out has one query here that returns exactly those rows: a row filter, a
+join that keeps only matches or one row per key, the generated code (rows without a key, repeats of a key, a blank
+required column), a pipeline check that keeps failing rows aside, a correction that drops copies, and the matching
+rules, which skip rows without an ID. A person who only reads a count can't tell a test record from a customer."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from gaia.domain.assets import AssetRef
+from gaia.services import items, sqlsafe
+from gaia.services.container import Gaia
+from gaia.services.profiling import _q
+
+Row = dict[str, Any]
+SHOWN = 200  # rows on the page; the count is always of all of them
+TAKES_OUT = ("quarantine", "drop")  # what a pipeline check can do with a failing row that isn't loading it
+# A changed one of these leaves out other rows, so they have to be shown again.
+DECIDES = {
+    "map_filter": ("filter_sql",),
+    "map_join": ("join_type", "condition_sql", "join_filter_sql", "fix_json"),
+    "pipeline_expectation": ("action", "expectation_sql"),
+    "map_artifact": ("version",),
+    "match_set": ("version",),
+    "dq_correction": ("correction_id", "fix_hash"),
+}
+LOOK_FIRST = "Look at the rows this leaves out before you approve it."
+
+
+class CantShow(ValueError):
+    """The rows can't be read, with the reason in words. Nobody can approve what nobody could look at."""
+
+
+@dataclass
+class Seen:
+    """What one reason leaves out, as a person may see it: the count of all, and the first rows with personal data
+    masked. ``rows`` None: they can't be shown, and ``why`` says why."""
+
+    why: str
+    total: int
+    rows: list[Row] | None
+
+
+class LookFirst(ValueError):
+    """Raised instead of doing it: ``parts`` are the rows it leaves out, for a person to look at. Doing the same
+    again goes through, because they have been shown now."""
+
+    def __init__(self, parts: list[Seen], *, deletes: bool = False) -> None:
+        super().__init__(LOOK_FIRST)
+        self.parts, self.deletes = parts, deletes
+
+
+_shown: dict[tuple[str, str], float] = {}  # (who, what) -> when; one process holds a whole browser session
+_lock = threading.Lock()
+KEPT = 3600.0  # after an hour the rows can be other ones, so they are shown again
+
+
+def was_shown(who: str, what: str) -> bool:
+    with _lock:
+        return time.monotonic() - _shown.get((who.lower(), what), -KEPT) < KEPT
+
+
+def show(who: str, what: str) -> None:
+    now = time.monotonic()
+    with _lock:
+        for k in [k for k, at in _shown.items() if now - at >= KEPT]:
+            del _shown[k]
+        _shown[(who.lower(), what)] = now
+
+
+@dataclass(frozen=True)
+class Part:
+    """One reason rows are left out. ``asset``: the table whose columns they have, or None for the columns of the
+    new table that ``project_id`` builds."""
+
+    why: str
+    sql: str
+    asset: str | None = None
+    project_id: str | None = None
+    personal: frozenset[str] = frozenset()  # columns known to be personal besides what the two above say
+
+
+def _fix(row: Row) -> str:
+    return str((items.loads(row.get("fix_json"), {}) or {}).get("applied") or "")
+
+
+def _report(row: Row) -> Row:
+    return items.loads(row.get("validation_report_json"), {}) or {}
+
+
+def takes_out(item_type: str, row: Row) -> bool:
+    """Whether approving this row can leave rows out. Reads only the item, so a list can ask for each of its rows."""
+    if item_type == "map_filter":
+        return True
+    if item_type == "map_join":
+        inner = str(row.get("join_type") or "").strip().lower() == "inner"
+        return inner or bool(row.get("join_filter_sql")) or _fix(row) == "dedupe"
+    if item_type == "pipeline_expectation":
+        return row.get("action") in TAKES_OUT
+    if item_type == "dq_correction":
+        return row.get("kind") == "drop_copies"
+    if item_type == "map_artifact":
+        parts = _report(row).get("left_out")
+        # code from before Gaia counted them, and a count that failed: nobody knows, so someone looks
+        return parts is None or any(p.get("rows") != 0 for p in parts)
+    if item_type == "match_set":
+        checks = items.loads(row.get("checks_json"), {}) or {}
+        return any(int(s.get("blank") or 0) for s in checks.get("sources") or [])
+    return False
+
+
+def signature(item_type: str, item_id: str, row: Row) -> str:
+    """What was shown: the item and the fields that decide which rows it leaves out."""
+    said = [str(row.get(f) or "").strip() for f in DECIDES.get(item_type, ())]
+    if item_type == "map_join":
+        said[0] = said[0].lower()
+    return hashlib.sha256(json.dumps([item_type, item_id, *said]).encode()).hexdigest()
+
+
+def parts(g: Gaia, item_type: str, row: Row) -> list[Part]:
+    """The queries for this item as it stands in ``row``, which may hold a reviewer's unsaved changes."""
+    if not takes_out(item_type, row):
+        return []
+    try:
+        return _PARTS[item_type](g, row)
+    except CantShow:
+        raise
+    except KeyError as e:
+        raise CantShow(f"Gaia can't find what this was made from: {e.args[0] if e.args else e}.") from e
+
+
+def look(g: Gaia, part: Part, limit: int = SHOWN) -> tuple[int, list[Row]]:
+    """(how many rows, the first of them)."""
+    got = g.engine.sql(
+        f"SELECT *, COUNT(*) OVER () AS _gaia_total FROM (\n{part.sql}\n) _gaia_out LIMIT {int(limit)}"
+    )
+    total = int(got[0]["_gaia_total"]) if got else 0
+    return total, [{k: v for k, v in r.items() if k != "_gaia_total"} for r in got]
+
+
+# One function per kind of item -------------------------------------------------------------------------------
+def _project_of(g: Gaia, row: Row) -> Any:
+    """The project, narrowed to the branch the item belongs to."""
+    from gaia.services.mapping.project import load_project
+    from gaia.services.mapping.union import union_branches
+
+    project = load_project(g, str(row["project_id"]))
+    asset = str(row.get("asset_id") or row.get("left_asset") or "").lower()
+    if not row.get("branch_id"):
+        return project
+    for b in union_branches(g, project) or []:
+        if b.item_prefix == row["branch_id"] and asset in {a.lower() for a in b.sources}:
+            return b
+    return project
+
+
+def _filter(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.mapping.filters import applied
+
+    asset = str(row["asset_id"])
+    cond, table, alias = applied(g, _project_of(g, row), asset, str(row["filter_sql"]))
+    return [
+        Part(
+            f"Rows of {AssetRef.parse(asset).table} this filter leaves out",
+            f"SELECT {alias}.* FROM {table} AS {alias} WHERE NOT COALESCE(({cond}), FALSE)",
+            asset,
+        )
+    ]
+
+
+def _join(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.mapping.sqlbuild import _fix as stored_fix
+    from gaia.services.mapping.sqlbuild import checked, one_row_per_key, read_from
+
+    project = _project_of(g, row)
+    aliases = {k.lower(): v for k, v in project.aliases().items()}
+    left, right = str(row["left_asset"]), str(row["right_asset"])
+    la, ra = aliases[left.lower()], aliases[right.lower()]
+    lt, rt = AssetRef.parse(left).table, AssetRef.parse(right).table
+    lname = g.engine.table_name(read_from(g, project, left))
+    rname = g.engine.table_name(read_from(g, project, right))
+    keep = checked(str(row["join_filter_sql"]), "join filter") if row.get("join_filter_sql") else ""
+    out = []
+    if str(row.get("join_type") or "").strip().lower() == "inner":
+        on = checked(str(row["condition_sql"]), "join condition") + (f" AND ({keep})" if keep else "")
+        out.append(
+            Part(
+                f"Rows of {lt} without a match in {rt}",
+                f"SELECT {la}.* FROM {lname} AS {la} LEFT ANTI JOIN {rname} AS {ra} ON {on}",
+                left,
+            )
+        )
+    if keep:
+        out.append(
+            Part(
+                f"Rows of {rt} this join doesn't look at",
+                f"SELECT {ra}.* FROM {rname} AS {ra} WHERE NOT COALESCE(({keep}), FALSE)",
+                right,
+            )
+        )
+    if _fix(row) == "dedupe":
+        keys = [str(rc) for _, rc in items.loads(row.get("keys_json"), []) or []]
+        by = stored_fix(row).get("order_by")
+        columns = g.collector.describe(AssetRef.parse(right)).columns
+        rest = one_row_per_key(rname, keys, str(by) if by else None, columns, others=True)
+        cols = ", ".join(_q(c.name) for c in columns)
+        there = " AND ".join(f"{_q(k)} IS NOT NULL" for k in keys) or "TRUE"
+        out.append(
+            Part(
+                f"Rows of {rt} not used, because another row has the same key",
+                f"SELECT {cols} FROM {rest} WHERE {there}",
+                right,
+            )
+        )
+    return out
+
+
+def of_plan(plan: Any) -> list[Part]:
+    return [Part(p["why"], p["sql"], p.get("asset"), plan.project.project_id) for p in plan.left_out]
+
+
+def _code(g: Gaia, row: Row) -> list[Part]:
+    """The stored queries of the code's own check, or a new plan for code from before there were any."""
+    pid = str(row["project_id"])
+    stored = _report(row).get("left_out")
+    if stored is not None:
+        return [Part(str(p["why"]), str(p["sql"]), p.get("asset"), pid) for p in stored if p.get("rows") != 0]
+    from gaia.services.mapping.codegen import build_plan
+    from gaia.services.mapping.project import load_project
+
+    plan = build_plan(g, load_project(g, pid))
+    if isinstance(plan, list):
+        raise CantShow(f"Gaia can't work out the rows this code leaves out: {plan[0]}.")
+    return of_plan(plan)
+
+
+NO_KEY = "which identifies a row of"
+
+
+def _check(g: Gaia, row: Row) -> list[Part]:
+    """The rows of today's data that fail a pipeline check, read through the approved mapping."""
+    from gaia.services.mapping.project import load_project
+    from gaia.services.pipelines.draft import load_spec
+
+    spec = load_spec(g, str(row["pipeline_id"]))
+    name = str(row["dataset"])
+    by_name = {d.name: d for d in spec.datasets}
+    target = next(
+        (by_name[n].target for n in (name, name.removeprefix("stg_")) if n in by_name and by_name[n].target),
+        None,
+    )
+    art = next(
+        (
+            r
+            for r in g.store.select("gaia_map_artifacts", {"is_current": True})
+            if target and str(r["target_object"]).lower() == str(target).lower()
+        ),
+        None,
+    )
+    if art is None:
+        raise CantShow(
+            f"Gaia can't find the mapping that fills {name}, so it can't try this check on its rows."
+        )
+    report = _report(art)
+    cols = ", ".join(_q(str(c)) for c in report.get("columns") or [])
+    if not cols or not report.get("select_sql"):
+        raise CantShow("Generate the mapping code again first. Then Gaia can try this check on its rows.")
+    rows = [f"SELECT {cols} FROM (\n{report['select_sql']}\n) a"]
+    if "left_out" not in report or any(NO_KEY in str(p["why"]) for p in report["left_out"]):
+        # the mapping's own code leaves these out before a check sees them; in a pipeline the check does
+        made = {c.name for c in load_project(g, str(art["project_id"])).model.columns}
+        known = ", ".join(
+            _q(str(c)) if str(c) in made else f"NULL AS {_q(str(c))}" for c in report.get("columns") or []
+        )
+        rows += [f"SELECT {known} FROM (\n{p.sql}\n) k" for p in _code(g, art) if NO_KEY in p.why]
+    test = sqlsafe.render(sqlsafe.parse_one(str(row["expectation_sql"])))
+    said = str(row.get("description") or row.get("expectation_name") or "this check").rstrip(". ")
+    return [
+        Part(
+            f"Rows that fail today: {said}",
+            f"SELECT * FROM (\n{' UNION ALL '.join(rows)}\n) t WHERE NOT COALESCE(({test}), FALSE)",
+            None,
+            str(art["project_id"]),
+        )
+    ]
+
+
+def _copies(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.quality.correct import copies_dropped
+
+    asset = str(row["asset_id"])
+    return [Part("Copies that are dropped. One of each stays", copies_dropped(g, row), asset)]
+
+
+def _unmatched(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.matching.check import matcher
+    from gaia.services.matching.sets import plan_of
+
+    m = matcher(g, str(row["set_id"]), plan_of(row))
+    out = []
+    for s in m.plan.sources:
+        blank = " OR ".join(f"{k} IS NULL" for k in m.key_sql(s))
+        out.append(
+            Part(
+                f"Rows of {AssetRef.parse(s.asset).table} without a value in {', '.join(s.key)}",
+                f"SELECT t.* FROM {m.rows_from(s)} WHERE {blank}",
+                s.asset,
+            )
+        )
+    return out
+
+
+_PARTS = {
+    "map_filter": _filter,
+    "map_join": _join,
+    "map_artifact": _code,
+    "pipeline_expectation": _check,
+    "dq_correction": _copies,
+    "match_set": _unmatched,
+}
+
+__all__ = [
+    "LOOK_FIRST",
+    "CantShow",
+    "LookFirst",
+    "Part",
+    "Seen",
+    "look",
+    "parts",
+    "show",
+    "signature",
+    "takes_out",
+    "was_shown",
+]

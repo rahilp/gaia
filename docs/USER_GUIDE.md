@@ -333,6 +333,21 @@ the AI call behind the draft.
 **Filters** on To review: narrow the list by who it's waiting for (engineers or business owners), a minimum
 confidence, or **Assigned to me**.
 
+### Rows a decision leaves out
+
+Some decisions leave rows out of a table: a filter, a join that keeps only matches, code that keeps one row per key, a
+pipeline check that sets failing rows aside, or a correction that drops copies. Before you approve one, Gaia opens
+**Look at these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
+masked. Nothing happens until you press **Leave these rows out and approve**. When nothing would be left out today,
+there is no window. These decisions are never part of **Approve all**.
+
+### Two people, or one admin
+
+An admin can do every step alone, also approving their own work. Each time, the audit log marks it as approved by the
+same person. If your company needs two people for access changes, production releases, business rules and KPI formulas,
+turn on **Ask for two people, even for admins** in **Settings → Users and roles**. Where this guide says that someone
+else approves, that is true for everyone but an admin, and for admins too once the setting is on.
+
 ### Changing a decision later
 
 Nothing approved is final. Open an approved or published item:
@@ -670,7 +685,10 @@ setup and press **Change it**; it's reviewed again. The connection of a load tha
 
 **Full refresh** (on Run and watch) rebuilds tables from scratch. Gaia never does this on its own. An engineer
 picks the tables and says why; tables that keep history (SCD type 2) lose anything the sources no longer hold,
-so the business owner must first press **Accept losing history** (a second person).
+so the business owner must first press **Accept losing history** (a second person, or an admin working alone).
+
+**Old failing rows** (on Checks): rows that a check set aside stay in their table until someone looks at them and presses
+**Delete old failing rows**. The next check of the pipeline then deletes the ones you saw, up to the date you picked.
 
 Actions that change a pipeline (promote, full refresh, restore, keep, resume) are approved on this page and
 carried out by the `gaia-pipe-act` job a moment later; **Approved actions** shows each one and its result.
@@ -727,7 +745,7 @@ for a failed publish are still saved in one step.
 
 Decides who can see which data. It's off until an admin turns it on, because it lets Gaia change access to your
 tables. Set it up in **Settings → Modules → Governance**: a schema for the mask functions (its own, not Gaia's), and the
-groups that see real values. Then give a security group the **security** role in **Settings → Roles**.
+groups that see real values. Then give a security group the **security** role in **Settings → Users and roles**.
 
 1. **Choose who decides**: who approves, who sees real values, and where the mask functions go. When you save it, Gaia
    checks the tables again, because it can only suggest a mask once these are set.
@@ -735,8 +753,9 @@ groups that see real values. Then give a security group the **security** role in
    with the wrong owner. It runs every day and changes nothing itself.
 3. **Review changes**: one card per change. **Review** opens it with who read the table lately, what may stop
    working, and the exact SQL. A count of customers or the name of a store isn't personal data, so Gaia doesn't
-   suggest a mask for it. **Approve and apply** runs it. Only the security role can approve, never the person
-   who proposed it, and a Gaia admin without that role can't either.
+   suggest a mask for it. **Approve and apply** runs it. **Approve several** lists all of them
+   with what each group will see: tick the ones you agree with and approve them together. The security role and
+   admins can approve. Someone with only the security role can't approve what they proposed themselves.
 4. **Watch for changes**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks
    whether to put it back.
 

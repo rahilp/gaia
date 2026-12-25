@@ -107,9 +107,8 @@ def test_prod_quarantine_tables_are_governed_too(store) -> None:
 
     g = dataclasses.replace(g, engine=_Eng())
     g.cfg.adapter = "databricks"
-    governance.apply(g, _spec(stream=True), "u1")  # whichever env updated, every env is tagged and purged
-    assert any("`gaia_prod`" in q and q.startswith("DELETE FROM") for q in ran)
-    assert any("`gaia_demo`" in q and q.startswith("DELETE FROM") for q in ran)
+    governance.apply(g, _spec(stream=True), "u1")  # whichever env updated, every env is tagged
+    assert any("`gaia_prod`" in q for q in ran) and any("`gaia_demo`" in q for q in ran)
     names = {t.fq_name for t in governance.quarantine_tables(g, _spec())}
     assert names == {"gaia_demo.curated.member_quarantine", "gaia_prod.curated.member_quarantine"}
 
@@ -120,7 +119,7 @@ def test_no_governance_without_quarantine_rules(store) -> None:
     assert governance.governance_sql(_g(store), spec) == ""
 
 
-def test_apply_purges_streaming_quarantine_on_databricks_only(store) -> None:
+def test_old_failing_rows_stay_until_a_person_deletes_them(store) -> None:
     ran: list[str] = []
 
     class _Eng:
@@ -133,7 +132,7 @@ def test_apply_purges_streaming_quarantine_on_databricks_only(store) -> None:
     g.cfg.adapter = "databricks"
     out = governance.apply(g, _spec(stream=True), "u1")
     assert all(o.startswith("ok:") for o in out)
-    assert any(q.startswith("DELETE FROM") and "INTERVAL 30 DAYS" in q for q in ran)
+    assert not any(q.startswith("DELETE") for q in ran)  # D-246: nobody has seen those rows yet
     assert store.select("gaia_audit_log", {"action": "quarantine_governance"})
 
 

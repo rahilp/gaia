@@ -382,15 +382,20 @@ def test_only_an_engineer_can_send_a_question_on(g, monkeypatch) -> None:
     assert not any(b.label == "Send" and "_q_" in b.key for b in _app(g, monkeypatch, OWNER).button)
 
 
-def test_questions_about_one_column_each_are_pointed_to_in_the_list(g, monkeypatch) -> None:
+def test_questions_about_one_column_each_stay_in_the_box_until_answered(g, monkeypatch) -> None:
     g.store.update(
         "gaia_column_meanings",
         {"status": "rejected"},
         {"asset_id": T, "column_name": ["mdvis", "lfam", "nota", "lg"]},
     )
     at = _app(g, monkeypatch, OWNER)
-    assert not _folds(at) and "Gaia has 3 questions for you" in _words(at)
-    assert "3 questions about one column each are in the list below, marked" in _words(at)
+    assert "Gaia has 3 questions for you" in _words(at)
+    assert "3 questions about one column each" in _words(at)
+    left = [b for b in at.button if b.label == "Approve" and "_q_" in b.key]
+    assert len(left) == 3  # D-248: each with its own buttons
+    left[0].click().run()
+    assert not at.exception, at.exception
+    assert len([b for b in at.button if b.label == "Approve" and "_q_" in b.key]) == 2
 
 
 def test_the_answer_for_several_never_picks_a_column_that_isnt_on_the_screen(g, monkeypatch) -> None:

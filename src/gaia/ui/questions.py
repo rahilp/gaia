@@ -73,6 +73,7 @@ PICK = {
 }
 
 
+ALONE = "alone"  # the detail of the box that holds the questions about one column each
 ROWS = 25  # columns drawn at a time: a wide table can have hundreds in one question
 ACTIONS = 236  # the width of a row's buttons, so they line up under each other
 
@@ -111,6 +112,8 @@ def title(f: q.Family) -> str:
 
 def _label(f: q.Family, r: Any) -> str:
     """What a person picks: the column, or the table when the question is about one column in several."""
+    if f.detail == ALONE:
+        return f"{r['column_name']} in {ui._short(r.get('asset_id'))}"
     return ui._short(r.get("asset_id")) if f.column else str(r["column_name"])
 
 
@@ -171,8 +174,14 @@ def _seen(m: AppModel, drawn: tuple[Any, ...]) -> dict[str, str]:
     return out
 
 
-def _cells(m: AppModel, f: q.Family, r: Any, seen: str) -> str:
+def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     guess = f"<b>{e(str(r.get('business_name') or ''))}</b>" if r.get("business_name") else ""
+    alone = whole.detail == ALONE
+    if (
+        alone and f.cause != q.UNCLEAR
+    ):  # what this one asks is said beside it: the box holds several questions
+        asks = "Is this personal data?" if f.cause == q.HIDDEN else f"Does {f.detail} mean “no value” here?"
+        guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(asks)}</b></span>'
     if f.cause == q.UNCLEAR:
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
@@ -191,7 +200,7 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str) -> str:
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
         own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "")
         if own:
-            guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
+            guess += f'<span class="txt"><i>Gaia {"" if alone else "also "}asks: {e(own)}</i></span>'
     if f.cause == q.BLANK:
         many = next((x for x in q._evidence(r) if ", not a real blank" in x), "")
         if many:  # "8,255 of 336,776 rows hold NA"
@@ -203,7 +212,7 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str) -> str:
     if _held(f, r):
         chip += f' <span class="gaia-chip">{e(q.FIRST)}</span>'
     return (
-        f'<div class="row3 qrow"><div><span class="mono">{e(_label(f, r))}</span>{chip}</div>'
+        f'<div class="row3 qrow"><div><span class="mono">{e(_label(whole, r))}</span>{chip}</div>'
         f"<div>{guess}</div><div class='txt'>{seen}</div></div>"
     )
 
@@ -218,6 +227,33 @@ def _choices(cause: str, detail: str) -> list[tuple[str, str, str]]:
 
 
 SHORT = {q.NO_VALUE: "No value", q.REAL_VALUE: "Real value"}
+
+
+def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
+    """The questions about one column each, answered here like the others: when one of two columns is answered, the
+    other one stays in this box instead of moving to the drafts further down (D-248)."""
+    n = len(rows)
+    label = "1 question about one column" if n == 1 else f"{n:,} questions about one column each"
+    k = f"{key}_q_alone"
+    fold, is_open = _fold(label, first, k)
+    if not is_open:
+        return
+    with fold:
+        st.markdown(
+            '<div class="gaia-meta">Compare each guess with the values next to it. Choose <b>Approve</b> if it is '
+            "right, <b>Edit</b> to write what the column really holds, or <b>Reject</b> if it is wrong.</div>",
+            unsafe_allow_html=True,
+        )
+        _list(m, q.Family("", q.UNCLEAR, ALONE, tuple(rows)), key, k)
+
+
+def _one(f: q.Family, r: Any) -> q.Family:
+    """The question a row of the single ones asks first, so it gets that question's buttons."""
+    if f.detail != ALONE:
+        return f
+    ps = q.parts(r)
+    p = next((p for c in (q.HIDDEN, q.BLANK) for p in ps if p.cause == c), None)
+    return q.Family(f.asset_id, p.cause, p.detail, (r,)) if p else f
 
 
 def _list(m: AppModel, f: q.Family, key: str, k: str) -> None:
@@ -244,6 +280,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
     rk = f"{k}_{zlib.crc32(iid.encode()):08x}_{r['version']}"
     name = _label(f, r)
     plain = ui.md_plain(name)
+    whole, f = f, _one(f, r)
     doing = ss.get(f"{k}_act") or ("", "")
 
     def act(what: str) -> None:
@@ -259,7 +296,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
         _said(key, f"{did} {name}. You can take it back under “Answers given” below.", [], False)
 
     with st.container(key=f"qline_{rk}", horizontal=True):
-        st.markdown(_cells(m, f, r, seen), unsafe_allow_html=True)
+        st.markdown(_cells(m, f, r, seen, whole), unsafe_allow_html=True)
         with st.container(key=f"qacts_{rk}", horizontal=True, width=ACTIONS):
             if f.cause != q.UNCLEAR or _held(f, r):
                 cause = q.HIDDEN if f.cause == q.UNCLEAR else f.cause
@@ -542,7 +579,7 @@ def panel(
                 unsafe_allow_html=True,
                 width="content",
             )
-            if asked.covered and st.button(
+            if n and st.button(
                 "Group them again" if one_by_one else "Show them one by one",
                 key=f"{key}_qtoggle",
                 type="tertiary",
@@ -556,23 +593,12 @@ def panel(
         passed = {f.key: all(didnt_know(r, me) for r in f.rows) for f in asked.families}
         for i, f in enumerate(_in_place(asked.families, passed, f"{key}_order")):
             _family(m, f, key, i == 0, passed[f.key])
-        _given(m, key, in_focus)
         if asked.single:
-            with st.container(key=f"prow_{key}_single"):
-                k = len(asked.single)
-                more = "more " if asked.families else ""
-                said = (
-                    f"1 {more}question about one column is"
-                    if k == 1
-                    else f"{k:,} {more}questions about one column each are"
-                )
-                st.markdown(
-                    f'<div class="gaia-meta">{said} in the list below, marked “Needs your answer”.</div>',
-                    unsafe_allow_html=True,
-                )
+            _singles(m, asked.single, key, not asked.families)
+        _given(m, key, in_focus)
     if one_by_one:
         return rows
-    covered = {str(r.get("meaning_id")) for r in asked.covered}
+    covered = {str(r.get("meaning_id")) for r in (*asked.covered, *asked.single)}
     return [
         r
         for r in rows

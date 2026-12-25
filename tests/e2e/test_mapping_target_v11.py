@@ -183,3 +183,43 @@ def test_identity_key_is_created_then_loaded(tg):
         f"FROM {g.engine.table_name(AssetRef.parse(art['target_object']))}"
     )[0]
     assert out["lo"] == 1 and out["hi"] == out["n"] and out["b"] != BATCH
+
+
+def test_the_rows_an_approval_leaves_out_are_shown_first(tg):
+    """D-246: a filter and the code each show the exact rows once, and never take part in approving many."""
+    from gaia.services import items, leftout
+    from gaia.services.leftout import LookFirst
+    from gaia.ui.model import AppModel
+
+    g, _ = tg
+    create_project(g, "acct_seen", TARGET.format(name="acct_seen", method="hash", width=60), [SRC], "eng")
+    pid = load_project(g, "acct_seen").project_id
+    assert not propose(g, ["acct_seen"]).errors
+    m = AppModel(g, ADMIN)
+    (f,) = [
+        r
+        for r in g.store.select("gaia_map_filters", {"is_current": True})
+        if r["project_id"] == pid and r["status"] == "proposed"
+    ]
+    fid = f["filter_id"]
+    assert m.bulk_approve("map_filter", [fid]).approved == []
+    with pytest.raises(LookFirst) as look:
+        m.approve("map_filter", fid)
+    (part,) = look.value.parts
+    assert part.total == f["rows_removed"] and part.rows and len(part.rows) == part.total
+    assert {str(r["IS_TEST"]).upper() for r in part.rows} == {"Y"}
+    assert items.get_current(g.store, "map_filter", fid)["status"] == "proposed"
+    # seen by one person isn't seen by another, and another condition leaves out other rows
+    assert not leftout.was_shown("eng@x", leftout.signature("map_filter", fid, f))
+    with pytest.raises(LookFirst):
+        m.approve("map_filter", fid, edits={"filter_sql": "cust_hdr.IS_TEST = 'Y'"})
+    m.approve("map_filter", fid)
+    assert items.get_current(g.store, "map_filter", fid)["status"] == "approved"
+
+
+def test_a_table_gaia_didnt_build_is_never_replaced(tg):
+    from gaia.services.mapping.target import not_ours
+
+    g, _ = tg
+    assert "didn't build it" in str(not_ours(g, SRC))
+    assert not_ours(g, "gaia_demo.curated.nothing_here") is None

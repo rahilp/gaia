@@ -80,8 +80,12 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
     if not new and (ss.get("np_loaded") != pid or "np_name" not in ss):
         ui._load_project_form(m, str(pid))
         ss["np_loaded"] = pid
-    if new:
-        ss.pop("np_loaded", None)
+    if new and (was := ss.pop("np_loaded", None)):
+        # the form still holds the project that was open here (D-249); a goal that brought its own name keeps it
+        names = {str(p["project_id"]): p["name"] for p in m.mapping_projects()}
+        if ss.get("np_name") == names.get(str(was)):
+            ui._clear_project_form()
+            ss.update({k: "" for k in ("np_name", "np_target", "np_desc", "np_goal")})
     if ss.pop("np_back", False):
         ss["np_how"] = HOW[0]
     row = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")

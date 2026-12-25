@@ -1,0 +1,68 @@
+"""The rows an approval leaves out, shown before it happens (D-246).
+
+Every button goes through ``screens._guard``: when what it does would leave rows out that this person hasn't seen, the
+model raises ``LookFirst`` with those rows instead of doing it, and this window shows them. Its own button does the
+same thing again, which then goes through."""
+
+from __future__ import annotations
+
+import html
+from collections.abc import Callable
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from gaia.services.leftout import LookFirst
+
+e = html.escape
+
+
+def look(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    (_deleted if x.deletes else _left_out)(x, fn, args, kwargs)
+
+
+@st.dialog("Look at these rows first", width="large")
+def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    st.markdown(
+        "If you approve, these rows won't be in the result. They stay in the table they come from. "
+        "If one of them should count, close this and change it first."
+    )
+    _rows(x)
+    _go("Leave these rows out and approve", "Approved.", fn, args, kwargs)
+
+
+@st.dialog("Rows that will be deleted", width="large")
+def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
+    _rows(x)
+    _go("Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
+
+
+def _rows(x: LookFirst) -> None:
+    for p in x.parts:
+        if p.rows is None:
+            st.warning(p.why)
+            continue
+        n = f"{p.total:,} row{'' if p.total == 1 else 's'}"
+        some = f". Here are the first {len(p.rows):,}" if len(p.rows) < p.total else ""
+        st.markdown(
+            f'<div class="swname">{e(p.why)}</div><div class="gaia-meta">{n}{some}</div>',
+            unsafe_allow_html=True,
+        )
+        st.dataframe(
+            pd.DataFrame(p.rows), hide_index=True, width="stretch", height=min(320, 38 + 35 * len(p.rows))
+        )
+    st.markdown('<div class="gaia-meta">Personal data is masked.</div>', unsafe_allow_html=True)
+
+
+def _go(label: str, done: str, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    from gaia.ui import screens as ui
+
+    with st.container(horizontal=True):
+        if st.button(label, type="primary", key="look_ok") and ui._guard(fn, *args, **kwargs) is not None:
+            ui._run().clear()
+            st.toast(done, icon=":material/check_circle:")
+            st.rerun()
+        if st.button("Cancel", key="look_no"):
+            st.rerun()

@@ -145,7 +145,12 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
                         f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span></div>'
-                        + (f'<span class="score{bad}">{ui._score(score)}</span>' if score is not None else "")
+                        + (
+                            f'<span class="score{bad}" title="Data quality, from the last check">'
+                            f"{ui._score(score)} quality</span>"
+                            if score is not None
+                            else ""
+                        )
                         + "</div>",
                         unsafe_allow_html=True,
                     )
@@ -634,7 +639,37 @@ def _rule_dialog(m: AppModel, r: dict[str, Any]) -> None:
 
 @st.dialog("Write a rule", width="large")
 def _write_rule_dialog(m: AppModel) -> None:
-    ui._write_business_rule(m)
+    how = st.segmented_control(
+        "How", ["In your own words", "With SQL"], default="In your own words", key="br_how", required=True
+    )
+    if how == "With SQL":
+        ui._write_business_rule(m)
+        return
+    words = st.text_area(
+        "What is the rule?",
+        key="br_words",
+        height=110,
+        placeholder="A member is active when their status is A or F and they visited in the last 90 days.",
+    )
+    st.caption(
+        "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
+        "owner approves the words and an engineer approves the SQL."
+    )
+    if need.button(
+        "Draft the rule",
+        type="primary",
+        key="br_words_go",
+        needs=words,
+        say="Write the rule first.",
+        disabled=desk.going(m, "business_rules"),
+    ):
+        desk.start(
+            m,
+            "business_rules",
+            "Writing the SQL for your rule…",
+            lambda _: m.draft_business_rules("workshop_notes", words),
+        )
+        st.rerun()
 
 
 def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:

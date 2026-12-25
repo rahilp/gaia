@@ -16,6 +16,7 @@ from gaia.domain.enums import Role
 from gaia.services import module_setup
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
+from gaia.services.roles import everywhere
 from gaia.ui import job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
@@ -1621,10 +1622,10 @@ def _schedule_row(r: dict[str, Any], now: dict[str, Any], zone: str, grid: list[
 
 # People -----------------------------------------------------------------------------------------------------
 ROLES = {
-    Role.ADMIN: ("Admin", "Everything, including settings"),
+    Role.ADMIN: ("Admin", "Everything: settings, roles and every approval. Keep this to two or three people"),
     Role.ENGINEER: ("Engineer", "Reviews meanings, mappings and code"),
     Role.OWNER: ("Business owner", "Decides about their own tables and KPIs"),
-    Role.SECURITY: ("Security", "Approves who can see data"),
+    Role.SECURITY: ("Security", "Approves who can see data in Databricks"),
     Role.AUDITOR: ("Auditor", "Reads the audit log, and changes nothing"),
     Role.DATA_VIEWER: ("Data viewer", "Sees sample values in Gaia"),
     Role.VIEWER: ("Viewer", "Looks around, and changes nothing"),
@@ -1636,85 +1637,167 @@ def _chips(words: Iterable[str], cls: str = "") -> str:
 
 
 def _where(pattern: Any) -> str:
-    p = str(pattern or "*")
-    return "" if p in ("*", "*.*.*") else f" on {p}"
+    return "" if everywhere(pattern) else f" on {pattern}"
+
+
+FEW = 3  # more admins than this and the page says so
+SHOW = 50  # people drawn at once
 
 
 def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
-    by: dict[str, list[dict[str, Any]]] = {}
-    for r in s["roles"]:
-        by.setdefault(str(r["role"]), []).append(r)
-    with st.container(key="panel_rows_roles"):
-        panel_head("roles", "Roles")
-        for kind, (name, says) in ROLES.items():
-            held = by.get(kind.value, [])
-            with st.container(
-                key=f"prow_role_{kind.value}",
-                horizontal=True,
-                vertical_alignment="center",
-                horizontal_alignment="distribute",
-            ):
-                st.markdown(
-                    f'<div class="swname">{name}</div><div class="gaia-meta">{says}</div>',
+    ss = st.session_state
+    u = m.users()
+    admins, held = u["admins"], u["people"]
+    n = len(admins)
+    if n > FEW:
+        strip(
+            "many_admins",
+            f"{n} people are admins, and an admin can do everything. Two or three is enough for most companies.",
+        )
+    grid = [3, 3.8, 1.2]
+    with st.container(key="panel_rows_people"):
+        tools = panel_head(
+            "people", "People and groups", f"{n} admin{'' if n == 1 else 's'}: {e(_few(admins))}"
+        )
+        if tools.button("Add someone", key="people_add", type="primary"):
+            _person(m, "", [])
+        find = ""
+        if len(held) > 8:
+            with st.container(key="prow_people_find"):
+                find = st.text_input(
+                    "Find",
+                    key="people_find",
+                    placeholder="Find a person or group",
+                    label_visibility="collapsed",
+                )
+        rows = [x for x in held if find.strip().lower() in x["name"].lower()]
+        with st.container(key="thead_people"):
+            for cell, head in zip(st.columns(grid), ("Name", "Can do", ""), strict=True):
+                cell.markdown(head)
+        cap = int(ss.get("people_cap", SHOW))
+        for i, x in enumerate(rows[:cap]):
+            with st.container(key=f"schrow_person_{i}"):
+                c = st.columns(grid, vertical_alignment="center")
+                c[0].markdown(
+                    f'<div class="swname">{e(x["name"])}</div><div class="gaia-meta">{e(_who(m, x))}</div>',
                     unsafe_allow_html=True,
                 )
-                with st.container(
-                    horizontal=True,
-                    horizontal_alignment="right",
-                    vertical_alignment="center",
-                    key=f"rolewho_{kind.value}",
-                ):
-                    st.markdown(
-                        _chips((f"{r['principal']}{_where(r['scope_pattern'])}" for r in held), "end")
-                        if held
-                        else '<div class="gaia-meta">Nobody yet</div>',
-                        unsafe_allow_html=True,
-                        width="stretch" if held else "content",
-                    )
-                    if held:
-                        _take_away(m, kind.value, name, held)
-    with st.container(key="panel_set_grant"):
-        title("Give someone a role")
-        a, b = st.columns(2)
-        who = ui._pick("Person or group", "principals", "", "role_who", blank="Start typing a name", where=a)
-        names = [x.value for x in ROLES]
-        role = b.selectbox(
-            "Role",
-            names,
-            names.index(Role.ENGINEER.value),
-            key="role_role",
-            format_func=lambda r: ROLES[Role(r)][0],
+                c[1].markdown(_held(x), unsafe_allow_html=True)
+                if c[2].button("Change", key=f"person_{x['name']}"):
+                    _person(m, x["name"], x["roles"])
+        if not rows:
+            with st.container(key="prow_people_none"):
+                st.markdown("Nobody here by that name. **Add someone** gives a person their first role.")
+        if len(rows) > cap and st.button(f"Show {min(SHOW, len(rows) - cap)} more", key="people_more"):
+            ss["people_cap"] = cap + SHOW
+            st.rerun()
+    with st.container(key="panel_set_roles"):
+        title("What each role can do")
+        st.markdown(
+            html_table(["Role", "What they do"], [[f"<b>{a}</b>", e(b)] for a, b in ROLES.values()]),
+            unsafe_allow_html=True,
         )
-        where = a.text_input(
-            "For these tables", "*", key="role_scope", help="Like sales.*.*, or * for everything."
+    with st.container(key="panel_set_two"):
+        d.put(
+            "review",
+            two_people=switch(
+                "Ask for two people, even for admins",
+                d.cfg.review.two_people,
+                "role_two",
+                "Off: an admin can do every step alone, and approving their own work is marked in the audit log. "
+                "On: access changes, production releases, business rules and KPIs people wrote need someone else "
+                "to approve them. Turning it off again needs a reason.",
+            ),
         )
-        why = b.text_input("Why", key="role_why", placeholder="Goes in the audit log")
-        if need.button(
-            "Add", key="role_add", needs=who and why.strip(), say="Say who gets the role, and why."
-        ) and ui._try(m.add_role, who, role, where, why):
-            _saved(f"{who} is now {ROLES[Role(role)][0].lower()}.", "role_")
+    save_bar(d, "roles", ("role_two",))
 
 
-def _take_away(m: AppModel, role: str, name: str, held: list[dict[str, Any]]) -> None:
-    with st.popover("Change", key=f"rolepop_{role}"):
-        mine = [r for r in held if r.get("created_by") != "config"]
-        st.markdown(f"**Take the {name.lower()} role away**")
-        if len(mine) < len(held):
-            fixed = ", ".join(str(r["principal"]) for r in held if r.get("created_by") == "config")
-            meta(f"Given when Gaia was installed, so the install file decides: {e(fixed)}.")
-        if not mine:
+def _few(names: list[str]) -> str:
+    return ", ".join(names[:FEW]) + (f" and {len(names) - FEW} more" if len(names) > FEW else "")
+
+
+def _who(m: AppModel, x: dict[str, Any]) -> str:
+    if x["group"]:
+        if x["members"] is None:
+            return "Databricks group"
+        k = len(x["members"])
+        return f"Group of {k}: {_few(x['members'])}" if k else "Group with nobody in it"
+    return "You" if x["name"].lower() == m.actor.name.lower() else "Person"
+
+
+def _held(x: dict[str, Any]) -> str:
+    own = [f"{ROLES[Role(r['role'])][0]}{_where(r['scope'])}" for r in x["roles"]]
+    by: dict[str, list[str]] = {}
+    for v in x["via"]:
+        name = ROLES[Role(v["role"])][0]
+        if name not in by.setdefault(v["from"], []):
+            by[v["from"]].append(name)
+    out = _chips(own) if own else ""
+    for source, names in by.items():
+        out += f'<div class="gaia-meta">{e(", ".join(names))} through {e(source)}</div>'
+    return out
+
+
+@st.dialog("Roles", width="large")
+def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
+    k = f"per_{name or 'new'}"
+    if name:
+        st.markdown(f'<div class="swname">{e(name)}</div>', unsafe_allow_html=True)
+    else:
+        name = ui._pick("Person or group", "principals", "", f"{k}_who", blank="Start typing a name")
+        have = next((x for x in m.users()["people"] if x["name"].lower() == name.lower()), None)
+        if name and have and have["roles"]:
+            st.info(f"{name} already has roles. Close this and use Change beside their name.")
             return
-        i = st.selectbox(
-            "From",
-            range(len(mine)),
-            key=f"rolerm_{role}",
-            format_func=lambda i: f"{mine[i]['principal']}{_where(mine[i]['scope_pattern'])}",
-        )
-        why = st.text_input("Why", key=f"rolewhy_{role}", placeholder="Goes in the audit log")
-        if need.button("Take it away", key=f"rolego_{role}", needs=why) and ui._try(
-            m.remove_role, mine[i]["principal"], role, mine[i]["scope_pattern"], why
-        ):
-            _saved("Done.", "role")
+    st.markdown("**On every table**")
+    want: list[tuple[str, str]] = []
+    now = {r["role"] for r in held if everywhere(r["scope"])}
+    for kind, (label, says) in ROLES.items():
+        if st.checkbox(f"**{label}**: {says}", kind.value in now, key=f"{k}_{kind.value}"):
+            want.append(
+                (
+                    kind.value,
+                    next(
+                        (x["scope"] for x in held if x["role"] == kind.value and everywhere(x["scope"])), "*"
+                    ),
+                )
+            )
+    st.markdown("**On some tables only**")
+    for i, r in enumerate(x for x in held if not everywhere(x["scope"])):
+        if st.checkbox(f"{ROLES[Role(r['role'])][0]} on {r['scope']}", True, key=f"{k}_some_{i}"):
+            want.append((r["role"], r["scope"]))
+    a, b = st.columns(2)
+    limited = [x.value for x in ROLES if x not in (Role.ADMIN, Role.AUDITOR, Role.SECURITY)]
+    extra = a.selectbox(
+        "Role",
+        ["", *limited],
+        key=f"{k}_xrole",
+        format_func=lambda r: ROLES[Role(r)][0] if r else "None",
+    )
+    tables = b.text_input(
+        "Tables",
+        key=f"{k}_xscope",
+        placeholder="main.sales.*",
+        help="One pattern, like main.sales.* for a schema.",
+    )
+    if extra and tables.strip():
+        want.append((extra, tables.strip()))
+    before = {(r["role"], r["scope"]) for r in held}
+    changed = set(want) != before and not (extra and not tables.strip())
+    if name and held and not want:
+        st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
+    if m.is_me(name) and Role.ADMIN.value in now and Role.ADMIN.value not in {r for r, _ in want}:
+        st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
+    why = st.text_input("Why", key=f"{k}_why", placeholder="Goes in the audit log")
+    if need.button(
+        "Save",
+        key=f"{k}_save",
+        type="primary",
+        disabled=not changed,
+        needs=name and why.strip(),
+        say="Say who, and why.",
+    ) and ui._try(m.set_roles, name, want, why):
+        _saved(f"Saved the roles of {name}.", "per_", "people_")
 
 
 def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -2120,6 +2203,7 @@ FIELDS = {
     ("autopilot", "retry_failed_jobs"): "Run a failed job again before asking anyone",
     ("autopilot", "max_retries_per_day"): "Most automatic retries of a job in a day",
     ("autopilot", "explain_failures"): "Let the model explain a failed job",
+    ("review", "two_people"): "Ask for two people, even for admins",
     ("review", "second_opinion"): "Have a second model check what Gaia is sure about",
     ("review", "auto_approve"): "Approve column meanings both models agree on",
     ("llm", "review_endpoint"): "Model that checks drafts",
@@ -2279,7 +2363,11 @@ PAGES: dict[str, tuple[str, str, Drawer]] = {
     "modules": ("Modules", "Turn on what you want help with. Meanings always stays on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
     "alerts": ("Alerts", "Where Gaia sends a message when it needs someone.", _alerts),
-    "roles": ("Roles", "Who can do what. Use groups, so people come and go without changes here.", _roles),
+    "roles": (
+        "Users and roles",
+        "Everyone who can use Gaia and what they can do. Give roles to groups, so people come and go without changes here.",
+        _roles,
+    ),
     "owners": ("Business owners", "Who Gaia asks about each part of the business.", _owners),
     "ai": ("Models and budget", "Which models Gaia uses and how much it may spend.", _ai),
     "privacy": ("Privacy", "What the AI is allowed to see.", _privacy),

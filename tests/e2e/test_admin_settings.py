@@ -580,3 +580,19 @@ def test_mapping_and_pipelines_can_be_turned_on_in_one_save(app_env, monkeypatch
     assert [c[0] for c in calls] == ["gaia-mapping-setup"]
     assert at.toggle(key="mod_pipelines_busy").disabled
     assert any("Turns on when Mapping is ready" in x.value for x in at.markdown)
+
+
+def test_users_and_roles_changes_a_person_in_a_window(app_env) -> None:
+    """D-247: every person with their roles, and a window to change them."""
+    at = _settings_app(app_env, "roles")
+    group = ENGINEER.groups[0]
+    assert group in " ".join(str(x.value) for x in at.markdown)
+    at.button(key=f"person_{group}").click().run()
+    assert not at.exception, at.exception
+    assert at.checkbox(key=f"per_{group}_engineer").value is True
+    at.checkbox(key=f"per_{group}_data_viewer").check().run()
+    at.text_input(key=f"per_{group}_why").set_value("reads values too").run()
+    at.button(key=f"per_{group}_save").click().run()
+    assert not at.exception, at.exception
+    held = {r["role"] for r in app_env.store.select("gaia_roles") if r["principal"] == group}
+    assert held == {"engineer", "data_viewer"}

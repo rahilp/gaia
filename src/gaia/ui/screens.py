@@ -32,9 +32,10 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
+from gaia.services.leftout import LookFirst
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
 from gaia.services.semantics.brief import without_ids
-from gaia.ui import asks, brand, desk, first_reads, need, redraw, shell
+from gaia.ui import asks, brand, desk, first_reads, leaving, need, redraw, shell
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
@@ -435,6 +436,9 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             out = fn(*args, **kwargs)
+    except LookFirst as e:
+        leaving.look(e, fn, args, kwargs)
+        return None
     except (PermissionDenied, PermissionError) as e:
         st.error(f"Not allowed: {_err(e)}")
         return None
@@ -455,6 +459,9 @@ def _try(fn: Any, *args: Any) -> bool:
     try:
         with st.spinner(BUSY.get(getattr(fn, "__name__", ""), "Working…")):
             fn(*args)
+    except LookFirst as e:
+        leaving.look(e, fn, args, {})
+        return False
     except (PermissionDenied, PermissionError, ValueError, KeyError) as e:
         st.error(_err(e))
         return False
@@ -1796,6 +1803,7 @@ EXCEPTION_LABEL = {
     "self_certified": "Defined and certified by one person",
     "self_promotion": "Reviewed and promoted by one person",
     "self_grant": "Gave themselves a role",
+    "self_approval": "An admin gave both approvals",
     "masking_off": "Showed personal data unmasked",
     "demo_prep_stand_in": "Approved by a demo-prep stand-in",
     "blocked_same_person": "Refused: same person for both approvals",
@@ -2261,6 +2269,7 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     """Back to the page it was opened from. From the review page, on to the next waiting one of this kind, or back
     to the list."""
     _recheck_due(item_type)
+    _forget_undo()
     home = st.session_state.get("item_from")
     if home in _pages() and home not in ("Review queue", "Review item", "Home"):
         _run().clear()
@@ -2361,6 +2370,8 @@ def _decide(
         from gaia.services.quality import correct
 
         unanswered = correct.approval_problem(m.g, row) is not None  # the page says what to choose first
+    # a key the data breaks can't be approved: the page says why, and the button is off (D-249)
+    blocked = key_problem({**row, **(inline or {})}) if item_type == "table_key" else None
     if asks_if_personal(item_type, row):
         pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
         unanswered = pii is None
@@ -2378,7 +2389,7 @@ def _decide(
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=on_behalf is False or inline is None or unanswered,
+            disabled=on_behalf is False or inline is None or unanswered or bool(blocked),
         )
         and (
             res := _guard(
@@ -3600,8 +3611,16 @@ def _approve_many(
     desk.start(m, f"approve_{key}", f"Approving the confident {kinds}…", run)
 
 
+def _forget_undo() -> None:
+    """Something newer was decided: an earlier list's line about the one before would mislead (D-249)."""
+    for k in [str(k) for k in st.session_state if str(k).endswith("_undo")]:
+        if isinstance(st.session_state[k], dict):
+            del st.session_state[k]
+
+
 def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     """The decision just made on a list, said on the next draw with an Undo (D-177)."""
+    _forget_undo()
     st.session_state[f"{key}_undo"] = {"text": text, "decided": decided}
 
 
@@ -3892,9 +3911,13 @@ def _review_list(
                     ):
                         _fix_join(m, iid)
                     _join_fixed(m, iid)
-                elif act.button("Approve", key=f"{key}_ok_{iid}", type="primary") and _guard(
-                    m.approve, t, iid
-                ):
+                elif act.button(
+                    "Approve",
+                    key=f"{key}_ok_{iid}",
+                    type="primary",
+                    disabled=bool(problem := key_problem(r) if t == "table_key" else None),
+                    help=problem,
+                ) and _guard(m.approve, t, iid):
                     _recheck_due(t)
                     _remember(key, "Approved.", [(t, str(iid), int(r["version"]))])
                     st.rerun()
@@ -4579,7 +4602,7 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
 def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
     mine = c["proposer"] == m.actor.name
     if not c["can_approve"]:
-        who = ", ".join(c["approvers"]) or "nobody yet (an admin adds them in Settings → Roles)"
+        who = ", ".join(c["approvers"]) or "nobody yet (an admin adds them in Settings → Users and roles)"
         st.info(
             f"You proposed this, so someone else has to approve it. Who can: {who}."
             if mine

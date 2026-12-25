@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from gaia.domain.enums import ActorType
@@ -20,6 +21,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.leftout import Part
 from gaia.services.mapping.project import load_project
 from gaia.services.mapping.reads import row_refs
 from gaia.services.platform_writes import platform_write
@@ -164,6 +166,41 @@ def quarantine_tables(
     return out
 
 
+AGREED = "approve:delete_quarantined"
+
+
+def old_rows(g: Gaia, table: str, before: str) -> Part:
+    """The rows of a quarantine table set aside before a date."""
+    known = next((t.columns for t in quarantine_tables(g) if t.fq_name.lower() == table.lower()), {})
+    day = date.fromisoformat(before).isoformat()
+    return Part(
+        f"Rows in {table} set aside before {day}",
+        f"SELECT * FROM {quote_name(*table.split('.'))} WHERE _gaia_quarantined_at < TIMESTAMP '{day} 00:00:00'",
+        personal=frozenset(c.lower() for c in known),
+    )
+
+
+def agree_to_delete(g: Gaia, table: str, before: str, actor: str) -> None:
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type="quarantine_table",
+        entity_id=table.lower(),
+        action=AGREED,
+        after={"before": date.fromisoformat(before).isoformat()},
+    )
+
+
+def agreed(g: Gaia, table: str) -> str | None:
+    """The date up to which a person looked at this table's rows and agreed to delete them (D-246)."""
+    rows = g.store.select(
+        "gaia_audit_log", {"entity_type": "quarantine_table", "entity_id": table.lower(), "action": AGREED}
+    )
+    days = [str((items.loads(r.get("after_json"), {}) or {}).get("before") or "") for r in rows]
+    return max(filter(None, days), default=None)
+
+
 def statements(t: QuarantineTable) -> list[str]:
     fq = quote_name(*t.fq_name.split("."))
     out = [f"ALTER TABLE {fq} SET TAGS ('gaia_phi' = 'true', 'gaia_quarantine_of' = {_lit(t.of)});"]
@@ -187,8 +224,8 @@ def governance_sql(g: Gaia, spec: PipelineSpec) -> str:
     lines = [
         "-- Quarantine tables hold whole failing rows: PHI (D-126). GAIA applies these after each update,",
         "-- in every environment the pipeline is deployed to. The grant script (section 8) grants reads to the",
-        "-- data viewer group; rows older than "
-        f"{g.cfg.pipelines.quarantine_retention_days} days are deleted.",
+        "-- data viewer group. Rows older than "
+        f"{g.cfg.pipelines.quarantine_retention_days} days can be deleted on the Pipelines page, after a look.",
     ]
     return "\n".join(lines + sections) + "\n"
 
@@ -202,10 +239,12 @@ def apply(g: Gaia, spec: PipelineSpec, update_id: str, env: str | None = None) -
     outcomes: list[str] = []
     for t in quarantine_tables(g, spec, env):
         stmts = statements(t)
-        if t.streaming:  # a materialized view is rebuilt from the source; a streaming table keeps rows
+        # a materialized view is rebuilt from the source; a streaming table keeps rows until someone who has seen
+        # them agrees to delete them (D-246)
+        if t.streaming and (day := agreed(g, t.fq_name)):
             stmts.append(
                 f"DELETE FROM {quote_name(*t.fq_name.split('.'))} WHERE _gaia_quarantined_at < "
-                f"current_timestamp() - INTERVAL {int(t.retention_days)} DAYS;"
+                f"TIMESTAMP '{date.fromisoformat(day).isoformat()} 00:00:00';"
             )
         tag_sql = [x for x in stmts if not x.startswith("DELETE")]
         purge_sql = [x for x in stmts if x.startswith("DELETE")]

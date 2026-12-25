@@ -113,6 +113,23 @@ def existing_schema(g: Gaia, plan: Plan) -> dict[str, Any]:
     }
 
 
+def not_ours(g: Gaia, target: str) -> str | None:
+    """Why a table can't be built under this name: one that Gaia didn't build is there, and building would replace
+    it with all its rows (D-246)."""
+    if g.engine is None or not g.engine.table_exists(AssetRef.parse(target)):
+        return None
+    if any(
+        r.get("published_at")
+        for r in g.store.select("gaia_map_artifacts")
+        if str(r.get("target_object") or "").lower() == target.lower()
+    ):
+        return None
+    return (
+        f"{target} already exists and Gaia didn't build it. Building the new table would replace it, and its rows would "
+        "be gone. Give the new table another name, or set it up to load into the one that is there"
+    )
+
+
 def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     """Surrogate key, null policy and audit columns around the generated SELECT."""
     model = plan.project.model
@@ -129,6 +146,8 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     mode = write_mode(g, model)
     if model.existing_table and mode in ("table", "view"):
         return [f"{model.existing_table} already exists: load it with merge or append, not {mode}"]
+    if mode == "table" and (taken := not_ours(g, plan.target_object)):
+        return [taken]
     sk = model.surrogate_key
     if sk and sk.method == "identity" and mode == "view":
         return ["an identity surrogate key needs a table, not a view"]
@@ -186,8 +205,25 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
         + "\nFROM (\n{inner}\n) gaia_t"
         + (("\nWHERE " + " AND ".join(where)) if where else "")
     )
+    given = ", ".join(_q(n) for n, _, _ in plan.columns)
+    blank = " or ".join(
+        c.name for c in model.columns if c.effective_null_policy() == "reject" and not c.business_key
+    )
     out = replace(
         plan,
+        left_out=[
+            *plan.left_out,
+            *(
+                [
+                    {
+                        "why": f"Rows without a value in {blank}, which is required",
+                        "sql": f"SELECT {given} FROM ({plan.select_sql}) gaia_t WHERE NOT ({' AND '.join(where)})",
+                    }
+                ]
+                if where
+                else []
+            ),
+        ],
         select_sql=sql.replace("{inner}", plan.select_sql),
         portable_sql=sql.replace("{inner}", plan.code_sql),
         columns=cols,
