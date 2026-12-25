@@ -1146,7 +1146,7 @@ READ_ACTIONS = frozenset(
         "waiting",
     }
 )
-SEEN_VALUES = 4  # of a column, beside a question about it
+SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
 

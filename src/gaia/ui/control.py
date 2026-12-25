@@ -144,7 +144,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             if changed:
                 ui._reload()
             refresh()
-        meta("More choices are in Settings → Modules → Governance.")
+        meta("Save keeps everything on this step. More choices are in Settings → Modules → Governance.")
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:

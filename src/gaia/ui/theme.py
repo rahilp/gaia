@@ -197,6 +197,9 @@ CSS = f"""
   [data-testid="stMain"] .stSelectbox div:has(> input) {{ border-color: {CONTROL}; }}
   [data-testid="stTextInputRootElement"]:focus-within, [data-testid="stTextAreaRootElement"]:focus-within,
   .stSelectbox div:has(> input:focus) {{ box-shadow: 0 0 0 3px {FOCUS}; }}
+  /* a white field inside a rounded border covers its corners unless it is rounded too */
+  [data-testid="stMain"] textarea, .stMultiSelect [data-testid="stMultiSelectTagsContainer"],
+  .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]), .stTimeInput input {{ border-radius: 7px !important; }}
   [data-testid="stWidgetLabel"] p {{ font-size: 13px; font-weight: 500; }}
   /* panels: white, one thin line, 12px corners */
   [class*="st-key-panel_"], [class*="st-key-wizstep_"], [class*="st-key-setcard_"], .st-key-intent_card,
@@ -383,6 +386,12 @@ CSS = f"""
   .rowl {{ grid-template-columns: 1.2fr 1.3fr 1.3fr .7fr; }}
   .rowt {{ grid-template-columns: 1fr 1fr; }}
   .rowm {{ grid-template-columns: 1fr 1.4fr 1fr; }}
+  .rowc {{ display: grid; gap: 16px; align-items: center; font-size: 13px; color: {BODY}; line-height: 1.5;
+    grid-template-columns: 1.1fr 1.4fr 2.6fr .9fr 1fr; }}
+  .rowc > * {{ min-width: 0; overflow-wrap: anywhere; }}
+  .rowc b {{ font-weight: 600; color: {INK}; }}
+  .rowc.head {{ background: {TABLE_HEAD}; padding: 11px 16px; color: {MUTED}; font-size: 12px; font-weight: 500; }}
+  @container page (max-width: 620px) {{ .rowc.head {{ display: none; }} .rowc {{ grid-template-columns: 1fr; gap: 4px; }} }}
   .rowm.head {{ background: {TABLE_HEAD}; border-top: 1px solid {BORDER}; padding: 9px 20px; color: {MUTED}; font-size: 12px; font-weight: 500; }}
   :is(.rowk, .rowl, .rowt, .rowm) > * {{ min-width: 0; overflow-wrap: anywhere; }}
   :is(.rowk, .rowl, .rowt) b {{ display: block; font-size: 14px; font-weight: 600; color: {INK}; }}
@@ -668,6 +677,7 @@ def command_css() -> str:
     [class*="st-key-qline_head_"] {{ display: none !important; }} .qrow.row3 {{ grid-template-columns: 1fr !important; gap: 6px; }}
     .qrow.row3 > div:last-child::before {{ content: "Values Gaia saw: "; font-weight: 600; }} }}
   .row3.qrow .txt {{ display: block; -webkit-line-clamp: none; overflow: visible; }}
+  .row3.qrow .txt b {{ display: inline; font-size: inherit; }}
   .row3.qrow .mono {{ white-space: normal; overflow-wrap: anywhere; }}
   /* a column in a question: what Gaia thinks, then this column's own buttons */
   [class*="st-key-qline_"] {{ flex-wrap: nowrap !important; align-items: flex-start; gap: 16px; border-top: 1px solid {BORDER}; padding: 10px 0; }}
