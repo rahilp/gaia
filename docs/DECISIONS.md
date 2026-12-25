@@ -319,3 +319,24 @@ counts the code lists of the project's own tables, since they wait on the same p
 - A decided pipeline check can be opened and changed from the list of checks.
 - On Tables, the browser's Back goes to the table someone looked at before.
 - Leaving a settings page with unsaved changes says that they weren't kept.
+
+### D-264 What Gaia makes stays in the catalog its data comes from (2026-12-25)
+
+Each place in settings (mapped tables, match tables, metric views, mask functions, corrected copies, pipelines) was one
+schema for the whole workspace. With a second company's catalog in scope, a mapping of its tables would have been written
+into the first company's catalog.
+
+- When everything something is made from is in one catalog, and the place in settings is in another catalog Gaia also
+  reads, it goes to the schema of that name in its sources' catalog. Data from several catalogs goes to the place in settings.
+- A place in a catalog that isn't named in the scope is one people chose for everything, so nothing changes there. Settings →
+  Publishing can turn the rule off for a workspace that reads its output catalog too.
+- "Where the table goes" can be chosen for each mapping. The choice is kept in the project.
+- What exists stays where it is: a mapping with code, matches that were written, a metric view in use, a mask or a corrected
+  copy in place, and a pipeline that was drafted. A waiting mask that Gaia drafted for the wrong catalog is drafted again.
+- Giving a mapping another place or name makes its code out of date. The form and the review of the new code name the table
+  that stays behind with its rows.
+- A pipeline's production tables follow the same rule only when test and production share a catalog. With a catalog for each,
+  the production catalog in settings is used.
+- Landed files keep the one place in settings, because mappings from every catalog may read them.
+- Gaia doesn't create schemas itself. The access script makes and grants the schema in every catalog this can lead to, so an
+  admin runs it again after adding a catalog.

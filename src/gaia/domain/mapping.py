@@ -105,6 +105,8 @@ class TargetModel(BaseModel):
     # A row for each item of this list, as table.column or table.column.field: order lines inside an order (D-215)
     one_row_per: str | None = None
     existing_table: str | None = None  # catalog.schema.table imported as the target (#1)
+    # catalog.schema the new table goes to; None = the setting, or beside the sources (D-264)
+    target_schema: str | None = None
     surrogate_key: SurrogateKey | None = None
     audit_columns: list[str] = Field(default_factory=list)
     key_collision: Literal["prefix", "crosswalk", "none"] = "prefix"
@@ -126,6 +128,13 @@ class TargetModel(BaseModel):
         if v and v.count(".") != 2:
             raise ValueError("existing_table must be catalog.schema.table")
         return v
+
+    @field_validator("target_schema")
+    @classmethod
+    def _schema(cls, v: str | None) -> str | None:
+        if v and not (v.count(".") == 1 and all(v.split("."))):
+            raise ValueError("target_schema must be catalog.schema")
+        return v or None
 
     @field_validator("target")
     @classmethod

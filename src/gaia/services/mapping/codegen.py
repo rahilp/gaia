@@ -116,7 +116,7 @@ def build_plan(
 ) -> Plan | list[str]:
     """The SELECT for a target, or the list of reasons it can't be generated yet. ``overrides`` (mapping id ->
     changed fields) tries other expressions without storing them."""
-    if not g.cfg.mapping.target_schema or g.cfg.mapping.target_schema.count(".") != 1:
+    if target_object(g, project).count(".") != 2:
         return ["set mapping.target_schema (catalog.schema) in gaia.yaml"]
     from gaia.services.mapping.union import build_union_plan, union_branches
 
@@ -908,9 +908,21 @@ def made_from(g: Gaia, project_id: str) -> dict[str, int]:
 def behind(g: Gaia, project_id: str) -> bool:
     """Whether something this project's code is made from was decided differently since, so the code has to be
     written again. Read from Gaia's own tables only: a page asks it each time it is drawn (D-263)."""
-    for art in g.store.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}):
-        if art["status"] in (Status.REJECTED.value, Status.RETIRED.value):
-            continue
+    from gaia.services.mapping.project import load_project
+
+    arts = [
+        a
+        for a in g.store.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True})
+        if a["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
+    ]
+    if not arts:
+        return False
+    # code for a name the table had before stays on record: only the code for this name and place counts (D-264)
+    goes = target_object(g, load_project(g, project_id)).lower()
+    here = [a for a in arts if str(a.get("target_object") or goes).lower() == goes]
+    if not here:
+        return True
+    for art in here:
         was = items.loads(art.get("validation_report_json"), {}).get("made_from")
         if was is None:  # written before Gaia kept this: a later approval says enough
             at = canonical_time(art.get("proposed_at")) or ""

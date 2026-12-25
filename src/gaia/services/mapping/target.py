@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from gaia.domain.assets import AssetRef
+from gaia.domain.enums import Status
 from gaia.domain.mapping import TargetModel, load_target_model, sql_type
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import family
@@ -25,8 +26,35 @@ _TYPE = re.compile(r"^(string|int|bigint|smallint|double|float|decimal|date|time
 _SPARK = {"integer": "int", "long": "bigint", "short": "smallint", "tinyint": "smallint", "real": "float"}
 
 
+def target_schema(g: Gaia, project: Project) -> str:
+    """The project's own choice, else the setting (beside the sources, D-264). Code that was made before for the
+    setting's schema keeps it: a table people use doesn't move by itself."""
+    if project.model.target_schema:
+        return project.model.target_schema
+    usual = g.cfg.mapping.target_schema
+    here = g.cfg.home(usual, project.sources)
+    if here != usual and any(
+        str(r.get("target_object") or "").lower().startswith(f"{usual.lower()}.")
+        for r in g.store.select("gaia_map_artifacts", {"project_id": project.project_id, "is_current": True})
+        if r["status"] not in (Status.REJECTED.value, Status.RETIRED.value)
+    ):
+        return usual
+    return here
+
+
 def target_object(g: Gaia, project: Project) -> str:
-    return project.model.existing_table or f"{g.cfg.mapping.target_schema}.{project.entity}"
+    return project.model.existing_table or f"{target_schema(g, project)}.{project.entity}"
+
+
+def left_behind(g: Gaia, project_id: str, target: str) -> list[str]:
+    """Tables this project built under another name or in another place. Gaia doesn't remove them."""
+    return sorted(
+        {
+            str(r["target_object"])
+            for r in g.store.select("gaia_map_artifacts", {"project_id": project_id})
+            if r.get("published_at") and str(r.get("target_object") or "").lower() not in ("", target.lower())
+        }
+    )
 
 
 def write_mode(g: Gaia, model: TargetModel) -> str:
@@ -143,6 +171,11 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     if blockers:
         return blockers
     warnings = [p for p in model.problems() if p.startswith("choose what happens")]
+    warnings += [
+        f"{old} was built by this project before. It stays with its rows, and Gaia doesn't update it any more"
+        for old in left_behind(g, plan.project.project_id, plan.target_object)
+        if g.engine is not None and g.engine.table_exists(AssetRef.parse(old))
+    ]
     mode = write_mode(g, model)
     if model.existing_table and mode in ("table", "view"):
         return [f"{model.existing_table} already exists: load it with merge or append, not {mode}"]

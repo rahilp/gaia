@@ -48,7 +48,18 @@ def view_ref(g: Gaia, source_asset: str) -> AssetRef:
     if not cfg.metric_view_schema:
         raise NotPublishable("set semantics.metric_view_schema before publishing KPIs")
     table = AssetRef.parse(source_asset).table
-    return AssetRef.parse(f"{cfg.metric_view_schema}.{cfg.view_name_template.format(table=table).lower()}")
+    name = cfg.view_name_template.format(table=table).lower()
+    usual = AssetRef.parse(f"{cfg.metric_view_schema}.{name}")
+    here = AssetRef.parse(f"{g.cfg.home(cfg.metric_view_schema, [source_asset])}.{name}")
+    if here == usual:
+        return usual
+    try:  # one that is in use for this table stays where dashboards read it (D-264)
+        text = g.publisher.get_metric_view(usual) or ""
+        spec = yaml.safe_load(text) or {}
+    except Exception:
+        return here
+    mine = "certified in gaia" in str(spec.get("comment") or "").lower()
+    return usual if mine and str(spec.get("source") or "").lower() == source_asset.lower() else here
 
 
 def measure_comment(kpi: Row) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -114,6 +115,8 @@ class PublishConfig(BaseModel):
     governed_mode: bool = False
     batch_size: int = 50
     overwrite_existing_column_comments: bool = False  # replace a column comment someone else wrote (D-142)
+    # What Gaia makes stays in the catalog its data comes from; see GaiaConfig.home (D-264)
+    beside_sources: bool = True
 
 
 class DescriptionsConfig(BaseModel):
@@ -628,10 +631,53 @@ class GaiaConfig(BaseModel):
     roles: list[RoleGrant] = Field(default_factory=list)
     modules: list[str] = Field(default_factory=list)
 
+    def home(self, place: str, sources: Iterable[str]) -> str:
+        """Where something made from ``sources`` goes when the setting says ``place`` (catalog.schema): there, or
+        in the same schema of the catalog all the sources are in, when ``place`` is in a catalog Gaia reads other
+        data from. One company's tables don't end up among another's (D-264). A catalog Gaia reads nothing from
+        is a place people chose for everything, and stays."""
+        own, _, schema = place.partition(".")
+        froms = {str(s).split(".")[0].lower() for s in sources}
+        if not (self.publish.beside_sources and schema and len(froms) == 1) or own.lower() in froms:
+            return place
+        if own.lower() not in self._read_from():
+            return place
+        return f"{froms.pop()}.{schema}"
+
+    def _read_from(self) -> list[str]:
+        """The catalogs named in the scope. A pattern such as * names none."""
+        cats = (p.split(".")[0].lower() for p in self.scope.include)
+        return list(dict.fromkeys(c for c in cats if c and not set(c) & set("*?[")))
+
+    def homes(self, place: str) -> list[str]:
+        """Every schema that things with this setting can go to, the setting's own first."""
+        return list(
+            dict.fromkeys(
+                [place, *(self.home(place, [f"{c}.x.y"]) for c in self._read_from())] if place else []
+            )
+        )
+
+    def pipeline_prod_schema(self, dev_catalog: str) -> str:
+        """The schema a pipeline's production tables go to. ``home`` applies when dev and production share a
+        catalog; when each has its own, the catalog says which one it is and not whose data it holds."""
+        prod = self.pipelines.prod_schema
+        dev = (self.pipelines.dev_schema or self.mapping.target_schema).split(".")[0].lower()
+        if not prod or prod.split(".")[0].lower() != dev or dev_catalog.lower() == dev:
+            return prod
+        return self.home(prod, [f"{dev_catalog}.x.y"])
+
+    def prod_schemas(self) -> list[str]:
+        """Every schema that production tables can go to."""
+        prod = self.pipelines.prod_schema
+        return list(dict.fromkeys([prod, *map(self.pipeline_prod_schema, self._read_from())] if prod else []))
+
     def pipeline_dev_schema(self, built_in: str = "") -> str:
         """The schema a pipeline's dev tables go to. Mapping builds its approved tables in ``built_in``, and a
         pipeline can't replace a table it didn't make, so dev never shares that schema (D-229)."""
-        built_in, dev = built_in or self.mapping.target_schema, self.pipelines.dev_schema
+        dev = self.pipelines.dev_schema
+        if built_in:
+            dev = self.home(dev, [built_in])
+        built_in = built_in or self.mapping.target_schema
         if dev and dev.lower() != built_in.lower():
             return dev
         return f"{built_in}_dev" if built_in else ""
@@ -687,6 +733,7 @@ EDITABLE: dict[str, set[str] | None] = {
     "ownership": None,
     "publish": {
         "mode",
+        "beside_sources",
         "comment_template",
         "write_tags",
         "governed_mode",

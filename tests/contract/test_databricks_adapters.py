@@ -179,7 +179,7 @@ def test_publisher_metric_view_roundtrip() -> None:
             ),
         ]
     )
-    p = DatabricksPublisher(r, metric_view_schema="main.metrics")
+    p = DatabricksPublisher(r, metric_view_schemas=["main.metrics"])
     view = AssetRef.parse("main.metrics.txn_metrics")
     p.create_metric_view(view, yaml_text)
     assert r.log[0][0].startswith(
@@ -210,7 +210,7 @@ def test_publisher_takes_a_metric_view_whose_kpi_text_has_dollar_signs() -> None
     }
     r = FakeRunner()
     view = AssetRef.parse("main.metrics.txn_metrics")
-    DatabricksPublisher(r, metric_view_schema="main.metrics").create_metric_view(
+    DatabricksPublisher(r, metric_view_schemas=["main.metrics"]).create_metric_view(
         view, build_yaml("main.pos.txn", [kpi])
     )
     stmt = r.log[0][0]

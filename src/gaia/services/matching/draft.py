@@ -607,8 +607,15 @@ def _slug(name: str) -> str:
     return plain[:60] if len(plain) > 1 else "things_" + hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
-def default_target(g: Gaia, name: str, set_id: str) -> str | None:
-    schema = g.cfg.mapping.target_schema.strip()
+def default_target(
+    g: Gaia, name: str, set_id: str, sources: Iterable[str], old: Row | None = None
+) -> str | None:
+    """Where the matches go: where an earlier version of the rules put them, or beside the tables (D-264)."""
+    usual = g.cfg.mapping.target_schema.strip()
+    schema = g.cfg.home(usual, sources)
+    was = str((old or {}).get("target_object") or "")
+    if was and (schema == usual or not was.lower().startswith(f"{usual.lower()}.") or _written(g, set_id)):
+        return was
     if schema.count(".") != 1:
         return None
     for n in range(1, 50):
@@ -619,6 +626,10 @@ def default_target(g: Gaia, name: str, set_id: str) -> str | None:
             continue
         return target
     return None
+
+
+def _written(g: Gaia, set_id: str) -> bool:
+    return any(r.get("written_at") for r in g.store.select(sets.TABLE, {"set_id": set_id}))
 
 
 def draft_set(
@@ -711,7 +722,9 @@ def draft_set(
                 "name": thing["name"],
                 "description": thing["description"],
                 "plan_json": plan.model_dump_json(),
-                "target_object": (old or {}).get("target_object") or default_target(g, thing["name"], set_id),
+                "target_object": default_target(
+                    g, thing["name"], set_id, [s.asset for s in plan.sources], old
+                ),
                 "checks_json": items.dumps(checks),
                 "question_for_owner": question,
                 "status": routing.status.value,
@@ -1112,7 +1125,7 @@ def start_by_hand(g: Gaia, review: ReviewService, actor: Actor, thing_id: str) -
             "name": thing["name"],
             "description": thing["description"],
             "plan_json": MatchPlan(sources=sources, fields=[], rules=[]).model_dump_json(),
-            "target_object": default_target(g, thing["name"], set_id),
+            "target_object": default_target(g, thing["name"], set_id, [s.asset for s in sources]),
             "status": Status.PROPOSED.value,
             "confidence": 1.0,
             "evidence_json": items.dumps([f"started by {actor.name}"]),
