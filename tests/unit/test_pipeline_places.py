@@ -55,16 +55,14 @@ def test_a_failed_run_in_dev_is_not_ready_for_production() -> None:
 
 
 def _event(message: str, why: str = "", flow: str = "") -> Any:
-    return N(
-        id="1",
-        timestamp=None,
-        event_type="flow_progress",
-        origin=N(update_id="u1", flow_name=flow or None, dataset_name=None),
-        level=N(value="ERROR"),
-        message=message,
-        error=N(exceptions=[N(message=why)]) if why else None,
-        as_dict=dict,
-    )
+    return {
+        "id": "1",
+        "event_type": "flow_progress",
+        "origin": {"update_id": "u1", "flow_name": flow},
+        "level": "ERROR",
+        "message": message,
+        "error": {"exceptions": [{"message": why}]} if why else None,
+    }
 
 
 def test_a_failed_run_says_why_once_and_in_words() -> None:
@@ -81,10 +79,8 @@ def test_a_failed_run_says_why_once_and_in_words() -> None:
         _event("Update u1 has failed while trying to update table 'acme.gold.orders'.", taken),
     ]
     w = N(
-        pipelines=N(
-            list_pipeline_events=lambda *a, **k: events,
-            get_update=lambda *a: N(update=N(state=N(value="FAILED"), creation_time=None)),
-        )
+        api_client=N(do=lambda *a, **k: {"events": events}),
+        pipelines=N(get_update=lambda *a: N(update=N(state=N(value="FAILED"), creation_time=None))),
     )
     ref = DeployedRef(pipeline_id="pl:x", env="dev", platform_id="p1")
     said = DatabricksPipelineOps(w, "/x").update_status(ref, "u1").error or ""

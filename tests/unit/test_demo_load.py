@@ -29,6 +29,7 @@ class FakeTarget:
         self.catalogs = dict(catalogs or {})  # name -> comment
         self.statements: list[str] = []
         self.tables: dict[str, Any] = {}
+        self.files: dict[str, str] = {}
 
     def sql(self, statement: str) -> list[dict[str, Any]]:
         self.statements.append(statement)
@@ -46,6 +47,9 @@ class FakeTarget:
 
     def write_table(self, full_name: str, table: Any) -> None:
         self.tables[full_name] = table
+
+    def write_file(self, path: str, text: str) -> None:
+        self.files[path] = text
 
 
 AS_OF = date(2026, 12, 17)
@@ -170,6 +174,15 @@ class SchemaTarget(FakeTarget):
             self.statements.append(statement)
             return [{"database": "gaia", "tableName": "gaia_install"}] if self.installed else []
         return super().sql(statement)
+
+
+def test_load_leaves_a_file_for_the_landing_pipeline() -> None:
+    t = FakeTarget()
+    load(t, catalog="dev_demo", confirm=CONFIRM_LOAD, as_of=AS_OF)
+    assert "CREATE VOLUME IF NOT EXISTS `dev_demo`.`landing`.`partner_feed`" in t.statements
+    ((path, text),) = t.files.items()
+    assert path == "/Volumes/dev_demo/landing/partner_feed/partner_visits_2026-12-17.csv"
+    assert text.startswith("PARTNER_CODE,MBR_ID,") and len(text.splitlines()) == 201
 
 
 def test_load_marks_gaia_schema_dev() -> None:

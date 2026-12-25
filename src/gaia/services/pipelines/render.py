@@ -1,4 +1,5 @@
-"""PipelineSpec -> Lakeflow Spark Declarative Pipelines SQL, one file per dataset (spec 12.8).
+"""PipelineSpec -> Lakeflow Spark Declarative Pipelines SQL, one file per dataset (spec 12.8). A table kept
+from snapshots has its flow in a Python file beside it (D-231).
 
 Syntax checked against the Databricks docs on 2026-12-19 (D-085, D-086)."""
 
@@ -40,6 +41,8 @@ def files(spec: PipelineSpec, header: str = "", quarantine_days: int = 30) -> di
             out[path(d)] = write_task(spec, d, header)
             continue
         out[path(d)] = render(spec, d, header)
+        if d.kind == "auto_cdc_snapshot":
+            out[path(d).removesuffix(".sql") + "_flow.py"] = snapshot_flow(d, header)
         q = quarantine(d, header, retention_days=quarantine_days)
         if q:
             out[f"transformations/{d.layer}/{d.quarantine_name()}.sql"] = q
@@ -137,7 +140,8 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
     ts = _table_spec(d)
     if d.kind == "temp_view":
         expect = _elements([_expect(e) for e in d.expectations])
-        return f"{top}CREATE TEMPORARY VIEW {d.name}{(' ' + expect) if expect else ''}{comment}\nAS\n{sql_refs(d.sql or '')};\n"
+        view = "PRIVATE MATERIALIZED VIEW" if expect and _snapshot_source(spec, d) else "TEMPORARY VIEW"
+        return f"{top}CREATE {view} {d.name}{(' ' + expect) if expect else ''}{comment}\nAS\n{sql_refs(d.sql or '')};\n"
     if d.kind == "materialized_view":
         return (
             f"{top}CREATE OR REFRESH MATERIALIZED VIEW {d.name}{(' ' + ts) if ts else ''}{comment}{_props(d)}\n"
@@ -162,12 +166,12 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
             "  rescuedDataColumn => '_rescued_data'\n);\n"
         )
     if d.kind == "auto_cdc_snapshot":
-        # Embedded FLOW AUTO CDC clause; no declared schema (SCD 2 would need __START_AT/__END_AT typed
-        # like the snapshot version), and expectations sit on the source view (D-087).
-        return (
-            f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{_masked_schema(d)}{comment}{_props(d)}\n"
-            f"FLOW AUTO CDC\nFROM SNAPSHOT (\n{sql_refs(d.sql or '')}\n)\n{_cdc_tail(d)};\n"
-        )
+        # The table only: its flow is in Python (snapshot_flow). No declared schema unless a
+        # column is masked (D-230); expectations sit on the source view (D-087).
+        out = f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{_masked_schema(d)}{comment}{_props(d)};\n"
+        if _view_of(d) is None:
+            out += f"\nCREATE TEMPORARY VIEW {d.name}_src\nAS\n{sql_refs(d.sql or '')};\n"
+        return out
     if d.kind == "auto_cdc":
         out = f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{_masked_schema(d)}{comment}{_props(d)};\n"
         for f in d.flows:
@@ -175,12 +179,40 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
             if src is None:
                 src = f"STREAM({f.name}_src)"
                 out += f"\nCREATE TEMPORARY VIEW {f.name}_src\nAS\n{sql_refs(f.sql)};\n"
-            out += (
-                f"\nCREATE FLOW {f.name}\nAS AUTO CDC INTO {d.name}\nFROM {src}\n"
-                f"{_cdc_tail(d, stream=True)};\n"
-            )
+            out += f"\nCREATE FLOW {f.name}\nAS AUTO CDC INTO {d.name}\nFROM {src}\n{_cdc_tail(d)};\n"
         return out
     raise ValueError(f"{d.name}: {d.kind} can't be rendered")
+
+
+def _snapshot_source(spec: PipelineSpec, d: Dataset) -> bool:
+    """A snapshot flow reads straight through a temporary view: its expectations drop nothing, stop nothing and
+    report nothing. A private materialized view is checked first and stays inside the pipeline (D-231)."""
+    return any(x.kind == "auto_cdc_snapshot" and _view_of(x) == d.name for x in spec.datasets)
+
+
+def _view_of(d: Dataset) -> str | None:
+    """``SELECT * FROM {{x}}`` -> ``x``: the view a snapshot is read from."""
+    m = re.fullmatch(r"\s*SELECT \* FROM \{\{([A-Za-z_][A-Za-z0-9_]*)\}\}\s*", d.sql or "")
+    return m.group(1) if m else None
+
+
+def snapshot_flow(d: Dataset, header: str = "") -> str:
+    """The flow that compares the view with the table on every run (D-231). In SQL, ``FROM SNAPSHOT`` without a
+    version is read on the first run only and fails after that; Python takes a new snapshot by itself."""
+    args = [
+        f"target={d.name!r}",
+        f"source={_view_of(d) or d.name + '_src'!r}",
+        f"keys={d.keys!r}",
+        f"stored_as_scd_type={d.scd_type}",
+    ]
+    if d.scd_type == 2 and d.track_history_except:
+        args.append(f"track_history_except_column_list={d.track_history_except!r}")
+    top = f"# {header}\n" if header else ""
+    body = "".join(f"    {a},\n" for a in args)
+    return (
+        f"{top}# {d.layer} · compares the snapshot with {d.target or d.name} and writes what changed\n"
+        f"from pyspark import pipelines as dp\n\ndp.create_auto_cdc_from_snapshot_flow(\n{body})\n"
+    )
 
 
 def _stream_source(sql: str) -> str | None:
@@ -193,14 +225,13 @@ def _cols(cols: list[str]) -> str:
     return ", ".join(_q(c) for c in cols)
 
 
-def _cdc_tail(d: Dataset, *, stream: bool = False) -> str:
+def _cdc_tail(d: Dataset) -> str:
     out = [f"KEYS ({_cols(d.keys)})"]
-    if stream and d.delete_when:
+    if d.delete_when:
         out.append(f"APPLY AS DELETE WHEN {d.delete_when}")
-    if stream:
-        out.append(f"SEQUENCE BY {_q(d.sequence_by or '')}")
-        if d.except_columns:
-            out.append(f"COLUMNS * EXCEPT ({_cols(d.except_columns)})")
+    out.append(f"SEQUENCE BY {_q(d.sequence_by or '')}")
+    if d.except_columns:
+        out.append(f"COLUMNS * EXCEPT ({_cols(d.except_columns)})")
     out.append(f"STORED AS SCD TYPE {d.scd_type}")
     if d.scd_type == 2 and d.track_history_except:
         out.append(f"TRACK HISTORY ON * EXCEPT ({_cols(d.track_history_except)})")

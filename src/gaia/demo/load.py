@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from gaia.adapters.databricks.sql import quote_name, string_literal
@@ -70,6 +71,10 @@ class Target(Protocol):
 
     def write_table(self, full_name: str, table: Any) -> None:
         """Overwrite ``catalog.schema.table`` with a pyarrow table."""
+        ...
+
+    def write_file(self, path: str, text: str) -> None:
+        """Write a text file into a volume."""
         ...
 
 
@@ -266,6 +271,15 @@ def load(
         summary.tables[name] = rows
         log.info("wrote %s.%s (%d rows)", catalog, name, rows)
 
+    if company is None:
+        from gaia.demo.changes import PARTNER_DIR, partner_file
+
+        _, sch, vol = PARTNER_DIR  # the files the Landing pipeline loads
+        t.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_name(catalog, sch)}")
+        t.sql(f"CREATE VOLUME IF NOT EXISTS {quote_name(catalog, sch, vol)}")
+        name, text = partner_file(ds.tables["crm.mbr_mstr"]["MBR_ID"], as_of, seed)
+        t.write_file(f"/Volumes/{catalog}/{sch}/{vol}/{name}", text)
+
     for stmt in metadata_sql(catalog, gen.build_platform_metadata(catalog)):
         t.sql(stmt)
 
@@ -314,6 +328,9 @@ class SparkTarget:
             .option("overwriteSchema", "true")
             .saveAsTable(quote_name(*full_name.split(".")))
         )
+
+    def write_file(self, path: str, text: str) -> None:
+        Path(path).write_text(text, newline="")
 
 
 def warehouse_replayer(warehouse_id: str) -> Callable[[str], None]:

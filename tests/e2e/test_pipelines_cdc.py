@@ -167,8 +167,12 @@ def test_shapes_follow_the_load_pattern(cg):
     names = {x.name for x in master.datasets}
     assert {"stg_customer_master_erp", "stg_customer_master_erp2", "stg_customer_master"} <= names
     sql = _files(g, master.pipeline_id)["transformations/silver/customer_master.sql"]
-    assert "FLOW AUTO CDC\nFROM SNAPSHOT (\nSELECT * FROM stg_customer_master\n)" in sql
-    assert "KEYS (`customer_key`)\nSTORED AS SCD TYPE 2" in sql
+    assert "FROM SNAPSHOT" not in sql  # SQL reads a snapshot without a version once, then fails (D-231)
+    flow = _files(g, master.pipeline_id)["transformations/silver/customer_master_flow.py"]
+    compile(flow, "customer_master_flow.py", "exec")
+    assert "dp.create_auto_cdc_from_snapshot_flow(" in flow
+    assert "target='customer_master'," in flow and "source='stg_customer_master'," in flow
+    assert "keys=['customer_key']," in flow and "stored_as_scd_type=2," in flow
     assert "'pipelines.reset.allowed' = 'false'" in sql
     stg = _files(g, master.pipeline_id)["transformations/staging/stg_customer_master.sql"]
     assert "FROM stg_customer_master_erp" in stg and "FROM stg_customer_master_erp2" in stg

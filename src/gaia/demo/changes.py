@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import csv
+import io
 import random
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,28 +31,37 @@ def partner_dir(data_dir: Path) -> Path:
 def write_partner_drop(
     data_dir: Path, as_of: date, seed: int = 42, *, batch: int = 0, rows: int = 200
 ) -> Path:
-    """One CSV file of partner gym visits (ClassPass-style) for members of the demo CRM."""
-    rng = random.Random(seed + 3003 + batch)
+    """``partner_file`` in the local stand-in for the volume."""
     members = pq.read_table(data_dir / "crm" / "mbr_mstr.parquet", columns=["MBR_ID"]).column(0).to_pylist()
-    members = [m for m in members if m]
-    day = as_of + timedelta(days=batch)
-    out = partner_dir(data_dir) / f"partner_visits_{day.isoformat()}.csv"
+    name, text = partner_file(members, as_of, seed, batch=batch, rows=rows)
+    out = partner_dir(data_dir) / name
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(PARTNER_COLS)
-        for _ in range(rows):
-            ts = datetime(day.year, day.month, day.day, tzinfo=UTC) - timedelta(minutes=rng.randint(0, 1439))
-            w.writerow(
-                [
-                    rng.choice(["CPASS", "GYMPASS"]),
-                    rng.choice(members),
-                    rng.choice([101, 102, 103, 104, 105]),
-                    ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    f"{rng.choice([4.5, 6.0, 7.25]):.2f}",
-                ]
-            )
+    out.write_text(text, newline="")
     return out
+
+
+def partner_file(
+    members: Sequence[str | None], as_of: date, seed: int = 42, *, batch: int = 0, rows: int = 200
+) -> tuple[str, str]:
+    """One CSV file of partner gym visits (ClassPass-style) for members of the demo CRM: its name and text."""
+    rng = random.Random(seed + 3003 + batch)
+    known = [m for m in members if m]
+    day = as_of + timedelta(days=batch)
+    fh = io.StringIO(newline="")
+    w = csv.writer(fh)
+    w.writerow(PARTNER_COLS)
+    for _ in range(rows):
+        ts = datetime(day.year, day.month, day.day, tzinfo=UTC) - timedelta(minutes=rng.randint(0, 1439))
+        w.writerow(
+            [
+                rng.choice(["CPASS", "GYMPASS"]),
+                rng.choice(known),
+                rng.choice([101, 102, 103, 104, 105]),
+                ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                f"{rng.choice([4.5, 6.0, 7.25]):.2f}",
+            ]
+        )
+    return f"partner_visits_{day.isoformat()}.csv", fh.getvalue()
 
 
 def _rewrite(path: Path, rows: list[dict[str, Any]], schema: pa.Schema) -> None:

@@ -105,6 +105,9 @@ class LoadTarget:
     def write_table(self, full_name: str, table: Any) -> None:
         self.ws.objects[full_name] = "MANAGED"
 
+    def write_file(self, path: str, text: str) -> None:
+        pass
+
 
 class Pipelines:
     def __init__(self) -> None:

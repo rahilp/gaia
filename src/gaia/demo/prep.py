@@ -222,6 +222,9 @@ class _RunnerTarget:
     def write_table(self, full_name: str, table: Any) -> None:  # never used by the prep
         raise NotImplementedError
 
+    def write_file(self, path: str, text: str) -> None:
+        raise NotImplementedError
+
 
 class DatabricksMarkers:
     """Databricks: ``DESCRIBE SCHEMA EXTENDED`` for gaia.env=dev and the demo catalog's comment."""

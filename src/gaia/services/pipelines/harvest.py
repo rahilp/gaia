@@ -58,15 +58,38 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
         for uid, evs in by.items():
             if run_id(env, uid) in done:
                 continue
-            st = g.pipeline_ops.update_status(ref, uid)
+            if not ref.platform_id.startswith("job:") and _validate_only(evs):
+                continue
+            try:
+                st = g.pipeline_ops.update_status(ref, uid)
+            except Exception as err:  # Databricks forgets updates that its event log still has
+                known = _from_events(uid, evs)
+                if known is None:
+                    stats.errors.append(f"{env}: update {uid} can't be read ({str(err)[:160]})")
+                    continue
+                st = known
             if st.state not in TERMINAL:
                 stats.skipped_running += 1
                 continue
             if not _is_run(evs) and not ref.platform_id.startswith("job:"):
-                continue  # validate-only updates aren't runs
+                continue  # nothing ran
             _record(g, spec, ref, st, evs, stats, actor=actor)
     _cost_cap(g, spec, stats, actor=actor)
     return stats
+
+
+def _validate_only(evs: list[PipelineEvent]) -> bool:
+    return any(e.event_type == "create_update" and e.details.get("validate_only") for e in evs)
+
+
+def _from_events(uid: str, evs: list[PipelineEvent]) -> UpdateStatus | None:
+    """How an update ended, by the event log alone; None when the log doesn't say."""
+    for e in reversed(evs):
+        if e.event_type == "update_progress" and e.details.get("state") in TERMINAL:
+            return UpdateStatus(
+                update_id=uid, state=e.details["state"], started_at=evs[0].timestamp, ended_at=e.timestamp
+            )
+    return None
 
 
 def _is_run(evs: list[PipelineEvent]) -> bool:
@@ -86,20 +109,22 @@ def _record(
     actor: str,
 ) -> None:
     quarantine = {d.quarantine_name() for d in spec.datasets if d.quarantine}
+    writes = {f.name: d.name for d in spec.datasets for f in d.flows}  # a flow's own name -> its table
     datasets: dict[str, dict[str, Any]] = {}
     exp_stats: list[dict[str, Any]] = []
     for e in evs:
         fp = e.details.get("flow_progress") if e.event_type == "flow_progress" else None
         if not fp or not e.dataset:
             continue
+        name = writes.get(e.dataset, e.dataset)
         m = fp.get("metrics") or {}
         dq = fp.get("data_quality") or {}
-        cur = datasets.setdefault(e.dataset, {"rows": 0, "upserted": 0, "deleted": 0, "dropped": 0})
+        cur = datasets.setdefault(name, {"rows": 0, "upserted": 0, "deleted": 0, "dropped": 0})
         cur["rows"] += int(m.get("num_output_rows") or 0)
         cur["upserted"] += int(m.get("num_upserted_rows") or m.get("num_output_rows") or 0)
         cur["deleted"] += int(m.get("num_deleted_rows") or 0)
         cur["dropped"] += int(dq.get("dropped_records") or 0)
-        exp_stats += [{**x, "dataset": x.get("dataset") or e.dataset} for x in dq.get("expectations") or []]
+        exp_stats += [{**x, "dataset": x.get("dataset") or name} for x in dq.get("expectations") or []]
     published = {d.name for d in spec.published() if d.layer not in ("validation", "quarantine")}
     started = st.started_at or min((e.timestamp for e in evs), default=None)
     ended = st.ended_at or max((e.timestamp for e in evs), default=None)
