@@ -493,6 +493,11 @@ class ReviewService:
                 approval.override_of,
                 (*approval.exceptions, *exceptions),
             )
+        if item_type == "mapping" and not {"transform_expr", "transform_type"} & set(edits or {}):
+            from gaia.services.mapping.grain import grouping_sql
+
+            if sql := grouping_sql(self.store, row):  # what the grouping counts becomes the mapping
+                edits = {**(edits or {}), "transform_expr": sql, "transform_type": "derive"}
         if edits:
             bad = set(edits) - set(ITEM_TYPES[item_type].editable)
             if bad:

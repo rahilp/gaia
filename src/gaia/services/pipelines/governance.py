@@ -222,7 +222,8 @@ def governance_sql(g: Gaia, spec: PipelineSpec) -> str:
     if not sections:
         return ""
     lines = [
-        "-- Quarantine tables hold whole failing rows: PHI (D-126). GAIA applies these after each update,",
+        "-- Quarantine tables hold whole failing rows, which can include personal or sensitive data. GAIA applies",
+        "-- these tags after each update,",
         "-- in every environment the pipeline is deployed to. The grant script (section 8) grants reads to the",
         "-- data viewer group. Rows older than "
         f"{g.cfg.pipelines.quarantine_retention_days} days can be deleted on the Pipelines page, after a look.",

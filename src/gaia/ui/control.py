@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import time
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
 from gaia.domain.config import is_group
-from gaia.services import items, job_state
+from gaia.domain.pipelines import area_name
+from gaia.services import items, job_state, schedules
+from gaia.services.leftout import TAKES_OUT
 from gaia.services.pipelines.draft import LANDING
-from gaia.ui import asks, connect, desk, job_status, need, redraw
+from gaia.services.review import approvable_together
+from gaia.ui import asks, connect, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, chip, html_table, mono, panel_head, status_chip
 from gaia.ui.build import none_yet, refresh, strip
@@ -482,7 +486,7 @@ def _outside(m: AppModel, r: dict[str, Any]) -> None:
 
 # Pipelines --------------------------------------------------------------------------------------------------
 def _area(p: dict[str, Any]) -> str:
-    return str(p.get("subject_area") or p.get("name") or "")
+    return area_name(p)
 
 
 def _all(m: AppModel, pls: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -585,6 +589,28 @@ def _to_confirm(d: dict[str, Any]) -> int:
     return sum(r["status"] in WAITING for r in d["sources"])
 
 
+def with_work(m: AppModel, pls: list[dict[str, Any]], step: str, now: str) -> str:
+    """The pipeline a step opens on: ``now`` when there is something to do for it there, or nowhere, else the first
+    one that has something."""
+    every = _all(m, pls)
+
+    def has(d: dict[str, Any]) -> bool:
+        art = d["artifact"] or {}
+        if step == "build":
+            return _to_confirm(d) > 0
+        if step == "review":
+            checks, agreed = _open_parts(d)
+            return art.get("status") in WAITING or checks > 0 or not agreed
+        ready = art.get("status") in DONE and not d["out_of_step"]
+        if step == "dev":
+            return ready and _test(d)[0] != "Passed"
+        return step == "release" and ready and _test(d)[0] == "Passed" and not _here(d, "prod")
+
+    if has(every[now]):
+        return now
+    return next((str(p["pipeline_id"]) for p in pls if has(every[str(p["pipeline_id"])])), now)
+
+
 def _unsure(d: dict[str, Any]) -> str:
     n = _to_confirm(d)
     return f"<br><b>{_count(n, 'source')} to confirm</b>" if n else ""
@@ -597,30 +623,67 @@ ARRIVES = {
 }
 
 
+def _clear(m: AppModel, todo: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The sources with nothing to decide: the table is in the catalog and nothing is missing. A person still says
+    yes, to all of them at once."""
+    thr = m.g.cfg.review.bulk_approve_min_confidence
+    return [
+        r
+        for r in todo
+        if r.get("ingestion_path") == "unity_catalog"
+        and not loads(r.get("gaps_json"), [])
+        and approvable_together("pipeline_source", r, thr)
+    ]
+
+
+def _nothing_to_decide(clear: int, todo: int) -> str:
+    one = clear == 1
+    if clear == todo:
+        who = "This table is" if one else f"All {clear} tables are"
+        return (
+            f"Nothing needs deciding here. {who} already in your catalog, and the pipeline reads "
+            f"{'it' if one else 'them'} directly. Confirm {'it' if one else 'them'} in one click."
+        )
+    return (
+        f"{clear} of the {todo} {'is' if one else 'are'} already in your catalog, so nothing needs deciding for "
+        f"{'it' if one else 'them'}. Look at the {'other one' if todo - clear == 1 else f'other {todo - clear}'} "
+        "yourself."
+    )
+
+
 def _sources(m: AppModel, d: dict[str, Any], pid: str) -> None:
     rows = d["sources"]
     todo = [r for r in rows if r["status"] in WAITING]
-    sure = [r for r in todo if float(r.get("confidence") or 0) >= 0.9 and not loads(r.get("gaps_json"), [])]
+    sure = _clear(m, todo)
     with st.container(key="panel_rows_psrc"):
         head = panel_head(
             "psrc",
             "Where the data comes from",
             f"{e(_area(d['row']))}. Confirm that each source arrives the way Gaia says."
-            if todo
+            if len(sure) < len(todo)
             else e(_area(d["row"])),
         )
         if not rows:
             nothing("psrc", "This pipeline reads tables that are already mapped.")
             return
+        going = desk.going(m, "approve_psrc")
         if (
-            len(sure) > 1
+            sure
             and m.can_run_jobs()
             and head.button(
-                f"Approve the {len(sure)} sure ones", key="psrc_all", disabled=desk.going(m, "approve_psrc")
+                f"Confirm {'it' if len(sure) == 1 else f'all {len(sure)}'}"
+                if len(sure) == len(todo)
+                else f"Confirm the {_count(len(sure), 'clear one')}",
+                key="psrc_all",
+                type="primary",
+                disabled=going,
             )
         ):
             ui._approve_many(m, "psrc", {"pipeline_source": [str(r["source_id"]) for r in sure]}, {})
         desk.show(m, "approve_psrc", lambda _: refresh())
+        if sure:
+            with st.container(key="pad_psrc_sure"):
+                text(_nothing_to_decide(len(sure), len(todo)))
         with st.container(key="thead_psrc"):
             st.markdown(
                 '<div class="rowk"><div>Source</div><div>How it arrives</div><div>Lands in</div><div></div></div>',
@@ -628,7 +691,7 @@ def _sources(m: AppModel, d: dict[str, Any], pid: str) -> None:
             )
         for r in rows[:100]:
             sid, path = str(r["source_id"]), str(r.get("ingestion_path"))
-            how = chip("Not landed yet", "mid") if path == "flag" else e(ARRIVES.get(path, path))
+            how = chip("Not in Databricks yet", "mid") if path == "flag" else e(ARRIVES.get(path, path))
             kind = str(r.get("connector_type") or "").replace("files:", "")
             sub = f"{kind.upper()} files" if str(r.get("connector_type")).startswith("files:") else kind
             with st.container(key=f"prow_job_src_{sid}", horizontal=True, vertical_alignment="center"):
@@ -645,7 +708,7 @@ def _sources(m: AppModel, d: dict[str, Any], pid: str) -> None:
                     width="stretch",
                 )
                 box = st.container(key=f"small_src_{sid}", width="content")
-                if box.button("Review" if r in todo else "Open", key=f"src_{sid}"):
+                if box.button("Review" if r in todo and r not in sure else "Open", key=f"src_{sid}"):
                     ui._open_item("pipeline_source", sid)
 
 
@@ -931,6 +994,37 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
     meta("Gaia warns at 80% and 100% of the monthly amount. It never stops a pipeline over cost.")
 
 
+def _sure_parts(m: AppModel, d: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """What can be approved with the code: the waiting checks Gaia is sure about, as they are, and when it runs, in
+    words. One that keeps rows out, or that someone just changed on the page, is decided on its own."""
+    if not m.can_run_jobs():
+        return [], ""
+    thr, row = m.g.cfg.review.bulk_approve_min_confidence, d["row"]
+    checks = [
+        r
+        for r in d["expectations"]
+        if approvable_together("pipeline_expectation", r, thr)
+        and not _fail_edit(r)
+        and m.review.may(m.actor, r, "pipeline_expectation", "approve")
+    ]
+    if row.get("status") not in WAITING or not m.review.may(m.actor, row, "pipeline", "approve"):
+        return checks, ""
+    when = job_status.said({"cron": row.get("schedule"), "timezone": row.get("timezone")})
+    cap = float(row.get("monthly_cost_alert") or 0)
+    return checks, when + (f". Gaia warns above ${cap:,.0f} a month" if cap else "")
+
+
+def _with_it(checks: list[dict[str, Any]], when: str, pid: str) -> bool:
+    """Shows exactly what would be approved with the code, and whether this person wants that."""
+    items_ = [f"When it runs: {e(when)}."] if when else []
+    for r in checks:
+        name = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
+        does = ui.PIPE_ACTION.get(str(r["action"]), str(r["action"]))
+        items_.append(f"{e(name.rstrip('.'))} ({e(str(r['dataset']))}). If this fails: {e(does)}.")
+    text("<b>Gaia is also sure about</b><ul>" + "".join(f"<li>{x}</li>" for x in items_) + "</ul>")
+    return st.checkbox("Approve these with the code", key=f"pwith_{pid}")
+
+
 def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     art = d["artifact"]
     title("Your decision")
@@ -981,15 +1075,30 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if ask:
         st.markdown(asks.outcome(ask), unsafe_allow_html=True)
     _also_open(d)
+    checks, when = ([], "") if breaking else _sure_parts(m, d)
+    both = bool(checks or when) and _with_it(checks, when, pid)
     note = st.text_area("Note (optional)", key=f"pnote_{pid}", height=80)
-    if (
-        st.button(
-            "Approve code", key=f"papprove_{pid}", type="primary", icon=":material/check:", width="stretch"
-        )
-        and ui._guard(m.approve, "pipeline_artifact", aid, note=note or None) is not None
+    if st.button(
+        "Approve the code and these" if both else "Approve code",
+        key=f"papprove_{pid}",
+        type="primary",
+        icon=":material/check:",
+        width="stretch",
     ):
-        ui._run().clear()
-        ui._done("Approved. Test it in dev next.")
+        done = (
+            ui._guard(
+                m.approve_code_and,
+                aid,
+                [str(r["expectation_id"]) for r in checks],
+                pid if when else None,
+                note or None,
+            )
+            if both
+            else ui._guard(m.approve, "pipeline_artifact", aid, note=note or None)
+        )
+        if done is not None:
+            ui._run().clear()
+            ui._done("Approved. Test it in dev next.")
     with st.popover("Reject", width="stretch"):
         why = st.text_input("What is wrong", key=f"preason_{pid}")
         if (
@@ -1019,6 +1128,37 @@ def _test(d: dict[str, Any]) -> tuple[str, str, Any]:
     return "Not tested yet", "", None
 
 
+def _dev_note(m: AppModel, pls: list[dict[str, Any]]) -> str:
+    """Where a test writes: every schema the pipelines on this page have, from the pipelines themselves. A setting
+    names one, and a pipeline whose tables are in another catalog doesn't use it."""
+    own: list[str] = []
+    files: list[str] = []
+    for p in pls:
+        spec = loads(p.get("spec_json"), {})
+        cat, sch = spec.get("catalog"), spec.get("schema")
+        if (
+            not cat or not sch or spec.get("style") == "sql_job"
+        ):  # a SQL job writes to the table that is there
+            continue
+        dev = f"{cat}.{sch}"
+        if _area(p) == LANDING:
+            files.append(dev)
+        elif dev.lower() != m.g.cfg.pipeline_prod_schema(cat).lower():
+            own.append(dev)
+    own, files = list(dict.fromkeys(own)), list(dict.fromkeys(files))
+    said = []
+    if own:
+        said.append(
+            f"Dev uses {'its own schema' if len(own) == 1 else 'schemas of its own'}, {_names(own)}, so a test never "
+            "touches the tables people report from."
+        )
+    if files:
+        said.append(
+            f"New files are loaded into {_names(files)}, also in a test, because your mappings read them there."
+        )
+    return " ".join(said)
+
+
 def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
     if not pls or not pid:
         none_yet("ptest", "No pipeline yet", "Draft pipelines first.")
@@ -1032,23 +1172,8 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
         _last_test(every[pid])
-    shown = next((p for p in pls if str(p["pipeline_id"]) == pid), pls[0])
-    spec = items.loads(shown.get("spec_json"), {})
-    dev = f"{spec['catalog']}.{spec['schema_']}" if spec.get("schema_") else m.g.cfg.pipeline_dev_schema()
-    prod = m.g.cfg.pipeline_prod_schema(dev.split(".")[0])
-    if _area(shown) == LANDING:
-        home = m.g.cfg.pipelines.dev_schema or m.g.cfg.mapping.target_schema
-        strip(
-            "devnote",
-            f"New files are loaded into {home}, also in a test, because your mappings read them there.",
-            "notestrip",
-        )
-    elif dev and dev != prod:
-        strip(
-            "devnote",
-            f"Dev uses its own schema, {dev}, so a test never touches the tables people report from.",
-            "notestrip",
-        )
+    if says := _dev_note(m, pls):
+        strip("devnote", e(says), "notestrip")
     if not m.can_run_jobs():
         st.info("An engineer or admin tests and deploys pipelines.")
 
@@ -1193,16 +1318,83 @@ def _when(d: dict[str, Any]) -> str:
     return str(job_status.said({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")}))
 
 
-@st.dialog("Before it goes to production")
+def _prod_tables(m: AppModel, pid: str) -> list[str]:
+    """The full names of the tables this pipeline fills in production."""
+    from gaia.services.pipelines.draft import load_spec
+    from gaia.services.pipelines.release import for_env
+
+    spec = for_env(m.g, load_spec(m.g, pid), "prod")
+    return [
+        str(x.target) if x.kind == "merge_task" and x.target else f"{spec.catalog}.{spec.schema_}.{x.name}"
+        for x in spec.published()
+        if x.layer not in ("validation", "quarantine")
+    ]
+
+
+def _undo(d: dict[str, Any], git: bool, again: bool) -> str:
+    """How to take a release back, with what Gaia and Databricks can do today."""
+    if git:
+        return "Close the pull request without merging it, and nothing changes in production."
+    stop = (
+        f"Pause the job {d['row'].get('name')} in Databricks, and nothing more is loaded. The tables and their rows "
+        "stay until someone deletes them, and your source tables never change."
+    )
+    back = " To go back to the version before, change the mapping or the check back and release it again."
+    return stop + (back if again else "")
+
+
+def _fail_today(m: AppModel, d: dict[str, Any]) -> dict[str, list[Any]]:
+    """Check id -> the rows of today's data that it keeps out of the new table, for each approved check that does.
+    Kept for a minute, so that a click in the window doesn't read them all again."""
+    kept = st.session_state.setdefault("_fail_today", {})
+    out = {}
+    for r in d["expectations"]:
+        if r["status"] not in DONE or str(r["action"]) not in TAKES_OUT:
+            continue
+        xid = str(r["expectation_id"])
+        at = (r.get("version"), (d["artifact"] or {}).get("code_hash"))
+        got = kept.get(xid)
+        if got is None or got[0] != at or time.monotonic() - got[1] > 60:
+            with st.spinner("Counting the rows that fail today…"):
+                got = kept[xid] = (at, time.monotonic(), m.rows_left_out("pipeline_expectation", xid))
+        out[xid] = got[2]
+    return out
+
+
+def _fails_words(seen: list[Any]) -> str:
+    if any(x.rows is None for x in seen):
+        return "Gaia can't say how many rows fail this today."
+    n = sum(x.total for x in seen)
+    return f"{n:,} row{' fails' if n == 1 else 's fail'} this today." if n else "No row fails this today."
+
+
+@st.dialog("Before it goes to production", width="large")
 def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bool) -> None:
     """What the release does, once more, with a way back (D-260)."""
     text(e(loads_what(d)))
-    if d["deployed"].get("prod"):
+    again = bool(d["deployed"].get("prod"))
+    tables = _prod_tables(m, pid)
+    est = loads((d["artifact"] or {}).get("cost_estimate_json"), {}).get("monthly_estimate")
+    lines(
+        [
+            ("Writes to" if again else "Creates", "<br>".join(mono(t) for t in tables)),
+            (
+                "Expected cost",
+                f"About ${float(est):,.0f} a month"
+                if est is not None
+                else "Not known until it has run in dev",
+            ),
+        ]
+    )
+    if again:
         meta("It replaces the version that runs in production now.")
     does: dict[str, list[str]] = {}
+    fails = _fail_today(m, d)
     for r in d["expectations"]:
         if r["status"] in DONE:
             said = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
+            if str(r["expectation_id"]) in fails:
+                said = f"{said.rstrip('.')}. {_fails_words(fails[str(r['expectation_id'])])}"
             does.setdefault(str(r["action"]), []).append(said)
     for action, says in {
         "quarantine": "A row that fails one of these is set aside, so it isn't in the new table:",
@@ -1213,10 +1405,13 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
         if got := does.get(action):
             text(f"<b>{e(says)}</b>")
             st.markdown("\n".join(f"- {e(x)}" for x in got))
+    if out := [x for seen in fails.values() for x in seen if x.total or x.rows is None]:
+        leaving.rows_of(out)
     if n := sum(r["status"] in WAITING for r in d["sources"]):
         meta(
             f"{_count(n, 'source')} of this pipeline {'is' if n == 1 else 'are'} still to confirm, in the first step."
         )
+    text(f"<b>If you change your mind:</b> {e(_undo(d, git, again))}")
     bar = st.container(horizontal=True)
     if bar.button(
         "Open the pull request" if git else "Deploy it now", type="primary", key=f"promote_go_{pid}"
@@ -1298,6 +1493,7 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         return
     if out:
         meta("The version you see here is the one that runs. New code comes through these steps again.")
+        _first_run(m, d, pid)
         return
     if late and _here(d, "prod"):
         text("Production still runs on the old schedule. Release it again to use the new one.")
@@ -1355,6 +1551,40 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         if not settled
         else e(ui.DEPLOY_MODE.get(d["mode"], ""))
     )
+
+
+def _running(m: AppModel, d: dict[str, Any], pid: str) -> str:
+    """The run somebody started that has no result yet, in words. Empty when there is none."""
+    r = next((r for r in d["requests"] if r["kind"] == "run" and r["status"] == "pending"), None)
+    if r is None:
+        return ""
+    at = job_state.when(r["requested_at"])
+    since = job_status.clock(at).removeprefix("today, ")
+    who = "you" if m.is_me(str(r["requested_by"])) else str(r["requested_by"])
+    if (
+        job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
+        or items.now() - (at or items.now()) < LATE
+    ):
+        return f"Running since {since}, started by {who}"
+    return f"{'You' if who == 'you' else who} asked for a run at {since}, and it hasn't started"
+
+
+def _first_run(m: AppModel, d: dict[str, Any], pid: str) -> None:
+    """After a release: the tables have no rows until something runs, so say when that is and offer it now."""
+    if not d["deployed"].get("prod") or any(r["env"] == "prod" for r in d["runs"]):
+        return
+    if now := _running(m, d, pid):
+        text(f"{e(now)}. The new tables have their rows once it is done.")
+        job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
+        return
+    at = schedules.next_run({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")})
+    when = f": {job_status.clock(at)}" if at else ", which starts on its schedule"
+    text(f"<b>The tables in production are empty until the first run{e(when)}.</b>")
+    if m.can_run_jobs() and st.button(
+        "Run it now", key=f"firstrun_{pid}", type="primary", disabled=d["paused"]
+    ):
+        ui._run().clear()
+        ui._pipe_request(m, pid, "run", {}, "Started. The rows are there in a few minutes.")
 
 
 # Pipelines: watch -------------------------------------------------------------------------------------------
@@ -1431,19 +1661,22 @@ def _live_row(m: AppModel, p: dict[str, Any], d: dict[str, Any]) -> None:
     cap = float(p.get("monthly_cost_alert") or 0)
     spent = (f"${sum(costs):,.0f}" + (f" of ${cap:,.0f}" if cap else "")) if costs else ""
     when = job_status.said({"cron": p.get("schedule"), "timezone": p.get("timezone")})
+    now = _running(m, d, pid)
+    if now:
+        job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
+    done = _run_chip(last["state"]) + " " + e(ui._near(last["started_at"])) if last else "No runs yet"
     with st.container(key=f"prow_job_live_{pid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
             f'<div class="rowl"><div><b>{e(_area(p))}</b><span class="gaia-meta">'
             f"{e(when if env == 'prod' else 'In dev only')}</span></div>"
-            f"<span>{_run_chip(last['state']) + ' ' + e(ui._near(last['started_at'])) if last else 'No runs yet'}</span>"
+            f"<span>{e(now) or done}</span>"
             f'<span class="ten" title="{e(said)}">{strip_}<em>{e(said)}</em></span><span>{e(spent)}</span></div>',
             unsafe_allow_html=True,
             width="stretch",
         )
         if m.can_run_jobs() and d["deployed"].get("prod"):
             box = st.container(key=f"small_live_{pid}", width="content")
-            busy = any(r["kind"] == "run" and r["status"] == "pending" for r in d["requests"])
-            if box.button("Run now", key=f"runnow_{pid}", disabled=busy or d["paused"]):
+            if box.button("Run now", key=f"runnow_{pid}", disabled=bool(now) or d["paused"]):
                 ui._run().clear()
                 ui._pipe_request(m, pid, "run", {}, "Started. Its result shows here in a few minutes.")
 

@@ -127,7 +127,9 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--security-group", help="group that approves access changes (Governance)")
     g.add_argument("--notify-email")
     g.add_argument("--models-approved", action="store_true", help="the customer approved the model endpoints")
-    g.add_argument("--phi-acknowledged", action="store_true", help="GAIA's schema holds PHI copies (D-126)")
+    g.add_argument(
+        "--phi-acknowledged", action="store_true", help="GAIA's schema holds copies of sensitive data"
+    )
     m = ap.add_argument_group("mode")
     m.add_argument(
         "--upgrade", action="store_true", help="reuse saved answers: deploy, setup jobs, restart the app"

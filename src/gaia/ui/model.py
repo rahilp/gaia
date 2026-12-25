@@ -34,6 +34,7 @@ from gaia.domain.config import is_group
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
+from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
 from gaia.domain.scrub import (
     error_of_trace,
@@ -893,6 +894,7 @@ WRITE_ACTIONS = frozenset(
         "route_to_stewards",
         "add_role",
         "approve_checks",
+        "approve_code_and",
         "approve_controls",
         "delete_set_aside",
         "remove_role",
@@ -931,6 +933,9 @@ WRITE_ACTIONS = frozenset(
 READ_ACTIONS = frozenset(
     {
         "failing_query",
+        "suggest_landing",
+        "after_system",
+        "grouping_sql",
         "rows_left_out",
         "after_note",
         "matches_of",
@@ -1612,7 +1617,7 @@ class AppModel:
                 for p in self.pipelines():
                     ask = self.release_ask(str(p["pipeline_id"]))
                     if ask and str(ask["requested_by"]).lower() not in self._me():
-                        name_ = str(p.get("subject_area") or p["name"])
+                        name_ = area_name(p)
                         add(1, f"Release {name_} to production",
                             f"{ask['requested_by']} approved the code and asks a second engineer to deploy it.",
                             screen, "Look", module=key, step="release", pipeline=p["pipeline_id"])  # fmt: skip
@@ -2648,7 +2653,15 @@ class AppModel:
         named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])}
         order = sorted(rows[0], key=lambda c: c.lower() not in named)
         rows = [{c: r.get(c) for c in order} for r in rows]
-        return leftout.Seen(part.why, total, mask_rows(rows, verdicts, self.g.cfg.privacy), part.sql, mask.on)
+        plain = [c for c in order if c.lower() in named and not verdicts[c.lower()].sensitive]
+        return leftout.Seen(
+            part.why,
+            total,
+            mask_rows(rows, verdicts, self.g.cfg.privacy),
+            part.sql,
+            mask.on,
+            leftout.in_common(rows, plain, total),
+        )
 
     def approve_checks(self, checks: list[tuple[str, Row | None]]) -> Any:
         """Several checks of a pipeline at once, each with what a person picked for a failing row."""
@@ -2658,6 +2671,23 @@ class AppModel:
             if edits:
                 self.approve(kind, x, edits=edits)
         return self.review.bulk_approve(kind, [x for x, edits in checks if not edits], self.actor)
+
+    def approve_code_and(
+        self, artifact_id: str, checks: list[str], schedule: str | None, note: str | None = None
+    ) -> Any:
+        """A pipeline's code with the checks and the schedule (its pipeline id) the person was shown beside it. The
+        rows the checks leave out are shown first, and the code comes last: when one of the others can't be approved,
+        the code still waits. Returns what ``approve_checks`` does, or True."""
+        res = self.approve_checks([(x, None) for x in checks]) if checks else True
+        if left := getattr(res, "skipped", None):
+            raise ValueError(
+                f"The code isn't approved yet, because a check couldn't be: {next(iter(left.values()))}. "
+                "Decide it under Checks first."
+            )
+        if schedule:
+            self.approve("pipeline", schedule, note=note)
+        self.approve("pipeline_artifact", artifact_id, note=note)
+        return res
 
     def set_aside(self, pid: str) -> list[str]:
         """The tables of this pipeline that keep failing rows until someone deletes them."""
@@ -3544,6 +3574,33 @@ class AppModel:
 
         return connect.draft(self.g, connect.parse(raw), self.actor)
 
+    def suggest_landing(self, name: str) -> dict[str, str]:
+        """Where a new system's tables could land and what its connection could be called, from the name someone
+        gave it. Both only fill in the form."""
+        from gaia.services.pipelines.connect import slug
+
+        short, cfg = slug(name), self.g.cfg
+        cat = cfg.mapping.target_schema.split(".")[0] or next(iter(cfg.catalogs_read()), "")
+        return {
+            "lands_in": f"{cat}.{short}_raw" if short and cat else "",
+            "connection": short,
+        }
+
+    def after_system(self, row: Row) -> str:
+        """What happens once this person approves a system's setup."""
+        from gaia.services.pipelines import connect
+
+        if row.get("connector") == connect.TEAM:
+            return "Your data team brings the tables in, with the files on this page."
+        if self.two_to_release():
+            return "Then a second engineer has Gaia create the load, under Pipelines, once the steps below are done."
+        make = (
+            "have Gaia create the load"
+            if self.g.cfg.pipelines.deploy_mode() == "gaia"
+            else "have Gaia open the pull request"
+        )
+        return f"Once the steps below are done, you {make} yourself, under Pipelines."
+
     def systems(self) -> list[Row]:
         """The systems people are connecting, each with where it stands: (words, chip color)."""
         from gaia.services.pipelines import connect, requests
@@ -3590,7 +3647,7 @@ class AppModel:
             "warnings": _loads(row.get("warnings_json"), []) or [],
             "tables": [
                 {
-                    "In the source": connect._label(t),
+                    "In the source": connect._first(connect._label(t)),
                     "In Databricks": connect.landing_name(t, c.kind if c else "database") or "Same names",
                     "Key columns": ", ".join(t.keys),
                     "Changed-at column": t.changed_by,
@@ -4252,6 +4309,12 @@ class AppModel:
                 if r["status"] in ("approved", "published")
             ],
         }
+
+    def grouping_sql(self, mapping: Row) -> str:
+        """What grouping the rows fills this column with when its waiting mapping found nothing, or ""."""
+        from gaia.services.mapping.grain import grouping_sql
+
+        return grouping_sql(self.g.store, mapping)
 
     def _mapping_document(self, project_id: str) -> tuple[bytes, str]:
         """The project's mapping document as XLSX bytes and markdown (spec 10.8 #16)."""
@@ -5130,8 +5193,16 @@ class AppModel:
             raise ValueError("Gaia's AI didn't answer. Try again, or write the calculation yourself.") from e
 
     def define_kpi(
-        self, name: str, source_asset: str, expression_sql: str, definition: str, dimensions: list[str]
+        self,
+        name: str,
+        source_asset: str,
+        expression_sql: str,
+        definition: str,
+        dimensions: list[str],
+        *,
+        by_gaia: bool = False,
     ) -> Row:
+        """``by_gaia``: the formula is the one Gaia wrote from this person's words, unchanged."""
         from gaia.services.semantics.decide import define_kpi
 
         if not self.can_define_kpi(source_asset):
@@ -5149,6 +5220,7 @@ class AppModel:
             expression_sql=expression_sql,
             definition=definition,
             dimensions=dimensions,
+            by_gaia=by_gaia,
         )
 
     def certify(
@@ -5674,7 +5746,7 @@ class AppModel:
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             old = bool(project) and self.code_behind(str(project))
             built = f"{art['published']} built" + (
-                f", {art['approved']} on the way" if art["approved"] else ""
+                f", {art['approved']} being built" if art["approved"] else ""
             )
             return [
                 Step(
@@ -5718,7 +5790,16 @@ class AppModel:
             waiting = art["waiting"] + exp["waiting"] + self.item_counts("pipeline")["waiting"]
             asked = {"is_current": True, "status": ["proposed", "needs_owner"]}
             unsure = s.select("gaia_pipeline_sources", asked) if pls else []
-            sources, where = len(unsure), len({r["pipeline_id"] for r in unsure})
+            # one of a pipeline that is gone is on no page, so nobody could confirm it
+            unsure = [r for r in unsure if r["pipeline_id"] in {p["pipeline_id"] for p in pls}]
+            sources, at = len(unsure), {r["pipeline_id"] for r in unsure}
+            where = (
+                f" in {len(at)} pipelines"
+                if len(at) > 1
+                else f" in {next(area_name(p) for p in pls if p['pipeline_id'] in at)}"
+                if at and len(pls) > 1
+                else ""
+            )
             from gaia.services.pipelines.release import deployed
 
             refs = {p["pipeline_id"]: deployed(self.g, p["pipeline_id"]) for p in pls}
@@ -5747,18 +5828,18 @@ class AppModel:
                 if "prod" in refs[p["pipeline_id"]]
                 or s.select("gaia_pipeline_deployments", {"pipeline_id": p["pipeline_id"], "env": "prod"})
             )
-            runs = len(s.select("gaia_pipeline_runs", limit=1)) if s.table_exists("gaia_pipeline_runs") else 0
+            # a test in dev is a run too, and there is nothing to watch before a release (it had a tick)
+            runs = (
+                len(s.select("gaia_pipeline_runs", {"env": "prod"}, limit=1))
+                if s.table_exists("gaia_pipeline_runs")
+                else 0
+            )
             return [
                 Step(
                     "build",
                     "Draft pipelines",
-                    bool(pls),
-                    (
-                        f"{_n(sources, 'source')} to confirm"
-                        + (f" in {where} pipelines" if where > 1 else "")
-                        if sources
-                        else _n(len(pls), "pipeline")
-                    )
+                    bool(pls) and not sources,
+                    (f"{_n(sources, 'source')} to confirm{where}" if sources else _n(len(pls), "pipeline"))
                     if pls
                     else not_yet("gaia-pipe-draft"),
                 ),
@@ -5780,7 +5861,12 @@ class AppModel:
                     bool(pls) and released == len(pls),
                     f"{released} released",
                 ),
-                Step("watch", "Run and watch", runs > 0, "Runs collected" if runs else "No runs yet"),
+                Step(
+                    "watch",
+                    "Run and watch",
+                    released > 0 and runs > 0,
+                    "Nothing released yet" if not released else "Runs collected" if runs else "No runs yet",
+                ),
             ]
         if module == "semantics":
             cand, kpi = self.item_counts("kpi_candidate"), self.item_counts("kpi")

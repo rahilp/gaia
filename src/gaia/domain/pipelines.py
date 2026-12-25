@@ -220,3 +220,30 @@ class PipelineEvent(BaseModel):
 
 class FullRefreshRefused(RuntimeError):
     """A full refresh of a table marked non-resettable (``pipelines.reset.allowed = false``)."""
+
+
+NO_AREA = "General"  # what a pipeline is filed under when its tables have no business domain
+
+
+def area_name(row: dict[str, Any]) -> str:
+    """What people see a pipeline called: its business domain, or the tables it fills when there is none. Only the
+    words on the page: the pipeline keeps its own name and id."""
+    area = str(row.get("subject_area") or row.get("name") or "")
+    if area != NO_AREA:
+        return area
+    try:
+        made = json.loads(row.get("spec_json") or "{}").get("datasets") or []
+    except (ValueError, AttributeError):
+        return area
+    made = [d for d in made if d.get("kind") != "temp_view"]
+    ends = [d for d in made if d.get("target")] or [
+        d for d in made if d.get("layer") not in ("validation", "quarantine")
+    ]
+    names = list(
+        dict.fromkeys(str(d.get("target") or d.get("name")).split(".")[-1].replace("_", " ") for d in ends)
+    )
+    if not names:
+        return area
+    said = names if len(names) <= 2 else [names[0], f"{len(names) - 1} more"]
+    text = " and ".join(said)
+    return text[:1].upper() + text[1:]

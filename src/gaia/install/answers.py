@@ -243,9 +243,7 @@ class InstallAnswers(_Strict):
                 "jobs.run_as service_principal needs jobs.service_principal (its application id)"
             )
         if self.audit.schema_ and not self.audit.admin_group:
-            raise ValueError(
-                "audit.schema needs audit.admin_group: the group that owns the audit tables (D-105)"
-            )
+            raise ValueError("audit.schema needs audit.admin_group: the group that owns the audit tables")
         return self
 
     # -- derived ----------------------------------------------------------------------------------------
@@ -403,7 +401,10 @@ def fill_missing(
             ("audit.schema", "Separate audit schema (catalog.schema; blank = GAIA's own schema)"),
             ("audit.admin_group", "Audit admin group (owns the audit tables)"),
             ("audit.auditor_group", "Auditor group (blank = none)"),
-            ("privacy.data_viewer_group", "Group cleared to read GAIA's PHI copies (blank = set later)"),
+            (
+                "privacy.data_viewer_group",
+                "Group cleared to read GAIA's copies of sensitive data (blank = set later)",
+            ),
         ):
             if path == "audit.admin_group" and not get_path(raw, "audit.schema"):
                 continue

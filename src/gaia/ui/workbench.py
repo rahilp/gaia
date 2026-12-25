@@ -17,8 +17,8 @@ from gaia.domain.keys import UNTIL_FIXED, columns_of
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
-from gaia.services.review import asks_if_personal
-from gaia.ui import asks, desk, job_status, need, questions
+from gaia.services.review import approvable_together, asks_if_personal
+from gaia.ui import asks, desk, evidence_words, job_status, need, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -427,13 +427,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     if here:  # before the evidence: the decision stays in sight without scrolling
         _buttons(m, r, d, text, key, at)
     reason = str(r.get("rationale") or "")
-    why = [
-        str(x)
-        for x in (reason, *(x for x in _loads(r.get("evidence_json")) if str(x) != f"model: {reason}"))
-        if x
-        and e(str(x)) not in d["facts"]
-        and not str(x).startswith("dry run:")  # the facts say it in words
-    ]
+    # the facts say the dry run in words
+    given = [x for x in _loads(r.get("evidence_json")) if not str(x).startswith("dry run:")]
+    why = evidence_words.lines([reason, *given], *(html.unescape(str(x)) for x in d["facts"]))
     if why:
         st.markdown(
             _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
@@ -536,12 +532,21 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
                     lambda: ui._remember_rejected(key, r, f"Set aside until the data is fixed: {_name(d)}."),
                 )
         elif st.button(
-            "Save and approve" if changed else "Approve",
+            "Save and approve"
+            if changed
+            else ui._count_words(str(r["grouping_sql"]))
+            if r.get("grouping_sql")
+            else "Approve",
             key=f"{key}_ok",
             type="primary",
             icon=":material/check:",
             width="stretch",
-            disabled=unanswered or (text is not None and not text.strip()),
+            disabled=unanswered
+            or (text is not None and not text.strip())
+            or (  # already being approved with the others
+                desk.going(m, f"approve_{key}")
+                and approvable_together(t, r, m.g.cfg.review.bulk_approve_min_confidence)
+            ),
         ) and ui._guard(m.approve, t, iid, edits=edits or None):
             said = "Approved with your changes" if changed else "Approved"
             _decided(
@@ -1022,19 +1027,26 @@ def _target_row(
         # nothing fills it: agreed for a column that may be blank, and a question for one that may not
         blank = x.get("transform_type") == "unmapped"
         needed = t.get("required") or t.get("is_business_key")
-        filled = blank and bool(grouped)  # agreeing that it stays empty would throw the count away
-        may = waiting and not (blank and needed) and not filled and not m.read_only()
+        # what grouping the rows fills it with: approving saves that SQL, so the count isn't thrown away
+        filled = m.grouping_sql(x) if blank and grouped else ""
+        may = waiting and (bool(filled) or not (blank and (needed or grouped))) and not m.read_only()
         may = may and m.review.may(m.actor, x, "mapping", "approve")
+        thr = m.g.cfg.review.bulk_approve_min_confidence
         if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)
         if (
             may
-            and act.button("Leave it empty" if blank else "Approve", key=f"{key}_ok_{mid}")
+            and act.button(
+                ui._count_words(filled) if filled else "Leave it empty" if blank else "Approve",
+                key=f"{key}_ok_{mid}",
+                disabled=desk.going(m, f"approve_{key}")
+                and approvable_together("mapping", {"item_type": "mapping", **x}, thr),
+            )
             and ui._guard(m.approve, "mapping", mid) is not None
         ):
             ui._remember(
                 key,
-                f"{t['target_column']} {'stays empty' if blank else 'approved'}.",
+                f"{t['target_column']} {'stays empty' if blank and not filled else 'approved'}.",
                 [("mapping", mid, int(x["version"]))],
             )
             _again("mapping")

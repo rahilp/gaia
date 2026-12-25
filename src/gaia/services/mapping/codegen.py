@@ -91,6 +91,7 @@ class Plan:
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
     reconcile: dict[str, Any] = field(default_factory=dict)  # source-side SQL (reconcile.spec)
     # each reason rows are left out: why (words), sql (those rows), asset (whose columns; None: the target's)
+    before_grouping_sql: str = ""  # the main table's rows, when several of them become one
     left_out: list[dict[str, Any]] = field(default_factory=list)
     branch_plans: list[Plan] = field(default_factory=list)  # a union's branches, each inlined in code_sql
 
@@ -563,6 +564,7 @@ def branch_plan(
         column_checks=checks,
         reconcile=rec,
         left_out=left_out,
+        before_grouping_sql=main if group_by else "",
     )
 
 
@@ -809,6 +811,8 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
     }
     if main is not None:
         checks["row_count"].update(main_rows=main, left_out_by_joins=left_out, left_out_by=plan.row_rules)
+    if plan.before_grouping_sql:  # only said beside the others: grouping makes fewer rows on purpose
+        checks["row_count"]["source_rows"] = int(g.engine.sql(plan.before_grouping_sql)[0]["n"] or 0)
     required = {c.name for c in plan.project.model.columns if c.required}
     nulls = {name: int(full.get(f"n{i}") or 0) for i, (name, _, _) in enumerate(plan.columns)}
     bad_nulls = {k: v for k, v in nulls.items() if k in required and v}

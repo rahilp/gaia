@@ -752,14 +752,24 @@ def _code(m: AppModel, art: dict[str, Any], pid: str, where: Any = None) -> None
     st.code(code, language="python", height=460)
 
 
-def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
-    """The source's numbers beside the new table's. ``reconciliation`` adds up each amount by month."""
+def _compared(checks: dict[str, Any], grouped: bool = False) -> list[tuple[str, str, str, str]]:
+    """The source's numbers beside the new table's. ``reconciliation`` adds up each amount by month. ``grouped``:
+    several source rows become one, so the row counts are of the groups."""
     out = []
     rows = checks.get("row_count") or {}
     if rows.get("driving_rows") is not None:
         a, b = int(rows["driving_rows"]), int(rows.get("target_rows") or 0)
         word = "Same" if a == b else f"{abs(a - b):,} {'fewer' if b < a else 'more'}"
-        out.append(("Rows", f"{a:,}", f"{b:,}", chip(word, "hi" if rows.get("ok") else "lo")))
+        if rows.get("source_rows") is not None:
+            out.append(("Rows before grouping", f"{int(rows['source_rows']):,}", "", ""))
+        out.append(
+            (
+                "Rows after grouping" if grouped or rows.get("source_rows") is not None else "Rows",
+                f"{a:,}",
+                f"{b:,}",
+                chip(word, "hi" if rows.get("ok") else "lo"),
+            )
+        )
         if left_out := int(rows.get("left_out_by_joins") or 0):
             # an inner join someone approved leaves out the rows without a match: meant, so not a difference
             by = " and ".join(str(x) for x in rows.get("left_out_by") or []) or "an approved join"
@@ -810,7 +820,8 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     if not pid:
         none_yet("build", "No project yet", "Describe the table you need first.")
         return
-    art = next(iter(m.mapping_workbench(pid)["artifacts"]), None)
+    w = m.mapping_workbench(pid)
+    art = next(iter(w["artifacts"]), None)
     if not art:
         with st.container(key="panel_nobuild"):
             title("Nothing to build yet")
@@ -830,7 +841,7 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     with left:
         with st.container(key="panel_rows_compare"):
             panel_head("compare", "Old numbers against new")
-            rows = _compared(checks)
+            rows = _compared(checks, bool(w.get("grouping")))
             if rows:
                 st.markdown(
                     table(["What is compared", "Source", "New table", "Result"], rows, right=(1, 2)),
@@ -1276,7 +1287,7 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
             shown = [k for k in live if find in f"{k['name']} {k.get('business_definition') or ''}".lower()]
             if not live:
                 nothing(
-                    "kpis", "No certified KPIs yet. Pick a version in the step before, or add one by hand."
+                    "kpis", "No certified KPIs yet. Pick a version in the step before, or add one yourself."
                 )
             elif not shown:
                 nothing("kpis", "No KPI matches.")
@@ -1395,7 +1406,7 @@ def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[s
 
 def _new_kpi(m: AppModel) -> None:
     ss = st.session_state
-    title("Add a KPI by hand")
+    title("Add a KPI yourself")
     tables = m.kpi_tables()
     if not tables or m.read_only():
         text("An engineer or the table's owner adds one Gaia didn't find.")
@@ -1493,7 +1504,15 @@ def _new_kpi(m: AppModel) -> None:
         needs=ready,
         say="It needs a name, a formula and what it means.",
     )
-    if go and (row := ui._guard(m.define_kpi, name, asset, sql, definition, dims)) is not None:
+    if (
+        go
+        and (
+            row := ui._guard(
+                m.define_kpi, name, asset, sql, definition, dims, by_gaia=bool(sql.strip()) and of == sql
+            )
+        )
+        is not None
+    ):
         redraw.forget(("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
         for k in ("nkpi_open", "nkpi_kept", "nkpi_value"):
             ss.pop(k, None)
