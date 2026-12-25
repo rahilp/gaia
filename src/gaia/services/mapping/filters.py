@@ -6,6 +6,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sqlglot import exp
+
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
@@ -27,7 +29,9 @@ from gaia.services.profiling import _q, profile_from_rows
 PURPOSE = "row_filters"
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
 FLAG_NAME = re.compile(r"(TEST|DEL(ETED)?|PURGED?|VOID(ED)?|DUMMY)", re.I)
-TEST_VALUE = re.compile(r"\bTEST\b|\bDUMMY\b|\bDO NOT USE\b", re.I)
+# the same words as a condition Spark runs, without a backslash that has to survive two kinds of quoting
+TEST_ROWS = "UPPER({col}) RLIKE '(^|[^A-Z0-9_])(TEST|DUMMY)([^A-Z0-9_]|$)'"
+TEST_WORDS = "Leave out rows with the word TEST or DUMMY"
 MAX_SHARE = 0.5  # a filter that drops more than half the rows is a scope question, not a cleanup
 
 
@@ -67,7 +71,7 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                 continue
             hit = g.engine.sql(
                 f"SELECT COUNT(*) AS n, MIN({_q(col)}) AS example FROM {t} "
-                f"WHERE UPPER({_q(col)}) RLIKE '\\\\bTEST\\\\b|\\\\bDUMMY\\\\b'"
+                f"WHERE {TEST_ROWS.format(col=_q(col))}"
             )[0]
             n = int(hit["n"] or 0)
             if 0 < n <= total * 0.2:
@@ -79,6 +83,7 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "kind": "test_values",
                         "rows_total": total,
                         "rows_matching": n,
+                        "test_rows": TEST_ROWS.format(col=_q(col)),
                         "example": prompt_value(  # stored as evidence and sent to the model (D-119)
                             None if hit["example"] is None else str(hit["example"]),
                             sensitive_column=sens.verdict(aid, col).sensitive,
@@ -116,6 +121,28 @@ def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[
     return qualified, total, total - int(row["kept"] or 0)
 
 
+def _only_test_rows(
+    g: Gaia, project: Project, obs: list[dict[str, Any]], asset_id: str, filter_sql: str
+) -> str:
+    """The filter, or Gaia's own condition for the same column when the filter also leaves out rows without a test
+    word. The model may only see the shape of a name, and a pattern made from it takes real names too (D-244)."""
+    alias = project.aliases()[asset_id]
+    cols = {alias: source_columns(g, project)[alias]}
+    said = {c.name.lower() for c in sqlsafe.parse_one(filter_sql).find_all(exp.Column)}
+    found = [
+        o
+        for o in obs
+        if o["asset_id"] == asset_id and o["kind"] == "test_values" and str(o["column"]).lower() in said
+    ]
+    if not found or len(said) != 1:
+        return filter_sql
+    mine = f"NOT COALESCE({found[0]['test_rows']}, FALSE)"
+    q, _ = qualify_expr(f"COALESCE({filter_sql}, FALSE) OR NOT ({mine})", cols)
+    t = g.engine.table_name(AssetRef.parse(asset_id))
+    row = g.engine.sql(f"SELECT SUM(CASE WHEN ({q}) THEN 0 ELSE 1 END) AS real FROM {t} AS {alias}")[0]
+    return mine if int(row["real"] or 0) else filter_sql
+
+
 def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[dict[str, Any]]:
     rows = g.store.select(
         "gaia_map_filters", {"project_id": project.project_id, "is_current": True}, order_by="filter_id"
@@ -139,6 +166,7 @@ def propose_filters(
         },
         "sources": project.sources,
         "observations": obs,
+        "hidden_values": HIDDEN_VALUES,
     }
     resp = gateway.complete_json(PURPOSE, render(PURPOSE, ctx), RowFiltersResponse)
     stats.llm_calls += 1
@@ -156,7 +184,8 @@ def propose_filters(
         if aid is None:
             continue
         try:
-            q, total, removed = measure(g, project, aid, f.filter_sql)
+            safe = _only_test_rows(g, project, obs, aid, f.filter_sql)
+            q, total, removed = measure(g, project, aid, safe)
         except Exception as e:  # a proposal that doesn't run is dropped
             stats.errors.append(
                 f"{project.name}: filter {f.filter_sql!r} dropped: {str(e).splitlines()[0][:120]}"
@@ -188,7 +217,7 @@ def propose_filters(
             "asset_id": aid,
             "filter_sql": q,
             "rule_id": None,
-            "description": f.description,
+            "description": f.description if safe == f.filter_sql else TEST_WORDS,
             "rows_total": total,
             "rows_removed": removed,
             "status": routing.status.value,
@@ -201,7 +230,9 @@ def propose_filters(
                     f"kind: {f.kind.replace('_', ' ')}",
                 ]
             ),
-            "rationale": f.rationale,
+            "rationale": f.rationale
+            if safe == f.filter_sql
+            else "Gaia's draft would also have left out rows that don't say test, so it looks for the word itself.",
             "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
             "proposed_at": items.now(),
             "assigned_role": routing.assigned_role.value,

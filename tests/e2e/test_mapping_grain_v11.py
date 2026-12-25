@@ -13,7 +13,7 @@ from gaia.domain import Actor, load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.services.mapping.codegen import _added_up_twice, build_plan, validate
-from gaia.services.mapping.filters import add_filter
+from gaia.services.mapping.filters import _only_test_rows, add_filter, measure, observations
 from gaia.services.mapping.grain import (
     Term,
     aggregation_id,
@@ -135,6 +135,27 @@ def test_test_records_are_filtered(gg):
     report = validate(g, plan)
     assert report["checks"]["row_count"]["ok"]
     assert report["checks"]["row_count"]["driving_rows"] == 800 - gold["rows_removed"]
+
+
+def test_a_pattern_made_from_a_hidden_name_doesnt_take_real_customers(gg):
+    """The model sees "TEST CUSTOMER" as "[4 capitals] [8 capitals]", and ELLA ANDERSON looks the same (D-244)."""
+    g, _ = gg
+    project, src = load_project(g, "erp2_customer"), "gaia_demo.erp2.cust_hdr"
+    obs = observations(g, project)
+    seen = next(o for o in obs if o["kind"] == "test_values")
+    assert seen["column"] == "CUST_NAME"
+
+    def left_out(sql: str) -> int:
+        return measure(g, project, src, _only_test_rows(g, project, obs, src, sql))[2]
+
+    shape = "CUST_NAME IS NULL OR CUST_NAME NOT RLIKE '^[A-Z]{4} [A-Z]{8}$'"
+    assert measure(g, project, src, shape)[2] > seen["rows_matching"]
+    assert left_out(shape) == seen["rows_matching"]
+    exact = "COALESCE(CUST_NAME, '') <> 'TEST CUSTOMER'"  # nothing real is lost, so it stays as it is
+    assert _only_test_rows(g, project, obs, src, exact) == exact
+    assert _only_test_rows(g, project, obs, src, "COALESCE(IS_TEST, 'N') <> 'Y'").startswith(
+        "COALESCE(IS_TEST"
+    )
 
 
 def test_person_typed_filter_is_measured(gg):

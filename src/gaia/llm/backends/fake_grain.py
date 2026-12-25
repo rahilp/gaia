@@ -61,7 +61,7 @@ def row_filters(ctx: dict[str, Any]) -> dict[str, Any]:
             out.append(
                 {
                     "asset_id": o["asset_id"],
-                    "filter_sql": f"UPPER(COALESCE({o['column']}, '')) NOT RLIKE '\\\\bTEST\\\\b'",
+                    "filter_sql": f"NOT COALESCE({o['test_rows']}, FALSE)",
                     "description": "Leave out test records",
                     "kind": "test_records",
                     "rationale": f"{o['rows_matching']} rows have test values in {o['column']}, "

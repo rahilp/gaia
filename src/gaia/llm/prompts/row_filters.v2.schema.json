@@ -48,7 +48,7 @@
       "type": "object"
     }
   },
-  "description": "Output of ``row_filters.v1``: which source rows are in scope for a target.",
+  "description": "Output of ``row_filters.v2``: which source rows are in scope for a target.",
   "properties": {
     "filters": {
       "items": {
