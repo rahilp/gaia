@@ -1037,11 +1037,15 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
                 _several(m, key)
         for i, r in enumerate(rows[:shown]):
             c = float(r.get("confidence") or 0)
-            cls = ui._conf_word(c)[1]
+            sure = (
+                '<span class="gaia-chip">By a person</span>'
+                if str(r.get("proposed_by") or "").startswith("user:")
+                else f'<span class="gaia-chip {ui._conf_word(c)[1]}">{c:.0%}</span>'
+            )
             with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
                 st.markdown(
                     f'<div class="rowq"><div><b>{e(str(r.get("title") or ""))}</b><span class="mono">'
-                    f'{e(ui._short(r.get("asset_id")))}</span></div><span class="gaia-chip {cls}">{c:.0%}</span></div>',
+                    f"{e(ui._short(r.get('asset_id')))}</span></div>{sure}</div>",
                     unsafe_allow_html=True,
                 )
                 st.button(f"Open {r.get('title')}", key=f"{key}_pick_{i}", on_click=pick, args=(i,))

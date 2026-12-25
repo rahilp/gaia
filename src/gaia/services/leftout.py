@@ -48,6 +48,7 @@ class Seen:
     total: int
     rows: list[Row] | None
     query: str = ""  # gives every one of them, to run with one's own access
+    masked: bool = True  # False while masking is off
 
 
 class LookFirst(ValueError):

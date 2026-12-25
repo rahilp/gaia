@@ -292,7 +292,7 @@ class ReviewService:
             )  # withdraw it
             ok = (
                 Role.AUDITOR not in roles
-                and (Role.SECURITY in roles or own or self.alone(roles))
+                and (own or bool(roles & {Role.SECURITY, Role.ADMIN}))  # their own proposal: _check_control
                 and action != "send_to_owner"
             )
             return ok, Role.SECURITY.value, roles

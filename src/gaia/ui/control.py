@@ -127,6 +127,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         if clear != (cfg.clear_groups or gov["sees_values"]):
             new["clear_groups"] = clear
         changed = {k: v for k, v in new.items() if v != getattr(cfg, k)}
+        ui._unknown_names(m, [*added, *new.get("clear_groups", [])])
         if need.button(
             "Save",
             type="primary",

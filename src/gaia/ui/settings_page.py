@@ -1816,6 +1816,8 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
     if m.is_me(name) and Role.ADMIN.value in now and Role.ADMIN.value not in {r for r, _ in want}:
         st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
+    if want:
+        ui._unknown_names(m, [name])
     why = st.text_input("Why", key=f"{k}_why", placeholder="Goes in the audit log")
     if need.button(
         "Save",
@@ -2292,7 +2294,9 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     with st.container(key="panel_rows_hist"):
         place = st.container()
         with place:
-            tools = panel_head("hist", f"{len(rows)} change{'' if len(rows) == 1 else 's'}")
+            head = st.session_state.get("hist_section") or ""
+            n = sum(not head or r["section"] == head for r in rows)
+            tools = panel_head("hist", f"{n} change{'' if n == 1 else 's'}")
         pick = tools.selectbox(
             "Section",
             ["", *have],
@@ -2343,7 +2347,7 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
     i = st.selectbox(
         "Version",
         range(len(versions)),
-        key="hist_pick",
+        key=f"hist_pick_{section}",  # another section has other versions
         format_func=lambda i: (
             f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, as Gaia was installed"
             if not versions[i]["version"]

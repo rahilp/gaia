@@ -64,7 +64,12 @@ def _rows(parts: list[Seen]) -> None:
         )
         if p.query:
             all_rows(p.query, f"look_all_{i}")
-    st.markdown('<div class="gaia-meta">Personal data is masked.</div>', unsafe_allow_html=True)
+    said = (
+        "Personal data is masked."
+        if all(p.masked for p in parts)
+        else "Personal data is not masked right now."
+    )
+    st.markdown(f'<div class="gaia-meta">{said}</div>', unsafe_allow_html=True)
 
 
 def all_rows(query: str, key: str) -> None:

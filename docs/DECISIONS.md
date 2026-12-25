@@ -300,3 +300,6 @@ counts the code lists of the project's own tables, since they wait on the same p
 - Saving business owners moves waiting items only on tables whose helper changed. A new job title used to take back what someone had been asked by name, and "Asked someone else" stood in the log for each.
 - "I am looking into it" puts the person's name on the problem.
 - The review step of Meanings counts everything its list holds, like the menu does.
+- With "Ask for two people" on, an admin still approves access changes Gaia or someone else proposed. Only their own needs another person, as the setting says.
+- Rows of failed checks that Gaia kept while masking was on are logged as masked, also when someone opens them while masking is off.
+- A role or a "sees real values" group Databricks doesn't know gets a warning about the spelling. It isn't refused, because Gaia may not see every account group.

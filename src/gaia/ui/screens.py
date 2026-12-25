@@ -1373,7 +1373,7 @@ def review_queue() -> None:
         from gaia.ui import questions
 
         questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
-        _nothing_waiting(m, None)
+        _nothing_waiting(m, None, mine)
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
     ss = st.session_state
@@ -2909,8 +2909,10 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 st.rerun()
         elif ap["pending"]:
             st.caption(
-                "Waiting for the business owner or a steward."
+                "Waiting for the business owner or a helper."
                 if ap["pending"] == "statement"
+                else "Waiting for someone else to approve the SQL, because you approved the statement."
+                if ap["own_first"]
                 else "Waiting for an engineer."
             )
         if st.button("Change or reject it" if ap["can_approve"] else "See everything", key=f"br_open_{rid}"):
@@ -2974,7 +2976,7 @@ def business_rules_screen() -> None:
 def _draft_result(res: Any) -> None:
     if res.proposed:
         st.success(
-            f"Drafted {len(res.proposed)} rule{'s' if len(res.proposed) != 1 else ''}. Review them above."
+            f"Drafted {len(res.proposed)} rule{'s' if len(res.proposed) != 1 else ''}. Review them below."
         )
     elif res.errors:
         st.error(" ".join(res.errors))
@@ -3802,7 +3804,7 @@ def _waiting_rows(
     return rows, in_focus
 
 
-def _nothing_waiting(m: AppModel, in_focus: set[str] | None) -> None:
+def _nothing_waiting(m: AppModel, in_focus: set[str] | None, mine: bool = False) -> None:
     from gaia.ui import job_status
 
     if in_focus is None and job_status.state(m, "gaia-core-discover").busy:
@@ -3812,7 +3814,9 @@ def _nothing_waiting(m: AppModel, in_focus: set[str] | None) -> None:
         )
         return
     st.success(
-        "Nothing in focus is waiting. Show everything to see the rest."
+        "Nothing was sent to you or your groups by name. Turn off **Assigned to me** to see everything."
+        if mine
+        else "Nothing in focus is waiting. Show everything to see the rest."
         if in_focus is not None
         else "Nothing is waiting for you here.",
         icon=":material/task_alt:",
@@ -5072,6 +5076,15 @@ def _pick(
         format_func=lambda x: x or (blank or ""),
     )
     return str(picked or "").strip()
+
+
+def _unknown_names(m: AppModel, names: list[str]) -> None:
+    """Say so when Databricks has nobody by these names: usually a typing mistake."""
+    if odd := m.not_in_databricks(names):
+        st.warning(
+            f"Databricks has no person or group called {' or '.join(odd)} in this workspace. Check the spelling: "
+            "a wrong name gives nobody anything."
+        )
 
 
 SECRET_RE = re.compile(r"^\{\{secrets/([^/{}]+)/([^/{}]+)\}\}$")

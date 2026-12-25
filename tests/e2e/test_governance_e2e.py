@@ -135,11 +135,13 @@ def test_two_people_when_the_company_asks_for_it(g) -> None:
     g.cfg.review.two_people = True
     job_scan(g)
     m = AppModel(g, Actor(name=g.admin_principal()))
+    own = m.propose_control("owner", CUST, {"group": "erp-stewards"}, "agreed with ERP")["control_id"]
     with pytest.raises(PermissionError):
-        m.approve("gov_control", _row(g, "mask", "C_EML")["control_id"])
-    cid = _row(g, "mask", "C_EML")["control_id"]
-    assert m.controls_to_approve() == [] and m.approve_controls([cid])[0] == []
-    assert _row(g, "mask", "C_EML")["status"] == "proposed"
+        m.approve("gov_control", own)
+    assert own not in {r["id"] for r in m.controls_to_approve()} and m.approve_controls([own])[0] == []
+    # Gaia's own suggestion was written by nobody, so the admin is the second person (D-262)
+    m.approve("gov_control", _row(g, "mask", "C_EML")["control_id"])
+    assert _row(g, "mask", "C_EML")["status"] == "published"
 
 
 def test_security_never_approves_their_own(g) -> None:

@@ -720,7 +720,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             f"<div><span>What to do</span>{e(str(inc.get('suggested_action') or 'Look at the latest load.'))}</div></div>",
             unsafe_allow_html=True,
         )
-        if m.read_only():
+        if not m.can_fix(aid):
             return
         a, b = st.columns([1, 1.3])
         people = list(dict.fromkeys(x for x in (str(inc.get("assignee") or ""), *m.reviewers()) if x))
@@ -1251,7 +1251,8 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
         n, bad = len(got["samples"]), int(got.get("rows_failed") or 0)
         ui._own_rows(got["samples"])
         meta(
-            f"{f'{n} of the {bad:,} rows that fail' if bad > n else 'The rows that fail'}. Personal data is masked."
+            f"{f'{n} of the {bad:,} rows that fail' if bad > n else 'The rows that fail'}. "
+            + ("Personal data is masked." if got.get("masked") else "Personal data is not masked right now.")
         )
         if q := m.failing_query(rule_id):
             leaving.all_rows(q, "fail_all")

@@ -152,8 +152,8 @@ def test_access_changes_are_put_in_front_of_who_can_approve_them(core) -> None:
         f"Review {n} access changes"
     ]
     assert asked(admin) == [f"Review {n} access changes"] and asked(ENGINEER) == []  # D-255
-    core.cfg.review.two_people = True
-    assert asked(admin) == []
+    core.cfg.review.two_people = True  # Gaia wrote these, so an admin is still the second person (D-262)
+    assert asked(admin) == [f"Review {n} access changes"]
 
 
 def test_a_failed_job_stops_showing_once_it_works_again(core) -> None:

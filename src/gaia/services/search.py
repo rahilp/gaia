@@ -80,9 +80,12 @@ def build(store: Any) -> list[Hit]:
             out.append(
                 _hit("rule", r["rule_id"], r["name"], str(r.get("asset_id") or ""), [], r.get("statement"))
             )
+    projects = {str(p["project_id"]): str(p.get("name") or "") for p in rows("gaia_map_projects", {})}
     for r in rows("gaia_map_filters", {"is_current": True}):
         if r.get("status") in LIVE:
             src = str(r.get("asset_id") or "").split(".", 1)[-1]
+            if where := projects.get(str(r.get("project_id"))):  # two projects can have the same filter
+                src = f"{src} · {where}"
             label = r.get("description") or f"Row filter on {src}"
             out.append(_hit("filter", r["filter_id"], label, src, ["row filter"], r.get("filter_sql")))
     for r in rows("gaia_glossary_terms", {}):

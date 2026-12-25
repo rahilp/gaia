@@ -102,3 +102,27 @@ def test_the_guide_is_found_by_any_words(asked: str, found: str) -> None:
     parts = re.split(r"^## ", screens._guide(), flags=re.M)[1:]
     got = [p.partition("\n")[0].strip() for p in screens._in_guide(parts, asked.lower())]
     assert found in got and screens._in_guide(parts, "zebra crossing") == []
+
+
+def test_a_name_databricks_does_not_know_is_said(g) -> None:
+    """D-262: a role for "finnance-taem" gave nobody anything, and nothing said so."""
+
+    class Known:
+        def __init__(self, names: set[str]) -> None:
+            self.names, self.asked = names, 0
+
+        def list(self, *, filter: str, attributes: str) -> list[str]:
+            self.asked += 1
+            return [n for n in self.names if f'"{n}"' in filter]
+
+    m = AppModel(g, ADMIN)
+    assert m.not_in_databricks(["finnance-taem"]) == []  # nothing to ask here
+
+    class W:
+        groups, users = Known({"finance-team"}), Known({"kim@crunchyfit.example"})
+
+    g.extras["workspace"] = W
+    names = ["finance-team", "finnance-taem", "kim@crunchyfit.example", "kmi@crunchyfit.example"]
+    assert m.not_in_databricks(names) == ["finnance-taem", "kmi@crunchyfit.example"]
+    m.not_in_databricks(names)
+    assert W.groups.asked == W.users.asked == 2  # remembered

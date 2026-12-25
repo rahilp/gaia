@@ -186,3 +186,17 @@ def test_an_admin_alone_may_turn_masking_off_and_it_is_an_exception(g) -> None:
     assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
         "masking_off"
     ]
+
+
+def test_what_was_kept_while_masked_stays_masked(g) -> None:
+    """D-262: the log said "Real values" for rows that Gaia had kept masked before masking was turned off."""
+    before = "2020-01-01T00:00:00+00:00"
+    assert not masking_window.was_off(g.store, before) and masking_window.was_off(g.store, None)
+    now = items.now()
+    row = masking_window._row(
+        "off", "w1", "a", starts_at=now - timedelta(hours=1), expires_at=now + timedelta(hours=1)
+    )
+    g.store.insert("gaia_masking_windows", [row])
+    assert masking_window.was_off(g.store, now)
+    assert not masking_window.was_off(g.store, now - timedelta(hours=2))
+    assert not masking_window.was_off(g.store, now + timedelta(hours=2))
