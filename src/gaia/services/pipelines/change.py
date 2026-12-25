@@ -104,6 +104,10 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
             out.reasons.append(
                 f"{name}: expectations changed ({len(ne - oe)} new or edited, {len(oe - ne)} removed)"
             )
+        for c in sorted(set(n.masks) - set(o.masks)):
+            out.reasons.append(f"{name}: {c} is masked, as approved in Governance")
+        for c in sorted(set(o.masks) - set(n.masks)):
+            out.reasons.append(f"{name}: the mask on {c} is taken off, as approved in Governance")
         if o.comment != n.comment:
             out.reasons.append(f"{name}: table comment changed")
     if old.schedule != new.schedule or old.timezone != new.timezone:

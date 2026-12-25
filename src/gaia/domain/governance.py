@@ -20,6 +20,7 @@ Operation = Literal["apply", "remove"]
 KINDS: tuple[Kind, ...] = ("mask", "row_filter", "grant", "owner", "policy_tag")
 PRIVILEGES = ("SELECT", "MODIFY")
 TABLE_TYPES = frozenset({"MANAGED", "EXTERNAL"})
+PIPELINE_TYPES = frozenset({"MATERIALIZED_VIEW", "STREAMING_TABLE"})
 
 # mask strategy -> what a reader without access sees
 STRATEGIES: dict[str, str] = {
@@ -109,7 +110,13 @@ class Control(BaseModel):
             extra = f"{self.params.get('principal', '')}|{self.params.get('privilege', '')}"
         elif self.kind == "policy_tag":
             extra = str(self.params.get("tag") or "")
-        return "|".join([self.kind, self.asset_id, self.column_name or "", extra]).lower()
+        return "|".join([self.kind, self.subject, self.column_name or "", extra]).lower()
+
+    @property
+    def subject(self) -> str:
+        """The table, or for one a pipeline builds the pipeline's name for it: the same in dev and prod."""
+        home = self.params.get("pipeline")
+        return pipeline_subject(home) if home else self.asset_id
 
     def control_id(self) -> str:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, "gaia:governance:" + self.key()))
@@ -124,13 +131,24 @@ class Control(BaseModel):
         return str(self.params.get("function") or "").lower()
 
 
-def function_name(policy_schema: str, kind: Kind, asset_id: str, column: str | None = None) -> str:
+def pipeline_subject(home: Mapping[str, str]) -> str:
+    return f"{home['id']}/{home['table']}"
+
+
+def function_name(
+    policy_schema: str,
+    kind: Kind,
+    asset_id: str,
+    column: str | None = None,
+    home: Mapping[str, str] | None = None,
+) -> str:
     """One function per protected object, with a stable name so that a change replaces it in place and the
-    table is never without its mask."""
-    key = f"{asset_id}.{column or ''}".lower()
+    table is never without its mask. ``home``: the pipeline that builds the table; its schema isn't in the name,
+    because dev and prod use the same function."""
+    key = f"{pipeline_subject(home) if home else asset_id}.{column or ''}".lower()
     digest = hashlib.sha256(key.encode()).hexdigest()[:10]
     _, schema, table = asset_id.split(".")
-    words = "_".join(x for x in (schema, table, column) if x)
+    words = "_".join(x for x in ("" if home else schema, table, column) if x)
     slug = re.sub(r"[^a-z0-9]+", "_", words.lower()).strip("_")[:120]
     prefix = "gaia_mask" if kind == "mask" else "gaia_filter"
     return f"{policy_schema}.{prefix}_{slug}_{digest}".lower()

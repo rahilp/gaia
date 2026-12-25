@@ -14,6 +14,7 @@ from typing import Any
 from gaia.adapters.databricks.sql import SqlRunner, quote_name, string_literal
 from gaia.domain.assets import AssetRef
 from gaia.domain.governance import (
+    PIPELINE_TYPES,
     Control,
     FilterState,
     Grant,
@@ -109,13 +110,16 @@ def statements(control: Control, state: TableState) -> list[str]:
     """The SQL for ``control``. A mask or filter leaves the table before its function is dropped: a table whose
     function is gone can't be read."""
     tbl, p, removing = _table(control.asset_id), control.params, control.operation == "remove"
+    # pipeline tables have statements of their own
+    kind = state.table_type.upper()
+    what = kind.replace("_", " ") if kind in PIPELINE_TYPES else "TABLE"
     if control.kind in ("mask", "row_filter"):
         fn = quote_name(*control.function.split("."))
         if control.kind == "mask":
             col = quote_name(str(state.column(control.column_name) or control.column_name))
             live = state.masks.get(str(control.column_name).lower())
             attached = live is not None and live.function == control.function
-            alter = f"ALTER TABLE {tbl} ALTER COLUMN {col}"
+            alter = f"ALTER {what} {tbl} ALTER COLUMN {col}"
             if removing:
                 return [*([f"{alter} DROP MASK"] if attached else []), f"DROP FUNCTION IF EXISTS {fn}"]
             create = mask_function(control, state.column_type(control.column_name))

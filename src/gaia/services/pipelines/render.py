@@ -63,13 +63,16 @@ def quarantine(d: Dataset, header: str = "", *, retention_days: int = 30) -> str
     top += f"-- quarantine for {d.name} · rows are kept aside, never dropped silently\n"
     note = f"Rows of {d.target or d.name} that failed a quarantine rule, with the rules they failed. Built by GAIA."
     days = f"interval {int(retention_days)} days"
+    # masked like the table itself: a mask is part of a declared schema, which lists every column
+    extra = [("_gaia_failed_rules STRING", ""), ("_gaia_quarantined_at TIMESTAMP", "")]
+    schema = f" {_elements([*_columns(d), *extra])}" if d.masks else ""
     props = (
         f"TBLPROPERTIES ('delta.logRetentionDuration' = {_lit(days)}, "
         f"'delta.deletedFileRetentionDuration' = {_lit(days)}, 'gaia.phi' = 'true', "
         f"'gaia.quarantine_of' = {_lit(d.target or d.name)})\n"
     )
     return (
-        f"{top}CREATE OR REFRESH {kind} {d.quarantine_name()}\nCOMMENT {_lit(note)}\n{props}AS SELECT\n  q.*,\n"
+        f"{top}CREATE OR REFRESH {kind} {d.quarantine_name()}{schema}\nCOMMENT {_lit(note)}\n{props}AS SELECT\n  q.*,\n"
         f"  array_join(filter(array({failed}), r -> r IS NOT NULL), ',') AS _gaia_failed_rules,\n"
         f"  current_timestamp() AS _gaia_quarantined_at\nFROM ({sql_refs(src)}) q\nWHERE {where};\n"
     )
@@ -91,13 +94,33 @@ def _elements(items: list[tuple[str, str]]) -> str:
     return "(\n  " + "\n  ".join(lines) + "\n)"
 
 
+def _columns(d: Dataset) -> list[tuple[str, str]]:
+    def one(name: str, dtype: str, comment: str) -> str:
+        fn = d.masks.get(name)
+        return (
+            f"{_q(name)} {dtype.upper()}"
+            + (f" MASK {'.'.join(_q(p) for p in fn.split('.'))}" if fn else "")
+            + (f" COMMENT {_lit(comment)}" if comment else "")
+        )
+
+    return [(one(c.name, c.type, c.comment), "") for c in d.columns]
+
+
 def _table_spec(d: Dataset) -> str:
     """The declared schema (all output columns, so it matches the query) and the expectations."""
-    cols = [
-        (f"{_q(c.name)} {c.type.upper()}" + (f" COMMENT {_lit(c.comment)}" if c.comment else ""), "")
-        for c in d.columns
-    ]
-    return _elements(cols + [_expect(e) for e in d.expectations])
+    return _elements(_columns(d) + [_expect(e) for e in d.expectations])
+
+
+def _masked_schema(d: Dataset) -> str:
+    """AUTO CDC targets take their schema from the source, unless a column is masked (D-230). SCD 1 only: with
+    history the two version columns would have to be typed too."""
+    if not d.masks:
+        return ""
+    if d.scd_type == 2:
+        raise ValueError(f"{d.name}: a table that keeps history can't carry a mask yet")
+    skip = {c.lower() for c in d.except_columns}
+    kept = d.model_copy(update={"columns": [c for c in d.columns if c.name.lower() not in skip]})
+    return " " + _elements(_columns(kept))
 
 
 def _props(d: Dataset) -> str:
@@ -142,11 +165,11 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
         # Embedded FLOW AUTO CDC clause; no declared schema (SCD 2 would need __START_AT/__END_AT typed
         # like the snapshot version), and expectations sit on the source view (D-087).
         return (
-            f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{comment}{_props(d)}\n"
+            f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{_masked_schema(d)}{comment}{_props(d)}\n"
             f"FLOW AUTO CDC\nFROM SNAPSHOT (\n{sql_refs(d.sql or '')}\n)\n{_cdc_tail(d)};\n"
         )
     if d.kind == "auto_cdc":
-        out = f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{comment}{_props(d)};\n"
+        out = f"{top}CREATE OR REFRESH STREAMING TABLE {d.name}{_masked_schema(d)}{comment}{_props(d)};\n"
         for f in d.flows:
             src = _stream_source(f.sql)
             if src is None:
