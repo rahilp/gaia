@@ -329,6 +329,7 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, CREATE FUNCTION, EXECUTE ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         ]
+        out += _pipeline_mask_grants(cfg, principal, (cat, sch))
     else:
         out.append(
             "--    Set governance.policy_schema (Settings → Modules → Governance), then download this script again."
@@ -342,6 +343,23 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
             f"-- If {cfg.governance.policy_tag_key or 'your policy tag'} is a governed tag, also give {principal} "
             "ASSIGN on it in Catalog Explorer."
         )
+    return out
+
+
+def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]) -> list[str]:
+    """Masks on the tables Gaia's pipelines build (D-230): the jobs change those tables, and whoever runs the
+    pipelines uses the mask functions in their code."""
+    p = cfg.pipelines
+    if not ("pipelines" in cfg.modules or p.prod_schema):
+        return []
+    out = ["--    Masks on the tables Gaia's pipelines build."]
+    for s in dict.fromkeys(x for x in (cfg.pipeline_dev_schema(), p.prod_schema) if x):
+        out.append(f"GRANT MANAGE ON SCHEMA {quote_name(*s.split('.', 1))} TO {_principal(principal)};")
+    for who in dict.fromkeys(x for x in (p.run_as_dev, p.run_as_prod) if x and x != principal):
+        out += [
+            f"GRANT USE CATALOG ON CATALOG {quote_name(home[0])} TO {_principal(who)};",
+            f"GRANT USE SCHEMA, EXECUTE ON SCHEMA {quote_name(*home)} TO {_principal(who)};",
+        ]
     return out
 
 
