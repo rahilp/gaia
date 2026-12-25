@@ -137,7 +137,7 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
         ui._undo_strip(m, key)
         if asks:
             questions.panel(m, [], key, in_focus)
-        ui._nothing_waiting(in_focus)
+        ui._nothing_waiting(m, in_focus)
         return
     tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
     rows, closer = ui._sure_banner(m, rows, key, in_focus, within=_within(rows, key, tables))
@@ -921,7 +921,7 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
     if not rows:
         if said:
             _said(said, key)
-        ui._nothing_waiting(in_focus)
+        ui._nothing_waiting(m, in_focus)
         return
     ss = st.session_state
     ids = [str(r["item_id"]) for r in rows]

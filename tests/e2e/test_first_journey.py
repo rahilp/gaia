@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -177,6 +178,24 @@ def test_home_does_not_say_caught_up_before_any_table_was_read(g: Any, monkeypat
     shown = " ".join(str(x.value) for x in at.markdown) + " ".join(str(x.value) for x in at.title)
     assert "caught up" not in shown and "Nothing is waiting for you" not in shown
     assert "Gaia hasn't read any tables yet" in shown.replace("&#x27;", "'").replace("&#39;", "'")
+
+
+def test_while_gaia_reads_the_tables_the_pages_say_so(g: Any, monkeypatch: Any) -> None:
+    runs = [
+        {"run_id": "1", "job": "gaia-core-discover", "state": "running"},
+        {"run_id": "2", "job": "gaia-kpi-discover", "state": "running"},
+    ]
+    monkeypatch.setattr(AppModel, "active_jobs", lambda self: runs)
+    was = AppModel.job_state
+    monkeypatch.setattr(
+        AppModel,
+        "job_state",
+        lambda self, job, params=None: replace(was(self, job, params), state="running"),
+    )
+    home = " ".join(str(x.value) for x in _app(g, monkeypatch, "Home", OWNER).markdown)
+    assert "find KPIs" in home and "kpis" not in home
+    queue = _app(g, monkeypatch, "Review queue", OWNER)
+    assert any("Gaia is reading your tables now" in x.value for x in queue.info) and not queue.success
 
 
 # -- Mapping and Pipelines together ------------------------------------------------------------------------

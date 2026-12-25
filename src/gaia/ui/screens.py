@@ -821,7 +821,7 @@ def _home_head(
     busy += [titles.get(j, "") for j in started]
     names = list(dict.fromkeys(x for x in busy if x))
     sub = (
-        f'<span class="cc-spin"></span> Running now: {html.escape(", ".join(names[:3]).lower())}.'
+        f'<span class="cc-spin"></span> Running now: {html.escape(", ".join(x[0].lower() + x[1:] for x in names[:3]))}.'
         if names
         else "Your questions show up here once an admin has chosen tables and Gaia has read them."
         if not todo and not c["assets_in_scope"]
@@ -1332,7 +1332,7 @@ def review_queue() -> None:
         from gaia.ui import questions
 
         questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
-        _nothing_waiting(None)
+        _nothing_waiting(m, None)
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
     ss = st.session_state
@@ -3694,7 +3694,15 @@ def _waiting_rows(
     return rows, in_focus
 
 
-def _nothing_waiting(in_focus: set[str] | None) -> None:
+def _nothing_waiting(m: AppModel, in_focus: set[str] | None) -> None:
+    from gaia.ui import job_status
+
+    if in_focus is None and job_status.state(m, "gaia-core-discover").busy:
+        st.info(
+            "Gaia is reading your tables now. Its drafts and questions show up here as they are ready.",
+            icon=":material/hourglass_top:",
+        )
+        return
     st.success(
         "Nothing in focus is waiting. Show everything to see the rest."
         if in_focus is not None
@@ -3836,7 +3844,7 @@ def _review_list(
         rows = [r for r in rows if keep(r)]
     if not rows:
         _undo_strip(m, key)
-        _nothing_waiting(in_focus)
+        _nothing_waiting(m, in_focus)
         return
     thr = m.g.cfg.review.bulk_approve_min_confidence
     rows, closer = _sure_banner(m, rows, key, in_focus)
