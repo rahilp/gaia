@@ -1648,6 +1648,12 @@ class AppModel:
                     module=key,
                     step=REVIEW_STEP.get(key, "review"),
                 )
+                # the menu counts what is assigned to this person too, so say how the numbers fit (D-272)
+                own = sum(mine["by_type"].get(t, 0) for _, t, _ in counts)
+                if own and self.waiting_counts().get(screen) == total + own:
+                    out[-1]["detail"] += (
+                        f" With the {own:,} listed above, that makes the {total + own:,} in the menu."
+                    )
             elif any(c["waiting"] for c, _, _ in counts):
                 continue  # all of it is assigned to this person, and said above
             elif step is not None and step.key in PERSON_STEPS.get(key, (step.key,)):
