@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import posixpath
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -49,11 +49,11 @@ def _ts(v: Any) -> datetime | None:
     return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
 
 
-def _why(e: Any) -> str:
+def _why(e: dict[str, Any]) -> str:
     """What went wrong, for an event that carries its reason: Databricks keeps it in ``error.exceptions``, and the
     message alone says only that a flow couldn't be resolved."""
-    text = e.message or ""
-    causes = [x.message for x in (e.error.exceptions if e.error else None) or [] if x.message]
+    text = str(e.get("message") or "")
+    causes = [str(x["message"]) for x in (e.get("error") or {}).get("exceptions") or [] if x.get("message")]
     if not causes:
         return text
     why = plain_error(causes[0])
@@ -63,8 +63,27 @@ def _why(e: Any) -> str:
             f"{name} is already a table that this pipeline didn't make, and a pipeline can't replace it. Choose "
             "another schema for the pipeline's tables under Settings, Modules."
         )
-    flow = e.origin.flow_name if e.origin else None
-    return f"{flow.rsplit('.', 1)[-1]}: {why}" if flow else why
+    flow = _short((e.get("origin") or {}).get("flow_name"))
+    return f"{flow}: {why}" if flow else why
+
+
+def _short(name: Any) -> str:
+    """``catalog.schema.table`` -> ``table``: the event log writes full names, the spec has the short ones."""
+    return str(name or "").replace("`", "").rsplit(".", 1)[-1]
+
+
+def _details(e: dict[str, Any]) -> dict[str, Any]:
+    """The details as Gaia reads them: an update's state on top, expectations with their dataset's short name."""
+    d = dict(e.get("details") or {})
+    if e.get("event_type") in ("update_progress", "create_update"):
+        return dict(d.get(str(e["event_type"])) or d)
+    if fp := d.get("flow_progress"):
+        dq = dict(fp.get("data_quality") or {})
+        dq["expectations"] = [
+            {**x, "dataset": _short(x.get("dataset"))} for x in dq.get("expectations") or []
+        ]
+        return {**d, "flow_progress": {**fp, "data_quality": dq}}
+    return d
 
 
 def _said_once(messages: Iterable[str]) -> list[str]:
@@ -350,24 +369,33 @@ class DatabricksPipelineOps:
                         )
                     )
             return out
-        flt = f"timestamp > '{since.isoformat()}'" if since else None
-        for e in self.w.pipelines.list_pipeline_events(
-            ref.platform_id, filter=flt, order_by=["timestamp asc"]
-        ):
-            o = e.origin
+        for e in self._raw_events(ref.platform_id, since):
+            o = e.get("origin") or {}
             out.append(
                 PipelineEvent(
-                    id=e.id or "",
-                    timestamp=_ts(e.timestamp) or datetime.min,
-                    event_type=e.event_type or "",
-                    update_id=(o.update_id if o else "") or "",
-                    dataset=(o.flow_name or o.dataset_name) if o else None,
-                    level=e.level.value if e.level else "INFO",
+                    id=str(e.get("id") or ""),
+                    timestamp=_ts(e.get("timestamp")) or datetime.min,
+                    event_type=str(e.get("event_type") or ""),
+                    update_id=str(o.get("update_id") or ""),
+                    dataset=_short(o.get("flow_name") or o.get("dataset_name")) or None,
+                    level=str(e.get("level") or "INFO"),
                     message=_why(e),
-                    details=e.as_dict().get("details", {}),
+                    details=_details(e),
                 )
             )
         return out
+
+    def _raw_events(self, platform_id: str, since: datetime | None) -> Iterator[dict[str, Any]]:
+        """Raw REST: the SDK's event class drops ``details``, where the row counts and expectations are."""
+        query: dict[str, Any] = {"max_results": 250, "order_by": "timestamp asc"}
+        if since:
+            query["filter"] = f"timestamp > '{since.isoformat()}'"
+        while True:
+            page = self.w.api_client.do("GET", f"/api/2.0/pipelines/{platform_id}/events", query=query)
+            yield from page.get("events") or []
+            if not (token := page.get("next_page_token")):
+                return
+            query = {"max_results": 250, "page_token": token}
 
     def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]:
         """What's deployed now: GAIA's spec copy plus every file under the pipeline's root folder."""

@@ -117,7 +117,8 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
     ts = _table_spec(d)
     if d.kind == "temp_view":
         expect = _elements([_expect(e) for e in d.expectations])
-        return f"{top}CREATE TEMPORARY VIEW {d.name}{(' ' + expect) if expect else ''}{comment}\nAS\n{sql_refs(d.sql or '')};\n"
+        view = "PRIVATE MATERIALIZED VIEW" if expect and _snapshot_source(spec, d) else "TEMPORARY VIEW"
+        return f"{top}CREATE {view} {d.name}{(' ' + expect) if expect else ''}{comment}\nAS\n{sql_refs(d.sql or '')};\n"
     if d.kind == "materialized_view":
         return (
             f"{top}CREATE OR REFRESH MATERIALIZED VIEW {d.name}{(' ' + ts) if ts else ''}{comment}{_props(d)}\n"
@@ -158,6 +159,12 @@ def render(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
             out += f"\nCREATE FLOW {f.name}\nAS AUTO CDC INTO {d.name}\nFROM {src}\n{_cdc_tail(d)};\n"
         return out
     raise ValueError(f"{d.name}: {d.kind} can't be rendered")
+
+
+def _snapshot_source(spec: PipelineSpec, d: Dataset) -> bool:
+    """A snapshot flow reads straight through a temporary view: its expectations drop nothing, stop nothing and
+    report nothing. A private materialized view is checked first and stays inside the pipeline (D-231)."""
+    return any(x.kind == "auto_cdc_snapshot" and _view_of(x) == d.name for x in spec.datasets)
 
 
 def _view_of(d: Dataset) -> str | None:

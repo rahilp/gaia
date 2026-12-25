@@ -214,7 +214,10 @@ def test_render_matches_spec(pg):
         for d in spec.datasets
         if any(e.action == "quarantine" for e in d.expectations)
     }
-    assert set(render.files(spec)) == {render.path(d) for d in spec.datasets} | quarantined
+    flows = {
+        f"transformations/{d.layer}/{d.name}_flow.py" for d in spec.datasets if d.kind == "auto_cdc_snapshot"
+    }
+    assert set(render.files(spec)) == {render.path(d) for d in spec.datasets} | quarantined | flows
 
 
 def test_unapproved_mapping_waits(pg):
