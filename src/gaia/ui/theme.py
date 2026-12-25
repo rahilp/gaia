@@ -289,8 +289,9 @@ CSS = f"""
   .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]::after {{ display: block; color: #A7A3BF;
     font-size: 12px; line-height: 1.4; }}
   /* it opens from the dark menu and took its dark background, with dark words on it */
-  /* a window opened from a popover lies over it */
-  body:has([data-testid="stDialog"]) [data-testid="stPopoverBody"] {{ visibility: hidden; }}
+  /* a window opened from a popover lies over it, but a popover opened inside the window stays in sight */
+  body:has([data-testid="stDialog"]):not(:has([data-testid="stDialog"] [data-testid="stPopoverButton"][aria-expanded="true"]))
+    [data-testid="stPopoverBody"] {{ visibility: hidden; }}
   [data-testid="stPopoverBody"]:has(.gaia-user) {{ background: #FFFFFF; color: {INK}; }}
   .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
   .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
