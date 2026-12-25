@@ -407,8 +407,13 @@ def _one(s: dict[str, Any]) -> str:
     return one_of(str(s["row"]["name"]))
 
 
+def spoken(field: str) -> str:
+    """What Gaia compares, in words: ``customer_name`` is how its code spells it."""
+    return field.replace("_", " ")
+
+
 def rule_words(r: Any) -> str:
-    says = [f"{p.field} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
+    says = [f"{spoken(p.field)} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
     return " and ".join(says)
 
 
@@ -568,7 +573,7 @@ def _ask_about_rules(
         for _, r, off in asked:
             rest = rest.replace(doubt_question(r.label(), off), "")
         found = " ".join(
-            f"Some records are the same in <b>{e(', '.join(p.field for p in r.parts))}</b>, "
+            f"Some records are the same in <b>{e(', '.join(spoken(p.field) for p in r.parts))}</b>, "
             + (
                 "but differ in most other things."
                 if off
@@ -599,7 +604,7 @@ def _ask_about_rules(
     else:
         title("Are these the right rules?")
         start = (
-            f"{'You' if by_person == m.actor.name else e(by_person)} wrote the rules below."
+            f"{'You' if by_person == m.actor.name else e(by_person)} last changed the rules below."
             if by_person
             else f"Your systems don't say which of these records are the same {e(_one(s))}, so Gaia suggests the rules below."
         )
@@ -784,13 +789,13 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         st.markdown("**Rules**")
         conditions: dict[str, dict[str, str]] = {}
         for x in new["fields"]:
-            conditions[f"{x['name']} is the same"] = {"field": x["name"], "how": "exact"}
+            conditions[f"{spoken(x['name'])} is the same"] = {"field": x["name"], "how": "exact"}
             if x["kind"] in SIMILAR_KINDS:
-                conditions[f"{x['name']} is similar"] = {"field": x["name"], "how": "similar"}
+                conditions[f"{spoken(x['name'])} is similar"] = {"field": x["name"], "how": "similar"}
         for i in range(len(plan.rules) + 1):
             r = plan.rules[i] if i < len(plan.rules) else None
             was = (
-                [f"{p.field} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
+                [f"{spoken(p.field)} is {'the same' if p.how == 'exact' else 'similar'}" for p in r.parts]
                 if r
                 else []
             )
@@ -923,7 +928,7 @@ def _pick_pair(m: AppModel, s: dict[str, Any], rows: list[dict[str, Any]], key: 
                 for x, v in (("left", left), ("right", right))
             ]
             said = _loads(p.get("verdicts_json"))
-            same = [e(f.name) for f in s["plan"].fields if said.get(f.name) in ("same", "similar")]
+            same = [e(spoken(f.name)) for f in s["plan"].fields if said.get(f.name) in ("same", "similar")]
             with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
                 st.markdown(
                     f"<div>{i + 1}. {sides[0]}<br>{sides[1]}</div>"
@@ -1040,7 +1045,7 @@ def _why(s: dict[str, Any], p: dict[str, Any], fields: list[dict[str, Any]]) -> 
     """Why this pair is here, from what was compared (HTML)."""
 
     def named(*verdicts: str) -> list[str]:
-        return [f"<b>{e(f['name'])}</b>" for f in fields if f["verdict"] in verdicts]
+        return [f"<b>{e(spoken(f['name']))}</b>" for f in fields if f["verdict"] in verdicts]
 
     def join(xs: list[str]) -> str:
         return " and ".join([", ".join(xs[:-1]), xs[-1]] if len(xs) > 1 else xs)
@@ -1103,7 +1108,7 @@ def _pair(
         word, tone = VERDICT[f["verdict"]]
         if p["kind"] != "ask" and f["verdict"] == "different":
             tone = ""  # the rules don't look at it, so it isn't a fault
-        body.append([e(f["name"]), *seen, chip(word, tone)])
+        body.append([e(spoken(f["name"])), *seen, chip(word, tone)])
     heads = [x or ui._short(a) for x, a in zip(d["systems"], d["assets"], strict=True)]
     if len(set(heads)) == 1:  # two records of one system
         heads = [f"{h} ({n})" for h, n in zip(heads, ("first", "second"), strict=True)]

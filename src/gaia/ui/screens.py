@@ -273,6 +273,14 @@ def _table(
     return st.dataframe(df, column_config=cfg, **kw)
 
 
+def _own_rows(rows: list[dict[str, Any]]) -> None:
+    """Rows of the company's own table, under its own column names. ``_table`` is for Gaia's rows: it would hide,
+    rename or reword a column of theirs that has the name of one of Gaia's, such as ``status``."""
+    df = pd.DataFrame(rows).astype(object)
+    df = df.where(df.notna(), "")
+    st.dataframe(df, column_config={str(c): str(c) for c in df.columns}, hide_index=True, width="stretch")
+
+
 WORD_COLUMNS = {"status", "semantic_type", "severity", "rule_type", "pii", "join_type", "transform_type"}
 
 
@@ -2106,7 +2114,7 @@ def _item_details(
             else "**Tried on today's data:** not yet"
         )
         if dr["samples"]:
-            _table(_df(dr["samples"]), hide_index=True)
+            _own_rows(dr["samples"])
     if item_type == "dq_correction":
         from gaia.ui.steps import corrected_home, correction_values
 

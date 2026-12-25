@@ -310,29 +310,30 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             row["tells"] = tells
             row["sure"] = not pairs_of[i] or confirmed(plan, r, pairs_of[i], comparable, ok, tells)
             off = comparable - ok
+            says = r.label().replace("_", " ")
             if comparable >= ENOUGH and off / comparable > 0.5 and not row["sure"]:
                 problems.append(
-                    f"Records with the same {r.label()} mostly differ in everything else "
+                    f"Records with the same {says} mostly differ in everything else "
                     f"({off:,} of {comparable:,} pairs). The systems probably reuse the same values for different "
                     "things. Let a person decide these, or use another rule."
                 )
             elif not row["sure"]:
                 warnings.append(
-                    f"Nothing else in these tables confirms that records with the same {r.label()} are the same, "
+                    f"Nothing else in these tables confirms that records with the same {says} are the same, "
                     "and those values could repeat by chance. Keep the rule only if you know they are the same."
                 )
             elif off:
                 notes.append(
-                    f"{off:,} of {comparable:,} pairs with the same {r.label()} differ in everything else."
+                    f"{off:,} of {comparable:,} pairs with the same {says} differ in everything else."
                 )
             if n := int(f.get("spelled") or 0):
                 notes.append(
-                    f"Values of {r.label()} that differ only in case, punctuation or leading zeros tell records "
+                    f"Values of {says} that differ only in case, punctuation or leading zeros tell records "
                     f"of one table apart ({n:,}), so Gaia joins those only when they are spelled the same."
                 )
             if row["too_common"]:
                 notes.append(
-                    f"Gaia doesn't match on values of {r.label()} that too many records share "
+                    f"Gaia doesn't match on values of {says} that too many records share "
                     f"({row['too_common']:,})."
                 )
         rules.append(row)

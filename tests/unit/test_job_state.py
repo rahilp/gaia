@@ -190,6 +190,38 @@ def test_work_outlives_its_page(monkeypatch) -> None:
     assert desk.result(m, "rules") == "three rules"
 
 
+def test_a_result_that_comes_while_the_page_is_drawn_isnt_lost(monkeypatch) -> None:
+    """D-239: the top of the page takes the result, and the place under the button only speaks about it."""
+    from gaia.ui import desk
+
+    drawn: list[str] = []
+    monkeypatch.setattr(desk, "st", SimpleNamespace(rerun=lambda: drawn.append("again"), error=drawn.append))
+    m = SimpleNamespace(g=SimpleNamespace(extras={}), actor=SimpleNamespace(name="a@x.example"))
+    work = desk._desk(m).work[(m.actor.name, "draft")] = desk.Work("draft", "Drafting", "Mapping")
+    got: list[Any] = []
+    desk.take(m, "draft", got.append)  # still going when the top was drawn
+    work.result, work.ended = "13 columns", time.time()
+    desk.show(m, "draft", taken=True)
+    assert drawn[0] == "again"
+    work.seen = False
+    desk.take(m, "draft", got.append)
+    desk.take(m, "draft", got.append)
+    assert got == ["13 columns"]
+
+
+def test_rows_of_their_own_table_are_shown_as_they_are(monkeypatch) -> None:
+    from gaia.ui import screens
+
+    shown: list[Any] = []
+    monkeypatch.setattr(
+        screens.st, "dataframe", lambda df, column_config, **_: shown.append((df, column_config))
+    )
+    screens._own_rows([{"MBR_ID": "A9", "status": "in_transit", "item_id": None}])
+    df, heads = shown[0]
+    assert heads == {"MBR_ID": "MBR_ID", "status": "status", "item_id": "item_id"}
+    assert df.to_dict("records") == [{"MBR_ID": "A9", "status": "in_transit", "item_id": ""}]
+
+
 def test_background_work_reads_past_the_page_that_asked(store, monkeypatch) -> None:
     """The page answers its own reads from memory (D-204); work that outlives it must not."""
     from gaia.services import snapshot

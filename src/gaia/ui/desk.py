@@ -113,15 +113,19 @@ def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float],
     st.rerun()
 
 
-def show(m: AppModel, key: str, done: Callable[[Any], None] | None = None) -> Work | None:
+def show(
+    m: AppModel, key: str, done: Callable[[Any], None] | None = None, *, taken: bool = False
+) -> Work | None:
     """What the page says about this work: that it is going (and may be left), or how it ended. ``done`` gets the
-    result once, and may draw the page again."""
+    result once, and may draw the page again. ``taken``: ``take`` further up the page uses the result."""
     w = get(m, key)
     if w is None:
         return None
     if w.going:
         _watch(w)
         return w
+    if taken and w.error is None and not w.seen:  # it ended while this page was being drawn
+        st.rerun()
     first, w.seen = not w.seen, True
     if first:
         w.ended = time.time()
@@ -131,6 +135,15 @@ def show(m: AppModel, key: str, done: Callable[[Any], None] | None = None) -> Wo
     elif first and done is not None:
         done(w.result)
     return w
+
+
+def take(m: AppModel, key: str, done: Callable[[Any], None]) -> None:
+    """Hand over the result once, before the fields it fills in are drawn. ``show``, called next to the button that
+    started the work, says that it is going or why it failed: above the fields nobody would see it."""
+    w = get(m, key)
+    if w is not None and not w.going and w.error is None and not w.seen:
+        w.seen, w.ended = True, time.time()
+        done(w.result)
 
 
 def result(m: AppModel, key: str) -> Any:
