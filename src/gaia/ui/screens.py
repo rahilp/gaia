@@ -5567,9 +5567,9 @@ def _scope_schema(
         row(f"`{t}`", note, key, every or aid in sel, _sc_one, (cat, sch, t, key), every)
 
 
-def grant_reach(m: Any, patterns: list[str] | None = None) -> None:
+def grant_reach(m: Any, patterns: list[str] | None = None, exclude: list[str] | None = None) -> None:
     """Beside a grant script: what it can't open or close by itself."""
-    r = m.grant_reach(patterns)
+    r = m.grant_reach(patterns, exclude)
     if r["also_open"]:
         more = len(r["also_open"]) - 20
         st.warning(
@@ -5672,13 +5672,13 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             f"Gaia can't read {', '.join(p['needs_grants'])} yet. A catalog admin runs these grants; Gaia runs "
             "nothing itself."
         )
-        grant_reach(m, p["new_patterns"])
-        st.code(m.grant_script(p["new_patterns"]), language="sql")
+        grant_reach(m, p["new_patterns"], exc)
+        st.code(m.grant_script(p["new_patterns"], exclude=exc), language="sql")
         pats = list(p["new_patterns"])
         _download(
             st,
             "Download grants",
-            lambda: m.download_grant_script(pats),
+            lambda: m.download_grant_script(pats, exclude=exc),
             "gaia_scope_grants.sql",
             "text/plain",
             key="scope_grants_dl",

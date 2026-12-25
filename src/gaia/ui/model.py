@@ -4420,11 +4420,13 @@ class AppModel:
             includes_values=True,
         )
 
-    def download_grant_script(self, patterns: list[str] | None = None, inspect: bool = False) -> bytes:
+    def download_grant_script(
+        self, patterns: list[str] | None = None, inspect: bool = False, exclude: list[str] | None = None
+    ) -> bytes:
         """The script shown on screen (same ``inspect``), so the logged sha256 is what the admin reviewed."""
         from gaia.jobs.core import config_fingerprint
 
-        script = self.grant_script(patterns, inspect=inspect)
+        script = self.grant_script(patterns, inspect=inspect, exclude=exclude)
         return self._export(
             what="grant_script",
             fmt="sql",
@@ -6587,8 +6589,11 @@ class AppModel:
         "SQL editor."
     )
 
-    def grant_script(self, patterns: list[str] | None = None, inspect: bool = False) -> str:
-        """The grants for Gaia's principals and the current scope (or only ``patterns``). Runs nothing.
+    def grant_script(
+        self, patterns: list[str] | None = None, inspect: bool = False, exclude: list[str] | None = None
+    ) -> str:
+        """The grants for Gaia's principals and the current scope (or only ``patterns``, less ``exclude`` when what is
+        left out isn't saved yet). Runs nothing.
 
         ``inspect`` reads the current grants (SHOW GRANTS, as the app) to add governed mode's REVOKEs. If any read
         fails, or the app only sees its own grants, no REVOKE is written and the script says why."""
@@ -6598,7 +6603,11 @@ class AppModel:
         app_sp = self.g.runtime.current_principal() if self.g.cfg.adapter == "databricks" else None
         if patterns:
             return scope_grant_script(
-                self.g.cfg, self.job_principal(), patterns, app_principal=app_sp, tables=self._known_tables()
+                self._leaving_out(exclude),
+                self.job_principal(),
+                patterns,
+                app_principal=app_sp,
+                tables=self._known_tables(),
             )
         quarantine: list[Any] = []
         if "pipelines" in self.installed():
@@ -6638,13 +6647,21 @@ class AppModel:
     def _known_tables(self) -> list[str]:
         return [str(r["asset_id"]) for r in self.g.store.select("gaia_assets")]
 
-    def grant_reach(self, patterns: list[str] | None = None) -> dict[str, list[str]]:
+    def _leaving_out(self, exclude: list[str] | None) -> Any:
+        cfg = self.g.cfg
+        if exclude is None:
+            return cfg
+        return cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"exclude": list(exclude)})})
+
+    def grant_reach(
+        self, patterns: list[str] | None = None, exclude: list[str] | None = None
+    ) -> dict[str, list[str]]:
         """What the page says beside the script. ``partly``: places that are granted table by table. ``also_open``:
         tables the scope leaves out that Gaia can read all the same."""
         self._admin("grant_reach")
         from gaia.adapters.databricks.grant_scope import also_opened, scope_plan
 
-        cfg = self.g.cfg.model_copy(update={"modules": self.installed()})
+        cfg = self._leaving_out(exclude).model_copy(update={"modules": self.installed()})
         if patterns:
             cfg = cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"include": patterns})})
         known = self._known_tables()

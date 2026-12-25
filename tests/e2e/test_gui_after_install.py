@@ -334,7 +334,8 @@ def test_grant_script_inspect_never_writes_partial_revokes(g, admin) -> None:
     g.extras["runner"] = _Runner(fail=True)
     text = admin.grant_script(inspect=True)
     assert text.startswith("-- " + AppModel.INSPECT_WARNING)
-    assert not [ln for ln in text.splitlines() if ln.startswith("REVOKE")]
+    others = text.split("-- 10. ")[0]  # section 10 only takes back Gaia's own earlier grants
+    assert not [ln for ln in others.splitlines() if ln.startswith("REVOKE")]
     g.extras["runner"] = _Runner([{"Principal": "etl-team", "ActionType": "MODIFY"}])
     text = admin.grant_script(inspect=True)
     assert any(ln.startswith("REVOKE") and "etl-team" in ln for ln in text.splitlines())

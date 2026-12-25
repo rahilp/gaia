@@ -344,3 +344,17 @@ def test_a_first_install_suggests_a_service_principal() -> None:
 def test_the_install_guides_say_who_sees_values() -> None:
     for doc in ("INSTALL_DATABRICKS.md", "INSTALL_QUICKSTART.md"):
         assert re.search(r"can't\s+open in Databricks", (ROOT / "docs" / doc).read_text())
+
+
+def test_masks_suggested_for_the_new_kinds_make_sense() -> None:
+    from gaia.domain import governance as gov
+    from gaia.services.governance import said_kind
+
+    pv = PrivacyConfig()
+    for name, dtype, how in (("gender", "string", "redact"), ("salary", "decimal(10,2)", "null")):
+        v = classify(name, privacy=pv)
+        assert v.sensitive and not v.unchecked  # so Governance may suggest a mask
+        assert gov.default_strategy(gov.category_of(v.reasons, name_category(name)), dtype) == how
+    assert not classify("status_code", privacy=pv) and not classify("order_type_code", privacy=pv)
+    for kind in SPECIAL:
+        assert not said_kind(kind).endswith(" numbers")  # not "pay numbers"
