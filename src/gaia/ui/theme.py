@@ -112,6 +112,8 @@ CSS = f"""
   .stApp, [data-testid="stMain"] {{ background: {CANVAS}; }}
   /* narrow layouts go by the page's own width, which the open menu takes from: @container page (...) */
   [data-testid="stMain"] {{ overflow-x: hidden; container: page / inline-size; }}
+  /* When an answered question goes, the browser would hold on to something further down and jump past the rest */
+  [data-testid="stMain"], [data-testid="stMain"] * {{ overflow-anchor: none; }}
   /* Streamlit's own header lies over the top bar: only its buttons take clicks, or it covers search and Help */
   [data-testid="stHeader"] {{ background: transparent; }}
   [data-testid="stHeader"], [data-testid="stHeader"] div {{ pointer-events: none; }}
