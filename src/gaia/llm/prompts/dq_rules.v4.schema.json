@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "DraftedRule": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "severity": {
+          "default": "warn",
+          "enum": [
+            "warn",
+            "error"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "not_null",
+            "unique",
+            "unique_combination",
+            "accepted_values",
+            "range",
+            "pattern",
+            "max_length",
+            "not_future",
+            "column_comparison",
+            "referential",
+            "freshness",
+            "row_count_change",
+            "custom_sql"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "rationale",
+        "confidence"
+      ],
+      "title": "DraftedRule",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``dq_rules``.",
+  "properties": {
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/DraftedRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    }
+  },
+  "required": [
+    "rules"
+  ],
+  "title": "DQRulesResponse",
+  "type": "object"
+}

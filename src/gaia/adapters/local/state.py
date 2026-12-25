@@ -148,6 +148,10 @@ class SQLiteStateStore:
         with self._lock:
             return self._conn.execute(sql, params).rowcount == 1
 
+    def insert_absent(self, table: str, rows: Sequence[Row], key: Sequence[str]) -> list[bool]:
+        with self.transaction():
+            return [self.insert_if_absent(table, r, key) for r in rows]
+
     def select(
         self,
         table: str,

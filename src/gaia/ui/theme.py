@@ -131,8 +131,10 @@ CSS = f"""
   /* top bar: where you are, search, help */
   [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {{ position: sticky; top: 0; z-index: 900; }}
   .st-key-topbar {{ min-height: 61px; flex-wrap: nowrap; }}
-  .st-key-topbar::before {{ content: ""; position: absolute; inset: 0 -100vw; background: #fff;
-    border-bottom: 1px solid {BORDER}; z-index: -1; }}
+  /* White across the page with a line below. Drawn as a shadow: a box this wide made the page scroll sideways. */
+  .st-key-topbar::before, .st-key-topbar::after {{ content: ""; position: absolute; inset: 0; z-index: -1;
+    background: {BORDER}; box-shadow: 0 0 0 100vmax {BORDER}; clip-path: inset(0 -100vmax); }}
+  .st-key-topbar::after {{ bottom: 1px; background: #fff; box-shadow: 0 0 0 100vmax #fff; }}
   .stApp:has([data-testid="stExpandSidebarButton"]) .st-key-topbar {{ padding-left: 72px; }}
   /* the menu's open and close buttons: big enough for a thumb, without moving anything */
   [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] button {{ position: relative; }}

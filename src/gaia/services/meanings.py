@@ -235,20 +235,19 @@ def infer_table(
     stats.tables += 1
     owner = _owner_for(g, asset_row)
 
-    def write(col: str, row: dict[str, Any], action: str, actor_type: ActorType) -> None:
-        items.add_version(
-            store,
-            "column_meaning",
-            current.get(col.lower()),
-            row,
-            actor=row["proposed_by"],
-            actor_type=actor_type,
-            action=action,
+    def write(rows: dict[str, dict[str, Any]], by: str, action: str, actor_type: ActorType) -> list[str]:
+        """Save the drafts together (D-246). Returns the columns saved: one that someone changed meanwhile
+        keeps what they wrote."""
+        changes = [(current.get(col.lower()), row) for col, row in rows.items()]
+        saved = items.add_versions(
+            store, "column_meaning", changes, actor=by, actor_type=actor_type, action=action
         )
+        return [col for col, ok in zip(rows, saved, strict=True) if ok]
 
     # 1) deterministic pre-pass
     approved = store.select("gaia_column_meanings", {"is_current": True, "status": APPROVED})
     inherited = inherit_prepass(g, packet, todo, approved)
+    rows: dict[str, dict[str, Any]] = {}
     for col, (m, why) in inherited.items():
         row = _base_row(asset.asset_id, col, dtypes[col], "rule:inherit")
         row.update(
@@ -266,8 +265,8 @@ def infer_table(
             assigned_role=Role.ENGINEER.value,
             assigned_to=None,
         )
-        write(col, row, "propose:inherit", ActorType.SERVICE)
-        stats.columns_inherited += 1
+        rows[col] = row
+    stats.columns_inherited += len(write(rows, "rule:inherit", "propose:inherit", ActorType.SERVICE))
     todo = [c for c in todo if c not in inherited]
     if unread:
         _leave_unread(g, packet, [c for c in unread if c not in inherited], dtypes, current, stats)
@@ -314,15 +313,15 @@ def infer_table(
                 stats,
             )
         with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):  # D-132
-            for col in batch:
-                p = got.get(col.lower())
-                if p is None:
-                    continue
-                row = _proposal_row(g, packet, col, dtypes[col], p, prompt.template, owner, verdicts)
-                write(col, row, "propose:ai", ActorType.AI)
+            rows = {
+                col: _proposal_row(g, packet, col, dtypes[col], p, prompt.template, owner, verdicts)
+                for col in batch
+                if (p := got.get(col.lower())) is not None
+            }
+            by = f"ai:{g.llm_backend.name}:{prompt.template}"
+            for col in write(rows, by, "propose:ai", ActorType.AI):
                 stats.columns_proposed += 1
-                if row["status"] == Status.NEEDS_OWNER.value:
-                    stats.needs_owner += 1
+                stats.needs_owner += rows[col]["status"] == Status.NEEDS_OWNER.value
             if not table_named:
                 table_named = _propose_table_name(g, asset.asset_id, resp, prompt.template, owner, force)
     if not table_named and unnamed and not budget_exhausted:
@@ -644,6 +643,7 @@ def _mark(
     reason: str,
     stats: InferStats,
 ) -> None:
+    changes = []
     for col in cols:
         cur = current.get(col.lower())
         if cur is not None and cur["status"] == status.value:
@@ -664,19 +664,19 @@ def _mark(
             assigned_role=Role.ENGINEER.value,
             assigned_to=None,
         )
-        items.add_version(
-            g.store,
-            "column_meaning",
-            cur,
-            row,
-            actor="gaia:infer",
-            actor_type=ActorType.SERVICE,
-            action=f"mark:{status.value}",
-        )
-        if status == Status.PENDING_AI:
-            stats.pending_ai += 1
-        else:
-            stats.ai_failed += 1
+        changes.append((cur, row))
+    saved = items.add_versions(
+        g.store,
+        "column_meaning",
+        changes,
+        actor="gaia:infer",
+        actor_type=ActorType.SERVICE,
+        action=f"mark:{status.value}",
+    )
+    if status == Status.PENDING_AI:
+        stats.pending_ai += sum(saved)
+    else:
+        stats.ai_failed += sum(saved)
 
 
 def infer_meanings(

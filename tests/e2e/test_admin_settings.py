@@ -121,6 +121,8 @@ def test_scope_preview_grants_and_waiting(g, admin, monkeypatch) -> None:
     monkeypatch.setattr(
         g.collector, "list_assets", lambda s: [*listed(s), AssetRef.parse("newcat.sales.orders")]
     )
+    g.extras.pop("closed_schemas", None)
+    assert admin.settings()["waiting_grants"] == []  # read now, so nobody has to press Try again
     assert admin.check_scope_grants() == []
     assert "GRANT" in admin.grant_script()
 

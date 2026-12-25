@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -156,25 +157,45 @@ def _filters(key: str) -> tuple[str, str]:
     return str(ss.get(f"{key}_table") or ""), str(ss.get(f"{key}_find") or "").strip()
 
 
+def _groups(tables: list[str]) -> list[str]:
+    """Catalogs and schemas to pick as a whole, written ``catalog.*`` and ``catalog.schema.*``: only where that
+    leaves something out and takes more than one table (D-250)."""
+    out = []
+    for depth in (1, 2):
+        held = Counter(".".join(t.split(".")[:depth]) for t in tables if t.count(".") == 2)
+        if len(held) > 1:
+            out += [f"{g}.*" for g, n in sorted(held.items()) if n > 1]
+    return out
+
+
+def _in(r: dict[str, Any], picked: str) -> bool:
+    asset = str(r.get("asset_id") or "")
+    return not picked or (asset.startswith(picked[:-1]) if picked.endswith(".*") else asset == picked)
+
+
+def _picked_name(picked: str) -> str:
+    return f"all of {picked[:-2]}" if picked.endswith(".*") else ui._short(picked)
+
+
 def _matches(r: dict[str, Any], table: str, text: str) -> bool:
-    if table and r.get("asset_id") != table:
+    if not _in(r, table):
         return False
     words = text.lower().split()
     if not words:
         return True
-    plain = _plain(describe(r))
+    plain = f"{_plain(describe(r))} {str(r.get('asset_id') or '').lower()}"
     return all(w in plain for w in words)
 
 
 def _within(rows: list[dict[str, Any]], key: str, tables: list[str]) -> tuple[set[str], str] | None:
     """The drafts the list's filter shows, for the button that approves many of them (D-227)."""
     table, text = _filters(key)
-    if table not in tables:
+    if table not in (*tables, *_groups(tables)):
         table = ""
     st.session_state[f"{key}_applied"] = (table, text)
     if not table and not text:
         return None
-    said = f"in {ui._short(table)}" if table and not text else "that match"
+    said = f"in {_picked_name(table).removeprefix('all of ')}" if table and not text else "that match"
     return {str(r["item_id"]) for r in rows if _matches(r, table, text)}, said
 
 
@@ -220,25 +241,30 @@ def _draw_list_and_side(
             )
             if tables is None:
                 tables = sorted({str(r["asset_id"]) for r in rows if r.get("asset_id")})
-            if ss.get(f"{key}_table") not in ("", *tables):
+            groups = _groups(tables)
+            if ss.get(f"{key}_table") not in ("", *groups, *tables):
                 ss.pop(f"{key}_table", None)
             table = (
                 ""
                 if len(tables) < 2
                 else tools.selectbox(
                     "Table",
-                    ["", *tables],
+                    ["", *groups, *tables],
                     key=f"{key}_table",
-                    format_func=lambda a: ui._short(a) if a else "All tables",
+                    format_func=lambda a: (
+                        _picked_name(a).capitalize()
+                        if a.endswith(".*")
+                        else ui._short(a)
+                        if a
+                        else "All tables"
+                    ),
                     label_visibility="collapsed",
                     width=190,
                 )
             )
         if (was := ss.get(f"{key}_applied")) is not None and was != _filters(key):
             st.rerun()  # the button above that approves many follows the filter (D-227)
-        shown = [(r, describe(r)) for r in rows if not table or r.get("asset_id") == table]
-        if words := (text or "").lower().split():
-            shown = [(r, d) for r, d in shown if all(w in _plain(d) for w in words)]
+        shown = [(r, describe(r)) for r in rows if _matches(r, table, text or "")]
         n = len(shown)
         what = "to check one by one" if closer else "waiting"
         title.markdown(

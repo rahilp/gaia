@@ -118,7 +118,40 @@ wage wait waiting ward warehouse warning warranty waste water wave way web websi
 weekly weeks weight west wh wheel when width wind window wins withdrawn wk won work workflow working
 workspace world write written wt year yearly years yes yield yoy yr yrs ytd zero zone zones
 """
-PLAIN_WORDS = frozenset(_WORDS.split())
+# Everyday things, one field of work per line (D-247). They were missing, so Gaia asked whether a trailer or a
+# continent is personal data. None of them says who.
+_THINGS = """
+trailer trailers tractor tractors axle axles tire tires brake brakes chassis cab van vans fork forklift dock docks
+yard yards depot depots hub hubs garage dispatch dispatched detour highway bridge tunnel rail railway harbor
+vessel vessels aircraft runway parcel parcels crate crates bale drum tote refrigerated freezer cooler hazmat
+odometer downtime idle refuel dropoff pickup backhaul deadhead accessorial
+acquisition disposal lease leased leases collateral ledger journal audit accrual amortization dividend equity
+asset securities coupon interest escrow premium remittance invoice dispute chargeback
+aisle bakery beverage ingredient ingredients recipe flavor grocery produce meat dairy apparel footwear fabric
+furniture jewelry cosmetic toy toys garment sleeve collar shelf shelves carton cartons bottle bottles label
+valve valves pump pumps boiler compressor conveyor turbine motor rotor bearing gear gears bolt sheet steel iron
+copper aluminum plastic rubber glass wood concrete cement brick paint coating resin alloy ore mineral coal mill
+mold press weld lathe assembly subassembly prototype blueprint tolerance scrap rework
+well wells drilling pipeline refinery reservoir barrel barrels substation transformer feeder outage grid turbine
+crop crops harvest irrigation soil seed seeds fertilizer livestock cattle poultry acre acres acreage orchard
+antenna router firewall packet packets cable fiber bandwidth signal firmware software hardware
+browser cookie cookies endpoint latency chunk chunked token vector cluster partition
+lecture classroom curriculum syllabus credits textbook library exhibit artwork sculpture painting museum
+continent ocean lake river mountain island forest desert climate cloud clouds cover humidity precipitation rain
+storm gust flood drought fog ice frost snow thunder instantaneous predominant
+vaccine tablet capsule syringe implant specimen assay reagent bandage stretcher ambulance ventilator
+roof ceiling window door doors stair elevator plumbing wiring lighting heating cooling bathroom bathrooms bedroom
+bedrooms kitchen parking pool amenity amenities checkin checkout booking bookings property properties listing
+"""
+# Units of measure. A number of pounds or gallons is about a thing, whatever the thing is.
+_MEASURED_IN = """
+lb lbs pound pounds oz ounce ounces kg kilogram kilograms gram grams mg ton tons tonne tonnes
+gal gallon gallons liter liters litre litres ml quart quarts pint pints bbl barrel barrels bushel bushels
+ft feet foot inch inches yard yards mile miles mi meter meters metre metres km cm mm sqft sqm acre acres hectare
+mpg mph kph kmh rpm psi kpa cfm gpm ppm ppb dpi fps bps kbps mbps gbps db hz khz mhz ghz
+kw kwh mw mwh gw gwh watt watts volt volts amp amps ohm btu joule joules calorie calories celsius fahrenheit
+"""
+PLAIN_WORDS = frozenset((_WORDS + _THINGS + _MEASURED_IN).split())
 # Words that fit in any name but say nothing about what is inside: "value" or "field 3" can hold anything.
 _EMPTY = """
 a an and any as at attribute attributes col column columns data dataset entity entries entry field fields
@@ -192,14 +225,17 @@ month mtl name names nm note notes oil phone postcode qty rcv rfnd sbscr shp sls
 tel text tkt unt url year zip
 apr api bmi cpu csv gdp gmt gps html iban ip isbn iso json kpi pdf ram roi sim sku sms tip toll url utc vat vin xml
 cm db ft gb gw gwh hz inch kb kg khz km kw kwh lb lbs mb mg mhz ml mm mph mw mwh oz tb tw twh
+acct mfgr mkt mktg uri uv dew sun sky sea ice wet dry hot ein ssn sic naics npi cdl dot osha
 """
 CLEAR_WORDS = frozenset(_CLEAR.split())
 # How a syllable starts and ends in most languages written in Latin letters. "mdeoff" and "lnum" start in a way
 # words don't, "hlthg" ends in one: those are abbreviations.
-_ONSET = r"(?:[b-df-hj-np-tvwyz]|[bcdfgkpt][lr]|s[chklmnpqtw]|[cgpstw]h|qu|[dt]w|[kg]n|str|spr|scr|sch|thr)?"
+_ONSET = (
+    r"(?:[b-df-hj-np-tvwyz]|wr|[bcdfgkpt][lr]|s[chklmnpqtw]|[cgpstw]h|qu|[dt]w|[kg]n|str|spr|scr|sch|thr)?"
+)
 _CODA = (
     r"(?:[b-df-hj-np-tvwxz]|([bdfglmnprstz])\1|[rln][cdgkmnpstf]|m[pbs]|n[dtgks]|lm|bt|s[tkpm]|[cpf]t|[cpstgn]h|ck"
-    r"|[bdkptgw]s|ght|h[rl]|dth|rld|nkt|rst|rth|nth|nts|nds|rts|rds|ngs|cks|sts)?"
+    r"|[bdkptgw]s|w[nlk]|[tnrl]ch|ght|h[rl]|dth|rld|nkt|rst|rth|nth|nts|nds|rts|rds|ngs|cks|sts)?"
 )
 # Longer words are more often from another language, so more beginnings are possible there ("przychod", "schweiz").
 _LONG_ONSET = re.compile(
@@ -241,6 +277,15 @@ def _long_word(word: str) -> bool:
         any(_LONG_CODA.fullmatch(r[:i]) and _LONG_ONSET.fullmatch(r[i:]) for i in range(len(r) + 1))
         for r in runs[1:-1]
     )
+
+
+def _made_of_known(word: str, known: frozenset[str]) -> bool:
+    """``orderdate`` and ``acctbal``: known words written as one, each of three letters or more."""
+    ends = {0}
+    for end in range(3, len(word) + 1):
+        if any(end - start >= 3 and word[start:end] in known for start in ends):
+            ends.add(end)
+    return len(word) in ends
 
 
 def nameless(name: str) -> bool:
@@ -291,10 +336,16 @@ def unclear_name(name: str) -> bool:
     name is a guess, however sure it sounds."""
     w = words(name)
     said = [x for x in w if x not in EMPTY_WORDS and not (x == "n" and len(w) > 1)]  # N_ORDERS: how many
+    if len(said) > 1 and w[0] == said[0] and len(said[0]) == 1 and said[0].isascii():
+        said = said[1:]  # c_address, o_orderdate: a letter for the table, before a name that can be read
     known = PLAIN_WORDS | PERSON_WORDS | CLEAR_WORDS
     if not [x for x in said if x not in ID_WORDS or x in ("ref", "login", "uuid")] and w != ["id"]:
         return True
-    return any(x not in known and x not in ID_WORDS and _abbreviated(x) for x in said)
+    parts = known | EMPTY_WORDS
+    return any(
+        x not in known and x not in ID_WORDS and _abbreviated(x) and not _made_of_known(x, parts)
+        for x in said
+    )
 
 
 class _Unparsed(ValueError):

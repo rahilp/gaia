@@ -204,14 +204,48 @@ class DeltaStateStore:
         n = self._settled(lambda: self.runner.execute(sql, params))
         if n >= 0:
             return n > 0
-        # The engine didn't say how many rows went in (Spark outside Databricks). Ours did if a row holds
-        # everything this call wrote.
+        return self._holds(
+            table, row
+        )  # the engine didn't say how many rows went in (Spark outside Databricks)
+
+    def _holds(self, table: str, row: Row) -> bool:
+        """A row that holds everything ``row`` does is there."""
         same: dict[str, Any] = {}
         held = []
-        for j, c in enumerate(cols):
+        for j, c in enumerate(row):
             same[f"s{j}"] = _to_param(row[c])
-            held.append(f"{c} <=> {self._cast(table, c, f's{j}')}")
-        return bool(self.runner.query(f"SELECT 1 FROM {name} WHERE {' AND '.join(held)} LIMIT 1", same))
+            held.append(f"{plain_ident(c)} <=> {self._cast(table, c, f's{j}')}")
+        sql = f"SELECT 1 FROM {self.qualified(table)} WHERE {' AND '.join(held)} LIMIT 1"
+        return bool(self.runner.query(sql, same))
+
+    def insert_absent(self, table: str, rows: Sequence[Row], key: Sequence[str]) -> list[bool]:
+        """One statement per batch, refused and run again as a whole like ``insert_if_absent``. Only when fewer
+        rows went in than were given is each one looked up, to say which."""
+        if any(r.get(k) is None for r in rows for k in key):
+            raise ValueError(f"{table}: a key column has no value")
+        if len({tuple(str(r[k]) for k in key) for r in rows}) < len(rows):
+            raise ValueError(f"{table}: two rows have the same key")
+        cols = list(dict.fromkeys(c for r in rows for c in r))
+        name, names = self.qualified(table), ", ".join(plain_ident(c) for c in cols)
+        same = " AND ".join(f"there.{plain_ident(k)} = given.{k}" for k in key)
+        out: list[bool] = []
+        for start in range(0, len(rows), INSERT_BATCH):
+            batch = [{c: r.get(c) for c in cols} for r in rows[start : start + INSERT_BATCH]]
+            params: dict[str, Any] = {}
+            tuples = []
+            for i, r in enumerate(batch):
+                vals = []
+                for j, c in enumerate(cols):
+                    params[f"p{i}_{j}"] = _to_param(r[c])
+                    vals.append(self._cast(table, c, f"p{i}_{j}"))
+                tuples.append(f"({', '.join(vals)})")
+            sql = (
+                f"INSERT INTO {name} ({names}) SELECT {names} FROM VALUES {', '.join(tuples)} "
+                f"AS given({names}) WHERE NOT EXISTS (SELECT 1 FROM {name} AS there WHERE {same})"
+            )
+            n = self._settled(lambda sql=sql, params=params: self.runner.execute(sql, params))  # type: ignore[misc]
+            out += [True] * len(batch) if n == len(batch) else [self._holds(table, r) for r in batch]
+        return out
 
     def select(
         self,
