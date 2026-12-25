@@ -264,15 +264,16 @@ def _write_key(
         "published_hash": None,
         "publish_error": None,
     }
-    items.add_version(
-        g.store,
-        "mapping",
-        cur,
-        row,
-        actor="rule:union",
-        actor_type=ActorType.SERVICE,
-        action="propose:union-key",
-    )
+    with items.decision_stands(f"mapping {row['mapping_id']}"):
+        items.add_version(
+            g.store,
+            "mapping",
+            cur,
+            row,
+            actor="rule:union",
+            actor_type=ActorType.SERVICE,
+            action="propose:union-key",
+        )
 
 
 # -- precedence ------------------------------------------------------------------------------------------
@@ -441,15 +442,16 @@ def propose_precedence(
         ):
             out.append(cur)
             continue
-        items.add_version(
-            g.store,
-            "map_precedence",
-            cur,
-            new,
-            actor="rule:precedence",
-            actor_type=ActorType.SERVICE,
-            action="propose:precedence",
-        )
+        with items.decision_stands(f"order of systems for {project.name}"):
+            items.add_version(
+                g.store,
+                "map_precedence",
+                cur,
+                new,
+                actor="rule:precedence",
+                actor_type=ActorType.SERVICE,
+                action="propose:precedence",
+            )
         out.append(new)
     return out
 

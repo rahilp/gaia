@@ -222,6 +222,7 @@ def test_an_id_that_links_tables_keeps_a_code_of_its_own() -> None:
     """Every driver "[hidden]" would join every trip to every driver (D-252)."""
     assert gov.default_strategy(None, "string", links=True) == "hash"
     assert gov.default_strategy(None, "string") == "redact"
+    assert gov.default_strategy("account_number", "string", links=True) == "hash"  # a customer's number too
     assert gov.default_strategy("ssn", "string", links=True) == "redact"  # says who someone is
     assert gov.default_strategy(None, "varchar(10)", links=True) == "redact"  # no room for the code
     assert gov.default_strategy(None, "bigint", links=True) == "null"

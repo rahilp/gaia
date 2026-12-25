@@ -140,6 +140,27 @@ def name_category(name: str) -> str | None:
     return None
 
 
+_PLACE = re.compile(r"(?:^|_)(?:city|cty|town|county|state|province|region|country)(?:_|$)")
+_OWN_NAME = re.compile(r"(?:^|_)(?:fst|first|lst|last|given|maiden|middle|surname)(?:_|$)|surname")
+# Only a person has one of these, so a table with one describes people
+_ONLY_PEOPLE = {"birth_date", "ssn", "mrn", "patient_id", "member_id", "biometric", "photo"}
+
+
+def place_or_vehicle(name: str) -> bool:
+    """A city, a position on the map or a truck's number: personal only when it is somebody's. Never a street, which
+    can be somebody's home (D-258)."""
+    about = name_category(name)
+    return about in ("geo", "vehicle_id") or (
+        about == "address" and bool(_PLACE.search(normalize_name(name)))
+    )
+
+
+def only_people_have(name: str) -> bool:
+    """A first or last name, a birth date, a patient's number: the table that has this column describes people."""
+    about = name_category(name)
+    return about in _ONLY_PEOPLE or (about == "person_name" and bool(_OWN_NAME.search(normalize_name(name))))
+
+
 def says_not_personal(meaning: Mapping[str, Any] | None) -> bool:
     """A person approved this column's meaning with personal data set to none."""
     return bool(

@@ -275,6 +275,13 @@ def _few(names: list[str], show: int = 3) -> str:
     return ", ".join(names[:show]) + (f" and {len(names) - show} more" if len(names) > show else "")
 
 
+DATABRICKS_OWN = (
+    "system",
+    "samples",
+    "__databricks_internal",
+)  # catalogs Databricks makes; no company's data
+
+
 def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
     """Split scope patterns into what the table picker can show and the rest ("Advanced").
 
@@ -1099,6 +1106,7 @@ READ_ACTIONS = frozenset(
         "job_times",
         "job_plans",
         "job_state",
+        "usual_run",
         "job_states",
         "job_signature",
         "active_jobs",
@@ -1858,7 +1866,8 @@ class AppModel:
                 "entity_id": pair_id,
                 "asset_id": asset,
                 "shown": [
-                    Shown(c, masked=hidden and mask.on, sensitive=hidden) for c, hidden in got["shown"][side]
+                    Shown(c, masked=(hidden or c in got["covered"][side]) and mask.on, sensitive=hidden)
+                    for c, hidden in got["shown"][side]
                 ],
                 "row_count": got[f"{side}_rows"],
                 "masking_on": mask.on,
@@ -3278,6 +3287,10 @@ class AppModel:
         """``job_state`` of many jobs, read together."""
         return job_state.states(self.g, jobs)
 
+    def usual_run(self, job: str, params: dict[str, str] | None = None) -> float | None:
+        """Seconds the job usually takes, from its last runs that worked. None when none has."""
+        return job_state.usual(self.g, job, [j.job for j in RUNNABLE_JOBS], params)
+
     def job_signature(self, jobs: dict[str, dict[str, str] | None]) -> Any:
         """What changes when one of these jobs starts or ends; cheap enough to ask every few seconds."""
         return job_state.signature(self.g, jobs)
@@ -3907,6 +3920,8 @@ class AppModel:
                 "facts": detail.get("facts") or [],
                 "owner": detail.get("owner") or "",
                 "why_not": why_not,
+                "guess": rule.get("rule_type") == "column_comparison"
+                and why_not != correct._CANT["column_comparison"],
                 "note": origin.note(o, said, values) if o else "",
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
@@ -6471,12 +6486,23 @@ class AppModel:
         except Exception as e:
             return {"tree": {}, "readable": False, "error": scrub_error(str(e))[:300]}
         tree: dict[str, dict[str, list[str]]] = {}
+        read = {p.lower().split(".")[0] for p in self.g.cfg.scope.include}
+        left_out: set[str] = set()
         for a in assets:
+            if a.schema_.lower() == "information_schema":
+                continue
+            if (own := a.catalog.lower()) in DATABRICKS_OWN and own not in read:
+                left_out.add(own)
+                continue
             tree.setdefault(a.catalog.lower(), {}).setdefault(a.schema_.lower(), []).append(a.table.lower())
         for schemas in tree.values():
             for ts in schemas.values():
                 ts.sort()
-        return {"tree": {c: dict(sorted(v.items())) for c, v in sorted(tree.items())}, "readable": True}
+        return {
+            "tree": {c: dict(sorted(v.items())) for c, v in sorted(tree.items())},
+            "readable": True,
+            "left_out": sorted(left_out),
+        }
 
     def scope_preview(self, include: list[str], exclude: list[str]) -> dict[str, Any]:
         """What a scope change would do: tables coming in, tables dropping out, schemas needing grants."""
@@ -6731,7 +6757,7 @@ class AppModel:
         if kind == "schemas":
             out = []
             for c in list(w.catalogs.list())[:50]:
-                if c.name in ("system", "samples"):
+                if c.name in DATABRICKS_OWN:
                     continue
                 out += [f"{c.name}.{s.name}" for s in w.schemas.list(catalog_name=c.name)]
                 if len(out) > cap:

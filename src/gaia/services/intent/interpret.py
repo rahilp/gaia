@@ -15,7 +15,7 @@ from gaia.services.intent.resolve import STOP, Resolution, resolve
 log = logging.getLogger(__name__)
 
 MAX_TABLE_CANDIDATES = 40
-MAX_BUSINESS_NAMES = 8
+MAX_BUSINESS_NAMES = 25
 CLARIFY = "Tell Gaia a bit more: do you want to connect, describe, check, fix, match, build, protect or explain something?"
 
 
@@ -52,20 +52,20 @@ def _by_keywords(text: str, res: Resolution) -> Goal:
 
 
 def context(cat: Catalog, text: str, res: Resolution) -> dict[str, Any]:
-    """What the model sees: names and approved business names only, never data values (D-094 #4)."""
+    """What the model sees: names of tables and columns only, never data values (D-094 #4)."""
     explicit = [o.ref for o in res.objects]
-    words = set(re.findall(r"[a-z0-9_]+", text.lower())) - STOP - {"id"}
+    words = _words(text) - STOP - {"id"}
     named_schemas = {o.id for o in res.objects if o.kind == "schema"}
     scored: list[tuple[float, ObjRef]] = []
     for o in cat.objects:
         if o.kind != "table" or not o.in_scope or o.ref in explicit:
             continue
-        names = {o.id, o.label, *o.aliases, *cat.business_names.get(o.id, [])}
-        shared = len(words & {w for n in names for w in re.findall(r"[a-z0-9_]+", n.lower())})
-        exact = bool(words & {o.id.rsplit(".", 1)[-1].lower(), o.label.lower()})
+        names = {o.id, o.label, *o.aliases, *cat.column_names.get(o.id, [])}
+        shared = len(words & {w for n in names for w in _words(n)})
+        exact = bool(words & {_one(o.id.rsplit(".", 1)[-1].lower()), o.label.lower()})
         score = 10 * exact + shared + 5 * (o.group in named_schemas)
-        if score:
-            scored.append((score, o))
+        # the table that holds the answer often shares no word with the question, so the rest fill what room is left
+        scored.append((score, o))
     tables = [o for _, o in sorted(scored, key=lambda x: (-x[0], x[1].id))]
     cands = [cat.get(r) for r in explicit]
     cands += [o for o in cat.objects if o.kind != "table" and o.in_scope and o.ref not in explicit]
@@ -80,13 +80,26 @@ def context(cat: Catalog, text: str, res: Resolution) -> dict[str, Any]:
                 "kind": o.kind,
                 "label": o.label,
                 "group": o.group,
-                "business_names": cat.business_names.get(o.id, [])[:MAX_BUSINESS_NAMES],
+                "business_names": sorted(
+                    cat.column_names.get(o.id, []), key=lambda n: -len(words & _words(n))
+                )[:MAX_BUSINESS_NAMES],
             }
             for o in cands
             if o is not None
         ],
         "explicit": explicit,
     }
+
+
+def _one(word: str) -> str:
+    """A word without its plural, so "facilities" meets "facility_id" and "trucks" meets "truck"."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _words(text: str) -> set[str]:
+    return {_one(w) for x in re.findall(r"[a-z0-9_]+", text.lower()) for w in (x, *x.split("_")) if w}
 
 
 def _ask_model(g: Any, cat: Catalog, text: str, res: Resolution) -> Goal | None:

@@ -108,6 +108,8 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
     if about:
         n = about.count(",") + 1
         says += f". For {ui._short(about)}" if n == 1 else f". For {n} tables"
+    if s.busy:
+        says += f". {job_status.how_long(m, s, (row or {}).get('params') or ({'asset': about} if about else None))}"
     if s.state == FAILED:
         says = f"Since {job_status.clock(s.at)}. It probably stopped; Cancel clears it"
     with st.container(
@@ -187,6 +189,7 @@ def _job_row(m: AppModel, j: Any, waiting: dict[str, int], *, on: bool) -> None:
                 f'<div class="rowjob wide"><div><b>{e(j.label)}</b><span>{e(j.what)}</span></div>'
                 f"<div><b>{'By itself' if alone not in ('', job_status.OFF) else 'Only when you press'}</b>{e(alone)}</div>"
                 f"<div>{job_status.chip(s)}<br>{e(says)}"
+                + (f"<br>{e(took)}" if (took := job_status.how_long(m, s)) else "")
                 + (f"<br><b>{e(needs)}</b>" if needs else "")
                 + "</div></div>",
                 unsafe_allow_html=True,

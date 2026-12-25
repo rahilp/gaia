@@ -641,6 +641,14 @@ def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
     # A column the rules don't use is shown to recognize the record by, unless it is or could be personal
     shown = m.match_pair_values(sid, p["pair_id"])
     assert "wuerth" not in str(shown) and all(c != "kontakt_email" for x in shown["more"] for c, _ in x)
+    # and the access log says the same of each column as the page: a value the page covers was not shown (Dec 25)
+    logged = [
+        c
+        for r in g.store.select("gaia_access_log")
+        for c in items.loads(r.get("columns_json"), []) or []
+        if c.get("masked")
+    ]
+    assert {c["column"] for c in logged} >= set().union(*shown.get("covered", {}).values())
 
 
 def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypatch):

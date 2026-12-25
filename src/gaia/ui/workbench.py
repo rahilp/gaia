@@ -1048,18 +1048,25 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
     """Access changes, one at a time: who sees what before and after, then the decision (D-176)."""
     rows, in_focus = ui._waiting_rows(m, ["gov_control"], key, **narrow)
     said = st.session_state.get(f"{key}_said")
+    ss = st.session_state
+    pressed = ss.pop(f"{key}_pressed", None)
     if not rows:
-        if said:
+        if pressed:
+            _not_saved(pressed)
+        elif said:
             _said(said, key)
         ui._nothing_waiting(m, in_focus)
         return
-    ss = st.session_state
     ids = [str(r["item_id"]) for r in rows]
     at = (
         ids.index(ss[f"{key}_sel"])
         if ss.get(f"{key}_sel") in ids
         else min(int(ss.get(f"{key}_at", 0)), len(ids) - 1)
     )
+
+    if pressed and pressed[0] != ids[at]:
+        # it left the list between the page being drawn and the click, so the button that was pressed is gone
+        _not_saved(pressed)
 
     def pick(i: int) -> None:
         ss[f"{key}_sel"], ss[f"{key}_at"] = ids[i], i
@@ -1117,9 +1124,19 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
             with st.container(key=f"more_{key}"):
                 st.button(f"Show {n - shown} more", key=f"{key}_more", on_click=more, type="tertiary")
     with right:
-        if said:
+        if said:  # not the next change: its Approve button would be where this one's was just pressed
             _said(said, key)
+            st.button("Go to the next one", key=f"{key}_next", on_click=pick, args=(at,))
+            return
         _access_change(m, ids[at], key, at)
+
+
+def _not_saved(pressed: tuple[str, str]) -> None:
+    st.warning(
+        f"Nothing was saved for {pressed[1]}. Gaia was updating it at that moment. It comes back to this list in a few "
+        "seconds: open it and decide again.",
+        icon=":material/warning:",
+    )
 
 
 def _own_first(r: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
@@ -1181,7 +1198,7 @@ def _several(m: AppModel, key: str) -> None:
         said += f" {len(left):,} still wait: {next(iter(left.values()))}"
     st.session_state[f"{key}_said"] = said
     ui._run().clear()
-    st.rerun()
+    ui._done(said)
 
 
 def _said(text: str, key: str) -> None:
@@ -1200,6 +1217,8 @@ def _bullets(title: str, lines: list[str]) -> str:
 
 
 def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
+    from gaia.services.governance import control_of
+
     d = m.item("gov_control", cid)
     row, c = d["row"], d["control"]
     col, conf = str(row.get("column_name") or ""), float(row.get("confidence") or 0)
@@ -1246,6 +1265,13 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
                 items = "".join(f"<li>{e(str(w))}</li>" for w in impact["warnings"])
                 st.markdown(
                     _note(f"<b>Before you approve</b><ul>{items}</ul>", "warning"), unsafe_allow_html=True
+                )
+            if row["operation"] == "apply" and (home := control_of(row).function_schema):
+                st.markdown(
+                    f'<div class="gaia-meta">The {"mask" if row["kind"] == "mask" else "filter"} is a function that Gaia '
+                    f"keeps in the schema <b>{e(home)}</b>. Don't delete that schema: the table can't be read without "
+                    "it.</div>",
+                    unsafe_allow_html=True,
                 )
             if c["unchecked"]:
                 if row.get("publish_error"):
@@ -1306,12 +1332,15 @@ def _other_mask(m: AppModel, row: dict[str, Any], key: str) -> None:
 def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str, at: int) -> None:
     cid, title = str(row["control_id"]), str(row.get("title") or "")
 
+    def press() -> None:
+        st.session_state[f"{key}_pressed"] = (cid, title)
+
     def decided(text: str) -> None:
         ss = st.session_state
         ss[f"{key}_said"], ss[f"{key}_at"] = text, at
         ss.pop(f"{key}_sel", None)
         ui._run().clear()
-        st.rerun()
+        ui._done(text)  # seen wherever the page is scrolled to; the strip at the top stays
 
     if not c["can_approve"]:
         mine = c["proposer"] == m.actor.name
@@ -1327,7 +1356,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         if mine:
             with st.popover("Withdraw it"):
                 why = st.text_input("Why?", key=f"{key}_wd_{cid}")
-                if need.button("Withdraw", key=f"{key}_wdgo", needs=why) and ui._guard(
+                if need.button("Withdraw", key=f"{key}_wdgo_{cid}", needs=why, on_click=press) and ui._guard(
                     m.reject, "gov_control", cid, why
                 ):
                     decided(f"Withdrawn: {title}.")
@@ -1344,11 +1373,18 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         )
         with st.popover("Reject"):
             why = st.text_input("Why is it wrong?", key=f"{key}_why_{cid}")
-            if need.button("Reject it", key=f"{key}_no", needs=why) and ui._guard(
+            if need.button("Reject it", key=f"{key}_no_{cid}", needs=why, on_click=press) and ui._guard(
                 m.reject, "gov_control", cid, why
             ):
                 decided(f"Rejected: {title}.")
-        if st.button("Approve and apply", key=f"{key}_ok", type="primary", disabled=c["unchecked"]):
+        # the id is in every key: a press must never count for the change that took this one's place
+        if st.button(
+            "Approve and apply",
+            key=f"{key}_ok_{cid}",
+            type="primary",
+            disabled=c["unchecked"],
+            on_click=press,
+        ):
             with st.spinner("Applying…"):
                 out = ui._guard(m.approve, "gov_control", cid, note=note or None)
             if out is not None:

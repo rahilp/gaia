@@ -973,9 +973,8 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
         # written before someone drafted a correction by hand that settles every row
         settled = any(int(w.get("after_failed") or 0) == 0 for w in c["waiting"])
         if c["why_not"] and not settled:
-            text(
-                f"<b>{'What is left' if c['waiting'] or c['in_use'] else 'No correction'}:</b> {e(c['why_not'])}"
-            )
+            left = "What is left" if c["waiting"] or c["in_use"] else "No correction"
+            text(f"<b>{'What Gaia thinks' if c.get('guess') else left}:</b> {e(c['why_not'])}")
         # that Gaia can't look is no help to someone who has to fix it
         if started := " ".join(x for x in (c["origin"], *c["facts"]) if x and x != NOT_ONE_COLUMN):
             text(f"<b>Where it started:</b> {e(started)}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -20,6 +21,18 @@ from gaia.services.access import PermissionDenied
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
+
+REPLACED_WAIT = 1.5  # seconds a job needs between ending one version and saving the next
+
+
+class ReplacedNow(KeyError):
+    """A job is saving a new version of the item at this moment, so there is none to decide on yet."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Gaia is updating this one right now, so nothing was saved. Try again in a few seconds."
+        )
+
 
 # Approving these creates or certifies something on the platform, so each needs its own decision.
 NO_BULK = {
@@ -422,6 +435,8 @@ class ReviewService:
     def get(self, item_type: str, item_id: str) -> Row:
         row = items.get_current(self.store, item_type, item_id)
         if row is None:
+            if items.history(self.store, item_type, item_id):
+                raise ReplacedNow
             raise KeyError("This item isn't in Gaia any more, or the link to it is wrong.")
         return row
 
@@ -962,6 +977,29 @@ class ReviewService:
     ) -> Row:
         if not reason or not reason.strip():
             raise ValueError("Say why it is wrong before you reject it.")
+
+        def said(r: Row | None) -> list[Any]:
+            return [(r or {}).get(k) for k in ("title", "summary", *ITEM_TYPES[item_type].editable)]
+
+        hist = items.history(self.store, item_type, item_id)
+        seen = next((r for r in hist if r.get("is_current")), hist[-1] if hist else None)
+        for left in (4, 3, 2, 1, 0):
+            try:
+                return self._reject(item_type, item_id, actor, reason=reason, on_behalf=on_behalf)
+            except (items.ChangedMeanwhile, ReplacedNow):
+                if not left:
+                    raise
+            # A job wrote the same thing again as a new version. The person's no is about the thing itself, so it goes
+            # on the newest version. When it says something else now, or a person has decided it, they are told.
+            time.sleep(REPLACED_WAIT)
+            now = items.get_current(self.store, item_type, item_id)
+            if now is not None and (now["status"] not in items.WAITING or said(now) != said(seen)):
+                raise items.ChangedMeanwhile
+        raise AssertionError("unreachable")
+
+    def _reject(
+        self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
+    ) -> Row:
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
         with audit_context.bind(reason=reason.strip()):
