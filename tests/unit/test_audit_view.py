@@ -154,3 +154,17 @@ def test_an_item_is_found_by_part_of_its_id_or_by_its_name(g) -> None:
     assert [r["entity_id"] for r in saved] == ["gaia_demo.crm.t.PHONE"], (
         "a download holds what the page lists"
     )
+
+
+def test_a_change_shows_once_with_how_it_ended() -> None:
+    from gaia.services.audit_view import _once
+
+    rows = [
+        {"event_id": "3", "outcome": "attempt", "after_json": '{"b": 1}'},
+        {"event_id": "2", "outcome": "failed", "after_json": '{"attempt": "1"}'},
+        {"event_id": "1", "outcome": "attempt", "after_json": '{"a": 1}'},
+        {"event_id": "0", "outcome": None, "after_json": None},
+    ]
+    got = _once(rows, "outcome")
+    assert [(r["event_id"], r["outcome"]) for r in got] == [("3", "attempt"), ("1", "failed"), ("0", None)]
+    assert got[1]["after_json"] == '{"a": 1}'  # what it changed, not only that it ended

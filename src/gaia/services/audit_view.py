@@ -25,6 +25,7 @@ from gaia.services import items
 from gaia.services.items import ITEM_TYPES
 
 CAP = 100_000
+FINISHED = "finished"  # every change once: its start is left out when the row that says how it ended is there
 _CSV_LEAD = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -450,8 +451,31 @@ def _filter(
         rows = [r for r in rows if _module_of(r) == f.module]
     if f.outcome:
         col = src.outcome or "outcome"
-        rows = [r for r in rows if str(r.get(col) or "").lower() == f.outcome.lower()]
+        if f.outcome == FINISHED:
+            rows = _once(rows, col)
+        else:
+            rows = [r for r in rows if str(r.get(col) or "").lower() == f.outcome.lower()]
     return rows
+
+
+def _once(rows: list[Row], col: str) -> list[Row]:
+    """Each change once, with how it ended. On Delta its first row says what changed and a second one, naming the
+    first, says how that went. Both stay in the log and in every download."""
+    ends: dict[str, Row] = {}
+    for r in rows:
+        if r.get(col) in ("done", "failed"):
+            first = str((items.loads(r.get("after_json"), {}) or {}).get("attempt") or "")
+            if first:
+                ends[first] = r
+    starts = {str(r.get("event_id")) for r in rows if r.get(col) == "attempt"}
+    ended = {str(r.get("event_id")) for first, r in ends.items() if first in starts}
+    out = []
+    for r in rows:
+        if str(r.get("event_id")) in ended:
+            continue
+        end = ends.get(str(r.get("event_id"))) if r.get(col) == "attempt" else None
+        out.append({**r, col: end[col]} if end else r)
+    return out
 
 
 def _shape(src: Source, r: Row) -> dict[str, Any]:

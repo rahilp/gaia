@@ -58,6 +58,9 @@ def ready(g: Gaia) -> bool:
     return bool(g.cfg.quality.suggest_fixes) and g.store.table_exists(TABLE)
 
 
+NEAR_SHARE = 0.5  # of the range's width: a value this close outside it is unusual, not impossible
+
+
 def _n(x: int, one: str, many: str | None = None) -> str:
     return f"{x:,} {one if x == 1 else many or one + 's'}"
 
@@ -169,11 +172,13 @@ def _max_length(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: 
 def _range(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleResult) -> list[Fix]:
     c = schema.column(str(res.spec.column))
     p = res.spec.params
-    if c is None or not c.data_type.lower().startswith(NUMERIC) or not _systematic(res):
+    if c is None or not c.data_type.lower().startswith(NUMERIC):
         return []
     col = _q(c.name)
     got = g.engine.sql(f"SELECT MIN({col}) AS lo, MAX({col}) AS hi FROM {table}")[0]
     lo, hi = got.get("lo"), got.get("hi")
+    if not _systematic(res) and not _just_outside(p, lo, hi):
+        return []
     params, said = dict(p), []
     if p.get("min") is not None and lo is not None and float(lo) < float(p["min"]):
         params.update(min=_number(lo), exclusive_min=False)
@@ -186,6 +191,17 @@ def _range(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleR
     after = _tested(g, asset, schema, table, res, params)
     if after is None:
         return []
+    if not _systematic(res):
+        return [
+            Fix(
+                CORRECT,
+                f"Allow {' and '.join(said)}. {_n(res.rows_failed, 'row is', 'rows are')} just outside the usual "
+                "range, close enough to be real values, so the range looks too tight. Look at the rows first. "
+                "With this the rule passes.",
+                edits={"params_json": items.dumps(params)},
+                after_failed=after,
+            )
+        ]
     share = res.rows_failed / res.rows_checked
     return [
         Fix(
@@ -197,6 +213,16 @@ def _range(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleR
             after_failed=after,
         )
     ]
+
+
+def _just_outside(p: dict[str, Any], lo: Any, hi: Any) -> bool:
+    """A usual range (both ends set) that a few values only just miss. A limit a person gave on one side, and a
+    first negative value where there were none, stay the data's problem (D-269)."""
+    if p.get("min") is None or p.get("max") is None or lo is None or hi is None:
+        return False
+    low, high, lo, hi = float(p["min"]), float(p["max"]), float(lo), float(hi)
+    near = NEAR_SHARE * (high - low)
+    return near > 0 and lo >= low - near and hi <= high + near and not lo < 0 <= low
 
 
 def _number(x: Any) -> int | float:

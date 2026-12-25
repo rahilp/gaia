@@ -126,3 +126,16 @@ def test_a_name_databricks_does_not_know_is_said(g) -> None:
     assert m.not_in_databricks(names) == ["finnance-taem", "kmi@crunchyfit.example"]
     m.not_in_databricks(names)
     assert W.groups.asked == W.users.asked == 2  # remembered
+
+
+def test_a_group_databricks_wont_open_still_shows_the_admin_who_is_in_it(g) -> None:
+    """The app's account may see a group and not who is in it: that isn't an empty group (D-269)."""
+    from types import SimpleNamespace
+
+    found = [SimpleNamespace(display_name="admins", members=None)]
+    g.extras["workspace"] = SimpleNamespace(groups=SimpleNamespace(list=lambda **_: found))
+    AppModel(g, ADMIN).set_roles("admins", [("admin", "*")], "the data team")
+    m = AppModel(g, Actor(name="ria@x", groups=["admins"]))
+    people = {x["name"]: x for x in m.users()["people"]}
+    assert people["admins"]["members"] is None
+    assert {"role": "admin", "from": "admins"} in people["ria@x"]["via"]

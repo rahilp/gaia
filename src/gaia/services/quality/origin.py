@@ -117,10 +117,11 @@ def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict
     at, column, seen, unread = aid, spec.column, {aid.lower()}, []
     for _ in range(MAX_HOPS):
         try:
-            edges = g.collector.lineage(AssetRef.parse(at)).upstream_of(at, column)
+            lineage = g.collector.lineage(AssetRef.parse(at))
+            edges, out["no_lineage"] = lineage.upstream_of(at, column), lineage.unread
         except Exception as e:
             log.info("no lineage for %s: %s", at, scrub_error(e, 200))
-            edges = []
+            edges, out["no_lineage"] = [], True
         edges = [e for e in edges if e.source_asset.lower() not in seen]
         if not edges:
             break
@@ -184,6 +185,11 @@ def _words(g: Gaia, asset: AssetRef, t: dict[str, Any]) -> str:
         return f"{here} is loaded from {_short(t['unread'][0])}, which Gaia can't read, so it can't tell where this started."
     if t["why"]:
         return str(t["why"])
+    if t.get("no_lineage"):
+        return (
+            f"Gaia isn't allowed to read Databricks' record of what loads {here}, so it can't look further back. "
+            "An admin finds the script that gives access in Settings, Grants."
+        )
     return f"Databricks has no record of what {here}.{t['column']} is loaded from, so Gaia can't look further back."
 
 

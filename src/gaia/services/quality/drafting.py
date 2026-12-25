@@ -711,6 +711,17 @@ MAX_TRIES = 3
 MAX_WORDS_CONFIDENCE = 0.85  # a person reads it before it counts: never in "approve all" by default
 
 
+def _own_words(said: str, words: str, schema: TableSchema) -> str:
+    """The model's answer with the names this person typed, and the table's columns, still readable: quoted, they
+    look like data values, which errors never show."""
+    known = {w.lower() for w in re.findall(r"\w+", words)} | {c.name.lower() for c in schema.columns}
+
+    def keep(m: re.Match[str]) -> str:
+        return f"“{m[2]}”" if {w.lower() for w in re.findall(r"\w+", m[2])} <= known else m[0]
+
+    return re.sub(r"(['\"`])([\w .]+)\1", keep, said)
+
+
 def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dict[str, Any]:
     """A person says what must be true; the model writes one rule, it is test-run on today's data, then it
     waits for review like any other (D-178). A rule that can't run goes back to the model."""
@@ -729,9 +740,8 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
         resp = gateway.complete_json(FROM_WORDS, prompt, RuleFromWordsResponse)
         rule = resp.rule
         if rule is None:
-            raise ValueError(
-                f"Gaia couldn't turn that into a rule. {resp.question or 'Say which column it is about.'}"
-            )
+            said = _own_words(resp.question or "Say which column it is about.", words, schema)
+            raise ValueError(f"Gaia couldn't turn that into a rule. {said}")
         err = _valid(rule, schema, g)
         if err is None:
             for d in known:

@@ -1480,9 +1480,14 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     zone = max(dict.fromkeys(zones), key=zones.count) if zones else "UTC"
     values: dict[str, Any] = {}
     grid = [2.2, 0.7, 1.7, 1.3]
+    ss_zone = str(
+        st.session_state.get("sch_tz") or ""
+    )  # the next run under each name is in the reader's own zone
     with st.container(key="panel_rows_sched"):
         with st.container(key="thead_sched"):
-            for cell, head in zip(st.columns(grid), ("Job", "On", "Runs", "At"), strict=True):
+            for cell, head in zip(
+                st.columns(grid), ("Job", "On", "Runs", f"At ({ss_zone or zone})"), strict=True
+            ):
                 cell.markdown(head)
         for r in jobs:
             values[r["job"]] = _schedule_row(r, now[r["job"]], zone, grid)
@@ -1756,9 +1761,9 @@ def _few(names: list[str]) -> str:
 def _who(m: AppModel, x: dict[str, Any]) -> str:
     if x["group"]:
         if x["members"] is None:
-            return "Databricks group"
+            return "Databricks group. Gaia can't see who is in it"
         k = len(x["members"])
-        return f"Group of {k}: {_few(x['members'])}" if k else "Group with nobody in it"
+        return f"Group of {k}: {_few(x['members'])}"
     return "You" if x["name"].lower() == m.actor.name.lower() else "Person"
 
 
@@ -1852,6 +1857,13 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         say=need.WHY if name else "Pick a person or group, and say why.",
     ) and ui._try(m.set_roles, name, want, why):
         _saved(f"Saved the roles of {name}.", "per_", "people_")
+    if (
+        name
+        and held
+        and need.button(f"Take every role from {name}", key=f"{k}_out", type="tertiary", needs=why)
+        and ui._try(m.set_roles, name, [], why)
+    ):
+        _saved(f"{name} has no roles of their own any more.", "per_", "people_")
 
 
 def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:

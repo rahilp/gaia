@@ -12,6 +12,7 @@ import fnmatch
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import os
@@ -1075,6 +1076,8 @@ READ_ACTIONS = frozenset(
         "kpi_publishing",
         "kpis_in_use",
         "kpi_tables",
+        "suggest_kpis",
+        "kpi_table_for",
         "last_run",
         "last_finished",
         "failing_rules",
@@ -4227,6 +4230,15 @@ class AppModel:
                 if j["status"] != "superseded"
             ],
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
+            "grouping": [
+                r
+                for r in (
+                    s.select("gaia_map_aggregations", {"project_id": project_id, "is_current": True})
+                    if s.table_exists("gaia_map_aggregations")
+                    else []
+                )
+                if r["status"] in ("proposed", "needs_owner", "approved", "published")
+            ],
             "choices": [  # approved filters and the like: what they do stays in sight (D-260)
                 {**r, "item_type": t, "item_id": r[ITEM_TYPES[t].id_col]}
                 for t in ("map_filter", "map_branch", "map_aggregation", "map_precedence")
@@ -5005,6 +5017,78 @@ class AppModel:
         """Tables this person may add a KPI to."""
         return [a for a in self.assets() if self.can_define_kpi(a)]
 
+    def suggest_kpis(self, limit: int = 6) -> list[dict[str, str]]:
+        """KPIs to start from when no report or query uses one yet: the amounts, rates and yes/no columns of the
+        tables this person may add to, from what the columns mean (D-269). A suggestion only fills in the form."""
+        from gaia.domain.unfamiliar import words as name_words_of
+
+        may = {a.lower(): a for a in self.kpi_tables()}
+        taken = {
+            " ".join(name_words_of(str(k.get("name") or k.get("kpi_name") or "")))
+            for t in ("gaia_kpis", "gaia_kpi_candidates")
+            if self.g.store.table_exists(t)
+            for k in self.g.store.select(t, {"is_current": True})
+        }
+        rows = {
+            str(a["asset_id"]).lower(): int(a.get("row_count") or 0)
+            for a in self.g.store.select("gaia_assets")
+        }
+        order = {"amount": 0, "flag": 1, "percentage": 2}
+        found: list[tuple[int, int, str, dict[str, str]]] = []
+        for c in self.g.store.select("gaia_column_meanings", {"is_current": True}):
+            asset, kind = str(c["asset_id"]).lower(), str(c.get("semantic_type") or "")
+            if asset not in may or kind not in order or c["status"] == "rejected":
+                continue
+            word = str(c.get("business_name") or c["column_name"])
+            # a price or a rate of one thing means nothing added up
+            if kind == "amount" and not {"price", "rate", "per", "average", "avg", "unit"} & set(
+                name_words_of(f"{word} {c['column_name']}")
+            ):
+                name, words = f"Total {word}", f"Add up {c['column_name']} over every row."
+            elif kind == "flag":
+                name, words = (
+                    f"{word} Rate",
+                    f"The share of rows where {c['column_name']} is yes, of the rows that say.",
+                )
+            else:
+                name = word if word.lower().startswith("average") else f"Average {word}"
+                words = f"The average of {c['column_name']} over every row."
+            found.append(
+                (order[kind], -rows.get(asset, 0), name, {"name": name, "asset": may[asset], "words": words})
+            )
+        out: list[dict[str, str]] = []
+        for *_, name, x in sorted(found, key=lambda f: f[:3]):
+            key = " ".join(name_words_of(name))
+            if key not in taken:
+                taken.add(key)
+                out.append(x)
+        # every kind has its turn, so a list of amounts doesn't push out the only rate
+        kinds: dict[str, list[dict[str, str]]] = {}
+        for x in out:
+            kinds.setdefault(x["words"].split(" ")[0] + x["words"].split(" ")[1], []).append(x)
+        mixed = [x for some in itertools.zip_longest(*kinds.values()) for x in some if x]
+        return mixed[:limit]
+
+    def kpi_table_for(self, text: str) -> str | None:
+        """The table whose name and columns say most of what this person wrote. None when nothing stands out."""
+        from gaia.domain.unfamiliar import words as name_words_of
+
+        said = set(name_words_of(text))
+        score: dict[str, int] = {}
+        columns: dict[str, set[str]] = {}
+        for c in self.g.store.select("gaia_column_meanings", {"is_current": True}):
+            columns.setdefault(str(c["asset_id"]).lower(), set()).update(
+                name_words_of(f"{c['column_name']} {c.get('business_name') or ''}")
+            )
+        for a in self.kpi_tables():
+            score[a] = len(said & columns.get(a.lower(), set())) * 2 + len(
+                said & set(name_words_of(a.rsplit(".", 1)[-1]))
+            )
+        best = sorted(score.values(), reverse=True)[:2]
+        if not best or not best[0] or (len(best) > 1 and best[0] == best[1]):
+            return None
+        return max(score, key=lambda a: score[a])
+
     def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
         """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
@@ -5025,6 +5109,7 @@ class AppModel:
                 asset,
                 name.strip(),
                 words.strip()[:500],
+                show_value=self.can_view_values(asset),
             )
         except BudgetExceeded as e:
             raise ValueError(
@@ -7914,6 +7999,14 @@ class AppModel:
                 p["group"] = False
                 p["via"] += [{"role": r["role"], "from": x["name"]} for r in x["roles"]]
                 p["via"] += [{"role": v["role"], "from": x["name"]} for v in x["via"]]
+        me = self.actor.name.lower()  # whoever reads this has their roles, whether or not Databricks says why
+        mine = {n.lower() for n in self.actor.groups}
+        for x in list(held.values()):
+            if x["group"] and x["name"].lower() in mine and me not in {n.lower() for n in x["members"] or []}:
+                p = of(self.actor.name)
+                p["group"] = False
+                p["via"] += [{"role": r["role"], "from": x["name"]} for r in x["roles"]]
+                p["via"] += [{"role": v["role"], "from": x["name"]} for v in x["via"]]
         out = sorted(held.values(), key=lambda x: (not x["group"], x["name"].lower()))
         full = [
             x
@@ -7938,8 +8031,11 @@ class AppModel:
         try:
             quoted = group.replace("\\", "\\\\").replace('"', '\\"')
             found = list(w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName,members"))
-            if found:
-                who = sorted({str(x.display) for x in found[0].members or [] if x.display}, key=str.lower)
+            if found:  # an account that may see a group but not who is in it gets the group without members
+                who = (
+                    sorted({str(x.display) for x in found[0].members or [] if x.display}, key=str.lower)
+                    or None
+                )
         except Exception as e:  # no permission to read groups: the group itself is still listed
             log.warning("couldn't read who is in a group: %s", scrub_error(e))
         kept[group.lower()] = (time.monotonic(), who)

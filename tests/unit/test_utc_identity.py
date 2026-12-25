@@ -68,3 +68,23 @@ def test_times_shown_in_utc() -> None:
     assert screens._when("2026-12-18T11:03:27.123456+02:00") == "2026-12-18 09:03 UTC"
     assert screens._when("2026-12-18T11:03:27Z", suffix=False) == "2026-12-18 11:03"
     assert screens._when("not a time") == "not a time"
+
+
+def test_a_page_whose_sign_in_ran_out_is_loaded_again_not_refused() -> None:
+    """D-270: an admin whose role comes from a group read "You don't have access yet" after an hour."""
+    ran_out = False
+
+    def groups(_t: str) -> list[str]:
+        if ran_out:
+            raise RuntimeError("403 Invalid Token")
+        return ["admins"]
+
+    h, kept = {"X-Forwarded-Email": "ana@x", session.TOKEN_HEADER: "tok"}, dict[str, object]()
+    assert session.databricks_actor(h, groups, kept).groups == ["admins"]
+    ran_out = True
+    with pytest.raises(session.SignInExpired):
+        session.databricks_actor(h, groups, kept)
+    assert "admins" not in str(kept)  # what they could do isn't remembered, only that it could be read
+    assert (
+        session.databricks_actor(h, groups, {}).groups == []
+    )  # never read here: no reload that repeats itself
