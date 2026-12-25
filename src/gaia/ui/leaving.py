@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.services.leftout import LookFirst
+from gaia.services.leftout import LookFirst, Seen
 
 e = html.escape
 
@@ -28,19 +28,28 @@ def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwarg
         "If you approve, these rows won't be in the result. They stay in the table they come from. "
         "If one of them should count, close this and change it first."
     )
-    _rows(x)
+    _rows(x.parts)
     _go(x, "Leave these rows out and approve", "Approved.", fn, args, kwargs)
 
 
 @st.dialog("Rows that will be deleted", width="large")
 def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
-    _rows(x)
+    _rows(x.parts)
     _go(x, "Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
 
 
-def _rows(x: LookFirst) -> None:
-    for p in x.parts:
+@st.dialog("Rows this leaves out", width="large")
+def again(parts: list[Seen]) -> None:
+    """For something approved earlier: the same rows, with nothing to decide."""
+    if any(p.total or p.rows is None for p in parts):
+        _rows(parts)
+    else:
+        st.markdown("It leaves out no row of today's data.")
+
+
+def _rows(parts: list[Seen]) -> None:
+    for i, p in enumerate(parts):
         if p.rows is None:
             st.warning(p.why)
             continue
@@ -54,7 +63,7 @@ def _rows(x: LookFirst) -> None:
             pd.DataFrame(p.rows), hide_index=True, width="stretch", height=min(320, 38 + 35 * len(p.rows))
         )
         if p.query:
-            all_rows(p.query, f"look_all_{x.parts.index(p)}")
+            all_rows(p.query, f"look_all_{i}")
     st.markdown('<div class="gaia-meta">Personal data is masked.</div>', unsafe_allow_html=True)
 
 

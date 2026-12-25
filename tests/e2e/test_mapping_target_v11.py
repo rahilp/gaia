@@ -217,6 +217,16 @@ def test_the_rows_an_approval_leaves_out_are_shown_first(tg):
             m.approve("map_filter", fid, edits={"filter_sql": "cust_hdr.IS_TEST = 'Y'"})
         m.approve("map_filter", fid)
     assert items.get_current(g.store, "map_filter", fid)["status"] == "approved"
+    # and they can be looked at again afterwards
+    assert [p.total for p in m.rows_left_out("map_filter", fid)] == [f["rows_removed"]]
+    # a code list of this project's own table counts on its review step, and another table's doesn't
+    before = m._code_lists_waiting(pid)
+    base = {"status": "proposed", "is_current": True, "version": 1}
+    for name, source in (("acct_codes", SRC), ("other_codes", "gaia_demo.crm.elsewhere")):
+        g.store.insert(
+            "gaia_ref_tables", [{**base, "ref_table_id": name, "name": name, "source_asset": source}]
+        )
+    assert m._code_lists_waiting(pid) == before + 1
 
 
 def test_a_table_gaia_didnt_build_is_never_replaced(tg):

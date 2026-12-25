@@ -282,3 +282,6 @@ What a person approves stays where they approved it, and a click with a large ef
 - A typed business rule can only use columns Gaia knows. A KPI formula has to give a number, and the review page shows what it gives today.
 - In the form for a new table, an unfinished row is named instead of silently left out.
 - Lists keep their filter while another page is open. Going back in Settings also reaches the state before the first change. The search in Help finds a part by any of its words.
+
+An approved item that leaves rows out keeps a button that shows those rows again, and Mapping's review step also
+counts the code lists of the project's own tables, since they wait on the same page.

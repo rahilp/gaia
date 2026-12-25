@@ -928,6 +928,7 @@ WRITE_ACTIONS = frozenset(
 READ_ACTIONS = frozenset(
     {
         "failing_query",
+        "rows_left_out",
         "after_note",
         "matches_of",
         "answers_given",
@@ -2542,6 +2543,14 @@ class AppModel:
         if found:
             raise leftout.LookFirst(found, new)
         self.tried_clean = len(new)  # tried on today's rows, and none is left out
+
+    def rows_left_out(self, item_type: str, item_id: str) -> list[leftout.Seen]:
+        """The rows an approved item leaves out of today's data, to look at again (D-260)."""
+        row = self.review.get(item_type, item_id)
+        try:
+            return [self._left_out(p, item_type, item_id) for p in leftout.parts(self.g, item_type, row)]
+        except leftout.CantShow as e:
+            return [leftout.Seen(str(e), 0, None)]
 
     def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
         from gaia.services import masking_window
@@ -5240,6 +5249,12 @@ class AppModel:
                 )
         return n
 
+    def _code_lists_waiting(self, project: str) -> int:
+        """The code lists of this project's own tables, as its review step lists them (D-260)."""
+        sources = _loads(self.project(project).get("sources_json"), []) or []
+        where = {"is_current": True, "status": ["proposed", "needs_owner"]}
+        return sum(r.get("source_asset") in sources for r in self.g.store.select("gaia_ref_tables", where))
+
     def mapping_waiting_elsewhere(self, project: str) -> int:
         """Mappings and joins waiting in the other open projects."""
         ids = {
@@ -5378,6 +5393,9 @@ class AppModel:
             )
             cols = len(s.select("gaia_map_target_columns", {"project_id": project})) if project else 0
             waiting = mp["waiting"] + jn["waiting"] + self.mapping_choices_waiting(project)
+            waiting += (
+                self._code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
+            )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             built = f"{art['published']} built" + (
                 f", {art['approved']} on the way" if art["approved"] else ""

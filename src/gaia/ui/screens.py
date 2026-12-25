@@ -33,7 +33,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
-from gaia.services.leftout import LookFirst
+from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
 from gaia.services.semantics.brief import without_ids
 from gaia.ui import asks, brand, desk, first_reads, leaving, need, redraw, shell
@@ -1754,6 +1754,8 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
+        if takes_out(item_type, row) and st.button("See the rows it leaves out", key=f"out_{item_id}"):
+            leaving.again(m.rows_left_out(item_type, item_id))
         if not m.review.may(m.actor, row, item_type, "approve"):
             st.caption("You can read this. Someone who decides it can change or retire it.")
             return
@@ -5607,7 +5609,7 @@ def _in_guide(parts: list[str], q: str) -> list[str]:
                 + min(3, sum(low.count(f) for f in hits) // 4)
             )
         if score:
-            found.append((score, p))
+            found.append((score + 4 * head.startswith("how do i"), p))  # the short answers come first
     found.sort(key=lambda x: -x[0])
     return [p for _, p in found[:3]]
 
