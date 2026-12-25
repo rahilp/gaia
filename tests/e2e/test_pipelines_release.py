@@ -111,6 +111,10 @@ def test_nothing_deploys_without_approval(rel) -> None:
     (dep,) = _deployments(g, pid, "dev")
     assert dep["result"] == "deployed" and dep["approved_by"] == ADMIN.name
     assert release.deployed(g, pid)["dev"].code_hash == dep["code_hash"]
+    runs = g.store.select("gaia_pipeline_runs", {"pipeline_id": pid})
+    assert [(r["env"], r["state"]) for r in runs] == [
+        ("dev", "COMPLETED")
+    ]  # it shows without a scheduled job
 
 
 def test_only_an_engineer_promotes(rel) -> None:
