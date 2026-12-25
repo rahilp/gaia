@@ -96,6 +96,46 @@ def record_view(
     store: StateStore,
     actor: str | Actor,
     *,
+    dedupe: SessionDedupe = DEDUPE,
+    **view: Any,
+) -> str | None:
+    """Log that ``actor`` was shown values (or, for ``audit_view``, opened the audit log); ``view`` is what
+    ``_view`` takes. Returns the new row's id, or None if this session already logged it. Raises
+    ``AccessLogUnavailable`` when the row can't be written: the caller withholds values."""
+    return next(iter(record_views(store, actor, [view], dedupe=dedupe)), None)
+
+
+def record_views(
+    store: StateStore, actor: str | Actor, views: list[dict[str, Any]], *, dedupe: SessionDedupe = DEDUPE
+) -> list[str]:
+    """``record_view`` for everything one page shows, in one write: a page doesn't wait for each table's row."""
+    new: dict[Hashable, dict[str, Any]] = {}
+    for v in views:
+        key, row = _view(_name(actor), **v)
+        if not dedupe.seen(key):
+            new.setdefault(key, row)
+    if not new:
+        return []
+    try:
+        if not store.table_exists(ACCESS_LOG):
+            raise AccessLogUnavailable("the access log doesn't exist yet: finish setup (core migration 0011)")
+        rows = [
+            evidence.known_columns(store, ACCESS_LOG, {k: x for k, x in r.items() if x is not None})
+            for r in new.values()
+        ]
+        store.insert(ACCESS_LOG, [evidence.stamp(store, ACCESS_LOG, r) for r in rows])
+    except AccessLogUnavailable:
+        raise
+    except Exception as e:
+        raise AccessLogUnavailable(f"couldn't record this view: {type(e).__name__}") from e
+    for key in new:
+        dedupe.add(key)
+    return [str(r["access_id"]) for r in rows]
+
+
+def _view(
+    name: str,
+    *,
     purpose: str,
     entity_type: str,
     entity_id: str,
@@ -108,13 +148,10 @@ def record_view(
     detail: dict[str, Any] | None = None,
     masked: bool | None = None,
     dedupe_extra: Hashable = None,
-    dedupe: SessionDedupe = DEDUPE,
-) -> str | None:
-    """Log that ``actor`` was shown values (or, for ``audit_view``, opened the audit log). Returns the new row's
-    id, or None if this session already logged it. Raises ``AccessLogUnavailable`` when the row can't be
-    written: the caller withholds values. ``masking_off_id``: the window masking was off under (D-150);
-    ``detail``: what was asked for (audit views: source and filters); ``masked`` overrides the computed flag."""
-    name = _name(actor)
+) -> tuple[Hashable, dict[str, Any]]:
+    """One view as a row, and the key that says whether this session logged it already. ``masking_off_id``: the
+    window masking was off under (D-150); ``detail``: what was asked for (audit views: source and filters);
+    ``masked`` overrides the computed flag."""
     # a view under a different masking state is a new view (D-150)
     key = (
         _session_key(),
@@ -126,9 +163,7 @@ def record_view(
         bool(masking_on),
         masking_off_id,
     )
-    if dedupe.seen(key):
-        return None
-    row: dict[str, Any] = {
+    return key, {
         "access_id": items.new_id(),
         "accessed_at": items.now(),
         "actor": name,
@@ -147,17 +182,6 @@ def record_view(
         "masking_off_id": masking_off_id,
         "detail_json": json.dumps(detail, sort_keys=True, default=str) if detail is not None else None,
     }
-    try:
-        if not store.table_exists(ACCESS_LOG):
-            raise AccessLogUnavailable("the access log doesn't exist yet: finish setup (core migration 0011)")
-        row = evidence.known_columns(store, ACCESS_LOG, {k: v for k, v in row.items() if v is not None})
-        store.insert(ACCESS_LOG, [evidence.stamp(store, ACCESS_LOG, row)])
-    except AccessLogUnavailable:
-        raise
-    except Exception as e:
-        raise AccessLogUnavailable(f"couldn't record this view: {type(e).__name__}") from e
-    dedupe.add(key)
-    return str(row["access_id"])
 
 
 def record_denial(

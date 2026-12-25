@@ -19,6 +19,7 @@ from gaia.services.mapping.propose import propose
 from gaia.services.pipelines import release
 from gaia.services.pipelines.draft import draft, load_spec, pipeline_id
 from gaia.services.pipelines.harvest import harvest
+from gaia.services.publish import auto_publish_hook
 from gaia.services.quality.drafting import import_yaml
 from gaia.services.review import ReviewService
 
@@ -67,10 +68,11 @@ def hv(tmp_path_factory, demo_data):
             if r["status"] in ("proposed", "needs_owner") and r.get("transform_type") != "unmapped":
                 rs.approve(k, r[i], ADMIN)
     job_codegen(g)
-    rs.approve("map_artifact", artifact_id(load_project(g, "hv_lines")), ADMIN)
+    built = ReviewService(g.store, on_approved=auto_publish_hook(g))  # Mapping builds the table rules are for
+    built.approve("map_artifact", artifact_id(load_project(g, "hv_lines")), ADMIN)
     draft(g, ["hv_lines"])
     rs.approve("pipeline_artifact", f"{PID}:code", ADMIN)
-    assert release.deploy_dev(g, PID, timeout_s=60).ok  # the target exists, so rules can be written for it
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
     g.engine.refresh()
     assert import_yaml(g, RULES, "eng").proposed == 2
     for r in g.store.select("gaia_dq_rules", {"asset_id": ASSET, "is_current": True}):

@@ -13,6 +13,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, get_args
 
@@ -152,7 +153,7 @@ def _masking_banner() -> None:
     if not ms or ms.get("on", True):
         return
     st.warning(
-        f"Masking is off until {_when(ms.get('expires_at'))}: {ms.get('reason') or 'no reason given'} "
+        f"Masking is off until {_near(ms.get('expires_at'))}: {ms.get('reason') or 'no reason given'} "
         f"(turned off by {ms.get('actor') or 'an admin'}). Personal data is shown and stored unmasked.",
         icon=":material/visibility:",
     )
@@ -1700,8 +1701,8 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     """Already decided: change it, retire it, or reopen it (D-075)."""
     status = str(row["status"])
     who = row.get("reviewer") or "someone"
-    when = _when(row.get("reviewed_at"))
-    st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f" on {when}" if when else ""))
+    when = _near(row.get("reviewed_at"))
+    st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f", {when}" if when else ""))
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
@@ -1724,7 +1725,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
                 note = st.text_input("Why the change", key=f"chg_note_{item_id}")
                 if (
-                    st.button("Save change", type="primary", disabled=not edits)
+                    need.button("Save change", needs=edits, say="Change something first.", type="primary")
                     and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
                 ):
                     _formula_waits(saved)
@@ -1937,6 +1938,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "dq_correction": row.get("title"),
         "source_system": row.get("name"),
         "match_set": f"Match {row.get('name')}",
+        "mapping": row.get("target_column"),
     }.get(item_type)
     where = html.escape(_short(asset or str(row.get("asset_id") or "")))
     if item_type == "column_meaning":
@@ -2314,11 +2316,16 @@ def _decide(
         )
     if m.wrote(item_type, row):
         st.markdown(asks.yours(row), unsafe_allow_html=True)
+        rule = item_type == "business_rule"
+        if rule and m.review.may(m.actor, row, item_type, "send_to_owner"):
+            _ask_someone(
+                m, st.container(horizontal=True, key="decide_more"), item_type, item_id, row, own, None
+            )
         if m.review.may(m.actor, row, item_type, "reject"):
-            with st.popover("Withdraw it", width="stretch"):
+            with st.popover("Reject it" if rule else "Withdraw it", width="stretch"):
                 why = st.text_input("Why?", key=f"wd_{item_id}")
                 if (
-                    need.button("Withdraw", key=f"wdb_{item_id}", needs=why)
+                    need.button("Reject" if rule else "Withdraw", key=f"wdb_{item_id}", needs=why)
                     and _guard(m.reject, item_type, item_id, why) is not None
                 ):
                     st.rerun()
@@ -2418,6 +2425,7 @@ def _ask_someone(
                 and _guard(m.reassign, item_type, item_id, pick) is not None
             ):
                 _run().clear()
+                _shut()
                 st.toast(f"{pick} decides it now.")
                 st.rerun()
         elif (
@@ -2426,6 +2434,7 @@ def _ask_someone(
             and _guard(m.send_to_owner, item_type, item_id, pick, note or None) is not None
         ):
             _run().clear()
+            _shut()
             st.toast(f"Sent to {pick}.")
             st.rerun()
         q = st.text_input("Question for the owner", key="question")
@@ -2456,7 +2465,7 @@ def _read_only_item(row: dict[str, Any], d: dict[str, Any]) -> None:
     if row.get("reviewer"):
         st.markdown(
             f"**{ITEM_STATUS.get(status, status)}** by {row['reviewer']}"
-            + (f" on {_when(row.get('reviewed_at'))}" if row.get("reviewed_at") else "")
+            + (f", {_near(row.get('reviewed_at'))}" if row.get("reviewed_at") else "")
         )
     else:
         st.markdown(f"**{ITEM_STATUS.get(status, status)}**")
@@ -2727,7 +2736,7 @@ RULE_ORIGIN = {
 def _rule_halves(r: dict[str, Any]) -> str:
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
-            return f"✅ {label} approved by {who} on {_when(when)}"
+            return f"✅ {label} approved by {who}, {_near(when)}"
         return f"⏳ {label}: waiting for {waiting}"
 
     return "  \n".join(
@@ -2989,6 +2998,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
                 )
                 save = st.button("Save and approve", type="primary", key=f"desc_save_{aid}")
                 if save and _guard(m.write_description, aid, text) is not None:
+                    _shut()
                     st.toast("Description saved.")
                     st.rerun()
         if decides and waiting:
@@ -2998,6 +3008,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     need.button("Dismiss the draft", key=f"desc_no_{aid}", needs=reason)
                     and _guard(m.reject, "table_description", aid, reason) is not None
                 ):
+                    _shut()
                     st.rerun()
         work = f"describe_{aid}"
         if d["drafting"] and bar.button(
@@ -3023,7 +3034,7 @@ def _asset_lineage(a: dict[str, Any]) -> None:
         st.info(
             "Gaia isn't allowed to read where Databricks tables come from, so it can't show it here. A Databricks "
             "account admin can allow it: give Gaia's app USE SCHEMA and SELECT on system.access. The permission script "
-            "under Settings, Permissions has the lines.",
+            "under Settings, Grants has the lines.",
             icon=":material/lock:",
         )
         return
@@ -3514,7 +3525,25 @@ def _join_fixed(m: AppModel, join_id: str) -> None:
     desk.show(m, f"fix_join_{join_id}", lambda _: _done("Gaia is done with the join. Check it, then decide."))
 
 
+def _shut() -> None:
+    """Close the open popover on the next draw: Streamlit leaves it open over the page its button just changed."""
+    st.session_state["_shut"] = True
+
+
+def _close_popover() -> None:
+    if st.session_state.pop(
+        "_shut", False
+    ):  # the time makes each script new to the browser, which runs one once
+        st.html(
+            f"<script>/* {datetime.now().timestamp()} */ if (document.querySelector('[data-testid=\"stPopoverBody\"]')) "
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', keyCode: 27, "
+            "bubbles: true}));</script>",
+            unsafe_allow_javascript=True,
+        )
+
+
 def _done(msg: str) -> None:
+    _shut()
     st.toast(msg, icon=":material/check_circle:")
     st.rerun()
 
@@ -4145,21 +4174,6 @@ INCIDENT_ACTION = {
     "open": "Reopen",
 }
 
-RULE_PARAMS: dict[str, dict[str, Any]] = {
-    "not_null": {},
-    "unique": {},
-    "unique_combination": {"columns": []},
-    "accepted_values": {"values": []},
-    "range": {"min": None, "max": None},
-    "pattern": {"regex": ""},
-    "max_length": {"max": 50},
-    "not_future": {},
-    "column_comparison": {"left": "", "op": ">=", "right": ""},
-    "referential": {"ref_asset": "", "ref_column": ""},
-    "freshness": {"timestamp_column": "", "max_age_hours": 24},
-    "row_count_change": {"max_change_pct": 50},
-    "custom_sql": {"row_condition": ""},
-}
 TABLE_RULES = {"unique_combination", "freshness", "row_count_change", "custom_sql"}
 
 
@@ -4179,6 +4193,97 @@ def _one_table(m: AppModel, job: str, label: str, key: str, *, force: bool) -> N
             job_status.started(run, label[0].lower() + label[1:])
 
 
+OWN_RULES = {
+    "not_null": "Always filled in",
+    "unique": "Each value appears once",
+    "unique_combination": "Each combination of columns appears once",
+    "accepted_values": "One of a list of values",
+    "range": "Between two values",
+    "pattern": "Written in a certain way (pattern)",
+    "max_length": "No longer than so many characters",
+    "not_future": "Never in the future",
+    "column_comparison": "Two columns compared",
+    "referential": "Exists in another table",
+    "freshness": "Loaded recently enough",
+    "row_count_change": "Row count doesn't jump",
+    "custom_sql": "A condition in SQL",
+}
+
+
+def _rule_settings(m: AppModel, asset: str, rtype: str, key: str) -> tuple[dict[str, Any], str]:
+    """What a rule needs to know, asked in fields (D-229). Returns the settings and what is still missing."""
+    cols = m.table_columns(asset)
+
+    def value(x: str) -> Any:
+        """A number where one was typed; a date or a word stays as it is."""
+        try:
+            return int(x) if x.strip().lstrip("-").isdigit() else float(x)
+        except ValueError:
+            return x.strip() or None
+
+    if rtype == "unique_combination":
+        picked = st.multiselect("Columns", cols, key=f"{key}_columns", select_all=False)
+        return {"columns": picked}, "" if len(picked) > 1 else "at least two columns"
+    if rtype == "accepted_values":
+        typed = st.text_area(
+            "Allowed values",
+            key=f"{key}_values",
+            height=90,
+            placeholder="One on each line",
+            help="One on each line.",
+        )
+        values = list(dict.fromkeys(x.strip() for x in typed.splitlines() if x.strip()))
+        return {"values": values}, "" if values else "the allowed values"
+    if rtype == "range":
+        a, b = st.columns(2)
+        lo = value(a.text_input("Lowest allowed", key=f"{key}_min", placeholder="No limit"))
+        hi = value(b.text_input("Highest allowed", key=f"{key}_max", placeholder="No limit"))
+        got = {k: v for k, v in (("min", lo), ("max", hi)) if v is not None}
+        return got, "" if got else "a lowest or a highest value"
+    if rtype == "pattern":
+        regex = st.text_input(
+            "Pattern (regular expression)", key=f"{key}_regex", placeholder="^[A-Z]{2}[0-9]{4}$"
+        )
+        return {"regex": regex}, "" if regex.strip() else "the pattern"
+    if rtype == "max_length":
+        return {"max": int(st.number_input("Most characters", 1, 10_000, 50, key=f"{key}_len"))}, ""
+    if rtype == "column_comparison":
+        a, b, c = st.columns([2, 1, 2])
+        left = a.selectbox("First column", cols, key=f"{key}_left")
+        op = b.selectbox("Compared how", [">=", ">", "<=", "<", "="], key=f"{key}_op")
+        right = c.selectbox("Second column", cols, index=min(1, len(cols) - 1), key=f"{key}_right")
+        return {"left": left, "op": op, "right": right}, "" if left != right else "two different columns"
+    if rtype == "referential":
+        a, b = st.columns(2)
+        ref = a.selectbox(
+            "Table that must hold it",
+            [x for x in m.assets() if x != asset],
+            index=None,
+            format_func=_short,
+            key=f"{key}_ref",
+        )
+        there = b.selectbox(
+            "Column in that table", m.table_columns(ref) if ref else [], index=None, key=f"{key}_refc_{ref}"
+        )
+        return {"ref_asset": ref, "ref_column": there}, "" if ref and there else "a table and its column"
+    if rtype == "freshness":
+        a, b = st.columns(2)
+        ts = a.selectbox("Column with the load time", cols, index=None, key=f"{key}_ts")
+        hours = int(b.number_input("Hours it may be old", 1, 8760, 24, key=f"{key}_hours"))
+        return {"timestamp_column": ts, "max_age_hours": hours}, "" if ts else "the column with the load time"
+    if rtype == "row_count_change":
+        pct = st.number_input(
+            "Most it may change from one run to the next (%)", 1, 1000, 50, key=f"{key}_pct"
+        )
+        return {"max_change_pct": int(pct)}, ""
+    if rtype == "custom_sql":
+        cond = st.text_input(
+            "Condition every row meets (SQL)", key=f"{key}_sql", placeholder="amount >= discount"
+        )
+        return {"row_condition": cond}, "" if cond.strip() else "the condition"
+    return {}, ""
+
+
 def _write_rule(m: AppModel) -> None:
     if not m.assets():
         return
@@ -4186,30 +4291,16 @@ def _write_rule(m: AppModel) -> None:
         st.caption("Gaia test-runs it on today's data, then it goes to review like any drafted rule.")
         c = st.columns(3)
         asset = c[0].selectbox("Table", m.assets(), format_func=_short, key="wr_t")
-        rtype = c[1].selectbox(
-            "Kind of rule",
-            list(RULE_PARAMS),
-            format_func=lambda v: v.replace("_", " ").capitalize(),
-            key="wr_k",
-        )
+        rtype = c[1].selectbox("Kind of rule", list(OWN_RULES), format_func=OWN_RULES.__getitem__, key="wr_k")
         sev = c[2].selectbox("Severity", FIELD_CHOICES["severity"], format_func=str.capitalize, key="wr_s")
-        cols = m.table_columns(asset) if rtype not in TABLE_RULES else []
+        cols = m.table_columns(asset) if rtype not in {*TABLE_RULES, "column_comparison"} else []
         column = st.selectbox("Column", cols, key="wr_c") if cols else ""
-        params = st.text_area(
-            "Rule settings (JSON)",
-            json.dumps(RULE_PARAMS[rtype]),
-            key=f"wr_p_{rtype}",
-            height=80,
-            help="What the rule checks, like the allowed values or the range.",
-        )
-        desc = st.text_input("What it checks, in words", key="wr_d")
-        try:
-            parsed = json.loads(params or "{}")
-        except ValueError:
-            st.error("Rule settings aren't valid JSON.")
-            parsed = None
-        if st.button("Test and propose", type="primary", disabled=parsed is None, key="wr_go"):
-            out = _guard(m.write_rule, asset, rtype, column or "", parsed or {}, sev, desc)
+        params, missing = _rule_settings(m, asset, rtype, f"wr_{rtype}_{asset}")
+        desc = st.text_input("What it checks, in words (optional)", key="wr_d")
+        if missing:
+            st.caption(f"Still needed: {missing}.")
+        if st.button("Test and propose", type="primary", disabled=bool(missing), key="wr_go"):
+            out = _guard(m.write_rule, asset, rtype, column or "", params, sev, desc)
             if out:
                 if out["errors"]:
                     st.error("; ".join(out["errors"]))
@@ -4323,6 +4414,7 @@ def mapping_workbench() -> None:
             key="map_project",
             width=280,
             label_visibility="collapsed",
+            on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
         )
         ss["map_last"] = pid
         _crumb(names[pid])
@@ -4487,9 +4579,9 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
     )
     if status == "published" and row["operation"] == "remove":
         label = "Done"
-    by = f" · approved by {row['reviewer']} on {_when(row.get('reviewed_at'))}" if row.get("reviewer") else ""
+    by = f" · approved by {row['reviewer']}, {_near(row.get('reviewed_at'))}" if row.get("reviewer") else ""
     if status == "rejected" and row.get("reviewer"):
-        by = f" by {row['reviewer']} on {_when(row.get('reviewed_at'))}"
+        by = f" by {row['reviewer']}, {_near(row.get('reviewed_at'))}"
     st.markdown(f"**{label}**{by}")
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
@@ -4680,6 +4772,7 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
             [d for d in dims if d in cols],
             format_func=lambda c: cols.get(c, c),
             help="Only columns of the table. Gaia leaves out anything Databricks can't build.",
+            select_all=False,
         )
         definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
         note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
@@ -4688,6 +4781,7 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB, again=True)
+        _shut()
         _run().clear()
         st.rerun()
 
@@ -5653,9 +5747,10 @@ def page_config() -> dict[str, Any]:
 
 
 def main() -> None:
-    from gaia.ui.theme import CSS, brand_css, busy_css, command_css, review_css
+    from gaia.ui.theme import CSS, brand_css, busy_css, command_css, font_css, review_css
 
     st.set_page_config(**page_config())
+    st.html(font_css())
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
     with snapshot.drawing():  # D-204; around the start of the app too, so its reads count for this page
@@ -5745,6 +5840,7 @@ def _page(m: AppModel) -> None:
     snapshot.ahead(m.g.store, title, m.actor.name, usual=lambda: first_reads.screen(title, m.installed()))
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
+    _close_popover()
 
 
 def _path(m: AppModel, title: str) -> list[str]:

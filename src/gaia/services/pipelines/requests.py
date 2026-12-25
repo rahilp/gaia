@@ -29,7 +29,14 @@ class ActStats:
 
 
 def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -> None:
-    from gaia.services.pipelines.release import ReleaseError, _approved, deployed, second_promoter
+    from gaia.services.pipelines.release import (
+        ReleaseError,
+        _approved,
+        deployed,
+        dev_failed,
+        no_place,
+        second_promoter,
+    )
 
     if kind not in KINDS:
         raise ValueError(f"unknown action {kind}")
@@ -56,6 +63,10 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         dev = deployed(g, pid).get("dev")
         if dev is None or dev.code_hash != art["code_hash"]:
             raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
+        if dev_failed(art):
+            raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+        if why := no_place(g, pid):
+            raise ReleaseError(why)
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
         if left := undecided(g, pid):
             raise ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")

@@ -17,7 +17,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
 from gaia.domain.review import SELF_PROMOTION, Actor, Approval
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import plain_error, scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
@@ -353,7 +353,8 @@ def deploy_dev(
         out.messages = reconcile(g, spec)
     else:
         out.messages = [
-            f"First dev run {state.lower()}: {scrub_error(err) if err else 'see the pipeline event log'}"
+            f"The run in dev {'was canceled' if state == 'CANCELED' else 'failed'}. "
+            + (plain_error(err) if err else "Databricks gave no reason; its pipeline page has the event log.")
         ]
     _record(
         g,
@@ -463,6 +464,34 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
     return out
 
 
+def no_place(g: Gaia, pid: str, spec: PipelineSpec | None = None) -> str:
+    """Why production has nowhere to put this pipeline's tables, or "". Two pipelines can't share a table, and a
+    pipeline can't replace one Mapping built (D-229). A SQL job writes into the tables that are there."""
+    spec = spec or load_spec(g, pid)
+    if spec.style == "sql_job":
+        return ""
+    home = "Choose another schema in Settings, Modules, Pipelines, Production tables go to."
+    prod = for_env(g, spec, "prod")
+    where = f"{prod.catalog}.{prod.schema_}"
+    if where.lower() == f"{spec.catalog}.{spec.schema_}".lower():
+        return f"Production would write to {where}, where this pipeline's dev tables are. {home}"
+    built = {
+        str(r["target_object"]).lower() for r in g.store.select("gaia_map_artifacts") if r.get("published_at")
+    }
+    taken = sorted(d.name for d in prod.published() if f"{where}.{d.name}".lower() in built)
+    if taken:
+        return (
+            f"Mapping already built {', '.join(taken[:3])}{' and more' if len(taken) > 3 else ''} in {where}, and "
+            f"a pipeline can't replace a table it didn't make. {home}"
+        )
+    return ""
+
+
+def dev_failed(art: dict[str, Any]) -> bool:
+    ran = items.loads(art.get("validation_report_json"), {}).get("first_run") or {}
+    return bool(ran) and ran.get("state") != "COMPLETED"
+
+
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
 def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> bool:
     """Refuse the code's reviewer as its promoter (D-135) unless an admin turned that off for a one-engineer
@@ -499,6 +528,10 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
     dev = deployed(g, pid).get("dev")
     if dev is None or dev.code_hash != art["code_hash"]:
         raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
+    if dev_failed(art):
+        raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+    if why := no_place(g, pid, spec):
+        raise ReleaseError(why)
     same = second_promoter(g, pid, art, actor)
     mode = g.cfg.pipelines.deploy_mode()
     approval = items.audit(

@@ -135,3 +135,16 @@ def test_who_runs_the_pipelines_may_use_the_functions() -> None:
         "GRANT MANAGE ON SCHEMA `c`.`dev` TO `jobs-sp`;",
     ):
         assert want in sql, sql
+
+
+def test_a_blank_dev_schema_is_the_one_the_pipelines_use() -> None:
+    cfg = GaiaConfig.model_validate(
+        {
+            "scope": {"include": ["c.raw.*"]},
+            "state": {"catalog": "ops", "schema": "gaia"},
+            "modules": ["core", "pipelines", "governance"],
+            "governance": {"policy_schema": "ops.policies"},
+            "mapping": {"target_schema": "c.silver"},
+        }
+    )
+    assert "GRANT MANAGE ON SCHEMA `c`.`silver_dev` TO `jobs-sp`;" in governance_section(cfg, "jobs-sp")

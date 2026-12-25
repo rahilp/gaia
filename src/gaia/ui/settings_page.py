@@ -1143,7 +1143,12 @@ def _pipeline_fields(d: Draft) -> None:
     d.put(
         "pipelines",
         dev_schema=pick(
-            "Dev tables go to", "schemas", p.dev_schema, "pl_dev", blank="Same as Mapping's schema", where=a
+            "Dev tables go to",
+            "schemas",
+            p.dev_schema,
+            "pl_dev",
+            blank="Mapping's schema with _dev added",
+            where=a,
         ),
         prod_schema=pick(
             "Production tables go to", "schemas", p.prod_schema, "pl_prod", blank="Not set", where=b
@@ -1717,7 +1722,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     o = m.ownership()
     areas = o["domains"]
     n = len(areas)
-    grid = [1.3, 1.6, 1.6, 1.6, 0.6]
+    grid = [1.3, 1.6, 1.6, 1.6, 0.8]
     with st.container(key="panel_rows_areas"):
         tools = panel_head("areas", f"{n} area{'' if n == 1 else 's'}" if n else "No areas yet")
         if tools.button("Add an area", key="own_add"):
@@ -1910,7 +1915,7 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
                 f"<b>{name}</b> runs {e(now[:1].lower() + now[1:])}, but {e(MODULES[module][0])} is off, so it has nothing to do."
             )
         elif now == want:  # the same times, but it tells other people when it fails
-            text(f"<b>{name}</b> emails other people about failures than Settings, Notifications says.")
+            text(f"<b>{name}</b> emails other people about failures than Settings, Alerts says.")
         else:
             text(f"<b>{name}</b> is set to “{e(now)}” in Databricks and to “{e(want)}” here.")
     meta(
@@ -2135,7 +2140,7 @@ def field_name(section: str, field: str) -> str:
 def _value(section: str, field: str, v: Any) -> str:
     """A setting's value in a few words."""
     if v in (None, "", [], {}):
-        return "None"
+        return "Not set"
     if isinstance(v, bool):
         return "On" if v else "Off"
     if section == "schedules" and isinstance(v, dict):

@@ -627,7 +627,8 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
    is kept aside as it arrived, never merged with another one. **Schedule and cost** shows the schedule, the
    monthly cost alert and the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
    business key, different history rules) needs the business owner first, then an engineer.
-3. **Test in dev**: **Test without writing data** deploys the definition to dev, validates it and estimates the
+3. **Test in dev**: The dev tables go to a schema of their own (Mapping's schema with `_dev` added,
+   unless Settings, Modules names another), so they never touch the tables that Mapping built. **Test without writing data** deploys the definition to dev, validates it and estimates the
    cost. Once the code is approved, **Deploy to dev and run** deploys it, runs it once and reconciles row counts
    with what Mapping checked.
 4. **Release**: what happens depends on how your team releases code. With Git, **Approve and open

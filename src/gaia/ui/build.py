@@ -55,6 +55,7 @@ def none_yet(key: str, head: str, says: str) -> None:
 
 
 def refresh() -> None:
+    ui._shut()
     ui._run().clear()
     st.rerun()
 
@@ -1257,7 +1258,20 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         )
 
 
+NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_def", "nkpi_dims")
+
+
 def _by_hand(m: AppModel) -> None:
+    """Leaving the page drops what is in its fields, so a copy brings it back until the KPI is added (D-229)."""
+    ss = st.session_state
+    for k, v in (ss.get("nkpi_kept") or {}).items():
+        if k not in ss:
+            ss[k] = v
+    _new_kpi(m)
+    ss["nkpi_kept"] = {k: ss[k] for k in NEW_KPI if ss.get(k)}
+
+
+def _new_kpi(m: AppModel) -> None:
     ss = st.session_state
     title("Add a KPI by hand")
     tables = m.kpi_tables()
@@ -1273,48 +1287,72 @@ def _by_hand(m: AppModel) -> None:
 
     desk.show(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
-    asset = st.selectbox("Table", tables, format_func=ui._short, key="nkpi_asset")
+    asset = st.selectbox(
+        "Table",
+        tables,
+        index=None,
+        format_func=ui._short,
+        key="nkpi_asset",
+        placeholder="The table it is calculated from",
+    )
     words = st.text_area(
         "How it is calculated",
         key="nkpi_words",
         height=90,
         placeholder="Total amount divided by number of orders",
     )
-    opened = ss.get("nkpi_open") == asset
+    opened = bool(asset) and ss.get("nkpi_open") == asset
     row = st.container(horizontal=True)
     if need.button(
         "Draft it",
         key="nkpi_draft",
         disabled=desk.going(m, "draft_kpi"),
-        needs=name.strip() and words.strip(),
-        say="Give it a name and say how it is calculated.",
+        needs=bool(name.strip() and asset and words.strip()),
+        say="Give it a name, pick its table and say how it is calculated.",
         on=row,
     ):
         says = "Writing the formula and trying it on the table…"
-        desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, asset, words)))
+        desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words)))
     if not opened:
-        if row.button("Write the formula", key="nkpi_manual", type="tertiary"):
+        if need.button(
+            "Write the formula",
+            key="nkpi_manual",
+            type="tertiary",
+            needs=asset,
+            say="Pick its table first.",
+            on=row,
+        ):
             ss["nkpi_open"] = asset
             st.rerun()
         meta("Gaia writes the formula. The owner approves it.")
         return
     sql = st.text_area("Formula", key="nkpi_sql", height=80, placeholder="SUM(net_amount) / COUNT(*)")
-    cols = m.kpi_columns(asset)
+    cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
-        "Split it by (optional)", list(cols), format_func=lambda x: cols.get(x, x), key="nkpi_dims"
+        "Split it by (optional)",
+        list(cols),
+        format_func=lambda x: cols.get(x, x),
+        key="nkpi_dims",
+        select_all=False,
     )
     definition = st.text_area("What it means", key="nkpi_def", height=80)
     ready = all(x.strip() for x in (name, sql, definition))
     if (
-        st.button("Add KPI", type="primary", key="nkpi_go", width="stretch", disabled=not ready)
+        need.button(
+            "Add KPI",
+            type="primary",
+            key="nkpi_go",
+            width="stretch",
+            needs=ready,
+            say="It needs a name, a formula and what it means.",
+        )
         and ui._guard(m.define_kpi, name, asset, sql, definition, dims) is not None
     ):
         redraw.forget(("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
         ss.pop("nkpi_open", None)
+        ss.pop("nkpi_kept", None)
         ui._run().clear()
         ui._done("Added. It waits for the table's owner.")
-    if not ready:
-        meta("It needs a name, a formula and what it means.")
 
 
 def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:

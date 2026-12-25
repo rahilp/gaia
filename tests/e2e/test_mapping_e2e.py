@@ -17,7 +17,7 @@ from gaia.jobs.quality import job_run
 from gaia.services import items
 from gaia.services.mapping.project import create_project
 from gaia.services.mapping.writer import ArtifactNotWritable, publish_artifact
-from gaia.services.publish import auto_publish_hook
+from gaia.services.publish import _copied, auto_publish_hook
 from gaia.services.review import ReviewService
 
 pytestmark = pytest.mark.spark
@@ -214,6 +214,17 @@ def test_approval_writes_target_flows_meanings_and_target_rules_pass(mg) -> None
     tm = [m for m in current(mg, "gaia_column_meanings") if m["asset_id"] == "gaia_demo.curated.customer"]
     assert len(tm) == 7 and all(m["status"] == "published" for m in tm)
     assert any("mbr_mstr" in e for m in tm for e in json.loads(m["evidence_json"]))
+    # a built table starts with its source columns' comments: Gaia may replace those, not what a person wrote
+    built = AssetRef.parse("gaia_demo.curated.customer")
+    m = next(
+        m
+        for m in current(mg, "gaia_mappings")
+        if m["target_entity"] == "customer" and json.loads(m["source_refs_json"])
+    )
+    asset, _, col = json.loads(m["source_refs_json"])[0].rpartition(".")
+    mg.publisher.set_column_comment(AssetRef.parse(asset), col, "Said about the source")
+    assert _copied(mg, built, m["target_column"], "Said about the source")
+    assert not _copied(mg, built, m["target_column"], "Written by a person")
     # target-model rules are proposed for review, then pass on the written table
     rules = [r for r in current(mg, "gaia_dq_rules") if r["asset_id"].startswith("gaia_demo.curated.")]
     assert {r["rule_type"] for r in rules} >= {"not_null", "unique", "accepted_values"}

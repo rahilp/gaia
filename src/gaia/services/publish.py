@@ -99,6 +99,32 @@ def _is_last(live: str | None, last: str | None) -> bool:
     return text_hash(live) == last or (not live and last == text_hash(""))
 
 
+def _copied(g: Gaia, asset: AssetRef, column: str, live: str) -> bool:
+    """A table Gaia built starts with the comments of the columns it reads: nobody wrote this one here (D-229)."""
+    if "mapping" not in items.installed_modules(g.store):
+        return False
+    from gaia.domain.nested import table_and_column
+    from gaia.services.mapping.project import load_project
+
+    for a in g.store.select("gaia_map_artifacts", {"is_current": True}):
+        if str(a["target_object"]).lower() != asset.asset_id.lower() or a["status"] not in (
+            Status.APPROVED.value,  # being written now
+            Status.PUBLISHED.value,
+        ):
+            continue
+        pid = str(a["project_id"])
+        if load_project(g, pid).model.existing_table:
+            return False
+        for m in g.store.select("gaia_mappings", {"project_id": pid, "is_current": True}):
+            if str(m["target_column"]).lower() != column.lower():
+                continue
+            for ref in items.loads(m["source_refs_json"], []) or []:
+                table, col = table_and_column(str(ref))
+                if (g.publisher.get_column_comment(AssetRef.parse(table), col) or "").strip() == live:
+                    return True
+    return False
+
+
 def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     stats = stats or PublishStats()
     asset = AssetRef.parse(row["asset_id"])
@@ -108,7 +134,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
     if not last_hash and not g.cfg.publish.overwrite_existing_column_comments:
         # First publish: keep a comment someone else wrote (D-142).
         live = (g.publisher.get_column_comment(asset, row["column_name"]) or "").strip() or None
-        if live is not None and live != text:
+        if live is not None and live != text and not _copied(g, asset, str(row["column_name"]), live):
             stats.kept_existing += 1
             if row.get("publish_error") != KEPT_COLUMN_COMMENT:
                 items.set_fields(

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import base64
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 # The redesign's tokens (D-176): design.md holds the same values for sister products
@@ -30,9 +33,7 @@ GRADIENT = f"linear-gradient(90deg, #D81F62 0%, {ORANGE} 100%)"  # only the main
 MONO = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
 E2 = "0 1px 2px rgba(23,20,42,.04), 0 8px 24px -8px rgba(23,20,42,.10)"  # floating panels
 FONT = "Poppins"
-FONT_URL = "https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap"
 CODE_FONT = "JetBrains Mono"
-CODE_FONT_URL = "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"
 
 THEME: dict[str, Any] = {
     "base": "light",
@@ -44,9 +45,9 @@ THEME: dict[str, Any] = {
     "borderColor": BORDER,
     "showWidgetBorder": True,
     "baseRadius": "8px",
-    "font": f"{FONT}:{FONT_URL}",
-    "headingFont": f"{FONT}:{FONT_URL}",
-    "codeFont": f"{CODE_FONT}:{CODE_FONT_URL}",
+    "font": f"{FONT}, sans-serif",
+    "headingFont": f"{FONT}, sans-serif",
+    "codeFont": f"'{CODE_FONT}', monospace",
     "baseFontSize": 14,
     "metricValueFontSize": "1.86rem",
 }
@@ -87,6 +88,22 @@ def config_toml() -> str:
         "",
     ]  # nothing goes to Streamlit's own servers (D-227)
     return "\n".join(lines)
+
+
+@cache
+def font_css() -> str:
+    """The fonts, from Gaia's own files: a customer's network may not reach a font service, and nobody's browser
+    has to tell one that they use Gaia (D-229). The browser keeps this block, so it is sent once."""
+    rules = []
+    for f in sorted((Path(__file__).parent / "fonts").glob("*.woff2")):
+        name, weight = f.stem.rsplit("-", 1)
+        family = {"poppins": FONT, "jetbrains-mono": CODE_FONT}[name]
+        data = base64.b64encode(f.read_bytes()).decode()
+        rules.append(
+            f"@font-face {{ font-family: '{family}'; font-weight: {weight}; font-style: normal; "
+            f"font-display: swap; src: url(data:font/woff2;base64,{data}) format('woff2'); }}"
+        )
+    return "<style>" + "".join(rules) + "</style>"
 
 
 CSS = f"""
