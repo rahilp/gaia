@@ -263,3 +263,33 @@ def test_each_module_is_named_in_what_the_page_says() -> None:
         "Pipelines turns on by itself when Mapping is ready."
     )
     assert _module_said("semantics", "uninstall", "run-2") == "KPIs is being turned off."
+
+
+def test_half_finished_mappings_are_not_offered_for_approval(g: Any, monkeypatch: Any) -> None:
+    """D-240: the first system's drafts look like a whole table while the second system's are still being written."""
+    from types import SimpleNamespace
+
+    from gaia.ui import workbench
+
+    said: list[str] = []
+    drawn: list[str] = []
+    state = {"busy": True, "status": "proposed"}
+    monkeypatch.setattr(workbench.st, "info", lambda text, icon: said.append(text))
+    monkeypatch.setattr(workbench.job_status, "state", lambda *_: SimpleNamespace(busy=state["busy"]))
+    monkeypatch.setattr(workbench.job_status, "watch", lambda *_: None)
+    monkeypatch.setattr(workbench.ui, "_waiting_rows", lambda *_: ([], None))
+    monkeypatch.setattr(workbench.ui, "_undo_strip", lambda *_: None)
+    monkeypatch.setattr(workbench.ui, "_sure_banner", lambda *_, **__: None)
+    monkeypatch.setattr(workbench, "_target", lambda *_: drawn.append("table"))
+    m: Any = SimpleNamespace(
+        mapping_workbench=lambda _: {"mappings": [{"status": state["status"]}], "joins": []},
+        project=lambda _: {"sources_json": "[]"},
+    )
+    workbench.mapping_review(m, "p", "k")
+    assert "still working out" in said[0] and not drawn
+    state["status"] = "approved"  # proposing again leaves what was approved in sight
+    workbench.mapping_review(m, "p", "k")
+    assert drawn == ["table"]
+    state.update(busy=False, status="proposed")
+    workbench.mapping_review(m, "p", "k")
+    assert len(said) == 2 and drawn == ["table", "table"]

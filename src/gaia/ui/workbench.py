@@ -15,7 +15,7 @@ from gaia.domain.keys import columns_of
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import asks_if_personal
-from gaia.ui import asks, desk, need, questions
+from gaia.ui import asks, desk, job_status, need, questions
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -527,6 +527,17 @@ def _table_name(asset: Any) -> str:
 def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     """One project's joins, drawn with what they do to the rows, and its target table (D-176)."""
     w = m.mapping_workbench(pid)
+    if job_status.state(m, "gaia-map-propose", {"project": pid}).busy:
+        # one system's columns are drafted before the next one's, and their keys last: approved now, half a table
+        # looks whole and its keys keep a form that the finished draft changes (D-240)
+        job_status.watch(m, {"gaia-map-propose": {"project": pid}})
+        st.info(
+            "Gaia is still working out these mappings. They show up here together when they're ready. "
+            "You can leave this page.",
+            icon=":material/hourglass_top:",
+        )
+        if not any(x["status"] in ("approved", "published") for x in w["mappings"]):
+            return
     sources = set(_loads(m.project(pid).get("sources_json")))
     rows, in_focus = ui._waiting_rows(m, ["mapping", "map_join", *OTHER_MAPPING], key)
     mine = [

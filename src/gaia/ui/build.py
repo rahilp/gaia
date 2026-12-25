@@ -268,6 +268,18 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             if opts
             else "Gaia hasn't found any tables yet. Run Meanings, Find and describe first."
         )
+        if (found := m.matches_of(sources)) is not None and found[1] in opts:
+            what, table_ = found
+            text(
+                f"Match records already knows which <b>{e(what)}</b> in these tables are the same. "
+                "Without it, one that is in two tables gets two rows."
+            )
+            st.button(
+                "Use the matches",
+                key="np_matched",
+                icon=":material/join_inner:",
+                on_click=lambda: ss.update(np_sources=[*sources, table_]),
+            )
         lists = [x for a in sources for x in m.lists_in(a)]
         if ss.get("np_list") and ss["np_list"] not in lists:
             lists.append(ss["np_list"])

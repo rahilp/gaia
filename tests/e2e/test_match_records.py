@@ -711,6 +711,10 @@ def test_one_table_is_built_on_the_match_id(g):
 
     _, _, target = _published(g)
     lists = [WERK, ERP]
+    # Mapping offers the matches to whoever picks the lists by hand (D-240)
+    m = AppModel(g, ADMIN)
+    assert m.matches_of(lists) == ("Parts", target)
+    assert m.matches_of([WERK, SITES]) is None and m.matches_of([*lists, target]) is None
     model = """target: part
 description: One row per part.
 columns:
