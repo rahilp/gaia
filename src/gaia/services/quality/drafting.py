@@ -4,6 +4,7 @@ then proposals in ``gaia_dq_rules`` for review."""
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -237,9 +238,16 @@ def propose(
         known.setdefault(_told(spec_from_row(r), names), r)
     tables, sens = _table_names(g, drafts), Sensitivity(g)
     rv = g.cfg.review
+    there = items.get_current_many(
+        g.store, "dq_rule", [rule_id_for(asset.asset_id, d.rule.id) for d in drafts]
+    )
+    ready: dict[str, tuple[dict[str, Any] | None, dict[str, Any], Draft, bool]] = {}
     for d in drafts:
         rid = rule_id_for(asset.asset_id, d.rule.id)
-        cur = items.get_current(g.store, "dq_rule", rid)
+        if rid in ready:  # the same rule was drafted twice: the first one stays
+            stats.unchanged += 1
+            continue
+        cur = there.get(rid)
         twin = known.get(signature(d.rule)) or known.get(_told(d.rule, names))
         if d.origin in ("ai", "baseline") and twin is not None and twin["rule_id"] != rid:
             stats.unchanged += twin["status"] in REPLACEABLE
@@ -314,12 +322,23 @@ def propose(
             "published_hash": None,
             "publish_error": None,
         }
-        if not _saved(g, cur, row, d, proposed_by, actor_type, stats):
-            continue
-        if doubtful:
-            stats.flagged_high_fail += 1
-        stats.proposed += 1
-        written.append(row)
+        ready[rid] = (cur, row, d, doubtful)
+    for origin in dict.fromkeys(d.origin for _, _, d, _ in ready.values()):
+        some = [x for x in ready.values() if x[2].origin == origin]
+        saved = items.add_versions(
+            g.store,
+            "dq_rule",
+            [(cur, row) for cur, row, _, _ in some],
+            actor=proposed_by,
+            actor_type=actor_type,
+            action=f"propose:{origin}",
+        )
+        for (_, row, d, doubtful), ok in zip(some, saved, strict=True):
+            if not ok and not _on_top(g, row, d, proposed_by, actor_type, stats):
+                continue
+            stats.flagged_high_fail += doubtful
+            stats.proposed += 1
+            written.append(row)
     return written
 
 
@@ -332,17 +351,10 @@ def _stands(cur: dict[str, Any], rule: RuleSpec) -> str | None:
     return "unchanged" if same and cur["status"] in REPLACEABLE else None
 
 
-def _saved(
-    g: Gaia,
-    cur: dict[str, Any] | None,
-    row: dict[str, Any],
-    d: Draft,
-    by: str,
-    actor_type: ActorType,
-    stats: DraftStats,
+def _on_top(
+    g: Gaia, row: dict[str, Any], d: Draft, by: str, actor_type: ActorType, stats: DraftStats
 ) -> bool:
-    """Save a draft as the next version of its rule. False when another job saved that rule in the same
-    moment and this draft adds nothing to it (D-242).
+    """Another job saved this rule in the same moment (D-242). False when this draft adds nothing to it.
 
     The job that builds a mapping's table proposes the rules of the target model, and the drafting job
     starts on the new table as soon as it is described: both found no ``not_null_store_id`` and both saved
@@ -350,21 +362,20 @@ def _saved(
     the same check, or one that is decided, stays as it is, and a different check that still waits gets this
     one on top."""
     rid = str(row["rule_id"])
-    for last in (False, True):
+    cur = items.get_current(g.store, "dq_rule", rid)
+    # no current version: the other job is between two versions, and the next run looks again
+    stands = _stands(cur, d.rule) if cur is not None else "unchanged"
+    if stands is None:
         try:
             items.add_version(
                 g.store, "dq_rule", cur, row, actor=by, actor_type=actor_type, action=f"propose:{d.origin}"
             )
             return True
         except items.ChangedMeanwhile:
-            cur = items.get_current(g.store, "dq_rule", rid)
-            # no current version: the other job is between two versions, and the next run looks again
-            stands = _stands(cur, d.rule) if cur is not None else "unchanged"
-            if stands or last:
-                log.info("%s was saved by another job in the same moment; this draft is left out", rid)
-                stats.kept_decided += stands == "decided"
-                stats.unchanged += stands != "decided"
-                return False
+            stands = "unchanged"
+    log.info("%s was saved by another job in the same moment; this draft is left out", rid)
+    stats.kept_decided += stands == "decided"
+    stats.unchanged += stands != "decided"
     return False
 
 
@@ -393,11 +404,22 @@ def _num(v: Any) -> float | None:
         return None
 
 
+ONE_VALUE = "every row has the same value today, which doesn't say that another one is wrong"
+_ALWAYS = re.compile(r"\s*`?(\w+)`?\s*=\s*(?:'[^']*'|[-+]?[\d.]+)\s*")
+
+
 def todays_extremes(
     rule: DraftedRule, profile: TableProfile | None, meanings: dict[str, dict[str, Any]]
 ) -> str | None:
     """Drops from the model's rule a bound that only repeats today's smallest or largest value: tomorrow's
     first new store or longer name would break it. Returns why the whole rule goes, when nothing is left."""
+    if (
+        rule.type == "custom_sql"
+        and profile
+        and (m := _ALWAYS.fullmatch(str(rule.params.get("row_condition"))))
+    ):
+        only = profile.column(m.group(1))
+        return ONE_VALUE if only is not None and only.distinct_count == 1 else None
     p = profile.column(rule.column) if profile and rule.column else None
     if p is None:
         return None
@@ -406,6 +428,15 @@ def todays_extremes(
         return "nothing in the evidence gives a longest length"
     if rule.type == "accepted_values" and kind in MEASURES:
         return "a number people measure has no list of allowed values"
+    if rule.type == "accepted_values":
+        listed = {str(v) for v in rule.params.get("values") or []}
+        if len(listed) == 1 and p.distinct_count == 1:
+            return ONE_VALUE
+        seen = [v for v in p.top_values if v.value is not None]
+        if p.distinct_count > len(seen) and len(listed) <= p.distinct_count:
+            # the model is shown the most frequent values: the rest of such a list is made up (D-248)
+            return f"Gaia showed the model {len(seen)} of {p.distinct_count:,} values, so its list is a guess"
+        return None
     if rule.type != "range":
         return None
     gone = []
@@ -422,6 +453,57 @@ def todays_extremes(
         return "its bounds only repeat the smallest and largest value today"
     rule.params = left
     rule.id = default_rule_slug(rule)
+    return None
+
+
+@dataclass
+class Keys:
+    """What Gaia worked out about the keys around one table; nothing a person turned down."""
+
+    own: list[str]  # this table's primary key
+    links: dict[str, tuple[str, str]]  # its column -> (table, column) it points to
+    of: dict[str, list[str]]  # table -> its primary key
+
+
+def _keys(g: Gaia, asset_id: str) -> Keys:
+    from gaia.domain.keys import columns_of
+    from gaia.services import table_keys as tk
+
+    out = Keys([], {}, {})
+    if not tk.installed(g):
+        return out
+    gone = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
+    for r in g.store.select(tk.TABLE, {"is_current": True}):
+        if r["status"] in gone or r.get("rationale"):  # the data speaks against it
+            continue
+        mine, cols = str(r["asset_id"]).lower(), [c.lower() for c in columns_of(r)]
+        if r["kind"] == tk.PRIMARY:
+            out.of[mine] = cols
+            if mine == asset_id.lower():
+                out.own = cols
+        elif mine == asset_id.lower() and len(cols) == 1:
+            there = items.loads(r.get("ref_columns_json"), []) or []
+            if len(there) == 1:
+                out.links[cols[0]] = (str(r["ref_asset"]), str(there[0]))
+    return out
+
+
+def points_elsewhere(rule: DraftedRule, keys: Keys) -> str | None:
+    """A model takes any table that has the same column for the one it points to: an incident's truck "in Trips"
+    and not in Trucks, or every driver "in Trips" (D-248). Gaia has counted the links, so the rule is about the
+    table it found. Returns why the rule goes, when it isn't about a link at all."""
+    if rule.type != "referential" or not rule.column:
+        return None
+    col = rule.column.lower()
+    if link := keys.links.get(col):
+        rule.params = {**rule.params, "ref_asset": link[0], "ref_column": link[1]}
+        rule.id = default_rule_slug(rule)
+        return None
+    there = keys.of.get(str(rule.params.get("ref_asset") or "").lower())
+    if there and there != [str(rule.params.get("ref_column") or "").lower()]:
+        if keys.own == [col]:
+            return "it is this table's own key, and the other table points here"
+        return "it doesn't point at the other table's key"
     return None
 
 
@@ -451,6 +533,7 @@ def draft_table(
     )
     stats.tables += 1
     take_back(g, asset, schema, profile, meanings, stats)
+    keys = _keys(g, asset.asset_id)
     ai: list[Draft] = []
     by_call: dict[int, Any] = {}  # a draft's id() -> the model call that wrote it (D-132)
     packet = build_packet(g, asset, schemas)
@@ -473,7 +556,7 @@ def draft_table(
                     stats.invalid += 1
                     stats.errors.append(f"{asset.asset_id}: dropped AI rule {r.id}: {err}")
                     continue
-                if why := todays_extremes(r, profile, meanings):
+                if why := todays_extremes(r, profile, meanings) or points_elsewhere(r, keys):
                     stats.dropped += 1
                     log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
                     continue

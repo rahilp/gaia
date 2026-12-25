@@ -20,7 +20,9 @@ from gaia.llm.backends.base import ChatResult, estimate_tokens
 log = logging.getLogger(__name__)
 
 RETRY_STATUS = ("429", "503", "504", "REQUEST_LIMIT_EXCEEDED", "TEMPORARILY_UNAVAILABLE")
-EMBED_BATCH = 64
+# Databricks refuses a larger request outright on a small workspace (16 to 32 texts, whatever the wait), and takes
+# small ones one after another (D-251).
+EMBED_BATCH = 8
 
 
 # Embeddings only help rank: every caller carries on without them, so a job doesn't wait out the SDK's own five

@@ -5370,9 +5370,7 @@ class AppModel:
             "installed": self.g.store.select("gaia_install"),
             "roles": self.g.store.select("gaia_roles", order_by="role"),
             "saved": settings_svc.saved(self.g.store),
-            "waiting_grants": sorted(
-                {*settings_svc.waiting_for_grants(self.g.store), *self.closed_schemas()}
-            ),
+            "waiting_grants": sorted({*self._still_waiting(), *self.closed_schemas()}),
             "deploy_only": {
                 "Gaia's own catalog": cfg.state.catalog,
                 "Gaia's own schema": cfg.state.schema_,
@@ -5547,11 +5545,11 @@ class AppModel:
                 "title": "Gaia reads the tables and drafts what they mean",
                 "done": bool(must and read),
                 "locked": locked,
-                "detail": "This starts by itself once the first three steps are done, and takes a few minutes."
+                "detail": "This starts by itself once the first three steps are done, and takes about a minute for each table."
                 if not must
                 else f"Gaia can't read {_few(locked)} yet. Someone who manages it in Databricks runs a script first."
                 if locked
-                else "This takes a few minutes. Your first questions show here when it's done.",
+                else "This takes about a minute for each table. Your first questions show here when it's done.",
             },
         ]
 
@@ -5696,12 +5694,19 @@ class AppModel:
         settings_svc.set_waiting(self.g.store, waiting, self.actor.name)
         return preview
 
+    def _still_waiting(self) -> list[str]:
+        """What was marked as closed when it was picked, without what Gaia's jobs have found tables in since."""
+        waiting = settings_svc.waiting_for_grants(self.g.store)
+        if not waiting:
+            return []
+        known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
+        cats = {k.split(".")[0] for k in known}
+        return [w for w in waiting if w not in known and w not in cats]
+
     def check_scope_grants(self) -> list[str]:
         """A waiting schema passes once Gaia's jobs have discovered a table in it. Returns what still waits."""
         self._admin("check_scope_grants")
-        known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
-        cats = {k.split(".")[0] for k in known}
-        still = [w for w in settings_svc.waiting_for_grants(self.g.store) if w not in known and w not in cats]
+        still = self._still_waiting()
         settings_svc.set_waiting(self.g.store, still, self.actor.name)
         self.g.extras.pop("closed_schemas", None)
         return sorted({*still, *self.closed_schemas()})

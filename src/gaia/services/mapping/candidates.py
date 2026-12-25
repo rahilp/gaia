@@ -258,7 +258,7 @@ def retrieve(
         )
     except Exception as e:  # no embedding endpoint: rank on the other signals (DECISIONS D-045)
         log.warning("embeddings unavailable, ranking candidates without them: %s", e)
-        vecs = [[0.0] for _ in range(len(t_texts) + len(sources))]
+        vecs = []  # not a similarity of 0, which would put every score below what counts as a match (D-251)
     t_vecs, s_vecs = vecs[: len(targets)], vecs[len(targets) :]
     out: dict[str, list[Candidate]] = {}
     for ti, t in enumerate(targets):
@@ -273,8 +273,9 @@ def retrieve(
             m = s.meaning or {}
             bn = s.label
             s_name = tokens(bn)
+            alike = max(0.0, cosine(t_vecs[ti], s_vecs[si])) if vecs else None
             parts: dict[str, float] = {
-                "embedding": max(0.0, cosine(t_vecs[ti], s_vecs[si])),
+                **({"embedding": alike} if alike is not None else {}),
                 # how well the target's name matches, and how much of the source's business name the
                 # target's name and description cover ("the CRM member ID" covers "Member ID")
                 "name": 0.4 * dice(t_name, s_name)
@@ -291,7 +292,8 @@ def retrieve(
             score = sum(w.get(p, 0) * v for p, v in parts.items()) / total_w if total_w else 0.0
             ev = [
                 f"source meaning: {bn} ({stype or 'no meaning yet'})",
-                f"name match {parts['name']:.2f}, description similarity {parts['embedding']:.2f}",
+                f"name match {parts['name']:.2f}"
+                + (f", description similarity {alike:.2f}" if alike is not None else ""),
                 f"type {s.data_type} for target {t.type} (fit {parts['data_type']:.1f})",
             ]
             if ov is not None:

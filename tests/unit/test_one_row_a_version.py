@@ -182,6 +182,82 @@ def test_another_item_and_the_next_version_go_in_as_before(g, s) -> None:
     assert _nothing_to_report(g)
 
 
+# --- many at once (D-246) ------------------------------------------------------------------------------------
+class Counting(NoTx):
+    def __init__(self, inner: Any) -> None:
+        super().__init__(inner)
+        self.writes: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        f = super().__getattr__(name)
+        if name not in ("insert", "insert_if_absent", "insert_absent", "update"):
+            return f
+
+        def counted(table: str, *a: Any, **k: Any) -> Any:
+            self.writes.append(f"{name} {table}")
+            return f(table, *a, **k)
+
+        return counted
+
+
+def _many(store: Any, who: tuple[str, str, str], changes: list[Any]) -> list[bool]:
+    return items.add_versions(
+        store, "dq_rule", changes, actor=who[1], actor_type=ActorType.AI, action=f"propose:{who[0]}"
+    )
+
+
+def _rules(n: int, who: tuple[str, str, str] = AI) -> list[dict[str, Any]]:
+    return [_rule(*who, rule_id=f"{TABLE}:r{i}") for i in range(n)]
+
+
+def test_many_go_in_with_three_writes_and_the_log_of_one_at_a_time(g) -> None:
+    s = Counting(g.store)
+    assert _many(s, AI, [(None, r) for r in _rules(40)]) == [True] * 40
+    assert s.writes == ["insert gaia_audit_log", "insert_absent gaia_dq_rules", "insert gaia_audit_log"]
+    log = g.store.select("gaia_audit_log", {"entity_type": "dq_rule"})
+    assert sorted(r["outcome"] for r in log) == ["attempt"] * 40 + ["done"] * 40
+    named = {items.loads(r["after_json"], {}).get("attempt") for r in log if r["outcome"] == "done"}
+    assert named == {r["event_id"] for r in log if r["outcome"] == "attempt"}
+    assert _nothing_to_report(g)
+
+
+def test_one_that_someone_changed_meanwhile_keeps_theirs_and_the_rest_go_in(g, s) -> None:
+    first = _rules(3, MODEL)
+    _many(s, MODEL, [(None, r) for r in first])
+    theirs = _rules(3, AI)[1]
+    assert _many(s, AI, [(dict(first[1]), theirs)]) == [True]
+    mine = _rules(3, ("import", "user:eng@x", "ours"))
+    saved = _many(
+        s, ("import", "user:eng@x", "ours"), [(dict(f), m) for f, m in zip(first, mine, strict=True)]
+    )
+    assert saved == [True, False, True]
+    now = items.get_current_many(g.store, "dq_rule", [f"{TABLE}:r{i}" for i in range(3)])
+    assert [(r["version"], r["origin"]) for _, r in sorted(now.items())] == [
+        (2, "import"),
+        (2, "ai"),
+        (2, "import"),
+    ]
+    assert _nothing_to_report(g)
+
+
+def test_a_batch_that_failed_puts_every_version_back(g, monkeypatch) -> None:
+    s = NoTx(g.store)
+    first = _rules(3, MODEL)
+    _many(s, MODEL, [(None, r) for r in first])
+    monkeypatch.setattr(g.store, "insert_absent", _stopped)
+    with pytest.raises(RuntimeError, match="the warehouse stopped"):
+        _many(s, AI, [(dict(f), n) for f, n in zip(first, _rules(3), strict=True)])
+    now = items.get_current_many(g.store, "dq_rule", [f"{TABLE}:r{i}" for i in range(3)])
+    assert [(r["version"], r["origin"]) for r in now.values()] == [(1, "target_model")] * 3
+    failed = g.store.select("gaia_audit_log", {"entity_type": "dq_rule", "outcome": "failed"})
+    assert len(failed) == 3
+
+
+def test_the_same_item_twice_in_a_batch_is_refused(g) -> None:
+    with pytest.raises(ValueError, match="twice"):
+        _many(NoTx(g.store), AI, [(None, _rule(*AI)), (None, _rule(*AI))])
+
+
 # --- the two jobs --------------------------------------------------------------------------------------------
 ASSET = AssetRef.parse(TABLE)
 SCHEMA = TableSchema(asset=ASSET, columns=[ColumnSchema(name="store_id", data_type="string")])
@@ -216,15 +292,7 @@ def at_once(g, monkeypatch) -> Any:
         },
     )
     _propose(g, _draft("target_model", MODEL[2]), MODEL[1])
-    real, looked = items.get_current, set()
-
-    def too_early(store: Any, item_type: str, item_id: str) -> Any:
-        if item_id in looked:
-            return real(store, item_type, item_id)
-        looked.add(item_id)
-        return None
-
-    monkeypatch.setattr(items, "get_current", too_early)
+    monkeypatch.setattr(items, "get_current_many", lambda *_: {})
     return g
 
 

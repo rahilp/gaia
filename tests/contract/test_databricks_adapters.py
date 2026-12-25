@@ -309,14 +309,16 @@ def test_llm_backend_chat_retries_rate_limit_and_reads_usage() -> None:
 
 
 def test_llm_backend_embeddings_batched_in_order() -> None:
-    texts = [f"t{i}" for i in range(70)]
+    texts = [f"t{i}" for i in range(18)]
 
     def answer(n: int, offset: int) -> dict[str, Any]:
         return {"data": [{"index": i, "embedding": [float(offset + i)]} for i in reversed(range(n))]}
 
-    api = FakeApi([answer(64, 0), answer(6, 64)])
+    api = FakeApi(
+        [answer(8, 0), answer(8, 8), answer(2, 16)]
+    )  # small requests: a bigger one is refused (D-251)
     vecs = DatabricksBackend(SimpleNamespace(api_client=api), "c", "e").embed(texts)
-    assert [v[0] for v in vecs] == [float(i) for i in range(70)]
+    assert [v[0] for v in vecs] == [float(i) for i in range(18)]
 
 
 def test_llm_backend_needs_endpoints() -> None:

@@ -19,6 +19,7 @@ from gaia.domain.unfamiliar import (
     reads_as_harmless,
     unchecked_name,
     unchecked_reason,
+    unclear_name,
 )
 from gaia.services import discovery, items
 from gaia.services.masking import Sensitivity, mask_value, remask_all_profiles, remask_profile_column
@@ -320,3 +321,34 @@ def test_cannot_tell_is_not_the_same_as_personal() -> None:
     assert Verdict(True, ("unchecked:name",)).unchecked
     assert not Verdict(True, ("unchecked:name", "tag:pii")).unchecked
     assert not Verdict(False).unchecked
+
+
+# --- names people do read (D-247) --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "name",
+    ["dispatch_date", "downtime_hours", "average_mpg", "psi_max", "o_orderdate", "c_address", "totalprice", "acctbal",
+     "BRANCH_LUNCH", "wrench_size", "minutes_of_ice"],
+)  # fmt: skip
+def test_a_name_people_can_read_is_not_asked_about(name: str) -> None:
+    assert not unclear_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["mdeoff", "hlthg", "c_x", "lnum", "custacctno", "qlactlm", "x", "v_zqx", "lwe_rate"]
+)
+def test_an_abbreviation_still_is(name: str) -> None:
+    assert unclear_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["trailer_id", "weight_lbs", "pump_type", "crop_season", "continent", "tank_gallons"]
+)
+def test_a_thing_and_its_unit_are_not_personal(name: str) -> None:
+    assert reads_as_harmless(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["trailer_driver", "custname", "cell", "ownerdob", "huesped_id", "apellidos"]
+)
+def test_who_and_unknown_words_are_still_asked_about(name: str) -> None:
+    assert not reads_as_harmless(name)
