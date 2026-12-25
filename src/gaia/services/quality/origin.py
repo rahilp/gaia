@@ -276,8 +276,10 @@ def save(
     sens: Sensitivity,
     why: str,
     leftover: list[dict[str, Any]],
+    left: int | None = None,
 ) -> None:
-    """The origin of one failing rule, replacing the last one."""
+    """The origin of one failing rule, replacing the last one. ``left``: rows that still fail in the corrected
+    copy, when the table has corrections."""
     try:
         t = trace(g, asset, schema, res.spec)
     except Exception as e:
@@ -305,6 +307,7 @@ def save(
         "source_system": _source_system(g, at),
         "leftover": leftover,
         "asked": False,
+        **({"left": left} if left is not None else {}),
     }
     g.store.delete(TABLE, {"rule_id": res.rule_id})
     g.store.insert(

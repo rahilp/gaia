@@ -838,6 +838,8 @@ def review_css() -> str:
   [class*="st-key-more_"] {{ padding: 8px 12px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-pad_small_"] {{ padding: 12px; }}
   .st-key-scroll_tables {{ max-height: 640px; overflow-y: auto; }}
+  /* above the open table instead of beside it: a short list, so the table it opens is in sight */
+  @container page (max-width: 900px) {{ .st-key-scroll_tables {{ max-height: 236px; }} }}
   .score {{ font-size: 13px; color: {MUTED}; font-variant-numeric: tabular-nums; flex: none; }}
   .score.bad {{ color: {BAD}; font-weight: 600; }}
   /* the audit log */

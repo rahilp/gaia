@@ -12,6 +12,7 @@ the checked statement, not the text that was given.
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,12 +77,20 @@ def is_row_rule(rule: RuleSpec) -> bool:
     return rule.type in ROW_TYPES
 
 
+def no_column(schema: TableSchema, name: str, what: str = "column") -> RuleCompileError:
+    """Names the column that isn't there, without quotes: quoted text counts as a data value and is hidden (D-121)."""
+    names = {c.name.lower(): c.name for c in schema.columns}
+    near = difflib.get_close_matches(name.lower(), list(names), n=1, cutoff=0.75)
+    said = f"The table {schema.asset.table} has no {what} {name}."
+    return RuleCompileError(said + (f" Did you mean {names[near[0]]}?" if near else ""))
+
+
 def _col(schema: TableSchema, name: str | None, what: str = "column") -> tuple[str, str]:
     if not name:
         raise RuleCompileError(f"{what} is required")
     c = schema.column(name)
     if c is None:
-        raise RuleCompileError(f"unknown {what} {name!r} on {schema.asset.asset_id}")
+        raise no_column(schema, name)
     return _q(c.name), c.data_type.lower()
 
 
@@ -128,7 +137,7 @@ def _check_custom(schema: TableSchema, sql: str) -> exp.Expr:
     names = {c.name.lower() for c in schema.columns}
     for c in tree.find_all(exp.Column):
         if c.name.lower() not in names:
-            raise RuleCompileError(f"custom SQL references unknown column {c.name!r}")
+            raise no_column(schema, c.name)
     if clash := sqlsafe.same_named_column(tree, names):
         raise RuleCompileError(f"custom row SQL: {clash}")
     return tree

@@ -589,6 +589,61 @@ def _own_rule(m: AppModel) -> None:
                 ui._open_item("dq_rule", made)
 
 
+RULES_PAGE = 10
+RULE_STATES = {
+    "Approved": ("approved", "published"),
+    "Rejected": ("rejected",),
+    "Retired": ("retired",),
+}
+
+
+def decided_rules(m: AppModel) -> None:
+    """Every rule someone decided, to find and open again: the review list only has what still waits."""
+    rows = m.decided_rules()
+    if not rows:
+        return
+    count = {k: sum(1 for r in rows if r["status"] in v) for k, v in RULE_STATES.items()}
+    kinds = [k for k in RULE_STATES if count[k]]
+    said = ", ".join(f"{count[k]:,} {k.lower()}" for k in kinds)
+    with st.expander(f"Rules already decided ({said})", key="decided_rules", on_change="rerun") as box:
+        if not box.open:
+            return
+        meta("Open a rule to read it, change it, retire it, or bring it back for a new decision.")
+        ui._keep("dr_kind", "dr_find")
+        a, b = st.columns([1, 2])
+        kind = a.selectbox("Show", kinds, format_func=lambda k: f"{k} ({count[k]:,})", key="dr_kind")
+        q = b.text_input("Find a rule", key="dr_find", placeholder="A table, a column or a word of the rule")
+        names = m.table_names()
+        words = (q or "").lower().split()
+
+        def about(r: dict[str, Any]) -> str:
+            return f"{rule_words.said(r)} {r['asset_id']} {names.get(str(r['asset_id']), '')} {r.get('column_name')}".lower()
+
+        found = [
+            r for r in rows if r["status"] in RULE_STATES[str(kind)] and all(w in about(r) for w in words)
+        ]
+        if not found:
+            meta("No rule matches. Try fewer words, or another choice under Show.")
+            return
+        start, end = _page_foot("dr", len(found), RULES_PAGE)
+        for r in found[start:end]:
+            with st.container(
+                key=f"prow_job_dr_{r['rule_id']}", horizontal=True, vertical_alignment="center"
+            ):
+                state = f" {chip('Can’t run', 'lo')}" if r["cant_run"] else ""
+                by = f" · {e(str(r['reviewer']))}" if r.get("reviewer") else ""
+                st.markdown(
+                    f"{e(rule_words.said(r))}{state}<div class='gaia-meta'>{mono(ui._short(r['asset_id']))}{by}"
+                    f" {e(ui._near(r.get('reviewed_at')))}</div>",
+                    unsafe_allow_html=True,
+                    width="stretch",
+                )
+                if st.button("Open", key=f"dr_open_{r['rule_id']}"):
+                    ui._open_item("dq_rule", str(r["rule_id"]), back=("Quality", "Back to the rules"))
+        if len(found) > RULES_PAGE:
+            _draw_foot("dr", len(found), RULES_PAGE)
+
+
 def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
     q, names, scores = m.quality(), m.table_names(), m.table_scores()
     rules = [r for r in q["results"] if not str(r["rule_id"]).startswith("stat:")]
@@ -638,6 +693,13 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                 "Run approved rules",
                 primary=True,
             )
+        if live:
+            st.button(
+                "See the approved rules",
+                key="run_see_rules",
+                type="tertiary",
+                on_click=lambda: st.session_state.update(wizard_quality=1, decided_rules=True),
+            )
         ui._goal_tables_job(m, goal, "gaia-dq-run", "Check")
         if m.can_run_jobs() and m.assets():
             with ui._more():
@@ -656,6 +718,7 @@ def quality_fix(m: AppModel) -> None:
     q = m.quality()
     names = m.table_names()
     todo = [i for i in q["incidents"] if i["status"] in ("open", "acknowledged")]
+    _just_corrected(m)
     for inc in todo[:10]:
         _problem(m, inc, names)
     if len(todo) > 10:
@@ -686,6 +749,43 @@ def quality_fix(m: AppModel) -> None:
     if q["trend"]:
         with st.expander("Quality score over time"):
             ui._trend(q["trend"])
+
+
+def _just_corrected(m: AppModel) -> None:
+    """What came of the correction someone approved on its own page, at the top, where this page opens."""
+    if not (cid := st.session_state.get("fix_first")):
+        return
+    try:
+        c = m.review.get("dq_correction", str(cid))
+    except KeyError:
+        c = {}
+    if c.get("status") not in ("approved", "published"):
+        st.session_state.pop("fix_first", None)
+        return
+    left = int(c.get("after_failed") or 0)
+    now = (
+        f"It isn't in the corrected table yet: {e(plain_error(str(c['publish_error'])))}"
+        if c.get("publish_error")
+        else "It is in the corrected table."
+        if c["status"] == "published"
+        else "Gaia is updating the corrected table now."
+    )
+    rest = (
+        f"{left:,} row{' still fails' if left == 1 else 's still fail'} the rule, which is the first one in the list "
+        "of failing rules below."
+        if left
+        else "The rule has no failing rows left."
+    )
+    with st.container(key="okstrip_corrected", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            f"<b>Approved: {e(str(c['title']))}.</b> {now} {rest}", unsafe_allow_html=True, width="stretch"
+        )
+        st.button(
+            "Close",
+            key="fix_first_close",
+            type="tertiary",
+            on_click=lambda: st.session_state.pop("fix_first", None),
+        )
 
 
 METRIC = {
@@ -794,7 +894,7 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 else "Approve rules and run the checks. What fails shows here.",
             )
             return set()
-        panel_head("failing", f"{n} rule{' is' if n == 1 else 's are'} failing")
+        head = st.empty()
         with st.container(key="foot_failing"):
             text(
                 "Rows in your tables break these rules. When the data shows what a value should be, Gaia drafts a "
@@ -815,6 +915,29 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
             data = m.dq_corrections([str(r["rule_id"]) for r in rows[:100]])
         except Exception:  # before the update that adds corrections has run
             data = {}
+        # rows an approved correction already puts right aren't left to fix
+        left = {k: int(c["left"]) for k, c in data.items() if c.get("left") is not None}
+        done = sum(1 for x in left.values() if not x)
+        with head.container():
+            still = n - done
+            panel_head(
+                "failing",
+                (
+                    f"{still} rule{' is' if still == 1 else 's are'} failing"
+                    if still
+                    else "Nothing is left to fix"
+                )
+                + (f", {done} {'is' if done == 1 else 'are'} corrected" if done else ""),
+            )
+        first = next(
+            (
+                k
+                for k, c in data.items()
+                if any(str(x["correction_id"]) == st.session_state.get("fix_first") for x in c["in_use"])
+            ),
+            None,
+        )
+        rows = sorted(rows, key=lambda r: (str(r["rule_id"]) != first, left.get(str(r["rule_id"]), 1) == 0))
         st.markdown(
             '<div class="failhead"><span>Rule</span><span>Table</span><span>Rows failing</span></div>',
             unsafe_allow_html=True,
@@ -824,10 +947,13 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
             what = rule_words.said(rule) if rule else str(r["rule_id"]).split(":", 1)[-1].replace("_", " ")
             broke = _why_not(r)
             counted = not broke and rule.get("rule_type") not in ("freshness", "row_count_change")
+            fixed = left.get(str(r["rule_id"]))
             how = (
                 "Couldn't run"
                 if broke
-                else f"{int(r['rows_failed'] or 0):,} of {int(r['rows_checked'] or 0):,}"
+                else "None left"
+                if counted and fixed == 0
+                else f"{int(r['rows_failed'] or 0) if fixed is None else fixed:,} of {int(r['rows_checked'] or 0):,}"
                 if counted
                 else "Too old"
                 if rule.get("rule_type") == "freshness"
@@ -855,6 +981,11 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                     "Open the rule to change it, or retire it."
                 )
                 continue
+            if counted and fixed is not None and fixed < int(r["rows_failed"] or 0):
+                meta(
+                    f"{int(r['rows_failed']):,} rows fail in the table as it was loaded. Approved corrections put "
+                    f"{int(r['rows_failed']) - fixed:,} of them right in the corrected copy."
+                )
             if c := data.get(str(r["rule_id"])):
                 _correction(m, str(r["rule_id"]), what, c)
             for f in fixes.get(str(r["rule_id"]), []):
@@ -967,7 +1098,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None
                         ui._run().clear()
                         ui._done("Rejected. Gaia won't draft it again.")
                 if st.button("All details", key=f"cor_open_{cid}", type="tertiary"):
-                    ui._open_item("dq_correction", cid)
+                    ui._open_item("dq_correction", cid, back=("Quality", "Back to Fix what fails"))
         for u in c["in_use"]:
             _used(m, u, str(c["corrected"] or ""))
         # written before someone drafted a correction by hand that settles every row
@@ -1012,8 +1143,8 @@ def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
             return
         with st.popover("Take back"):
             meta("The corrected table shows these values as they were loaded again.")
-            reason = st.text_input("Why?", key=f"cor_off_why_{cid}")
-            if st.button("Take it back", key=f"cor_off_{cid}") and (
+            reason = st.text_input("Why?", key=f"cor_off_why_{cid}", placeholder="Needed to take it back")
+            if need.button("Take it back", key=f"cor_off_{cid}", needs=reason) and (
                 ui._guard(m.retire_item, "dq_correction", cid, reason) is not None
             ):
                 ui._run().clear()
@@ -1032,7 +1163,9 @@ def _corrected_tables(m: AppModel, shown: set[str]) -> None:
         for t in got:
             text(f"{mono(ui._short(t['asset']))} with its corrections is {mono(str(t['target']))}")
             if not t["corrections"]:
-                meta("No corrections are in use, so it shows the table as it was loaded.")
+                meta(
+                    "No corrections are in use. A minute or so after the last one is taken back, it shows the table as it was loaded."
+                )
             for c in t["corrections"]:
                 if str(c["correction_id"]) not in shown:
                     _used(m, c, str(t["target"]))
@@ -1193,7 +1326,11 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
         return
     meta("Your own table doesn't change. Gaia keeps a corrected copy beside it, once this is approved.")
     k = f"own_{rule_id}"
-    kind = st.radio("What should Gaia do?", o["kinds"], format_func=lambda x: OWN[x], key=f"{k}_kind")
+    if len(o["kinds"]) == 1:
+        kind = o["kinds"][0]
+        text(f"<b>{e(OWN[kind])}</b>")
+    else:
+        kind = st.radio("What should Gaia do?", o["kinds"], format_func=lambda x: OWN[x], key=f"{k}_kind")
     params: dict[str, Any] = {}
     if kind == "replace":
         meta(
@@ -1240,7 +1377,9 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
         row = ui._guard(m.propose_correction, rule_id, kind, params)
         if row is not None:
             ui._run().clear()
-            ui._open_item("dq_correction", str(row["correction_id"]))
+            ui._open_item(
+                "dq_correction", str(row["correction_id"]), back=("Quality", "Back to Fix what fails")
+            )
 
 
 @st.dialog("What fails", width="large")
@@ -1268,7 +1407,7 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
     else:
         text("This rule looks at the whole table, so there are no single rows to show.")
     if st.button("Open the rule", key="fail_open"):
-        ui._open_item("dq_rule", rule_id)
+        ui._open_item("dq_rule", rule_id, back=("Quality", "Back to Fix what fails"))
 
 
 def loads(v: Any, empty: Any) -> Any:
