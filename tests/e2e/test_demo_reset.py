@@ -58,6 +58,8 @@ class Workspace:
             return []
         if "information_schema.volumes" in sql:
             return []
+        if "information_schema.schemata" in sql:
+            return [{"schema_name": s} for s in {n.split(".")[1] for n in self.objects}]
         if "information_schema.tables" in sql:
             if "`gaia_demo`" in sql:
                 return [
@@ -470,7 +472,14 @@ def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
         ("gaia_demo.curated.already_there", "gaia_demo.policies.gaia_mask_there_2"),
         ("gaia_demo.crm.mbr_mstr", "gaia_demo.policies.someones_mask"),
         ("gaia_demo.crm.mbr_mstr", "main.policies.gaia_mask_mbr_3"),
+        ("gaia_demo.crm.mbr_mstr", "gaia_demo.governance.gaia_mask_mbr_4"),  # drafted: no such schema yet
     ]
+
+    def execute(sql: str) -> None:
+        if "`governance`" in sql:  # IF EXISTS covers the function, not its schema
+            raise RuntimeError("[SCHEMA_NOT_FOUND] The schema `gaia_demo`.`governance` cannot be found.")
+        ran.append(sql)
+
     g = SimpleNamespace(
         store=SimpleNamespace(
             table_exists=lambda t: True,
@@ -478,7 +487,9 @@ def test_mask_functions_go_with_their_tables_only(demo: Demo) -> None:
                 {"asset_id": a, "params_json": items.dumps({"function": f})} for a, f in rows
             ],
         ),
-        extras={"runner": SimpleNamespace(execute=ran.append)},
+        extras={
+            "runner": SimpleNamespace(execute=execute, query=lambda sql: [{"schema_name": "policies"}]),
+        },
     )
     res = reset.ResetResult()
     reset.drop_functions(g, res, "gaia_demo")  # type: ignore[arg-type]

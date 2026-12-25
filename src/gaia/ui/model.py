@@ -31,7 +31,14 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import Actor
-from gaia.domain.scrub import has_code_literals, no_access, plain_error, redact_code_literals, scrub_error
+from gaia.domain.scrub import (
+    error_of_trace,
+    has_code_literals,
+    no_access,
+    plain_error,
+    redact_code_literals,
+    scrub_error,
+)
 from gaia.domain.sensitivity import Verdict
 from gaia.services import access, access_log, items, job_state, module_setup, snapshot
 from gaia.services import settings as settings_svc
@@ -6078,8 +6085,8 @@ class AppModel:
             if mine and mine[0].get("status") == "failed":
                 error = str(mine[0].get("error") or "").strip()
                 at = error.rfind("DemoRefused: ")
-                detail = error[at + len("DemoRefused: ") :] if at >= 0 else error.splitlines()[-1:]
-                run = {"state": "failed", "detail": detail if isinstance(detail, str) else "".join(detail)}
+                detail = error[at + len("DemoRefused: ") :] if at >= 0 else error_of_trace(error)
+                run = {"state": "failed", "detail": detail}
             run = {**run, "at": asked["event_at"], "by": asked.get("actor")}
         done = {**json.loads(last.get("after_json") or "{}"), "at": last["event_at"]} if last else None
         return {"problems": why, "phrase": reset.PHRASE, "run": run, "last": done}
