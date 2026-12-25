@@ -42,7 +42,16 @@ from gaia.services.mapping.project import source_meanings
 from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.matching import normal, sets
 from gaia.services.matching.check import AGREE_SAMPLE, ENOUGH, NotMatchable, agreement, matcher
-from gaia.services.matching.fromdata import AMOUNTS, MEASURE, Tables, complete, connect, is_list, short
+from gaia.services.matching.fromdata import (
+    AMOUNTS,
+    MEASURE,
+    Tables,
+    complete,
+    connect,
+    events_key,
+    is_list,
+    short,
+)
 from gaia.services.matching.paths import BadPath, dotted, leaves, resolve
 from gaia.services.matching.sql import counting, running
 from gaia.services.ownership import reviewer_for
@@ -594,7 +603,14 @@ def give_way(g: Gaia, row: Row, thing: Row) -> bool:
         return False
     tables = items.loads(thing["tables_json"], [])
     mentions = frozenset(str(t["table"]).lower() for t in tables if not t.get("list", True))
-    left, _ = drop_lined_up(g, sets.plan_of(row), mentions)
+    plan, t = sets.plan_of(row), Tables(g, SchemaCache(g))
+    entries = {str(x["table"]): x for x in tables}
+    sources = []
+    for s in plan.sources:  # a draft from before Gaia told a list from the rows about its things
+        same = {c for f in plan.fields if f.kind == "id" for c in f.columns.get(s.asset, [])}
+        ids = events_key(t, entries.get(s.asset, {"table": s.asset}), s.key, same)
+        sources.append(s.model_copy(update={"key": ids}) if ids else s)
+    left, _ = drop_lined_up(g, plan.model_copy(update={"sources": sources}), mentions)
     if len(left.sources) > 1:
         return False
     _take_back(g, row, thing)
@@ -935,7 +951,8 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
         if old and old.get("set_id"):
             if new:
                 row["reason"] = (
-                    f"{', '.join(sorted(new))} may list them too. To include it, change the rules and add the table."
+                    f"{', '.join(sorted(new))} may list them too. To include {'it' if len(new) == 1 else 'them'}, "
+                    f"change the rules and add the table{'' if len(new) == 1 else 's'}."
                 )
         elif not old or new or force or old["outcome"] in (LATER, FAILED):
             row["outcome"], row["reason"] = LATER, ""

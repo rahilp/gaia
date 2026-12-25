@@ -769,6 +769,41 @@ def test_what_differs_each_time_says_nothing_about_the_thing(g, monkeypatch):
     assert again != old and again in {str(s["row"]["set_id"]) for s in AppModel(g, ADMIN).matches()["sets"]}
 
 
+def test_a_draft_that_compares_sales_goes_away(g, monkeypatch):
+    """Two systems' sales of the same products aren't two lists of products: their products have the same IDs."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft, fromdata, run, sets
+
+    monkeypatch.setattr(draft, "discover", lambda *a, **k: None)
+    monkeypatch.setattr(fromdata.Tables, "ratio", lambda self, aid, c: 0.1 if c == "trailer_id" else 1.0)
+    both = {TRIPS: "trip_id", TRAILERS: "home"}
+    plan = MatchPlan(
+        sources=[
+            MatchSource(asset=a, system=a.split(".")[1], key=[k, "trailer_id"]) for a, k in both.items()
+        ],
+        fields=[MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both})],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="ask")],
+    )
+    monkeypatch.setattr(draft, "running", lambda r, share=1: False)  # numbers that aren't counted from 1
+    by: dict = {"system": "", "by": ["trailer_id"], "list": False}
+    thing = {
+        "thing_id": "t-sales", "name": "goods", "description": "", "outcome": draft.DRAFTED, "reason": "",
+        "tables_json": json.dumps([{"table": a, **by} for a in both]), "set_id": "s-sales", "inputs_hash": "x",
+        "added_by": None, "tries": 0, "updated_at": items.now(),
+    }  # fmt: skip
+    g.store.insert(sets.THINGS, [thing])
+    row = {
+        "set_id": "s-sales", "thing_id": "t-sales", "asset_id": TRIPS, "name": "goods", "description": "",
+        "plan_json": plan.model_dump_json(), "target_object": "gaia_demo.curated.goods", "status": "needs_owner",
+        "confidence": 0.5, "proposed_by": "ai:fake:match_plan", "proposed_at": items.now(),
+    }  # fmt: skip
+    items.add_version(
+        g.store, sets.ITEM, None, row, actor="ai:fake:match_plan", actor_type="ai", action="propose:ai"
+    )
+    assert not run.run(g).errors
+    assert items.get_current(g.store, sets.ITEM, "s-sales")["status"] == "retired"
+
+
 def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):
     from gaia.services.matching.draft import to_combine
     from gaia.services.matching.sets import plan_of

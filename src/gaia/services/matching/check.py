@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +20,7 @@ ROUNDS = (3, 6, 12)  # what is longer than this is rare, and is finished outside
 AGREE_SAMPLE = 5000
 EXAMPLES = 20  # joined pairs kept for people to look at
 ENOUGH = 5  # comparable pairs below this say little
+MAX_CONTRADICTED = 5000  # pairs kept apart because everything but a number differs; more means a wrong rule
 MAX_TORN = 20_000  # links read back to separate what people said is different
 Pair = tuple[str, str]
 
@@ -242,6 +243,21 @@ def _incomparable(
     return out
 
 
+def _numbers_only(plan: MatchPlan, tell: Collection[int]) -> dict[int, tuple[list[int], list[int], int]]:
+    """The rules that join on nothing but a number or code: rule -> (its other fields, those that say who it is, how
+    many must differ to doubt it). An ID of another field isn't one of them: each system may have its own. A code two
+    systems don't share by chance (``tell``) takes two things to doubt."""
+    out = {}
+    for i, r in enumerate(plan.rules):
+        used = {p.field for p in r.parts}
+        if r.outcome != "same" or any(plan.field(f).kind not in ("id", "number") for f in used):
+            continue
+        other = [j for j, f in enumerate(plan.fields) if f.name not in used and f.kind != "id"]
+        if who := [j for j in other if plan.fields[j].kind in ("name", "email", "phone")]:
+            out[i] = (other, who, 2 if i in tell else 1)
+    return out
+
+
 def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: int) -> Measured:
     problems, notes = checks["problems"], checks["notes"]
     filled = {int(r["src"]): r for r in g.engine.sql(m.filled())}
@@ -282,7 +298,14 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
     tell = {
         i for i, r in enumerate(plan.rules) if r.outcome == "same" and pairs_of[i] and telling(plan, r, facts)
     }
-    apart = _incomparable(plan, facts, g.engine.sql(m.overlaps())) if tell else set()
+    only = {i: x for i, x in _numbers_only(plan, tell).items() if pairs_of[i]}
+    apart = _incomparable(plan, facts, g.engine.sql(m.overlaps())) if tell or only else set()
+    against = g.engine.sql(m.contradicted(only, apart, MAX_CONTRADICTED + 1)) if only else []
+    if len(against) > MAX_CONTRADICTED:
+        problems.append(
+            f"More than {MAX_CONTRADICTED:,} pairs share only a number and differ in everything else, too many to ask "
+            "a person about. Let a person decide the rule that joins them, or use another rule."
+        )
     odd: set[tuple[int, int, int]] = set()
     for i in tell:  # a name in another script, or paired with the wrong column, can't speak against a code
         used = {p.field for p in plan.rules[i].parts}
@@ -296,6 +319,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 odd |= {x for x in at if x[0] in mute}
                 verdicts.append(["missing" if j in mute else v for j, v in enumerate(p["v"])])
         agree[i] = agreement(plan, plan.rules[i], verdicts)
+    known = {frozenset(x) for x in (*m.same, *m.apart)}
+    against = [p for p in against if frozenset((p["l"], p["r"])) not in known]
+    # Nobody has said they are the same, so they stay apart until someone does.
+    m.apart = [*m.apart, *((str(p["l"]), str(p["r"])) for p in against)]
+    set_aside = Counter(int(p["rule"]) for p in against)
     notes += [
         f"{names[j]} has nothing in common between {plan.sources[a].asset} and {plan.sources[b].asset}, so it says "
         "nothing about whether two of their records are the same."
@@ -315,6 +343,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             }
             tells = i in tell
             row["tells"] = tells
+            row["set_aside"] = set_aside[i]
             row["sure"] = not pairs_of[i] or confirmed(plan, r, pairs_of[i], comparable, ok, tells)
             off = comparable - ok
             says = r.label().replace("_", " ")
@@ -329,7 +358,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                     f"Nothing else in these tables confirms that records with the same {says} are the same, "
                     "and those values could repeat by chance. Keep the rule only if you know they are the same."
                 )
-            elif off:
+            elif off > set_aside[i]:
                 notes.append(
                     f"{off:,} of {comparable:,} pairs with the same {says} differ in everything else."
                 )
@@ -342,6 +371,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 notes.append(
                     f"Gaia doesn't match on values of {says} that too many records share "
                     f"({row['too_common']:,})."
+                )
+            if n := set_aside[i]:
+                notes.append(
+                    f"{n:,} pair{'' if n == 1 else 's'} with the same {says} differ{'s' if n == 1 else ''} in "
+                    f"everything else. Gaia keeps {'it' if n == 1 else 'them'} apart and asks a person."
                 )
         rules.append(row)
     checks["rules"], checks["warnings"] = rules, warnings
@@ -363,7 +397,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             f"These rules join {checks['groups']['largest']:,} records into one. Use a stricter rule."
         )
     pairs = g.engine.sql(m.unclear(rounds, overrides, keep)) if keep else []
-    checks["unclear"] = int(pairs[0]["total"]) if pairs else 0
+    checks["unclear"] = (int(pairs[0]["total"]) if pairs else 0) + (len(against) if keep else 0)
 
     def shown(p: dict[str, Any], kind: str, score: float) -> dict[str, Any]:
         return {
@@ -377,7 +411,9 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             "verdicts": dict(zip(names, p["v"], strict=True)),
         }
 
-    out = [shown(p, "ask", float(p["score"])) for p in pairs]
+    # a score of 0 is only ever these: they come before the pairs of the rules that ask (``sets.pairs``)
+    out = [shown(p, "ask", 0.0) for p in against[:keep]]
+    out += [shown(p, "ask", float(p["score"])) for p in pairs]
     if keep:  # what the rules join, the least convincing first, so a person can see and correct it
         known = {frozenset(x) for x in (*m.same, *m.apart)}
         doubtful = sorted(joined, key=lambda p: (_likeness(p["v"]), p["l"], p["r"]))

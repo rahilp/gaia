@@ -12,6 +12,7 @@ from typing import Any
 
 import streamlit as st
 
+from gaia.domain.evidence import canonical_time
 from gaia.domain.matching import SIMILAR_KINDS, MatchPlan, approval_problem, doubt_question, one_of
 from gaia.domain.scrub import scrub_error
 from gaia.services.matching.draft import FAILED, LATER, to_combine
@@ -280,7 +281,10 @@ def _steps(s: dict[str, Any]) -> list[Step]:
         rules = "Need a change"
     else:
         rules = "Waiting for you" if may else "Waiting for an owner or engineer"
+    # found when the rules were counted, and not in the list: the rules of a change that was rejected replaced them
+    again = not s["open"] and int(s["checks"].get("unclear") or 0) > s["decided"]
     pairs = f"{s['open']:,} to answer" if s["open"] else "Nothing to answer" if counted else "None yet"
+    pairs = "Gaia reads them again" if again else pairs
     written = (s["in_use"] or {}).get("written_at")  # changed rules that wait don't take the table away
     if s["in_use"] is None:
         use = "After the rules are approved"
@@ -291,7 +295,7 @@ def _steps(s: dict[str, Any]) -> list[Step]:
     approved = row["status"] in DONE
     return [
         Step("rules", "Approve the rules", approved, rules),
-        Step("pairs", "Answer unclear pairs", approved and not s["open"], pairs),
+        Step("pairs", "Answer unclear pairs", approved and not s["open"] and not again, pairs),
         Step("use", "Use the matches", bool(written) and not _write_error(s), use),
     ]
 
@@ -468,6 +472,32 @@ def _result(s: dict[str, Any], *, asking: bool = False) -> None:
         )
 
 
+MUCH = 0.1  # of the pairs a rule joins: with more of them differing in everything else, it isn't always true
+
+
+def _matches_nothing(s: dict[str, Any]) -> str:
+    """Why Gaia recommends rejecting its own draft: the rules join nothing, and a person would have to go through
+    pairs that say little. Empty when they are worth approving."""
+    checks = s["checks"]
+    if (
+        not str(s["row"].get("proposed_by") or "").startswith("ai:")
+        or s["row"]["status"] not in WAITING
+        or not checks.get("groups")
+        or checks["groups"].get("across")
+        or _doubts(s)
+    ):
+        return ""
+    asks = int(checks.get("unclear") or 0)
+    if 0 < asks <= FEW_PAIRS:
+        return ""  # that many a person can answer
+    return "These rules match nothing by themselves" + (
+        f", and a person would have to answer {asks:,} pairs one by one." if asks else "."
+    )
+
+
+FEW_PAIRS = 50
+
+
 def _rule_lines(s: dict[str, Any], asked: Sequence[str] = ()) -> None:
     counted = {str(r["rule"]): r for r in s["checks"].get("rules") or []}
     for r in s["plan"].rules:
@@ -486,9 +516,20 @@ def _rule_lines(s: dict[str, Any], asked: Sequence[str] = ()) -> None:
                 of = "it" if n == 1 else "all of them" if ok == n else f"{ok:,} of them"
                 if ok:
                     found += f" Gaia could check {_count(n, 'pair')} against other details, and {of} {'agrees' if n == 1 else 'agree'} there too."
+            apart, off = int(c.get("set_aside") or 0), int(c.get("compared") or 0) - int(c.get("agree") or 0)
+            if apart:
+                found += (
+                    f" {_count(apart, 'pair')} {'agrees' if apart == 1 else 'agree'} on this and on nothing else, so Gaia "
+                    f"keeps {'it' if apart == 1 else 'them'} apart until a person answers in step 2."
+                )
+            if off > apart and off > MUCH * int(c["compared"]):
+                found += (
+                    f" In {off - apart:,} of the {int(c['compared']):,} pairs Gaia checked, the other details differ. Gaia "
+                    f"recommends <b>{ASK_RULE}</b> for this rule: press Change the rules."
+                )
         st.markdown(
             f'<div class="panel-text"><b>If {e(rule_words(r))}</b>, {chip(does, tone)}'
-            + (f'<div class="gaia-meta">{e(found)}</div>' if found else "")
+            + (f'<div class="gaia-meta">{found}</div>' if found else "")
             + "</div>",
             unsafe_allow_html=True,
         )
@@ -525,7 +566,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             )
             text(f"{after} Your own tables never change. You can change the rules or stop using them later.")
         if decides and plan.rules and not doubts:
-            _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None)
+            _decide_rules(m, sid, problem, unchecked, s["in_use"] is not None, _matches_nothing(s))
         elif waiting and not ro and not s["may"]:
             meta("Someone with the owner or engineer role on all of these tables decides.")
         elif not waiting and not ro and row["status"] not in DONE:
@@ -612,6 +653,15 @@ def _ask_about_rules(
             f"Answer the question{'' if len(asked) == 1 else 's'} below. Your answer counts for every pair at once, now "
             "and when new records arrive.",
         )
+    elif why := _matches_nothing(s):
+        title("Gaia recommends rejecting these rules")
+        _brief(
+            e(why) + " The rows of these tables may be events, such as sales or visits, and not a list of "
+            f"{e(_name(s))}.",
+            "Press <b>Reject</b> to stop asking about them. If you know what makes two of these records the same, change "
+            "the rules instead.",
+        )
+        return
     elif by_person and doubts:
         title("Are these the right rules?")
         _brief(
@@ -649,7 +699,10 @@ def _change_button(where: Any, sid: str) -> None:
         st.rerun()
 
 
-def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, in_use: bool) -> None:
+def _decide_rules(
+    m: AppModel, sid: str, problem: str | None, unchecked: bool, in_use: bool, against: str = ""
+) -> None:
+    """``against``: why Gaia recommends rejecting them, which then needs no reason typed."""
     job = job_status.state(m, MATCH_JOB, {"project": sid})
     bar = button_row(f"match_{sid}")
     if unchecked:
@@ -659,7 +712,9 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
             and bar.button("Check the rules now", type="primary", key=f"mchk_{sid}")
         ):
             _run_for(m, sid, "Check the rules")
-    elif not problem and bar.button("Approve the rules", type="primary", key=f"mok_{sid}"):
+    elif not problem and bar.button(
+        "Approve the rules", type="secondary" if against else "primary", key=f"mok_{sid}"
+    ):
         if ui._guard(m.approve, "match_set", sid, note=None) is None:
             return
         if m.can_run_jobs():  # the job starts by itself anyway; this only makes it sooner
@@ -670,8 +725,8 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
         _refresh()
     if unchecked or not problem:  # with a problem the form is open already
         _change_button(bar, sid)
-    with bar.popover("Reject"):
-        note = st.text_input("What is wrong with them?", key=f"mnote_{sid}")
+    with bar.popover("Reject", type="primary" if against else "secondary"):
+        note = st.text_input("What is wrong with them?", against, key=f"mnote_{sid}")
         kept = "The table keeps the rules approved before." if in_use else "Nothing is matched."
         meta(f"{kept} You can still change the rules later.")
         if (
@@ -679,6 +734,9 @@ def _decide_rules(m: AppModel, sid: str, problem: str | None, unchecked: bool, i
             and ui._guard(m.reject, "match_set", sid, note) is not None
         ):
             st.session_state.pop(f"medit_{sid}", None)
+            if in_use and m.can_run_jobs():  # the pairs of the rejected rules gave way to nothing yet
+                ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
+            st.toast(f"The rules are rejected. {kept}", icon=":material/check:")
             _refresh()
     if unchecked and job.busy:
         meta('<span class="cc-spin"></span> You can leave this page. Gaia keeps going.')
@@ -875,12 +933,10 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             p = rows[at]
             pid = str(p["pair_id"])
             title(f"Are these two records the same {_one(s)}?")
-            total = int(s["checks"].get("unclear") or 0)
-            most = (
-                f" Gaia shows the {len(rows):,} likeliest of {total:,}."
-                if total > len(rows) + s["decided"]
-                else ""
+            total = int(s["checks"].get("unclear") or 0) - len(
+                _answered(m, sid, s["checks"].get("checked_at"))
             )
+            most = f" Gaia shows the {len(rows):,} likeliest of {total:,}." if total > len(rows) else ""
             meta(f"Pair {at + 1:,} of {len(rows):,}.{most}")
             if answers and s["in_use"] is None:
                 meta(
@@ -910,6 +966,16 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     st.session_state[f"mat_{sid}"] = (at + 1) % len(rows)
                     st.rerun()
     _other_pairs(m, s, sid, answers)
+
+
+def _answered(m: AppModel, sid: str, since: Any) -> list[dict[str, Any]]:
+    """What people answered after this moment: a count or a table made then doesn't know it yet."""
+    at = canonical_time(since) or ""
+    return [
+        r
+        for r in m.match_pairs(sid, ["same", "different"])
+        if (canonical_time(r.get("decided_at")) or "") > at
+    ]
 
 
 PAIRS_SHOWN = 8
@@ -955,9 +1021,12 @@ def _pick_pair(m: AppModel, s: dict[str, Any], rows: list[dict[str, Any]], key: 
             ]
             said = _loads(p.get("verdicts_json"))
             same = [e(spoken(f.name)) for f in s["plan"].fields if said.get(f.name) in ("same", "similar")]
+            answer = {"same": chip("Same", "hi"), "different": chip("Different", "")}.get(
+                str(p["status"]), ""
+            )
             with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
                 st.markdown(
-                    f"<div>{i + 1}. {sides[0]}<br>{sides[1]}</div>"
+                    f"<div>{i + 1}. {sides[0]}<br>{sides[1]} {answer}</div>"
                     f'<div class="gaia-meta">{"Same or similar: " + ", ".join(same) if same else "Nothing the same"}</div>',
                     unsafe_allow_html=True,
                 )
@@ -989,6 +1058,16 @@ def _all_at_once(m: AppModel, s: dict[str, Any], p: dict[str, Any], rows: list[d
         f"<b>Answer them all at once.</b> {alike:,} of these pairs are here for the same reason: {e(rule_words(r))}. If "
         "that always means the same thing, say so once. Gaia counts what it matches, and someone approves it in step 1."
     )
+    used = {x.field for x in r.parts}
+    against = 0
+    for x in rows:
+        said = [v for k, v in _loads(x.get("verdicts_json")).items() if k not in used and v != "missing"]
+        against += bool(x["reason"] == p["reason"] and said and all(v == "different" for v in said))
+    if against > MUCH * alike:
+        text(
+            f"<b>Gaia advises against it.</b> In {against:,} of these {alike:,} pairs everything else that Gaia can "
+            "compare differs. Answer them one by one, or leave them: they stay separate."
+        )
     if st.button("They are always the same", key=f"mall_{s['row']['set_id']}"):
         _settle(m, s, {i: YES})
 
@@ -1021,7 +1100,11 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
         rows = (
             m.match_pairs(sid, "joined")[::-1]
             if which == "joined"
-            else m.match_pairs(sid, ["same", "different"])
+            else sorted(
+                m.match_pairs(sid, ["same", "different"]),
+                key=lambda r: canonical_time(r.get("decided_at")) or "",
+                reverse=True,
+            )
         )
         if not rows:
             meta("The rules match nothing yet." if which == "joined" else "Nobody has answered a pair yet.")
@@ -1032,7 +1115,11 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
         pid = str(p["pair_id"])
         meta(
             f"Pair {at + 1:,} of {len(rows):,}."
-            + (" The least convincing ones come first." if which == "joined" else "")
+            + (
+                " The least convincing ones come first."
+                if which == "joined"
+                else " The newest answers come first."
+            )
         )
         place = _pick_pair(m, s, rows, key)
     with place:
@@ -1142,9 +1229,10 @@ def _pair(
         html_table(["", *([] if withheld else heads), "Comparison"], body),
         unsafe_allow_html=True,
     )
-    for system, more in zip(heads, d.get("more") or [], strict=False):
+    for system, asset, more in zip(heads, d["assets"], d.get("more") or [], strict=False):
         if more:
-            told = " · ".join(f"{e(c)}: {e(v)}" for c, v in more)
+            names = m.column_names(asset)
+            told = " · ".join(f"{e(names.get(c.lower(), c))}: {e(v)}" for c, v in more)
             meta(f"<b>Also in {e(system)}</b> {told}")
     if withheld:
         meta(e(str(withheld)))
@@ -1200,6 +1288,22 @@ def _unsure(s: dict[str, Any], pid: str, columns: list[tuple[str, str]], step: i
             )
 
 
+def _will_change(answers: list[dict[str, Any]]) -> str:
+    """What the next update does with the answers given since the last one."""
+    same = sum(r["status"] == "same" for r in answers)
+    other = len(answers) - same
+    says = []
+    if same:
+        says.append(
+            f"{_count(same, 'pair')} you said {'is' if same == 1 else 'are'} the same will share one ID"
+        )
+    if other:
+        says.append(
+            f"{_count(other, 'pair')} you said {'is' if other == 1 else 'are'} different will be kept apart"
+        )
+    return f" Then {' and '.join(says)}." if says else ""
+
+
 # --- step 3: the table -------------------------------------------------------------------------------------
 def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     row, sid = s["row"], str(s["row"]["set_id"])
@@ -1222,12 +1326,18 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             text(f"They go to {mono(target)}. This page changes when they are ready.")
         else:
             title("Your matches are ready")
-            g = s["checks"].get("groups") or {}
-            if s["in_use"] is row and g:
+            now = s["in_use"] is row
+            # while changed rules wait, their count isn't what the table holds
+            g = (s["checks"].get("groups") if now else s["written"]) or {}
+            if "across" in g:
                 things, matched = int(g["across"]), int(g.get("records_across") or 0)
-                rest = max(0, sum(int(x["records"]) for x in s["checks"].get("sources") or []) - matched)
+                rest = (
+                    max(0, sum(int(x["records"]) for x in s["checks"].get("sources") or []) - matched)
+                    if now
+                    else 0
+                )
                 text(
-                    f"<b>{_count(matched, 'record')}</b> turned out to be <b>{_count(things, 'thing')}</b> kept in more "
+                    f"<b>{_count(matched, 'record')}</b> turned out to be <b>{things:,} {e(_one(s) if things == 1 else _name(s))}</b> kept in more "
                     "than one table. The records of each one now share an ID."
                     + (
                         f" The other {_count(rest, 'record')} {'matches' if rest == 1 else 'match'} nothing in "
@@ -1259,7 +1369,7 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         if n := s["undelivered"]:
             meta(
                 f"{n:,} answer{' is' if n == 1 else 's are'} not in the table yet. "
-                f"{'It goes' if n == 1 else 'They go'} in with the next update."
+                f"{'It goes' if n == 1 else 'They go'} in with the next update.{_will_change(_answered(m, sid, written))}"
             )
         if m.can_run_jobs() and not ro:
             again: Any = (
