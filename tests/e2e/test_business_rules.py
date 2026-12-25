@@ -269,3 +269,21 @@ def test_app_model_rules_library(rg) -> None:
             if r["target_column"] == "member_status"
         ),
     )["rules"] == ["Active member"]
+
+
+def test_who_approved_the_words_is_told_someone_else_checks_the_sql(rg) -> None:
+    from gaia.ui import asks
+    from gaia.ui.model import AppModel
+
+    rid = br.propose_rule(rg.store, ACTIVE.model_copy(update={"name": "Current member"}), actor="eng")[
+        "rule_id"
+    ]
+    first, other = AppModel(rg, OWNER), AppModel(rg, ENGINEER)
+    row = first.review.get("business_rule", rid)
+    assert not first.wrote("business_rule", row) and not other.wrote("business_rule", row)
+    half = first.approve("business_rule", rid)
+    assert first.wrote("business_rule", half) and not other.wrote("business_rule", half)
+    assert first.wrote("business_rule", {"item_id": rid})  # as the queue lists it
+    assert "You approved the words" in asks.yours(half)
+    done = other.approve("business_rule", rid)
+    assert not first.wrote("business_rule", done)

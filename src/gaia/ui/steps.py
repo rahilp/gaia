@@ -1210,6 +1210,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
             placeholder="Choose one or more steps, in the order Gaia should take them",
             format_func=lambda x: str(o["steps"][x]).capitalize(),
             key=f"{k}_steps",
+            select_all=False,
         )
         params["steps"] = steps
         meta("Only values that break the rule change, and only where the result obeys it.")

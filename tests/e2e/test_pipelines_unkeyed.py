@@ -28,6 +28,7 @@ from gaia.services.mapping.codegen import artifact_id, build_plan
 from gaia.services.mapping.project import create_project, load_project
 from gaia.services.mapping.propose import propose
 from gaia.services.pipelines.draft import draft, load_spec
+from gaia.services.publish import auto_publish_hook
 from gaia.services.quality.drafting import import_yaml
 from gaia.services.review import ReviewService
 
@@ -127,7 +128,9 @@ def ug(tmp_path_factory, demo_data):
     for name in PROJECTS:
         art = items.get_current(g.store, "map_artifact", artifact_id(load_project(g, name)))
         assert art is not None, name
-        rs.approve("map_artifact", art["artifact_id"], ADMIN)
+        ReviewService(g.store, on_approved=auto_publish_hook(g)).approve(  # Mapping builds the table
+            "map_artifact", art["artifact_id"], ADMIN
+        )
     stats = draft(g, list(PROJECTS))
     assert not stats.waiting, stats.waiting
     return g, rs
@@ -157,7 +160,7 @@ def _run(g) -> None:
 
 
 def _count(g, table: str) -> int:
-    return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM curated.{table}")[0]["n"])
+    return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM curated_dev.{table}")[0]["n"])
 
 
 def test_reviewed_mapping_code_is_word_for_word_what_it_was(ug):
@@ -215,14 +218,14 @@ def test_every_row_without_a_key_reaches_quarantine_as_it_arrived(ug):
 
     q = g.engine.sql(
         "SELECT customer_key, customer_name, region, email, _source_system, _gaia_failed_rules "
-        "FROM curated.customer_all_quarantine"
+        "FROM curated_dev.customer_all_quarantine"
     )
     assert {r["_gaia_failed_rules"] for r in q} == {"customer_key_present"}
     assert all(r["customer_key"] is None for r in q)
     # four rows, each with its own values: none merged with another, none dropped for another
     assert len(q) == 4
     assert {(r["customer_name"], r["region"], r["email"], r["_source_system"]) for r in q} == ARRIVED
-    one = g.engine.sql("SELECT customer_name, region FROM curated.erp_customer_t_quarantine")
+    one = g.engine.sql("SELECT customer_name, region FROM curated_dev.erp_customer_t_quarantine")
     assert sorted((r["customer_name"], r["region"]) for r in one) == [
         ("No Key One", "N1"),
         ("No Key Two", None),
@@ -231,7 +234,7 @@ def test_every_row_without_a_key_reaches_quarantine_as_it_arrived(ug):
     # and nothing of them is in the targets: not under an empty key, not under the company code
     assert {t: _count(g, t) for t in before} == before
     loaded = g.engine.sql(
-        "SELECT customer_key FROM curated.customer_all WHERE customer_key IS NULL "
+        "SELECT customer_key FROM curated_dev.customer_all WHERE customer_key IS NULL "
         "OR customer_name LIKE 'No Key%' OR email IN ('three@example.com', 'four@example.com')"
     )
     assert loaded == []
@@ -267,7 +270,8 @@ def test_a_rule_that_counts_blank_as_empty_takes_blank_keys_out_one_by_one(ug):
     for r in g.store.select(
         "gaia_dq_rules", {"asset_id": "gaia_demo.curated.erp_customer_t", "is_current": True}
     ):
-        rs.approve("dq_rule", r["rule_id"], ADMIN)
+        if r["rule_id"].endswith("customer_no_filled"):  # not the ones Mapping proposed for its table
+            rs.approve("dq_rule", r["rule_id"], ADMIN)
     assert not draft(g, list(PROJECTS)).waiting
     one = _files(g)["transformations/staging/stg_erp_customer_t.sql"]
     assert (
@@ -283,7 +287,7 @@ def test_a_rule_that_counts_blank_as_empty_takes_blank_keys_out_one_by_one(ug):
     g.engine.refresh()
     _run(g)
     q = g.engine.sql(  # the local runner adds each run's rows to the table: these are this run's
-        "SELECT customer_name FROM curated.erp_customer_t_quarantine "
+        "SELECT customer_name FROM curated_dev.erp_customer_t_quarantine "
         "WHERE _gaia_failed_rules = 'customer_no_filled'"
     )
     assert sorted(r["customer_name"] for r in q) == ["Blank One", "Blank Two", "No Key One", "No Key Two"]

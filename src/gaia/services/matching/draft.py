@@ -82,6 +82,16 @@ class MatchStats:
 
 
 # --- what the company tracks ------------------------------------------------------------------------------
+def _system(said: str, aid: str) -> str:
+    """What people call the system. A model that knows no name says "catalog.schema"; the schema is enough."""
+    ref, said = AssetRef.parse(aid), " ".join(said.split())[:60]
+    return (
+        ref.schema_
+        if said.casefold() in (f"{ref.catalog}.{ref.schema_}".casefold(), aid.casefold())
+        else said
+    )
+
+
 def tables_in_scope(g: Gaia) -> list[str]:
     own = sets.output_tables(g)
     rows = g.store.select("gaia_assets", {"in_scope": True}, order_by="asset_id")
@@ -213,7 +223,9 @@ def _take(
                 continue
             by = [p for c in x.columns[:4] if (p := column(schemas, aid, c))]
             system = " ".join(t.system.split()) or AssetRef.parse(aid).schema_
-            entry["tables"].append({"table": aid, "system": system[:60], "by": by, "list": x.one_row_each})
+            entry["tables"].append(
+                {"table": aid, "system": _system(system, aid), "by": by, "list": x.one_row_each}
+            )
     return [a for a in chunk if a in left]
 
 
@@ -431,7 +443,7 @@ def build_plan(
         if aid is None:
             gone.append(s.table)
         elif aid not in {x.asset for x in sources} and (key := real(aid, s.key_columns)):
-            said = " ".join(s.system.split())[:60] or systems[aid]
+            said = _system(s.system, aid) or systems[aid]
             sources.append(MatchSource(asset=aid, system=said, key=list(dict.fromkeys(key))))
     fields: list[MatchField] = []
     for f in resp.fields:

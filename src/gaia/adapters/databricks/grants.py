@@ -283,10 +283,13 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
     """Section 4b: the schemas Pipelines publishes to (dev and prod). Lakeflow pipelines need CREATE TABLE
     (streaming tables) and CREATE MATERIALIZED VIEW on the target schema; APPLY TAG for quarantine tables."""
     p = cfg.pipelines
-    # A blank dev schema means the mapping target (services/pipelines/draft.py), whatever prod is.
+    # A blank dev schema means the mapping target's name with _dev, whatever prod is.
     # Modules are turned on in the app, so the app passes the installed ones in cfg.modules (D-155).
-    dev = p.dev_schema or (cfg.mapping.target_schema if "pipelines" in cfg.modules or p.prod_schema else "")
-    schemas = list(dict.fromkeys(s for s in (dev, p.prod_schema) if s))
+    on = p.dev_schema or p.prod_schema or "pipelines" in cfg.modules
+    dev = cfg.pipeline_dev_schema() if on else ""
+    # files land where mappings read
+    landing = (p.dev_schema or cfg.mapping.target_schema) if on and p.file_drops else ""
+    schemas = list(dict.fromkeys(s for s in (dev, landing, p.prod_schema) if s))
     if not schemas:
         return []
     sp = _principal(principal)

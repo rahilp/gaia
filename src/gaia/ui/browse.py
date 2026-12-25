@@ -503,14 +503,16 @@ def glossary() -> None:
     if right is not None:
         with right.container(key="panel_side"), st.form("term", border=False, clear_on_submit=False):
             st.markdown('<div class="panel-title">Add or change a term</div>', unsafe_allow_html=True)
-            term = st.text_input("Term")
-            definition = st.text_area("Definition", height=90)
-            syn = st.text_input("Synonyms (optional)", placeholder="member number; mbr id")
-            owner = st.text_input("Owner (optional)")
+            n = int(st.session_state.get("gl_saved", 0))  # a saved term leaves an empty form for the next one
+            term = st.text_input("Term", key=f"gl_term_{n}")
+            definition = st.text_area("Definition", height=90, key=f"gl_definition_{n}")
+            syn = st.text_input("Synonyms (optional)", placeholder="member number; mbr id", key=f"gl_syn_{n}")
+            owner = st.text_input("Owner (optional)", key=f"gl_owner_{n}")
             if (
                 st.form_submit_button("Save term", type="primary", width="stretch")
                 and ui._guard(m.save_term, term, definition, syn, owner) is not None
             ):
+                st.session_state["gl_saved"] = n + 1
                 ui._run().clear()
                 ui._done("Term saved.")
 

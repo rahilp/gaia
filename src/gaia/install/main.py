@@ -257,7 +257,7 @@ def _answers_table(a: InstallAnswers) -> str:
                 ", ".join(a.scope.include)
                 + (f" (except {', '.join(a.scope.exclude)})" if a.scope.exclude else "")
             )
-            or "none yet: chosen in the app (Settings, Scope)",
+            or "none yet: chosen in the app (Settings, Tables)",
         ),
         ("First admin", a.admin_group or "you, the person installing"),
         ("Modules", "all deployed; on now: " + ", ".join(["core", *a.modules])),

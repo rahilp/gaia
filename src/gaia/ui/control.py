@@ -61,14 +61,15 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             a, b = st.columns(2)
             approvers = a.multiselect(
                 "People who approve access changes",
-                list(dict.fromkeys([*gov["approvers"], *roles])),
+                list(dict.fromkeys([*gov["approvers"], *(r for r in roles if not m.is_me(r))])),
                 gov["approvers"],
                 key="gw_approvers",
                 accept_new_options=True,
                 placeholder="A person or a Databricks group",
             )
             a.markdown(
-                '<div class="gaia-meta">They get every proposal in Review changes. Nobody approves their own.</div>',
+                '<div class="gaia-meta">They get every proposal in Review changes. Nobody approves their own. '
+                "You can't add yourself or a group you're in: another admin does that.</div>",
                 unsafe_allow_html=True,
             )
             clear = b.multiselect(
@@ -140,6 +141,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
 
 
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
+    if mine := [x for x in added if m.is_me(x)]:  # before anything is saved, so it is all or nothing
+        st.error(
+            f"You can't add {' and '.join(mine)}, because that gives the role to yourself. Another admin can. "
+            "Nothing was saved."
+        )
+        return False
     if changed and ui._guard(m.save_settings, "governance", changed, note) is None:
         return False
     for who in added:
@@ -622,7 +629,6 @@ def _also_open(d: dict[str, Any]) -> None:
 def loads_what(d: dict[str, Any]) -> str:
     """What the pipeline does, for someone who doesn't read code: "Fills customer from mbr and cust. Runs every
     day, 02:30 UTC." """
-    from gaia.services import schedules as sched
 
     tables = _tables(d)
     ends = [t for t in tables if t.get("target_object")] or tables  # not the steps in between
@@ -640,7 +646,7 @@ def loads_what(d: dict[str, Any]) -> str:
     if not fills:
         return ""
     row = d["row"]
-    when = sched.words({"cron": row.get("schedule"), "timezone": row.get("timezone")})
+    when = job_status.said({"cron": row.get("schedule"), "timezone": row.get("timezone")})
     runs = "Runs when someone starts it" if when == "By hand" else "Runs " + when[:1].lower() + when[1:]
     return f"Fills {_names(fills)}" + (f" from {_names(froms)}" if froms else "") + f". {runs}."
 
@@ -667,12 +673,20 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 width="stretch",
             )
             if len(todo) > 1 and st.button("Approve them all", key="pexp_all"):
+                changed = [r for r in todo if _fail_edit(r)]
+                same = [str(r["expectation_id"]) for r in todo if not _fail_edit(r)]
                 ok = [
                     ui._guard(
                         m.approve, "pipeline_expectation", str(r["expectation_id"]), edits=_fail_edit(r)
                     )
-                    for r in todo
+                    for r in changed
                 ]
+                if same:  # together: one save for all of them
+                    res = ui._guard(m.bulk_approve, "pipeline_expectation", same)
+                    ok.append(res)
+                    if res is not None and res.skipped:
+                        ok.append(None)
+                        ui._issues(list(dict.fromkeys(str(x) for x in res.skipped.values())))
                 if all(x is not None for x in ok):
                     refresh()
     actions = list(ui.PIPE_ACTION)
@@ -769,6 +783,9 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
         format="%.0f",
         disabled=not may,
     )
+    here = job_status.said({"cron": new, "timezone": zone})  # the same time on this person's clock
+    if kind != "custom" and here != sched.words({"cron": new, "timezone": zone}):
+        meta(f"For you: {here[:1].lower() + here[1:]}.")
     edits: dict[str, Any] = {}
     if kind != "custom" and sched.describe(new) != now:
         edits["schedule"] = new
@@ -824,6 +841,11 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
             and st.button("Test it in dev", key="pdec_dev", width="stretch")
         ):
             _go(2)
+        if (nxt := m.next_pipeline(pid)) and st.button(
+            f"Review {_area(nxt)} next", key="pdec_next", width="stretch"
+        ):
+            st.session_state["pipe_next"] = str(nxt["pipeline_id"])
+            _go(1)
         return
     if breaking:
         strip("breaking", "The table's business owner approves this first, then an engineer.")
@@ -893,11 +915,11 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
         _last_test(every[pid])
-    dev, prod = m.g.cfg.pipelines.dev_schema, m.g.cfg.pipelines.prod_schema
+    dev, prod = m.g.cfg.pipeline_dev_schema(), m.g.cfg.pipelines.prod_schema
     if dev and dev != prod:
         strip(
             "devnote",
-            "Dev uses its own schema, so a test never touches the tables people report from.",
+            f"Dev uses its own schema, {dev}, so a test never touches the tables people report from.",
             "notestrip",
         )
     if not m.can_run_jobs():
@@ -908,6 +930,13 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
     pid, art = str(p["pipeline_id"]), d["artifact"]
     approved = bool(art and art["status"] in DONE)
     word, cls, when = _test(d)
+    going = [
+        s
+        for j in ("gaia-pipe-validate", "gaia-pipe-deploy")
+        if (s := job_status.state(m, j, {"pipeline": pid})).busy
+    ]
+    if going and m.can_run_jobs():  # not the result of the run before this one
+        (word, cls), when = job_status.CHIP[going[0].state], None
     with st.container(key=f"prow_job_test_{pid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
             f'<div class="rowt"><div><b>{e(_area(p))}</b><span class="gaia-meta">Code version '
@@ -1027,9 +1056,8 @@ def _missing(d: dict[str, Any]) -> tuple[str, int, str]:
 
 
 def _when(d: dict[str, Any]) -> str:
-    from gaia.services import schedules as sched
 
-    return str(sched.words({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")}))
+    return str(job_status.said({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")}))
 
 
 def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
@@ -1200,7 +1228,6 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
 
 
 def _live_row(m: AppModel, p: dict[str, Any], d: dict[str, Any]) -> None:
-    from gaia.services import schedules as sched
 
     pid = str(p["pipeline_id"])
     env = "prod" if d["deployed"].get("prod") or any(r["env"] == "prod" for r in d["runs"]) else "dev"
@@ -1218,7 +1245,7 @@ def _live_row(m: AppModel, p: dict[str, Any], d: dict[str, Any]) -> None:
     ]
     cap = float(p.get("monthly_cost_alert") or 0)
     spent = (f"${sum(costs):,.0f}" + (f" of ${cap:,.0f}" if cap else "")) if costs else ""
-    when = sched.words({"cron": p.get("schedule"), "timezone": p.get("timezone")})
+    when = job_status.said({"cron": p.get("schedule"), "timezone": p.get("timezone")})
     with st.container(key=f"prow_job_live_{pid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
             f'<div class="rowl"><div><b>{e(_area(p))}</b><span class="gaia-meta">'

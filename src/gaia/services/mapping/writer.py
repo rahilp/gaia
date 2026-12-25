@@ -226,6 +226,17 @@ def flow_back_meanings(
 def target_rules(project_model: Any) -> list[RuleSpec]:
     """Quality rules the target model implies: required -> not null, business key -> unique, listed values."""
     out = []
+    keys = [c.name for c in project_model.columns if c.business_key]
+    if len(keys) > 1:  # each one alone repeats: only together do they tell the rows apart (D-229)
+        out.append(
+            RuleSpec(
+                id="unique_" + "_".join(k.lower() for k in keys),
+                type="unique_combination",
+                params={"columns": keys},
+                severity="error",
+                description=f"{' and '.join(keys)} together are the business key: one row for each combination.",
+            )
+        )
     for c in project_model.columns:
         if c.required:
             out.append(
@@ -237,7 +248,7 @@ def target_rules(project_model: Any) -> list[RuleSpec]:
                     description=f"{c.name} is required by the target model.",
                 )
             )
-        if c.business_key:
+        if keys == [c.name]:
             out.append(
                 RuleSpec(
                     id=f"unique_{c.name.lower()}",

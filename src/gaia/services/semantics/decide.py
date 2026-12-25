@@ -421,7 +421,7 @@ def fix_kpi(
         "status": Status.APPROVED.value,
         "reviewer": actor.name,
         "reviewed_at": items.now(),
-        "review_note": note or "fixed after a failed publish",
+        "review_note": note or ("fixed after a failed publish" if current.get("publish_error") else None),
         "published_at": None,
         "published_hash": None,
         "publish_error": None,

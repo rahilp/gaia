@@ -152,14 +152,14 @@ def test_generated_pipeline_runs_and_matches_the_mapping(pg):
         ],
         {},
     )
-    rows = g.engine.sql("SELECT COUNT(*) AS n FROM `curated`.`order`")[0]["n"]
+    rows = g.engine.sql("SELECT COUNT(*) AS n FROM `curated_dev`.`order`")[0]["n"]
     assert rows == report["checks"]["row_count"]["target_rows"]
 
     lines = load_spec(g, pipeline_id("General"))
     ref = ops.deploy(lines, _files(g, lines.pipeline_id), "dev")
     assert ops.validate(ref).ok, ops.validate(ref).errors
     ops.start_update(ref)
-    n1 = g.engine.sql("SELECT COUNT(*) AS n FROM `curated`.`order_line`")[0]["n"]
+    n1 = g.engine.sql("SELECT COUNT(*) AS n FROM `curated_dev`.`order_line`")[0]["n"]
     src = g.engine.sql("SELECT COUNT(*) AS n FROM erp2.ord_line")[0]["n"]
     assert n1 == src
     from gaia.demo.changes import apply_change_batch
@@ -167,7 +167,7 @@ def test_generated_pipeline_runs_and_matches_the_mapping(pg):
     changed = apply_change_batch(g.extras["data"])
     g.engine.refresh()
     ops.start_update(ref)
-    rows = g.engine.sql("SELECT order_no, _batch_id FROM `curated`.`order_line`")
+    rows = g.engine.sql("SELECT order_no, _batch_id FROM `curated_dev`.`order_line`")
     assert len(rows) == n1 + len(changed["new_lines"])
     assert len({r["_batch_id"] for r in rows}) == 2  # one batch id per update
 

@@ -22,6 +22,7 @@ from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
+from gaia.services.mapping import blanks
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
 from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
 from gaia.services.mapping.joinfix import fix_edges
@@ -120,8 +121,8 @@ def driving_source(
         if lst and not c.business_key and adds_up(c):
             summed[lst[0].source.asset_id] = summed.get(lst[0].source.asset_id, 0) + 1
     if len(project.model.business_keys) > 1 and summed:
-        # One row for each store and day can't come from the list of stores, although it has a date (the day a
-        # store opened) that looks like the day: one of its keys alone already tells its rows apart (D-228).
+        # One row for each place and day can't come from the list of places, although it has a date (the day a
+        # place opened) that looks like the day: one of its keys alone already tells its rows apart (D-228).
         fits = [
             a
             for a in project.sources
@@ -502,6 +503,13 @@ def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[
         )
     if val.get("sample_rows") and val.get("null_rate") == 1.0:
         return f"{t.name} would be empty in all {val['sample_rows']:,} rows Gaia tried. Is this the right source?"
+    if val.get("blank_amounts"):
+        return str(val["blank_amounts"])
+    if t.required and val.get("sample_rows") and float(val.get("null_rate") or 0) >= 0.2:
+        return (
+            f"{t.name} is required, and it would be empty in {val['null_rate']:.0%} of the rows Gaia tried. "
+            "What should those rows get?"
+        )
     return None
 
 
@@ -782,6 +790,8 @@ def propose_branch(
         if d.transform_type == "unmapped":
             return d, {}
         val = validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+        if val.get("compiled") and (got := blanks.fill(d.transform_expr or "", sources)):
+            val["blank_amounts"] = blanks.asks(t.name, *got)
         return settled(d, val, sources), val
 
     targets = {t.name.lower(): t for t in project.model.columns}
