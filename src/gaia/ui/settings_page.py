@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import re
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
@@ -77,6 +78,10 @@ def _saved(words: str, *prefixes: str) -> None:
     ui._reload()
 
 
+WEBHOOK = re.compile(r"https://[^\s/]+\.[^\s/]+/\S+")
+NOT_A_WEBHOOK = "That isn't a webhook's address. It starts with https:// and you copy it from Teams or Slack."
+
+
 def save_bar(
     d: Draft,
     slug: str,
@@ -113,6 +118,9 @@ def save_bar(
         ss.pop(f"errs_{slug}", None)
         try:
             with st.spinner("Saving…"):
+                for _, field, _, value in d.secrets:  # all of them, before any is saved
+                    if field == "notify_webhook" and not WEBHOOK.fullmatch(value):
+                        raise ValueError(NOT_A_WEBHOOK)
                 for section, field, name, value in d.secrets:
                     changes.setdefault(section, {})[field] = d.m.set_secret(name, value)
                 if changes:
@@ -916,7 +924,11 @@ def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:
             + (" A legal hold is on, so its tables can't be deleted." if hold else "")
         )
         why = st.text_input("Why", key=f"why_{mod}", placeholder="Goes in the audit log") if purge else ""
-        confirm = st.text_input(f'Type "{expected}" to confirm', key=f"conf_{mod}")
+        typed = st.text_input(f'Type "{f"purge {label}" if purge else label}" to confirm', key=f"conf_{mod}")
+        said = typed.strip().lower()
+        confirm = (
+            expected if said in (expected, f"purge {label}".lower() if purge else label.lower()) else typed
+        )
     return confirm.strip().lower() == expected and (not purge or bool(why.strip())), purge, confirm, why
 
 
@@ -1933,6 +1945,9 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
         st.rerun()
     if not (save or gone):
         return
+    if save and not any((name.strip(), tables.strip(), owner.strip(), mail.strip(), helpers)):
+        st.error("An area needs a name, its tables, an owner and at least one helper.")
+        return
     rest = [x for j, x in enumerate(areas) if j != i]
     if save:
         rest.insert(
@@ -2250,7 +2265,9 @@ def _value(section: str, field: str, v: Any) -> str:
     if isinstance(v, int | float):
         return f"{v:,}"
     if field == "domains":
-        return ", ".join(str(x.get("name")) for x in v)
+        return "; ".join(
+            f"{x.get('name')} ({x.get('owner')}, with {', '.join(x.get('stewards') or [])})" for x in v
+        )
     if isinstance(v, list) and all(isinstance(x, str) for x in v):
         return ", ".join(v[:3]) + (f" and {len(v) - 3} more" if len(v) > 3 else "")
     if field == "mode":
@@ -2303,6 +2320,7 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         )
         if len(rows) > HISTORY_ROWS:
             _draw_foot("hist", len(rows), HISTORY_ROWS)
+    meta("Who has which role is on its own page, Users and roles. Its changes are in the audit log.")
     with st.expander("Go back to an older version"):
         _go_back(m, d, pick)
 
@@ -2313,6 +2331,10 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         if section != "module"
         else []
     )
+    # and as it was before anyone changed the section, which has no version of its own
+    versions += [
+        {"section": x, "version": 0, "values": {}} for x in dict.fromkeys(r["section"] for r in versions)
+    ]
     if not versions:
         meta("Modules are turned on and off on the Modules page.")
         return
@@ -2321,7 +2343,9 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         range(len(versions)),
         key="hist_pick",
         format_func=lambda i: (
-            f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, version {versions[i]['version']}, "
+            f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, as Gaia was installed"
+            if not versions[i]["version"]
+            else f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, version {versions[i]['version']}, "
             f"{ui._near(versions[i].get('updated_at'))}, {versions[i].get('updated_by')}"
         ),
     )
@@ -2347,8 +2371,10 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         unsafe_allow_html=True,
     )
     note = st.text_input("Why go back", key="note_revert", placeholder="Goes in the audit log")
-    if st.button("Go back to this version", type="primary", key="hist_revert") and ui._guard(
-        m.revert_settings, sec, v["version"], note
+    if st.button("Go back to this version", type="primary", key="hist_revert") and (
+        ui._guard(m.revert_settings, sec, v["version"], note)
+        if v["version"]
+        else ui._guard(m.reset_settings, sec, None, note)
     ):
         _saved("Done. The older version is in force.", *(p for p in ALL_KEYS))
 

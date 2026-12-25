@@ -83,3 +83,22 @@ def test_an_admin_gives_themselves_a_role_and_it_is_marked(g) -> None:
     with pytest.raises(PermissionError):
         m.set_roles(ADMIN.name, [("admin", "*"), ("security", "*"), ("engineer", "*")], "more")
     assert roles.history(g.store, ADMIN.name)
+
+
+@pytest.mark.parametrize(
+    ("asked", "found"),
+    [
+        ("how do I add a colleague", "How do I…"),
+        ("limit spending", "How do I…"),
+        ("take back a decision", "How do I…"),
+        ("two people", "Reviewing one item"),
+    ],
+)
+def test_the_guide_is_found_by_any_words(asked: str, found: str) -> None:
+    import re
+
+    from gaia.ui import screens
+
+    parts = re.split(r"^## ", screens._guide(), flags=re.M)[1:]
+    got = [p.partition("\n")[0].strip() for p in screens._in_guide(parts, asked.lower())]
+    assert found in got and screens._in_guide(parts, "zebra crossing") == []

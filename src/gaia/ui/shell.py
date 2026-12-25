@@ -122,7 +122,13 @@ def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
         st.toast("That isn't here any more. Search again.")
         return
     ss = st.session_state
-    item = {"column": "column_meaning", "kpi": "kpi", "candidate": "kpi_candidate", "rule": "business_rule"}
+    item = {
+        "column": "column_meaning",
+        "kpi": "kpi",
+        "candidate": "kpi_candidate",
+        "rule": "business_rule",
+        "filter": "map_filter",
+    }
     if hit.kind == "table":
         ss["asset_open"] = ss["asset_pick"] = hit.id
         st.switch_page(pages["Asset"])

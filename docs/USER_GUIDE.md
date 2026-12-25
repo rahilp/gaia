@@ -153,6 +153,19 @@ goal's tables and to the mappings and pipelines built from them. A line always s
 hidden; **Show everything** turns it off. Focus never changes what you're allowed to do, and *Approve all
 … in focus* only approves what you can see. Your focus comes back for a day.
 
+## How do I…
+
+| To | Do this |
+|---|---|
+| **Give a colleague access, or change what they can do** | An admin opens **Settings → Users and roles**, presses **Add someone**, picks the person or group and ticks their roles. To change someone, press **Change** on their line. |
+| **See what waits for me** | Open **Home**. **Review queue → Assigned to me** lists what was sent to you by name. |
+| **Take back a decision** | Right after approving, press **Undo**. Later, open the item on **Review item** and use **Change it**, **Retire it** or **Reopen**. |
+| **Limit what Gaia spends on AI** | An admin opens **Settings → Models and budget** and sets the budget per run and per month. |
+| **Stop a job from running by itself** | An admin opens **Settings → Schedules** and turns it off there. |
+| **See which rows a rule leaves out** | Open the rule and press **Approve**. Gaia shows the exact rows first, and approves nothing until you say so. |
+| **Hide personal data** | Open **Governance**, step **Review changes**, and approve the mask. |
+| **Go back to earlier settings** | An admin opens **Settings → History**, then **Go back to an older version**. |
+
 ## Who does what
 
 | Role | What they do in Gaia |
@@ -167,7 +180,7 @@ hidden; **Show everything** turns it off. Focus never changes what you're allowe
 Your roles show under your name in the sidebar. Without any role you can't open Gaia: the page says who you're signed
 in as and has a request to copy for your admin. **Viewer** is enough to look around.
 
-### Business owners and stewards
+### Business owners and helpers
 
 Gaia follows the usual data-governance split:
 

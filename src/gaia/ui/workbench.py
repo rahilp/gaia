@@ -131,6 +131,7 @@ def meanings_review(m: AppModel, key: str, *, only: set[str] | None = None) -> N
 def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
     """The list and the picked draft beside it. ``narrow``: who, how sure and which tables
     (``ui._waiting_rows``)."""
+    ui._keep(f"{key}_find", f"{key}_table")
     rows, in_focus = ui._waiting_rows(m, types, key, **narrow)
     asks = "column_meaning" in types
     if asks:
@@ -584,6 +585,12 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         st.markdown('<div class="gaia-section">Other choices for this table</div>', unsafe_allow_html=True)
         ids = {(r["item_type"], r["item_id"]) for r in mine}
         ui._review_list(m, rest, f"{key}_other", keep=lambda r: (r["item_type"], r["item_id"]) in ids)
+    if out := [r for r in w["choices"] if r["item_type"] == "map_filter"]:
+        _leaves_out(out, key)
+    if picked := [r for r in w["choices"] if r["item_type"] != "map_filter"]:
+        with st.expander(f"Other approved choices ({len(picked)})"):
+            for r in picked:
+                _approved_choice(r, key)
     if done:
         with st.expander(f"Approved join{'s' if len(done) > 1 else ''} ({len(done)})"):
             for j in done:
@@ -597,6 +604,34 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
             "Pick another project at the top.</div>",
             unsafe_allow_html=True,
         )
+
+
+def _leaves_out(rows: list[dict[str, Any]], key: str) -> None:
+    """The filters in force. They take rows out of the new table, so they stay in sight (D-260)."""
+    with st.container(key=f"panel_rows_{key}_out"):
+        with st.container(key=f"panelhead_{key}_out"):
+            st.markdown(
+                '<div class="panel-title">Rows this table leaves out</div>'
+                '<div class="panel-sub">Open one to see the rows, change it or take it back.</div>',
+                unsafe_allow_html=True,
+            )
+        for r in rows:
+            _approved_choice(r, key)
+
+
+def _approved_choice(r: dict[str, Any], key: str) -> None:
+    t, iid = str(r["item_type"]), str(r["item_id"])
+    d = describe(r)
+    more = "".join(f'<div class="gaia-meta">{x}</div>' for x in [d["body"], *d["facts"]] if x)
+    with st.container(
+        key=f"prow_{key}_did_{iid}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(f"<b>{d['name']}</b>{more}", unsafe_allow_html=True, width="stretch")
+        if st.button("Open", key=f"{key}_did_open_{iid}"):
+            ui._open_item(t, iid)
 
 
 def _join_detail(r: dict[str, Any]) -> dict[str, Any]:

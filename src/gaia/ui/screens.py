@@ -138,6 +138,18 @@ def _header(title: str, sub: str = "", *, leaf: str = "") -> Any:
     return right
 
 
+def _keep(*keys: str) -> None:
+    """Call before drawing these fields: Streamlit forgets a field while another page is open, so what was typed
+    or picked is put back when someone returns to the list (D-260)."""
+    ss = st.session_state
+    kept: dict[str, Any] = ss.setdefault("_kept_fields", {})
+    for k in keys:
+        if k in ss:
+            kept[k] = ss[k]
+        elif k in kept:
+            ss[k] = kept[k]
+
+
 def _crumb(leaf: str) -> None:
     """Add what is open to the path in the top bar, when there is one."""
     draw = _run().get("crumbs")
@@ -451,6 +463,9 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
             raise
         st.error(why)
         return None
+    if note := getattr(getattr(fn, "__self__", None), "after_note", ""):
+        st.toast(note, icon=":material/info:", duration="long")
+        fn.__self__.after_note = ""
     st.success(_said(out) if _said else "Done.")
     return out
 
@@ -995,6 +1010,8 @@ def _home_numbers(c: dict[str, Any]) -> None:
         f'<div class="cc-bar"><span>{MODULE_LABEL.get(k, k)}</span><i style="width:{100 * v / max(c["pending"], 1):.0f}%"></i><b>{v}</b></div>'
         for k, v in sorted(c["pending_by_module"].items(), key=lambda kv: -kv[1])
     )
+    n = c["assigned_to_me"]["total"]  # sent to this person by name; an admin decides the others as well
+    mine = f" · <b>{n:,} sent to you</b>" if n else ""
     st.html(
         f"""
   <div class="cc-subhead">{c["assets_in_scope"]} tables read · {c["columns"]:,} columns described</div>
@@ -1003,7 +1020,7 @@ def _home_numbers(c: dict[str, Any]) -> None:
     {_gauge(c["coverage"], "Meanings approved", f"{c['coverage'] * 100:.0f}%", f"{c['columns_approved']} of {c['columns']} columns", _tone(c["coverage"], 0.8, 0.4))}
     <div class="cc-inst cc-queue">
       <div class="cc-big">{c["pending"]:,}</div>
-      <div class="cc-unit2">waiting for review · <b>{c["assigned_to_me"]["total"]} of them for you</b></div>
+      <div class="cc-unit2">waiting for review{mine}</div>
       <div class="cc-bars">{bars or '<div class="cc-unit2">Nothing waiting</div>'}</div>
       <div class="cc-label">Decisions</div>
     </div>
@@ -1324,6 +1341,7 @@ def review_queue() -> None:
         "To review", "Review the drafts Gaia wrote, and answer its questions about the ones it can't settle."
     )
     goal = _from_goal("Review queue")
+    _keep("queue_role", "queue_conf", "queue_mine", "queue_type")
     who = head.selectbox(
         "Waiting for",
         ["", "engineer", "owner", *(["security"] if "governance" in m.installed() else [])],
@@ -1736,6 +1754,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     if row.get("review_note"):
         st.caption(str(row["review_note"]))
     if status in ("approved", "published"):
+        if not m.review.may(m.actor, row, item_type, "approve"):
+            st.caption("You can read this. Someone who decides it can change or retire it.")
+            return
         if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
             _retire(m, item_type, item_id)
             return
@@ -1766,6 +1787,8 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                     st.rerun()
         with retire:
             _retire(m, item_type, item_id)
+    elif status in ("rejected", "retired") and not m.review.may(m.actor, row, item_type, "reopen"):
+        st.caption("You can read this. Someone who decides it can reopen it.")
     elif status in ("rejected", "retired"):
         st.caption("Reopen it to put it back in the review queue for a fresh decision.")
         note = st.text_input("Why reopen", key=f"reo_{item_id}")
@@ -2138,6 +2161,8 @@ def _item_details(
         )
         if dr["samples"]:
             _own_rows(dr["samples"])
+    if d.get("today"):
+        st.markdown(f"**On today's data this gives:** {html.escape(d['today'])}")
     if item_type == "dq_correction":
         from gaia.ui.steps import corrected_home, correction_values
 
@@ -2205,10 +2230,19 @@ def _item_details(
         dr = d["drift"]
         _part("Changed outside Gaia")
         a, b = st.columns(2)
-        a.text_area("Now on the platform", dr.get("platform_value") or "", disabled=True)
+        gone = not dr.get("platform_value")
+        a.text_area(
+            "In Databricks now", "It isn't there any more." if gone else dr["platform_value"], disabled=True
+        )
         b.text_area("Approved in Gaia", dr.get("gaia_value") or "", disabled=True)
+        by = dr.get("changed_by")
         st.caption(
-            f"Changed by {dr.get('changed_by') or 'unknown'}. Approve keeps the platform text; reject restores Gaia's."
+            (f"Changed by {by}. " if by else "Databricks doesn't say who changed it. ")
+            + (
+                "Approve puts back what was approved in Gaia. If it should stay away, approve it, then retire it."
+                if gone
+                else "Approve keeps what is in Databricks now. Reject puts back what was approved in Gaia."
+            )
         )
 
 
@@ -3840,7 +3874,7 @@ def _sure_banner(
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
             f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} '
             f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or look first. "
-            "You can change any of them later.</div>"
+            f"You can change any of them later.{' They come first below.' if show and left else ''}</div>"
             "</div></div>",
             unsafe_allow_html=True,
             width="content",
@@ -3866,8 +3900,9 @@ def _sure_banner(
             todo = {t: [str(r["item_id"]) for r in sure if r["item_type"] == t] for t in types}
             version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
             _approve_many(m, key, {t: ids for t, ids in todo.items() if ids}, version)
-    if show:
-        return rows, False
+    if show:  # these first, so that they are the ones someone looks at
+        first = {(r["item_type"], r["item_id"]) for r in sure}
+        return sorted(rows, key=lambda r: (r["item_type"], r["item_id"]) not in first), False
     ids = {(r["item_type"], r["item_id"]) for r in sure}
     return [r for r in rows if (r["item_type"], r["item_id"]) not in ids], True
 
@@ -4383,7 +4418,9 @@ def _write_rule(m: AppModel) -> None:
                 if out["errors"]:
                     st.error("; ".join(out["errors"]))
                 else:
-                    st.success("Proposed. It's in the review list above.")
+                    st.success(
+                        "Proposed. It's in the list of drafted rules on this page, and under To review."
+                    )
 
 
 def _rule_files(m: AppModel) -> None:
@@ -5503,6 +5540,78 @@ HOW_IT_WORKS = (
 )
 
 
+SAME_WORDS = {  # what people call it -> what the guide calls it
+    "colleague": "user role",
+    "access": "role users",
+    "permission": "role",
+    "money": "cost budget tokens",
+    "spending": "cost budget tokens",
+    "spend": "cost budget tokens",
+    "expensive": "cost budget tokens",
+    "back": "undo reopen",
+    "mistake": "undo reopen",
+    "wrong": "undo reopen reject",
+    "remove": "retire delete",
+    "hide": "mask",
+}
+SMALL_WORDS = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "can",
+        "do",
+        "does",
+        "for",
+        "from",
+        "give",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "of",
+        "on",
+        "or",
+        "stop",
+        "take",
+        "the",
+        "this",
+        "to",
+        "what",
+        "where",
+        "who",
+        "with",
+    ]
+)
+
+
+def _in_guide(parts: list[str], q: str) -> list[str]:
+    """The parts of the guide that a search means: the exact words, or else the ones with most of them."""
+    if not q or (exact := [p for p in parts if q in p.lower()]):
+        return exact if q else parts
+    asked = [w for w in re.findall(r"[a-z0-9]+", q) if w not in SMALL_WORDS]
+    found = []
+    for p in parts:
+        low, head = p.lower(), p.partition("\n")[0].lower()
+        score = 0
+        for w in asked:
+            forms = [w.rstrip("s") if len(w) > 3 else w, *SAME_WORDS.get(w, "").split()]
+            hits = [f for f in forms if re.search(rf"\b{re.escape(f)}", low)]
+            score += (
+                bool(hits) * 2
+                + sum(3 for f in hits if f in head)
+                + min(3, sum(low.count(f) for f in hits) // 4)
+            )
+        if score:
+            found.append((score, p))
+    found.sort(key=lambda x: -x[0])
+    return [p for _, p in found[:3]]
+
+
 def help_screen() -> None:
     _header("Help", "How Gaia works in three steps, with the full guide below.")
     for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
@@ -5533,7 +5642,7 @@ def help_screen() -> None:
             .strip()
             .lower()
         )
-        shown = [p for p in parts if not q or q in p.lower()]
+        shown = _in_guide(parts, q)
         if not shown:
             with st.container(key="prow_none_guide"):
                 st.markdown("Nothing in the guide mentions that.")

@@ -125,6 +125,7 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
 
     with st.container(key="panel_rows_tables"):
         with st.container(key="pad_small_tables"):
+            ui._keep("asset_find")
             q = st.text_input(
                 "Find a table",
                 key="asset_find",

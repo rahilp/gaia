@@ -153,6 +153,7 @@ VERB = {
     "delete": "Deleted",
     "note": "Added a note to",
     "run_pipeline": "Started",
+    "test_run": "Tried on today's data:",
 }
 ANSWERED = {
     "blank:no_value": "the text means no value",

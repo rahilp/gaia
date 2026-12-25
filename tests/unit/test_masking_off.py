@@ -162,13 +162,27 @@ def test_masking_comes_back_on_mid_job(g) -> None:
 def test_who_agreed_is_kept_and_listed_as_an_exception(g) -> None:
     from gaia.services import separation
 
+    g.cfg.review.two_people = True  # a company that asks for two people
     with pytest.raises(ValueError, match="someone other than you"):
         _model(g, ADMIN).turn_masking_off("look", 1, ADMIN.name)
     with pytest.raises(ValueError, match="someone other than you"):
         _model(g, ADMIN).turn_masking_off("look", 1)
+    with pytest.raises(ValueError, match="has a role in Gaia"):
+        _model(g, ADMIN).turn_masking_off("look", 1, "Dana, privacy office")
+    g.cfg.review.two_people = False
     _model(g, ADMIN).turn_masking_off("look at a mismatch", 1, "Dana, privacy office")
     (row,) = masking_window.windows(g.store)[:1]
     assert "Approved by Dana, privacy office" in row["reason"]
+    assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
+        "masking_off"
+    ]
+
+
+def test_an_admin_alone_may_turn_masking_off_and_it_is_an_exception(g) -> None:
+    from gaia.services import separation
+
+    _model(g, ADMIN).turn_masking_off("look at a mismatch", 1)
+    assert not masking_window.current(g).on
     assert [r["sod_exception"] for r in separation.exceptions(g.store) if r["action"] == "masking_off"] == [
         "masking_off"
     ]

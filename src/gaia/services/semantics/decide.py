@@ -23,7 +23,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner, same_formula
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, variant_sql
+from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, not_a_number, variant_sql
 
 
 @dataclass
@@ -582,6 +582,8 @@ def define_kpi(
     if current is not None and current.get("status") not in replaceable and not own_draft:
         raise ValueError(f"{name} already exists on this table; change it in the library instead")
     sql = check_measure(g, source_asset, expression_sql)
+    if why := not_a_number(g, source_asset, sql):
+        raise ValueError(why)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
     return _by_hand(
         g, actor, current, kid=kid, name=name, asset=source_asset, sql=sql, dims=dims, definition=definition

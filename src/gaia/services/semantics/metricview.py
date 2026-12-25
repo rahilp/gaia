@@ -29,6 +29,7 @@ SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YA
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
+GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
 STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
 log = logging.getLogger(__name__)
 _CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
@@ -202,6 +203,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
             business_definition=_CERT.sub("", str(live.get("comment") or "")).strip()
             or row["business_definition"],
         )
+    ask = GONE_QUESTION if live is None else DRIFT_QUESTION
     current = items.get_current(g.store, "kpi", row["kpi_id"])
     aside = (  # the published version drifted while a change to it was waiting: this question comes first
         current is not None
@@ -213,7 +215,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
         confidence=1.0,
         evidence_json=items.dumps(
             [
-                DRIFT_QUESTION,
+                ask,
                 f"in the metric view now: {live.get('expr')!r}" if live else "the measure was removed",
                 f"certified: {row['expression_sql']!r}",
                 f"changed by: {who}",
@@ -227,7 +229,7 @@ def detect_kpi_drift(g: Gaia, row: Row, live: dict[str, Any] | None) -> Row:
                 ),
             ]
         ),
-        rationale=DRIFT_QUESTION,
+        rationale=ask,
         proposed_by=f"drift:{who}",
         proposed_at=items.now(),
         assigned_role=Role.OWNER.value,

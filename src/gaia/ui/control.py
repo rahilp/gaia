@@ -1124,6 +1124,40 @@ def _when(d: dict[str, Any]) -> str:
     return str(job_status.said({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")}))
 
 
+@st.dialog("Before it goes to production")
+def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bool) -> None:
+    """What the release does, once more, with a way back (D-260)."""
+    text(e(loads_what(d)))
+    if d["deployed"].get("prod"):
+        meta("It replaces the version that runs in production now.")
+    does: dict[str, list[str]] = {}
+    for r in d["expectations"]:
+        if r["status"] in DONE:
+            said = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
+            does.setdefault(str(r["action"]), []).append(said)
+    for action, says in {
+        "quarantine": "A row that fails one of these is set aside, so it isn't in the new table:",
+        "drop": "A row that fails one of these is left out and not kept:",
+        "fail": "One row that fails one of these stops the whole load:",
+        "warn": "Rows that fail these are loaded and counted:",
+    }.items():
+        if got := does.get(action):
+            text(f"<b>{e(says)}</b>")
+            st.markdown("\n".join(f"- {e(x)}" for x in got))
+    if n := sum(r["status"] in WAITING for r in d["sources"]):
+        meta(
+            f"{_count(n, 'source')} of this pipeline {'is' if n == 1 else 'are'} still to confirm, in the first step."
+        )
+    bar = st.container(horizontal=True)
+    if bar.button(
+        "Open the pull request" if git else "Deploy it now", type="primary", key=f"promote_go_{pid}"
+    ):
+        ui._run().clear()
+        ui._pipe_request(m, pid, "promote", {"note": note}, "Approved. Gaia is carrying it out.")
+    if bar.button("Cancel", key=f"promote_no_{pid}"):
+        st.rerun()
+
+
 def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     art, name = d["artifact"], _area(d["row"])
     approved = bool(art and art["status"] in DONE)
@@ -1223,8 +1257,7 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         type="secondary" if mine else "primary",
         disabled=mine or not tested or not settled,
     ):
-        ui._run().clear()
-        ui._pipe_request(m, pid, "promote", {"note": note}, "Approved. Gaia is carrying it out.")
+        _before_release(m, d, pid, note, git)
     meta(
         "You approved the code, so a different engineer has to deploy it."
         if mine

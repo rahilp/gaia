@@ -271,3 +271,14 @@ A security lead and a data engineer each tried to finish whole jobs and didn't t
 - An admin may turn masking off without naming someone else, and it stays an exception in the log. With two-person approval on, the name has to be someone with a role in Gaia.
 - A key the data doesn't allow yet can be **set aside until the data is fixed**. Gaia suggests it again once a check finds that the data allows it.
 - When no row fails a pipeline check today, Gaia says that it looked, instead of saying nothing.
+
+### D-260 Nothing an approval did goes out of sight (2026-12-25)
+What a person approves stays where they approved it, and a click with a large effect says first what it does.
+- Approved row filters are listed on the mapping's page under "Rows this table leaves out", with a way to see the rows, change the filter or take it back. The search in the top bar finds them too.
+- A release opens a window that says what the pipeline fills, what happens to rows that fail its checks and what is still to confirm. The release happens from there, or not at all.
+- Masked rows can look alike, so the window with the rows also has the query for all of them. Someone runs it in Databricks with their own access and sees what that allows. Gaia itself still shows personal data masked, and keeps at most five failing rows per check.
+- A quality rule that is changed while it is approved is tried on today's data again, and the result is said. Before, the page went on showing the numbers of the rule as it was.
+- An approval that couldn't be written to Databricks says so right away.
+- A typed business rule can only use columns Gaia knows. A KPI formula has to give a number, and the review page shows what it gives today.
+- In the form for a new table, an unfinished row is named instead of silently left out.
+- Lists keep their filter while another page is open. Going back in Settings also reaches the state before the first change. The search in Help finds a part by any of its words.

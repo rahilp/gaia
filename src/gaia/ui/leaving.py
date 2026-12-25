@@ -53,7 +53,21 @@ def _rows(x: LookFirst) -> None:
         st.dataframe(
             pd.DataFrame(p.rows), hide_index=True, width="stretch", height=min(320, 38 + 35 * len(p.rows))
         )
+        if p.query:
+            all_rows(p.query, f"look_all_{x.parts.index(p)}")
     st.markdown('<div class="gaia-meta">Personal data is masked.</div>', unsafe_allow_html=True)
+
+
+def all_rows(query: str, key: str) -> None:
+    """Masked rows can look alike, and only the first ones are listed: the query shows them all, and to each
+    person only what their own access in Databricks allows (D-260)."""
+    with st.container(key=key), st.expander("See all of them with their real values"):
+        st.markdown(
+            '<div class="gaia-meta">Run this in the SQL editor in Databricks. You see what your own access '
+            "there allows.</div>",
+            unsafe_allow_html=True,
+        )
+        st.code(query, language="sql", wrap_lines=True)
 
 
 def _go(

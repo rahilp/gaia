@@ -22,6 +22,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
@@ -926,6 +927,8 @@ WRITE_ACTIONS = frozenset(
 # Every other public method: reads (the classification test keeps the two lists complete).
 READ_ACTIONS = frozenset(
     {
+        "failing_query",
+        "after_note",
         "matches_of",
         "answers_given",
         "asked",
@@ -2151,6 +2154,8 @@ class AppModel:
                 "keys": _loads(row.get("key_columns_json"), []) or [],
                 "source_system": row.get("source_system"),
             }
+        elif item_type == "kpi" and row["status"] in items.WAITING and not self.read_only():
+            detail["today"] = self._kpi_today(row)
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
         elif item_type == "gov_control":
@@ -2171,6 +2176,20 @@ class AppModel:
         if self.read_only():
             detail = _auditor_safe(detail)
         return detail
+
+    def _kpi_today(self, row: Row) -> str:
+        """What the formula gives on today's data, in words."""
+        from gaia.services.semantics.sql import measure_value
+
+        try:
+            v = measure_value(self.g, str(row["source_asset"]), str(row["expression_sql"]))
+        except Exception as e:
+            return f"Gaia couldn't work it out: {scrub_error(e, 200)}"
+        if v is None:
+            return "nothing. No row counts for this formula, so check it before you approve."
+        if isinstance(v, bool | str) or not isinstance(v, int | float | Decimal):
+            return "no number. Check the formula before you approve."
+        return f"{v:,.2f}".rstrip("0").rstrip(".")
 
     def _provenance(self, item_type: str, item_id: str, version: Any) -> dict[str, Any] | None:
         """Which AI call drafted this version and what it was sent, as names and counts (D-132)."""
@@ -2586,7 +2605,7 @@ class AppModel:
         named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])}
         order = sorted(rows[0], key=lambda c: c.lower() not in named)
         rows = [{c: r.get(c) for c in order} for r in rows]
-        return leftout.Seen(part.why, total, mask_rows(rows, verdicts, self.g.cfg.privacy))
+        return leftout.Seen(part.why, total, mask_rows(rows, verdicts, self.g.cfg.privacy), part.sql)
 
     def approve_checks(self, checks: list[tuple[str, Row | None]]) -> Any:
         """Several checks of a pipeline at once, each with what a person picked for a failing row."""
@@ -2674,7 +2693,78 @@ class AppModel:
         if before is not None:
             self._regenerate(before)
         self._redraft(item_type, out)
+        self.after_note = self._what_came_of_it(item_type, item_id, edits)
         return out
+
+    after_note = ""  # what the person should know right after an approval, besides that it is approved
+
+    def _what_came_of_it(self, item_type: str, item_id: str, edits: Row | None) -> str:
+        if item_type == "dq_rule" and set(edits or {}) & {"params_json", "rule_type", "column_name"}:
+            return self._try_again(item_id)
+        now = items.get_current(self.g.store, item_type, item_id) or {}
+        if now.get("status") == "approved" and now.get("publish_error"):
+            return f"Approved, but it isn't in Databricks yet: {scrub_error(str(now['publish_error']), 200)}"
+        return ""
+
+    def _try_again(self, rule_id: str) -> str:
+        """Test-run a rule a person changed: the numbers beside it were about the rule before (D-260)."""
+        from gaia.services.quality.drafting import dryrun_evidence
+        from gaia.services.quality.executor import RuleToRun, evaluate_asset
+        from gaia.services.quality.rules import spec_from_row
+
+        row = items.get_current(self.g.store, "dq_rule", rule_id) or {}
+        try:
+            run = RuleToRun(rule_id, int(row["version"]), spec_from_row(row))
+            res = evaluate_asset(
+                self.g, AssetRef.parse(str(row["asset_id"])), [run], with_stats=False
+            ).results[0]
+        except Exception as e:  # the approval stands, and the next check says the same
+            return f"Approved, but Gaia couldn't try the changed rule: {scrub_error(e, 200)}"
+        old = [x for x in _loads(row.get("evidence_json"), []) or [] if not str(x).startswith("dry run:")]
+        items.set_fields(
+            self.g.store,
+            "dq_rule",
+            row,
+            {
+                "dryrun_rows_checked": res.rows_checked,
+                "dryrun_rows_failed": res.rows_failed,
+                "dryrun_fail_rate": round(res.fail_rate, 6),
+                "dryrun_samples_json": items.dumps(res.samples),
+                "evidence_json": items.dumps(
+                    [*old, *dryrun_evidence(res, self.g.cfg.quality.max_dryrun_fail_rate)]
+                ),
+            },
+            actor=self.actor.name,
+            action="test_run",
+        )
+        if res.error:
+            return f"Approved, but the changed rule can't run: {scrub_error(res.error, 200)}"
+        if res.rows_checked <= 1:
+            return (
+                f"Approved. With your change, the table {'fails' if res.rows_failed else 'passes'} it today."
+            )
+        return f"Approved. With your change, {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
+
+    def failing_query(self, rule_id: str) -> str:
+        """The query for every row that fails a rule, for someone to run with their own access."""
+        from gaia.services.quality.compiler import compile_rule
+        from gaia.services.quality.rules import spec_from_row
+
+        row = items.get_current(self.g.store, "dq_rule", rule_id)
+        if row is None or self.read_only():
+            return ""
+        asset = AssetRef.parse(str(row["asset_id"]))
+        try:
+            spec, schema = spec_from_row(row), self.g.collector.describe(asset)
+            ref = spec.params.get("ref_asset") if spec.type == "referential" else None
+            there = self.g.engine.table_name(AssetRef.parse(str(ref))) if ref else None
+            table = self.g.engine.table_name(asset)
+            c = compile_rule(spec, schema, table, ref_table=there)
+        except Exception:
+            return ""
+        if c.kind == "row":
+            return f"SELECT *\nFROM {table}\nWHERE {c.fail_expr}"
+        return c.sample_sql.format(limit=10000) if c.sample_sql else ""
 
     def _redraft(self, item_type: str, row: Row) -> None:
         """A pipeline check that was changed or rejected isn't what the code does: write the code again (D-222).
@@ -4017,6 +4107,13 @@ class AppModel:
                 if j["status"] != "superseded"
             ],
             "artifacts": s.select("gaia_map_artifacts", {"project_id": project_id, "is_current": True}),
+            "choices": [  # approved filters and the like: what they do stays in sight (D-260)
+                {**r, "item_type": t, "item_id": r[ITEM_TYPES[t].id_col]}
+                for t in ("map_filter", "map_branch", "map_aggregation", "map_precedence")
+                if s.table_exists(ITEM_TYPES[t].table)
+                for r in s.select(ITEM_TYPES[t].table, {"project_id": project_id, "is_current": True})
+                if r["status"] in ("approved", "published")
+            ],
         }
 
     def _mapping_document(self, project_id: str) -> tuple[bytes, str]:
@@ -7682,6 +7779,9 @@ class AppModel:
             )
         if not name.strip():
             raise ValueError("Give the rule a name.")
+        for i in inputs:
+            if said := self._no_such_column(str(i.get("column") or "").strip()):
+                raise ValueError(said)
         rule = BusinessRule(
             name=name.strip(),
             statement=statement.strip(),
@@ -7710,6 +7810,23 @@ class AppModel:
             evidence=["typed by a person"],
             assigned_to=reviewer_for(self.g, asset) if asset and not rule.owner else None,
         )
+
+    def _no_such_column(self, column: str) -> str:
+        """Why a column someone typed can't be used, or nothing."""
+        from gaia.domain.nested import parts_of
+
+        if not column:
+            return ""
+        parts = parts_of(column)
+        if len(parts) < 4:
+            return f"Write {column} with its table: catalog.schema.table.column."
+        table = ".".join(parts[:3])
+        known = self.table_columns(next((a for a in self.assets() if a.lower() == table.lower()), table))
+        if not known:
+            return f"Gaia doesn't know the table {table}."
+        if parts[3].lower() not in {c.lower() for c in known}:
+            return f"{table} has no column {parts[3]}. It has {_few(known)}."
+        return ""
 
     def draft_business_rules(self, origin: str, text: str = "", origin_ref: str | None = None) -> Any:
         from gaia.services.rule_drafting import draft_rules

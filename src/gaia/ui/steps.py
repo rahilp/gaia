@@ -15,7 +15,7 @@ from gaia.domain import rule_words
 from gaia.domain.scrub import plain_error
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
-from gaia.ui import desk, handoff, job_status, need
+from gaia.ui import desk, handoff, job_status, leaving, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -443,8 +443,14 @@ def meanings_sync(m: AppModel) -> None:
     with left:
         if not changes:
             with st.container(key="panel_nochange"):
-                title("Nothing has changed outside Gaia")
-                text("What people see in the catalog is what was approved here.")
+                if m.last_finished("gaia-core-drift"):
+                    title("Nothing has changed outside Gaia")
+                    text("What people see in the catalog is what was approved here.")
+                else:
+                    title("Not checked yet")
+                    text(
+                        "Gaia compares the catalog with what was approved once a day, or when you ask for it here."
+                    )
         elif len(changes) > 1:
             meta(f"{len(changes)} things were changed outside Gaia.")
         for ev in changes[:20]:
@@ -1240,8 +1246,13 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
     elif got.get("error"):
         st.error(ui._err(str(got["error"])))
     elif got.get("samples"):
+        n, bad = len(got["samples"]), int(got.get("rows_failed") or 0)
         ui._own_rows(got["samples"])
-        meta("A few of the rows that fail. Personal data is masked.")
+        meta(
+            f"{f'{n} of the {bad:,} rows that fail' if bad > n else 'The rows that fail'}. Personal data is masked."
+        )
+        if q := m.failing_query(rule_id):
+            leaving.all_rows(q, "fail_all")
     else:
         text("This rule looks at the whole table, so there are no single rows to show.")
     if st.button("Open the rule", key="fail_open"):

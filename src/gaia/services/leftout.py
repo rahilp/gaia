@@ -47,6 +47,7 @@ class Seen:
     why: str
     total: int
     rows: list[Row] | None
+    query: str = ""  # gives every one of them, to run with one's own access
 
 
 class LookFirst(ValueError):

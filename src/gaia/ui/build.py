@@ -218,7 +218,7 @@ def _from_file() -> None:
 
 
 def _target_form(m: AppModel, *, editing: bool) -> None:
-    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, yaml_from_rows
+    from gaia.ui.target_form import COLUMNS, TARGET_TYPES, check_target, tidy, unfinished, yaml_from_rows
 
     ss = st.session_state
     ss.setdefault(
@@ -308,19 +308,21 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             width="stretch",
             key=f"np_cols_{ss['np_grid']}",
             column_config={
-                "name": st.column_config.TextColumn("Name", required=True),
+                # not required=True: the grid then keeps an unfinished row to itself, and nobody hears of it
+                "name": st.column_config.TextColumn("Name"),
                 "type": st.column_config.SelectboxColumn(
                     "Type",
                     options=TARGET_TYPES
                     + sorted({str(r["type"]) for r in ss["np_rows"] if r.get("type")} - set(TARGET_TYPES)),
-                    required=True,
+                    default="string",
                 ),
                 "required": st.column_config.CheckboxColumn("Required"),
                 "business_key": st.column_config.CheckboxColumn("Identifies a row"),
                 "description": st.column_config.TextColumn("What it means", width="large"),
             },
         )
-        rows = grid.to_dict("records")
+        rows = [tidy(r) for r in grid.to_dict("records")]
+        unsaid = unfinished(rows)
         named = [r for r in rows if str(r.get("name") or "").strip()]
         if not editing:
             ss["np_kept"] = {
@@ -368,6 +370,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 ),
             )
         with st.container(key="pad_small_np_issues"):
+            for says in unsaid:
+                st.warning(says, icon=":material/edit:")
             desk.show(
                 m, "draft_target", taken=True
             )  # under the button, not at the top, which is out of sight from here
@@ -393,7 +397,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             for w, ok in (
                 ("a project name", bool(name.strip())),
                 ("at least one source table", bool(sources)),
-                ("the target table's columns", chk.ok),
+                ("the target table's columns", chk.ok and not unsaid),
             )
             if not ok
         ]
@@ -497,6 +501,8 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         )
         params: job_status.Params = {"project": pid}
         now = job_status.state(m, "gaia-map-propose", params)
+        if state["state"] in ("queued", "running") and now.state == job_status.FAILED:
+            state = {**state, "state": "failed", "detail": now.detail}  # as the Jobs page says it
         live = state["state"] in ("queued", "running") or now.busy
         row = st.container(horizontal=True, vertical_alignment="center", key="jobrow_propose")
         if (

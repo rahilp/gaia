@@ -18,6 +18,7 @@ KIND_WORD = {
     "kpi": "KPI",
     "candidate": "KPI found",
     "rule": "Business rule",
+    "filter": "Row filter",
     "term": "Business term",
 }
 
