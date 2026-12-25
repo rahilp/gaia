@@ -3287,7 +3287,7 @@ def _asset_lineage(a: dict[str, Any]) -> None:
     if lin.get("unread") or lin.get("error"):
         st.info(
             "Gaia isn't allowed to read where Databricks tables come from, so it can't show it here. A Databricks "
-            "account admin can allow it: give Gaia's app USE SCHEMA and SELECT on system.access. The permission script "
+            "account admin can allow it: give Gaia's app SELECT on system.access.table_lineage and column_lineage. The permission script "
             "under Settings, Grants has the lines.",
             icon=":material/lock:",
         )
@@ -5567,6 +5567,29 @@ def _scope_schema(
         row(f"`{t}`", note, key, every or aid in sel, _sc_one, (cat, sch, t, key), every)
 
 
+def grant_reach(m: Any, patterns: list[str] | None = None) -> None:
+    """Beside a grant script: what it can't open or close by itself."""
+    r = m.grant_reach(patterns)
+    if r["also_open"]:
+        more = len(r["also_open"]) - 20
+        st.warning(
+            "**This script also opens tables you left out.** Gaia makes tables in the same schemas, and Databricks can "
+            "only grant that for a whole schema. To keep them closed, move them, or let Gaia write somewhere else.\n\n"
+            + "\n".join(f"- {_plain(x)}" for x in r["also_open"][:20])
+            + (f"\n- and {more} more, listed at the end of the script" if more > 0 else "")
+        )
+    if r["partly"]:
+        st.info(
+            f"You chose only part of {', '.join(map(_plain, r['partly']))}, so Gaia gets access table by table. The script "
+            "has a query that writes the lines for those tables. Run the query, then run the lines it returns. Do it "
+            "again when new tables arrive."
+        )
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"([\\`*_\[\]~])", r"\\\1", name)
+
+
 def _scope_waiting(m: Any, waiting: list[str]) -> None:
     if not waiting:
         return
@@ -5595,6 +5618,7 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
                 "It lets Gaia read these tables and write their descriptions. Gaia doesn't run it itself."
             )
             try:
+                grant_reach(m, [f"{w}.*" for w in waiting])
                 st.code(m.grant_script([f"{w}.*" for w in waiting]), language="sql", wrap_lines=True)
             except (PermissionError, ValueError) as x:
                 st.error(_err(x))
@@ -5648,6 +5672,7 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             f"Gaia can't read {', '.join(p['needs_grants'])} yet. A catalog admin runs these grants; Gaia runs "
             "nothing itself."
         )
+        grant_reach(m, p["new_patterns"])
         st.code(m.grant_script(p["new_patterns"]), language="sql")
         pats = list(p["new_patterns"])
         _download(

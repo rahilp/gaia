@@ -182,7 +182,7 @@ def test_grant_script_section_1c_revokes_other_readers() -> None:
     assert "-- 1c. GAIA's schema is a PHI store" in text
     assert f"REVOKE SELECT ON SCHEMA {state} FROM `analysts`;" in text
     for keep in ("gaia-sp", "gaia-app", "auditors", "dv-group", "bi"):
-        assert f"FROM `{keep}`;" not in text
+        assert f"ON SCHEMA {state} FROM `{keep}`;" not in text
     assert f"GRANT USE SCHEMA, SELECT ON SCHEMA {state} TO `dv-group`;" in text
     assert "revoke SELECT from any other principal" in grant_script(_cfg(), "gaia-sp")  # without --inspect
 

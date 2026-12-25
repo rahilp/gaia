@@ -163,7 +163,64 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-def check_wheel(path: Path) -> str:
+def bundle_entry_points(root: Path) -> dict[str, str]:
+    """Every entry point the bundles' jobs start, with the bundle it is in."""
+    out: dict[str, str] = {}
+
+    def walk(x: Any, bundle: str) -> None:
+        if isinstance(x, dict):
+            task = x.get("python_wheel_task")
+            if isinstance(task, dict) and task.get("entry_point"):
+                out.setdefault(str(task["entry_point"]), bundle)
+            for v in x.values():
+                walk(v, bundle)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, bundle)
+
+    for b in ("core", *MODULES):
+        path = root / "platforms" / "databricks" / b / "databricks.yml"
+        if path.is_file():
+            walk(yaml.safe_load(path.read_text()) or {}, b)
+    return out
+
+
+def wheel_mismatch(path: Path, root: Path) -> str:
+    """What the bundles of this checkout need and the wheel doesn't have; "" when they belong together."""
+    import configparser
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        meta = {n.rsplit("/", 1)[1]: n for n in names if ".dist-info/" in n}
+        points = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+        points.optionxform = str  # type: ignore[assignment,method-assign]
+        if "entry_points.txt" in meta:
+            points.read_string(z.read(meta["entry_points.txt"]).decode())
+        about = z.read(meta["METADATA"]).decode() if "METADATA" in meta else ""
+    has = set(points["console_scripts"]) if points.has_section("console_scripts") else set()
+    version = next((x.split(":", 1)[1].strip() for x in about.splitlines() if x.startswith("Version:")), "")
+    said = []
+    if version.split("+")[0] != __version__:
+        said.append(f"it is version {version or 'unknown'} and this checkout is {__version__}")
+    jobs = [f"{e} ({b})" for e, b in sorted(bundle_entry_points(root).items()) if e not in has]
+    if jobs:
+        said.append(f"it lacks jobs the bundles start: {', '.join(jobs)}")
+    src = root / "src"
+    steps = {p.relative_to(src).as_posix() for p in (src / "gaia" / "migrations").rglob("*.sql")} - set(names)
+    if steps:
+        said.append(
+            f"it lacks database changes: {', '.join(sorted(steps)[:5])}{', ...' if len(steps) > 5 else ''}"
+        )
+    if not said:
+        return ""
+    return (
+        f"{path.name} doesn't belong to this checkout: {'; '.join(said)}. Get the matching release with "
+        f"'make fetch-release' (v{__version__}). If that release isn't there, check out the release you have the wheel of"
+    )
+
+
+def check_wheel(path: Path, root: Path = ROOT) -> str:
     """Why ``path`` can't be deployed as GAIA's compiled wheel; "" when it can (D-156)."""
     import zipfile
 
@@ -176,7 +233,7 @@ def check_wheel(path: Path) -> str:
     except zipfile.BadZipFile:
         return f"{path.name} isn't a wheel"
     source = [n for n in names if n.endswith((".py", ".c")) and n.startswith("gaia/")]
-    return f"{path.name} holds source files ({source[0]}, ...)" if source else ""
+    return f"{path.name} holds source files ({source[0]}, ...)" if source else wheel_mismatch(path, root)
 
 
 def _flag_answers(args: argparse.Namespace) -> dict[str, Any]:
@@ -266,7 +323,7 @@ def _answers_table(a: InstallAnswers) -> str:
             "Jobs run as",
             f"service principal {a.jobs.service_principal} (-t customer_sp)"
             if a.target == "customer_sp"
-            else "you, the installer (-t customer)",
+            else "you, the installer (-t customer). Recommended: a service principal of Gaia's own",
         ),
         (
             "Audit schema",
@@ -308,7 +365,7 @@ def main(
     asker: Ask | None = (ask or _tty_ask) if interactive else None
     config_path = paths.config_path
     if args.wheel:
-        bad = check_wheel(args.wheel.expanduser())
+        bad = check_wheel(args.wheel.expanduser(), paths.root)
         if bad:
             say(f"--wheel: {bad}")
             return 2
@@ -360,7 +417,12 @@ def main(
             raw = deep_merge(raw, layer)
         if args.add_module:
             raw["modules"] = [*raw.get("modules", []), args.add_module]
-        raw = fill_missing(raw, asker, optional=interactive and not args.answers and not saved)
+        raw = fill_missing(
+            raw,
+            asker,
+            optional=interactive and not args.answers and not saved,
+            first=not saved and not continuing,
+        )
         a = validate(raw)
         require_complete(a)
         prev = validate(saved) if saved else None
@@ -491,7 +553,13 @@ def main(
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "gaia.yaml.proposed").write_text(ctx.config_text)
         jp = ctx.job_principal
-        preview = grant_script(ctx.cfg, jp, app_principal=ctx.app_principal or None, include_volume=False)
+        preview = grant_script(
+            ctx.cfg,
+            jp,
+            app_principal=ctx.app_principal or None,
+            include_volume=False,
+            tables=ctx.facts.get("tables", ()),
+        )
         (sdir / "grants-1.preview.sql").write_text(
             "-- PREVIEW: the real file is written during the install, with the app's principal once it exists.\n"
             + preview

@@ -85,7 +85,9 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "rows_matching": n,
                         "test_rows": TEST_ROWS.format(col=_q(col)),
                         "example": prompt_value(  # stored as evidence and sent to the model (D-119)
-                            None if hit["example"] is None else str(hit["example"]),
+                            None
+                            if hit["example"] is None or sens.verdict(aid, col).secret
+                            else str(hit["example"]),
                             sensitive_column=sens.verdict(aid, col).sensitive,
                             privacy=g.cfg.privacy,
                         ),

@@ -1,5 +1,5 @@
 # GAIA install answers (tools/install.py, D-154). Copy it out of the repo folder (e.g. ~/<customer>-gaia.yaml),
-# fill in the three required lines, then:
+# fill in the required and recommended lines, then:
 #   make install-check ANSWERS=~/<customer>-gaia.yaml     # preflight and plan, changes nothing
 #   make install ANSWERS=~/<customer>-gaia.yaml
 # Everything else is chosen in the app after the install (Home, Get started; Settings). D-157.
@@ -12,12 +12,14 @@ workspace:
 warehouse_id: 1a2b3c4d5e6f7a8b         # SQL Warehouses → the warehouse → Overview
 state: { catalog: acme_gaia, schema: gaia }   # GAIA's own catalog (must exist); the schema is created for you
 
+# -- Recommended ---------------------------------------------------------------------------------------------
+jobs:                                  # who GAIA's jobs run as (-t customer_sp, D-113)
+  run_as: service_principal            # for a trial: run_as: installer (the jobs run as you), without the next line
+  service_principal: 00000000-0000-0000-0000-000000000000   # put in its application id
+
 # -- Optional: leave out to use the defaults ----------------------------------------------------------------
 # workspace: { profile: "" }           # Databricks CLI profile; "" = the one matching the host
 # admin_group: data-platform-admins    # first GAIA admin; default: you, the person installing
-# jobs:                                # default: jobs run as you
-#   run_as: service_principal          # recommended for production (-t customer_sp, D-113)
-#   service_principal: 00000000-0000-0000-0000-000000000000   # its application id
 # models:                              # the defaults; an admin approves them in the app
 #   chat_endpoint: databricks-claude-sonnet-5-5
 #   embed_endpoint: databricks-gte-large-en

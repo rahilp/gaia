@@ -109,9 +109,9 @@ def test_fallback_masks_comments_and_every_kind_of_string() -> None:
 
 
 def test_callback_marks_tagged_column() -> None:
-    sql = "SELECT 1 FROM t WHERE GENDER_CD = 'F'"
+    sql = "SELECT 1 FROM t WHERE SEGMENT_CD = 'F'"
     assert m(sql) == sql
-    assert "'F'" not in m(sql, lambda c: c.lower() == "gender_cd")
+    assert "'F'" not in m(sql, lambda c: c.lower() == "segment_cd")
 
 
 def test_local_collector_masks() -> None:

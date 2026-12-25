@@ -1696,6 +1696,11 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "many_admins",
             f"{n} people are admins, and an admin can do everything. Two or three is enough for most companies.",
         )
+    strip(
+        "roles_see",
+        "A role here also lets a person see data in Gaia. Gaia reads tables with its own access, so they can see values "
+        "and counts from a table they can't open in Databricks. Give roles only to people who may see that data.",
+    )
     grid = [3, 3.8, 1.2]
     with st.container(key="panel_rows_people"):
         tools = panel_head(
@@ -2026,6 +2031,12 @@ def _grants(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         text(
             f"For Gaia's jobs ({e(m.job_principal())}) and this app. An admin reads it, then runs it. Gaia runs nothing."
         )
+        ui.grant_reach(m)
+        if "@" in m.job_principal():
+            st.info(
+                "Gaia's jobs run as a person. A service principal of Gaia's own is safer: the jobs keep running when the "
+                "person leaves, and get only the access in this script. The install guide says how to move."
+            )
         place = st.container()
         inspect = switch(
             "Also remove permissions it no longer needs",

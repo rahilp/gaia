@@ -16,10 +16,12 @@ from gaia.domain.config import PrivacyConfig
 from gaia.domain.nested import is_position, parts_of, table_and_column
 from gaia.domain.sensitivity import (
     NOT_SENSITIVE,
+    SECRET,
     SENSITIVE_SEMANTIC_TYPES,
     SENSITIVE_VALUE_PATTERNS,
     Verdict,
     classify,
+    is_secret_value,
     is_sensitive_value,
     name_category,
     says_not_personal,
@@ -329,13 +331,25 @@ def read_again(g: Gaia, asset_id: str, column: str, sens: Sensitivity | None = N
     return True
 
 
+NO_SECRET = "[secret, not kept]"  # what stands in for a password, key or token everywhere, masking on or off
+
+
 def mask_value(value: str | None, *, sensitive_column: bool, privacy: PrivacyConfig) -> str | None:
     if value is None:
         return None
+    if is_secret_value(value):  # also while masking is off
+        return NO_SECRET
     v = value[: privacy.max_value_chars]
     if privacy.mask_pii and (sensitive_column or is_sensitive_value(v)):
         return pattern_shape(v, max_len=privacy.max_value_chars)
     return v
+
+
+def column_value(value: str | None, column: str, verdict: Verdict, privacy: PrivacyConfig) -> str | None:
+    """``mask_value`` for a value whose column is known: nothing of a secret is shown, whatever masking says."""
+    if value is not None and (verdict.secret or name_category(column) == SECRET):
+        return NO_SECRET
+    return mask_value(value, sensitive_column=verdict.sensitive, privacy=privacy)
 
 
 def mask_rule_params(
@@ -348,8 +362,11 @@ def mask_rule_params(
         and isinstance(out.get("values"), list)
         and sens.verdict(asset_id, column).sensitive
     ):
+        hides = sens.verdict(asset_id, column).secret
         out["values"] = [
-            prompt_value(str(v), sensitive_column=True, privacy=sens.privacy) if v is not None else None
+            (NO_SECRET if hides else prompt_value(str(v), sensitive_column=True, privacy=sens.privacy))
+            if v is not None
+            else None
             for v in out["values"]
         ]
     return out
@@ -404,7 +421,7 @@ def describe_shape(shape: str | None) -> str | None:
 def prompt_value(value: str | None, *, sensitive_column: bool, privacy: PrivacyConfig) -> str | None:
     """``mask_value`` for a model: what is hidden is described, not shown as a value that looks real."""
     masked = mask_value(value, sensitive_column=sensitive_column, privacy=privacy)
-    if value is None or not privacy.mask_pii:
+    if value is None or not privacy.mask_pii or masked == NO_SECRET:
         return masked
     hidden = sensitive_column or is_sensitive_value(value[: privacy.max_value_chars])
     return describe_shape(masked) if hidden else masked
@@ -445,6 +462,20 @@ def mask_column_profile(c: ColumnProfile, verdict: Verdict, privacy: PrivacyConf
     """The copy GAIA keeps (D-119): sensitive columns shaped, merged and without quantiles; others masked
     value by value where a value itself looks identifying. Flags record what was done."""
     sensitive = verdict.sensitive
+    if verdict.secret or name_category(c.column_name) == SECRET:
+        return c.model_copy(
+            update={
+                "top_values": [],
+                "min_value": None,
+                "max_value": None,
+                "quantiles": {},
+                "pattern_shapes": [],
+                "blank_texts": [],
+                "sensitive": True,
+                "sensitivity": list(verdict.reasons) or [f"name:{SECRET}"],
+                "values_masked": True,
+            }
+        )
     if not privacy.mask_pii:
         return c.model_copy(
             update={
@@ -515,8 +546,8 @@ def mask_rows(
     for r in rows:
         row: dict[str, Any] = {}
         for k, v in r.items():
-            sensitive = verdicts.get(str(k).lower(), Verdict(True, ("unknown",))).sensitive
-            row[k] = None if v is None else mask_value(str(v), sensitive_column=sensitive, privacy=privacy)
+            verdict = verdicts.get(str(k).lower(), Verdict(True, ("unknown",)))
+            row[k] = column_value(None if v is None else str(v), str(k), verdict, privacy)
         out.append(row)
     return out
 
