@@ -286,7 +286,7 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         comment = " ".join(
             x
             for x in (
-                t.project.model.description,
+                _ended(t.project.model.description),
                 f"Built by GAIA from mapping {t.project.name} v{t.artifact['version']}"
                 + (f", approved by {t.artifact['reviewer']}." if t.artifact.get("reviewer") else "."),
             )
@@ -417,6 +417,12 @@ def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec,
         },
     )
     return spec, extra
+
+
+def _ended(said: str | None) -> str:
+    """The words with a full stop, so the next sentence starts as one."""
+    said = " ".join((said or "").split())
+    return said if not said or said[-1] in ".!?" else f"{said}."
 
 
 def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
