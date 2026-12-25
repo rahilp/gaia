@@ -37,6 +37,9 @@ THINGS = [
     ("Pumps", [(A, "Old system"), (B, "New system")]),
     ("Readings", [(READINGS, "Sensors")]),
 ]
+# outside what Gaia reads by itself, for one test
+TRAILERS, TRIPS = "gaia_demo.x_fleet.trailers", "gaia_demo.x_operations.trips"
+
 PLANS = {
     "Parts": {
         "sources": [(WERK, ["teilenr"]), (ERP, ["Item No."])],
@@ -88,6 +91,8 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
     put(LAGER, "SELECT concat('s-', id) AS ort, concat('halle ', id * 3) AS name FROM range(1, 40)")
     put(A, "SELECT id, concat('pump ', id * 7) AS label FROM range(1, 60)")
     put(B, "SELECT id, concat('valve number ', id * 13) AS label FROM range(1, 60)")
+    put(TRAILERS, "SELECT concat('TRL', id) AS trailer_id, 'Dry Van' AS kind FROM range(1, 60)")
+    put(TRIPS, "SELECT id AS trip_id, concat('TRL', 1 + id % 59) AS trailer_id FROM range(300)")
     put(READINGS, "SELECT id AS n, id * 1.5D AS bar FROM range(30)")
     return out
 
@@ -679,6 +684,31 @@ def test_of_two_lists_with_the_same_ids_the_one_that_says_more_stays(g, monkeypa
     )  # fmt: skip
     richer, notes = draft.drop_lined_up(g, plan)
     assert [s.asset for s in richer.sources] == [LAGER] and "w_erp.sites already uses" in notes[0]
+
+
+def test_a_table_that_only_points_at_a_list_uses_its_ids(g):
+    """Trips has each trailer's ID and nothing else about it: no person can say more than that (D-253)."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services import table_keys as tk
+    from gaia.services.matching import draft
+
+    both = (TRAILERS, TRIPS)
+    plan = MatchPlan(
+        sources=[MatchSource(asset=a, system=a.split(".")[1], key=["trailer_id"]) for a in both],
+        fields=[MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both})],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="same")],
+    )
+    kept, _ = draft.drop_lined_up(g, plan)
+    assert len(kept.sources) == 2  # two lists that both count from 1 may mean different trailers
+    kept, notes = draft.drop_lined_up(g, plan, frozenset({TRIPS}))
+    assert [s.asset for s in kept.sources] == [TRAILERS] and "x_operations.trips already uses" in notes[0]
+    assert draft._declared(g, plan) == set()
+    link = {
+        "is_current": True, "kind": "foreign", "status": "approved", "asset_id": TRIPS, "ref_asset": TRAILERS,
+        "columns_json": '["trailer_id"]', "ref_columns_json": '["trailer_id"]',
+    }  # fmt: skip
+    g.store.insert(tk.TABLE, [link])
+    assert len(draft.drop_lined_up(g, plan)[0].sources) == 1  # a person said they are linked
 
 
 def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):
