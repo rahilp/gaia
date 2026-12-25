@@ -20,7 +20,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -1160,6 +1160,46 @@ SEEN_VALUES = 8  # of a column, beside a question about it
 READ_ONLY_MESSAGE = "Auditors have read-only access: nothing can be changed from this account."
 
 
+# Decisions on one item: what they check is read together once, and kept for the few seconds they take. What
+# they write names the version and status that was read, so a decision someone else made in between stays.
+DECISIONS = frozenset(
+    {
+        "approve",
+        "reject",
+        "change_item",
+        "retire_item",
+        "reopen_item",
+        "undo_decisions",
+        "take_back",
+        "certify",
+        "fix_kpi",
+        "accept_kpi_fix",
+        "withdraw_kpi",
+        "define_kpi",
+        "send_to_owner",
+        "answer_question",
+        "ask_again",
+        "dont_know",
+        "decide_match",
+        "write_description",
+    }
+)
+
+
+def _reading(m: AppModel, action: str, args: tuple[Any, ...]) -> contextlib.AbstractContextManager[None]:
+    if action not in WRITE_ACTIONS:
+        return contextlib.nullcontext()
+    return _deciding(m, args) if action in DECISIONS else snapshot.fresh()
+
+
+@contextlib.contextmanager
+def _deciding(m: AppModel, args: tuple[Any, ...]) -> Iterator[None]:
+    with snapshot.fresh(keep=True):
+        if len(args) > 1 and args[0] in ITEM_TYPES:
+            snapshot.together(m.g.store, first_reads.decision(str(args[0]), str(args[1])))
+        yield
+
+
 def _audited_actions(cls: C) -> C:
     """Every public AppModel method runs in an app audit context (unless one is bound already, as under
     ``screens.main``) and logs a refusal its raise site didn't (D-111, D-114)."""
@@ -1171,7 +1211,7 @@ def _audited_actions(cls: C) -> C:
                 if fn.__name__ in WRITE_ACTIONS and self.read_only():
                     raise self._deny(fn.__name__, "a role other than auditor", READ_ONLY_MESSAGE)
                 # An action checks what is stored now, not what the page read when it was drawn (D-204)
-                with snapshot.fresh() if fn.__name__ in WRITE_ACTIONS else contextlib.nullcontext():
+                with _reading(self, fn.__name__, args):
                     if audit_context.current().channel == "system":
                         with audit_context.bind(self.audit_context(audit_context.new_id())):
                             return fn(self, *args, **kwargs)
@@ -2073,8 +2113,13 @@ class AppModel:
 
     # -- Review item -------------------------------------------------------------------------------
     def item(self, item_type: str, item_id: str) -> dict[str, Any]:
+        from gaia.services import provenance
+
         t = ITEM_TYPES[item_type]
+        snapshot.together(self.g.store, first_reads.item(item_type, item_id))
         row = self.review.get(item_type, item_id)
+        call = provenance.drafting_call(self.g.store, item_type, item_id, row.get("version"))
+        snapshot.together(self.g.store, first_reads.around(item_type, row, call))
         hist = items.history(self.g.store, item_type, item_id)
         detail: dict[str, Any] = {
             "type": item_type,
@@ -2207,10 +2252,18 @@ class AppModel:
 
     def _kpi_today(self, row: Row) -> str:
         """What the formula gives on today's data, in words."""
-        from gaia.services.semantics.sql import measure_value
+        from gaia.services.semantics.sql import measure_value, read_from
 
+        # A click draws the page twice, and each time added up the whole table again
+        kept: Any = self.g.extras.setdefault("kpi_today", {})
         try:
-            v = measure_value(self.g, str(row["source_asset"]), str(row["expression_sql"]))
+            table, sql = str(read_from(self.g, str(row["source_asset"]))), str(row["expression_sql"])
+            at, v = kept.get((table, sql), (0.0, None))
+            if not at or time.monotonic() - at > 60:
+                v = measure_value(self.g, str(row["source_asset"]), sql, table=table)
+                if len(kept) > 200:
+                    kept.clear()
+                kept[table, sql] = (time.monotonic(), v)
         except Exception as e:
             return f"Gaia couldn't work it out: {scrub_error(e, 200)}"
         if v is None:
@@ -2738,7 +2791,7 @@ class AppModel:
         if before is not None:
             self._regenerate(before)
         self._redraft(item_type, out)
-        self.after_note = self._what_came_of_it(item_type, item_id, edits)
+        self.after_note = self._what_came_of_it(item_type, item_id, edits, out)
         return out
 
     def _can_apply(self, control_id: str) -> None:
@@ -2752,10 +2805,12 @@ class AppModel:
 
     after_note = ""  # what the person should know right after an approval, besides that it is approved
 
-    def _what_came_of_it(self, item_type: str, item_id: str, edits: Row | None) -> str:
+    def _what_came_of_it(self, item_type: str, item_id: str, edits: Row | None, saved: Row) -> str:
         if item_type == "dq_rule" and set(edits or {}) & {"params_json", "rule_type", "column_name"}:
             return self._try_again(item_id)
-        now = items.get_current(self.g.store, item_type, item_id) or {}
+        # where a job publishes it later, there is nothing newer than what was saved
+        later = getattr(self.review.on_approved, "aside", False)
+        now = saved if later else items.get_current(self.g.store, item_type, item_id) or {}
         if now.get("status") == "approved" and now.get("publish_error"):
             return f"Approved, but it isn't in Databricks yet: {plain_error(str(now['publish_error']))}"
         return ""

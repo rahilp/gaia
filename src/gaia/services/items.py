@@ -473,6 +473,23 @@ def _audit_row(
     return evidence.stamp(store, "gaia_audit_log", row)
 
 
+def _log_end(store: StateStore, rows: list[Row], what: str) -> None:
+    """The rows that say a change is done. The change landed already, so where the store can, the next step goes on
+    while they are written, and whoever reads the audit log waits for them. One that can't be written is reported
+    by verify as an attempt that nobody confirmed."""
+
+    def failed(e: Exception) -> None:
+        log.warning("couldn't record the done %s: %s", what, e)
+
+    try:
+        if callable(meanwhile := getattr(store, "insert_meanwhile", None)):
+            meanwhile("gaia_audit_log", rows, failed)
+        else:
+            store.insert("gaia_audit_log", rows)
+    except Exception as e:
+        failed(e)
+
+
 def audit_rows(store: StateStore, events: list[dict[str, Any]]) -> list[Row]:
     """Audit rows ready to insert together, each with what ``audit`` takes."""
     return [_audit_row(store, **e) for e in events]
@@ -501,7 +518,7 @@ def logged_change(
     """A change and its audit row, kept consistent (D-116).
 
     SQLite: one transaction. Delta (no multi-statement transactions): the audit row first with outcome
-    ``attempt``, then the change, then a ``done`` row naming the attempt; if it fails, a best-effort ``undo``
+    ``attempt``, then the change, then a ``done`` row naming the attempt (``_log_end``); if it fails, a best-effort ``undo``
     and a ``failed`` row naming the attempt. An attempt with neither is reported by verify."""
     kw: dict[str, Any] = dict(
         actor=actor,
@@ -532,9 +549,11 @@ def logged_change(
             log.warning("couldn't record the failed %s on %s %s: %s", action, entity_type, entity_id, le)
         raise
     try:
-        audit(store, after={"attempt": attempt}, outcome="done", **kw)
+        end = _audit_row(store, after={"attempt": attempt}, outcome="done", **kw)
     except Exception as le:  # the change landed; verify reports the attempt as unconfirmed
         log.warning("couldn't record the done %s on %s %s: %s", action, entity_type, entity_id, le)
+    else:
+        _log_end(store, [end], f"{action} on {entity_type} {entity_id}")
     return result
 
 
@@ -775,7 +794,7 @@ def set_status_many(
                 "failed", lambda i, r: {"attempt": attempts[i]["event_id"], "error": str(ChangedMeanwhile())}
             )
             ends = [x if i in landed else lost[i] for i, x in enumerate(ends)]
-        store.insert("gaia_audit_log", ends)
+        _log_end(store, ends, f"status:{status.value}")
     except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
         log.warning("couldn't record the done status:%s: %s", status.value, le)
     return [x for i, x in enumerate(done) if i in landed]
@@ -1012,7 +1031,7 @@ def add_versions(
             else log_row(i, "failed", {"attempt": a["event_id"], "error": str(ChangedMeanwhile())})
             for i, a in enumerate(attempts)
         ]
-        store.insert("gaia_audit_log", ends)
+        _log_end(store, ends, action)
     except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
         log.warning("couldn't record the done %s: %s", action, le)
     return saved

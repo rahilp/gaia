@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
+from gaia.adapters.base import Row
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 from gaia.services.snapshot import Read, read
 
@@ -143,6 +144,46 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
         ],
     }
     return home(installed) if title == "Home" else lists.get(title, [])
+
+
+def item(item_type: str, item_id: str) -> list[Read]:
+    """An item's own page, or a decision on it: who may do what, every version of it, what happened to it."""
+    t = ITEM_TYPES.get(item_type)
+    if t is None:
+        return []
+    about = {"entity_type": item_type, "entity_id": item_id}
+    return [
+        read("gaia_roles"),
+        read(t.table, {t.id_col: item_id}, order_by="version"),
+        read("gaia_drift_events", about, order_by="detected_at DESC", limit=1),
+        read("gaia_audit_log", about),
+    ]
+
+
+def decision(item_type: str, item_id: str) -> list[Read]:
+    """What deciding on an item reads before it writes, and the shape of the tables it writes to."""
+    t = ITEM_TYPES.get(item_type)
+    if t is None:
+        return []
+    return [
+        read("gaia_roles"),
+        read(t.table, {t.id_col: item_id}, order_by="version"),
+        ("column_types", "gaia_audit_log", None, {}),
+    ]
+
+
+def around(item_type: str, row: Row, call_id: str | None) -> list[Read]:
+    """What an item's page reads once it knows the item: its table, its column, the AI call that drafted it."""
+    asset = str(row.get("asset_id") or row.get("source_asset") or "")
+    out = [read("gaia_roles", {"role": "owner"})]
+    if asset:
+        out.append(read("gaia_column_meanings", {"asset_id": asset, "is_current": True}))
+    if item_type == "column_meaning":
+        out.append(read("gaia_profiles", {"asset_id": asset, "column_name": str(row["column_name"])}))
+        out.append(read("gaia_profiles", {"asset_id": asset}))
+    if call_id:
+        out.append(read("gaia_llm_calls", {"call_id": call_id}, limit=1))
+    return out
 
 
 def autopilot(installed: Iterable[str]) -> list[Read]:

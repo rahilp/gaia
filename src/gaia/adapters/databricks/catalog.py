@@ -133,6 +133,11 @@ class DatabricksContextCollector:
             log.debug("tags unavailable for %s: %s", asset, e)
         return table_tags, col_tags
 
+    def columns(self, asset: AssetRef) -> dict[str, str]:
+        """Column name -> data type, in one statement: ``describe`` takes two more for the tags."""
+        cols, _ = describe_extended(self.runner, asset)
+        return {str(c["col_name"]): str(c.get("data_type") or "string") for c in cols}
+
     def describe(self, asset: AssetRef) -> TableSchema:
         cols, detail = describe_extended(self.runner, asset)
         table_tags, col_tags = self._tags(asset)

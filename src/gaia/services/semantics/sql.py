@@ -8,7 +8,7 @@ from typing import Any
 from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
-from gaia.services import sqlsafe
+from gaia.services import snapshot, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 
@@ -25,8 +25,20 @@ def variant_sql(expression: str, filters: list[str]) -> str:
     return f"{expression} FILTER (WHERE {cond})"
 
 
+def _column_types(g: Gaia, asset: str) -> dict[str, str]:
+    """The table's columns and their types now, asked once for one page or one decision."""
+
+    def ask() -> dict[str, str]:
+        ref = AssetRef.parse(asset)
+        if callable(only := getattr(g.collector, "columns", None)):
+            return dict(only(ref))
+        return {c.name: c.data_type for c in g.collector.describe(ref).columns}
+
+    return snapshot.once(("columns", asset), ask)
+
+
 def measure_columns(g: Gaia, asset: str) -> set[str]:
-    return {c.name for c in g.collector.describe(AssetRef.parse(asset)).columns}
+    return set(_column_types(g, asset))
 
 
 embeddable = sqlsafe.embeddable
@@ -83,7 +95,7 @@ def not_a_number(g: Gaia, asset: str, sql: str) -> str:
         return "This formula gives text or a date. A KPI has to be a number."
     if value is not None:
         return ""
-    kinds = {c.name.lower(): c.data_type.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
+    kinds = {name.lower(): kind.lower() for name, kind in _column_types(g, asset).items()}
     for node in sqlsafe.parse_one(sql).find_all(exp.Sum, exp.Avg):
         if isinstance(node.this, exp.Column) and kinds.get(node.this.name.lower(), "").startswith(TEXT):
             what = "added up" if isinstance(node, exp.Sum) else "averaged"
