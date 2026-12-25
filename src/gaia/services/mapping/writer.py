@@ -27,7 +27,7 @@ from gaia.services.mapping.grain import rolled_up_refs
 from gaia.services.mapping.project import load_project, source_meanings
 from gaia.services.mapping.reads import shown_refs
 from gaia.services.masking import Sensitivity
-from gaia.services.platform_writes import platform_write
+from gaia.services.platform_writes import earlier_writes, platform_write
 
 WRITER = "gaia:map-writer"
 _PII_RANK = {"none": 0, "possible": 1, "likely": 2}
@@ -325,6 +325,56 @@ def _same_as_checked(row: Row, report: dict[str, Any]) -> None:
         )
 
 
+def _loaded_before(g: Gaia, row: Row, target: AssetRef) -> tuple[str | None, bool]:
+    """The batch of an append that was tried before for this version, and whether its rows are in the table. A job
+    can stop after the rows are in and before Gaia records it, and adding them again would put them in twice."""
+    tries = [
+        w
+        for w in earlier_writes(g.store, "write_target", "map_artifact", target.asset_id)
+        if w["entity_id"] == str(row["artifact_id"])
+        and str(w["target"].get("version")) == str(row["version"])
+        and w["intended"].get("batch_id")
+    ]
+    for w in tries:
+        batch = str(w["intended"]["batch_id"])
+        if w["outcome"] == "done" or g.engine.load_finished(target, batch, {**w["before"], "at": w["at"]}):
+            return batch, True
+    return (str(tries[-1]["intended"]["batch_id"]) if tries else None), False
+
+
+def _write(
+    g: Gaia, row: Row, report: dict[str, Any], target: AssetRef, mode: str, batch: str, before: Row
+) -> None:
+    from gaia.services.mapping.target import BATCH
+
+    with platform_write(
+        g.store,
+        actor=WRITER,
+        entity_type="map_artifact",
+        entity_id=str(row["artifact_id"]),
+        op="write_target",
+        target={"object": target.asset_id, "kind": "table", "mode": mode, "version": row["version"]},
+        before=before,
+        intended={"mode": mode, "batch_id": batch, "inputs_hash": report.get("inputs_hash")},
+    ) as w:
+        w.note(mode=mode, batch_id=batch)
+        res = g.engine.write_target(
+            target,
+            str(report["select_sql"]).replace(BATCH, batch),
+            mode,
+            list(report.get("business_keys") or []),
+            columns=list(report.get("columns") or []) or None,
+            create_columns=list(report.get("create_columns") or []) or None,
+            batch=batch if mode == "append" else None,
+        )
+        if res is not None:
+            d = res.as_dict()
+            w.note(
+                **{k: v for k, v in d.items() if k not in ("mode", "version_after")},
+                table_version_after=d.get("version_after"),
+            )
+
+
 def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
     if row["status"] != Status.APPROVED.value:
         raise ArtifactNotWritable(f"artifact {row['artifact_id']} is {row['status']}, not approved")
@@ -345,42 +395,37 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
             stats.errors.append(f"{row['target_object']}: {CHECK_FAILED}")
         return row
     target = AssetRef.parse(str(row["target_object"]))
-    from gaia.services.mapping.target import BATCH, not_ours
+    from gaia.services.mapping.target import not_ours
 
     batch = str(uuid.uuid4())
     mode = str(row["write_mode"])
     try:
         _same_as_checked(row, report)
         exists = g.engine.table_exists(target)
-        if mode == "table" and (
-            taken := not_ours(g, target.asset_id)
-        ):  # put there since the code was checked
-            raise ArtifactNotWritable(f"{taken}.")
-        with platform_write(
-            g.store,
-            actor=WRITER,
-            entity_type="map_artifact",
-            entity_id=str(row["artifact_id"]),
-            op="write_target",
-            target={"object": target.asset_id, "kind": "table", "mode": mode, "version": row["version"]},
-            before={"exists": exists},
-            intended={"mode": mode, "batch_id": batch, "inputs_hash": report.get("inputs_hash")},
-        ) as w:
-            w.note(mode=mode, batch_id=batch)
-            res = g.engine.write_target(
-                target,
-                str(report["select_sql"]).replace(BATCH, batch),
-                mode,
-                list(report.get("business_keys") or []),
-                columns=list(report.get("columns") or []) or None,
-                create_columns=list(report.get("create_columns") or []) or None,
+        before: Row = {"exists": exists}
+        loaded = False
+        if exists:
+            chosen = load_project(g, str(row["project_id"])).model.existing_table or ""
+            if chosen.lower() != target.asset_id.lower() and (  # put there since the code was checked
+                taken := not_ours(g, target.asset_id, mode, str(row["project_id"]))
+            ):
+                raise ArtifactNotWritable(f"{taken}.")
+            if mode == "append":
+                tried, loaded = _loaded_before(g, row, target)
+                batch = tried or batch
+                before |= g.engine.load_started(target)
+        if loaded:
+            items.audit(
+                g.store,
+                actor=WRITER,
+                actor_type=ActorType.SERVICE,
+                entity_type="map_artifact",
+                entity_id=str(row["artifact_id"]),
+                action="publish:already_loaded",
+                after={"target": target.asset_id, "batch_id": batch, "version": row["version"]},
             )
-            if res is not None:
-                d = res.as_dict()
-                w.note(
-                    **{k: v for k, v in d.items() if k not in ("mode", "version_after")},
-                    table_version_after=d.get("version_after"),
-                )
+        else:
+            _write(g, row, report, target, mode, batch, before)
         project = load_project(g, str(row["project_id"]))
         if project.model.description and not project.model.existing_table:  # never retitle a customer table
             live = g.publisher.get_table_comment(target)

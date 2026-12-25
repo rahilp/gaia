@@ -15,6 +15,7 @@ from gaia.domain.mapping import TargetModel, load_target_model, sql_type
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.project import Project
+from gaia.services.platform_writes import earlier_writes
 from gaia.services.profiling import _q
 from gaia.services.sqlsafe import UnsafeSQL, standalone, text_literal
 
@@ -141,21 +142,47 @@ def existing_schema(g: Gaia, plan: Plan) -> dict[str, Any]:
     }
 
 
-def not_ours(g: Gaia, target: str) -> str | None:
-    """Why a table can't be built under this name: one that Gaia didn't build is there, and building would replace
-    it with all its rows (D-254)."""
+def not_ours(g: Gaia, target: str, mode: str = "table", project_id: str = "") -> str | None:
+    """Why a table or view can't be built under this name: one that Gaia didn't build is there, and building would
+    replace it (D-254) or change its rows. One that another project built can't be replaced either."""
     if g.engine is None or not g.engine.table_exists(AssetRef.parse(target)):
         return None
-    if any(
-        r.get("published_at")
+    replaces = mode in ("table", "view")
+    built = [
+        r
         for r in g.store.select("gaia_map_artifacts")
-        if str(r.get("target_object") or "").lower() == target.lower()
-    ):
+        if r.get("published_at") and str(r.get("target_object") or "").lower() == target.lower()
+    ]
+    if _gaia_made(g, target, built):
+        others = {
+            str(r["project_id"]) for r in built if r.get("is_current") and r.get("status") == "published"
+        }
+        if replaces and project_id and others and not any(str(r["project_id"]) == project_id for r in built):
+            return (
+                f"{target} was already built by another mapping project. Building it here would replace it, and its rows "
+                "would be gone. Give this table another name"
+            )
         return None
-    return (
-        f"{target} already exists and Gaia didn't build it. Building the new table would replace it, and its rows would "
-        "be gone. Give the new table another name, or set it up to load into the one that is there"
+    harm = (
+        "Building the new table would replace it, and its rows would be gone"
+        if replaces
+        else "Loading the new rows would change it"
     )
+    return (
+        f"{target} already exists and Gaia didn't build it. {harm}. Give the new table another name, or set it up to "
+        "load into the one that is there"
+    )
+
+
+def _gaia_made(g: Gaia, target: str, built: list[dict[str, Any]]) -> bool:
+    """Loading rows into a customer's table doesn't make it Gaia's. A write that stopped before Gaia could record it
+    does count, when there was no table before it."""
+    if any(r.get("write_mode") in ("table", "view") for r in built):
+        return True  # only ever published for a name that was free or Gaia's
+    writes = earlier_writes(g.store, "write_target", "map_artifact", target)
+    if any(w["outcome"] != "failed" and w["before"].get("exists") is False for w in writes):
+        return True
+    return bool(built) and not writes  # its audit rows were cleared away
 
 
 def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
@@ -179,7 +206,7 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
     mode = write_mode(g, model)
     if model.existing_table and mode in ("table", "view"):
         return [f"{model.existing_table} already exists: load it with merge or append, not {mode}"]
-    if mode == "table" and (taken := not_ours(g, plan.target_object)):
+    if not model.existing_table and (taken := not_ours(g, plan.target_object, mode, plan.project.project_id)):
         return [taken]
     sk = model.surrogate_key
     if sk and sk.method == "identity" and mode == "view":

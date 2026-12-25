@@ -107,6 +107,29 @@ def platform_write(
         log.warning("couldn't record the done %s on %s %s: %s", op, entity_type, entity_id, le)
 
 
+def earlier_writes(store: StateStore, op: str, entity_type: str, target: str) -> list[dict[str, Any]]:
+    """What the audit log says of the writes to one object, oldest first: the attempt's ``entity_id``, ``at``,
+    ``before``, ``target`` and ``intended``, and its ``outcome`` (done or failed; None when it was never recorded)."""
+    log = [
+        (r, items.loads(r.get("after_json"), {}) or {})
+        for r in store.select("gaia_audit_log", {"entity_type": entity_type, "action": PREFIX + op})
+    ]
+    ends = {str(a.get("attempt")): r["outcome"] for r, a in log if r.get("outcome") in ("done", "failed")}
+    return [
+        {
+            "entity_id": str(r["entity_id"]),
+            "at": str(r["event_at"]),
+            "before": items.loads(r.get("before_json"), {}) or {},
+            "target": a.get("target") or {},
+            "intended": a.get("intended") or {},
+            "outcome": ends.get(str(r["event_id"])),
+        }
+        for r, a in sorted(log, key=lambda x: str(x[0].get("event_at")))
+        if r.get("outcome") == "attempt"
+        and str((a.get("target") or {}).get("object") or "").lower() == target.lower()
+    ]
+
+
 @dataclass(frozen=True)
 class ManyWrites:
     """One item's part of a platform write that covers several."""

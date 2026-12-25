@@ -127,6 +127,7 @@ class LocalSparkEngine:
         *,
         columns: list[str] | None = None,
         create_columns: list[str] | None = None,
+        batch: str | None = None,
     ) -> WriteResult:
         """Local stand-in for the Databricks writes: parquet under ``data_dir`` (table, merge, append) or a
         view. An identity column is filled with the next numbers after the table's largest. The table version
@@ -184,6 +185,9 @@ class LocalSparkEngine:
         self.spark.sql(f"CREATE TABLE {name} USING parquet OPTIONS (path '{path.resolve()}')")
         version_after = (version_before if version_before is not None else -1) + 1
         vfile.write_text(str(version_after))
+        if batch:
+            with self._batches(target).open("a") as f:
+                f.write(batch + "\n")
         after = int(self.spark.table(name).count())
         return WriteResult(
             mode=mode,
@@ -199,6 +203,16 @@ class LocalSparkEngine:
                 mode
             ],
         )
+
+    def _batches(self, target: AssetRef) -> Path:
+        return self.data_dir / target.schema_ / f"{target.table}.parquet.gaia_batches"
+
+    def load_started(self, target: AssetRef) -> Row:
+        return {"marked": True}
+
+    def load_finished(self, target: AssetRef, batch: str, started: Row) -> bool:
+        kept = self._batches(target)
+        return kept.exists() and batch in kept.read_text().split()
 
     def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
         created = not self.table_exists(target)

@@ -129,14 +129,25 @@ class Engine(Protocol):
         *,
         columns: list[str] | None = None,
         create_columns: list[str] | None = None,
+        batch: str | None = None,
     ) -> WriteResult | None:
         """Create or update a mapping target from ``select_sql`` (``mode``: view, table, merge on ``keys``, or
         append). ``columns`` names the columns written, so an existing table may have more; ``create_columns``
         are column definitions for a table that must be created before it's loaded (an identity column).
+        ``batch`` names an append, so that ``load_finished`` finds it again.
 
         GAIA writes customer data only here, for an approved mapping artifact (spec 10.4), and in
         ``write_view``, for approved corrections.
         """
+        ...
+
+    def load_started(self, target: AssetRef) -> Row:
+        """What to keep about an existing table before an append, for ``load_finished``."""
+        ...
+
+    def load_finished(self, target: AssetRef, batch: str, started: Row) -> bool:
+        """Whether the append ``batch`` is in the table, though Gaia never recorded how it ended. ``started``: what
+        ``load_started`` said before it, with ``exists`` (the table was there) and ``at`` (when it began)."""
         ...
 
     def write_view(self, target: AssetRef, select_sql: str, *, comment: str = "") -> bool:
