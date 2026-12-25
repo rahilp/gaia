@@ -530,7 +530,7 @@ report shows how much they added up to, so a difference has an explanation. Anyt
 the checks, and code that failed its checks can't be approved. You'll find the report under each table in
 **Approve and build**.
 
-**Mapping document.** In **Approve and build**, **Download Excel** and **Download markdown** build the source-to-target
+**Mapping document.** In **Approve and build**, **Mapping document, Excel** and **Mapping document, Markdown** build the source-to-target
 spec for sign-off, as Excel or markdown. It has one row per target column (sources, transform in plain
 English and SQL, business rules, default, null policy, owner, status, approver), and sheets for joins,
 filters, precedence, aggregation, reference tables, business rules and the last validation. The document

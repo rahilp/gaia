@@ -577,7 +577,7 @@ producing a signed-off mapping document.
 8. Show **Reconciliation ✅**: gross and refund amounts month by month, source vs target, with
    **Duplicates collapsed**. Then "Distinct keys: …" and "Compared 25 sample rows …: all match."
 9. Show the generated code.
-10. Press **Prepare the mapping document** → **Download Excel**. Open it.
+10. Press **Mapping document, Excel**. Open it.
 
 *Business rules and impact*
 11. **Definitions → Business rules** → **Find in query history** → **Find repeated logic**. GAIA

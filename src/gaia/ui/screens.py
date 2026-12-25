@@ -1231,7 +1231,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     c = button_row(f"mdoc_{pid}")
     _download(
         c,
-        "Download Excel",
+        "Mapping document, Excel",
         lambda: m.download_mapping_document(pid, "xlsx"),
         f"{safe}_mapping.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1240,7 +1240,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     )
     _download(
         c,
-        "Download markdown",
+        "Mapping document, Markdown",
         lambda: m.download_mapping_document(pid, "md"),
         f"{safe}_mapping.md",
         "text/markdown",
