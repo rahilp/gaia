@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from gaia.domain import Actor
+from gaia.domain.assets import AssetRef
 from gaia.domain.config import load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
@@ -225,3 +226,32 @@ def test_the_fix_step_says_the_suggestion_under_the_failing_rule_with_one_button
     assert not at.exception, at.exception
     assert json.loads(admin.review.get("dq_rule", rid)["params_json"])["values"] == ["A", "I", "F", "P"]
     assert "If the rule is out of date" not in _words(_app(g, monkeypatch))
+
+
+def test_a_usual_range_a_few_rows_just_miss_is_widened_and_a_wild_value_is_not(g, admin) -> None:
+    """D-269: a range Gaia drew from the data can be too tight, and a person should only have to agree."""
+    t = g.engine.table_name(AssetRef.parse(TXN))
+    r = g.engine.sql(f"SELECT MIN(TAX_AMT) AS lo, MAX(TAX_AMT) AS hi FROM {t}")[0]
+    lo, hi = float(r["lo"]), float(r["hi"])
+    near = _rule(admin, TXN, "range", "TAX_AMT", {"min": lo, "max": round(hi - 0.01, 2)})
+    job_run(g, assets=[TXN])
+    (f,) = _fixes(g, near)
+    assert "range looks too tight" in f["summary"] and f["after_failed"] == 0
+    assert not fix._just_outside({"min": 0, "max": 10}, 0, 1000)  # a wild value
+    assert not fix._just_outside({"min": 0, "max": 10}, -1, 10)  # the first negative one
+    assert not fix._just_outside({"min": 0}, -1, 10)  # a limit a person set
+
+
+def test_kpis_to_start_from_come_from_what_the_columns_mean(g, admin) -> None:
+    ideas = admin.suggest_kpis()
+    assert 0 < len(ideas) <= 6 and len({x["name"] for x in ideas}) == len(ideas)
+    assert all(x["asset"] in admin.kpi_tables() and x["words"] for x in ideas)
+    assert any(x["name"].startswith("Total ") for x in ideas)
+
+
+def test_no_empty_box_and_no_blank_where_a_value_is_needed(g, admin) -> None:
+    rid = _rule(admin, MBR, "accepted_values", "MBR_STS_CD", {"values": ["A", "I"]})
+    assert "blank" in correct.options_for(g, rid)["kinds"]
+    _rule(admin, MBR, "not_null", "MBR_STS_CD", {})
+    o = correct.options_for(g, rid)
+    assert "blank" not in o["kinds"] and o["kinds"] and o["needed"]

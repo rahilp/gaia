@@ -412,6 +412,8 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
 
     if control.kind == "mask":
         dtype = str(live.get("type") or "string")
+        if category in ("address", "street_address") and "city" in str(control.column_name or "").lower():
+            category = "city"
         real, how = sample_value(category, dtype), str(p.get("strategy") or "redact")
         hidden = masked_sample(how, real, dtype)
         note = {"redact": "The value is hidden", "null": "The value is left empty"}.get(

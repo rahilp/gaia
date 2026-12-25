@@ -240,3 +240,32 @@ def test_a_key_worked_out_from_a_column_is_what_the_rows_are_grouped_by(gg):
     assert not isinstance(plan, list), plan
     report = validate(g, plan)
     assert report["checks"]["business_key_unique"]["ok"], report["checks"]["business_key_unique"]
+
+
+def test_a_count_nothing_fills_is_drafted_from_the_main_table(gg) -> None:
+    """D-269: a model that finds no source for a count used to leave a person with an empty form."""
+    from gaia.domain.contracts import MappingDecisionV2
+    from gaia.services.mapping.propose import counted
+
+    g, _ = gg
+    p = load_project(g, "erp2_order")
+    line = "gaia_demo.erp2.ord_line"
+    t = next(c for c in p.model.columns if c.name == "line_count")
+    none = MappingDecisionV2(
+        target_column="line_count", transform_type="unmapped", confidence=0.1, rationale="-"
+    )
+    keys = {r for c in p.model.business_keys for r in _refs_of(g, p, c.name)}
+    got = counted(g, p, line, t, none, keys)
+    assert got.transform_type == "derive" and str(got.transform_expr).startswith("COUNT(")
+    assert got.source_refs and not got.question_for_owner and got.confidence > 0.8
+    other = t.model_copy(update={"name": "visit_count"})
+    assert "Is that what it counts?" in str(counted(g, p, line, other, none, keys).question_for_owner)
+    assert counted(g, p, line, t.model_copy(update={"name": "memo"}), none, keys) is none
+    assert counted(g, p, line, t, none, set()) is none  # no known key: nothing says what to count per
+
+
+def _refs_of(g, p, column: str) -> list[str]:
+    rows = g.store.select("gaia_mappings", {"project_id": p.project_id, "is_current": True})
+    return [
+        r for x in rows if x["target_column"] == column for r in json.loads(x["source_refs_json"] or "[]")
+    ]

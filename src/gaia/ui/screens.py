@@ -3033,12 +3033,12 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
 def _write_business_rule(m: AppModel) -> None:
     with st.form("br_add", border=False):
         a = st.columns([2, 2, 1])
-        name = a[0].text_input("Name", placeholder="Active member")
+        name = a[0].text_input("Name", placeholder="Active customer")
         rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k])
         owner = a[2].text_input("Business owner (optional)")
         stmt = st.text_area(
             "Statement, in the business owner's words",
-            placeholder="Members with status A or F count as active.",
+            placeholder="Customers with status A or F count as active.",
             height=70,
         )
         sql = st.text_area(
@@ -3403,6 +3403,11 @@ SINGULAR = {
 }
 
 
+def _no_alias(sql: str) -> str:
+    """SQL without the names its tables have in the code: ``DATE_TRUNC('MONTH', loads.day)`` -> ``... day)``."""
+    return re.sub(r"(?<![\w'.])`?[A-Za-z_]\w*`?\.(?=[`A-Za-z_])", "", sql)
+
+
 def _short(asset: Any) -> str:
     a = str(asset or "")
     return a.split(".", 1)[-1] if a.count(".") == 2 else a
@@ -3608,8 +3613,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         aggs = json.loads(r.get("aggregates_json") or "[]")
         body = "<br>".join(f"{e(a['target_column'])} = <code>{e(a['expr'])}</code>" for a in aggs)
         sub = [
-            "Group by "
-            + ", ".join(e(str(x).split(".")[-1]) for x in json.loads(r.get("group_by_json") or "[]"))
+            "Group by " + ", ".join(e(_no_alias(str(x))) for x in json.loads(r.get("group_by_json") or "[]"))
         ]
         meta.append(f"From {e(str(r.get('source_grain') or ''))}")
     elif t == "map_artifact":
@@ -5844,7 +5848,7 @@ CHANGE_LABEL = {
 DEPLOY_MODE = {
     "git": "Your CI/CD releases to production. Approving a promotion opens a pull request; Gaia never deploys to prod.",
     "git_then_gaia": "Approving a promotion opens a pull request. Once it merges, Gaia deploys exactly the approved code.",
-    "gaia": "There's no Git here: Gaia deploys to production once an engineer approves the promotion.",
+    "gaia": "Gaia releases to production itself, once an engineer approves the release.",
 }
 REQUEST_STATE = {"pending": "⏳ Waiting to run", "done": "✅ Done", "failed": "❌ Failed"}
 

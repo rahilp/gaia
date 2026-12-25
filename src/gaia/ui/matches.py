@@ -133,7 +133,10 @@ def _sets(m: AppModel, sets: list[dict[str, Any]], *, elsewhere: bool = False) -
             )
         for s in sets:
             row, sid = s["row"], str(s["row"]["set_id"])
+            total = int(s["checks"].get("unclear") or 0)
             ask = f"<br>{s['open']:,} for a person to decide" if s["open"] else ""
+            if ask and total > s["open"] + s["decided"]:
+                ask = f"<br>{total:,} for a person to decide, the likeliest {s['open']:,} first"
             with st.container(key=f"pick_match_{sid}"):
                 st.markdown(
                     f'<div class="rowk"><b>{e(str(row["name"]))}</b>'
@@ -1140,7 +1143,8 @@ def _pair(
         meta(e(str(withheld)))
     elif any(d["keys_hidden"]) or any(any((f.get("hidden") or {}).values()) for f in d["fields"]):
         meta(
-            "Gaia compared the hidden values too. It hides personal data, and what looks like it or could be."
+            "Gaia compared the hidden values too. It hides personal data, and what looks like it or could be. An admin "
+            "can show real values for a while under Settings, Privacy."
         )
         if ask and not any(d["keys_hidden"]):
             text("<b>Not sure?</b> Look both records up in your systems by their record ID.")

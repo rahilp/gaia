@@ -1182,7 +1182,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
         st.session_state["own_correction"] = held
     o = held["o"]
     if not o["kinds"]:
-        st.info(o["why"])
+        st.info(o["why"] or "Gaia found no way to correct these values here.")
         return
     meta("Your own table doesn't change. Gaia keeps a corrected copy beside it, once this is approved.")
     k = f"own_{rule_id}"
@@ -1192,9 +1192,9 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
         meta(
             f"{len(o['values']):,} different values fail. Write what each should be. Empty rows stay as they are."
         )
+        blank = {} if o.get("needed") else {"Make blank": False}
         rows = [
-            {"Loaded value": v["value"], "Rows": v["rows"], "Should be": None, "Make blank": False}
-            for v in o["values"]
+            {"Loaded value": v["value"], "Rows": v["rows"], "Should be": None, **blank} for v in o["values"]
         ]
         choose = (
             st.column_config.SelectboxColumn(options=o["accepted"])
@@ -1210,9 +1210,9 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
             placeholder="Fill in",
         )
         params["map"] = {
-            r["Loaded value"]: None if r["Make blank"] else str(r["Should be"])
+            r["Loaded value"]: None if r.get("Make blank") else str(r["Should be"])
             for r in got.to_dict("records")
-            if r["Make blank"] or (isinstance(r["Should be"], str) and r["Should be"] != "")
+            if r.get("Make blank") or (isinstance(r["Should be"], str) and r["Should be"] != "")
         }
     elif kind == "tidy":
         steps = st.multiselect(

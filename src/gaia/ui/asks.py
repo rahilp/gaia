@@ -156,7 +156,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"Gaia found nothing that fills {column} in {target}. Should it stay empty?",
-            "If you know where it comes from, use Edit and approve to say so.",
+            "If you know where it comes from, open its details and use Edit and approve to say so.",
             "The column is there and stays empty. Code for a column that is required waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose mappings again.",
         )

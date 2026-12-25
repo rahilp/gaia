@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.keys import UNTIL_FIXED
-from gaia.services.audit_view import AUTH_LABELS
+from gaia.services.audit_view import AUTH_LABELS, FINISHED
 from gaia.ui import job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
@@ -285,8 +285,8 @@ def at(v: Any) -> str:
     t = ui._utc(v)
     if not t:
         return e(str(v or ""))
-    x = pd.Timestamp(t)
-    year = "" if x.year == pd.Timestamp.now(tz="UTC").year else f" {x.year}"
+    x = pd.Timestamp(t).tz_convert(job_status.zone())
+    year = "" if x.year == pd.Timestamp.now(tz=job_status.zone()).year else f" {x.year}"
     return f'<span class="nowrap">{x:%b} {x.day}{year}, {x:%H:%M:%S}</span>'
 
 
@@ -397,7 +397,10 @@ SHOWN: dict[str, Sequence[Column]] = {
 # The page ---------------------------------------------------------------------------------------------------
 def page() -> None:
     m = ui._model()
-    head = ui._header("Audit", "Who did what, and when. Times are UTC. The log never shows data values.")
+    head = ui._header(
+        "Audit",
+        "Who did what, and when, in your time zone. Downloads use UTC. The log never shows data values.",
+    )
     if not m.can_audit():
         with contextlib.suppress(PermissionError):
             m.audit_view("changes", {})  # writes the denied:audit_view row
@@ -541,7 +544,8 @@ def _source(m: AppModel, src: str, f: Row) -> None:
     key = f"audit_pg_{src}"
     state = st.session_state.setdefault(key, {"page": 1, "size": 50, "sort": None, "desc": True})
     try:
-        res = m.audit_view(src, f, state["page"], state["size"], state["sort"], state["desc"])
+        seen = {**f, "outcome": f.get("outcome") or (FINISHED if src == "changes" else "")}
+        res = m.audit_view(src, seen, state["page"], state["size"], state["sort"], state["desc"])
     except ValueError as x:
         st.error(ui._err(x))
         return

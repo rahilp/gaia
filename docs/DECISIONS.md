@@ -377,3 +377,6 @@ from it (`column_meanings.v4`), and the answer form shows them filled in and mar
 personal data, and nothing is saved until a person approves the answer.
 **Mapping:** a new project offers the things Match records found in several tables and that no project builds yet. Picking
 one fills in the name, what one row means and the source tables; the person changes them and lets AI draft the columns.
+
+### D-269 What the first live walk-through changed (2026-12-25)
+A count has no source column, so a model often left it "unmapped", and the only button blanked a column the grouping step was filling. Gaia now drafts the count of the main table's rows, asks when the column could count something else, and the mapping page says what grouping does to each column. A "usual range" that a few rows only just miss gets a tested, wider range to approve; a one-sided limit, a wild value or the first negative one stays the data's problem. Gaia suggests KPIs from the amounts, rates and yes/no columns when nothing uses one yet, and a drafted formula shows what it comes to today. A Databricks group whose members the app may not read is not an empty group, and whoever is signed in is always listed. Lineage that can't be read says so instead of "no record". The audit page shows each change once with how it ended; the log and downloads keep both rows.

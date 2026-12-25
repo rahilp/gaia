@@ -186,3 +186,35 @@ def test_a_missing_schema_says_who_makes_it() -> None:
     )
     assert said.startswith("The schema `acme`.`governance` cannot be found. If Gaia should write there")
     assert "Settings, Grants" in said and "42704" not in said and plain_error(said) == said
+
+
+def test_a_column_the_grouping_fills_says_so() -> None:
+    """D-269: a count has no source column, and "nothing found" beside a count that works is wrong."""
+    from gaia.ui.screens import _no_alias
+    from gaia.ui.workbench import _grouped, _how
+
+    w = {
+        "grouping": [
+            {
+                "aggregates_json": '[{"target_column": "order_count", "expr": "COUNT(*)"}, '
+                '{"target_column": "revenue", "expr": "SUM(o.amount)"}]'
+            }
+        ]
+    }
+    does = _grouped(w)
+    assert _how({"transform_type": "unmapped"}, "", does["order_count"]) == "Counted when rows are grouped"
+    assert _how({"transform_type": "direct"}, "", does["revenue"]) == "Added up when rows are grouped"
+    assert _no_alias("DATE_TRUNC('MONTH', loads.load_date)") == "DATE_TRUNC('MONTH', load_date)"
+    assert _no_alias("`o`.`id`") == "`id`" and _no_alias("0.5 * o.x") == "0.5 * x"
+
+
+def test_the_words_a_person_typed_stay_readable_in_the_answer() -> None:
+    from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
+    from gaia.domain.scrub import scrub_error
+    from gaia.services.quality.drafting import _own_words
+
+    schema = TableSchema(asset=AssetRef.parse("a.b.c"), columns=[ColumnSchema(name="total", data_type="int")])
+    said = _own_words(
+        "No column 'mileage' here, only 'total'. 'Jane Roe' is a value.", "mileage is positive", schema
+    )
+    assert scrub_error(said) == "No column “mileage” here, only “total”. '<value>' is a value."

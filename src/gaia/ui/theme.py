@@ -568,7 +568,7 @@ def busy_css() -> str:
   {run} .stButton button, {run} .stFormSubmitButton button, {run} .stDownloadButton button {{
     pointer-events: none; cursor: progress;
   }}
-  {run} .stButton button[kind="primary"], {run} .stFormSubmitButton button[kind="primaryFormSubmit"] {{
+  {run} .stButton button, {run} .stFormSubmitButton button {{
     opacity: 0.72; transition: opacity 0.15s ease 0.25s;
   }}
   {run} {{ cursor: progress; }}

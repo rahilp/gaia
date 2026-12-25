@@ -1030,7 +1030,24 @@ def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
     if spec.type == "pattern" and (shape := _date_shape(str(spec.params.get("regex") or ""))):
         steps |= {f"date:{o}:{shape}": step_words(f"date:{o}:{shape}") for o in ("ymd", "mdy", "dmy")}
     accepted = [str(v) for v in spec.params.get("values") or []] if spec.type == "accepted_values" else []
-    return {**out, "kinds": kinds, "steps": steps, "accepted": accepted}
+    # a blank here would only break the rule that says the column is always filled in
+    needed = not col.nullable or any(
+        r["rule_type"] == "not_null" and str(r["column_name"]).lower() == col.name.lower()
+        for r in g.store.select(
+            "gaia_dq_rules", {"asset_id": asset.asset_id, "is_current": True, "status": list(APPROVED)}
+        )
+    )
+    if needed and "blank" in kinds:
+        kinds.remove("blank")
+    if not kinds:
+        why = (
+            "These values are personal data, so Gaia doesn't show them here and they can't be corrected by hand. "
+            if hidden
+            else "There is no way to correct these values here. "
+        )
+        ask = "Use Message for the owner to ask the people who load the table to fix them."
+        return {**out, "why": why + ask}
+    return {**out, "kinds": kinds, "steps": steps, "accepted": accepted, "needed": needed}
 
 
 def propose_own(g: Gaia, rule_id: str, kind: str, params: dict[str, Any], actor: str) -> Row:

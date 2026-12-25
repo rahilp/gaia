@@ -896,11 +896,29 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
         _again("map_join")
 
 
-def _how(x: dict[str, Any], main: str) -> str:
+# What the step that groups the rows does to a column, by how its SQL starts
+GROUPED = (("SUM(", "Added up"), ("COUNT(", "Counted"), ("AVG(", "Averaged"), ("MAX(", "The largest value"))
+
+
+def _grouped(w: dict[str, Any]) -> dict[str, str]:
+    """Target column -> what grouping the rows does to it. A column Gaia fills there has no source of its own,
+    and would read as having nothing (D-269)."""
+    out: dict[str, str] = {}
+    for a in w.get("grouping") or []:
+        for x in _loads(a.get("aggregates_json")):
+            expr = str(x.get("expr") or "").upper()
+            word = next((said for start, said in GROUPED if expr.startswith(start)), "Worked out")
+            out[str(x.get("target_column") or "").lower()] = f"{word} when rows are grouped"
+    return out
+
+
+def _how(x: dict[str, Any], main: str, grouped: str = "") -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
     refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
     if t == "unmapped" and x.get("status") in ("approved", "published"):
         return "Stays empty"
+    if grouped and t in ("direct", "rename", "cast", "unmapped", "derive"):
+        return e(grouped)
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
         return f"From the joined {e(_table_name(refs[0]))}"
     if t == "constant" and expr:
@@ -917,7 +935,7 @@ def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
     for x in w["mappings"]:
         by.setdefault((str(x["target_entity"]), str(x["target_column"])), []).append(x)
     lefts = [str(j["left_asset"]) for j in w["joins"]]
-    grain = _grain(m, pid)
+    grain, grouped = _grain(m, pid), _grouped(w)
     for n, entity in enumerate(entities):
         with st.container(key=f"panel_rows_{key}_target_{n}"):
             with st.container(
@@ -944,7 +962,8 @@ def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
             for t in (t for t in w["targets"] if str(t["target_entity"]) == entity):
                 found = by.get((entity, str(t["target_column"]))) or [{}]
                 for x in found:
-                    _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key)
+                    does = "" if len(found) > 1 else grouped.get(str(t["target_column"]).lower(), "")
+                    _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key, does)
 
 
 def _grain(m: AppModel, pid: str) -> str:
@@ -961,12 +980,13 @@ def _grain(m: AppModel, pid: str) -> str:
 
 
 def _target_row(
-    m: AppModel, t: dict[str, Any], x: dict[str, Any], main: str, several: bool, key: str
+    m: AppModel, t: dict[str, Any], x: dict[str, Any], main: str, several: bool, key: str, grouped: str = ""
 ) -> None:
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
     refs = [".".join(parts_of(r)[2:]) for r in _loads(x.get("source_refs_json"))]
-    none = "No column needed" if x.get("transform_type") == "constant" else "Nothing yet"
+    counted = x.get("transform_type") == "unmapped" and grouped
+    none = "No column needed" if x.get("transform_type") == "constant" or counted else "Nothing yet"
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'
@@ -986,7 +1006,7 @@ def _target_row(
         st.markdown(
             f'<div class="row5"><div><span class="mono ink">{e(str(t["target_column"]))}</span>{tag}{frm}</div>'
             f'<div class="mono">{"<br>".join(e(r) for r in refs) or none}</div>'
-            f"<div>{_how(x, main) if x else ''}</div>"
+            f"<div>{_how(x, main, grouped) if x else ''}</div>"
             f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>',
             unsafe_allow_html=True,
             width="stretch",
@@ -1002,7 +1022,8 @@ def _target_row(
         # nothing fills it: agreed for a column that may be blank, and a question for one that may not
         blank = x.get("transform_type") == "unmapped"
         needed = t.get("required") or t.get("is_business_key")
-        may = waiting and not (blank and needed) and not m.read_only()
+        filled = blank and bool(grouped)  # agreeing that it stays empty would throw the count away
+        may = waiting and not (blank and needed) and not filled and not m.read_only()
         may = may and m.review.may(m.actor, x, "mapping", "approve")
         if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)

@@ -9,12 +9,13 @@ from dataclasses import dataclass, field
 from typing import Any, get_args
 
 from gaia.domain import ai_lineage
+from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import MappingDecisionV2 as MappingDecision
 from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
 from gaia.domain.contracts import TransformType
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetColumn
-from gaia.domain.nested import parts_of
+from gaia.domain.nested import parts_of, table_and_column
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
 from gaia.domain.unfamiliar import words as name_words
@@ -29,6 +30,7 @@ from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import (
     JoinEdge,
     candidate_edges,
+    colref,
     current_joins,
     drop_unplanned,
     plan,
@@ -453,6 +455,50 @@ def validate_sample(
     }
 
 
+def counted(
+    g: Gaia, project: Project, driving: str, t: TargetColumn, d: MappingDecision, keyed: set[str]
+) -> MappingDecision:
+    """A count has no source column of its own, so a model may answer "nothing fills it" and leave a person with
+    an empty form. Gaia drafts the count of the main table's rows instead (D-269): sure when the column is named
+    after that table, and with a question when it could be counting something else. ``keyed``: the columns the
+    target's business key comes from. A target with one row per row of the main table has nothing to count."""
+    from gaia.services.mapping.grain import COUNT_NAME, NUMERIC, coarser, key_repeats, unique_keys
+
+    if (
+        d.transform_type != "unmapped"
+        or t.business_key
+        or not t.type.lower().startswith(NUMERIC)
+        or not COUNT_NAME.search(t.name)
+    ):
+        return d
+    on = sorted(table_and_column(r)[1] for r in keyed if table_and_column(r)[0].lower() == driving.lower())
+    keys = unique_keys(g, driving)
+    if not on or not keys or not coarser(*key_repeats(g, driving, on)):
+        return d
+    alias, table = project.aliases()[driving], AssetRef.parse(driving).table
+    one = colref(alias, keys[0])
+
+    def words(name: str) -> set[str]:
+        return {w.rstrip("s") for w in re.split(r"[_\W]+", name.lower()) if w}
+
+    same = bool(
+        (words(t.name) - {"count", "cnt", "num"}) & (words(table) | words(keys[0]) - {"id", "key", "no"})
+    )
+    return d.model_copy(
+        update={
+            "source_refs": [f"{driving}.{keys[0]}"],
+            "transform_type": "derive",
+            "transform_expr": f"COUNT(DISTINCT {one})" if len(keys) == 1 else f"COUNT({one})",
+            "confidence": 0.85 if same else 0.5,
+            "rationale": f"No column holds this count, so Gaia counts the rows of {table} for each row of "
+            f"{project.entity}.",
+            "question_for_owner": None
+            if same
+            else f"Gaia would fill {t.name} by counting the rows of {table}. Is that what it counts?",
+        }
+    )
+
+
 def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]) -> MappingDecision:
     """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
     left for a person: nothing says which of the two the model meant."""
@@ -800,6 +846,12 @@ def propose_branch(
         return settled(d, val, sources), val
 
     targets = {t.name.lower(): t for t in project.model.columns}
+    keyed = {
+        r
+        for t in project.model.business_keys
+        if t.name.lower() in decisions
+        for r in decisions[t.name.lower()].source_refs
+    }
     attempts: dict[str, Attempt] = {}
     for t in project.model.columns:
         d = decisions.get(t.name.lower()) or MappingDecision(
@@ -817,6 +869,7 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
+        d = counted(g, project, driving, t, d, keyed)
         d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
