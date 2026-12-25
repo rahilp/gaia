@@ -191,7 +191,10 @@ def rule_words(
 def said(row: Mapping[str, Any]) -> str:
     """What a stored rule says must be true: its own sentence, or one made from what it checks."""
     if text := str(row.get("description") or "").strip():
-        return text
+        # a sentence that was stored with its pattern as code, before Gaia knew the words for it
+        head, _, regex = text.partition(" always fits the pattern ")
+        known = pattern_words(regex) if regex else None
+        return f"{head} is always written as {known}." if known else text
     col = row.get("column_name")
     names = {str(col).lower(): str(row["column_label"])} if col and row.get("column_label") else {}
     kind = str(row.get("rule_type") or "")

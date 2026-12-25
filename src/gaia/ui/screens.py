@@ -2662,7 +2662,7 @@ def _all_new(diff: str) -> list[tuple[str, str]]:
 
 def _diff_view(diff: str) -> None:
     if new := _all_new(diff):
-        st.caption("This is the first version, so all of it is new.")
+        st.caption("All of this is new.")
         with st.container(height=440, border=False):
             for name, body in new:
                 st.markdown(f"`{name}`")
@@ -2671,7 +2671,7 @@ def _diff_view(diff: str) -> None:
         with st.container(height=440, border=False):
             st.code(diff, language="diff")
     else:
-        st.caption("First version: everything is new. See the Code tab.")
+        st.caption("Nothing to compare yet.")
 
 
 def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
@@ -4032,7 +4032,7 @@ def _sure_banner(
             f"Gaia is sure about {f'{n:,} {what}' if n > 1 else f'one {what}'}</div>"
             f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} '
             f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or "
-            f"{'look first' if look_first else 'decide each one below'}. "
+            f"{'look first' if look_first and not show else 'decide each one below'}. "
             f"You can change any of them later.{' They come first below.' if show and left else ''}</div>"
             "</div></div>",
             unsafe_allow_html=True,

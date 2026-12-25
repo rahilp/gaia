@@ -89,6 +89,10 @@ def test_a_stored_rule_never_shows_its_type_as_its_statement():
     assert said(row) == "ZIP is always written as 5 digits."
     assert said({**row, "column_label": "Zip Code"}).startswith("Zip Code")
     assert said({**row, "description": "Zips have five digits."}) == "Zips have five digits."
+    before = {**row, "description": "Zip Code always fits the pattern ^[0-9]{5}(-[0-9]{4})?$"}
+    assert said(before) == "Zip Code is always written as 5 digits, sometimes followed by “-”, then 4 digits."
+    other = {**row, "description": "Zip Code always fits the pattern ^(A|B)$"}
+    assert said(other) == other["description"]
     sql = {"rule_type": "custom_sql", "params_json": json.dumps({"row_condition": "a <> 'XX'"})}
     assert said(sql) == "Every row meets this condition: a <> 'XX'"
 
