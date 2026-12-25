@@ -3,6 +3,7 @@ people, with the place kept between visits."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -280,7 +281,9 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
             )  # has to be answered
             rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER), edits=said)
     at = _app(g, monkeypatch, OWNER)
-    assert "Every question is answered" in _words(at) and "Answered for 7 of 7 columns" in _words(at)
+    assert "Every question about your columns is answered" in _words(
+        at
+    ) and "Answered for 7 of 7 columns" in _words(at)
 
 
 def test_each_question_says_what_is_wrong_why_it_matters_and_what_to_do(g, monkeypatch) -> None:
@@ -390,12 +393,15 @@ def test_questions_about_one_column_each_stay_in_the_box_until_answered(g, monke
     )
     at = _app(g, monkeypatch, OWNER)
     assert "Gaia has 3 questions for you" in _words(at)
-    assert "3 questions about one column each" in _words(at)
-    left = [b for b in at.button if b.label == "Approve" and "_q_" in b.key]
-    assert len(left) == 3  # D-256: each with its own buttons
-    left[0].click().run()
+    assert "3 questions about one column each" in [x.label for x in at.expander]
+
+    def asked() -> set[str]:  # D-256: each has its own buttons, whichever question it asks
+        return {m[1] for b in at.button if (m := re.match(r".*_q_alone_([0-9a-f]{8})_", str(b.key)))}
+
+    assert len(asked()) == 3
+    next(b for b in at.button if b.label == "Approve" and "_q_alone_" in b.key).click().run()
     assert not at.exception, at.exception
-    assert len([b for b in at.button if b.label == "Approve" and "_q_" in b.key]) == 2
+    assert len(asked()) == 2
 
 
 def test_the_answer_for_several_never_picks_a_column_that_isnt_on_the_screen(g, monkeypatch) -> None:

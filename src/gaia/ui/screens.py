@@ -12,6 +12,7 @@ import json
 import math
 import re
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
@@ -955,6 +956,9 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 return
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
+                kind = t["ctx"].get("kind")  # and on their own kind, not on the first one there is
+                if at := next((k for k, (_, types) in QUEUE_GROUPS.items() if kind in types), None):
+                    st.session_state["queue_type"] = at
             if t["screen"] == "Match records":
                 from gaia.ui import matches
 
@@ -1736,6 +1740,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             _retire(m, item_type, item_id)
             return
         # what has no fields to edit here is changed in its own place, so only retiring is left
+        if item_type == "ref_table":
+            st.caption("Change the words in the list itself. The new version is then approved here.")
+            editable = []
         change, retire = st.tabs(["Change it", "Retire it"]) if editable else (None, st.container())
         if change is not None:
             with change:
@@ -2366,6 +2373,8 @@ def _decide(
             )
         return
     changed, unanswered = bool(inline), False
+    words = st.session_state.get("ref_unsaved", {}).get(item_id) if item_type == "ref_table" else None
+    changed = changed or words is not None
     if item_type == "dq_correction":
         from gaia.services.quality import correct
 
@@ -2393,9 +2402,8 @@ def _decide(
         )
         and (
             res := _guard(
-                m.approve,
-                item_type,
-                item_id,
+                m.approve_ref_values if words is not None else m.approve,
+                *((item_id, *words) if words is not None else (item_type, item_id)),
                 note=note or None,
                 edits=inline or None,
                 on_behalf=on_behalf or None,
@@ -2403,6 +2411,7 @@ def _decide(
         )
         is not None
     ):
+        st.session_state.get("ref_unsaved", {}).pop(item_id, None)
         _after_decision(m, item_type, item_id, _approved_words(res, changed))
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
@@ -2437,7 +2446,7 @@ def _decide(
 
 def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple[str, str, bool]:
     """Whom to ask and what, the same everywhere (D-258): (who, the question, whether Send was pressed). Never the
-    person themselves. Someone who couldn't answer is said before it is sent, and an admin can fix it here."""
+    person themselves. Someone who couldn't answer is said before it is sent."""
     people = [p for p in dict.fromkeys([first, *m.reviewers()]) if p and not m.is_me(p)]
     who = st.selectbox(
         "Who decides",
@@ -2449,25 +2458,15 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
         help="Business owners and their helpers. You can type someone else. They need access to this app.",
     )
     ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
-    lacks = m.cannot_decide(str(who), assets) if who else []
-    give = False
+    # what an admin asks someone, that person may decide; from anyone else it takes a role on the table
+    lacks = m.cannot_decide(str(who), assets) if who and not m.is_admin() else []
     if lacks:
         where = _short(lacks[0]) if len(lacks) == 1 else f"{len(lacks):,} of these tables"
-        if m.is_admin():
-            give = st.checkbox(
-                f"Let {who} decide on {where}",
-                value=True,
-                key=f"{key}_give",
-                help="Gives them the business owner role there. Without it they can read this but not answer.",
-            )
-        else:
-            st.warning(
-                f"Gaia finds no role for {who} on {where}, so they may be able to read this but not answer. "
-                "An admin can add it."
-            )
+        st.warning(
+            f"Gaia finds no role for {who} on {where}, so they may be able to read this but not answer. An admin "
+            "can send it instead, or give them the business owner role."
+        )
     send = st.button("Send", key=f"{key}_send", type="primary", disabled=not who)
-    if send and give and _guard(m.let_decide, str(who), lacks) is None:
-        return "", "", False
     return str(who or ""), ask.strip(), send
 
 
@@ -2577,9 +2576,10 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
     if not m.can_edit_rules():
         _table(_df(vals), hide_index=True)
         return
-    with st.form(f"ref_{ref_id}"):
+    here = [{k: v[k] for k in ("source_code", "target_value", "source_system", "rows")} for v in vals]
+    with st.container(key=f"ref_{zlib.crc32(ref_id.encode()):08x}"):
         edited = st.data_editor(
-            _df([{k: v[k] for k in ("source_code", "target_value", "source_system", "rows")} for v in vals]),
+            _df(here),
             column_config={
                 "source_code": st.column_config.TextColumn("Code", required=True),
                 "target_value": st.column_config.TextColumn("Translates to"),
@@ -2589,10 +2589,20 @@ def _ref_panel(m: Any, ref_id: str, row: dict[str, Any], ref: dict[str, Any]) ->
             num_rows="dynamic",
             hide_index=True,
             width="stretch",
-            key=f"ref_ed_{ref_id}",
+            key=f"ref_ed_{ref_id}_{row['version']}",
         )
-        default = st.text_input("Any other code becomes", value=str(row.get("default_value") or ""))
-        if st.form_submit_button("Save as a new version", icon=":material/save:"):
+        old = str(row.get("default_value") or "")
+        default = st.text_input("Any other code becomes", value=old, key=f"ref_def_{ref_id}_{row['version']}")
+        did = st.session_state.get(f"ref_ed_{ref_id}_{row['version']}") or {}
+        changed = default != old or any(did.get(k) for k in ("edited_rows", "added_rows", "deleted_rows"))
+        # Approve reads this, so it never approves the words that were there before (D-258)
+        unsaved = st.session_state.setdefault("ref_unsaved", {})
+        unsaved.pop(ref_id, None)
+        if not changed:
+            return
+        unsaved[ref_id] = (edited.to_dict("records"), default or None)
+        st.caption("You changed this list and haven't saved it yet.")
+        if st.button("Save for review", icon=":material/save:", key=f"ref_save_{ref_id}"):
             try:
                 with st.spinner("Saving…"):
                     m.save_ref_values(ref_id, edited.to_dict("records"), default or None)

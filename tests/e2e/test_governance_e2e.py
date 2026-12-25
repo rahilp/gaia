@@ -102,7 +102,9 @@ def test_an_admin_approves_several_alone_and_the_log_says_so(g) -> None:
     assert {r["id"] for r in m.controls_to_approve()} >= set(ids) and len(ids) > 2
     m.approve_controls(ids)
     now = {r["control_id"]: r["status"] for r in gov.controls(g)}
-    assert {now[i] for i in ids} == {"published"}
+    assert {i: now[i] for i in ids} == dict.fromkeys(ids, "published"), [
+        (r["title"], r["publish_error"]) for r in gov.controls(g) if r["status"] == "approved"
+    ]
     assert _live(g).owner == "erp-stewards" and "c_eml" in _live(g).masks
     (mine,) = [
         r

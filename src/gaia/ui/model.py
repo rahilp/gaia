@@ -834,8 +834,8 @@ WRITE_ACTIONS = frozenset(
         "send_to_owner",
         "ask",
         "reassign",
-        "let_decide",
         "choose_again",
+        "approve_ref_values",
         "reopen_kpi",
         "bulk_approve",
         "approve_confident",
@@ -1513,9 +1513,11 @@ class AppModel:
                 "Review queue",
                 "Answer",
                 mine=True,
+                kind=next(iter(mine["asks"])),
             )
         if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
-            add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True)
+            add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True,
+                kind=next(iter(plain)))  # fmt: skip
         states = {mod["key"]: mod["state"] for mod in command["modules"]}
         if self.is_admin() and command["assets_in_scope"]:
             # Taken back after Gaia had read tables: its jobs stop, but Home stays Home (D-218)
@@ -1543,7 +1545,7 @@ class AppModel:
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
             if n:
-                add(2, "Review " + _n(n, "access change"), "These change who can see your data, so you approve them one at a time.", "Governance",
+                add(2, "Review " + _n(n, "access change"), "These change who can see your data. Each one says what other people will see.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         if states.get("quality", "off") != "off":
             self._corrected_to_do(add)
@@ -1968,6 +1970,22 @@ class AppModel:
         """The waiting items meant for this person: sent to them by name, and, for someone who isn't an
         engineer or admin, the ones their own role decides on their own tables (D-176)."""
         me, builder = self._me(), self.can_run_jobs()
+        others = [
+            r
+            for r in rows
+            if not builder
+            and "review_note" not in r  # the queue's view doesn't have it
+            and r.get("assigned_to")
+            and str(r["assigned_to"]).lower() not in me
+            and r.get("assigned_role") == Role.OWNER.value
+        ]
+        passed: set[str] = set()
+        for t in {str(r["item_type"]) for r in others}:
+            kind = items.ITEM_TYPES[t]
+            ids = [str(r["item_id"]) for r in others if r["item_type"] == t]
+            for r in self.g.store.select(kind.table, {"is_current": True, kind.id_col: ids}):
+                if items.handed_on(r, me):
+                    passed.add(str(r[kind.id_col]))
         held: dict[str, set[str]] = {}
 
         def mine(r: Row) -> bool:
@@ -1975,7 +1993,7 @@ class AppModel:
                 return False  # someone else approves it (D-227)
             if str(r.get("assigned_to") or "").lower() in me:
                 return True
-            if items.handed_on(r, me):
+            if str(r.get("item_id")) in passed or items.handed_on(r, me):
                 return False  # they asked someone else, so it waits for that person (D-258)
             role = str(r.get("assigned_role") or "")
             if builder or role not in (Role.OWNER.value, Role.SECURITY.value):
@@ -4299,6 +4317,24 @@ class AppModel:
             raise ValueError("The AI budget for this month is used up. Write the SQL yourself.") from e
         except AIFailed as e:
             raise ValueError("Gaia's AI didn't answer. Try again, or write the SQL yourself.") from e
+
+    def approve_ref_values(
+        self,
+        ref_table_id: str,
+        rows: list[dict[str, Any]],
+        default_value: str | None,
+        *,
+        note: str | None = None,
+        edits: Row | None = None,
+        on_behalf: dict[str, str] | None = None,
+    ) -> Row:
+        """Save the words as they are on the page and approve those, in one step."""
+        cur = items.get_current(self.g.store, "ref_table", ref_table_id)
+        if cur is None:
+            raise ValueError(f"No code list {ref_table_id}.")
+        self.review._require(self.actor, cur, "ref_table", action="approve")
+        self.save_ref_values(ref_table_id, rows, default_value)
+        return self.approve("ref_table", ref_table_id, note=note, edits=edits, on_behalf=on_behalf)
 
     def save_ref_values(
         self, ref_table_id: str, rows: list[dict[str, Any]], default_value: str | None
@@ -7114,14 +7150,6 @@ class AppModel:
             for a in {str(x) for x in assets if x}
             if not self.review.roles_for(actor, a, given=given) & {Role.OWNER, Role.ADMIN}
         )
-
-    def let_decide(self, who: str, assets: Iterable[str]) -> int:
-        """Give ``who`` the business owner role on each of these tables, so what they are asked can be answered.
-        Admins only, like any role."""
-        todo = self.cannot_decide(who, assets)
-        for a in todo:
-            self.add_role(who, Role.OWNER.value, a, reason="Asked to decide something on this table")
-        return len(todo)
 
     # -- Questions about several columns (D-217) ---------------------------------------------------
     def asked(self, rows: list[Row]) -> Any:

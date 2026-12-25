@@ -102,16 +102,36 @@ def test_asking_someone_moves_it_to_them_and_says_when_they_could_not_answer(g) 
     from gaia.ui import asks
 
     ops, admin = AppModel(g, OPS), AppModel(g, Actor(name=g.admin_principal()))
-    item = next(r for r in _owner_items(ops, "erp.loc") if ops.review.may(OPS, r, r["item_type"], "approve"))
+    item = next(r for r in _owner_items(ops, "") if ops.review.may(OPS, r, r["item_type"], "approve"))
     t, iid, new = item["item_type"], item["item_id"], Actor(name="lee@crunchyfit.example")
     ops.reassign(t, iid, new.name, "Is this the store number?")
     row = next(r for r in admin.review.queue() if r["item_id"] == iid)
+    assert ops._asking_me([row]) == []  # also from the queue's view, which has no note
+    row = {**ops.review.get(t, iid), **row}
     assert ops._asking_me([row]) == [] and AppModel(g, new)._asking_me([row]) == [row]
     assert f"{OPS.name} asks: Is this the store number?" in asks.asked_by_someone(row, new.name)
     assert "sent to you" in asks.waits_for(row, AppModel(g, new).is_me)
+    lee = AppModel(g, new)
     assert admin.cannot_decide(new.name, [item["asset"]]) == [item["asset"]]
-    with pytest.raises(PermissionError):
-        ops.let_decide(new.name, [item["asset"]])
-    assert admin.let_decide(new.name, [item["asset"]]) == 1
-    assert admin.cannot_decide(new.name, [item["asset"]]) == []
-    assert AppModel(g, new).approve(t, iid)["status"] == "approved"
+    with pytest.raises(PermissionDenied):  # another owner's asking gives nobody a role
+        lee.approve(t, iid)
+    admin.reassign(t, iid, new.name)
+    assert lee.approve(t, iid)["status"] in ("approved", "published")  # an admin's does, for this one item
+
+
+def test_whoever_gaia_asks_can_answer(g) -> None:
+    """D-258: a table outside every domain is asked about at its catalog owner, who has no role in Gaia."""
+    s, who = g.store, Actor(name="table.owner@crunchyfit.example")
+    row = next(r for r in s.select("gaia_column_meanings", {"is_current": True, "status": "proposed"}))
+    new = {**row, "meaning_id": "asked-by-gaia", "status": "needs_owner", "assigned_role": "owner"}
+    s.insert("gaia_column_meanings", [{**new, "assigned_to": who.name}])
+    assert (
+        AppModel(g, Actor(name="visitor@crunchyfit.example")).review.may(
+            Actor(name="visitor@crunchyfit.example"),
+            {**new, "assigned_to": who.name},
+            "column_meaning",
+            "approve",
+        )
+        is False
+    )
+    assert AppModel(g, who).approve("column_meaning", "asked-by-gaia")["reviewer"] == who.name

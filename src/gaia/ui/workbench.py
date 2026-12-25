@@ -263,6 +263,7 @@ def _draw_list_and_side(
                 )
             )
         if (was := ss.get(f"{key}_applied")) is not None and was != _filters(key):
+            ss[f"{key}_page"] = ss[f"{key}_at"] = 0  # a new filter starts at its first page
             st.rerun()  # the button above that approves many follows the filter (D-227)
         shown = [(r, describe(r)) for r in rows if _matches(r, table, text or "")]
         n = len(shown)

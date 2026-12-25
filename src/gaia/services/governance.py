@@ -1119,8 +1119,20 @@ def _rewrite_code(g: Gaia, pid: str) -> None:
         log.warning("couldn't draft %s again: %s", pid, scrub_error(e))
 
 
+def _alone(g: Gaia, row: Row) -> bool:
+    """Whether the approval was given as an admin's own, with that flag in the audit log (D-255). The row alone could
+    have been written by anything; the review service is what writes the flag, after checking the role."""
+    return any(
+        "self_approval" in str(r.get("sod_exception") or "")
+        for r in g.store.select(
+            "gaia_audit_log",
+            {"entity_type": ITEM, "entity_id": str(row["control_id"]), "actor": str(row["reviewer"])},
+        )
+    )
+
+
 def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
-    if not row.get("reviewer") or _same(row["reviewer"], proposer(row)):
+    if not row.get("reviewer") or (_same(row["reviewer"], proposer(row)) and not _alone(g, row)):
         raise PermissionError("It wasn't approved by a second person, so Gaia won't run it.")
     c = control_of(row)
     c, st, others = placed(g, c)

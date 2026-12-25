@@ -338,25 +338,47 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
 def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
+    # Streamlit forgets a field that isn't drawn, so what was typed is kept for when they come back (D-258)
+    typed: dict[str, str] = st.session_state.setdefault(f"qtyped_{r['meaning_id']}_{v}", {})
+
+    def close() -> None:
+        typed.clear()
+        act("")
+
     with st.container(key=f"qform_{rk}"):
         if own := next((p.text for p in q.parts(r) if p.cause == q.OWN), ""):
             st.markdown(f'<div class="gaia-meta">Gaia also asks: {e(own)}</div>', unsafe_allow_html=True)
         new = {
             "business_name": st.text_input(
-                "What is this column called?", old["business_name"], key=f"{rk}_bn_{v}"
+                "What is this column called?",
+                typed.get("business_name", old["business_name"]),
+                key=f"{rk}_bn_{v}",
             ),
             "description": st.text_area(
-                "What does it hold?", old["description"], key=f"{rk}_ds_{v}", height=90, max_chars=1000
+                "What does it hold?",
+                typed.get("description", old["description"]),
+                key=f"{rk}_ds_{v}",
+                height=90,
+                max_chars=1000,
             ),
             "unit": old["unit"],
         }
         if old["unit"]:
-            new["unit"] = st.text_input("Unit (leave empty if it has none)", old["unit"], key=f"{rk}_un_{v}")
+            new["unit"] = st.text_input(
+                "Unit (leave empty if it has none)", typed.get("unit", old["unit"]), key=f"{rk}_un_{v}"
+            )
         new = {x: str(y).strip() for x, y in new.items()}
         means = [
-            (c, st.text_input(f"What does {c} mean?", key=f"{rk}_code_{c}_{v}", max_chars=120).strip())
+            (
+                c,
+                st.text_input(
+                    f"What does {c} mean?", typed.get(c, ""), key=f"{rk}_code_{c}_{v}", max_chars=120
+                ).strip(),
+            )
             for c in codes
         ]
+        typed.update(new)
+        typed.update(means)
         if told := "; ".join(f"{c} = {said}" for c, said in means if said):
             new["description"] = f"{new['description'].rstrip('. ')}. {told}."
         with st.container(horizontal=True, key=f"small_{rk}_edit"):
@@ -367,7 +389,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
                 needs=bool(new["business_name"] and new["description"]),
                 say="Give it a name and say what it holds.",
             )
-            st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=act, args=("",))
+            st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=close)
         if save:
             edits: dict[str, Any] = {x: y or None for x, y in new.items() if y != old[x].strip()}
             if not m.values_in(r) and not shares_a_word(old["business_name"], new["business_name"]):
@@ -375,7 +397,7 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
                     "other"  # another thing altogether: the kind that was guessed goes too
                 )
             if ui._guard(m.approve, "column_meaning", str(r["meaning_id"]), edits=edits or None):
-                act("")
+                close()
                 said = "Approved with your changes" if edits else "Approved"
                 _said(key, f"{said}: {name}.", [(str(r["meaning_id"]), int(v))], True)
 
@@ -578,11 +600,11 @@ def panel(
         ):
             n = asked.count
             lead = (
-                "Every question is answered"
+                "Every question about your columns is answered"
                 if done == total
                 else f"Gaia has {n:,} question{'' if n == 1 else 's'} for you"
                 if n
-                else "No question is waiting for you"
+                else "No question about a column is waiting for you"
             )
             left = " What you leave open stays a draft." if n else ""
             st.markdown(

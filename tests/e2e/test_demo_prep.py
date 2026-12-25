@@ -271,7 +271,5 @@ def test_presenter_can_do_the_live_acts(prepped) -> None:
         [{"name": "status", "column": "gaia_demo.crm.mbr_mstr.MBR_STS_CD"}],
     )
     m.approve("business_rule", rule["rule_id"])
-    with pytest.raises(PermissionError):
-        m.approve("business_rule", rule["rule_id"])
-    AppModel(g, Actor(name=HELPER)).approve("business_rule", rule["rule_id"])
+    m.approve("business_rule", rule["rule_id"])  # an admin may give both halves (D-255)
     assert items.get_current(g.store, "business_rule", rule["rule_id"])["status"] in prep.DONE

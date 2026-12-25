@@ -49,6 +49,7 @@ UNDOABLE = {
     "map_join",
     "map_branch",
     "map_filter",
+    "ref_table",
 }
 TAKEN_BACK = {
     "kpi_candidate"
@@ -294,9 +295,37 @@ class ReviewService:
             need = Role.ENGINEER
         elif assigned == Role.OWNER or status == Status.NEEDS_OWNER:
             need = Role.OWNER
+            if not roles & {Role.OWNER, Role.ADMIN, Role.AUDITOR} and self._was_asked(actor, row, item_type):
+                roles = roles | {Role.OWNER}
         else:
             need = Role.ENGINEER
         return (Role.ADMIN in roles or need in roles), need.value, roles
+
+    def _was_asked(self, actor: Actor, row: Row, item_type: str) -> bool:
+        """Whether Gaia or an admin asked this person, or their group, to decide this one item for the owner. That
+        is enough for this item alone: Gaia asks a table's owner in the catalog, who often has no role in Gaia, and
+        about a new table it asks the owner of the table it reads first. An engineer or another owner who passes
+        it on gives nobody a role (D-227, D-258)."""
+        to = str(row.get("assigned_to") or "").lower()
+        if not to or to not in {p.lower() for p in actor.principals}:
+            return False
+        if Role.AUDITOR in self.roles_for(actor, None):
+            return False
+        asked = [
+            r
+            for r in self.store.select(
+                "gaia_audit_log",
+                {
+                    "entity_type": item_type,
+                    "entity_id": str(row[ITEM_TYPES[item_type].id_col]),
+                    "action": ["reassign", f"status:{Status.NEEDS_OWNER.value}"],
+                    "actor_type": ActorType.USER.value,
+                },
+                order_by="event_at DESC",
+            )
+            if str((items.loads(r.get("after_json"), {}) or {}).get("assigned_to") or "").lower() == to
+        ]
+        return not asked or Role.ADMIN.value in (items.loads(asked[0].get("roles_json"), []) or [])
 
     def _approval(
         self, actor: Actor, row: Row, item_type: str, kind: str, on_behalf: OnBehalf | None = None

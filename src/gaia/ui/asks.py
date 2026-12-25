@@ -330,6 +330,8 @@ def asked_by_someone(r: Mapping[str, Any], me: str = "") -> str:
     who, said = "A colleague", last
     if m := _STAMPED.match(last):
         who, said = m["who"], m["said"]
+    elif not last.rstrip().endswith("?"):
+        return ""  # a note about what happened, such as why it was reopened, isn't somebody's question
     if who.lower() == me.lower():
         return ""
     said = re.sub(r"^To \S+: ", "", said)
