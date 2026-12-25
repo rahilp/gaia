@@ -455,6 +455,19 @@ def validate_sample(
     }
 
 
+def counts_rows(name: str, table: str, keys: list[str]) -> bool:
+    """Whether a count's name says nothing but what one row of the table is. late_order_count also says which orders,
+    and customer_count on customer_orders names the customers and not the orders: both are asked about."""
+
+    def words(text: str, *off: str) -> list[str]:
+        return [w.rstrip("s") for w in re.split(r"[_\W]+", text.lower()) if w and w not in off]
+
+    # the last word is the thing itself. A key of several columns has none that stands for the row
+    named = [words(table), *([words(keys[0], "id", "key", "no")] if len(keys) == 1 else [])]
+    said = set(words(name, "count", "cnt", "num"))
+    return said <= {w for ws in named for w in ws} and any(ws and ws[-1] in said for ws in named)
+
+
 def counted(
     g: Gaia, project: Project, driving: str, t: TargetColumn, d: MappingDecision, keyed: set[str]
 ) -> MappingDecision:
@@ -478,12 +491,7 @@ def counted(
     alias, table = project.aliases()[driving], AssetRef.parse(driving).table
     one = colref(alias, keys[0])
 
-    def words(name: str) -> set[str]:
-        return {w.rstrip("s") for w in re.split(r"[_\W]+", name.lower()) if w}
-
-    same = bool(
-        (words(t.name) - {"count", "cnt", "num"}) & (words(table) | words(keys[0]) - {"id", "key", "no"})
-    )
+    same = counts_rows(t.name, table, keys)
     return d.model_copy(
         update={
             "source_refs": [f"{driving}.{keys[0]}"],

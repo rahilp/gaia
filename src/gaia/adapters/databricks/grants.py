@@ -71,13 +71,13 @@ def grant_script(
         f"-- GAIA grants for {principal}, who its jobs run as. Review, then run as a metastore or catalog admin.",
         "-- GAIA does not run these itself (spec 13.1).",
         "",
-        "-- 0. Jobs as a service principal (bundle target customer_sp, D-113)",
+        "-- 0. Jobs as a service principal (bundle target customer_sp)",
         "--    Run this script with --principal <the service principal's application id>, then deploy every",
         "--    bundle with -t customer_sp --var job_principal=<the same id>. The deploying user needs the Service",
         "--    Principal User role on it. Give it CAN QUERY on the serving endpoints and CAN USE on the warehouse",
         "--    (section 6). On an existing install, hand GAIA's tables to it (ALTER TABLE ... OWNER TO, or GRANT",
         "--    MANAGE) because setup runs ALTER TABLE. Section 3's system.access grant also lets the nightly",
-        "--    check cross-check runs and writes with system.access.audit (D-117). Moving an existing install:",
+        "--    check cross-check runs and writes with system.access.audit. Moving an existing install:",
         "--    retire the customer deployment first (RUNBOOK), or every job runs twice. Deploy core with",
         "--    --var app_principal=<the app's application id> so the check knows the app's writes are GAIA's.",
         "",
@@ -143,7 +143,7 @@ def grant_script(
         "-- Optional, and left for you to run: Databricks' own table maintenance (predictive optimization) writes",
         "-- to GAIA's tables as a service principal of its own. The nightly audit check tells those writes from",
         "-- an unknown writer by Databricks' record of them, and reports them as problems while it can't read",
-        "-- that record (DECISIONS D-200). Run this line if the system.storage schema is enabled:",
+        "-- that record. Run this line if the system.storage schema is enabled:",
         f"-- GRANT USE SCHEMA, SELECT ON SCHEMA system.storage TO {sp};",
     ]
     if app_principal:
@@ -155,7 +155,7 @@ def grant_script(
     lines += [
         "-- system.query.history shows statement text as <REDACTED> unless the reader is an account admin or",
         "-- in the account group databricks_pii_access. Add the service principal to that group in the account",
-        "-- console if GAIA should learn from query history (DECISIONS D-041).",
+        "-- console if GAIA should learn from query history.",
     ]
     for place in cfg.homes(cfg.mapping.target_schema):
         cat, sch = place.split(".")
@@ -166,7 +166,7 @@ def grant_script(
             f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, APPLY TAG, CREATE TABLE, MODIFY, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
-            "-- APPLY TAG: GAIA tags quarantine tables (PHI copies) after each pipeline update (D-126)",
+            "-- APPLY TAG: GAIA tags quarantine tables (copies of failing rows) after each pipeline update",
         ]
     lines += pipeline_schema_grants(cfg, principal)
     for place in cfg.homes(cfg.semantics.metric_view_schema):
@@ -182,7 +182,7 @@ def grant_script(
         cat, sch = place.split(".")
         lines += [
             "",
-            "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-209).",
+            "-- 5b. Corrected tables: a view beside each table people approved corrections for.",
             "--     GAIA owns these views, so whoever may read this schema reads the corrected data even without",
             "--     access to the table itself. Row filters and column masks on the table still apply to them.",
             f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
@@ -192,7 +192,7 @@ def grant_script(
         if app_principal:
             ap = _principal(app_principal)
             lines += [
-                "-- the review app reads them to show each KPI before and after a switch to corrected data (D-218)",
+                "-- the review app reads them to show each KPI before and after a switch to corrected data",
                 f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
                 f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
             ]
@@ -222,17 +222,19 @@ def phi_store_section(
     app_principal: str | None,
     state_grants: Iterable[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """Section 1c (D-126): GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
+    """Section 1c: GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
     and export logs), so only GAIA's principals, the audit admins and the data viewer group read it."""
     state = quote_name(cfg.state.catalog, cfg.state.schema_)
     # the auditor group is never kept: it reads nothing in GAIA's schema directly (section 1d)
     keep = {p for p in (principal, app_principal, cfg.audit.admin_group, cfg.privacy.data_viewer_group) if p}
     out = [
-        "-- 1c. GAIA's schema is a PHI store (D-126): masked profiles, failing-row samples, code lists, the access",
+        "-- 1c. GAIA's schema can hold sensitive data: masked profiles, failing-row samples, code lists, the access",
         "--     and export logs. Only GAIA's principals, the audit admin group and the data viewer group read it.",
     ]
     if not cfg.privacy.data_viewer_group:
-        out.append("--     Set privacy.data_viewer_group to name the group that may read GAIA's PHI copies.")
+        out.append(
+            "--     Set privacy.data_viewer_group to name the group that may read GAIA's copies of sensitive data."
+        )
     else:
         out.append(f"GRANT USE CATALOG ON CATALOG {quote_name(cfg.state.catalog)} TO {_viewer_group(cfg)};")
         out.append(f"GRANT USE SCHEMA, SELECT ON SCHEMA {state} TO {_viewer_group(cfg)};")
@@ -253,13 +255,13 @@ def phi_store_section(
 
 
 def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[str]:
-    """Section 8 (D-126): quarantine tables copy whole failing rows; tag them and limit who reads them."""
+    """Section 8: quarantine tables copy whole failing rows; tag them and limit who reads them."""
     tables = list(tables or [])
     out = [
-        "-- 8. Quarantine tables (PHI copies of failing rows). Unity Catalog grants only add access: anyone with",
+        "-- 8. Quarantine tables (copies of failing rows, which can be sensitive). Unity Catalog grants only add access: anyone with",
         "--    SELECT on the pipeline's schema or catalog still reads these tables; no table-level grant can stop",
         "--    that. The GRANTs below give the data viewer group access; limiting everyone else means keeping the",
-        "--    pipeline schema's readers to people cleared for PHI (D-126).",
+        "--    pipeline schema's readers to people cleared for sensitive data.",
     ]
     if not cfg.privacy.data_viewer_group:
         out.append("--    WARNING: privacy.data_viewer_group is not set; replace <data viewer group> below.")
@@ -310,7 +312,7 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
 
 
 def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
-    """Section 9 (D-170): only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
+    """Section 9: only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
     the in-scope tables; Core only suggests it, commented out, for declaring keys (D-166)."""
     if "governance" not in cfg.modules:
         return []
@@ -348,7 +350,7 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
 
 
 def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]) -> list[str]:
-    """Masks on the tables Gaia's pipelines build (D-230): the jobs change those tables, and whoever runs the
+    """Masks on the tables Gaia's pipelines build: the jobs change those tables, and whoever runs the
     pipelines uses the mask functions in their code."""
     p = cfg.pipelines
     if not ("pipelines" in cfg.modules or p.prod_schema):
@@ -371,25 +373,23 @@ def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]
 
 
 def archive_volume_grants(cfg: GaiaConfig, principal: str, app_principal: str | None = None) -> list[str]:
-    """The archive volume grants alone (D-151): they need the volume, which gaia-core-setup creates."""
+    """The archive volume grants alone: they need the volume, which gaia-core-setup creates."""
     return [ln for ln in _archive_volume(cfg, principal, app_principal=app_principal) if " ON VOLUME " in ln]
 
 
 def _archive_volume(
     cfg: GaiaConfig, principal: str, include_volume: bool = True, *, app_principal: str | None = None
 ) -> list[str]:
-    """The daily archive's volume (D-151): the job principal writes it, the audit admins read it, and the app
+    """The daily archive's volume: the job principal writes it, the audit admins read it, and the app
     reads it to check archive files (Audit → Integrity, D-155)."""
     a = cfg.audit
     if a.archive_path.strip():
-        return [
-            f"-- Daily archive (D-151): written to {a.archive_path}; give {principal} write access there."
-        ]
+        return [f"-- Daily archive: written to {a.archive_path}; give {principal} write access there."]
     cat, sch = a.audit_schema.split(".") if a.audit_schema else (cfg.state.catalog, cfg.state.schema_)
     vol = quote_name(cat, sch, "gaia_archive")
     sp = _principal(principal)
     out = [
-        f"-- Daily archive (D-151): gaia-core-setup creates the volume {cat}.{sch}.gaia_archive; the archive job",
+        f"-- Daily archive: gaia-core-setup creates the volume {cat}.{sch}.gaia_archive; the archive job",
         "-- writes JSONL files and manifests there. Run the two volume grants after setup has created it.",
         f"GRANT CREATE VOLUME ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         f"GRANT READ VOLUME, WRITE VOLUME ON VOLUME {vol} TO {sp};",
@@ -405,12 +405,12 @@ def _archive_volume(
 
 
 def auditor_section(cfg: GaiaConfig) -> list[str]:
-    """Section 1d (D-144): auditors get no direct table access. Raw evidence rows carry values (before/after
+    """Section 1d: auditors get no direct table access. Raw evidence rows carry values (before/after
     of rules and code lists, drift values), which the app and the evidence pack redact; and an auditor's own
     login couldn't write the export log the CLI requires. Auditors use the app, whose principal reads and logs."""
     a = cfg.audit
     out = [
-        "-- 1d. Auditors (D-144) work in the app (Audit screen, downloads, evidence packs): the app's principal",
+        "-- 1d. Auditors work in the app (Audit screen, downloads, evidence packs): the app's principal",
         "--     reads the evidence tables, withholds values and writes the access and export log rows. They get no",
         "--     SELECT here: raw evidence rows hold values. `gaia audit export` / `gaia audit pack` against a",
         "--     workspace are run by an audit admin (or the job principal), not under an auditor's login.",
@@ -429,19 +429,19 @@ def auditor_section(cfg: GaiaConfig) -> list[str]:
 def audit_schema_grants(
     cfg: GaiaConfig, principal: str, app_principal: str | None, *, include_volume: bool = True
 ) -> list[str]:
-    """Section 1b (D-105): GAIA adds and reads audit rows but can't change, delete or unprotect them."""
+    """Section 1b: GAIA adds and reads audit rows but can't change, delete or unprotect them."""
     a = cfg.audit
     if not a.audit_schema:
         return [
             "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
-            "--     audit.admin_group (D-105).",
+            "--     audit.admin_group.",
             *_archive_volume(cfg, principal, include_volume, app_principal=app_principal),
         ]
     cat, sch = a.audit_schema.split(".")
     owner = _principal(a.admin_group)
     sp = _principal(principal)
     lines = [
-        f"-- 1b. Audit evidence (D-105). Owned by {a.admin_group}; GAIA adds rows and reads them, never changes",
+        f"-- 1b. Audit evidence. Owned by {a.admin_group}; GAIA adds rows and reads them, never changes",
         "--     or deletes them.",
         f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
         f"ALTER SCHEMA {quote_name(cat, sch)} OWNER TO {owner};",

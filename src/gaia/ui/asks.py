@@ -73,7 +73,8 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
     ("What do these codes stand for?") is what the person answers. One Gaia made up from its other guess ("Should
     this be called A or B?") has no yes or no, so it explains the draft's own question instead."""
     ask = _ask(item_type, r)
-    if ask is None or not question:
+    # "Where does it come from?" was asked before the grouping filled it
+    if ask is None or not question or r.get("grouping_sql"):
         return ask
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
@@ -152,6 +153,15 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             f"Gaia needs both to fill {target}. A wrong match repeats rows or loses them.",
             "The code Gaia writes joins the two tables this way. Nothing is built until the code is approved.",
             "Gaia doesn't use this join. If the new table needs both tables, its code waits for another join.",
+        )
+    if t == "mapping" and (sql := str(r.get("grouping_sql") or "")):
+        return Ask(
+            f"Should {column} in {target} be {'this count' if sql.upper().startswith('COUNT(') else 'worked out like this'}: {sql}?",
+            "No source column holds it, so Gaia fills it when it groups the rows. If it should count something "
+            "else, use Edit and approve and change the SQL.",
+            f"{column} is filled with this SQL.",
+            f"The grouping still fills {column}, so the column isn't lost. To fill it another way, use Edit and "
+            "approve.",
         )
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
@@ -258,6 +268,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The schedule is agreed. Nothing runs until the pipeline's code is approved and released.",
             "The pipeline can't be released until its schedule is agreed.",
         )
+    if t == "pipeline_source" and r.get("ingestion_path") == "unity_catalog":
+        return Ask(
+            f"Should the pipeline read {_short(r.get('asset_id'))} where it is?",
+            "The table is already in your catalog, so nothing has to be loaded first.",
+            "The pipeline reads it directly.",
+            "The pipeline can't be released until this is settled.",
+        )
     if t == "pipeline_source":
         return Ask(
             f"Is this the right way to load {_short(r.get('asset_id'))}?",
@@ -291,7 +308,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return Ask(
             f"Is this the right way to load {name or 'this system'} into Databricks?",
             "Its tables have to be in Databricks before Gaia can read them.",
-            "A second engineer can have Gaia create the load, unless your data team brings the system in.",
+            str(r.get("after_approve") or "Next, Gaia can create the load once the steps below are done."),
             "Nothing is created.",
         )
     if t == "gov_control":

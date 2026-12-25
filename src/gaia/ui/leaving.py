@@ -28,14 +28,14 @@ def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwarg
         "If you approve, these rows won't be in the result. They stay in the table they come from. "
         "If one of them should count, close this and change it first."
     )
-    _rows(x.parts)
+    rows_of(x.parts)
     _go(x, "Leave these rows out and approve", "Approved.", fn, args, kwargs)
 
 
 @st.dialog("Rows that will be deleted", width="large")
 def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
-    _rows(x.parts)
+    rows_of(x.parts)
     _go(x, "Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
 
 
@@ -43,12 +43,12 @@ def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs
 def again(parts: list[Seen]) -> None:
     """For something approved earlier: the same rows, with nothing to decide."""
     if any(p.total or p.rows is None for p in parts):
-        _rows(parts)
+        rows_of(parts)
     else:
         st.markdown("It leaves out no row of today's data.")
 
 
-def _rows(parts: list[Seen]) -> None:
+def rows_of(parts: list[Seen]) -> None:
     for i, p in enumerate(parts):
         if p.rows is None:
             st.warning(p.why)
@@ -56,7 +56,8 @@ def _rows(parts: list[Seen]) -> None:
         n = f"{p.total:,} row{'' if p.total == 1 else 's'}"
         some = f". Here are the first {len(p.rows):,}" if len(p.rows) < p.total else ""
         st.markdown(
-            f'<div class="swname">{e(p.why)}</div><div class="gaia-meta">{n}{some}</div>',
+            f'<div class="swname">{e(p.why)}</div><div class="gaia-meta">{n}{some}</div>'
+            + (f"<div>{e(p.common)}</div>" if p.common else ""),
             unsafe_allow_html=True,
         )
         st.dataframe(

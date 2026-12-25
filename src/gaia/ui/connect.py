@@ -135,6 +135,17 @@ def _clean(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _suggest(m: AppModel, name: str) -> None:
+    """Fill in where the tables land and the connection's name from the system's name. What the person typed there
+    themselves, or emptied, stays."""
+    ss = st.session_state
+    said = m.suggest_landing(name)
+    for key, value in (("sf_lands", said["lands_in"]), ("sf_conn", said["connection"])):
+        was = ss.get(f"{key}_was", "")
+        if (ss.get(key, was) or "") == was:
+            ss[key] = ss[f"{key}_was"] = value
+
+
 @st.dialog("Connect a system", width="large")
 def _form(m: AppModel, req: dict[str, Any]) -> None:
     known = m.connectors()
@@ -151,6 +162,8 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         key="sf_system",
         placeholder="Oracle, Salesforce, an in-house app",
     )
+    if not req:
+        _suggest(m, name)
     guess = m.match_system(system)
     ways = [AUTO, *known, TEAM]
     labels = {AUTO: "Let Gaia decide", TEAM: "My data team brings it in"}
@@ -171,7 +184,8 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         req.get("lands_in", ""),
         key="sf_lands",
         placeholder="catalog.schema",
-        help="An existing schema for raw copies. Keep it apart from tables people already use.",
+        help="A schema for raw copies. Keep it apart from tables people already use. If it isn't there yet, the "
+        "setup says who creates it.",
     )
     connection = ""
     if c and kind != "mounted":
@@ -293,11 +307,9 @@ def _tables(kind: str, thing: str) -> list[dict[str, Any]]:
     if ss.get("sf_kind") != kind:
         ss["sf_kind"], ss["sf_seed"] = kind, ss["sf_rows"]
     st.markdown(f"**{thing[:1].upper() + thing[1:]}s to copy**")
-    whole = kind in ("database", "mounted")
-    meta(
-        "You can paste rows from a spreadsheet."
-        + (" Leave the table empty to copy every table in a schema." if whole else "")
-    )
+    from gaia.services.pipelines.connect import WHOLE_KINDS, WHOLE_SCHEMA
+
+    meta("You can paste rows from a spreadsheet." + (f" {WHOLE_SCHEMA}" if kind in WHOLE_KINDS else ""))
     col = st.column_config
     first = {"mounted": "Foreign catalog", "report": "Report address", "app": thing[:1].upper() + thing[1:]}
     seed = pd.DataFrame(ss["sf_seed"], columns=COLUMNS).astype(object)

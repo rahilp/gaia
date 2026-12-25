@@ -92,7 +92,7 @@ def advise(
                     aid,
                     UC,
                     landing_table=aid,
-                    reasons=["Already a Unity Catalog table: the staging view reads it directly."],
+                    reasons=["This table is already in your catalog, so the pipeline reads it directly."],
                 )
             )
         else:
@@ -101,7 +101,7 @@ def advise(
                     aid,
                     FLAG,
                     landing_table=aid,
-                    reasons=["The mapping reads this table, but it isn't in Unity Catalog."],
+                    reasons=["The mapping reads this table, but it isn't in your catalog."],
                     gaps=[f"{aid} doesn't exist: land it before the pipeline can run."],
                 )
             )
@@ -117,10 +117,9 @@ def advise(
 
 def _auto_loader(d: FileDrop, aid: str, *, landed: bool = False) -> SourceAdvice:
     first = (
-        f"Landed by the gaia_landing pipeline from {d.path}; read here as a Unity Catalog table."
+        f"Gaia's landing pipeline loads the files from {d.path}. This pipeline reads the table they go to."
         if landed
-        else f"{d.format.upper()} files arrive in {d.path}: Auto Loader loads each new file once into the "
-        f"bronze table {d.name}."
+        else f"{d.format.upper()} files arrive in {d.path}. Each new file is loaded once, into the table {d.name}."
     )
     return SourceAdvice(
         aid,
@@ -129,7 +128,7 @@ def _auto_loader(d: FileDrop, aid: str, *, landed: bool = False) -> SourceAdvice
         landing_table=aid,
         reasons=[
             first,
-            "Columns the files add later go to _rescued_data until a person approves adding them.",
+            "If the files get new columns later, Gaia keeps their values aside until someone approves adding them.",
         ],
     )
 

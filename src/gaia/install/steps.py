@@ -199,7 +199,7 @@ def manual_todos(ctx: Ctx) -> list[str]:
     if a.query_history.pii_access:
         out.append(
             f"Account console: add {ctx.job_principal} to the account group databricks_pii_access, so GAIA can read "
-            "query text in system.query.history (D-041)."
+            "query text in system.query.history."
         )
     if a.target == "customer_sp":
         out.append(
@@ -530,7 +530,7 @@ def s_secrets_scope(ctx: Ctx, step: Step) -> Outcome:
     sh = ctx.sdir / "secrets-scope.sh"
     lines = [
         "#!/usr/bin/env bash",
-        "# GAIA's secret scope (D-155). Run as a workspace admin with the Databricks CLI signed in to",
+        "# GAIA's secret scope. Run as a workspace admin with the Databricks CLI signed in to",
         f"# {ctx.a.workspace.host}. It creates the scope and its ACLs only; it never writes a secret value.",
         "set -u",
         *[shlex.join(argv) for argv in secret_scope_commands(ctx)],
