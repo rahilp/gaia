@@ -193,9 +193,15 @@ def _project_of(g: Gaia, row: Row) -> Any:
 
 
 def _filter(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.mapping import copies
     from gaia.services.mapping.filters import applied
+    from gaia.services.mapping.sqlbuild import read_from
 
     asset = str(row["asset_id"])
+    if copies.is_copies(row):
+        table = g.engine.table_name(read_from(g, _project_of(g, row), asset))
+        why = f"Extra copies of rows in {AssetRef.parse(asset).table}. One of each stays"
+        return [Part(why, copies.extra_sql(g, asset, table), asset)]
     cond, table, alias = applied(g, _project_of(g, row), asset, str(row["filter_sql"]))
     return [
         Part(

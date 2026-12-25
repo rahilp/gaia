@@ -187,6 +187,8 @@ def _close(*, forget: bool) -> None:
     if forget:
         st.session_state.pop("intent_goal", None)
         st.session_state.pop("_intent_gone", None)
+        for k in [str(k) for k in st.session_state if str(k).startswith("_goal_ctx_")]:
+            del st.session_state[k]  # the pages its steps opened would still say "From your goal"
 
 
 def _no_tables(m: AppModel) -> None:
@@ -264,9 +266,9 @@ def goal_page(m: AppModel) -> bool:
     sub = (
         "Gaia needs to know what kind of goal this is."
         if plan is None
-        else "All done."
+        else plan.said
         if plan.complete
-        else f"{plan.done} of {plan.counted} steps done. Nothing runs until you press the button on each step."
+        else f"{plan.said} Nothing runs until you press the button on each step."
     )
     head = ui._header(goal.summary or goal.title or goal.text, sub, leaf="Your goal")
     if not unclear:

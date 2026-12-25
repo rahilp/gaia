@@ -14,6 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.services.leftout import LookFirst, Seen
+from gaia.services.mapping.regroup import NotGrouped, Regroup
 
 e = html.escape
 
@@ -85,8 +86,41 @@ def all_rows(query: str, key: str) -> None:
         st.code(query, language="sql", wrap_lines=True)
 
 
+def regroup(x: NotGrouped, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    _regroup(x, fn, args, kwargs)
+
+
+@st.dialog("This doesn't fit how the rows are grouped", width="large")
+def _regroup(x: NotGrouped, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    regroup_words(x.fix)
+    _go(x, "Save it and change the grouping", "Saved, and the grouping changed with it.", fn, args, kwargs)
+
+
+def regroup_words(fix: Regroup) -> None:
+    """What is wrong with the grouping and what Gaia suggests, for each column that doesn't fit."""
+    names = [c.column for c in fix.changes]
+    one = len(names) == 1
+    st.markdown(
+        f"Each row of {e(fix.entity)} is made from a group of source rows. A column has to be the same in all rows "
+        f"of a group, or be worked out over them. {e(' and '.join(names))} {'is' if one else 'are'} neither, so "
+        "Gaia couldn't write the code."
+    )
+    said = []
+    for c in fix.changes:
+        what = f"group the rows by {c.column} too" if c.group else f"work out {c.column} over each group"
+        if c.group and c.was:
+            what = f"group the rows by the new {c.column}, in place of the old one"
+        said.append(f"<div><b>Gaia suggests to {e(what)}:</b><br><code>{e(c.sql)}</code></div>")
+    st.markdown("".join(said), unsafe_allow_html=True)
+
+
 def _go(
-    x: LookFirst, label: str, done: str, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+    x: LookFirst | NotGrouped,
+    label: str,
+    done: str,
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
 ) -> None:
     from gaia.ui import screens as ui
 

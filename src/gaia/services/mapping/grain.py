@@ -444,7 +444,7 @@ def propose_grain(
     )
     table = AssetRef.parse(driving).table
     ev = [
-        f"{table} is unique on " + (" + ".join(drv_keys) if drv_keys else "no column set GAIA tried"),
+        f"{table} is unique on " + (" + ".join(drv_keys) if drv_keys else "no set of columns Gaia tried"),
         *(
             [f"{rows:,} {table} rows for {distinct:,} target keys ({' + '.join(keys)})"]
             if keys

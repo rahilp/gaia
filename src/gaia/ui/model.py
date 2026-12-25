@@ -51,6 +51,8 @@ from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.job_state import JobState
+from gaia.services.mapping import regroup
+from gaia.services.mapping.copies import is_copies
 from gaia.services.masking import Sensitivity, live_values_cleared, mask_rows, mask_top_values, mask_value
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.publish import auto_publish_hook
@@ -833,6 +835,7 @@ WRITE_ACTIONS = frozenset(
         "reject",
         "undo_decisions",
         "change_item",
+        "fix_grouping",
         "retire_item",
         "take_back",
         "reopen_item",
@@ -1096,6 +1099,7 @@ READ_ACTIONS = frozenset(
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
+        "grouping_fix",
         "code_lists_waiting",
         "mapping_choices_waiting",
         "mapping_waiting_elsewhere",
@@ -1271,7 +1275,44 @@ class AppModel:
     def _mapping_edit(self, row: Row, sql: str) -> Row:
         from gaia.services.mapping.reads import after_edit
 
-        return after_edit(self.g, row, sql)
+        out = after_edit(self.g, row, sql)
+        if tried := regroup.try_out(self.g, {**row, **out}, sql):
+            out |= {
+                "validation_json": items.dumps(tried),
+                "sample_null_rate": tried.get("null_rate"),
+                "sample_type_ok": tried.get("type_ok"),
+            }
+        return out
+
+    def _fits_the_grouping(self, item_type: str, item_id: str, edits: Row | None) -> regroup.Regroup | None:
+        """Raise ``NotGrouped`` when this mapping, once approved, would have no place in a table whose rows are
+        grouped. Returns the grouping to save with it when the person has just agreed to that."""
+        if item_type != "mapping":
+            return None
+        row = self.review.get(item_type, item_id)
+        if not self.review.may(self.actor, row, item_type, "approve"):
+            return None
+        fix = regroup.fix_for(self.g, regroup.project_of(self.g, row), {item_id: edits or {}})
+        if fix is None or str(row["target_column"]) not in {c.column for c in fix.changes}:
+            return None
+        if not regroup.is_agreed():
+            raise regroup.NotGrouped(fix)
+        return fix
+
+    def grouping_fix(self, project_id: str) -> regroup.Regroup | None:
+        """The grouping that fits this project's approved mappings, when its code can't be written without it."""
+        for x in self.mapping_workbench(project_id)["grouping"]:
+            if (fix := regroup.fix_for(self.g, regroup.project_of(self.g, x))) is not None:
+                return fix
+        return None
+
+    def fix_grouping(self, project_id: str) -> None:
+        """Accept what ``grouping_fix`` suggests, and write the code again."""
+        if (fix := self.grouping_fix(project_id)) is None:
+            return
+        regroup.save(self.g, self.review, self.actor, fix, "The grouping follows the mappings")
+        if self.can_run_jobs():
+            self.start_job("gaia-map-codegen", {"project": project_id}, again=True)
 
     # -- who and what ------------------------------------------------------------------------------
     def audit_context(self, request_id: str | None = None) -> AuditContext:
@@ -2137,6 +2178,8 @@ class AppModel:
                     "error": got.get("error") if isinstance(got, dict) else None,
                     "samples": got if isinstance(got, list) else [],
                 }
+        elif item_type == "map_filter" and is_copies(row):
+            detail["editable"] = []  # there is no condition to change: the copies count, or they don't
         elif item_type == "mapping":
             detail["sources"] = _loads(row.get("source_refs_json"), []) or []
             detail["validation"] = _loads(row.get("validation_json"), {}) or {}
@@ -2781,10 +2824,15 @@ class AppModel:
             self._can_apply(item_id)
         edits = self._unlocked(item_type, item_id, edits)
         self._look_first([(item_type, item_id, edits)])
+        fix = self._fits_the_grouping(item_type, item_id, edits)
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         out = self.review.approve(
             item_type, item_id, self.actor, note=note, edits=edits or None, on_behalf=ob
         )
+        if fix is not None:
+            regroup.save(
+                self.g, self.review, self.actor, fix, f"Follows the change of {out['target_column']}"
+            )
         if before is not None:
             self._regenerate(before)
         self._redraft(item_type, out)
@@ -2993,7 +3041,12 @@ class AppModel:
                 note or "",
             )
         self._look_first([(item_type, item_id, edits)], changing=True)
+        fix = self._fits_the_grouping(item_type, item_id, edits)
         row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
+        if fix is not None:
+            regroup.save(
+                self.g, self.review, self.actor, fix, f"Follows the change of {row['target_column']}"
+            )
         self._redraft(item_type, row)
         return row
 
@@ -5579,6 +5632,11 @@ class AppModel:
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
 
+    def _built_before(self, project: str) -> bool:
+        """An earlier version of the project's code made its table, whatever the newest version waits for."""
+        rows = self.g.store.select("gaia_map_artifacts", {"project_id": project, "is_current": False})
+        return any(r.get("published_at") for r in rows)
+
     def _mapping_counts(self, project: str) -> list[dict[str, int]]:
         """``item_counts`` of mappings, joins and code for one mapping project."""
         out = []
@@ -5639,12 +5697,19 @@ class AppModel:
         def not_yet(job: str) -> str:
             """Under a step whose job has no result: nothing asked for it, or it is on its way."""
             going = {r["state"] for r in job_state.active(self.g) or [] if r["job"] == job}
-            return "Running" if "running" in going else "Queued" if going else "Not run yet"
+            if going:
+                return "Running" if "running" in going else "Queued"
+            asked = {"project": project} if module == "mapping" and project else None
+            return "Didn't finish" if self.job_state(job, asked).state == job_state.FAILED else "Not run yet"
 
         def none_yet(job: str) -> str:
             """Under a review step without drafts: there may be some in a minute."""
             on = not_yet(job)
-            return "Nothing to review yet" if on == "Not run yet" else "Drafts are on their way"
+            return (
+                "Nothing to review yet"
+                if on in ("Not run yet", "Didn't finish")
+                else "Drafts are on their way"
+            )
 
         def ran(job: str) -> bool:
             r = self.last_run(job)
@@ -5768,6 +5833,8 @@ class AppModel:
             built = f"{art['published']} built" + (
                 f", {art['approved']} being built" if art["approved"] else ""
             )
+            if project and not art["published"] and self._built_before(project):
+                built = "Built. New code " + ("is being built" if art["approved"] else "waits")
             return [
                 Step(
                     "project",

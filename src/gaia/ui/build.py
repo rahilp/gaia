@@ -14,7 +14,7 @@ from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
 from gaia.services.mapping.checkwords import why as why_failed
 from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
-from gaia.ui import asks, desk, job_status, need, redraw
+from gaia.ui import asks, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -628,6 +628,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         return
     w = m.mapping_workbench(pid)
     waiting = [r for r in [*w["mappings"], *w["joins"]] if r["status"] in WAITING]
+    held = len(waiting) + m.mapping_choices_waiting(pid)
     fixes = m.code_fixes(pid)
     if fixes:
         n = len(fixes)
@@ -638,7 +639,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         )
         ids = {str(r["mapping_id"]) for r in fixes}
         ui._review_list(m, ["mapping"], "wiz_codefix", keep=lambda r: str(r["item_id"]) in ids)
-    elif n := len(waiting) + m.mapping_choices_waiting(pid):
+    elif n := held:
         what = "mapping" if len(waiting) == n else "choice about this table"
         many = "mappings" if len(waiting) == n else "choices about this table"
         bar = strip(
@@ -671,8 +672,9 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
     with right, st.container(key="panel_side"):
         title("Checks of the code before your change" if old else "Checks before anyone builds it")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
+        going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
         failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
-        if failed:
+        if failed and not going:  # a new try is on its way: the last one's reason would read as its result
             st.markdown(
                 '<div class="gaia-why-failed"><b>Why it failed</b><br>'
                 + "<br>".join(e(x) for x in failed if x)
@@ -693,6 +695,8 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                     params=params,
                     type="primary",
                     width="stretch",
+                    disabled=held > 0,
+                    help="Decide what waits first." if held else None,
                 )
                 and (run := ui._guard(m.generate_code, pid)) is not None
             ):
@@ -702,8 +706,15 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             job_status.went_wrong(m, now)
             job_status.watch(m, {job: params})
             why = (m.last_stats("gaia-map-codegen").get("waiting") or {}).get(str(m.project(pid)["name"]))
-            if why and not art and not waiting:
-                for x in why:
+            if why and not now.busy and (old or not art) and not waiting:
+                fix = m.grouping_fix(pid) if any("aggregation:" in str(x) for x in why) else None
+                if fix is not None:
+                    leaving.regroup_words(fix)
+                    if st.button(
+                        "Change the grouping", key="map_regroup", type="primary", width="stretch"
+                    ) and (ui._guard(m.fix_grouping, pid) is not None):
+                        ui._done("The grouping is changed. Gaia writes the code again.")
+                for x in why if fix is None else []:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
 
@@ -781,6 +792,7 @@ def _compared(checks: dict[str, Any], grouped: bool = False) -> list[tuple[str, 
                     chip("As approved", "hi"),
                 )
             )
+    out += _copies_compared(checks)
     rec = checks.get("reconciliation") or {}
     if k := rec.get("distinct_keys"):
         a, b = int(k["source"]), int(k["target"])
@@ -799,11 +811,91 @@ def _compared(checks: dict[str, Any], grouped: bool = False) -> list[tuple[str, 
     return out
 
 
+def _copies_compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """Exact copies in the source: whether the new table counts them, and each total without them."""
+    out = []
+    for t in (checks.get("copies") or {}).get("tables") or []:
+        name, n, gone = str(t["asset"]).split(".")[-1], int(t["copies"]), bool(t["left_out"])
+        said = chip("Left out, as decided", "hi") if gone else chip("Counted, as decided", "mid")
+        out.append((f"Exact copies of rows in {e(name)}", f"{n:,} of {int(t['rows']):,}", "", said))
+        for a in t.get("amounts") or []:
+            more = float(a["with_copies"]) - float(a["without_copies"])
+            if round(more, 2):
+                now = "" if gone else f"{a['with_copies']:,.2f}"
+                word = f"The copies {'would add' if gone else 'add'} {more:,.2f}"
+                out.append(
+                    (
+                        f"{_total_name(str(a['column']))} without the copies",
+                        f"{a['without_copies']:,.2f}",
+                        now,
+                        chip(word, "hi" if gone else "mid"),
+                    )
+                )
+    return out
+
+
 def _total_name(col: str) -> str:
     """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
     words = col.replace("_", " ")
     said = words.lower().startswith("total ") or words.lower().endswith(" total")
     return words.capitalize() if said else f"Total {words}"
+
+
+MANY_BLANKS = 0.2  # of a column's rows: worth a look before anyone builds the table
+
+
+def _blanks(rep: dict[str, Any], least: float = 0.0) -> list[tuple[str, float]]:
+    """The columns of the new table with rows that have no value, and the share of them; most first."""
+    rates = rep.get("column_null_rates") or {}
+    got = [(str(c), float(x)) for c, x in rates.items() if float(x) > 0 and float(x) >= least]
+    return sorted(got, key=lambda x: -x[1])
+
+
+def blanks_first(rep: dict[str, Any]) -> str:
+    """Said before anyone approves: "total_refund_amount is blank in 44% of rows". A blank total often means none,
+    and the table would leave each reader to guess."""
+    many = _blanks(rep, MANY_BLANKS)
+    if not many:
+        return ""
+    said = [f"<b>{e(c)}</b> {'in every row' if x >= 1 else f'in {x:.0%} of rows'}" for c, x in many[:4]]
+    more = f", and {len(many) - 4} more" if len(many) > 4 else ""
+    return (
+        f"The new table has blanks: {', '.join(said)}{more}. Gaia recommends checking that a blank is right "
+        "there. If it should be 0 or another value, change the mapping first, for example with COALESCE."
+    )
+
+
+def code_report(rep: dict[str, Any], entity: str = "") -> None:
+    """What Gaia found when it tried the code, for reading: the checks, the numbers, blanks and rows left out."""
+    checks = rep.get("checks") or {}
+    ui._part("Checks")
+    lines((label, _checked(checks[k])) for k, label in CHECKS if k in checks)
+    for said in [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]:
+        if said:
+            meta(e(said))
+    if rows := _compared(checks):
+        ui._part("The source beside the new table")
+        st.markdown(
+            table(["What is compared", "Source", "New table", "Result"], rows, right=(1, 2)),
+            unsafe_allow_html=True,
+        )
+        if said := _sampled(checks):
+            meta(e(said))
+    if out := [x for x in rep.get("left_out") or [] if x.get("rows")]:
+        ui._part("Rows left out")
+        lines((str(x["why"]), f"{int(x['rows']):,} rows" if x["rows"] != 1 else "1 row") for x in out)
+    if rep.get("column_null_rates") is not None:
+        ui._part("Blanks")
+        lines((c, "Blank in every row" if x >= 1 else f"{x:.1%} of rows") for c, x in _blanks(rep))
+        if not _blanks(rep):
+            meta("Every column has a value in every row.")
+    if rep.get("warnings"):
+        ui._part("Good to know")
+        for x in rep["warnings"]:
+            meta(e(str(x)))
+    if rep.get("select_sql"):
+        with st.expander("The SQL Gaia tried"):
+            st.code(str(rep["select_sql"]), language="sql", wrap_lines=True)
 
 
 def _sampled(checks: dict[str, Any]) -> str:
@@ -837,10 +929,12 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
         _old_code(m, pid)
     if ask := (rep.get("repair") or {}).get("question"):
         strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
+    if not old and str(art["status"]) in WAITING and (blank := blanks_first(rep)):
+        strip("build_blanks", blank)
     left, right = st.columns([2, 1], gap="medium")
     with left:
         with st.container(key="panel_rows_compare"):
-            panel_head("compare", "Old numbers against new")
+            panel_head("compare", "The source beside the new table")
             rows = _compared(checks, bool(w.get("grouping")))
             if rows:
                 st.markdown(
@@ -865,7 +959,8 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
             st.error(ui._err(str(err)))
         amounts = (checks.get("reconciliation") or {}).get("amounts")
         if amounts:
-            with st.expander("Totals by month"):
+            monthly = any(str(r.get("period")) != "all" for r in amounts)
+            with st.expander("Totals by month" if monthly else "Totals side by side"):
                 ui._reconciliation(rep)
         with st.expander("Read the code"):
             _code(m, art, pid)

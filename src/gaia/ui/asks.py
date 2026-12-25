@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
 
 e = html.escape
@@ -29,6 +30,8 @@ class Ask:
     why: str  # what it is for, or what is wrong today
     approve: str  # what happens after Approve
     reject: str  # what happens after Reject
+    yes: str = "Approve"  # what the two buttons say
+    no: str = "Reject"
 
 
 def _short(asset: Any) -> str:
@@ -185,6 +188,17 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             f"{target} takes its rows from this table, so everyone has to read a row the same way.",
             f"This table's rows go into {target}.",
             f"When {target} combines several systems, this system's rows are left out.",
+        )
+    if t == "map_filter" and is_copies(dict(r)):
+        n = int(r.get("rows_removed") or 0)
+        return Ask(
+            f"{_short(r.get('asset_id'))} holds {n:,} exact cop{'y' if n == 1 else 'ies'} of rows. Should {target} "
+            "leave them out?",
+            "Each copy is counted again when Gaia adds the rows up. Gaia recommends leaving them out.",
+            "The new table counts one of each row. The source table keeps them all.",
+            "The new table counts every row, the copies too, and its checks say so.",
+            "Leave the copies out",
+            "Count every row",
         )
     if t == "map_filter":
         return Ask(
@@ -395,6 +409,6 @@ def outcome(ask: Ask) -> str:
     """What each button does, beside the buttons."""
     return (
         '<div class="gaia-ask-then">'
-        f"<div><b>Approve</b><span>{e(ask.approve)}</span></div>"
-        f"<div><b>Reject</b><span>{e(ask.reject)}</span></div></div>"
+        f"<div><b>{e(ask.yes)}</b><span>{e(ask.approve)}</span></div>"
+        f"<div><b>{e(ask.no)}</b><span>{e(ask.reject)}</span></div></div>"
     )

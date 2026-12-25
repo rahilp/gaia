@@ -192,14 +192,24 @@ def read_from(g: Gaia, project: Project, asset_id: str) -> AssetRef:
     return got
 
 
-def main_table(g: Gaia, project: Project, driving: str, sample_rows: int | None = None) -> str:
+def main_table(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    sample_rows: int | None = None,
+    *,
+    without_copies: bool | None = None,
+) -> str:
     """What the FROM starts with: the driving table, or a sample of it, with a row per item of its list when the
-    target asks for that (D-215)."""
+    target asks for that (D-215). ``without_copies``: one of each exact copy; None: what a person decided."""
+    from gaia.services.mapping import copies
     from gaia.services.mapping.listrows import list_rows, read_as_rows
 
     base = g.engine.table_name(read_from(g, project, driving))
     if sample_rows:
         base = f"(SELECT * FROM {base} LIMIT {int(sample_rows)})"
+    elif copies.left_out(g, project, driving) if without_copies is None else without_copies:
+        base = copies.one_of_each(g, driving, base)
     rows = list_rows(g, project)
     if rows is None:
         return base
@@ -219,6 +229,7 @@ def from_clause(
     sample_rows: int | None = None,
     narrowed: dict[str, list[str]] | None = None,
     row_id: str | None = None,
+    without_copies: bool | None = None,
 ) -> str:
     """``FROM driving JOIN ...``. Raises ``ExprError`` for a join condition or filter GAIA won't run.
 
@@ -227,9 +238,10 @@ def from_clause(
     main rows stay is decided by the join's own type: a left join keeps a main row whose only matches were
     filtered out, an inner join leaves it out. When the join keeps one row per key, that row is picked among
     the rows the filters keep.
-    ``row_id``: also give every row of the driving table a number under this name, to count them by."""
+    ``row_id``: also give every row of the driving table a number under this name, to count them by.
+    ``without_copies``: as for ``main_table``."""
     aliases = project.aliases()
-    base = main_table(g, project, driving, sample_rows)
+    base = main_table(g, project, driving, sample_rows, without_copies=without_copies)
     if row_id:
         base = f"(SELECT *, monotonically_increasing_id() AS {row_id} FROM {base})"
     lines = [f"FROM {base} AS {aliases[driving]}"]

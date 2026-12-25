@@ -10,6 +10,7 @@ from typing import Any
 from gaia.domain.nested import parts_of
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
+from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.project import load_project
 from gaia.services.mapping.target import target_object, write_mode
 
@@ -122,7 +123,7 @@ def document(g: Gaia, project_name: str) -> dict[str, list[dict[str, Any]]]:
     filters = [
         {
             "Table": f["asset_id"],
-            "Keeps rows where": f["filter_sql"],
+            "Keeps rows where": "one of each exact copy" if is_copies(f) else f["filter_sql"],
             "Why": f.get("description") or "",
             "Rows left out": f.get("rows_removed"),
             "Of rows": f.get("rows_total"),

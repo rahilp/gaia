@@ -507,6 +507,10 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
         ui._join_fixed(m, iid)
     if (ask := asks.ask_for(t, r)) and not (t == "map_join" and r.get("fan_out")):
         st.markdown(asks.outcome(ask), unsafe_allow_html=True)
+    if ui._is_copies(t, r):
+        if said := ui._copies_decision(m, r, key, st.container(key=f"decide2_{key}", horizontal=True)):
+            _decided(r, key, at, lambda: None)
+        return
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
             if m.can_run_jobs() and st.button(
@@ -830,7 +834,8 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                         ui._remember_rejected(key, r, f"Rejected: {title}.")
                         _again("map_join")
             if m.can_run_jobs():
-                with act.popover("Change the join"):
+                # keyed by version: a new measurement is a new join to look at, not to change again
+                with act.popover("Change the join", key=f"{key}_change_{jid}_{r['version']}"):
                     _change_join(m, r, d, key)
             if d["fan_out"]:
                 if m.can_run_jobs() and act.button(
@@ -862,6 +867,12 @@ def _again(item_type: str) -> None:
     st.rerun()
 
 
+def _filter_example(r: dict[str, Any]) -> str:
+    """A filter on a column the joined table has: the join's own, so a copy of the example runs."""
+    pairs = [x for x in _loads(r.get("keys_json")) if isinstance(x, list) and len(x) > 1]
+    return f"{_table_name(r.get('right_asset'))}.{pairs[0][1]} IS NOT NULL" if pairs else ""
+
+
 def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) -> None:
     jid = str(r["item_id"])
     for o in d["options"]:
@@ -890,7 +901,7 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
     flt = st.text_input(
         f"Only join these rows of {_table_name(r.get('right_asset'))} (SQL, optional)",
         str(r.get("join_filter_sql") or ""),
-        placeholder=f"{_table_name(r.get('right_asset'))}.STATUS = 'A'",
+        placeholder=_filter_example(r),
         key=f"{key}_jf_{jid}",
     )
     st.caption("Gaia measures the rows again before you approve.")
@@ -917,11 +928,22 @@ def _grouped(w: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _how(x: dict[str, Any], main: str, grouped: str = "") -> str:
+def _unjoined(w: dict[str, Any]) -> set[str]:
+    """The tables of the project whose join was turned down: a column can't come from one of them."""
+    ends = {
+        s: {str(j["right_asset"]) for j in w["joins"] if (j["status"] == "rejected") is s}
+        for s in (True, False)
+    }
+    return ends[True] - ends[False]
+
+
+def _how(x: dict[str, Any], main: str, grouped: str = "", unjoined: set[str] | None = None) -> str:
     t, expr = str(x.get("transform_type") or ""), str(x.get("transform_expr") or "")
     refs = [".".join(str(r).split(".")[:3]) for r in _loads(x.get("source_refs_json"))]
     if t == "unmapped" and x.get("status") in ("approved", "published"):
         return "Stays empty"
+    if unjoined and (off := next((r for r in refs if r in unjoined), None)):
+        return f"From {e(_table_name(off))}, but its join was rejected"
     if grouped and t in ("direct", "rename", "cast", "unmapped", "derive"):
         return e(grouped)
     if t in ("direct", "rename", "lookup") and refs and main and refs[0] != main:
@@ -940,7 +962,7 @@ def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
     for x in w["mappings"]:
         by.setdefault((str(x["target_entity"]), str(x["target_column"])), []).append(x)
     lefts = [str(j["left_asset"]) for j in w["joins"]]
-    grain, grouped = _grain(m, pid), _grouped(w)
+    grain, grouped, gone = _grain(m, pid), _grouped(w), _unjoined(w)
     for n, entity in enumerate(entities):
         with st.container(key=f"panel_rows_{key}_target_{n}"):
             with st.container(
@@ -968,7 +990,7 @@ def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
                 found = by.get((entity, str(t["target_column"]))) or [{}]
                 for x in found:
                     does = "" if len(found) > 1 else grouped.get(str(t["target_column"]).lower(), "")
-                    _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key, does)
+                    _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key, does, gone)
 
 
 def _grain(m: AppModel, pid: str) -> str:
@@ -985,7 +1007,14 @@ def _grain(m: AppModel, pid: str) -> str:
 
 
 def _target_row(
-    m: AppModel, t: dict[str, Any], x: dict[str, Any], main: str, several: bool, key: str, grouped: str = ""
+    m: AppModel,
+    t: dict[str, Any],
+    x: dict[str, Any],
+    main: str,
+    several: bool,
+    key: str,
+    grouped: str = "",
+    unjoined: set[str] | None = None,
 ) -> None:
     mid = str(x.get("mapping_id") or "")
     waiting = x.get("status") in WAITING
@@ -1011,7 +1040,7 @@ def _target_row(
         st.markdown(
             f'<div class="row5"><div><span class="mono ink">{e(str(t["target_column"]))}</span>{tag}{frm}</div>'
             f'<div class="mono">{"<br>".join(e(r) for r in refs) or none}</div>'
-            f"<div>{_how(x, main, grouped) if x else ''}</div>"
+            f"<div>{_how(x, main, grouped, unjoined) if x else ''}</div>"
             f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>',
             unsafe_allow_html=True,
             width="stretch",
