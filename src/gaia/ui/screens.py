@@ -1875,9 +1875,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 ):
                     _formula_waits(saved)
                     _run().clear()
-                    if _waits(saved):
-                        st.rerun()
-                    _done("Saved as a new version. The old one stays in History.")
+                    st.rerun()
         with retire:
             _retire(m, item_type, item_id)
     elif status in ("rejected", "retired") and not m.review.may(m.actor, row, item_type, "reopen"):
@@ -2099,6 +2097,17 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
     return str(name), f"{where}, {said}" if where else said[:1].upper() + said[1:]
 
 
+def _another_opened(told: str) -> None:
+    """The next item took the place of the one just decided, with its Approve button where the last click was: say
+    so, and go to its top. The time makes each script new to the browser, which runs one once."""
+    st.info(f"{told} This is the next one that waits.", icon=":material/arrow_forward:")
+    st.html(
+        f"<script>/* {datetime.now(UTC).timestamp()} */ setTimeout(() => "
+        "document.querySelector('.st-key-item_next_up')?.scrollIntoView({block: 'center'}), 150);</script>",
+        unsafe_allow_javascript=True,
+    )
+
+
 def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     item_type, item_id = current
     try:
@@ -2291,11 +2300,8 @@ def _item_details(
         if edits and set(edits) & RULE_ITSELF:
             dr, words = _try_change(m, item_id, edits), "Your change, tried on today's data"
         rate = dr["fail_rate"]
-        one = rate is not None and row.get("rule_type") == "freshness"  # about the table, not its rows
         st.markdown(
-            f"**{words}:** {'it would fail' if rate else 'it passes'}"
-            if one
-            else f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
+            f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
             if rate is not None
             else f"**{words}:** not yet"
         )
@@ -2490,17 +2496,6 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     if "Review queue" in _pages():
         st.switch_page(_pages()["Review queue"])
     st.rerun()
-
-
-def _another_opened(told: str) -> None:
-    """The next item took the place of the one just decided, with its Approve button where the last click was: say
-    so, and go to its top. The time makes each script new to the browser, which runs one once."""
-    st.info(f"{told} This is the next one that waits.", icon=":material/arrow_forward:")
-    st.html(
-        f"<script>/* {datetime.now(UTC).timestamp()} */ setTimeout(() => "
-        "document.querySelector('.st-key-item_next_up')?.scrollIntoView({block: 'center'}), 150);</script>",
-        unsafe_allow_javascript=True,
-    )
 
 
 def _decide(

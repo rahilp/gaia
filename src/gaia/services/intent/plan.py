@@ -69,18 +69,6 @@ class Plan:
         return sum(1 for s in self.steps if s.state != "optional")
 
     @property
-    def said(self) -> str:
-        """ "0 of 2 steps done, and 1 you can skip": the list shows three."""
-        skip = sum(1 for s in self.steps if s.state == "optional")
-        if self.complete:
-            return (
-                f"All done. {skip} step{'' if skip == 1 else 's'} left that you can skip."
-                if skip
-                else "All done."
-            )
-        return f"{self.done} of {self.counted} steps done" + (f", and {skip} you can skip." if skip else ".")
-
-    @property
     def complete(self) -> bool:
         return all(s.done or s.state == "optional" for s in self.steps)
 

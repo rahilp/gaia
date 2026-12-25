@@ -1,4 +1,4 @@
-"""The pages around a build in plain words: its report, blanks said first, the goal's count, and what a decision
+"""The pages around a build in plain words: its report, blanks said first, and what a decision
 says when the next item takes its place."""
 
 from __future__ import annotations
@@ -7,8 +7,7 @@ from typing import Any
 
 from streamlit.testing.v1 import AppTest
 
-from gaia.domain.intent import Goal, GoalType
-from gaia.services.intent.plan import Plan, PlanStep, can_do, short_name
+from gaia.services.intent.plan import PlanStep, can_do, short_name
 from gaia.ui import build, screens
 from gaia.ui.workbench import _filter_example, _how, _unjoined
 
@@ -51,16 +50,6 @@ def test_blanks_are_said_before_anyone_approves() -> None:
 
 def _step(state: str, roles: tuple[str, ...] = ("engineer",)) -> PlanStep:
     return PlanStep("k", "t", state, "", "", roles)
-
-
-def test_a_goals_count_names_the_steps_you_can_skip() -> None:
-    def said(*states: str) -> str:
-        return Plan(Goal(GoalType.PROTECT), [_step(s) for s in states], [], []).said
-
-    assert said("ready", "ready", "optional") == "0 of 2 steps done, and 1 you can skip."
-    assert said("done", "ready") == "1 of 2 steps done."
-    assert said("done", "optional") == "All done. 1 step left that you can skip."
-    assert said("done") == "All done."
 
 
 def test_an_admin_alone_can_do_every_step() -> None:

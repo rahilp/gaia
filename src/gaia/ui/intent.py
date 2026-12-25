@@ -266,9 +266,9 @@ def goal_page(m: AppModel) -> bool:
     sub = (
         "Gaia needs to know what kind of goal this is."
         if plan is None
-        else plan.said
+        else "All done."
         if plan.complete
-        else f"{plan.said} Nothing runs until you press the button on each step."
+        else f"{plan.done} of {plan.counted} steps done. Nothing runs until you press the button on each step."
     )
     head = ui._header(goal.summary or goal.title or goal.text, sub, leaf="Your goal")
     if not unclear:
