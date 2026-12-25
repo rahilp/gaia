@@ -727,7 +727,10 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
             if r not in todo or not may:
                 says = ui.PIPE_ACTION.get(str(r["action"]), str(r["action"]))
                 b.markdown(e("Left out" if r["status"] == "rejected" else says), unsafe_allow_html=True)
-                c.markdown(status_chip(r["status"]), unsafe_allow_html=True)
+                with c.container(key=f"small_pexpd_{xid}", horizontal=True, vertical_alignment="center"):
+                    st.markdown(status_chip(r["status"]), unsafe_allow_html=True, width="content")
+                    if may and r not in todo and st.button("Change", key=f"pexp_chg_{xid}", type="tertiary"):
+                        ui._open_item("pipeline_expectation", xid)  # change it, take it out or bring it back
                 continue
             # rows that are dropped are gone before anyone could see them, so Gaia doesn't offer it (D-254)
             actions = [x for x in ui.PIPE_ACTION if x != "drop" or r["action"] == "drop"]

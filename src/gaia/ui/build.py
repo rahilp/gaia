@@ -397,7 +397,10 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             for w, ok in (
                 ("a project name", bool(name.strip())),
                 ("at least one source table", bool(sources)),
-                ("the target table's columns", chk.ok and not unsaid),
+                (
+                    "a name for every column" if named and unsaid else "the target table's columns",
+                    chk.ok and not unsaid,
+                ),
             )
             if not ok
         ]

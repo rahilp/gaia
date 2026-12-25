@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 import streamlit as st
 
+from gaia.domain.keys import UNTIL_FIXED
 from gaia.services.audit_view import AUTH_LABELS
 from gaia.ui import job_status, need, redraw
 from gaia.ui import screens as ui
@@ -195,6 +196,7 @@ TAKEN_OFF = {
     "governance_policy_tag": "Took a tag off a column",
 }
 # An approval that is one of two leaves the item waiting, so its status alone reads as sent back
+NOUNS_MANY = {"business_rule": "business rules", "dq_rule": "quality rules", "kpi": "KPIs"}
 FIRST_HALF = {
     "rule_statement": "Approved the wording of",
     "rule_sql": "Approved the SQL of",
@@ -243,6 +245,10 @@ def said(r: Row) -> str:
         return f"{half} {noun}" + end
     if head == "status":
         return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
+    if (
+        head == "draft" and r.get("entity_id") == "*"
+    ):  # the asking; each draft that came of it has its own row
+        return f"Asked Gaia to draft {NOUNS_MANY.get(kind, 'drafts')}" + end
     if head in ("propose", "regenerate", "draft"):
         return f"Suggested {noun}" + end
     if head == "approve" and tail:
@@ -257,6 +263,8 @@ def said(r: Row) -> str:
         was, now = _part(r, "before"), _part(r, "after")
         if bool(was.get("two_people")) != bool(now.get("two_people")):
             return f"Turned two-person approval {'on' if now.get('two_people') else 'off'}" + end
+    if kind == "table_key" and action == "reject" and UNTIL_FIXED in str(r.get("reason") or ""):
+        return "Set aside a key until the data is fixed" + end
     if verb := VERB.get(action):
         return f"{verb} {noun}" + end
     return f"{humanize(action)}: {noun}" + end

@@ -988,6 +988,7 @@ READ_ACTIONS = frozenset(
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
+        "try_change",
         "code_behind",
         "two_to_release",
         "can_propose_access",
@@ -1705,7 +1706,10 @@ class AppModel:
         waiting = [s for s in seen["sets"] if s["row"]["status"] in WAITING and s["may"]]
         if n := max(0, len(waiting) - said):
             what = str(waiting[0]["row"]["name"]) if n == 1 else f"{n} kinds of records"
-            add(2, f"Review how to match {what}", "Gaia tried the rules on your data and shows what they would join.",
+            tried = all(s["checks"].get("groups") for s in waiting)
+            add(2, f"Review how to match {what}",
+                "Gaia tried the rules on your data and shows what they would join."
+                if tried else "Look at the rules. Gaia is still counting what they would join.",
                 "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
@@ -2736,6 +2740,34 @@ class AppModel:
         if now.get("status") == "approved" and now.get("publish_error"):
             return f"Approved, but it isn't in Databricks yet: {scrub_error(str(now['publish_error']), 200)}"
         return ""
+
+    def try_change(self, rule_id: str, edits: Row) -> dict[str, Any]:
+        """What a rule would find with a person's change, before they approve it. Nothing is stored (D-263)."""
+        from gaia.services.quality.executor import RuleToRun, evaluate_asset
+        from gaia.services.quality.rules import spec_from_row
+
+        none: dict[str, Any] = {"fail_rate": None, "rows_failed": 0, "rows_checked": 0, "samples": []}
+        try:
+            row = {
+                **self.review.get("dq_rule", rule_id),
+                **(self._unlocked("dq_rule", rule_id, edits) or {}),
+            }
+            res = evaluate_asset(
+                self.g,
+                AssetRef.parse(str(row["asset_id"])),
+                [RuleToRun(rule_id, int(row["version"]), spec_from_row(row))],
+                with_stats=False,
+            ).results[0]
+        except Exception as e:  # a half typed value: say so, and leave the page usable
+            return {**none, "error": scrub_error(e, 200)}
+        if res.error:
+            return {**none, "error": scrub_error(res.error, 200)}
+        return {
+            "fail_rate": res.fail_rate,
+            "rows_failed": res.rows_failed,
+            "rows_checked": res.rows_checked,
+            "samples": res.samples,
+        }
 
     def _try_again(self, rule_id: str) -> str:
         """Test-run a rule a person changed: the numbers beside it were about the rule before (D-260)."""
@@ -4056,13 +4088,13 @@ class AppModel:
             {str(r["asset_id"]) for r in self.g.store.select("gaia_dq_rules", {"is_current": True})}
         )
 
-    def import_rules(self, yaml_text: str) -> dict[str, Any]:
+    def import_rules(self, yaml_text: str, *, why: str | None = None) -> dict[str, Any]:
         from gaia.services.quality.drafting import import_yaml
         from gaia.services.quality.rules import from_yaml
 
         self._quality_guard("import_rules")
         self._quality_guard("import_rules", from_yaml(yaml_text)[0].strip())  # the table the file names
-        stats = import_yaml(self.g, yaml_text, self.actor.name)
+        stats = import_yaml(self.g, yaml_text, self.actor.name, why=why)
         return {"proposed": stats.proposed, "invalid": stats.invalid, "errors": stats.errors}
 
     def write_rule(
@@ -4091,7 +4123,8 @@ class AppModel:
             rule["params"] = params
         if description.strip():
             rule["description"] = description.strip()
-        return self.import_rules(yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False))
+        text = yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False)
+        return self.import_rules(text, why=f"written in Gaia by {self.actor.name}")
 
     def draft_rule(self, asset: str, words: str) -> Row:
         """A quality rule from a person's sentence: the model writes it, it is test-run, then proposed (D-178)."""

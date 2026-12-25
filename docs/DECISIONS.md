@@ -307,3 +307,14 @@ counts the code lists of the project's own tables, since they wait on the same p
 - A guess that only repeats the column's name, or leaves codes unexplained, offers "Approve anyway" beside Edit instead of Approve.
 - A table's page shows its approved key, or Gaia's suggestion while that is open, and none once it was turned down.
 - An action that returns nothing counts as done. After "I am looking into it" and Resolve the page used to stay as it was.
+
+### D-263 What a change makes out of date says so (2026-12-25)
+
+- A mapping's code keeps which approved decisions it was made from. Once one of them changes, Mapping calls the code out of date, the build step is open again and Approve and build waits for the new code. Before, the old code still said "Passed" and "Published".
+- A pipeline is out of step when a mapping it loads changed, like it already was for a check or a mask. Its release checklist says so and can't be started. Gaia compares only its own records for this, so a page draws as fast as before.
+- A quality rule someone is changing is tried on today's data before they approve it. The numbers beside it used to belong to the rule before the change.
+- "See all" on Home opens everything waiting for that person. A filter set by an earlier click used to stay on and could leave the list empty.
+- Match records says when a chosen ID column isn't unique, because rows with the same ID count as one record.
+- The release checklist lists sources nobody confirmed yet. It informs and doesn't block, as before.
+- A decided pipeline check can be opened and changed from the list of checks.
+- Leaving a settings page with unsaved changes says that they weren't kept.

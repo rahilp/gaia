@@ -287,6 +287,12 @@ def _table(
     return st.dataframe(df, column_config=cfg, **kw)
 
 
+def _breaks_today(evidence: str) -> bool:
+    """Whether a drafted rule's test run found rows. The line says "would fail 0.0% of rows today (0 rows)" too."""
+    hit = re.search(r"would fail [\d.]+% of rows today \(([\d,]+) rows\)", evidence)
+    return bool(hit and int(hit[1].replace(",", "")))
+
+
 def _own_rows(rows: list[dict[str, Any]]) -> None:
     """Rows of the company's own table, under its own column names. ``_table`` is for Gaia's rows: it would hide,
     rename or reword a column of theirs that has the name of one of Gaia's, such as ``status``."""
@@ -925,6 +931,7 @@ def _needs_you(todo: list[dict[str, Any]], waiting: int, *, read: bool = True) -
             and "Review queue" in _pages()
             and head.button(f"See all {waiting:,}", key="needs_all", type="tertiary")
         ):
+            _all_waiting(_model().decides())
             st.switch_page(_pages()["Review queue"])
         if not todo:
             with st.container(key="prow_none"):
@@ -990,6 +997,15 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                     _pages(),
                 )
             _open_step(t["screen"], t["ctx"].get("module"), t["ctx"].get("step"))
+
+
+def _all_waiting(mine: bool) -> None:
+    """ "See all" counts everything waiting for this person, so the list opens without what an earlier click set."""
+    ss = st.session_state
+    ss["queue_mine"] = mine
+    for k in ("queue_role", "queue_conf"):
+        ss.pop(k, None)
+        ss.get("_kept_fields", {}).pop(k, None)
 
 
 def _open_step(screen: str, module: str | None = None, step: str | None = None) -> None:
@@ -2100,7 +2116,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                 edits = _inline_editor(row, fields, f"edit_{item_id}_{row['version']}")
             else:
                 _show_fields({k: row.get(k) for k in d["editable"]})
-            _item_details(m, ro, item_type, item_id, row, d)
+            _item_details(m, ro, item_type, item_id, row, d, edits if inline else None)
         _evidence(m, item_type, item_id, d)
         if not ro:
             with st.container(key="fold_history"), st.expander("History"):
@@ -2145,8 +2161,28 @@ def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str
     return {**edits, **got} if ok and got is not None else None
 
 
+def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, Any]:
+    """The numbers for the rule as the person has just changed it, before they approve it (D-263)."""
+    key, told = f"tried_{item_id}", json.dumps(edits, sort_keys=True, default=str)
+    if (st.session_state.get(key) or {}).get("told") != told:
+        with st.spinner("Trying your change on today's data…"):
+            st.session_state[key] = {"told": told, **m.try_change(item_id, edits)}
+    got: dict[str, Any] = st.session_state[key]
+    if got.get("error"):
+        st.warning(f"The rule can't run with your change: {got['error']}")
+    else:
+        st.caption("With your change:")
+    return got
+
+
 def _item_details(
-    m: AppModel, ro: bool, item_type: str, item_id: str, row: dict[str, Any], d: dict[str, Any]
+    m: AppModel,
+    ro: bool,
+    item_type: str,
+    item_id: str,
+    row: dict[str, Any],
+    d: dict[str, Any],
+    edits: dict[str, Any] | None = None,
 ) -> None:
     """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
     if row.get("rationale"):
@@ -2163,6 +2199,8 @@ def _item_details(
         )
     if d.get("dry_run"):
         dr = d["dry_run"]
+        if edits and set(edits) & {"params_json", "rule_type", "column_name"}:
+            dr = _try_change(m, item_id, edits)
         rate = dr["fail_rate"]
         st.markdown(
             f"**Tried on today's data:** {rate:.1%} of rows would fail ({dr['rows_failed']} of {dr['rows_checked']})"
@@ -3886,7 +3924,7 @@ def _sure_banner(
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
     show = bool(st.session_state.get(f"{key}_showsure")) or not left
-    fail = sum(1 for r in sure if "would fail" in str(r.get("evidence_json") or r.get("evidence") or ""))
+    fail = sum(1 for r in sure if _breaks_today(str(r.get("evidence_json") or r.get("evidence") or "")))
     if fail:
         second += (
             f" {fail:,} of these rules {'finds' if fail == 1 else 'find'} rows that break "
@@ -4453,9 +4491,7 @@ def _write_rule(m: AppModel) -> None:
                 if out["errors"]:
                     st.error("; ".join(out["errors"]))
                 else:
-                    st.success(
-                        "Proposed. It's in the list of drafted rules on this page, and under To review."
-                    )
+                    st.success("Proposed. Find it under To review, in Quality.")
 
 
 def _rule_files(m: AppModel) -> None:

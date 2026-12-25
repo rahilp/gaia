@@ -523,7 +523,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
                 ui._fix_join(m, iid)
         elif problem:
             if st.button(
-                "Set aside until the data is fixed",
+                "Set aside for now",
                 key=f"{key}_later",
                 type="primary",
                 width="stretch",
@@ -1086,6 +1086,12 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
         _access_change(m, ids[at], key, at)
 
 
+def _own_first(r: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
+    """The warnings with what only this change has at the front: the cell cuts off, and the rest is on every line."""
+    often = Counter(w for x in rows for w in x["warnings"])
+    return sorted(r["warnings"], key=lambda w: often[w])
+
+
 @st.dialog("Approve several changes", width="large")
 def _several(m: AppModel, key: str) -> None:
     rows = m.controls_to_approve()
@@ -1103,7 +1109,7 @@ def _several(m: AppModel, key: str) -> None:
                     "Change": r["title"],
                     "Table": r["asset"],
                     "Who sees what after this": r["summary"],
-                    "Before you approve": " ".join(r["warnings"]),
+                    "Before you approve": " ".join(_own_first(r, rows)),
                 }
                 for r in rows
             ]

@@ -559,6 +559,7 @@ def _own_rule(m: AppModel) -> None:
             width="content",
         )
         if go:
+            ss.pop("own_made", None)  # the last one's line doesn't belong beside this one's answer
             says = "Writing the rule and trying it on today's data…"
             desk.start(m, "own_rule", says, lambda _: m.draft_rule(asset, words))
         desk.show(m, "own_rule", lambda got: ss.update(own_made=str(got["rule_id"])))

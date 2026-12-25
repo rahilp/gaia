@@ -95,6 +95,7 @@ def save_bar(
     ss = st.session_state
     changes = d.changes()
     dirty = bool(changes or d.secrets or also)
+    ss["_set_unsaved"] = ss.get("set_page") if dirty else None
     need = must_note or _needs_note(changes)
     for i, msg in enumerate(ss.get(f"errs_{slug}", []) if dirty else []):
         strip(f"err_{slug}{i}", e(msg))
@@ -264,6 +265,14 @@ def page() -> None:
     with right, st.container(key="setbody"):
         ui._header(name, says, leaf=name)
         journey.back(m)
+        left_open, ss["_set_unsaved"] = ss.get("_set_unsaved"), None
+        if left_open in PAGES and left_open != here:
+            ss["_set_lost"] = (here, PAGES[left_open][0])
+        lost = ss.get("_set_lost")
+        if lost and lost[0] == here:
+            strip("set_lost", f"You left {e(lost[1])} without saving, so your changes there weren't kept.")
+        else:
+            ss.pop("_set_lost", None)
         draw(m, s, Draft(m, s["cfg"], s["saved"]))
 
 
@@ -843,7 +852,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 
     def carry_out(note: str) -> bool:
         if not ready:
-            st.error("Type the module's name to confirm turning it off.")
+            st.error("Type the module's name in the box under its switch to turn it off.")
             return False
         first = {"mapping": 0, "pipelines": 1}  # Pipelines builds on Mapping
         order = sorted(todo, key=lambda t: first.get(t[0], 2) * (1 if t[1] == "install" else -1))
@@ -1813,7 +1822,11 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
     before = {(r["role"], r["scope"]) for r in held}
     changed = set(want) != before and not (extra and not tables.strip())
     if name and held and not want:
-        st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
+        other: list[Any] = next(
+            (x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []
+        )
+        if not other:  # with a role from elsewhere they keep that one, which the line above says
+            st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
     if m.is_me(name) and Role.ADMIN.value in now and Role.ADMIN.value not in {r for r, _ in want}:
         st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
     if want:
@@ -2280,6 +2293,25 @@ def _value(section: str, field: str, v: Any) -> str:
     return said if len(said) <= 80 else said[:77] + "…"
 
 
+def _change(r: dict[str, Any]) -> tuple[str, str]:
+    """A change's two sides. For a list, what came in and what went out: its first entries say neither."""
+    a, b = r["before"], r["after"]
+    if (
+        isinstance(a, list)
+        and isinstance(b, list)
+        and max(len(a), len(b)) > 3
+        and all(isinstance(x, str) for x in [*a, *b])
+    ):
+        new, gone = [x for x in b if x not in a], [x for x in a if x not in b]
+        said = ([f"Added {', '.join(new)}"] if new else []) + (
+            [f"Took out {', '.join(gone)}"] if gone else []
+        )
+        return f"{len(a)} in the list", f"{len(b)} in the list. {'. '.join(said) or 'Another order'}"
+    if r["section"] == "schedules" and a in (None, "", {}):
+        return "As installed", _value(r["section"], str(r["field"]), b)
+    return _value(r["section"], str(r["field"]), a), _value(r["section"], str(r["field"]), b)
+
+
 HISTORY_ROWS = 25
 
 
@@ -2316,8 +2348,7 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                         e(str(r["who"] or "")),
                         e(field_name(r["section"], str(r["field"])))
                         + (f'<div class="gaia-meta">{e(r["note"])}</div>' if r["note"] else ""),
-                        e(_value(r["section"], str(r["field"]), r["before"])),
-                        e(_value(r["section"], str(r["field"]), r["after"])),
+                        *(e(x) for x in _change(r)),
                     )
                     for r in rows[start:end]
                 ],
@@ -2347,7 +2378,8 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
     i = st.selectbox(
         "Version",
         range(len(versions)),
-        key=f"hist_pick_{section}",  # another section has other versions
+        # another section has other versions, and so does this one after going back
+        key=f"hist_pick_{section}_{len(versions)}",
         format_func=lambda i: (
             f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, as Gaia was installed"
             if not versions[i]["version"]

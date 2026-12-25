@@ -784,7 +784,7 @@ def export_yaml(g: Gaia, asset_id: str, *, include_proposed: bool = False) -> st
     return to_yaml(asset_id, rows)
 
 
-def import_yaml(g: Gaia, text: str, actor: str) -> DraftStats:
+def import_yaml(g: Gaia, text: str, actor: str, *, why: str | None = None) -> DraftStats:
     """Imported rules are human-authored proposals: they get a dry run and still go through review."""
     from gaia.services.quality.rules import from_yaml
 
@@ -793,7 +793,7 @@ def import_yaml(g: Gaia, text: str, actor: str) -> DraftStats:
     schema = g.collector.describe(asset)
     stats = DraftStats(tables=1)
     drafts = []
-    for d in manual_drafts(specs, "import", f"imported from YAML by {actor}"):
+    for d in manual_drafts(specs, "import", why or f"imported from YAML by {actor}"):
         err = _valid(d.rule, schema, g)
         if err:
             stats.invalid += 1

@@ -261,6 +261,13 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             problems.append(f"{s.asset} has no records with a key, so there is nothing to match in it.")
         elif row["blank"]:
             notes.append(f"{row['blank']:,} rows of {s.asset} have no key and are left out.")
+        same = int(c["n"] or 0) - int(c["blank"] or 0) - int(c["records"] or 0)
+        row["shared"] = same
+        if same > 0 and row["records"]:  # a code that isn't an ID makes one record of many (D-263)
+            notes.append(
+                f"{same:,} rows of {s.asset} have the same {', '.join(s.key)} as another row, so they count as one "
+                "record with it. If they are different records, choose another ID column under Change the rules."
+            )
     checks["sources"] = sources
     found = {int(r["rule"]): r for r in g.engine.sql(m.rule_counts())}
     names = [f.name for f in plan.fields]
