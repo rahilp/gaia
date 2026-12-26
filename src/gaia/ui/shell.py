@@ -125,7 +125,7 @@ def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, 
             with st.container(key="topbar_find", width=366):
                 _search(pages)
         if "Help" in pages and name != "Help":
-            with st.container(key="topbar_help", width=38):
+            with st.container(key="topbar_help", width="content"):
                 panel = help_panel.Panel(m, name, pages["Help"])
     run_script("popover_keys", POPOVER_KEYS)
     return panel

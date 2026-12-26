@@ -21,9 +21,9 @@ activity** has health scores, recent jobs and the AI budget for when you want th
 tables there instead, with each table's quality.
 
 **Search** at the top of every page finds a table, column, KPI, business rule or glossary term by its name.
-Type a few letters and pick a result to open it. The **?** beside it opens help with the page you're on.
+Type a few letters and pick a result to open it. **Help chat** beside it opens help with the page you're on.
 
-**Getting help.** Press **?** at the top of any page. It explains the page and the step you have open, and answers
+**Getting help.** Press **Help chat** at the top of any page (on a phone, the chat bubble). It explains the page and the step you have open, and answers
 questions you type, such as "how do I undo an approval?". Answers come from this guide and Gaia's own help. The chat
 can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. When an answer
 is written by AI, it says so. If the AI budget is nearly used up, or an admin has turned the AI off for help, you get

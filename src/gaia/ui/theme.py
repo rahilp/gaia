@@ -169,13 +169,16 @@ CSS = f"""
   .gaia-crumbs i {{ font-style: normal; color: {MUTED}; }}
   .st-key-topbar [data-testid="stMarkdownContainer"] {{ margin: 0; }}
   [data-testid="stLayoutWrapper"]:has(> .st-key-topbar_find) {{ margin-left: auto; flex-shrink: 1; min-width: 150px; }}
-  /* help: a quiet ? that opens a panel about the page */
-  .st-key-topbar_help [data-testid="stPopover"] button {{ width: 38px; min-width: 38px; height: 38px; min-height: 38px;
-    justify-content: center; border: 1px solid {BORDER}; border-radius: 8px; padding: 0; gap: 0; background: #fff;
-    color: {BODY}; }}
+  /* help: a quiet button that opens a chat about the page; on a phone the bubble alone */
+  .st-key-topbar_help [data-testid="stPopover"] button {{ height: 38px; min-height: 38px; justify-content: center;
+    border: 1px solid {BORDER}; border-radius: 8px; padding: 0 12px; background: #fff; color: {BODY};
+    white-space: nowrap; }}
+  .st-key-topbar_help [data-testid="stPopover"] button [data-testid="stIconMaterial"] {{ font-size: 20px; color: {PRIMARY}; }}
   .st-key-topbar_help [data-testid="stPopover"] button:hover {{ background: {CANVAS}; }}
-  .st-key-topbar_help [data-testid="stPopover"] button [data-testid="stMarkdownContainer"] {{ position: absolute;
-    width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
+  @media (max-width: 768px) {{
+    .st-key-topbar_help [data-testid="stPopover"] button {{ width: 38px; min-width: 38px; padding: 0; gap: 0; }}
+    .st-key-topbar_help [data-testid="stPopover"] button [data-testid="stMarkdownContainer"] {{ position: absolute;
+      width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }} }}
   .st-key-topbar_help [data-testid="stPopover"] button div[aria-hidden="true"] {{ display: none; }}
   [data-testid="stPopoverBody"]:has(.st-key-help_chat_panel) {{ width: 400px; max-width: calc(100vw - 24px);
     max-height: min(680px, calc(100dvh - 90px)); overflow-y: auto; padding: 18px 20px; }}

@@ -1,4 +1,4 @@
-"""Help on every page (D-282): the ? in the top bar opens a panel about the page and the step that is open, with a
+"""Help on every page (D-282): Help chat in the top bar opens a panel about the page and the step that is open, with a
 chat that answers from Gaia's written help. The Help page has the same chat, the questions people ask and the guide."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from gaia.ui.model import AppModel
 
 e = html.escape
+BUTTON = "Help chat"  # not "Ask Gaia": it explains Gaia, and questions about data are for Genie
 KEPT = 12  # questions a chat keeps
 WHY_WRITTEN = {
     "budget": "The AI budget is nearly used up, so this comes straight from the written help.",
@@ -165,14 +166,14 @@ def chat(where: str) -> None:
 
 # The panel --------------------------------------------------------------------------------------------------
 class Panel:
-    """The ? in the top bar. Drawn before the page, so it is there while the page loads, and its text once more
+    """Help chat in the top bar. Drawn before the page, so it is there while the page loads, and its text once more
     after it when the page opened another step."""
 
     def __init__(self, m: AppModel, name: str, help_page: Any) -> None:
         self.name, self.staff = name, m.can_run_jobs()
         self.shown: str | None = None
         page = PAGES.get(name)
-        with st.popover("Help", icon=":material/help:"):
+        with st.popover(BUTTON, icon=":material/chat:"):
             st.html(f'<div class="help-head">{e(f"Help: {page.title}" if page else "Help")}</div>')
             chat("panel")
             self.text = st.empty()
@@ -201,7 +202,8 @@ def page() -> None:
 
     m = ui._model()
     ui._header(
-        "Help", "Ask a question, or read how Gaia works. On any other page, the ? at the top does the same."
+        "Help",
+        "Ask a question, or read how Gaia works. On any other page, Help chat at the top does the same.",
     )
     came = str(st.session_state.get("_came_from") or "")
     guide = ui._guide()

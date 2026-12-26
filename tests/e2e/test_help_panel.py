@@ -1,4 +1,4 @@
-"""The ? on every page, its chat, and Help in the menu (D-282), in the app."""
+"""Help chat on every page, and Help in the menu (D-282), in the app."""
 
 from __future__ import annotations
 
