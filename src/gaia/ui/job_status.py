@@ -144,6 +144,12 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
     if s.at is None:
         return f"It usually takes {lasts(took)}."
     done, t = (s.began or s.at) + timedelta(seconds=took), now or datetime.now(UTC)
+    going = (t - (s.began or s.at)).total_seconds()
+    if going > max(5 * took, took + 20 * 60):  # more work doesn't explain this any more
+        return (
+            f"It usually takes {lasts(took)}, and this run has been going for {lasts(going)}. It may have stopped "
+            "without saying so. If nothing moves, cancel it under Jobs and start it again."
+        )
     if done <= t:
         return f"It usually takes {lasts(took)}. This run is taking longer, which happens when there is more to do."
     return f"It usually takes {lasts(took)}, so it should be done around {done.astimezone(zone()):%H:%M}."

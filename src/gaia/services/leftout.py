@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.domain.assets import AssetRef
+from gaia.domain.scrub import scrub_error
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.profiling import _q
@@ -124,6 +125,8 @@ class Part:
     project_id: str | None = None
     blanks: str = ""  # the main table, when its rows stay and only what is joined to them is left blank
     personal: frozenset[str] = frozenset()  # columns known to be personal besides what the two above say
+    # columns of joined tables that decided it: (the name shown, its table, its column)
+    beside: tuple[tuple[str, str, str], ...] = ()
 
 
 def _fix(row: Row) -> str:
@@ -172,12 +175,18 @@ def signature(item_type: str, item_id: str, row: Row) -> str:
 
 def parts(g: Gaia, item_type: str, row: Row) -> list[Part]:
     """The queries for this item as it stands in ``row``, which may hold a reviewer's unsaved changes."""
-    if not takes_out(item_type, row):
+    if item_type != "map_artifact" and not takes_out(item_type, row):  # code says it with today's rows, below
         return []
+    from gaia.services.mapping.sqlbuild import ExprError
+
     try:
         return _PARTS[item_type](g, row)
     except CantShow:
         raise
+    except ExprError as e:
+        if item_type != "map_filter":
+            raise
+        raise ValueError(f"That filter doesn't work: {str(e).rstrip('.')}.") from e
     except KeyError as e:
         raise CantShow(f"Gaia can't find what this was made from: {e.args[0] if e.args else e}.") from e
 
@@ -209,6 +218,7 @@ def _project_of(g: Gaia, row: Row) -> Any:
 
 def _filter(g: Gaia, row: Row) -> list[Part]:
     from gaia.services.mapping import copies
+    from gaia.services.mapping.codegen import beside
     from gaia.services.mapping.filters import applied, home, leaves_rows, main_rows_out, only_blanks
     from gaia.services.mapping.sqlbuild import ExprError, read_from
 
@@ -221,11 +231,19 @@ def _filter(g: Gaia, row: Row) -> list[Part]:
     if leaves_rows(row) and home(g, project, asset)[1].lower() != asset.lower():
         try:
             main, _, sql = main_rows_out(g, project, asset, str(row["filter_sql"]))
+            cond = applied(g, project, asset, str(row["filter_sql"]))[0]
         except ExprError as e:
             raise CantShow(
                 f"Gaia can't work out which rows this leaves out until a join reaches {name}. Settle that join first."
             ) from e
-        return [Part(f"Rows of {AssetRef.parse(main).table} this filter leaves out", sql, main)]
+        return [
+            Part(
+                f"Rows of {AssetRef.parse(main).table} this filter leaves out",
+                sql,
+                main,
+                beside=_shown_beside(beside(project, main, [cond])),
+            )
+        ]
     cond, table, alias = applied(g, project, asset, str(row["filter_sql"]))
     stay = only_blanks(g, project, row)
     return [
@@ -287,16 +305,55 @@ def _join(g: Gaia, row: Row) -> list[Part]:
     return out
 
 
+def counted_again(g: Gaia, row: Row) -> Row:
+    """What a row filter with a changed condition leaves out, in place of the numbers of the condition before."""
+    from gaia.services.mapping.affected import CHANGES
+    from gaia.services.mapping.filters import _said_out, leaves_rows, measure
+    from gaia.services.mapping.sqlbuild import ExprError
+
+    project, asset = _project_of(g, row), str(row["asset_id"])
+    try:
+        q = measure(g, project, asset, str(row["filter_sql"]))[0]
+        total, removed, said = _said_out(g, project, asset, q, leaves_rows(row))
+    except (ExprError, ValueError) as e:
+        raise ValueError(f"That filter doesn't work: {str(e).rstrip('.')}.") from e
+    except Exception as e:
+        raise ValueError(f"That filter doesn't run: {scrub_error(str(e).splitlines()[0], 200)}") from e
+    old = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+    stays = [x for x in old if x not in said and not x.startswith((*_COUNTED, CHANGES))]
+    return {
+        "filter_sql": q,
+        "rows_total": total,
+        "rows_removed": removed,
+        "evidence_json": items.dumps([*said, *stays]),
+    }
+
+
+# how a filter's evidence starts to say what the condition as it was leaves out
+_COUNTED = ("leaves out ", "no join reaches ")
+
+
 def of_plan(plan: Any) -> list[Part]:
-    return [Part(p["why"], p["sql"], p.get("asset"), plan.project.project_id) for p in plan.left_out]
+    return [_stored(p, plan.project.project_id) for p in plan.left_out]
+
+
+def _stored(p: Row, pid: str) -> Part:
+    return Part(
+        str(p["why"]), str(p["sql"]), p.get("asset"), pid, beside=_shown_beside(p.get("beside") or [])
+    )
+
+
+def _shown_beside(cols: list[Any]) -> tuple[tuple[str, str, str], ...]:
+    return tuple((str(x), str(a), str(c)) for x, a, c in cols)
 
 
 def _code(g: Gaia, row: Row) -> list[Part]:
-    """The stored queries of the code's own check, or a new plan for code from before there were any."""
+    """The stored queries of the code's own check, or a new plan for code from before there were any. Every reason,
+    also one that left nothing out when the code was written: today can be different."""
     pid = str(row["project_id"])
     stored = _report(row).get("left_out")
     if stored is not None:
-        return [Part(str(p["why"]), str(p["sql"]), p.get("asset"), pid) for p in stored if p.get("rows") != 0]
+        return [_stored(p, pid) for p in stored if p.get("sql")]
     from gaia.services.mapping.codegen import build_plan
     from gaia.services.mapping.project import load_project
 
@@ -311,22 +368,91 @@ BY_CODE = ("rows not used, because", "which is required")  # a repeat of a key, 
 
 def by_code(g: Gaia, art: Row, *, keys_too: bool = False) -> list[Part]:
     """What a mapping's code leaves out besides its filters and joins: repeats of a key and blanks that are refused.
-    Every reason, also one that left nothing out when the code was written: today can be different. ``keys_too``:
-    also rows without a key, which in a pipeline are up to its checks, and in a SQL job are not."""
+    ``keys_too``: also rows without a key, which in a pipeline are up to its checks, and in a SQL job are not."""
     words = (*BY_CODE, NO_KEY) if keys_too else BY_CODE
-    return [
-        Part(str(p["why"]), str(p["sql"]), p.get("asset"), str(art["project_id"]))
-        for p in _report(art).get("left_out") or []
-        if p.get("sql") and any(w in str(p["why"]).lower() for w in words)
-    ]
+    return [p for p in _code(g, art) if any(w in p.why.lower() for w in words)]
 
 
 NO_KEY = "which identifies a row of"
 
 
+def _before_checks(g: Gaia, art: Row) -> str:
+    """The query for the rows a pipeline's checks see: those the mapping's code makes from today's data, and the ones
+    without a key, which that code leaves out itself while in a pipeline the check does."""
+    from gaia.services.mapping.project import load_project
+
+    report = _report(art)
+    names = [str(c) for c in report.get("columns") or []]
+    cols = ", ".join(_q(c) for c in names)
+    if not cols or not report.get("select_sql"):
+        raise CantShow("Generate the mapping code again first. Then Gaia can try this check on its rows.")
+    rows = [f"SELECT {cols} FROM (\n{report['select_sql']}\n) a"]
+    if parts := [p for p in _code(g, art) if NO_KEY in p.why]:
+        made = {c.name for c in load_project(g, str(art["project_id"])).model.columns}
+        known = ", ".join(_q(c) if c in made else f"NULL AS {_q(c)}" for c in names)
+        rows += [f"SELECT {known} FROM (\n{p.sql}\n) k" for p in parts]
+    return " UNION ALL ".join(rows)
+
+
+def rows_gone(g: Gaia, running: Any, new: Any, prod: Any) -> list[Part]:
+    """The rows that are in production's tables now and that the version ``new`` of a pipeline doesn't make from today's
+    data: another filter, join or check leaves them out, or their source no longer has them. Only for a table each load
+    makes again as a whole; the others keep the rows they have. ``prod``: ``running`` with production's names."""
+    after = {d.name: d for d in new.datasets}
+    out = []
+    for d in running.datasets:
+        n = after.get(d.name)
+        if n is None or not n.target or n.kind not in ("materialized_view", "auto_cdc_snapshot"):
+            continue
+        table = AssetRef(catalog=prod.catalog, schema_=prod.schema_, table=d.name)
+        if not g.engine.table_exists(table):
+            continue
+        made = str(n.properties.get("gaia.mapping_version") or "")
+        art = next(
+            (
+                a
+                for a in g.store.select("gaia_map_artifacts")
+                if str(a["target_object"]).lower() == str(n.target).lower()
+                and (str(a["version"]) == made if made else a["is_current"])
+            ),
+            None,
+        )
+        if art is None:
+            continue
+        there = {c.name.lower() for c in g.collector.describe(table).columns}
+        same = [c for c in _keys(g, art) if c.lower() in there]
+        if not same:
+            continue
+        # its checks stand on the table, or on the step before it when rows are kept by their key
+        tests = [
+            f"COALESCE(({sqlsafe.render(sqlsafe.parse_one(e.expr))}), FALSE)"
+            for x in (n, after.get(f"stg_{d.name}"))
+            if x is not None
+            for e in x.expectations
+            if e.action in TAKES_OUT
+        ]
+        on = " AND ".join(f"p.{_q(c)} <=> n.{_q(c)}" for c in same)
+        now = " WHERE p.`__END_AT` IS NULL" if n.scd_type == 2 and "__end_at" in there else ""
+        out.append(
+            Part(
+                f"Rows of {d.name} that are in production now and won't be after this release",
+                f"SELECT p.* FROM {g.engine.table_name(table)} AS p LEFT ANTI JOIN (\nSELECT * FROM (\n"
+                f"{_before_checks(g, art)}\n) m{' WHERE ' + ' AND '.join(tests) if tests else ''}\n) n ON {on}{now}",
+                None,
+                str(art["project_id"]),
+            )
+        )
+    return out
+
+
+def _keys(g: Gaia, art: Row) -> list[str]:
+    from gaia.services.mapping.project import load_project
+
+    return [c.name for c in load_project(g, str(art["project_id"])).model.business_keys]
+
+
 def _check(g: Gaia, row: Row) -> list[Part]:
     """The rows of today's data that fail a pipeline check, read through the approved mapping."""
-    from gaia.services.mapping.project import load_project
     from gaia.services.pipelines.draft import load_spec
 
     spec = load_spec(g, str(row["pipeline_id"]))
@@ -348,24 +474,12 @@ def _check(g: Gaia, row: Row) -> list[Part]:
         raise CantShow(
             f"Gaia can't find the mapping that fills {name}, so it can't try this check on its rows."
         )
-    report = _report(art)
-    cols = ", ".join(_q(str(c)) for c in report.get("columns") or [])
-    if not cols or not report.get("select_sql"):
-        raise CantShow("Generate the mapping code again first. Then Gaia can try this check on its rows.")
-    rows = [f"SELECT {cols} FROM (\n{report['select_sql']}\n) a"]
-    if "left_out" not in report or any(NO_KEY in str(p["why"]) for p in report["left_out"]):
-        # the mapping's own code leaves these out before a check sees them; in a pipeline the check does
-        made = {c.name for c in load_project(g, str(art["project_id"])).model.columns}
-        known = ", ".join(
-            _q(str(c)) if str(c) in made else f"NULL AS {_q(str(c))}" for c in report.get("columns") or []
-        )
-        rows += [f"SELECT {known} FROM (\n{p.sql}\n) k" for p in _code(g, art) if NO_KEY in p.why]
     test = sqlsafe.render(sqlsafe.parse_one(str(row["expectation_sql"])))
     said = str(row.get("description") or row.get("expectation_name") or "this check").rstrip(". ")
     return [
         Part(
             f"Rows that fail today: {said}",
-            f"SELECT * FROM (\n{' UNION ALL '.join(rows)}\n) t WHERE NOT COALESCE(({test}), FALSE)",
+            f"SELECT * FROM (\n{_before_checks(g, art)}\n) t WHERE NOT COALESCE(({test}), FALSE)",
             None,
             str(art["project_id"]),
         )

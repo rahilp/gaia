@@ -588,6 +588,10 @@ def _not_added_up(
                 f"in a table made from {table} first, and using that table here. Or is the value of one row right for "
                 f"{t.name}?"
             )
+            a.val["add_up_first"] = {
+                "table": asset,
+                "column": col,
+            }  # its button drafts that table (``summed``)
             a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
             n += 1
     return n

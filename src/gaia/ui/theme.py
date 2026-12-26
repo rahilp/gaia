@@ -469,6 +469,9 @@ CSS = f"""
   [class*="st-key-small_pexp_"] button {{ padding-inline: 12px !important; }}
   .stMultiSelect [data-tag] {{ background: {SURFACE} !important; color: {INK} !important; }}
   .stMultiSelect [data-tag] * {{ color: {INK} !important; }}
+  /* Streamlit gives the typing space more room while it has the focus. On a full row it then moved to a row of its own
+     and back, so pressing a button below moved that button away before the click was done, and nothing happened */
+  .stMultiSelect [data-testid="stMultiSelectTagsContainer"] input {{ min-width: 48px !important; }}
   .stMultiSelect [data-testid="stMultiSelectTagsContainer"], .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]),
   .stTimeInput div:has(> input), .stTimeInput input, .stTimeInput [role="group"] {{ background: #fff !important; }}
   /* settings: one list of sections, one form */

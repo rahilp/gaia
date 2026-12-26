@@ -229,6 +229,39 @@ def try_out(g: Gaia, row: Mapping[str, Any], sql: str) -> dict[str, Any]:
     return {}
 
 
+def try_again(g: Gaia, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A draft whose SQL didn't run when it was written, tried once more before it is approved: what it reads or joins
+    can be there by now. Returns the new result to keep with it, or raises ``ValueError`` when it still doesn't run."""
+    from gaia.domain.scrub import no_access
+    from gaia.services.mapping.candidates import load_sources
+    from gaia.services.mapping.joins import current_joins
+    from gaia.services.mapping.propose import validate_sample
+
+    sql, was = str(row.get("transform_expr") or "").strip(), items.loads(row.get("validation_json"), {}) or {}
+    if not sql or was.get("compiled") is not False or row.get("transform_type") == "unmapped":
+        return {}
+    project = project_of(g, row)
+    column = project.model.column(str(row["target_column"]))
+    if column is None:
+        return {}
+    val = validate_sample(
+        g, project, main_source(g, project), current_joins(g, project), load_sources(g, project), column, sql
+    )
+    if not val.get("compiled"):
+        if no_access(ValueError(str(val.get("error")))):
+            return {}  # says nothing about the formula
+        raise ValueError(
+            f"Gaia tried the formula of {column.name} on your data again and it doesn't run: "
+            f"{str(val.get('error')).rstrip('.')}. Change the formula or choose another column first."
+        )
+    rest = {k: v for k, v in was.items() if k not in ("compiled", "error", "expr")}
+    return {
+        "validation_json": items.dumps({**rest, **val}),
+        "sample_null_rate": val.get("null_rate"),
+        "sample_type_ok": val.get("type_ok"),
+    }
+
+
 def _settled(g: Gaia, project: Project, sql: str, group_by: list[str]) -> bool:
     """Whether the value is the same in every row of a group, so grouping by it too makes no more rows."""
     from gaia.services.mapping.joins import current_joins

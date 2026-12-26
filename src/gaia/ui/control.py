@@ -1762,6 +1762,8 @@ def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
             what = f"{mono(ui._short(r['asset_id']))} keeps only rows where {mono(r['filter_sql'])}"
             if r.get("only_blanks"):
                 what = f"from the joined {mono(ui._short(r['asset_id']))}, only rows where {mono(r['filter_sql'])} are used"
+            elif r.get("takes_from"):  # it reads a joined table and leaves rows of the main one out
+                what = f"only rows of {mono(r['takes_from'])} where {mono(r['filter_sql'])} are used"
         else:
             what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
             if r.get("join_filter_sql"):
@@ -1784,6 +1786,28 @@ def _code_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
         for table, _, seen in got[2]
         for x in seen
     ]
+
+
+def _gone_today(m: AppModel, d: dict[str, Any], pid: str) -> list[Any]:
+    """The rows in production's tables now that this version wouldn't make again. Read only when it isn't what runs."""
+    if not d["deployed"].get("prod") or _here(d, "prod"):
+        return []
+    kept, at = st.session_state.setdefault("_out_today", {}), (d["artifact"] or {}).get("code_hash")
+    got = kept.get(("gone", pid))
+    if got is None or got[0] != at or time.monotonic() - got[1] > 60:
+        with st.spinner("Counting the rows that leave production…"):
+            got = kept[("gone", pid)] = (at, time.monotonic(), m.rows_gone(pid))
+    return [x for x in got[2] if x.total or x.rows is None]
+
+
+def _gone_words(gone: list[Any]) -> str:
+    if any(x.rows is None for x in gone):
+        return next(str(x.why) for x in gone if x.rows is None)
+    n = sum(x.total for x in gone)
+    return (
+        f"{n:,} row{' that is' if n == 1 else 's that are'} in production now won't be there after this release. "
+        f"The new version leaves {'it' if n == 1 else 'them'} out, or the source no longer has {'it' if n == 1 else 'them'}."
+    )
 
 
 def _back_today(m: AppModel, d: dict[str, Any], pid: str) -> list[dict[str, Any]]:
@@ -1925,8 +1949,11 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
     back = _back_today(m, d, pid)
     if back:
         text(f"<b>{e(_back_words(back))}</b>")
+    gone = _gone_today(m, d, pid)
+    if gone:
+        text(f"<b>{e(_gone_words(gone))}</b>")
     _copies_asked(m, pid, "window")
-    every = [*(seen for _, seen in narrows), *(seen for _, seen in repeats), *fails.values()]
+    every = [gone, *(seen for _, seen in narrows), *(seen for _, seen in repeats), *fails.values()]
     every.append([x["seen"] for x in back])
     if out := [x for seen in every for x in seen if x.total or x.rows is None]:
         leaving.rows_of(out)

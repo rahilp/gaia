@@ -14,8 +14,11 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from sqlglot import exp
 
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
@@ -622,16 +625,51 @@ def _kept_out(
     )
     names = [c.name for c in g.collector.describe(AssetRef.parse(driving)).columns]
     n = f"{alias}.{ROW}"
+    also = beside(project, driving, keep)
+    shown = ", ".join(_q(c) for c in [*names, *(x[0] for x in also)])
+    read = [colref(alias, c) for c in names]
+    read += [f"{colref(aliases[a.lower()], c)} AS {_q(x)}" for x, a, c in also]
     sql = (
-        f"SELECT {', '.join(_q(c) for c in names)} FROM (\nSELECT {', '.join(colref(alias, c) for c in names)}, "
+        f"SELECT {shown} FROM (\nSELECT {', '.join(read)}, "
         f"MAX(CASE WHEN {' AND '.join(flags)} THEN 1 ELSE 0 END) OVER (PARTITION BY {n}) AS _gaia_kept, "
         f"ROW_NUMBER() OVER (PARTITION BY {n} ORDER BY {n}) AS _gaia_once\n{frm}\n) _gaia_all "
         "WHERE _gaia_kept = 0 AND _gaia_once = 1"
     )
     by = " and ".join(why)
     return [
-        {"why": f"Rows of {AssetRef.parse(driving).table} left out by {by}", "sql": sql, "asset": driving}
+        {
+            "why": f"Rows of {AssetRef.parse(driving).table} left out by {by}",
+            "sql": sql,
+            "asset": driving,
+            "beside": also,
+        }
     ]
+
+
+def beside(project: Project, driving: str, conds: Sequence[str]) -> list[tuple[str, str, str]]:
+    """The columns of joined tables that these conditions decide by: (the name to show, the table, the column). The
+    main table's own columns don't say why such a row is left out."""
+    assets = {v.lower(): k for k, v in project.aliases().items()}
+    out: dict[str, tuple[str, str, str]] = {}
+    for col in [c for x in conds for c in sqlsafe.parse_one(x).find_all(exp.Column)]:
+        parts = [p.name for p in col.parts]
+        asset = assets.get(parts[0].lower())
+        if asset and len(parts) > 1 and asset.lower() != driving.lower():
+            name = f"{AssetRef.parse(asset).table}.{parts[1]}"
+            out.setdefault(name.lower(), (name, asset, parts[1]))
+    return list(out.values())
+
+
+def _other_digits(value: str, cast: str, scale: int) -> str:
+    """Whether ``cast`` holds another number than ``value``. A DOUBLE stores 0.1 + 0.2 as 0.30000000000000004: that
+    tail comes from how the number is kept and is no digit anyone wrote, so only a difference beyond it counts. A
+    DECIMAL or a text has no such tail, and every digit counts."""
+    v, c = f"CAST({value} AS DOUBLE)", f"CAST({cast} AS DOUBLE)"
+    tail = f"GREATEST(ABS({v}) * {{}}, 1E-{scale + 6})"
+    return (
+        f"ABS({v} - {c}) > CASE typeof({value}) WHEN 'double' THEN {tail.format('1E-14')} "
+        f"WHEN 'float' THEN {tail.format('5E-7')} ELSE 0 END"
+    )
 
 
 def column_checks(
@@ -657,8 +695,8 @@ def column_checks(
         elif c.type.startswith("decimal("):
             d = f"try_cast({r} AS {c.type.upper()})"
             sums.append(
-                f"SUM(CASE WHEN {r} IS NOT NULL AND ({d} IS NULL OR CAST({r} AS DOUBLE) <> CAST({d} AS DOUBLE)) "
-                "THEN 1 ELSE 0 END)"
+                f"SUM(CASE WHEN {r} IS NOT NULL AND ({d} IS NULL OR "
+                f"{_other_digits(r, d, int(c.type.rstrip(')').partition(',')[2] or 0))}) THEN 1 ELSE 0 END)"
             )
             kinds.append(("precision_lost", c.name))
         if c.type == "timestamp":
