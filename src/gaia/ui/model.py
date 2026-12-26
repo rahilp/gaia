@@ -1027,6 +1027,7 @@ WRITE_ACTIONS = frozenset(
         "remove_role",
         "set_roles",
         "propose_business_rule",
+        "answer_rule_question",
         "draft_business_rules",
         "regenerate_description",
         "write_description",
@@ -1078,6 +1079,8 @@ READ_ACTIONS = frozenset(
         "history_lost",
         "after_note",
         "rule_matches",
+        "rule_rows",
+        "rule_question",
         "rule_sql",
         "key_rows",
         "tables_called",
@@ -1557,6 +1560,7 @@ class AppModel:
         self.review.mapping_edit = self._mapping_edit
         self.review.rule_check = self._rule_check
         self.review.formula_check = self._formula_check
+        self.review.formula_runs = self._formula_runs
         self.review.unit_after = self._unit_after
         self._tried: tuple[str, Any] | None = (
             None  # the rule the last approval ran on the data, and its result
@@ -1582,6 +1586,12 @@ class AppModel:
         from gaia.services.semantics.sql import checked_formula
 
         return checked_formula(self.g, str(row["source_asset"]), sql)
+
+    def _formula_runs(self, row: Row) -> None:
+        from gaia.services import rule_counts
+
+        if self._rule_tried(row).error:  # tried a moment ago and failed: a link may have been approved since
+            rule_counts.check(self.g, row)
 
     def _unit_after(self, row: Row, sql: str) -> Row:
         from gaia.services.semantics.decide import unit_after
@@ -11204,22 +11214,91 @@ class AppModel:
         }
 
     def rule_matches(self, row: Row) -> dict[str, Any]:
-        """How many rows a waiting rule matches today, and why none when it can't match any: ``rows``, ``matching``,
-        ``never`` and ``problem``. Empty for a rule that doesn't say which rows count. Kept for ten minutes."""
-        from gaia.services import rule_counts
+        """What the formula of a waiting rule gives today: ``rows`` and ``matching``, why none when it can't match any
+        (``never``), the values it gives when it isn't a yes or no (``groups``), and ``error``, why it can't be used.
+        Empty for a rule without a formula."""
+        got = self._rule_tried(row)
+        out = {
+            k: getattr(got, k) for k in ("rows", "matching", "never", "problem", "error", "table", "kinds")
+        }
+        return {**out, "groups": got.groups} if any(out.values()) else {}
 
-        key = (str(row["rule_id"]), row.get("version"), str(row.get("expression_sql") or ""))
-        kept: Any = self.g.extras.setdefault("rule_matches", {})
-        if (had := kept.get(key)) and time.monotonic() - had[0] < 600:
-            return dict(had[1])
-        got = rule_counts.count(self.g, row)
-        out = (
-            {}
-            if got is None
-            else {"rows": got.rows, "matching": got.matching, "never": got.never, "problem": got.problem}
+    def _rule_tried(self, row: Row) -> Any:
+        """The formula tried on today's data, with a few rows of each side masked for the page. Kept for ten minutes,
+        and a failure for one."""
+        from gaia.services import masking_window, rule_counts
+        from gaia.services.masking import column_value
+
+        masking_window.refresh(self.g)
+        key = (
+            str(row.get("rule_id")),
+            row.get("asset_id"),
+            str(row.get("expression_sql") or ""),
+            str(row.get("inputs_json") or ""),
+            row.get("rule_type"),
+            self.g.privacy_fingerprint(),
         )
-        kept[key] = (time.monotonic(), out)
+        kept: Any = self.g.extras.setdefault("rule_matches", {})
+        if (had := kept.get(key)) and time.monotonic() - had[0] < (60 if had[1].error else 600):
+            return had[1]
+        got = rule_counts.count(self.g, row, examples=True) or rule_counts.Counted()
+        privacy = self.g.cfg.privacy
+        got = rule_counts.shown(
+            self.g,
+            got,
+            lambda v, c, verdict: column_value(v, c.split(".")[-1], verdict, privacy),
+            verdict=self._display_verdict,
+        )
+        kept[key] = (time.monotonic(), got)
+        return got
+
+    def rule_rows(self, row: Row) -> dict[str, Any]:
+        """A few rows that match a waiting rule (``yes``) and a few that don't (``no``), hidden and logged as rows are
+        everywhere; ``withheld`` says why there are none, and ``hidden`` which columns are masked."""
+        got = self._rule_tried(row)
+        out: dict[str, Any] = {"yes": got.yes, "no": got.no, "withheld": "", "hidden": got.hidden}
+        if self.read_only() or not (got.yes or got.no):
+            return {"yes": [], "no": [], "withheld": "", "hidden": {}}
+        tables = {".".join(c.split(".")[:3]) for c in got.columns.values()}
+        if not all(self.can_view_values(t) for t in tables):
+            return {"yes": [], "no": [], "withheld": VALUES_WITHHELD, "hidden": {}}
+        for t in sorted(tables):
+            mine = [n for n, c in got.columns.items() if c.startswith(f"{t}.")]
+            samples = [{got.columns[n].split(".")[-1]: r.get(n) for n in mine} for r in (*got.yes, *got.no)]
+            d: dict[str, Any] = {"row": row, "asset": t, "dry_run": {"samples": samples}}
+            self._guard_values("business_rule", str(row["rule_id"]), d, like="dq_rule")
+            if held := d.get("values_withheld"):
+                return {"yes": [], "no": [], "withheld": held, "hidden": {}}
         return out
+
+    def rule_question(self, row: Row) -> Any:
+        """What Gaia asks about the formula of a waiting rule after a second look at it, or None."""
+        from gaia.services import rule_look
+
+        if row.get("status") not in items.WAITING or not row.get("expression_sql"):
+            return None
+        full = (
+            row
+            if row.get("inputs_json") is not None
+            else self.review.get("business_rule", str(row["rule_id"]))
+        )
+        return rule_look.open_question(self.g, full)
+
+    def answer_rule_question(self, rule_id: str, yes: bool) -> Row:
+        """Yes takes the formula Gaia recommends; no keeps the one the rule has."""
+        from gaia.services import rule_look
+
+        row = self.review.get("business_rule", rule_id)
+        may = self.review.may(self.actor, row, "business_rule", "approve")
+        if not (may or self.can_edit_rules()):
+            raise self._deny(
+                "answer_rule_question",
+                "admin, engineer or owner",
+                "only admins, engineers and owners change business rules",
+                "business_rule",
+                rule_id,
+            )
+        return rule_look.answer(self.g, row, yes, self.actor.name)
 
     def rule_uses(self, rule_id: str) -> list[dict[str, Any]]:
         from gaia.services.business_rules import impact
@@ -11314,7 +11393,20 @@ class AppModel:
             owner=owner.strip() or None,
             origin="typed",
         )
+        from gaia.services import rule_counts
         from gaia.services.business_rules import rule_asset
+
+        tried = rule_counts.count(
+            self.g,
+            {
+                "rule_id": rule.name,
+                "rule_type": rule.rule_type,
+                "expression_sql": rule.expression_sql,
+                "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+            },
+        )
+        if tried is not None and tried.error:
+            raise ValueError(f"The SQL can't run, so nothing was saved. {tried.error}")
 
         asset = rule_asset(rule)
         return propose_rule(

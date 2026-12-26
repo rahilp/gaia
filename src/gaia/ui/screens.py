@@ -24,6 +24,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain import audit_context, own_words, rule_words
+from gaia.domain.business_rules import readable
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
@@ -3137,6 +3138,8 @@ def _decide(
         unanswered = correct.approval_problem(m.g, row) is not None  # the page says what to choose first
     # a key the data breaks can't be approved: the page says why, and the button is off (D-257)
     blocked = key_problem({**row, **(inline or {})}) if item_type == "table_key" else None
+    if item_type == "business_rule" and row.get("statement_approved_by") and not changed:
+        blocked = m.rule_matches(row).get("error")
     if asks_if_personal(item_type, row):
         pii = personal_answer(row, f"pii_{item_id}_{row['version']}")
         unanswered = pii is None
@@ -3758,8 +3761,8 @@ RULE_ORIGIN = {
 
 
 def _rule_from(r: dict[str, Any]) -> str:
-    if r.get("origin") == "typed" and str(r.get("proposed_by") or "").startswith("user:"):
-        return "SQL a person wrote"
+    if r.get("origin") == "typed" and own_words.TYPED in str(r.get("evidence_json") or ""):
+        return "SQL a person wrote"  # not when only the words of Gaia's own draft were changed
     return RULE_ORIGIN.get(str(r.get("origin")), str(r.get("origin")))
 
 
@@ -3775,20 +3778,94 @@ def _rule_today(m: AppModel, r: dict[str, Any]) -> None:
         )
     if not r.get("expression_sql"):
         return
-    with st.spinner("Counting the rows it matches today…"):
+    with st.spinner("Trying the formula on today's rows…"):
         got = m.rule_matches(r)
-    if got.get("problem"):
-        st.caption(got["problem"])
-    elif got.get("never"):
-        st.warning("**No row matches this rule today.** " + " ".join(_plain(x) for x in got["never"]))
-    elif got:
-        n, of = got["matching"], got["rows"]
-        st.markdown(
-            f"**Today {n:,} of {of:,} rows match this rule.**"
-            + (" That is every row, so check that it leaves out what it should." if n == of and of else "")
-            if of
-            else "**The table has no rows yet**, so Gaia can't say how many match."
+    if got.get("error"):
+        st.warning(
+            f"**This formula can't run, so it can't be approved yet.** {_plain(got['error'])} Change the words, and "
+            "Gaia writes the formula again, or change the SQL."
         )
+        return
+    of = f"{got['rows']:,} rows of {_short(got['table'])}" if got else ""
+    if got.get("never"):
+        st.warning("**No row matches this rule today.** " + " ".join(_plain(x) for x in got["never"]))
+    elif got.get("groups"):
+        more = got["kinds"] - len(got["groups"])
+        st.markdown(
+            f"**Today the formula gives these values** for the {of}: "
+            + ", ".join(f"{_plain(v)} ({n:,})" for v, n in got["groups"])
+            + (f", and {more:,} other values." if more > 0 else ".")
+        )
+    elif got.get("matching"):
+        n = got["matching"]
+        st.markdown(
+            f"**Today {n:,} of {of} match this rule.**"
+            + (" That is every row, so check that it leaves out what it should." if n == got["rows"] else "")
+        )
+    elif got and not got["rows"] and got["table"]:
+        st.markdown("**The table has no rows yet**, so Gaia can't say how many match.")
+    _rule_question(m, r)
+    _rule_examples(m, r)
+
+
+def _rule_question(m: AppModel, r: dict[str, Any]) -> None:
+    """What Gaia asks after a second look at the words and the formula, with the answer it recommends."""
+    asked = m.rule_question(r)
+    if asked is None:
+        return
+    rid = str(r["rule_id"])
+    with st.container(border=True):
+        st.markdown(
+            f"**Gaia looked again and asks:** {_plain(asked.question or 'Is this what the rule means?')}"
+        )
+        if asked.found:
+            st.markdown(_plain(asked.found))
+        if asked.answer:
+            st.markdown(f"**Gaia recommends:** {_plain(asked.answer)}")
+        if asked.better:
+            with st.expander("The formula Gaia recommends"):
+                st.code(
+                    readable(asked.better["expression_sql"], asked.better["inputs_json"]),
+                    language="sql",
+                    wrap_lines=True,
+                )
+            then = m.rule_matches({**r, **asked.better})
+            if then.get("matching") is not None and then.get("rows") and not then.get("groups"):
+                st.caption(f"With it, {then['matching']:,} of {then['rows']:,} rows match.")
+        else:
+            st.caption("Change the words or the SQL if Gaia is right.")
+        a, b = st.columns(2)
+        yes = asked.better and a.button("Yes, change the formula", key=f"br_yes_{rid}", type="primary")
+        no = b.button("No, keep it as it is", key=f"br_no_{rid}")
+        if (yes or no) and _guard(m.answer_rule_question, rid, bool(yes)) is not None:
+            _run().clear()
+            st.session_state["br_reopen"] = rid
+            st.toast(
+                "Changed. The formula waits for its approval."
+                if yes
+                else "Noted. The formula stays as it is.",
+                icon=":material/check_circle:",
+            )
+            st.rerun()
+
+
+def _rule_examples(m: AppModel, r: dict[str, Any]) -> None:
+    """Some rows of both sides, so a person can judge the rule without reading its SQL."""
+    from gaia.ui.rule_rows import why_hidden
+
+    got = m.rule_rows(r)
+    if got["withheld"]:
+        st.caption(str(got["withheld"]))
+    if not (got["yes"] or got["no"]):
+        return
+    if got["yes"]:
+        st.markdown("**Some rows that match**" if got["no"] else "**Some of the rows**")
+        _own_rows(got["yes"][:3])
+    if got["no"]:
+        st.markdown("**Some that don't**")
+        _own_rows(got["no"][:3])
+    if got["hidden"]:
+        st.caption(why_hidden(got["hidden"]))
 
 
 def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = False) -> str:
@@ -3895,8 +3972,9 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             if ask := asks.ask_for("business_rule", r):
                 st.markdown(asks.head(ask) + asks.outcome(ask), unsafe_allow_html=True)
             label = "Approve the words" if ap["pending"] == "statement" else "Approve the formula"
+            wait = ap["pending"] == "sql" and bool(m.rule_matches(r).get("error"))
             if (
-                st.button(label, key=f"br_ok_{rid}", type="primary")
+                st.button(label, key=f"br_ok_{rid}", type="primary", disabled=wait)
                 and _guard(m.approve, "business_rule", rid) is not None
             ):
                 _run().clear()
@@ -4934,13 +5012,16 @@ def _approve_many(
 
     def run(report: Any) -> Any:
         out: dict[str, Any] = {}
+        every = sum(len(ids) for ids in todo.values())
         for t, ids in todo.items():
+            ok = sum(len(x.approved) for x in out.values())  # one count for all kinds together
+            not_ok = sum(len(x.skipped) for x in out.values())
 
-            def tick(res: Any, total: int, kind: str = PLURAL[t]) -> None:
-                done = len(res.approved) + len(res.skipped)
+            def tick(res: Any, _total: int, ok: int = ok, not_ok: int = not_ok) -> None:
+                done, left_out = ok + len(res.approved), not_ok + len(res.skipped)
                 report(
-                    _bulk_progress_text(len(res.approved), len(res.skipped), total, kind),
-                    done / total if total else 1.0,
+                    _bulk_progress_text(done, left_out, every, kinds),
+                    (done + left_out) / every if every else 1.0,
                 )
 
             out[t] = m.bulk_approve(t, ids, progress=tick)
@@ -5213,7 +5294,8 @@ def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable
     keys = [r for r in sure if r["item_type"] == "table_key"]
     primary = [r for r in keys if r.get("kind") == "primary"]
     links = [r for r in keys if r.get("kind") != "primary"]
-    rest = len(sure) - len(keys)
+    others = [r for r in sure if r["item_type"] != "table_key"]
+    rest = len(others)
 
     def line(r: dict[str, Any], says: str) -> str:
         cols, table = ", ".join(columns_of(r)), _short(r.get("asset_id"))
@@ -5250,6 +5332,19 @@ def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable
             + "</ul>",
             unsafe_allow_html=True,
         )
+    if others:
+        with st.expander(f"The other {_many(rest, 'draft')}"):
+            st.markdown(
+                '<ul class="gaia-list">'
+                + "".join(
+                    f"<li>{e(str(SINGULAR[str(r['item_type'])]).capitalize())}: <b>{e(_approved_what(r))}</b>"
+                    + (f" in {e(_short(r['asset_id']))}" if r["item_type"] == "column_meaning" else "")
+                    + "</li>"
+                    for r in others
+                )
+                + "</ul>",
+                unsafe_allow_html=True,
+            )
     with st.container(horizontal=True, key=f"decide2_{key}_keys"):
         if st.button(f"Approve all {len(sure):,}", key=f"{key}_keys_ok", type="primary"):
             go()

@@ -500,6 +500,9 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
         from gaia.services.quality.can_run import check as rule_can_run
 
         rv.rule_check = lambda row, run: rule_can_run(g, row, run=run)
+        from gaia.services.rule_counts import check as formula_runs
+
+        rv.formula_runs = lambda row: formula_runs(g, row)
         from gaia.services.semantics.sql import checked_formula
 
         rv.formula_check = lambda row, sql: checked_formula(g, str(row["source_asset"]), sql)

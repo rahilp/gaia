@@ -1,0 +1,117 @@
+# Business rules as people say them, each with the right answer on the demo tables (demo/rule_sentences.py).
+# `from` names the rows the rule is about, with an alias per table; `right` lists every formula that is a fair
+# reading of the words. A drafted formula is right when it puts the same rows in the same groups as one of them.
+# `refuse`: the tables hold no such thing, so a formula for it would be made up.
+cases:
+  - name: large_card_sale
+    words: "A card sale is large when its amount is 100 or more."
+    from: "pos.txn_hdr AS h"
+    right: ["h.PMT_TYP = 'CARD' AND h.AMT >= 100"]
+  - name: weekend_card_sale
+    words: "A weekend card sale is a sale paid by card on a Saturday or Sunday that was not refunded in full."
+    from: "pos.txn_hdr AS h"
+    right:
+      - "h.PMT_TYP = 'CARD' AND dayofweek(h.C_O_D) IN (1, 7) AND COALESCE(h.RFND_AMT, 0) < h.AMT"
+      - "h.PMT_TYP = 'CARD' AND dayofweek(h.INV_DT) IN (1, 7) AND COALESCE(h.RFND_AMT, 0) < h.AMT"
+      - "h.PMT_TYP = 'CARD' AND dayofweek(h.C_O_D) IN (1, 7) AND (h.RFND_AMT IS NULL OR h.RFND_AMT < h.AMT)"
+      - "h.PMT_TYP = 'CARD' AND dayofweek(h.INV_DT) IN (1, 7) AND (h.RFND_AMT IS NULL OR h.RFND_AMT < h.AMT)"
+      - "h.PMT_TYP = 'CARD' AND dayofweek(h.C_O_D) IN (1, 7) AND (h.RFND_AMT IS NULL OR h.RFND_AMT <> h.AMT)"
+  - name: happy_customer
+    words: "A customer is happy when the satisfaction score is 8 or higher."
+    refuse: true
+  - name: new_member
+    words: "A member counts as new during the first 90 days after the join date, unless the member is inactive."
+    from: "crm.mbr_mstr AS m"
+    right:
+      - "m.MBR_STS_CD <> 'I' AND datediff(current_date(), m.JN_DT) BETWEEN 0 AND 89"
+      - "m.MBR_STS_CD <> 'I' AND datediff(current_date(), m.JN_DT) BETWEEN 0 AND 90"
+  - name: line_needs_a_look
+    words: "An order line needs a look when it has 5 or more units or an amount under 10, but never when it belongs to company CA01."
+    from: "erp2.ord_line AS l"
+    right: ["(l.QTY >= 5 OR l.LINE_AMT < 10) AND l.COMPANY_CODE <> 'CA01'"]
+  - name: dormant_customer
+    words: "A customer is dormant when there was no order for them in the last 6 months."
+    from: "erp2.cust_hdr AS c"
+    right:
+      - "NOT EXISTS (SELECT 1 FROM erp2.ord_line x WHERE x.CUST_NO = c.CUST_NO AND x.COMPANY_CODE = c.COMPANY_CODE AND x.ORDER_DT >= add_months(current_date(), -6))"
+  - name: unusual_sale
+    words: "A sale was unusually high when its amount was more than 50 percent above the average for the same store and month."
+    from: "pos.txn_hdr AS h"
+    right:
+      - "h.AMT > 1.5 * AVG(h.AMT) OVER (PARTITION BY h.LOC_NO, trunc(h.C_O_D, 'MM'))"
+      - "h.AMT > 1.5 * AVG(h.AMT) OVER (PARTITION BY h.LOC_NO, trunc(h.INV_DT, 'MM'))"
+  - name: big_order_line
+    words: "An order line is big when its amount is in the top 10 percent, but test customers don't count."
+    from: "erp2.ord_line AS l LEFT JOIN erp2.cust_hdr AS c ON c.CUST_NO = l.CUST_NO AND c.COMPANY_CODE = l.COMPANY_CODE"
+    tolerance: 0.01
+    right:
+      - "c.IS_TEST = 'N' AND PERCENT_RANK() OVER (ORDER BY l.LINE_AMT) >= 0.9"
+      - "c.IS_TEST = 'N' AND PERCENT_RANK() OVER (PARTITION BY c.IS_TEST ORDER BY l.LINE_AMT) >= 0.9"
+  - name: active_member
+    words: "A member is active when the member status is A."
+    from: "crm.mbr_mstr AS m"
+    right: ["m.MBR_STS_CD = 'A'"]
+  - name: refunded_sale
+    words: "A refund is a sale where money was given back."
+    from: "pos.txn_hdr AS h"
+    right: ["COALESCE(h.RFND_AMT, 0) > 0"]
+  - name: sale_without_refund
+    words: "A clean sale is a sale without any refund."
+    from: "pos.txn_hdr AS h"
+    right: ["COALESCE(h.RFND_AMT, 0) = 0"]
+  - name: shipped_late
+    words: "A sale shipped late when it left more than 2 days after the order date."
+    from: "pos.txn_hdr AS h"
+    right: ["datediff(h.SHP_DT, h.C_O_D) > 2"]
+  - name: bulk_buy
+    words: "A sale line is a bulk buy when it has 4 or more units at a unit price under 20."
+    from: "pos.txn_dtl AS d"
+    right: ["d.QTY >= 4 AND d.UNIT_PRC < 20"]
+  - name: western_store
+    words: "A western store is a store in region W or SW."
+    from: "erp.loc AS s"
+    right: ["s.REGION IN ('W', 'SW')"]
+  - name: old_store
+    words: "A store is an old store when it opened more than 10 years ago."
+    from: "erp.loc AS s"
+    right: ["s.OPEN_DT < add_months(current_date(), -120)"]
+  - name: fourth_quarter_sale
+    words: "A fourth quarter transaction is a point of sale transaction with an order date in October, November or December."
+    from: "pos.txn_hdr AS h"
+    right: ["month(h.C_O_D) IN (10, 11, 12)"]
+  - name: can_be_emailed
+    words: "A customer can be emailed when there is an email address, unless it is a test customer or a deleted one."
+    from: "erp2.cust_hdr AS c"
+    right: ["c.EMAIL IS NOT NULL AND c.IS_TEST = 'N' AND c.IS_DELETED = 'N'"]
+  - name: address_incomplete
+    words: "A member address is incomplete when the ZIP code or the city is missing."
+    from: "crm.mbr_addr AS a"
+    right: ["a.ZIP5 IS NULL OR a.CTY IS NULL"]
+  - name: north_east_sale
+    words: "A North East sale is a sale at a store in region NE."
+    from: "pos.txn_hdr AS h LEFT JOIN erp.loc AS s ON s.LOC_NO = h.LOC_NO"
+    right: ["s.REGION = 'NE'"]
+  - name: california_home
+    words: "A customer's primary address counts as local when the state is CA."
+    from: "erp2.cust_addr AS a"
+    right: ["a.ADDR_TYPE = 'PRI' AND a.STATE = 'CA'"]
+  - name: net_sale
+    words: "The net amount of a sale is its amount minus what was refunded."
+    value: true
+    from: "pos.txn_hdr AS h"
+    right: ["h.AMT - COALESCE(h.RFND_AMT, 0)"]
+  - name: days_to_ship
+    words: "Days to ship is the number of days from the order date to the ship date of a sale."
+    value: true
+    from: "pos.txn_hdr AS h"
+    right: ["datediff(h.SHP_DT, h.C_O_D)"]
+  - name: first_purchase
+    words: "A first purchase is a sale on the earliest order date of that member."
+    from: "pos.txn_hdr AS h"
+    right: ["h.C_O_D = MIN(h.C_O_D) OVER (PARTITION BY h.MBR_ID)"]
+  - name: reliable_supplier
+    words: "A supplier is reliable when it delivered on time in 95 percent of the cases."
+    refuse: true
+  - name: risky_sale
+    words: "A sale is risky when its fraud score is above 70."
+    refuse: true

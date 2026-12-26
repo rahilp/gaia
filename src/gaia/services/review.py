@@ -273,6 +273,8 @@ class ReviewService:
         self.mapping_edit: Callable[[Row, str], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
+        # raises when the formula of a business rule can't run, so nobody approves it
+        self.formula_runs: Callable[[Row], object] | None = None
         # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
         self.formula_check: Callable[[Row, str], str] | None = None
         # the unit that goes with a KPI's changed formula, when the person didn't give one
@@ -774,6 +776,7 @@ class ReviewService:
         """Business rules need two approvals by two people: the owner's statement, then an engineer's SQL
         (spec 10.9; D-134 amends D-078)."""
         roles = self.roles_for(actor, row.get("asset_id"))
+        self._formula_runs(row, edits, roles)
         if edits:
             # its inputs change only with SQL that Gaia wrote again for new words
             bad = set(edits) - set(ITEM_TYPES["business_rule"].editable) - {"inputs_json"}
@@ -800,6 +803,20 @@ class ReviewService:
             if self.on_approved:
                 self.on_approved("business_rule", result)
         return result
+
+    def _formula_runs(self, row: Row, edits: Row | None, roles: set[Role]) -> None:
+        """The words can be approved while the formula still has to be put right; the formula itself can't."""
+        changed = any(
+            k in ("expression_sql", "inputs_json") and v != row.get(k) for k, v in (edits or {}).items()
+        )
+        half = business_rules.pending_half(row)
+        if self.formula_runs is None or not (half == "sql" or changed):
+            return
+        if roles & {
+            Role.ADMIN,
+            Role.OWNER if half == "statement" else Role.ENGINEER,
+        }:  # others are told so instead
+            self.formula_runs({**row, **(edits or {})})
 
     def _impact_approver(self, row: Row) -> set[str | None]:
         """Who accepted this breaking change's impact (the latest ``pipeline_impact`` approval of this version),
@@ -900,6 +917,10 @@ class ReviewService:
             raise ValueError("Only approved or published items can be changed. Review this one instead.")
         self._require(actor, row, item_type, action="approve")
         if item_type == "business_rule":  # a changed rule needs both approvals again
+            if self.formula_runs is not None and edits.get(
+                "expression_sql", row.get("expression_sql")
+            ) != row.get("expression_sql"):
+                self.formula_runs({**row, **edits})
             return business_rules.change_rule(self.store, item_id, edits, actor.name, note)
         t = ITEM_TYPES[item_type]
         bad = set(edits) - set(t.editable)

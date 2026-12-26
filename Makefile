@@ -80,7 +80,7 @@ practice:  ## make practice COMPANY=insurer|retailer|manufacturer: run GAIA on a
 demo-delta:  ## the same demo with GAIA's state in Delta tables through the Databricks state store (slow)
 	$(PY) demo/run_demo.py --store delta
 
-bench:  ## DEV ONLY: GAIA's prompts against a real model endpoint (ENDPOINT=...; WHAT=cases|flow|all; answers are cached, MAX_NEW caps new calls)
+bench:  ## DEV ONLY: GAIA's prompts against a real model endpoint (ENDPOINT=...; WHAT=cases|rules|flow|all; answers are cached, MAX_NEW caps new calls)
 	$(PY) demo/bench.py $(or $(WHAT),cases) --endpoint "$(ENDPOINT)" --max-new-calls $(or $(MAX_NEW),25) $(BENCH_ARGS)
 
 check: lint typecheck test

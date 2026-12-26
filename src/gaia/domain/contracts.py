@@ -185,6 +185,7 @@ class DraftedBusinessRule(BaseModel):
     name: str
     statement: str
     rule_type: Literal["derivation", "classification", "filter", "precedence", "code_map", "validation"]
+    about_table: str | None = None  # the table with one row for each thing the rule is about
     expression_sql: WrittenSql | None = None
     inputs: list[DraftedRuleInput] = Field(default_factory=list)
     rationale: str
@@ -197,6 +198,19 @@ class BusinessRulesResponse(BaseModel):
 
     KEEP_VALID: ClassVar[str] = "rules"
     rules: list[DraftedBusinessRule]
+    left_out: list[str] = Field(default_factory=list)  # what the columns can't answer, a sentence each
+
+
+class RuleSecondLookResponse(BaseModel):
+    """Output of ``rule_second_look``: whether the formula of a business rule counts what its words say."""
+
+    verdict: Literal["agree", "disagree", "unsure"]
+    counts_too: str = ""  # what the formula counts that the words don't say
+    leaves_out: str = ""  # what the words say that the formula doesn't
+    question: str = ""
+    answer: str = ""  # what Gaia recommends
+    expression_sql: WrittenSql | None = None  # the formula that goes with that answer
+    inputs: list[DraftedRuleInput] = Field(default_factory=list)
 
 
 class GrainResponse(BaseModel):

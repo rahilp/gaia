@@ -798,6 +798,12 @@ def _filter(where: Any, key: str) -> str:
     )
 
 
+def _synonyms(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        raw = raw.split(";") if ";" in raw else raw.split(",")
+    return [str(x).strip() for x in raw or [] if str(x).strip()]
+
+
 def glossary() -> None:
     m = ui._model()
     head = ui._header("Definitions", DEFINITIONS_SUB, leaf="Glossary")
@@ -847,6 +853,11 @@ def glossary() -> None:
                         (
                             f'<b title="{e(str(r.get("used_in") or ""))}">{e(str(r["term"]))}</b>',
                             e(str(r.get("definition") or ""))
+                            + (
+                                f'<div class="gaia-meta">Also called {e(", ".join(also))}</div>'
+                                if (also := _synonyms(r.get("synonyms")))
+                                else ""
+                            )
                             + (
                                 f'<div class="gaia-meta">{e(str(r["used_in"]))}</div>'
                                 if r.get("used_in") and same[str(r["term"]).lower()] > 1
@@ -966,9 +977,13 @@ def rules() -> None:
                 every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
             elif said:
+                why = " ".join(
+                    x.rstrip(".") + "." for x in res.skipped[:2]
+                )  # such as "No table has a score."
                 st.markdown(
-                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
-                    "column it is about, or say which values count, and try again. Nothing was saved.</div>",
+                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said.strip().rstrip("."))}”. '
+                    f"{e(why)} Name the table or column it is about, or say which values count, and try again. "
+                    "Nothing was saved.</div>",
                     unsafe_allow_html=True,
                 )
                 if st.button("Change the words", key="br_again"):
@@ -983,7 +998,11 @@ def rules() -> None:
         shown = [
             r
             for r in every
-            if (want is None or r["status"] in want)
+            if (
+                want is None
+                or r["status"] in want
+                or (str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
+            )
             and all(
                 w
                 in " ".join(
