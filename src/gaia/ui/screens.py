@@ -38,7 +38,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.affected import CHANGES
 from gaia.services.mapping.copies import is_copies
-from gaia.services.mapping.filters import leaves_rows
+from gaia.services.mapping.filters import leaves_rows, no_match
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import (
     PermissionDenied,
@@ -435,6 +435,7 @@ BUSY = {
     "revise_join": "Measuring the join again…",
     "draft_row_filter": "Gaia is writing the filter and measuring it…",
     "add_row_filter": "Measuring the filter…",
+    "set_no_match": "Counting the rows again…",
     "fix_kpi": "Checking the calculation and saving…",
     "withdraw_kpi": "Removing…",
     "define_kpi": "Checking the calculation on the table…",
@@ -3078,6 +3079,10 @@ def _decide(
                     else "Ask a Gaia admin to add a business domain for it."
                 )
             )
+    said_of = {"evidence_json": json.dumps(d["evidence"])} if item_type == "map_filter" else {}
+    if rest := no_match(said_of):
+        st.markdown(f'<div class="gaia-meta">{html.escape(rest[0])}.</div>', unsafe_allow_html=True)
+        _no_match_choice(m, {**row, **said_of}, item_id, "item", st)
     if asked := asks.asked_by_someone(row, m.actor.name):
         st.markdown(asked, unsafe_allow_html=True)
     if said := PERSONAL.get(str(row.get("pii") or "")):
@@ -4727,6 +4732,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
             meta.append(e(str(said[0])[:1].upper() + str(said[0])[1:]))
         elif r.get("rows_total"):
             meta.append(f"Leaves out {counted} rows")
+        if (rest := no_match(r)) and not r.get("only_blanks"):
+            meta.append(e(rest[0]))
         meta += [e(x) for x in json.loads(r.get("evidence_json") or "[]") if str(x).startswith(CHANGES)]
     elif t == "map_aggregation":
         title = f"Aggregate into {e(str(r.get('target_grain') or r.get('target_entity') or ''))}"
@@ -5346,6 +5353,19 @@ def _is_copies(item_type: Any, r: dict[str, Any]) -> bool:
     return item_type == "map_filter" and is_copies(r)
 
 
+def _no_match_choice(m: AppModel, r: dict[str, Any], iid: str, key: str, at: Any) -> None:
+    """A filter reads a joined table: a person says what becomes of the rows that have no match there."""
+    rest = no_match(r) if r.get("status") in WAITING and m.can_run_jobs() and not m.read_only() else None
+    if rest is None:
+        return
+    does = "Leave out the rows without a match" if rest[1] else "Keep the rows without a match"
+    if at.button(does, key=f"{key}_nomatch_{iid}_{r['version']}", type="tertiary") and _guard(
+        m.set_no_match, iid, not rest[1], _said=lambda _: ""
+    ):
+        _run().clear()
+        st.rerun()
+
+
 COPIES_COUNT = "Every row counts, the copies too."
 
 
@@ -5355,9 +5375,9 @@ def _copies_decision(m: AppModel, r: dict[str, Any], key: str, act: Any, width: 
     iid, table = str(r.get("item_id") or r["filter_id"]), _short(r.get("asset_id"))
     if act.button("See the rows", key=f"{key}_rows_{iid}", type="tertiary", width=width):
         leaving.again(m.rows_left_out("map_filter", iid))
-    if act.button("Leave the copies out", key=f"{key}_ok_{iid}", type="primary", width=width) and _guard(
-        m.approve, "map_filter", iid
-    ):
+    if act.button(
+        "Leave the copies out", key=f"{key}_ok_{iid}_{r['version']}", type="primary", width=width
+    ) and _guard(m.approve, "map_filter", iid):
         said = f"The new table counts one of each row of {table}."
         _remember(key, said, [("map_filter", iid, int(r["version"]))])
         return said
@@ -5431,6 +5451,8 @@ def _review_list(
             c[0].markdown(_card(r, thr), unsafe_allow_html=True)
             if alone := alone_why(str(t), r, thr):
                 c[0].markdown(f'<div class="gaia-meta">{html.escape(alone)}</div>', unsafe_allow_html=True)
+            if t == "map_filter":
+                _no_match_choice(m, r, str(iid), key, c[0])
             if t == "kpi" and (now := day.get(str(r["kpi_id"]))):
                 c[0].markdown(f"**{md_plain(now['says'])}**")
                 kpi_numbers_said(m, now, str(r["source_asset"]), f"{key}_{iid}", c[0])
@@ -5460,7 +5482,8 @@ def _review_list(
                     _join_fixed(m, iid)
                 elif act.button(
                     _count_words(str(r["grouping_sql"])) if r.get("grouping_sql") else "Approve",
-                    key=f"{key}_ok_{iid}",
+                    # of this version: a click doesn't approve what has come in its place
+                    key=f"{key}_ok_{iid}_{r['version']}",
                     type="primary",
                     disabled=bool(problem := key_problem(r) if t == "table_key" else None) or busy,
                     help=problem or ("Gaia is approving it now." if busy else None),
