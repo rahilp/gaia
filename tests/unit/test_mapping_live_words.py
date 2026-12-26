@@ -10,7 +10,8 @@ import pytest
 
 from gaia.domain.mapping import TargetColumn
 from gaia.services.mapping.candidates import Candidate, SourceColumn
-from gaia.services.mapping.conditions import STAYS
+from gaia.services.mapping.conditions import STAYS, _keeps_rows
+from gaia.services.mapping.filters import asks_for_none, bare
 from gaia.services.mapping.propose import MappingDecision, doubt, meant_alike
 from gaia.ui import build, screens, workbench
 
@@ -29,6 +30,40 @@ from gaia.ui import build, screens, workbench
 )
 def test_a_wish_to_keep_rows_is_no_missing_filter(words: str, stays: bool) -> None:
     assert bool(STAYS.search(words)) is stays
+
+
+def test_a_list_that_is_no_source_table_says_which_rows_count() -> None:
+    p: Any = SimpleNamespace(sources=["c.pos.receipts", "c.pos.store_master"])
+    assert _keeps_rows(p, "Keep receipts whose store is not in the store list")
+    assert _keeps_rows(p, "Also show receipts with no match")
+    for words in ("Count customers who are not on the blocked list", "Include stores not on the VIP list"):
+        assert STAYS.search(words) and not _keeps_rows(p, words)
+
+
+@pytest.mark.parametrize(
+    ("sql", "none"),
+    [
+        ("r.AMT IS NULL OR r.AMT = 0", True),
+        ("r.ID IS NULL", True),
+        ("COALESCE(r.AMT, 0) <= 0", True),
+        ("r.AMT = 0", False),
+        ("r.AMT IS NOT NULL", False),
+        ("r.STATUS IS NULL OR r.STATUS <> 'CLOSED'", False),
+        ("r.AMT IS NULL AND r.KIND = 'A'", False),
+        ("COALESCE(r.KIND, 'REAL') = 'REAL'", False),
+    ],
+)
+def test_a_condition_that_asks_for_nothing_there(sql: str, none: bool) -> None:
+    assert asks_for_none(sql) is none
+
+
+def test_only_a_bracket_around_the_whole_rest_is_taken_off() -> None:
+    assert bare("r.ID IS NULL OR (r.A = 1 OR r.B = ')')", "r.ID") == "r.A = 1 OR r.B = ')'"
+    for sql in (
+        "r.ID IS NOT NULL AND (r.A = 1 OR r.B = 1) AND (r.C = 1 OR r.D = 1)",
+        "r.ID IS NULL OR (r.A = 1) OR (r.B = 1)",
+    ):
+        assert bare(sql, "r.ID") == sql
 
 
 def _source(column: str, kind: str, said: str, status: str = "approved") -> SourceColumn:

@@ -328,19 +328,27 @@ def _join(g: Gaia, row: Row) -> list[Part]:
 def counted_again(g: Gaia, row: Row) -> Row:
     """What a row filter with a changed condition leaves out, in place of the numbers of the condition before."""
     from gaia.services.mapping.affected import CHANGES
-    from gaia.services.mapping.filters import _said_out, leaves_rows, measure
+    from gaia.services.mapping.filters import GO, STAY, _for_no_match, _said_out, leaves_rows, measure
     from gaia.services.mapping.sqlbuild import ExprError
 
     project, asset = _project_of(g, row), str(row["asset_id"])
     try:
         q = measure(g, project, asset, str(row["filter_sql"]))[0]
         total, removed, said = _said_out(g, project, asset, q, leaves_rows(row))
+        if leaves_rows(
+            row
+        ):  # what becomes of the rows without a match follows from the condition as it is now
+            said += _for_no_match(g, project, asset, q, None)[1]
     except (ExprError, ValueError) as e:
         raise ValueError(f"That filter doesn't work: {str(e).rstrip('.')}.") from e
     except Exception as e:
         raise ValueError(f"That filter doesn't run: {scrub_error(str(e).splitlines()[0], 200)}") from e
     old = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
-    stays = [x for x in old if x not in said and not x.startswith((*_COUNTED, CHANGES))]
+    stays = [
+        x
+        for x in old
+        if x not in said and not x.startswith((*_COUNTED, CHANGES)) and not x.endswith((STAY, GO))
+    ]
     return {
         "filter_sql": q,
         "rows_total": total,

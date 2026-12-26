@@ -1024,7 +1024,8 @@ def add_up(m: AppModel, x: dict[str, Any], key: str) -> None:
         st.session_state["wizard_mapping"] = 1
         st.toast(
             f"{made['name']} is its own mapping project now. Once its table is built, choose it as a source here in "
-            f"place of {_table_name(said['table'])}.",
+            f"place of {_table_name(said['table'])}."
+            + (" Its row filters are drafted there. Approve them first." if made.get("filters") else ""),
             icon=":material/check_circle:",
         )
         st.switch_page(ui._pages()["Mapping workbench"])
