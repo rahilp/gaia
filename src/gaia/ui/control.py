@@ -1226,7 +1226,7 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
         for p in pls:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
-        _last_test(every[pid])
+        _last_test(m, every[pid])
     if says := _dev_note(m, pls):
         strip("devnote", e(says), "notestrip")
     if not m.can_run_jobs():
@@ -1280,7 +1280,36 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
 
 
-def _last_test(d: dict[str, Any]) -> None:
+def _aside(m: AppModel, pid: str, env: str, n: Any) -> None:
+    """The way to the rows a run kept aside: a count alone doesn't tell a wrong code from a wrong check."""
+    if _whole(n) and st.button("See the rows kept aside", key=f"aside_{env}_{pid}"):
+        _rows_aside(m, pid, env)
+
+
+@st.dialog("Rows kept aside", width="large")
+def _rows_aside(m: AppModel, pid: str, env: str) -> None:
+    with st.spinner("Reading the rows\u2026"):
+        try:
+            got = m.rows_aside(pid, env)
+        except Exception as x:
+            st.error(ui._err(x))
+            return
+    got = [x for x in got if x["seen"].total or x["seen"].rows is None]
+    if not got:
+        text("No rows are kept aside now.")
+        return
+    text(
+        "These rows failed a check, so they aren't in the new table. They stay in a table of their own. If they are "
+        "right, change the check. If they are wrong, correct them where they come from."
+    )
+    for x in got:
+        if x["checks"]:
+            text(f"<b>{e(ui._short(x['of']))}</b>, by the check they failed:")
+            lines([(k, f"{v:,} row{'' if v == 1 else 's'}") for k, v in x["checks"].items()])
+    leaving.rows_of([x["seen"] for x in got])
+
+
+def _last_test(m: AppModel, d: dict[str, Any]) -> None:
     rep = loads((d["artifact"] or {}).get("validation_report_json"), {})
     est = loads((d["artifact"] or {}).get("cost_estimate_json"), {})
     title(f"Last test: {_area(d['row'])}")
@@ -1305,6 +1334,7 @@ def _last_test(d: dict[str, Any]) -> None:
             ("Expected cost", f"${float(cost):,.0f} a month" if cost is not None else ""),
         ]
     )
+    _aside(m, str(d["row"].get("pipeline_id") or ""), "dev", run.get("rows_quarantined"))
     ui._issues([str(x) for x in rep.get("errors", [])])
     for x in rep.get("reconciliation", []):
         meta(e(str(x)))
@@ -1434,6 +1464,8 @@ def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
             what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
             if r.get("join_filter_sql"):
                 what += f", only where {mono(r['join_filter_sql'])}"
+        if r.get("fills"):  # the same filter can belong to several tables
+            what = f"For <b>{e(ui._short(r['fills']))}</b>: {what}"
         out.append((what, _out_today(m, r["item_type"], r["item_id"], r.get("version"))))
     return out
 
@@ -1481,6 +1513,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
             said = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
             if str(r["expectation_id"]) in fails:
                 said = f"{said.rstrip('.')}. {_fails_words(fails[str(r['expectation_id'])])}"
+            if r.get("dataset"):  # two tables can have the same check
+                said = f"{str(r['dataset']).removesuffix('_key_check')}: {said}"
             does.setdefault(str(r["action"]), []).append(said)
     for action, says in {
         "quarantine": "A row that fails one of these is set aside, so it isn't in the new table:",
@@ -1754,6 +1788,8 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
     if d["runs"]:
         with st.expander(f"Runs of {_area(d['row'])} ({len(d['runs'])})"):
             _runs(d["runs"])
+        env = "prod" if d["deployed"].get("prod") else "dev"
+        _aside(m, pid, env, sum(_whole(r.get("rows_quarantined")) or 0 for r in d["runs"] if r["env"] == env))
     if d["requests"]:
         with st.expander(f"Approved actions ({len(d['requests'])})"):
             _actions(d["requests"])

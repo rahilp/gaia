@@ -180,6 +180,27 @@ def old_rows(g: Gaia, table: str, before: str) -> Part:
     )
 
 
+def rows_aside(g: Gaia, t: QuarantineTable) -> Part:
+    """Every row a pipeline's checks set aside in this table, with the names of the checks it failed."""
+    return Part(
+        f"Rows of {t.of} set aside in {t.fq_name}",
+        f"SELECT * FROM {quote_name(*t.fq_name.split('.'))}",
+        personal=frozenset(c.lower() for c in t.columns),
+    )
+
+
+def aside_by_check(g: Gaia, t: QuarantineTable) -> dict[str, int]:
+    """Name of a check -> how many of these rows failed it. A row can fail more than one."""
+    out: dict[str, int] = {}
+    for r in g.engine.sql(
+        f"SELECT _gaia_failed_rules AS failed, COUNT(*) AS n FROM {quote_name(*t.fq_name.split('.'))} "
+        "GROUP BY _gaia_failed_rules"
+    ):
+        for name in filter(None, str(r["failed"] or "").split(",")):
+            out[name] = out.get(name, 0) + int(r["n"])
+    return out
+
+
 def agree_to_delete(g: Gaia, table: str, before: str, actor: str) -> None:
     items.audit(
         g.store,

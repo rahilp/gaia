@@ -136,6 +136,17 @@ def test_bad_rows_are_quarantined_with_reasons_and_good_rows_load(qg):
     assert g.engine.sql("SELECT COUNT(*) AS n FROM curated_dev.order_line_dq_key_check")[0]["n"] == 0
 
 
+def test_a_person_can_look_at_the_rows_that_were_set_aside(qg):
+    from gaia.ui.model import AppModel
+
+    g, _ = qg
+    (got,) = AppModel(g, ADMIN).rows_aside(PID, "dev")
+    assert got["table"].endswith("curated_dev.order_line_dq_quarantine") and got["of"]
+    assert sorted(got["checks"].values()) == [1, 1] and got["seen"].total == 2 and len(got["seen"].rows) == 2
+    assert got["seen"].masked and got["table"].split(".")[-1] in got["seen"].query
+    assert AppModel(g, ADMIN).rows_aside(PID, "prod") == []
+
+
 def test_dataset_rules_run_after_the_update_with_a_pipe_run_id(qg):
     g, _ = qg
     ops = g.pipeline_ops

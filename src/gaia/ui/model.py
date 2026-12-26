@@ -1037,6 +1037,7 @@ READ_ACTIONS = frozenset(
         "code_behind",
         "build_stopped",
         "built_before",
+        "rows_aside",
         "code_changes",
         "two_to_release",
         "can_propose_access",
@@ -2808,12 +2809,17 @@ class AppModel:
         s = self.g.store
         fills = {str(x.target).lower() for x in load_spec(self.g, pid).datasets if x.target}
         projects = {
-            str(a["project_id"])
+            str(a["project_id"]): str(a["target_object"])
             for a in s.select("gaia_map_artifacts", {"is_current": True})
             if str(a["target_object"]).lower() in fills
         }
         return [
-            {**r, "item_type": t, "item_id": str(r[ITEM_TYPES[t].id_col])}
+            {
+                **r,
+                "item_type": t,
+                "item_id": str(r[ITEM_TYPES[t].id_col]),
+                "fills": projects[str(r["project_id"])],
+            }
             for t in ("map_filter", "map_join")
             if projects and s.table_exists(ITEM_TYPES[t].table)
             for r in s.select(ITEM_TYPES[t].table, {"is_current": True})
@@ -2935,6 +2941,41 @@ class AppModel:
         spec = load_spec(self.g, pid)
         out = [t for env in deployed(self.g, pid) for t in pg.quarantine_tables(self.g, spec, env)]
         return list(dict.fromkeys(t.fq_name for t in out if t.streaming))
+
+    def rows_aside(self, pid: str, env: str) -> list[dict[str, Any]]:
+        """The rows this pipeline's checks set aside, for a person to look at: the table they are in, the first
+        rows with personal data masked, and how many failed each check, in the check's own words."""
+        from gaia.services.pipelines import governance as pg
+        from gaia.services.pipelines.draft import load_spec
+
+        words = {
+            str(r["expectation_name"]): str(r.get("description") or r["expectation_name"]).rstrip(".")
+            for r in self.g.store.select(
+                "gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True}
+            )
+        }
+        out = []
+        for t in pg.quarantine_tables(self.g, load_spec(self.g, pid), env):
+            if not self._there(t.fq_name):
+                continue
+            try:
+                seen = self._left_out(pg.rows_aside(self.g, t), "pipeline", pid)
+                failed = pg.aside_by_check(self.g, t) if seen.total else {}
+            except leftout.CantShow as e:
+                # its own words are about an approval, and nothing is approved here
+                why = str(
+                    e.__cause__ and scrub_error(e.__cause__, 200) or "You may not see values of these tables."
+                )
+                seen, failed = leftout.Seen(f"Gaia can't show the rows in {t.fq_name}. {why}", 0, None), {}
+            out.append(
+                {
+                    "table": t.fq_name,
+                    "of": t.of,
+                    "seen": seen,
+                    "checks": {words.get(k, k.replace("_", " ")): n for k, n in failed.items()},
+                }
+            )
+        return out
 
     def delete_set_aside(self, pid: str, before: str) -> int:
         """Agree to delete the failing rows this pipeline set aside before ``before`` (a date), once this person
