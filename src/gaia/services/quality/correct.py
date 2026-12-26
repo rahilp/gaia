@@ -1581,8 +1581,10 @@ def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:
     if stats is not None:
         done = now["status"] == Status.PUBLISHED.value
         stats.published += done
-        # undone or replaced while the view was written is no failure: the sweep takes it out again (D-283)
-        stats.failed += not done and int(now["version"]) == int(row["version"])
+        # undone or replaced while the view was written is no failure: ``sync`` has taken it out again (D-283)
+        same = int(now["version"]) == int(row["version"])
+        stats.failed += not done and same
+        stats.withdrawn += not done and not same
     return now
 
 
