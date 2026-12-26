@@ -21,7 +21,7 @@ from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
-from gaia.services.mapping import copies
+from gaia.services.mapping import affected, copies
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, main_table, qualify_expr
@@ -178,7 +178,13 @@ def drop_twins(g: Gaia, project: Project) -> int:
             sql = str(r["filter_sql"])
             drafted = r["status"] in items.WAITING and str(r.get("proposed_by") or "").startswith("ai:")
             try:
-                twin = bool(stands) and drafted and beyond(g, project, asset, sql, stands) == 0
+                # one that leaves out nothing yet was asked for in the purpose, for the rows still to come
+                twin = (
+                    bool(stands)
+                    and drafted
+                    and int(r.get("rows_removed") or 0) > 0
+                    and beyond(g, project, asset, sql, stands) == 0
+                )
             except Exception:  # one that doesn't run any more says so on its own card
                 continue
             if not twin:
@@ -307,6 +313,7 @@ def propose_filters(
                     if total
                     else "",
                     f"kind: {f.kind.replace('_', ' ')}",
+                    *([said] if (said := affected.by_filter(g, project, aid, q)) else []),
                 ]
             ),
             "rationale": f.rationale
@@ -411,7 +418,8 @@ def add_filter(
         "evidence_json": items.dumps(
             [
                 f"leaves out {removed:,} of {total:,} {AssetRef.parse(aid).table} rows"
-                + (f" ({removed / total:.1%})" if total else "")
+                + (f" ({removed / total:.1%})" if total else ""),
+                *([said] if (said := affected.by_filter(g, project, aid, q)) else []),
             ]
         ),
         "rationale": ai[1] if ai else "Added by a person.",

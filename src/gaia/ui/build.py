@@ -192,7 +192,7 @@ def _from_table(m: AppModel) -> None:
             m.existing_tables(),
             index=None,
             key="np_existing_in",
-            placeholder="Pick a table, or type catalog.schema.table",
+            placeholder="Pick a table, or type a part of its name",
             accept_new_options=True,
             width=420,
         )
@@ -330,8 +330,11 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
         sources = st.multiselect(
             "Source tables",
             list(opts),
-            format_func=ui._short,
+            format_func=lambda a: (
+                f"{ui._short(a)} (built by Gaia)" if opts.get(a, {}).get("built_by_gaia") else ui._short(a)
+            ),
             key="np_sources",
+            select_all=False,  # it would come first, and Enter would pick every match (live round 3)
             on_change=None if editing else lambda: _name_it(m),
             placeholder="Find a table",
             help="Quality is the latest data quality score. Meanings shows how many columns have an approved "
@@ -623,10 +626,15 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         ):
             st.rerun()
         word, cls = PROPOSE_STATE.get(state["state"], ("", ""))
+        waits = live and (now.waits or state["state"] == "queued")
+        if waits:
+            word, cls = PROPOSE_STATE["queued"]
+        # when it ended, which can be many minutes after somebody asked for it
+        at = now.at if not live and now.at and state["state"] in ("done", "failed") else None
         row.markdown(
             f'<div class="gaia-meta">{"" if live else "Last run: "}{chip(word, cls)} '
-            f"{'' if not live else 'asked ' if state['state'] == 'queued' else 'started '}"
-            f"{e(ui._near(state.get('requested_at')))}</div>"
+            f"{'' if not live else 'asked ' if waits else 'started '}"
+            f"{e(ui._near(at or (now.began if live and not waits else None) or state.get('requested_at')))}</div>"
             if word
             else "",
             unsafe_allow_html=True,
@@ -641,7 +649,7 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
             job_status.busy_note(now)
         job_status.watch(m, {"gaia-map-propose": params})
         st.markdown(
-            '<div class="panel-foot"><span>Anything you already approved stays as it is.</span></div>',
+            '<div class="panel-foot"><span>What you approved stays. Gaia asks again only when a new join changes what it counts.</span></div>',
             unsafe_allow_html=True,
         )
     every = [*maps, *joins]
@@ -1063,6 +1071,9 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
                 )
             else:
                 nothing("compare", "Gaia couldn't compare the numbers. See the checks on the step before.")
+            if out := [x for x in rep.get("left_out") or [] if x.get("rows")]:
+                text("<b>Rows that won't be in the new table</b>")
+                lines((str(x["why"]), f"{int(x['rows']):,} row{'' if x['rows'] == 1 else 's'}") for x in out)
             with st.container(
                 key="tfoot_compare",
                 horizontal=True,
@@ -1103,12 +1114,13 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
     if "pipelines" not in m.installed():
         return
     if (p := m.pipeline_of(project_id)) is not None:
+        named = f"<b>{e(str(p.get('name') or p['pipeline_id']))}</b>"
         text(
-            "The pipeline of this table was retired, so nothing new is released for it."
+            f"The pipeline {named} was retired, so nothing new is released for this table."
             if p["status"] == "retired"
-            else "A pipeline keeps this table loaded."
+            else f"The pipeline {named} keeps this table loaded."
             if "prod" in loads(p.get("deployed_json"), {})
-            else "This table is in a pipeline. It loads new rows once the pipeline is released."
+            else f"This table is in the pipeline {named}. It loads new rows once the pipeline is released."
         )
         if st.button("Open its pipeline", key="build_pipe", width="stretch"):
             st.session_state["pipe_next"] = str(p["pipeline_id"])
@@ -1117,6 +1129,8 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
     text("<b>Next: keep it loaded.</b> The table has the rows of today. A pipeline adds the new ones.")
     if job_status.state(m, "gaia-pipe-draft").busy:
         meta("Gaia is writing pipelines now. You find the code under Pipelines.")
+        if st.button("Go to Pipelines", key="build_pipes", width="stretch"):
+            ui._open_step("Pipelines")
         job_status.watch(m, {"gaia-pipe-draft": None})
     elif m.can_run_jobs() and not m.read_only():
         if (
@@ -1128,6 +1142,22 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
         meta("Gaia writes the code. Nothing runs until you approve it.")
     else:
         meta("An engineer or admin can draft it under Pipelines.")
+
+
+LOOK_AGAIN_S = 15
+
+
+def _until_built(m: AppModel, aid: str) -> None:
+    """The run writes the table long before the run itself ends, so the page looks at the code's own status."""
+
+    @st.fragment(run_every=LOOK_AGAIN_S)
+    def look() -> None:
+        row = m.review.get("map_artifact", aid)
+        if row.get("status") != "approved" or row.get("publish_error"):
+            ui._run().clear()
+            st.rerun()
+
+    look()
 
 
 def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) -> None:
@@ -1176,6 +1206,8 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             if status == "approved"
             else e(str(art.get("review_note") or ""))
         )
+        if status == "approved" and not art.get("publish_error"):
+            _until_built(m, aid)
         if status == "rejected":
             text(
                 "Change the mappings in the step Review mappings. Then generate the code again, and it comes back here."

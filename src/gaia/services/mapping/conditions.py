@@ -1,0 +1,189 @@
+"""Every condition the purpose sets on the rows, followed up.
+
+"Leave out receipts paid any other way" gave no filter and no remark, so the total was wrong and nobody was told. The
+model lists what the purpose says about which rows count. A condition that no filter or join covers yet becomes a
+filter draft, measured like any other. One that no column can answer stays in sight until a person settles it."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+import yaml
+
+from gaia.domain import ai_lineage
+from gaia.domain.contracts import PurposeCondition, PurposeConditionsResponse
+from gaia.domain.enums import ActorType, Status
+from gaia.domain.scrub import scrub_error
+from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
+from gaia.llm.templates import render, versioned
+from gaia.services import items
+from gaia.services.container import Gaia
+from gaia.services.mapping import copies, filters
+from gaia.services.mapping.joins import current_joins
+from gaia.services.mapping.project import Project
+
+log = logging.getLogger(__name__)
+PROMPT = "purpose_conditions"
+ENTITY = "map_project"
+FOUND, SETTLED = "purpose_conditions", "purpose_settled"
+SETS_ROWS = re.compile(
+    r"\b(?:leav(?:e|es|ing) out|exclud\w+|without|except|ignor\w+|skip\w*|omit\w*|only|never|"
+    r"(?:do not|don't|doesn't|not) (?:count|include|use|want)|no \w+)\b",
+    re.I,
+)  # a second look, for a condition the model passes over
+NOT_ROWS = re.compile(r"\bone (?:row|line|record) (?:per|for|each)\b", re.I)
+PLAIN = {"leave", "leaves", "leaving", "exclude", "excluded", "excluding", "without", "except", "ignore", "only",
+         "never", "count", "include", "rows", "that", "this", "with", "from", "were", "have", "other", "table",
+         "want", "please", "should", "each", "every", "them", "they", "which", "used"}  # fmt: skip
+
+
+def clauses(text: str) -> list[str]:
+    """The parts of a purpose that say which rows count, as far as their words show it."""
+    parts = re.split(r"(?<=[.;!?])\s+|\n+", text or "")
+    return [p.strip(" .;") for p in parts if SETS_ROWS.search(p) and not NOT_ROWS.search(p)]
+
+
+def _words(text: str) -> set[str]:
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 3 and w not in PLAIN}
+
+
+def _spoken_for(clause: str, said: list[str]) -> bool:
+    mine = _words(clause)
+    return any(_words(s) & mine or s.lower() in clause.lower() for s in said if s.strip()) or not mine
+
+
+def _have(g: Gaia, project: Project) -> list[dict[str, str]]:
+    """What decides on rows already, a rejected filter included: its question was answered."""
+    rows = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
+    out = [
+        {"id": str(r["filter_id"]), "keeps": str(r["filter_sql"]), "says": str(r.get("description") or "")}
+        for r in rows
+        if r["status"] != Status.SUPERSEDED.value and not copies.is_copies(r)
+    ]
+    return out + [
+        {"id": str(j["join_id"]), "keeps": str(j["join_filter_sql"]), "says": "rows used by a join"}
+        for j in current_joins(g, project)
+        if j.get("join_filter_sql")
+    ]
+
+
+@ai_lineage.scoped
+def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[dict[str, str]]:
+    """Draft the filters the purpose asks for and none covers, and keep the rest as open lines."""
+    purpose = (project.model.purpose or "").strip()
+    if not purpose:
+        return []
+    have = _have(g, project)
+    ctx = {
+        "purpose": purpose,
+        "target": {
+            "name": project.entity,
+            "description": project.model.description,
+            "columns": [c.name for c in project.model.columns],
+        },
+        "filters": have,
+        "sources": [
+            {"asset_id": a, "columns": filters._draft_context(g, project, a, "")["columns"]}
+            for a in project.sources
+        ],
+        "hidden_values": filters.HIDDEN_VALUES,
+    }
+    left: list[dict[str, str]] = []
+    said: list[str] = []
+    try:
+        resp = gateway.complete_json(PROMPT, render(PROMPT, ctx), PurposeConditionsResponse)
+        stats.llm_calls += 1
+        ai_lineage.adopt(getattr(gateway, "last_call", None))
+        ids = {h["id"] for h in have}
+        for c in resp.conditions:
+            said.append(c.words)
+            if c.covered_by in ids:
+                continue
+            why = _draft(g, project, c, stats)
+            if why:
+                left.append({"words": c.words.strip(" ."), "why": why})
+    except (AIFailed, BudgetExceeded) as e:
+        stats.errors.append(f"{project.name}: the conditions in the purpose were not checked: {e}")
+        said = [f"{h['says']} {h['keeps']}" for h in have]
+    for x in clauses(purpose):
+        if not _spoken_for(x, said):
+            left.append({"words": x, "why": "Gaia found no column that marks these rows."})
+    was = read(g, project.project_id, purpose, settled=True)
+    if left or was:
+        items.audit(
+            g.store,
+            actor=f"ai:{g.llm_backend.name}:{versioned(PROMPT)}",
+            actor_type=ActorType.AI,
+            entity_type=ENTITY,
+            entity_id=project.project_id,
+            action=FOUND,
+            after={"purpose": purpose, "open": left},
+        )
+    return left
+
+
+def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
+    """Propose the condition as a filter. Returns why it can't be one, or ""."""
+    none = "Gaia found no column that marks these rows."
+    known = {a.lower(): a for a in project.sources}
+    aid = known.get((c.asset_id or "").lower())
+    if not c.filter_sql or aid is None:
+        return c.reason.strip() or none
+    try:
+        q, total, removed = filters.measure(g, project, aid, c.filter_sql)
+    except Exception as e:
+        log.info("condition of %s doesn't run: %s", project.name, scrub_error(str(e).splitlines()[0], 200))
+        return "Gaia wrote a filter for it, but the filter doesn't run on this data."
+    if total and removed == total:
+        return "Gaia's filter for it would leave out every row."
+    prior = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
+    if any(
+        str(r["filter_sql"]).lower() == q.lower() and r["status"] != Status.SUPERSEDED.value for r in prior
+    ):
+        return ""
+    by = f"ai:{g.llm_backend.name}:{versioned(PROMPT)}"
+    why = f"The purpose says: {c.words.strip(' .')}. {c.reason}".strip()
+    conf = min(c.confidence, filters.MAX_CONFIDENCE)
+    filters.add_filter(g, project, aid, c.filter_sql, c.description or c.words, by, ai=(by, why, conf))
+    stats.filters_proposed += 1
+    return ""
+
+
+def read(g: Gaia, project_id: str, purpose: str, *, settled: bool = False) -> list[dict[str, str]]:
+    """The conditions of this purpose that nothing covers and nobody settled. ``settled``: those too."""
+    rows = g.store.select(
+        "gaia_audit_log",
+        {"entity_type": ENTITY, "entity_id": project_id, "action": [FOUND, SETTLED]},
+        order_by="event_at",
+    )
+    left: list[dict[str, str]] = []
+    done: set[str] = set()
+    for r in rows:
+        after = items.loads(r.get("after_json"), {}) or {}
+        if r["action"] == FOUND:
+            left = list(after.get("open") or []) if after.get("purpose") == purpose.strip() else []
+        else:
+            done.add(str(after.get("words") or "").lower())
+    return left if settled else [x for x in left if str(x["words"]).lower() not in done]
+
+
+def purpose_of(project: dict[str, Any]) -> str:
+    try:
+        doc = yaml.safe_load(str(project.get("target_model_yaml") or "")) or {}
+    except yaml.YAMLError:
+        return ""
+    return str(doc.get("purpose") or "").strip() if isinstance(doc, dict) else ""
+
+
+def settle(g: Gaia, project_id: str, words: str, how: str, actor: str) -> None:
+    items.audit(
+        g.store,
+        actor=actor,
+        actor_type=ActorType.USER,
+        entity_type=ENTITY,
+        entity_id=project_id,
+        action=SETTLED,
+        after={"words": words, "how": how},
+    )

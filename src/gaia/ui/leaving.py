@@ -130,6 +130,7 @@ def _go(
                 out = ui._guard(fn, *args, **kwargs)
             if out is not None:
                 ui._run().clear()
+                ui._forget_undo()  # it would still name the decision before this one
                 st.toast(done, icon=":material/check_circle:")
                 st.rerun()
         if st.button("Cancel", key="look_no"):
