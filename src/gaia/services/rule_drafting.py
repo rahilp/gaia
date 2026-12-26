@@ -18,7 +18,7 @@ from sqlglot import exp
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
-from gaia.domain.business_rules import BusinessRule, tidy_inputs, true_elsewhere
+from gaia.domain.business_rules import BusinessRule, RuleInput, tidy_inputs, true_elsewhere
 from gaia.domain.contracts import BusinessRulesResponse
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded
@@ -28,6 +28,7 @@ from gaia.services.business_rules import propose_rule, rule_id_for
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, history
 from gaia.services.masking import Sensitivity
+from gaia.services.rule_check import NOT_SURE, check, with_flag
 
 log = logging.getLogger(__name__)
 PURPOSE = "business_rules"
@@ -188,6 +189,35 @@ def sql_for(
     return None
 
 
+def _look_again(g: Gaia, rule: BusinessRule, sure: float) -> tuple[list[str], bool]:
+    """Checks a draft before anyone is asked about it: (what a person should know, whether it can't be sure). A
+    check that names a yes or no column and never reads it is corrected where the data shows that this is meant."""
+    row: dict[str, Any] = {
+        "rule_id": rule_id_for(rule.name),
+        "name": rule.name,
+        "statement": rule.statement,
+        "rule_type": rule.rule_type,
+        "expression_sql": rule.expression_sql,
+        "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+        "origin": rule.origin,
+        "status": "proposed",
+        "confidence": sure,
+        "proposed_at": str(items.now()),
+    }
+    said = []
+    if better := with_flag(g, row):
+        rule.expression_sql, new = better
+        rule.inputs = [*rule.inputs, RuleInput(**new)]
+        row |= {
+            "expression_sql": rule.expression_sql,
+            "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+        }
+        said.append(f"The words are about {new['term']}, so the SQL compares it with the condition")
+    found = check(g, row)
+    # another rule can change or go, so what it says against this one is worked out when someone looks
+    return [*said, *found.doubts, *([found.broken] if found.broken else [])], found.any
+
+
 def _not_in_code(origin: str, text: str, rule: BusinessRule) -> str:
     """Says so when the pasted code reads other tables than the ones the rule was written for."""
     if origin != "existing_code":
@@ -302,6 +332,10 @@ def draft_rules(
         if elsewhere := _not_in_code(origin, text or "", rule):
             ev.insert(0, elsewhere)
             sure = min(sure, 0.6)
+        said, doubted = _look_again(g, rule, sure)
+        if doubted:
+            sure = min(sure, NOT_SURE)
+        ev = [*said, *ev]
         with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
             row = propose_rule(
                 g.store,

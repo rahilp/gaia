@@ -20,6 +20,12 @@ FEW = 0.05
 WORDS = {APPROVE: "Gaia recommends approving it.", REJECT: "Gaia recommends rejecting it."}
 
 
+def too_many(bad: int, seen: int, max_rate: float = MAX_RATE) -> bool:
+    """Whether so many rows break a rule that the rule is more likely wrong than they are. The one yardstick, for a
+    draft and for an approved rule: no page may say "approve it" where another says "too many to be mistakes"."""
+    return bool(seen) and bad / seen > max_rate
+
+
 @dataclass(frozen=True)
 class Advice:
     verdict: str
@@ -61,7 +67,7 @@ def recommend(
     if fix is not None and fix.edits:
         return Advice(CHANGE, str(fix.summary), dict(fix.edits))
     rate = bad / seen
-    if rate > max_rate:
+    if too_many(bad, seen, max_rate):
         return Advice(
             REJECT,
             f"{share(bad, seen)} of the rows break it. So many rows are rarely all wrong, so "

@@ -127,3 +127,12 @@ def test_evidence_has_no_statistics_in_it() -> None:
         )
     )
     assert said and "p0.1" not in said and "p99" not in said and "margin" not in said
+
+
+def test_one_yardstick_for_a_draft_and_for_an_approved_rule() -> None:
+    from gaia.services.quality.advice import too_many
+
+    for bad in (1, 50, 199, 200, 201, 900):
+        got = recommend(_row(bad, 1000))
+        assert got is not None and (got.verdict == "reject") == too_many(bad, 1000)
+    assert not too_many(0, 0)

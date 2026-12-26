@@ -28,6 +28,7 @@ from gaia.services.profiling import profile_from_rows
 from gaia.services.quality.baseline import Draft, baseline_rules, past_data, whole_of
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
+from gaia.services.quality.fix import about_some
 from gaia.services.quality.rules import (
     default_rule_slug,
     rule_id_for,
@@ -37,6 +38,8 @@ from gaia.services.quality.rules import (
     spec_from_row,
 )
 from gaia.services.quality.sense import Compared, compared_in, senseless
+from gaia.services.quality.unfounded import ONLY_TODAY, Said, known_about, total_in, unfounded
+from gaia.services.rule_check import sql_doubts
 
 log = logging.getLogger(__name__)
 
@@ -242,6 +245,9 @@ def propose(
         if r["status"] != Status.SUPERSEDED.value
     }
     names = _names(g, asset.asset_id)
+    for r in list(known.values()):  # one that waits to be corrected is the same question
+        if better := about_some(spec := spec_from_row(r)):
+            known.setdefault(signature(spec.model_copy(update={"params": better})), r)
     for r in list(known.values()):
         known.setdefault(_told(spec_from_row(r), names), r)
     tables, sens = _table_names(g, drafts), Sensitivity(g)
@@ -283,7 +289,8 @@ def propose(
         doubtful = bool(res.error) or res.fail_rate > g.cfg.quality.max_dryrun_fail_rate
         # a rule today's rows break is never "sure": a person looks at it before "approve all" can take it
         most = MAX_DOUBTED_CONFIDENCE if doubtful else MAX_BROKEN_CONFIDENCE if res.rows_failed else 1.0
-        confidence = min(d.rule.confidence, most)
+        unsaid = _unsaid(d, schema, names)
+        confidence = min(d.rule.confidence, most, MAX_DOUBTED_CONFIDENCE if unsaid else 1.0)
         col = schema.column(d.rule.column) if d.rule.column else None
         words = rule_words(
             d.rule.type,
@@ -305,7 +312,7 @@ def propose(
             close_alternative_gap=rv.close_alternative_gap,
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
-        ev = dryrun_evidence(res, g.cfg.quality.max_dryrun_fail_rate)
+        ev = [*unsaid[:2], *dryrun_evidence(res, g.cfg.quality.max_dryrun_fail_rate)]
         row: dict[str, Any] = {
             "rule_id": rid,
             "asset_id": asset.asset_id,
@@ -352,6 +359,15 @@ def propose(
             stats.proposed += 1
             written.append(row)
     return written
+
+
+def _unsaid(d: Draft, schema: TableSchema, names: dict[str, str]) -> list[str]:
+    """What the words of a rule that a model wrote name, and its own SQL doesn't look at."""
+    condition = str(d.rule.params.get("row_condition") or "")
+    if d.rule.type != "custom_sql" or d.origin in PEOPLE or not condition or not d.rule.description:
+        return []
+    called = {c.name: names.get(c.name.lower(), "") for c in schema.columns}
+    return sql_doubts(d.rule.description, condition, called)
 
 
 def _stands(cur: dict[str, Any], rule: RuleSpec) -> str | None:
@@ -507,9 +523,10 @@ def _keys(g: Gaia, asset_id: str) -> Keys:
     if not tk.installed(g):
         return out
     gone = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
-    for r in g.store.select(tk.TABLE, {"is_current": True}):
-        if r["status"] in gone or r.get("rationale"):  # the data speaks against it
-            continue
+    rows = g.store.select(tk.TABLE, {"is_current": True})
+    for r in sorted(rows, key=lambda r: r["status"] in APPROVED):  # what people approved counts over the rest
+        if r["status"] in gone or (r.get("rationale") and r["status"] not in APPROVED):
+            continue  # turned down, or the data speaks against it
         mine, cols = str(r["asset_id"]).lower(), [c.lower() for c in columns_of(r)]
         if r["kind"] == tk.PRIMARY:
             out.of[mine] = cols
@@ -591,6 +608,7 @@ def draft_table(
     stats.tables += 1
     take_back(g, asset, schema, profile, meanings, stats)
     keys, said = _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
+    stated = known_about(g, asset.asset_id, schema)
     names = [c.name for c in schema.columns]
     baseline = [
         d
@@ -611,9 +629,13 @@ def draft_table(
             if dropped := getattr(gateway, "last_dropped", 0):
                 stats.invalid += dropped
                 stats.errors.append(f"{asset.asset_id}: dropped {dropped} AI rules that were incomplete")
+            stated.sums += [total for r in resp.rules if (total := total_in(r))]
             for r in resp.rules:
                 # never the model's own id: it numbers its rules, so another run's "r2" would be another rule
                 r.id = default_rule_slug(r)
+                if some := about_some(r):
+                    r.params = some
+                    r.id = default_rule_slug(r)
                 err = _valid(r, schema, g)
                 if err:
                     stats.invalid += 1
@@ -625,6 +647,7 @@ def draft_table(
                     or points_elsewhere(r, keys)
                     or part_of_the_key(r, keys)
                     or senseless(r, asset.table, names, said)
+                    or unfounded(r, meanings, stated, keys.own, keys.links)
                 ):
                     stats.dropped += 1
                     log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
@@ -720,7 +743,11 @@ def no_longer_asked(
         newest = past_data(profile, str(rule.params.get("timestamp_column") or ""))
         if newest:
             return f"the newest value is {newest}, so this is past data that nobody adds to"
-    pointed = points_elsewhere(rule.model_copy(deep=True), keys)  # it can change the rule it is given
+    pointed = points_elsewhere(
+        there := rule.model_copy(deep=True), keys
+    )  # it can change the rule it is given
+    if there.params != rule.params:
+        pointed = f"{rule.column} points to {there.params['ref_asset']}, and this rule looks in another table"
     return part_of_the_key(rule, keys) or pointed or senseless(rule, table, (), said)
 
 
@@ -730,14 +757,35 @@ def _known(g: Gaia, asset: AssetRef) -> tuple[TableProfile | None, Keys, list[Co
     return profile, _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
 
 
+def _no_reason(
+    rule: DraftedRule, meanings: dict[str, dict[str, Any]], stated: Said, keys: Keys
+) -> str | None:
+    """Why a waiting rule of the model has no reason but today's rows, also when only one of its limits hasn't."""
+    changed = unfounded(there := rule.model_copy(deep=True), meanings, stated, keys.own, keys.links)
+    return changed or (ONLY_TODAY if there.params != rule.params else None)
+
+
 def _as_drafted(r: dict[str, Any]) -> DraftedRule:
     return DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
 
 
 def speaks_against(g: Gaia, row: dict[str, Any]) -> str | None:
     """Why a waiting rule should be rejected whatever its rows say. None when nothing speaks against it."""
-    asset = AssetRef.parse(str(row["asset_id"]))
-    return no_longer_asked(_as_drafted(row), asset.table, *_known(g, asset))
+    asset, rule = AssetRef.parse(str(row["asset_id"])), _as_drafted(row)
+    return no_longer_asked(rule, asset.table, *_known(g, asset)) or against_ai(g, row, rule)
+
+
+def against_ai(g: Gaia, row: dict[str, Any], rule: DraftedRule) -> str | None:
+    """Why a rule the model drafted has no reason but today's rows. What a person wrote needs none."""
+    if row.get("origin") != "ai":
+        return None
+    aid = str(row["asset_id"])
+    try:
+        schema = g.collector.describe(AssetRef.parse(aid))
+    except Exception as e:  # a table that is gone has its own problem
+        log.info("nothing said against %s: %s", row["rule_id"], scrub_error(e, 160))
+        return None
+    return _no_reason(rule, current_meanings(g, aid), known_about(g, aid, schema), _keys(g, aid))
 
 
 def tidy_waiting(g: Gaia) -> int:
@@ -751,7 +799,7 @@ def tidy_waiting(g: Gaia) -> int:
         asset, rule = AssetRef.parse(str(r["asset_id"])), _as_drafted(r)
         if asset.asset_id not in known:
             known[asset.asset_id] = _known(g, asset)
-        why = no_longer_asked(rule, asset.table, *known[asset.asset_id])
+        why = no_longer_asked(rule, asset.table, *known[asset.asset_id]) or against_ai(g, r, rule)
         seen, bad = int(r.get("dryrun_rows_checked") or 0), int(r.get("dryrun_rows_failed") or 0)
         if why is None and seen:
             tried = RuleResult(str(r["rule_id"]), int(r["version"]), rule, seen, bad, bad / seen)
@@ -780,12 +828,14 @@ def take_back(
     ]
     drafts: dict[str, Draft] = {}
     keys, said = _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
+    stated = known_about(g, asset.asset_id, schema)
     for r in waiting:
         rule = DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
         before = dict(rule.params)
         why = None
         if r["origin"] == "ai":
             why = follow_scale(rule, profile, meanings) or todays_extremes(rule, profile, meanings)
+            why = why or _no_reason(rule, meanings, stated, keys)
         why = why or no_longer_asked(rule, asset.table, profile, keys, said)
         if why is None and rule.params != before:
             why = "one of its bounds only repeats the smallest or largest value today"
@@ -892,6 +942,7 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
         if rule is None:
             said = _own_words(resp.question or "Say which column it is about.", words, schema)
             raise Asks(said.replace(asset_id, "this").replace("the this table", "this table"))
+        rule.params = about_some(rule) or rule.params
         err = _valid(rule, schema, g)
         if err is None:
             for r, d in zip(there, known, strict=True):

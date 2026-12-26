@@ -463,9 +463,10 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
             f"rule_{aid}",
         )
         for x in [i for i in a["incidents"] if i.get("status") not in ("resolved", "dismissed")]:
+            said = m.problem_words(x, ui._near)  # an earlier version stored its own words with it
             st.markdown(
                 f'<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>'
-                f"{e(str(x.get('summary') or ''))}</b><br>{e(str(x.get('suggested_action') or ''))}</div></div>",
+                f"{e(said.title)}</b><br>{e(said.todo)}</div></div>",
                 unsafe_allow_html=True,
             )
 

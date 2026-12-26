@@ -35,7 +35,7 @@ from gaia.services.masking import Sensitivity, column_value
 from gaia.services.platform_writes import platform_write
 from gaia.services.profiling import _lit, _q
 from gaia.services.quality import origin
-from gaia.services.quality.advice import MAX_RATE
+from gaia.services.quality.advice import too_many
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.correct_sql import (
     GUARDS,
@@ -556,9 +556,6 @@ def _unique(case: _Case) -> Found:
     ), why
 
 
-MANY_WRONG = (
-    MAX_RATE  # as before the rule was approved: with more rows than this it is the rule that is wrong
-)
 OPPOSITE = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
 
 
@@ -579,6 +576,7 @@ def _comparison(case: _Case) -> Found:
     if left is None or right is None or not n:
         return None, Unsure(_CANT["column_comparison"])
     share = n / max(case.res.rows_checked, 1)
+    wrong = too_many(n, case.res.rows_checked, case.g.cfg.quality.max_dryrun_fail_rate)
     good = part(case.res.rows_checked - n, case.res.rows_checked)
     holds = f"The rule holds in {good} of the rows, so it looks right and the rows look wrong."
     many = (
@@ -587,7 +585,7 @@ def _comparison(case: _Case) -> Found:
     )
     a, b = _as_number(left), _as_number(right)
     if a is None or b is None:
-        return None, Unsure(many if share >= MANY_WRONG else _CANT["column_comparison"])
+        return None, Unsure(many if wrong else _CANT["column_comparison"])
     q = lambda x: f"percentile_approx(CASE WHEN ok THEN {x} END, array(0.01, 0.99))"  # noqa: E731
     out = lambda x: f"SUM(CASE WHEN NOT ok AND ({x} < u.q{x}[0] OR {x} > u.q{x}[1]) THEN 1 ELSE 0 END)"  # noqa: E731
     rows = (
@@ -610,7 +608,7 @@ def _comparison(case: _Case) -> Found:
             f"{left.name} and {right.name} are equal in {_all(int(r['same']), f)}, so the rule is probably too "
             "strict: it should allow equal values."
         )
-    if share >= MANY_WRONG:
+    if wrong:
         return None, Unsure(many)
     if times := _times(case, left, right, op, f):
         return None, Unsure(f"{times} {holds}")
@@ -645,6 +643,11 @@ def _comparison(case: _Case) -> Found:
         return None, Unsure(
             f"{left.name} and {right.name} are probably swapped in these rows. {seen} {cant} Correct them where they "
             "are loaded."
+        )
+    if op in OPPOSITE and (s := int(r["swapped"] or 0)) >= 0.5 * f:
+        holds += (
+            f" In {_all(s, f)} the two could be entered the wrong way round, and that is too few to say that this is "
+            "what happened, so Gaia doesn't swap them."
         )
     first, second = (right, left) if off_b > off_a else (left, right)
     return None, Unsure(
