@@ -141,6 +141,7 @@ def test_a_person_can_look_at_the_rows_that_were_set_aside(qg):
 
     g, _ = qg
     (got,) = AppModel(g, ADMIN).rows_aside(PID, "dev")
+    assert got["seen"].rows, got["seen"].why
     assert got["table"].endswith("curated_dev.order_line_dq_quarantine") and got["of"]
     assert sorted(got["checks"].values()) == [1, 1] and got["seen"].total == 2 and len(got["seen"].rows) == 2
     assert got["seen"].masked and got["table"].split(".")[-1] in got["seen"].query
