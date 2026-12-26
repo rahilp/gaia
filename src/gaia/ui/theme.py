@@ -954,6 +954,7 @@ def review_css() -> str:
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
   @keyframes fresh-in {{ from {{ visibility: hidden; }} to {{ visibility: visible; }} }}
   [class*="st-key-fresh_"] {{ position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 1000; background: {OK_BG};
+    width: fit-content !important; max-width: calc(100vw - 32px);
     border-radius: 12px; padding: 8px 18px; box-shadow: 0 4px 16px rgba(0,0,0,.14); animation: fresh-in 0s .9s both; }}
   .fold summary {{ cursor: pointer; font-size: 12px; color: {MUTED}; width: fit-content; }}
   .rowjob {{ display: grid; grid-template-columns: 1fr 170px; gap: 16px; align-items: center; font-size: 13px; color: {MUTED}; }}

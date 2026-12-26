@@ -126,6 +126,8 @@ def _state(s: dict[str, Any]) -> tuple[str, str]:
 
 
 def _said(s: dict[str, Any]) -> str:
+    if s["off"]:
+        return "These rules aren't used"
     g = s["checks"].get("groups") or {}
     if not g:
         return "Gaia is still counting."

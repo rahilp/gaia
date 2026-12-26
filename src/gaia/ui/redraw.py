@@ -10,6 +10,7 @@ And draw a page again by itself only when nobody is in the middle of something o
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from typing import Any
 
 import streamlit as st
@@ -94,7 +95,11 @@ def when_free(key: str, new: str, wait: bool = False) -> bool:
 
 
 def listen() -> None:
-    """The browser's half of ``when_free``. Drawn with the page, because it has to notice what is typed before."""
+    """The browser's half of ``when_free``. Drawn with the page, because it has to notice what is typed before. One
+    page can watch several jobs, and one script serves them all."""
+    from streamlit.errors import DuplicateWidgetID
+
     from gaia.ui.layout import run_script
 
-    run_script("fresh", _PRESS)
+    with suppress(DuplicateWidgetID):  # this run of the page has it already
+        run_script("fresh", _PRESS)

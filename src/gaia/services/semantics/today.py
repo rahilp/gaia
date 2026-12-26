@@ -177,6 +177,8 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
     counted in."""
     v = float(value)
     part = 0 <= v <= 1 and bool(_SHARE & set(re.findall(r"[a-z]+", name.lower())))
+    if unit.startswith(f"{PERCENT} "):  # "% of sales"
+        return f"{say(value, name, sql, PERCENT)}{unit[1:]}"
     if unit in ("", PERCENT) and (
         part or (0 <= v <= 1 and sql and is_share(sql)) or (unit and is_fraction(sql))
     ):

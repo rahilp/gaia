@@ -213,7 +213,7 @@ def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> li
     """The joins needed to reach every asset in ``needed`` from ``driving``, in a valid order."""
     by_right = {str(j["right_asset"]).lower(): j for j in joins}
     want: list[dict[str, Any]] = []
-    for asset in needed:
+    for asset in sorted(needed):  # always the same: another order would be other code, that nobody approved
         cur = asset.lower()
         chain = []
         while cur != driving.lower():

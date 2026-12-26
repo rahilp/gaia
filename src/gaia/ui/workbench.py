@@ -789,6 +789,8 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         )
         if not any(x["status"] in ("approved", "published") for x in w["mappings"]):
             return
+    if job_status.state(m, "gaia-map-codegen", {"project": pid}).busy:
+        job_status.watch(m, {"gaia-map-codegen": {"project": pid}})  # its code is the next thing to look at
     sources = set(_loads(m.project(pid).get("sources_json")))
     rows, in_focus = ui._waiting_rows(m, ["mapping", "map_join", *OTHER_MAPPING], key)
     mine = [

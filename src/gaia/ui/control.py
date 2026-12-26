@@ -1392,8 +1392,12 @@ def _dev_note(m: AppModel, pls: list[dict[str, Any]]) -> str:
     said = []
     if own:
         said.append(
-            f"Dev uses {'its own schema' if len(own) == 1 else 'schemas of its own'}, {_names(own)}, so a test never "
-            "touches the tables people report from."
+            f"A test writes to {_names(own)} and never to production."
+            + (
+                " The tables you built in Mapping are there too, and a test loads them again."
+                if m.g.cfg.mapping.target_schema.lower() in {x.lower() for x in own}
+                else ""
+            )
         )
     if files:
         said.append(
@@ -2150,7 +2154,13 @@ def _live_row(m: AppModel, p: dict[str, Any], d: dict[str, Any]) -> None:
     now = _running(m, d, pid)
     if now:
         job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
-    done = _run_chip(last["state"]) + " " + e(ui._near(last["started_at"])) if last else "No runs yet"
+    done = (
+        _run_chip(last["state"]) + " " + e(ui._near(last["started_at"]))
+        if last
+        else "Not in production yet"
+        if d["runs"]
+        else "No runs yet"
+    )
     with st.container(key=f"prow_job_live_{pid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
             f'<div class="rowl"><div><b>{e(_area(p))}</b><span class="gaia-meta">'
@@ -2353,13 +2363,20 @@ STATE = {
 }
 
 
+def _asked_for(r: dict[str, Any]) -> str:
+    """The tables an action is about, and the reason that was given."""
+    p = items.loads(r.get("params_json"), {}) or {}
+    said = [", ".join(str(x) for x in p.get("datasets") or []), str(p.get("note") or "").strip()]
+    return "".join(f'<div class="gaia-meta">{e(x)}</div>' for x in said if x)
+
+
 def _actions(rows: list[dict[str, Any]]) -> None:
     st.markdown(
         html_table(
             ["What", "Who", "When", "State", "Result"],
             [
                 (
-                    e(ACTION.get(str(r["kind"]), str(r["kind"]))),
+                    e(ACTION.get(str(r["kind"]), str(r["kind"]))) + _asked_for(r),
                     e(str(r["requested_by"])),
                     e(ui._near(r["requested_at"])),
                     chip(*STATE.get(str(r["status"]), (str(r["status"]), ""))),

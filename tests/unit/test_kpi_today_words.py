@@ -46,6 +46,7 @@ def test_a_share_shows_as_a_percentage_whatever_it_is_called() -> None:
 )
 def test_a_percentage_is_never_a_hundred_times_off(sql: str, value: float, said: str) -> None:
     assert today.say(value, "Margin", sql, "%") == said
+    assert today.say(value, "Margin", sql, "% of sales") == f"{said} of sales"
 
 
 def test_copies_say_how_many_and_the_number_without_them() -> None:

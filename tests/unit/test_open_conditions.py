@@ -55,3 +55,22 @@ def test_a_drafted_filter_settles_only_the_line_it_was_asked_for() -> None:
     assert not at.exception
     assert {w for w, _ in at.session_state.settled} == {"first condition"}
     assert [x["words"] for x in at.session_state.left] == ["second condition"]
+
+
+def test_a_page_can_watch_several_jobs() -> None:
+    def page() -> None:
+        from gaia.ui import redraw
+
+        redraw.listen()
+        redraw.listen()
+
+    assert not AppTest.from_function(page, default_timeout=30).run().exception
+
+
+def test_joins_come_in_the_same_order_whatever_order_the_tables_are_in() -> None:
+    from gaia.services.mapping.sqlbuild import join_path
+
+    joins = [{"left_asset": "a.b.main", "right_asset": f"a.b.{x}"} for x in ("one", "two", "three", "four")]
+    said = [str(j["right_asset"]) for j in joins]
+    every = [join_path(joins, "a.b.main", dict.fromkeys(x)) for x in (said, said[::-1])]  # type: ignore[arg-type]
+    assert every[0] == every[1] and len(every[0]) == 4

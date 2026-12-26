@@ -19,6 +19,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.enums import Role
+from gaia.domain.evidence import canonical_time
 from gaia.services import module_setup, snapshot
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
@@ -2346,11 +2347,20 @@ def _watch_update(m: AppModel, busy: list[str]) -> None:
 
     @st.fragment(run_every=10)
     def look() -> None:
-        now = [x for x in busy if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+        now = [x for x in busy if _setup_going(m, x)]
         if now != busy and redraw.when_free("setup", "There is news on this page."):
             st.rerun(scope="app")
 
     look()
+
+
+def _setup_going(m: AppModel, module: str) -> bool:
+    """Whether its setup job runs. Where the platform doesn't say, one asked for less than half an hour ago does."""
+    last = m.last_setup_run(module) or {}
+    if last.get("state") != "started":
+        return last.get("state") in ("queued", "running")
+    at = canonical_time(last.get("at"))
+    return bool(at) and str(at) > str(canonical_time(dt.datetime.now(dt.UTC) - dt.timedelta(minutes=30)))
 
 
 def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -2364,7 +2374,7 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     todo = [r["module"] for r in rows if r["needs_update"]]
     name = {"core": "Core", **{k: v[0] for k, v in MODULES.items()}}
     versions = {str(r["installed_version"] or "") for r in rows}
-    busy = [x for x in todo if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+    busy = [x for x in todo if _setup_going(m, x)]
     if todo and not busy and not core["needs_update"] and st.session_state.pop("update_rest", False):
         for mod in todo:  # the same press asked for these too: Core had to come first
             ui._guard(m.apply_update, mod, _said=lambda _: "")
