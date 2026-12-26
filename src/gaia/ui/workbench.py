@@ -826,6 +826,7 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     _decide_pressed(m, w, joins, key)
     build.fix_key(m, pid, key)
     _open_conditions(m, pid, key)
+    _without_join(m, pid, key)
     ui._sure_banner(m, [r for r in mine if r["item_type"] == "mapping"], key, in_focus, look_first=False)
     ui._undo_strip(m, key)
     for r in sorted(
@@ -917,6 +918,73 @@ def _open_conditions(m: AppModel, pid: str, key: str) -> None:
         ):
             ui._run().clear()
             st.rerun()
+
+
+def _without_join(m: AppModel, pid: str, key: str) -> None:
+    """The source tables no join leads to. Gaia said nothing about them, and their columns just had no source."""
+    from gaia.ui.build import strip
+
+    main, alone = m.tables_without_join(pid)
+    may = m.can_run_jobs() and not m.read_only()
+    for asset in alone:
+        name = _table_name(asset)
+        bar = strip(
+            f"{key}_nojoin_{zlib.crc32(asset.encode())}",
+            f"<b>{e(name)} isn't joined to anything yet.</b> Nothing can be read from it until a join links it to "
+            f"{e(_table_name(main))}, or to a table that is joined to {e(_table_name(main))}."
+            + (" If you know which columns hold the same key, add the join." if may else ""),
+        )
+        if may:
+            with bar.popover("Add the join"):
+                _join_form(m, pid, [a for a in m.project_sources(pid) if a != asset], main, asset, key)
+
+
+def _join_form(m: AppModel, pid: str, others: list[str], main: str, asset: str, key: str) -> None:
+    k = f"{key}_nj_{zlib.crc32(asset.encode())}"
+    left = st.selectbox(
+        "Join it to",
+        others,
+        index=others.index(main) if main in others else 0,
+        format_func=ui._short,
+        key=f"{k}_to",
+    )
+    a = st.selectbox(
+        f"Key column of {_table_name(left)}", m.join_columns(left), index=None, key=f"{k}_l_{left}"
+    )
+    b = st.selectbox(f"The same key in {_table_name(asset)}", m.join_columns(asset), index=None, key=f"{k}_r")
+    st.caption("Gaia tries it on your data and shows how many rows match, before you approve it.")
+    if (
+        st.button("Measure and add", type="primary", key=f"{k}_go", disabled=not (a and b))
+        and ui._guard(m.add_join, pid, left, asset, [(a, b)]) is not None
+    ):
+        ui._recheck_due("map_join")
+        ui._run().clear()
+        st.toast(
+            "The join is added. After you approve it, press Propose mappings again to fill columns from it.",
+            icon=":material/check_circle:",
+        )
+        st.rerun()
+
+
+def add_up(m: AppModel, x: dict[str, Any], key: str) -> None:
+    """The button for Gaia's advice to add a value up in a table of its own first."""
+    from gaia.services.mapping.summed import advised
+
+    if not (said := advised(x)) or not m.can_create_mapping_project() or m.read_only():
+        return
+    if (
+        st.button(f"Draft the table that adds up {said['column']}", key=f"{key}_addup_{x['mapping_id']}")
+        and (made := ui._guard(m.add_up_first, str(x["mapping_id"]))) is not None
+    ):
+        ui._run().clear()
+        st.session_state["np_made"] = made["project_id"]
+        st.session_state["wizard_mapping"] = 1
+        st.toast(
+            f"{made['name']} is its own mapping project now. Once its table is built, choose it as a source here in "
+            f"place of {_table_name(said['table'])}.",
+            icon=":material/check_circle:",
+        )
+        st.switch_page(ui._pages()["Mapping workbench"])
 
 
 def _leaves_out(rows: list[dict[str, Any]], key: str) -> None:
@@ -1278,6 +1346,8 @@ def _target(m: AppModel, pid: str, w: dict[str, Any], key: str) -> None:
                 for x in found:
                     does = "" if len(found) > 1 else grouped.get(str(t["target_column"]).lower(), "")
                     _target_row(m, t, x, lefts[0] if lefts else "", len(found) > 1, key, does, gone)
+                    if x.get("status") in WAITING:
+                        add_up(m, x, key)
 
 
 def _grain(m: AppModel, pid: str) -> str:

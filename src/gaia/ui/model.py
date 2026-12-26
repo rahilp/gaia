@@ -986,6 +986,8 @@ WRITE_ACTIONS = frozenset(
         "revise_join",
         "fix_join",
         "add_row_filter",
+        "add_join",
+        "add_up_first",
         "draft_row_filter",
         "settle_condition",
         "save_ref_values",
@@ -1058,6 +1060,9 @@ READ_ACTIONS = frozenset(
         "failing_query",
         "pipeline_narrows",
         "rows_by_code",
+        "rows_gone",
+        "tables_without_join",
+        "join_columns",
         "rows_back",
         "open_copies",
         "running_tables",
@@ -1524,6 +1529,8 @@ class AppModel:
             two_people=lambda: self.g.cfg.review.two_people,
         )
         self.review.mapping_edit = self._mapping_edit
+        self.review.mapping_retry = functools.partial(regroup.try_again, self.g)
+        self.review.filter_edit = functools.partial(leftout.counted_again, self.g)
         self.review.rule_check = self._rule_check
         self.review.formula_check = self._formula_check
         self.review.unit_after = self._unit_after
@@ -3581,7 +3588,7 @@ class AppModel:
             then = {**row, **(edits or {})}
             what = leftout.signature(item_type, item_id, then)
             if (
-                not leftout.takes_out(item_type, then)
+                not (item_type == "map_artifact" or leftout.takes_out(item_type, then))
                 or leftout.is_agreed(what)
                 or (changing and what == leftout.signature(item_type, item_id, row))
                 or not self.review.may(self.actor, row, item_type, "approve")
@@ -3618,7 +3625,11 @@ class AppModel:
                 "item_type": t,
                 "item_id": str(r[ITEM_TYPES[t].id_col]),
                 "fills": projects[str(r["project_id"])],
-                **({"only_blanks": self._only_blanks(r)} if t == "map_filter" else {}),
+                **(
+                    {"only_blanks": self._only_blanks(r), "takes_from": self._takes_from(r)}
+                    if t == "map_filter"
+                    else {}
+                ),
             }
             for t in ("map_filter", "map_join")
             if projects and s.table_exists(ITEM_TYPES[t].table)
@@ -3638,6 +3649,20 @@ class AppModel:
             return None
         return AssetRef.parse(main).table if main else None
 
+    def _takes_from(self, row: Row) -> str | None:
+        """The main table's name, when this filter reads a joined table and leaves rows of the main one out."""
+        from gaia.services.mapping.filters import home, leaves_rows
+        from gaia.services.mapping.project import load_project
+
+        if not leaves_rows(row):
+            return None
+        try:
+            main = home(self.g, load_project(self.g, str(row["project_id"])), str(row["asset_id"]))[1]
+        except (KeyError, ValueError) as e:  # its condition still says what it keeps
+            log.info("can't tell what filter %s takes out: %s", row.get("filter_id"), scrub_error(e))
+            return None
+        return None if main.lower() == str(row["asset_id"]).lower() else AssetRef.parse(main).table
+
     def rows_by_code(self, pid: str) -> list[tuple[str, str, list[leftout.Seen]]]:
         """What the code itself leaves out of each table of this pipeline, today: rows that repeat a key. For each:
         the table, the version of the mapping's code, and the rows."""
@@ -3654,7 +3679,12 @@ class AppModel:
             if art is None:
                 continue
             seen = []
-            for part in leftout.by_code(self.g, art, keys_too=d.kind == "merge_task"):
+            try:
+                parts = leftout.by_code(self.g, art, keys_too=d.kind == "merge_task")
+            except leftout.CantShow as e:
+                out.append((str(d.target), str(art["version"]), [leftout.Seen(str(e), 0, None)]))
+                continue
+            for part in parts:
                 if d.kind == "streaming_table" and "rows not used" in part.why.lower():
                     continue  # it adds each row it reads, repeats too
                 try:
@@ -3691,6 +3721,13 @@ class AppModel:
     def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
         from gaia.services import masking_window
 
+        try:
+            total, rows = leftout.look(self.g, part)
+        except Exception as e:
+            why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
+            raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
+        if not total:
+            return leftout.Seen(part.why, 0, [], blanks=part.blanks)
         if not self.can_view_values(part.asset):
             access_log.record_denial(
                 self.g.store,
@@ -3702,13 +3739,6 @@ class AppModel:
             raise leftout.CantShow(
                 "This leaves rows out, and you may not see them. Someone who may see values has to approve it."
             )
-        try:
-            total, rows = leftout.look(self.g, part)
-        except Exception as e:
-            why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
-            raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
-        if not total:
-            return leftout.Seen(part.why, 0, [], blanks=part.blanks)
         mask = masking_window.refresh(self.g)
         sens = Sensitivity(self.g, describe=False)
         project = None
@@ -3717,9 +3747,12 @@ class AppModel:
 
             project = load_project(self.g, part.project_id)
         verdicts: dict[str, Verdict] = {}
+        joined = {x.lower(): (a, c) for x, a, c in part.beside}
         for c in rows[0]:
             if c.lower() in part.personal:
                 v = Verdict(True, ("personal",))
+            elif c.lower() in joined:
+                v = self._display_verdict(sens, *joined[c.lower()])
             elif part.asset:
                 v = self._display_verdict(sens, part.asset, c)
             elif project is not None:
@@ -3747,7 +3780,9 @@ class AppModel:
         except AccessLogUnavailable as e:
             raise leftout.CantShow(VALUES_UNLOGGED) from e
         # the columns that decide it come first: with personal data masked, the rest of the rows can look alike
-        named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])}
+        named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])} | set(
+            joined
+        )
         order = sorted(rows[0], key=lambda c: c.lower() not in named)
         rows = [{c: r.get(c) for c in order} for r in rows]
         plain = [c for c in order if c.lower() in named and not verdicts[c.lower()].sensitive]
@@ -3822,6 +3857,20 @@ class AppModel:
             return []
         now = running_spec(self.g, pid, "prod")
         return self._aside_seen(pid, now, pg.rows_back(self.g, now, load_spec(self.g, pid)))
+
+    def rows_gone(self, pid: str) -> list[leftout.Seen]:
+        """The rows in production's tables now that the newest version wouldn't make again, table by table."""
+        from gaia.services.pipelines.draft import load_spec, running_spec
+        from gaia.services.pipelines.release import deployed, for_env
+
+        if "prod" not in deployed(self.g, pid):
+            return []
+        now = running_spec(self.g, pid, "prod")
+        try:
+            parts = leftout.rows_gone(self.g, now, load_spec(self.g, pid), for_env(self.g, now, "prod"))
+            return [self._left_out(p, "pipeline", pid) for p in parts]
+        except leftout.CantShow as e:
+            return [leftout.Seen(f"Gaia can't say which rows leave production's tables. {e}", 0, None)]
 
     def _aside_seen(self, pid: str, spec: Any, tables: list[tuple[Any, leftout.Part]]) -> list[Row]:
         from gaia.services.pipelines import governance as pg
@@ -6352,6 +6401,50 @@ class AppModel:
                 "settle_condition", "engineer or admin", "Only engineers and admins can settle this."
             )
         conditions.settle(self.g, project_id, words, how, self.actor.name)
+
+    def tables_without_join(self, project_id: str) -> tuple[str, list[str]]:
+        """(the main table, the source tables no join leads to from it). Nothing can be read from those."""
+        from gaia.services.mapping.grain import branch_id
+        from gaia.services.mapping.joins import current_joins, out_of_reach
+        from gaia.services.mapping.project import load_project
+        from gaia.services.mapping.propose import main_so_far
+        from gaia.services.mapping.regroup import main_source
+        from gaia.services.mapping.union import union_branches
+
+        project = load_project(self.g, project_id)
+        rows = self.g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+        if len(project.sources) < 2 or not rows or union_branches(self.g, project):
+            return "", []  # nothing is planned yet, or each system fills the table by itself
+        branch = items.get_current(self.g.store, "map_branch", branch_id(project))
+        main = main_source(self.g, project) if branch else main_so_far(self.g, project) or project.sources[0]
+        return main, out_of_reach(list(project.sources), current_joins(self.g, project), main)
+
+    def join_columns(self, asset_id: str) -> list[str]:
+        from gaia.services.context import SchemaCache
+
+        return list(SchemaCache(self.g).columns(asset_id) or {})
+
+    def add_join(self, project_id: str, left: str, right: str, keys: list[tuple[str, str]]) -> Row:
+        """A join a person describes by its columns: measured, then proposed for review."""
+        from gaia.services.mapping.joins import add_join
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny("add_join", "engineer or admin", "Only engineers and admins can add a join.")
+        return add_join(self.g, load_project(self.g, project_id), left, right, keys, self.actor.name)
+
+    def add_up_first(self, mapping_id: str) -> dict[str, Any]:
+        """Start the table that adds this column's value up, as Gaia recommends. One that was started before is opened
+        instead of written over."""
+        from gaia.services.mapping.project import load_project
+        from gaia.services.mapping.summed import described
+
+        row = self.review.get("mapping", mapping_id)
+        name, text, asset = described(self.g, load_project(self.g, str(row["project_id"])), row)
+        there = next((p for p in self.mapping_projects() if str(p["name"]).lower() == name.lower()), None)
+        if there:
+            return {"project_id": str(there["project_id"]), "name": str(there["name"]), "run_id": None}
+        return self.create_mapping_project(name, text, [asset])
 
     def add_row_filter(self, project_id: str, asset_id: str, filter_sql: str, description: str) -> Row:
         """A row filter typed by a person: measured on the source, then proposed for review."""

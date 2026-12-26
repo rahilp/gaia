@@ -98,6 +98,14 @@ class MapStats:
     errors: list[str] = field(default_factory=list)
 
 
+def main_so_far(g: Gaia, project: Project) -> str | None:
+    """The table this project's joins started from until now: every other one is joined to it."""
+    live = [j for j in current_joins(g, project) if j["status"] in (*KEEP, *items.WAITING)]
+    right = {str(j["right_asset"]).lower() for j in live}
+    starts = {str(j["left_asset"]).lower() for j in live} - right
+    return next((a for a in project.sources if a.lower() in starts), None) if len(starts) == 1 else None
+
+
 def mapping_id(project_id: str, column: str) -> str:
     return f"{project_id}:{column.lower()}"
 
@@ -923,10 +931,17 @@ def propose_branch(
     owner = reviewer_for(g, driving)
     before = affected.plan_now(g, project) if affected.approved_over_rows(g, project) else None
     edges, unjoined = plan(g, project, driving)
+    was = main_so_far(g, project)
+    if unjoined and was and was != driving and not rows and not branch_list(g, project):
+        # a table that joins to nothing is a worse start than the one whose joins reach the others
+        kept, still = plan(g, project, was)
+        if len(still) < len(unjoined):
+            driving, edges, unjoined = was, kept, still
+            owner = reviewer_for(g, driving)
     collapse_join_keys(cands, edges, driving)
     edges = fix_edges(g, gateway, project, edges, stats)
     stats.unjoined += unjoined
-    drop_unplanned(g, project, write_joins(g, project, edges, owner, stats))
+    drop_unplanned(g, project, write_joins(g, project, edges, owner, stats), unjoined)
     joins = current_joins(g, project)
     try:
         resp = gateway.complete_json(

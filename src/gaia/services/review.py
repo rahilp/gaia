@@ -271,6 +271,10 @@ class ReviewService:
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
+        # tries a mapping whose SQL didn't run once more, and gives the new result to keep; raises when it still doesn't
+        self.mapping_retry: Callable[[Row], Row] | None = None
+        # what a row filter with a changed condition leaves out; raises when it can't run
+        self.filter_edit: Callable[[Row], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
         # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
@@ -389,6 +393,10 @@ class ReviewService:
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
+        if item_type == "map_filter" and self.filter_edit is not None:
+            sql = str(edits.get("filter_sql") or "").strip()
+            if sql and sql != str(row.get("filter_sql") or "").strip():
+                return {**edits, **self.filter_edit({**row, **edits})}
         if item_type != "mapping" or self.mapping_edit is None:
             return edits
         was = str(row.get("transform_expr") or "")
@@ -611,6 +619,8 @@ class ReviewService:
                 )
             return self.propose_formula(row, actor, self._formula_works(row, edits or {}), note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
+        if item_type == "mapping" and self.mapping_retry is not None:
+            stamp |= self.mapping_retry(merged)
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
             # agreed, the approver if they hold the owner role, else the assigned owner); D-134 amends D-100.

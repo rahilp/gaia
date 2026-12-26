@@ -1271,7 +1271,13 @@ CHECKED = {  # what a mapping's try-out found
     "tried": "What Gaia tried",
     "blank_amounts": "Blank amounts",
 }
-SAID_ELSEWHERE = {"expr", "reads", "repaired_from", "one_of_many"}  # the page says these already
+SAID_ELSEWHERE = {
+    "expr",
+    "reads",
+    "repaired_from",
+    "one_of_many",
+    "add_up_first",
+}  # the page says these already
 
 
 def _converted(v: dict[str, Any]) -> str:
@@ -2796,6 +2802,10 @@ def _item_details(
     elif d.get("validation") and _says_something(d["validation"]):
         _part("Validation")
         _validation(d["validation"])
+        if item_type == "mapping" and row["status"] in WAITING:
+            from gaia.ui.workbench import add_up
+
+            add_up(m, row, "item")
     if d.get("join") and not ro:
         _join_panel(m, item_id, row, d["join"])
     if d.get("ref") and not ro:

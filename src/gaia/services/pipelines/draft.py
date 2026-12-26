@@ -507,6 +507,7 @@ def build_spec(
     sources = [a for t in targets for a in t.project.sources] + [
         a for t in targets for bp in t.plan.branch_plans for a in bp.project.sources
     ]
+    sources = [a for a in sources if a.lower() not in {o.lower() for o in others}]  # it fills those itself
     extra["sources"] = ingest.advise(g, *_landed_in(g, catalog, sch), sources, names)
     p = g.cfg.pipelines
     spec = PipelineSpec(
@@ -587,7 +588,10 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
     extra["notes"].append(
         "SQL job: blocking rules stop the job before the write; warnings are reported only."
     )
-    sources = [a for t in targets for a in t.project.sources]
+    mine = {str(d.target).lower() for d in datasets}
+    sources = [
+        a for t in targets for a in t.project.sources if a.lower() not in mine
+    ]  # it fills those itself
     extra["sources"] = ingest.advise(
         g, *_landed_in(g, catalog, sch), sources, {d.name.lower() for d in datasets}
     )
