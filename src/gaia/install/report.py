@@ -48,7 +48,7 @@ def open_todos(ctx: Ctx) -> list[str]:
     todos += manual_todos(ctx)
     if not ctx.a.privacy.data_viewer_group:
         todos.append(
-            "Name a data viewer group (privacy.data_viewer_group) for GAIA's PHI copies, then rerun the grants."
+            "Name a data viewer group (privacy.data_viewer_group) for GAIA's copies of sensitive data, then rerun the grants."
         )
     return todos
 

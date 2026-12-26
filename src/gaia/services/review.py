@@ -64,6 +64,7 @@ TOGETHER_AT_ONCE = 25
 AUTO_APPROVABLE = {"column_meaning"}
 # SQL a person can type while approving or changing an item. Nobody drafted or test-ran it, so it gets the
 # refusals a draft gets (services/sqlsafe): one expression, nothing that reaches outside the data.
+COPIES = ":copies"  # the row filter that leaves exact copies out (mapping/copies.py)
 SQL_EDITS: dict[str, dict[str, str]] = {
     "mapping": {"transform_expr": "the expression"},
     "map_join": {"condition_sql": "the join condition"},
@@ -493,10 +494,19 @@ class ReviewService:
                 approval.override_of,
                 (*approval.exceptions, *exceptions),
             )
+        if item_type == "mapping" and not {"transform_expr", "transform_type"} & set(edits or {}):
+            from gaia.services.mapping.grain import grouping_sql
+
+            if sql := grouping_sql(self.store, row):  # what the grouping counts becomes the mapping
+                edits = {**(edits or {}), "transform_expr": sql, "transform_type": "derive"}
         if edits:
             bad = set(edits) - set(ITEM_TYPES[item_type].editable)
             if bad:
                 raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
+            if item_type == "map_filter" and str(row["filter_id"]).endswith(COPIES):
+                raise ValueError(
+                    "This has no condition to change. To leave out other rows, add a row filter of its own."
+                )
             edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
             if item_type == "map_join":
                 from gaia.services.mapping.joins import typed_edits
@@ -1347,7 +1357,11 @@ class ReviewService:
                 plain.append((row, separation.override_for("approve", roles, Role.ENGINEER, row, None, own)))
         if not plain:
             return
-        stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": "bulk approve"}
+        stamp = {
+            "reviewer": actor.name,
+            "reviewed_at": items.now(),
+            "review_note": "approved together with others",
+        }
         done = items.set_status_many(
             self.store, item_type, plain, Status.APPROVED, actor=actor.name, extra=stamp
         )
@@ -1377,7 +1391,7 @@ class ReviewService:
             return
         roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
         if self._bulk_ok(item_type, iid, row, roles, actor, res, opinions):
-            self.approve(item_type, iid, actor, note="bulk approve")
+            self.approve(item_type, iid, actor, note="approved together with others")
             res.approved.append(iid)
 
     def _bulk_ok(
@@ -1392,7 +1406,7 @@ class ReviewService:
     ) -> bool:
         """Whether this item may be approved with the others; if not, ``res.skipped`` says why."""
         if not roles & {Role.ENGINEER, Role.ADMIN}:
-            res.skipped[iid] = "bulk approve is for engineers"
+            res.skipped[iid] = "approving many at once is for engineers"
             access.record(
                 self.store,
                 actor,

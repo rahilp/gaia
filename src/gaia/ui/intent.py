@@ -187,6 +187,8 @@ def _close(*, forget: bool) -> None:
     if forget:
         st.session_state.pop("intent_goal", None)
         st.session_state.pop("_intent_gone", None)
+        for k in [str(k) for k in st.session_state if str(k).startswith("_goal_ctx_")]:
+            del st.session_state[k]  # the pages its steps opened would still say "From your goal"
 
 
 def _no_tables(m: AppModel) -> None:

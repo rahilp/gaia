@@ -6,6 +6,7 @@ looked up by name and type. A system without a ready-made connector goes to the 
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.connect import NO_SECRETS, IngestRef, SourceTable, SystemRequest
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.pipelines import code_hash
-from gaia.domain.review import Actor
+from gaia.domain.review import SELF_PROMOTION, Actor, Approval
 from gaia.services import access, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.platform_writes import platform_write
@@ -147,7 +148,52 @@ def landing_name(t: SourceTable, kind: str) -> str:
 
 
 def _label(t: SourceTable) -> str:
-    return ".".join(x for x in (t.database, t.schema_, t.table or "(every table)") if x)
+    if t.table:
+        return ".".join(x for x in (t.database, t.schema_, t.table) if x)
+    return " in ".join(x for x in ("every table", ".".join(y for y in (t.database, t.schema_) if y)) if x)
+
+
+def _first(text: str) -> str:
+    """At the start of a sentence. The source's own names keep their case."""
+    return text[:1].upper() + text[1:] if text.startswith("every table") else text
+
+
+def _schema_name(g: Gaia, lands_in: str) -> str:
+    cat, sch = lands_in.split(".", 1)
+    ref = AssetRef(catalog=cat, schema_=sch, table="t")
+    sample = g.engine.table_name(ref)
+    return sample[: -len(ref.table) - (2 if sample.endswith("`") else 0)].rstrip(".")
+
+
+# what the last look at a schema said, so one draft asks for its tables once
+_PLACES: WeakKeyDictionary[Any, dict[str, tuple[float, str]]] = WeakKeyDictionary()
+
+
+def _tables_in(g: Gaia, lands_in: str) -> list[dict[str, Any]]:
+    """What SHOW TABLES says. Empty when the schema isn't there, which ``_place_missing`` then knows."""
+    rows, missing = [], ""
+    try:
+        rows = g.engine.sql(f"SHOW TABLES IN {_schema_name(g, lands_in)}")
+    except Exception as e:
+        said = str(e).upper().replace(" ", "_")
+        if "NOT_FOUND" not in said and "NO_SUCH_" not in said:
+            raise
+        missing = "catalog" if re.search(r"NO_SUCH_CATALOG|CATALOG\S*_NOT_FOUND", said) else "schema"
+    _PLACES.setdefault(g.engine, {})[lands_in] = (time.monotonic(), missing)
+    return rows
+
+
+def _place_missing(g: Gaia, lands_in: str) -> str:
+    """What isn't there yet of where the tables land: "catalog", "schema", or nothing. Nothing too when Gaia can't
+    tell, so the setup never asks for something it only guesses."""
+    at, missing = _PLACES.setdefault(g.engine, {}).get(lands_in, (float("-inf"), ""))
+    if time.monotonic() - at < 5:
+        return missing
+    try:
+        _tables_in(g, lands_in)
+    except Exception:
+        return ""
+    return _PLACES[g.engine][lands_in][1]
 
 
 def existing(g: Gaia, lands_in: str, names: list[str]) -> set[str]:
@@ -156,16 +202,15 @@ def existing(g: Gaia, lands_in: str, names: list[str]) -> set[str]:
     refs = [AssetRef(catalog=cat, schema_=sch, table=n) for n in names]
     if len(refs) <= 5:
         return {r.table for r in refs if g.engine.table_exists(r)}
-    sample = g.engine.table_name(refs[0])
-    schema = sample[: -len(refs[0].table) - (2 if sample.endswith("`") else 0)].rstrip(".")
-    try:
-        rows = g.engine.sql(f"SHOW TABLES IN {schema}")
-    except Exception as e:
-        if "NOT_FOUND" in str(e) or "not found" in str(e).lower():
-            return set()
-        raise
-    there = {str(r.get("tableName") or "").lower() for r in rows}
+    there = {str(r.get("tableName") or "").lower() for r in _tables_in(g, lands_in)}
     return {n for n in names if n.lower() in there}
+
+
+WHOLE_KINDS = ("database", "mounted")
+# the form's hint and what it answers to an empty table are the same words
+WHOLE_SCHEMA = (
+    "To copy every table in a schema, add one row for it: fill in where the schema is, and leave Table empty."
+)
 
 
 def parse(raw: dict[str, Any]) -> SystemRequest:
@@ -200,7 +245,8 @@ def problems(g: Gaia, req: SystemRequest, c: Connector | None) -> list[str]:
     elif req.lands_in.lower() == f"{g.cfg.state.catalog}.{g.cfg.state.schema_}".lower():
         out.append("That schema holds Gaia's own tables. Choose another one.")
     if not req.tables:
-        out.append("List at least one table.")
+        whole = c is not None and c.kind in WHOLE_KINDS
+        out.append("List at least one table." + (f" {WHOLE_SCHEMA}" if whole else ""))
     if c is None:
         return out + _name_problems(g, req, "database")
     if c.kind != "mounted" and not _CONNECTION.match(req.connection):
@@ -214,7 +260,7 @@ def problems(g: Gaia, req: SystemRequest, c: Connector | None) -> list[str]:
     if not re.match(r"^\S+(\s+\S+){5,6}$", req.schedule):
         out.append("The schedule isn't one Databricks can read.")
     for t in req.tables:
-        out += [f"{_label(t)}: {p}" for p in _table_problems(req, c, t)]
+        out += [f"{_first(_label(t))}: {p}" for p in _table_problems(req, c, t)]
     return out + _name_problems(g, req, c.kind)
 
 
@@ -409,8 +455,8 @@ def _warnings(g: Gaia, req: SystemRequest, c: Connector) -> list[str]:
         full = [t for t in req.tables if not t.changed_by]
         if full:
             out.append(
-                f"{_some(full)} {'has' if len(full) == 1 else 'have'} no changed-at column, so every load reads "
-                "the whole table again. That's fine for small tables."
+                f"No changed-at column was given for {_some(full)}, so every load reads the whole table again. "
+                "That's fine for small tables."
             )
         no_key = [t for t in req.tables if t.table and not t.keys and t.keep != "add"]
         if no_key:
@@ -434,7 +480,7 @@ def _warnings(g: Gaia, req: SystemRequest, c: Connector) -> list[str]:
     whole = [t for t in req.tables if not t.table]
     if whole:
         out.append(
-            f"{_some(whole)}: every table is copied, and so is any table added later, including ones with "
+            f"{_first(_some(whole))} is copied, and so is any table added there later, including ones with "
             "personal data."
         )
     return out + list(c.notes)
@@ -443,6 +489,22 @@ def _warnings(g: Gaia, req: SystemRequest, c: Connector) -> list[str]:
 def _some(ts: list[SourceTable]) -> str:
     names = [_label(t) for t in ts]
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _what(req: SystemRequest, thing: str) -> str:
+    """What is copied: "3 tables and every table in sales.public"."""
+    n = sum(bool(t.table) for t in req.tables)
+    named = [f"{n} {thing}{'' if n == 1 else 's'}"] if n else []
+    parts = [*named, *(_label(t) for t in req.tables if not t.table)]
+    return " and ".join(x for x in (", ".join(parts[:-1]), parts[-1]) if x)
+
+
+def _jobs_run_as(g: Gaia) -> str:
+    """Who Gaia's jobs run as, for the GRANT lines, or a placeholder when Gaia can't tell."""
+    from gaia.services.governance import _job_principal
+
+    who = os.environ.get("GAIA_JOB_PRINCIPAL") or _job_principal(g)
+    return _q(who) if who and "`" not in who else "`<service principal that runs Gaia's jobs>`"
 
 
 def _q(name: str) -> str:
@@ -463,7 +525,17 @@ def _steps(g: Gaia, req: SystemRequest, c: Connector | None) -> list[dict[str, s
     def step(who: str, what: str, sql: str = "") -> None:
         out.append({"who": who, "what": what, "sql": sql})
 
-    who = "`<service principal that runs Gaia's jobs>`"
+    if missing := _place_missing(g, req.lands_in):
+        make = [f"CREATE SCHEMA IF NOT EXISTS {_q(cat)}.{_q(sch)};"]
+        if missing == "catalog":
+            make.insert(0, f"CREATE CATALOG IF NOT EXISTS {_q(cat)};")
+        step(
+            "Your Databricks admin",
+            f"Create the {'catalog and the schema' if missing == 'catalog' else 'schema'} the tables land in, "
+            f"{req.lands_in}. Gaia can't find it in Databricks yet.",
+            "\n".join(make),
+        )
+    who = _jobs_run_as(g)
     if c is None:
         step(
             "Your data team",
@@ -557,7 +629,7 @@ def _readme(req: SystemRequest, c: Connector, steps: list[dict[str, str]], warni
         [
             f"# {req.name}",
             "",
-            f"Copies {len(req.tables)} {c.thing}{'' if len(req.tables) == 1 else 's'} from {c.name} into {req.lands_in}.",
+            f"Copies {_what(req, c.thing)} from {c.name} into {req.lands_in}.",
             "",
             "## Before it can load",
             "",
@@ -713,6 +785,7 @@ def create(g: Gaia, sid: str, actor: Actor) -> str:
     row = check_create(g, sid, actor)
     c = connectors()[row["connector"]]
     files = items.loads(row["files_json"], {})
+    same = str(row.get("reviewer") or "").lower() == actor.name.lower()
     pull_request = g.cfg.pipelines.deploy_mode() != "gaia"
     if pull_request:
         key = sid.removeprefix("src:")
@@ -777,6 +850,7 @@ def create(g: Gaia, sid: str, actor: Actor) -> str:
         action="created",
         before={"created": items.loads(row.get("created_json"), None)},
         after={"created": done},
+        approval=Approval(kind="promotion", exceptions=(SELF_PROMOTION,) if same else ()),
     )
     return said
 

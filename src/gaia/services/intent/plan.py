@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -304,7 +305,7 @@ class _Planner:
                 "scope",
                 "Choose tables",
                 "needs",
-                "Mention the tables or schemas this is about with @, or pick them below.",
+                "Mention the tables or schemas this is about with @, or pick them under What it covers.",
                 "You",
                 (ENGINEER, OWNER, ADMIN, "viewer"),
             )
@@ -707,7 +708,7 @@ class _Planner:
                 "gov_find",
                 "Choose what to protect",
                 "done" if rows else "ready",
-                f"{len(rows)} changes suggested or asked for" if rows else "Gaia finds sensitive columns people can see, and you can ask for a change yourself",
+                f"{len(rows)} change{'' if len(rows) == 1 else 's'} suggested or asked for" if rows else "Gaia finds sensitive columns people can see, and you can ask for a change yourself",
                 "Engineers",
                 action=Action("Governance", "See what's exposed", {"step": "find"}),
             ),
@@ -715,7 +716,7 @@ class _Planner:
                 "gov_approve",
                 "Approve the changes",
                 "waiting" if waiting else "done" if rows else "needs",
-                f"{waiting} waiting" if waiting else "Security approves each change",
+                f"{waiting} waiting" if waiting else "Security or an admin approves each change",
                 "Security",
                 (SECURITY,),
                 Action("Governance", "Review changes", {"step": "review"}),
@@ -773,7 +774,12 @@ class _Planner:
                     action=Action(
                         "Mapping workbench",
                         "Start a mapping project",
-                        {"new_project": True, "sources": self.t, "name": title, "goal": self.goal.text},
+                        {
+                            "new_project": True,
+                            "sources": self.t,
+                            "name": short_name(title),
+                            "goal": self.goal.text,
+                        },
                     ),
                     needs=[] if self.t else ["Choose tables"],
                     uses_ai=True,
@@ -909,7 +915,9 @@ class _Planner:
                 "kpi_find",
                 "Find KPI definitions",
                 "done" if found else ("waiting" if self._running("gaia-kpi-discover") else "ready"),
-                f"{sum(self.f.kpi_candidates.values())} candidates found" if found else "Not searched yet",
+                f"{(n := sum(self.f.kpi_candidates.values()))} candidate{'' if n == 1 else 's'} found"
+                if found
+                else "Not searched yet",
                 "Engineers",
                 action=Action("KPI library", "Find KPIs", {"step": "find"}),
                 uses_ai=True,
@@ -1064,9 +1072,41 @@ def build_plan(g: Any, cat: Catalog, goal: Goal, facts: Facts | None = None) -> 
     return Plan(goal, steps, f.tables, warnings, summary_only=len(f.tables) > MAX_PLAN_ASSETS)
 
 
+_ASKS = re.compile(
+    r"^(?:(?:please|i|we|gaia|to|want|need|would like|build|make|create|draft|get|me|us|a|an|the|one|new|table|"
+    r"summary|of|with|that|has|shows|for)\s+)+",
+    re.I,
+)
+
+
+def short_name(said: str) -> str:
+    """A project's name out of a goal's sentence: "Build a table of store sales by month, ..." is "Store sales by
+    month". The person can change it on the page it opens."""
+    text = " ".join(said.split())
+    first = re.split(
+        r"[,;:.(](?:\s|$)|\s(?:so that|because|from|using|to be)\s", _ASKS.sub("", text) or text
+    )[0]
+    words = first.split()[:7]
+    while len(words) > 1 and words[-1].lower() in {
+        "and",
+        "or",
+        "of",
+        "by",
+        "the",
+        "a",
+        "for",
+        "with",
+        "per",
+        "in",
+    }:
+        words.pop()
+    name = " ".join(words) or text[:60]
+    return name[:1].upper() + name[1:]
+
+
 def can_do(step: PlanStep, roles: set[str]) -> bool:
-    """Admins may do any step but one that is security's alone: being an admin doesn't include that (D-171)."""
-    return bool(set(step.roles) & roles) or ("admin" in roles and step.roles != (SECURITY,))
+    """An admin may do every step, as on the pages the steps open: one person alone has nobody else to ask."""
+    return bool(set(step.roles) & roles) or "admin" in roles
 
 
 def objects_for_tables(cat: Catalog, tables: list[str]) -> list[ObjRef]:

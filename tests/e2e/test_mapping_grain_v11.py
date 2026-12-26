@@ -269,3 +269,69 @@ def _refs_of(g, p, column: str) -> list[str]:
     return [
         r for x in rows if x["target_column"] == column for r in json.loads(x["source_refs_json"] or "[]")
     ]
+
+
+def _found_nothing(g, project, column: str) -> dict:
+    """A waiting draft that says nothing fills the column, as Gaia left them before it drafted the count itself."""
+    from gaia.domain.enums import ActorType
+    from gaia.services import items
+
+    cur = next(
+        r
+        for r in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True})
+        if r["target_column"] == column
+    )
+    items.add_version(
+        g.store,
+        "mapping",
+        cur,
+        {
+            **{k: v for k, v in cur.items() if k not in ("version", "is_current")},
+            "transform_type": "unmapped",
+            "transform_expr": None,
+            "source_refs_json": "[]",
+            "status": "needs_owner",
+            "reviewer": None,
+            "reviewed_at": None,
+        },
+        actor="ai:test",
+        actor_type=ActorType.AI,
+        action="propose:ai",
+    )
+    return items.get_current(g.store, "mapping", cur["mapping_id"])
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_approving_or_rejecting_a_column_the_grouping_counts_keeps_the_count(gg, required) -> None:
+    from gaia.services import items
+    from gaia.services.mapping.grain import grouping_sql
+    from gaia.ui.model import AppModel
+
+    g, _ = gg
+    m = AppModel(g, ADMIN)
+    project = load_project(g, "erp2_order")
+    next(c for c in project.model.columns if c.name == "line_count").required = required
+    agg = items.get_current(g.store, "map_aggregation", aggregation_id(project))
+    if agg["status"] not in ("approved", "published"):
+        m.approve("map_aggregation", agg["aggregation_id"])
+
+    draft = _found_nothing(g, project, "line_count")
+    sql = grouping_sql(g.store, draft)
+    assert sql.startswith("COUNT(")
+    m.reject("mapping", draft["mapping_id"], "Not that")
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    assert rolled_up(g, project)["line_count"] == sql
+
+    draft = _found_nothing(g, project, "line_count")
+    m.approve("mapping", draft["mapping_id"])
+    now = items.get_current(g.store, "mapping", draft["mapping_id"])
+    assert (now["status"], now["transform_type"], now["transform_expr"]) == ("approved", "derive", sql)
+    assert grouping_sql(g.store, now) == ""
+    plan = build_plan(g, project)
+    assert not isinstance(plan, list), plan
+    assert (
+        rolled_up(g, project)["line_count"] == sql
+        and "NULL AS BIGINT) AS `line_count`" not in plan.select_sql
+    )
+    assert validate(g, plan)["checks"]["row_count"]["source_rows"] > 0

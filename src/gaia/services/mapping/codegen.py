@@ -26,7 +26,7 @@ from gaia.llm.gateway import Gateway
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
-from gaia.services.mapping import reconcile, refdata
+from gaia.services.mapping import copies, reconcile, refdata
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
 from gaia.services.mapping.joins import colref, current_joins
@@ -91,7 +91,11 @@ class Plan:
     column_checks: dict[str, dict[str, int]] = field(default_factory=dict)  # truncated / precision_lost
     reconcile: dict[str, Any] = field(default_factory=dict)  # source-side SQL (reconcile.spec)
     # each reason rows are left out: why (words), sql (those rows), asset (whose columns; None: the target's)
+    before_grouping_sql: str = ""  # the main table's rows, when several of them become one
     left_out: list[dict[str, Any]] = field(default_factory=list)
+    # exact copies in the main table, when each of them would count: whether they are left out, and the source's
+    # amounts the other way
+    copies: dict[str, Any] = field(default_factory=dict)
     branch_plans: list[Plan] = field(default_factory=list)  # a union's branches, each inlined in code_sql
 
     @property
@@ -311,7 +315,7 @@ def branch_plan(
     mine = {a.lower() for a in project.sources}
     for f in _current(g, "gaia_map_filters", project):
         owner = str(f["asset_id"]).lower()
-        if f["status"] not in APPROVED or owner not in mine:
+        if f["status"] not in APPROVED or owner not in mine or copies.is_copies(f):
             continue
         name = str(f.get("description") or f["filter_id"])
         try:
@@ -525,22 +529,32 @@ def branch_plan(
         expected = main
     target = target_object(g, project)
     checks, tz = column_checks(g, model, raw, frm, conds, maps)
-    rec = (
-        reconcile.spec(
-            model,
-            maps,
-            aliases,
-            by_alias,
-            frm,
-            conds,
-            {k: exprs[k] for k in keys},
-            order,
-            agg_exprs,
-            rows_of,
+
+    def source_side(joined: str) -> dict[str, Any]:
+        by_key = {k: exprs[k] for k in keys}
+        return reconcile.spec(
+            model, maps, aliases, by_alias, joined, conds, by_key, order, agg_exprs, rows_of
         )
-        if not union
-        else {}
-    )
+
+    rec = source_side(frm) if not union else {}
+    doubled: dict[str, Any] = {}
+    if copies.counts_twice(project, bool(agg)):
+        gone = copies.left_out(g, project, driving)
+        table = g.engine.table_name(read_from(g, project, driving))
+        doubled = {"asset": driving, "table": table, "left_out": gone}
+        if rec.get("source_sql"):
+            other = from_clause(g, project, driving, path, narrowed=narrowed, without_copies=not gone)
+            doubled["other_sql"] = source_side(other)["source_sql"]
+        if gone:
+            name = AssetRef.parse(driving).table
+            left_out.insert(
+                0,
+                {
+                    "why": f"Extra copies of rows in {name}. One of each stays",
+                    "sql": copies.extra_sql(g, driving, table),
+                    "asset": driving,
+                },
+            )
     warnings += tz
     select_sql = "\n".join(lines)
     portable = select_sql
@@ -563,6 +577,8 @@ def branch_plan(
         column_checks=checks,
         reconcile=rec,
         left_out=left_out,
+        before_grouping_sql=main if group_by else "",
+        copies=doubled,
     )
 
 
@@ -809,6 +825,8 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
     }
     if main is not None:
         checks["row_count"].update(main_rows=main, left_out_by_joins=left_out, left_out_by=plan.row_rules)
+    if plan.before_grouping_sql:  # only said beside the others: grouping makes fewer rows on purpose
+        checks["row_count"]["source_rows"] = int(g.engine.sql(plan.before_grouping_sql)[0]["n"] or 0)
     required = {c.name for c in plan.project.model.columns if c.required}
     nulls = {name: int(full.get(f"n{i}") or 0) for i, (name, _, _) in enumerate(plan.columns)}
     bad_nulls = {k: v for k, v in nulls.items() if k in required and v}
@@ -840,6 +858,8 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
             checks["reconciliation"] = reconcile.check(g, plan.reconcile, view, rejected)
         except Exception as e:  # a reconciliation query that can't run is a failed check, not a crash
             checks["reconciliation"] = {"ok": False, "error": scrub_error(str(e).splitlines()[0], 300)}
+    if found := [c for p in plan.branch_plans or [plan] if (c := _copies_in(g, p))]:
+        checks["copies"] = {"ok": True, "tables": found}
     report["column_null_rates"] = {k: round(v / rows, 4) if rows else 0.0 for k, v in nulls.items()}
     report["left_out"] = [{**p, "rows": _count_out(g, p)} for p in plan.left_out]
     # target quality rules, when the Quality module is installed and the target already has approved rules
@@ -875,6 +895,30 @@ def validate(g: Gaia, plan: Plan) -> dict[str, Any]:
         g.engine.sql(f"DROP VIEW IF EXISTS {view}")
     report["status"] = "passed" if all(c.get("ok") for c in checks.values()) else "failed"
     return report
+
+
+def _copies_in(g: Gaia, plan: Plan) -> dict[str, Any]:
+    """The main table's exact copies, and each total with them and without them. Both sides of the comparison read
+    the same rows, so without this nothing says that a total holds rows twice."""
+    if not plan.copies:
+        return {}
+    total, extra = copies.count(g, plan.driving, plan.copies["table"])
+    if not extra:
+        return {}
+    gone = bool(plan.copies["left_out"])
+    out = {"asset": plan.driving, "rows": total, "copies": extra, "left_out": gone, "amounts": []}
+    if plan.copies.get("other_sql"):
+        names = plan.reconcile["amounts"]
+        now, other = (
+            [sum(float(r.get(f"a{i}") or 0) for r in g.engine.sql(sql)) for i in range(len(names))]
+            for sql in (plan.reconcile["source_sql"], plan.copies["other_sql"])
+        )
+        with_them, without = (other, now) if gone else (now, other)
+        out["amounts"] = [
+            {"column": c, "with_copies": round(a, 2), "without_copies": round(b, 2)}
+            for c, a, b in zip(names, with_them, without, strict=True)
+        ]
+    return out
 
 
 def _count_out(g: Gaia, part: dict[str, Any]) -> int | None:
@@ -972,6 +1016,14 @@ def generate_project(
     plan = build_plan(g, project)
     if isinstance(plan, list):
         stats.waiting[project.name] = plan
+        return None
+    asked = [copies.ask(g, p.project, p.driving) for p in plan.branch_plans or [plan] if p.copies]
+    if waits := [r for r in asked if r is not None]:
+        stats.waiting[project.name] = [
+            f"{AssetRef.parse(str(r['asset_id'])).table} holds {int(r['rows_removed']):,} exact copies of rows. "
+            "Under Review mappings, say whether they count"
+            for r in waits
+        ]
         return None
     mode = write_mode(g, project.model)
     h = inputs_hash(plan, mode)

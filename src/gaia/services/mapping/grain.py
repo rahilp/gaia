@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sqlglot import exp
 
+from gaia.adapters.base import StateStore
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
@@ -443,7 +444,7 @@ def propose_grain(
     )
     table = AssetRef.parse(driving).table
     ev = [
-        f"{table} is unique on " + (" + ".join(drv_keys) if drv_keys else "no column set GAIA tried"),
+        f"{table} is unique on " + (" + ".join(drv_keys) if drv_keys else "no set of columns Gaia tried"),
         *(
             [f"{rows:,} {table} rows for {distinct:,} target keys ({' + '.join(keys)})"]
             if keys
@@ -571,6 +572,29 @@ def approved_aggregation(g: Gaia, project: Project) -> dict[str, Any] | None:
     return row if row and row["status"] in APPROVED else None
 
 
+def grouping_sql(store: StateStore, mapping: Mapping[str, Any]) -> str:
+    """The SQL that grouping the rows fills a column with whose mapping found nothing, or "". Approving such a
+    mapping saves this SQL, so the column can't be lost."""
+    if mapping.get("transform_type") != "unmapped" or mapping.get("status") not in items.WAITING:
+        return ""
+    if not store.table_exists("gaia_map_aggregations"):
+        return ""
+    # ``aggregation_id``, from the mapping's row alone
+    aid = f"{mapping.get('branch_id') or str(mapping.get('project_id')) + ':main'}:aggregate"
+    agg = items.get_current(store, "map_aggregation", aid)
+    if agg is None or agg["status"] not in (*items.WAITING, *APPROVED):
+        return ""
+    column = str(mapping.get("target_column") or "").lower()
+    return next(
+        (
+            str(a["expr"])
+            for a in items.loads(agg["aggregates_json"], []) or []
+            if str(a["target_column"]).lower() == column
+        ),
+        "",
+    )
+
+
 def rolled_up(g: Gaia, project: Project, agg: dict[str, Any] | None = None) -> dict[str, str]:
     """Target column (lower case) -> how the approved roll-up works it out. The roll-up holds a copy of each
     mapping's SQL, so what a person decided about a mapping afterwards counts: their new SQL takes the place of
@@ -589,8 +613,12 @@ def rolled_up(g: Gaia, project: Project, agg: dict[str, Any] | None = None) -> d
         versions = history.get(name, [])
         now = next((m for m in versions if m["is_current"]), None)
         if now is not None and _after(now, agg):
-            if now["status"] == Status.REJECTED.value or (
-                now["status"] in APPROVED and now["transform_type"] == "unmapped"
+            nothing = now["transform_type"] == "unmapped"
+            # rejecting a draft that says "nothing fills it" isn't a word against what the roll-up counts
+            if (
+                nothing
+                if now["status"] in APPROVED
+                else now["status"] == Status.REJECTED.value and not nothing
             ):
                 continue
             new = str(now.get("transform_expr") or "")

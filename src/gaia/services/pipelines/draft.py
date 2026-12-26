@@ -26,6 +26,7 @@ from gaia.domain.pipelines import (
 )
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping import copies
 from gaia.services.mapping.codegen import Plan, artifact_id, behind, build_plan, inputs_hash
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
@@ -127,6 +128,12 @@ def shape_for(g: Gaia, t: Target) -> Shape | list[str]:
     if t.mode == "append":
         if corrected_use.used(g, corrected_use.PROJECT, t.project.project_id):
             return [f"{t.project.name}: {corrected_use.ONLY_NEW}"]
+        if copies.left_out(g, t.project, t.plan.driving):
+            table = AssetRef.parse(t.plan.driving).table
+            return [
+                f"{t.project.name}: it only adds new rows, so it can't tell which rows of {table} are copies of "
+                "older ones. Let it load with merge, or take back the choice to leave exact copies out"
+            ]
         if union:
             return [f"{t.project.name}: an append load into a union target isn't drafted; load it with merge"]
         names = {n.lower() for n, _, _ in t.plan.columns}
