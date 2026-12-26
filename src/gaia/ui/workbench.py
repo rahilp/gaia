@@ -694,8 +694,10 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         for r in rows
         if r.get("project_id") == pid or (r["item_type"] == "ref_table" and r.get("source_asset") in sources)
     ]
-    if m.can_create_mapping_project() and any(
-        missing_part(r) for r in mine if r["item_type"] == "map_branch"
+    if (
+        any(missing_part(r) for r in mine if r["item_type"] == "map_branch")
+        and m.can_create_mapping_project()
+        and not m.read_only()
     ):
         card = m.key_card(pid)  # ``fix_key`` asks it, right below
         mine = [r for r in mine if (r["item_type"], r["item_id"]) != ("map_branch", card)]
