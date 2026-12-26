@@ -1077,7 +1077,10 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     n = (checks.get("row_count") or {}).get("target_rows")
     lines(
         [
-            ("Creates", mono(ui._short(art["target_object"]))),
+            (
+                "Replaces" if m.built_before(str(art["project_id"])) else "Creates",
+                mono(ui._short(art["target_object"])),
+            ),
             ("Rows", f"About {int(n):,}" if n is not None else ""),
             ("Runs as", e(_runs_as(m))),
             ("Status", "" if waiting else status_chip(status)),
@@ -1086,7 +1089,23 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     )
     if art.get("publish_error"):
         st.error(ui._err(str(art["publish_error"]))[:600])
-    if not waiting:
+    if m.build_stopped(art):
+        text(
+            "The table isn't built yet, and nothing is building it now. "
+            + (
+                "The message above says what went wrong. Try again once that is solved."
+                if art.get("publish_error")
+                else "The run that builds it stopped too early or didn't start."
+            )
+        )
+        if (
+            m.can_run_jobs()
+            and st.button("Build it again", key=f"build_again_{aid}", type="primary", width="stretch")
+            and ui._guard(m.start_job, PUBLISH_JOB, again=True) is not None
+        ):
+            ui._run().clear()
+            ui._done("Gaia builds the table in a few minutes.")
+    elif not waiting:
         meta(
             f"Built {e(ui._near(art.get('published_at')))}. New code comes back here to approve."
             if status == "published"

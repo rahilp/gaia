@@ -315,4 +315,5 @@ def test_a_score_the_model_quotes_is_left_out() -> None:
 
     line = "model: load_id counts the loads (score 0.7433), one per row."
     assert said(line) == "load_id counts the loads, one per row."
+    assert said("It is the best match with a score of 1.0.") == "It is the best match."
     assert said("Rank (score: 0.9) fits (score of a game).") == "Rank fits (score of a game)."

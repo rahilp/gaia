@@ -1035,6 +1035,8 @@ READ_ACTIONS = frozenset(
         "can_fix",
         "try_change",
         "code_behind",
+        "build_stopped",
+        "built_before",
         "two_to_release",
         "can_propose_access",
         "column_types",
@@ -3120,6 +3122,16 @@ class AppModel:
                 self.start_job("gaia-pipe-draft", again=True)
         except Exception as e:  # the decision stands, and the release says what is missing
             log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
+
+    def build_stopped(self, art: Row) -> bool:
+        """Approved code whose table isn't built while no run is building it: the run was cut off or never started.
+        The page said "being built" for good. The first minutes don't count, since a run takes a moment to start."""
+        if art["status"] != "approved":
+            return False
+        at = canonical_time(art.get("reviewed_at"))
+        if at and datetime.now(UTC) - datetime.fromisoformat(at) < timedelta(minutes=3):
+            return False
+        return not self.job_state(PUBLISH_JOB).busy
 
     def code_behind(self, project: str) -> bool:
         """Whether this project's mappings were decided differently after its code was written (D-263)."""
@@ -6200,6 +6212,10 @@ class AppModel:
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
 
+    def built_before(self, project: str) -> bool:
+        """The table is there already, so new code replaces it."""
+        return self._built_before(project)
+
     def _built_before(self, project: str) -> bool:
         """An earlier version of the project's code made its table, whatever the newest version waits for."""
         rows = self.g.store.select("gaia_map_artifacts", {"project_id": project, "is_current": False})
@@ -6404,11 +6420,21 @@ class AppModel:
             )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             old = bool(project) and self.code_behind(str(project))
-            built = f"{art['published']} built" + (
-                f", {art['approved']} being built" if art["approved"] else ""
+            stopped = bool(art["approved"]) and any(
+                self.build_stopped(r)
+                for r in s.select(
+                    "gaia_map_artifacts",
+                    {
+                        "is_current": True,
+                        "status": "approved",
+                        **({"project_id": project} if project else {}),
+                    },
+                )
             )
+            going = "not built yet" if stopped else "being built"
+            built = f"{art['published']} built" + (f", {art['approved']} {going}" if art["approved"] else "")
             if project and not art["published"] and self._built_before(project):
-                built = "Built. New code " + ("is being built" if art["approved"] else "waits")
+                built = "Built. New code " + (f"is {going}" if art["approved"] else "waits")
             return [
                 Step(
                     "project",

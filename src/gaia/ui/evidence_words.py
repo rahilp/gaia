@@ -91,7 +91,7 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
 
 
 SCORE = re.compile(
-    r" ?\((?:\w+ )?score:? [\d.]+\)"
+    r" ?\((?:\w+ )?score:? [\d.]+\)| with a score of [\d.]*\d"
 )  # the model quotes Gaia's own ranking, which says nothing to a person
 
 

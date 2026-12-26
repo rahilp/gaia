@@ -875,7 +875,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 elif res is not None:
                     _none_fail(m)
                     refresh()
-    for r in rows:
+    for r in [*todo, *(x for x in rows if x not in todo)]:  # the ones to decide come first
         xid = str(r["expectation_id"])
         with st.container(key=f"prow_exp_{xid}"):
             a, b, c = st.columns([1.2, 1.1, 1.05], gap="small", vertical_alignment="center")
@@ -1456,6 +1456,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
                 "Expected cost",
                 f"About ${float(est):,.0f} a month"
                 if est is not None
+                else "Gaia can't tell from the run in dev"
+                if d["deployed"].get("dev")
                 else "Not known until it has run in dev",
             ),
         ]

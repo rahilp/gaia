@@ -99,7 +99,7 @@ def test_business_key_change_is_breaking_and_needs_two_approvals(ch) -> None:
     art = _art(g)
     assert art["change_class"] == "breaking" and art["status"] == "needs_owner"
     assert items.loads(art["approvals_needed_json"], []) == ["owner", "engineer"]
-    assert any("business key" in r for r in items.loads(art["change_reasons_json"], []))
+    assert any("identify a row change" in r for r in items.loads(art["change_reasons_json"], []))
     assert any("two approvals" in e for e in items.loads(art["evidence_json"], []))
     with pytest.raises(PermissionDenied, match="business owner"):
         rs.approve("pipeline_artifact", f"{PID}:code", ENGINEER)
