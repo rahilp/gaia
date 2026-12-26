@@ -1127,7 +1127,7 @@ class ReviewService:
                 and (outside or hist[v].get("proposed_by") == by)
             ):
                 v -= 1
-        if item_type == "match_set":  # the table goes on with the rules it had
+        if item_type in ("match_set", "business_rule"):  # what uses it goes on with the rules it had
             while v in hist and hist[v]["status"] in (*items.WAITING, Status.REJECTED.value):
                 v -= 1
         base = hist.get(v)
@@ -1151,6 +1151,11 @@ class ReviewService:
             note = f"back for review: {actor.name} rejected the change made on top of it"
         elif item_type == "match_set" and base["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
             note = "kept the approved rules: the change was rejected"
+        elif item_type == "business_rule" and base["status"] in (
+            Status.APPROVED.value,
+            Status.PUBLISHED.value,
+        ):
+            note = "kept the approved rule: the change was rejected"
         else:
             return None
         restore = dict(base)

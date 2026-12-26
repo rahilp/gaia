@@ -203,7 +203,9 @@ CSS = f"""
   .stButton button[data-testid="stBaseButton-primary"]:disabled {{ background: {SURFACE} !important;
     color: #76738A !important; }}
   .stButton button[data-testid="stBaseButton-secondary"], .stDownloadButton button,
-  [data-testid="stPopoverButton"] {{ background: #FFFFFF; }}
+  [data-testid="stPopoverButton"]:not([kind="primary"]) {{ background: #FFFFFF; }}
+  [data-testid="stPopoverButton"][kind="primary"] {{ background: {GRADIENT} !important; border: none !important;
+    color: #fff !important; font-weight: 600; }}
   .stButton button:focus-visible, .stDownloadButton button:focus-visible, .stFormSubmitButton button:focus-visible,
   [data-testid="stPopoverButton"]:focus-visible, a:focus-visible {{ outline: 3px solid {FOCUS} !important;
     outline-offset: 2px; box-shadow: none !important; }}

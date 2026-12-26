@@ -1631,6 +1631,10 @@ class AppModel:
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
             "asks": dict(Counter(str(r["item_type"]) for r in asks)),
+            # a question about something else than a column is on the item's own page
+            "ask_first": None
+            if not asks or any(r["item_type"] == "column_meaning" for r in asks)
+            else (str(asks[0]["item_type"]), str(asks[0]["item_id"])),
             "ask_ids": [str(r["item_id"]) for r in asks if r["item_type"] == "column_meaning"],
             "asks_whose": _whose(asks, own, me),
             "others_whose": _whose([r for r in mine if r not in asks], own, me),
@@ -1844,6 +1848,7 @@ class AppModel:
                 "Answer",
                 mine=True,
                 kind=next(iter(mine["asks"])),
+                item=mine["ask_first"],
             )
         if plain := Counter(mine["by_type"]) - Counter(mine["asks"]):
             add(1, "Review " + _kinds(plain), mine["others_whose"], "Review queue", "Review", mine=True,
@@ -1877,6 +1882,9 @@ class AppModel:
             if n:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data. Each one says what other people will see.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
+        if n := self.item_counts("business_rule")["waiting"] - mine["by_type"].get("business_rule", 0):
+            add(2, "Review " + _n(n, "business rule"), "Approve its words first, then its SQL.", "Business rules",
+                "Review", module=None)  # fmt: skip
         if states.get("quality", "off") != "off":
             self._corrected_to_do(add)
         if states.get("mapping", "off") != "off":
@@ -1937,6 +1945,7 @@ class AppModel:
                     2,
                     title,
                     ("Read it, then approve or reject it." if total == 1 else "Read and approve each one.")
+                    + (f" Gaia has {_n(n, 'question')} about them." if n else "")
                     if sure <= 0
                     else "Gaia is sure about it."
                     if total == 1

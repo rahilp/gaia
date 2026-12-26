@@ -115,7 +115,7 @@ def test_a_decision_on_the_items_page_can_be_undone_and_never_hits_the_next_one(
     at.button(key=key).click().run()
     assert not at.exception, at.exception
     assert items.get_current(g.store, "column_meaning", iid)["status"] in ("approved", "published")
-    assert any(t.value.startswith("Approved") and ".." not in t.value for t in at.toast)
+    assert any("Approved" in x.value and ".." not in x.value for x in at.markdown) and not at.toast
     assert key not in [b.key for b in at.button]  # the next draft has a button of its own
     next(b for b in at.button if b.label == "Undo").click().run()
     assert not at.exception, at.exception

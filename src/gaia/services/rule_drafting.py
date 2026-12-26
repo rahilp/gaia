@@ -7,6 +7,7 @@ the logic repeated in query history, and proposes rules. People approve every on
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -173,6 +174,20 @@ def sql_for(
     return None
 
 
+def _not_in_code(origin: str, text: str, rule: BusinessRule) -> str:
+    """Says so when the pasted code reads other tables than the ones the rule was written for."""
+    if origin != "existing_code":
+        return ""
+    words = {w.lower() for w in re.findall(r"\w+", text)}
+    tables = sorted({i.column.split(".")[2] for i in rule.inputs if i.column and i.column.count(".") >= 3})
+    missing = [t for t in tables if t.lower() not in words]
+    return (
+        f"The code doesn't mention {' or '.join(missing)}. Check that this is the table the rule is about."
+        if missing
+        else ""
+    )
+
+
 def draft_rules(
     g: Gaia,
     *,
@@ -267,13 +282,17 @@ def draft_rules(
         if fixed := _never_true(g, rule):
             rule.expression_sql, why = fixed
             ev += why
+        sure = d.confidence
+        if elsewhere := _not_in_code(origin, text or "", rule):
+            ev.insert(0, elsewhere)
+            sure = min(sure, 0.6)
         with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
             row = propose_rule(
                 g.store,
                 rule,
                 actor=f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
                 actor_type=ActorType.AI,
-                confidence=d.confidence,
+                confidence=sure,
                 evidence=ev,
                 rationale=d.rationale,
                 assigned_to=reviewer_for(g, asset) if asset else None,

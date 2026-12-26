@@ -145,6 +145,8 @@ _TERMS: list[tuple[re.Pattern[str], Any]] = [
             ),
         ),
         (r"\bnull_pct(?: of|:| is)? ([\d.]*\d)%?", _blank),
+        (r"\b([\d.]*\d)% nulls?\b", lambda m: f"{float(m[1]):.3g}% blank" if float(m[1]) else "no blanks"),
+        (r"^aliased as\b", "Called"),
         (r"\bno nulls?(?: values)?\b", "no blanks"),
         (r"\bnon[- ]null\b", "filled in"),
         (r"\bnulls\b", "blank"),

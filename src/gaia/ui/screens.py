@@ -1019,6 +1019,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 if _try(m.approve_models if yes == "models" else m.acknowledge_sensitive_copies):
                     _reload()
                 return
+            if one := t["ctx"].get("item"):
+                _open_item(*one)
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
                 kind = t["ctx"].get("kind")  # and on their own kind, not on the first one there is
@@ -2157,10 +2159,20 @@ def _provenance(p: dict[str, Any]) -> None:
         st.caption(f"Derived from {p['derived_from']}")
 
 
+def _item_address() -> dict[str, str]:
+    at = st.session_state.get("item")
+    return {"type": str(at[0]), "id": str(at[1])} if at else {}
+
+
 def review_item() -> None:
+    from gaia.ui import address
+
     m = _model()
     ro = m.read_only()
+    if (said := address.opened(_URLS["Review item"], _item_address)) and said.get("type") in ITEM_TYPES:
+        st.session_state["item"] = (said["type"], said.get("id", ""))  # a reload, a bookmark or Back
     current = st.session_state.get("item")
+    address.update()
     if not current:
         _header(
             "Review item",
@@ -4591,9 +4603,8 @@ def _undo_strip(m: AppModel, key: str) -> None:
     last = st.session_state.get(f"{key}_undo")
     if not last:
         return
-    if not last.get("told"):  # the strip may be out of sight, or on a page that opens in a moment
+    if not last.get("told"):  # said here only: the strip stays in sight, and a toast would cover the filters
         last["told"] = True
-        st.toast(last["text"], icon=":material/check_circle:")
         _hold()
         st.session_state["_held"] = True
     decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE | TAKEN_BACK]
@@ -4999,7 +5010,9 @@ def _review_list(
     if kpis := [r for r in rows[start : start + page_size] if r["item_type"] == "kpi"]:
         from gaia.ui.build import kpi_day
 
-        day = kpi_day(m, kpis, f"wait_{key}")
+        day = kpi_day(
+            m, kpis, f"wait_{key}", say=key.startswith("queue")
+        )  # the library says it for its own list
     for r in rows[start : start + page_size]:
         t, iid = r["item_type"], r["item_id"]
         # already being approved with the others
@@ -5590,7 +5603,7 @@ def _row_filter_form(m: AppModel, pid: str) -> None:
 
 
 def mapping_workbench() -> None:
-    from gaia.ui import build, job_status
+    from gaia.ui import address, build, job_status
 
     m = _model()
     head = _header(
@@ -5612,6 +5625,11 @@ def mapping_workbench() -> None:
             ss["np_goal"] = str(goal.get("goal") or "")
             ss["np_open"] = True
             ss["wizard_mapping"] = 0
+    said = address.opened(
+        _URLS["Mapping workbench"], lambda: {"project": str(ss.get("map_project") or "")} if projects else {}
+    )
+    if said and said.get("project") in names_by_id and not goal["_fresh"]:
+        ss["map_project"] = said["project"]  # a reload, a bookmark or Back
     pid: str | None = None
     if (made := ss.pop("np_made", None)) in names_by_id:
         ss["map_project"] = made
@@ -5645,6 +5663,10 @@ def mapping_workbench() -> None:
             )
             _crumb(names[pid])
         ss["map_last"] = pid
+        if ss.get("_undo_of") not in (None, pid):
+            _forget_undo()  # its Undo would take back what was decided for another table
+        ss["_undo_of"] = pid
+    address.update()
     if ss.pop("np_not_deployed", False):
         st.warning(
             "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "

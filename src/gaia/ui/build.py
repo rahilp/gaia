@@ -1561,13 +1561,14 @@ KPI_STATUS = {
 }
 
 
-def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, str]]:
+def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True) -> dict[str, dict[str, str]]:
     """KPI -> its number today and what exact copies do to it. Worked out beside the page, which is drawn meanwhile."""
     from gaia.ui.model import KPI_DAY
 
     if not rows or m.read_only():
         return {}
     of = sorted((str(k["kpi_id"]), str(k["expression_sql"])) for k in rows)
+    kept: dict[tuple[str, str], dict[str, str]] = st.session_state.setdefault("_kpi_numbers", {})
     work = f"kpi_day_{key}_{hashlib.md5(repr(of).encode(), usedforsecurity=False).hexdigest()[:10]}"
     w = desk.get(m, work)
     if w is None or (w.ended and time.time() - w.started > KPI_DAY):
@@ -1575,8 +1576,14 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str) -> dict[str, dict
         desk.start(m, work, "Gaia is working out today's numbers…", lambda _: m.kpis_today(asked), quiet=True)
         w = desk.get(m, work)
     if w is not None and w.going:
-        desk.show(m, work)
-    return dict(w.result or {}) if w is not None and w.error is None else {}
+        if say:
+            desk.show(m, work)
+        return {
+            k: v for (k, sql), v in kept.items() if (k, sql) in of
+        }  # the numbers it has go on standing there
+    got = dict(w.result or {}) if w is not None and w.error is None else {}
+    kept.update({(k, sql): got[k] for k, sql in of if k in got})
+    return got
 
 
 def kpi_numbers_said(got: dict[str, str] | None) -> None:
