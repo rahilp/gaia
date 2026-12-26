@@ -2781,6 +2781,7 @@ class AppModel:
     def owner_note(self, rule_id: str) -> str:
         """The message for whoever can fix the data, with some of the failing rows in it."""
         from gaia.services.quality import origin
+        from gaia.services.quality.failing import WHOLE
         from gaia.ui.rule_rows import head
 
         c = self.dq_corrections([rule_id]).get(rule_id) or {}
@@ -2798,6 +2799,8 @@ class AppModel:
         find = self.failing_query(rule_id) if gone else ""
         names = last.get("names")
         rows = [{head(k, names): v for k, v in r.items()} for r in rows]
+        if (self.review.get("dq_rule", rule_id)).get("rule_type") in WHOLE:
+            return str(c["note"])
         return origin.with_rows(
             str(c["note"]),
             rows,
@@ -5215,7 +5218,9 @@ class AppModel:
                     said,
                     values,
                     table=f"{tables[aid]} ({aid})" if tables.get(aid) else aid,
-                    late=problem_words.late(tables.get(aid) or aid, results.get(rid), problem_words.a_day)
+                    late=problem_words.late(
+                        tables.get(aid) or aid.rsplit(".", 1)[-1], results.get(rid), problem_words.a_day
+                    )
                     if rule.get("rule_type") == "freshness"
                     else "",
                     expected=problem_words.expected(rule) if rule.get("rule_type") == "freshness" else "",

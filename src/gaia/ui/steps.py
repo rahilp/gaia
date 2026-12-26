@@ -972,8 +972,8 @@ def _all_late(m: AppModel, late: dict[str, tuple[dict[str, Any], Any]], names: d
         )
         rows = [
             (
-                f"<b>{e(names.get(str(inc['asset_id'])) or ui._short(str(inc['asset_id'])))}</b><br>"
-                f"{mono(ui._short(str(inc['asset_id'])))}",
+                (f"<b>{e(names[a])}</b><br>" if names.get(a := str(inc["asset_id"])) else "")
+                + mono(ui._short(a)),
                 e(ui._near(t)) if t else "No date found",
                 e(dict(said[i].measured).get("New data is expected", "")),
                 e(m.owner_name(str(inc["asset_id"])) or "Nobody is set"),
@@ -1344,17 +1344,20 @@ def _one_failing(
             "Open the rule to change it, or retire it."
         )
         return
-    if above:
-        meta("This is an open problem. It stands at the top of this page.")
+    says = ["This is an open problem. It stands at the top of this page."] if above else []
     if late:
-        text(f"{e(problem_words.late(name or ui._short(r['asset_id']), r, ui._near))}.")
+        says.append(f"{problem_words.late(name or ui._short(r['asset_id']), r, ui._near)}.")
     if counted and fixed is not None and fixed < int(r["rows_failed"] or 0):
-        meta(
+        says.append(
             f"{int(r['rows_failed']):,} rows fail in the table as it was loaded. Approved corrections put "
             f"{int(r['rows_failed']) - fixed:,} of them right in the corrected copy."
         )
     if c and (not copy or c["waiting"] or c["in_use"]):
-        _correction(m, rid, what, c if counted else {**c, "why_not": "", "origin": "", "facts": []})
+        _correction(m, rid, what, c if counted else {**c, "why_not": "", "origin": "", "facts": []}, says)
+    elif says:
+        with st.container(key=f"panel_fixdata_{rid}"):
+            for x in says:
+                text(e(x))
     for f in fixes:
         _suggested(m, f)
 
@@ -1445,9 +1448,11 @@ def corrected_home(m: AppModel, asset: str, key: str) -> bool:
     return False
 
 
-def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any]) -> None:
+def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: Sequence[str] = ()) -> None:
     """Under a failing rule: the drafted correction or why there is none, and where the problem started."""
     with st.container(key=f"panel_fixdata_{rule_id}"):
+        for x in says:
+            text(e(x))
         for w in c["waiting"]:
             cid = str(w["correction_id"])
             text(f"<b>Correction:</b> {e(str(w['summary']))}")

@@ -8,6 +8,7 @@ from typing import Any
 
 from test_corrections import _app, _item_screen, _words, approve, drafts, rule, world  # noqa: F401
 
+from gaia.domain.assets import AssetRef, ColumnEdge, Lineage
 from gaia.jobs.quality import job_run
 from gaia.services import items
 from gaia.services.quality import correct
@@ -46,13 +47,15 @@ def test_swapped_dates_are_put_right_once_someone_approves_it(world, monkeypatch
     done = approve(m, rid)
     home = correct.corrected_row(m.g, t)
     assert done and home
-    rows = m.g.engine.sql(f"SELECT * FROM {home['target_object']} WHERE ORD_NO < 10 ORDER BY ORD_NO")
+    rows = m.g.engine.sql(
+        f"SELECT * FROM {m.g.engine.table_name(AssetRef.parse(str(home['target_object'])))} WHERE ORD_NO < 10 ORDER BY ORD_NO"
+    )
     assert all(r["DT2"] > r["DT1"] for r in rows[:9]) and rows[9]["DT2"] < rows[9]["DT1"]
     kept = dict(rows[0]["_gaia_original"])
     assert kept == {"DT1": str(rows[0]["DT2"]), "DT2": str(rows[0]["DT1"])}
     assert not rows[9]["_gaia_original"]
     raw = m.g.engine.sql(
-        f"SELECT COUNT(*) AS n FROM {m.g.engine.table_name(correct.AssetRef.parse(t))} WHERE DT2 < DT1"
+        f"SELECT COUNT(*) AS n FROM {m.g.engine.table_name(AssetRef.parse(t))} WHERE DT2 < DT1"
     )
     assert raw[0]["n"] == 10
 
@@ -161,7 +164,6 @@ def test_filling_blanks_offers_only_columns_that_can_fill(world) -> None:  # noq
 def test_where_it_started_is_never_not_there_unless_every_column_was_looked_at(world, monkeypatch) -> None:  # noqa: F811
     from types import SimpleNamespace
 
-    from gaia.domain.assets import AssetRef, ColumnEdge, LineageGraph
     from gaia.domain.contracts import RuleSpec
     from gaia.services.quality.origin import HERE, UPSTREAM, trace
 
@@ -171,7 +173,7 @@ def test_where_it_started_is_never_not_there_unless_every_column_was_looked_at(w
     m = world.start()
 
     def edges(names: list[str]) -> Any:
-        return LineageGraph(
+        return Lineage(
             column_edges=[
                 ColumnEdge(source_asset=up, source_column=c, target_asset=here, target_column="status_code")
                 for c in names

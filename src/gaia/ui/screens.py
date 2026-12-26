@@ -5666,7 +5666,9 @@ def made_strip(m: AppModel, key: str, rule_id: str, head: str) -> None:
     found = f" Today {bad:,} of {seen:,} rows ({share(bad, seen)}) break it." if seen and waits else ""
     state = "" if waits else f" It is {ITEM_STATUS.get(str(r['status']), str(r['status'])).lower()}."
     with st.container(key=f"okstrip_{key}_rule", horizontal=True, vertical_alignment="center"):
-        st.markdown(f"**{head}:** {html.escape(rule_words.said(r))}{state}{found}", width="stretch")
+        st.markdown(
+            f"**{head}:** {html.escape(rule_words.said(r).rstrip('.'))}.{state}{found}", width="stretch"
+        )
         if st.button("Open to decide" if waits else "Open the rule", key=f"{key}_open"):
             _open_item("dq_rule", rule_id)
 
