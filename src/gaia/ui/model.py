@@ -253,6 +253,15 @@ def _whose(rows: list[Row], own: str, me: set[str] | None = None) -> str:
     return f"{alone} assigned to you, the rest {theirs}" if alone else f"Assigned {theirs}"
 
 
+def needs_answer(item_type: str, row: Row) -> bool:
+    """Whether a waiting draft is a question: Gaia wrote one on it, or found several ways to calculate a KPI. The
+    one place that says so, for Home, the questions box on To review and Meanings, and the chips. A draft that only
+    went to its owner because Gaia isn't sure is one to review."""
+    if str(row.get("question_for_owner") or "").strip():
+        return True
+    return item_type == "kpi_candidate" and row.get("status") == "needs_owner"
+
+
 def question(item_type: str, row: Row) -> str:
     """What a waiting draft asks its owner, in words. Empty for a draft that only needs a review: Home and the
     review pages keep the two apart, "answer" for a question and "review" for the rest (D-203)."""
@@ -1511,7 +1520,7 @@ class AppModel:
             if str(r.get("assigned_to") or "").lower() in me or r["item_type"] not in SECURITY_ITEMS
         ]
         own = self.actor.name
-        asks = [r for r in mine if r["item_type"] in ASKS and r.get("status") == "needs_owner"]
+        asks = self._asking([r for r in mine if r["item_type"] in ASKS])
         sure = [r for r in mine if approvable_together(str(r["item_type"]), r, thr)]
         return {
             "total": len(mine),
@@ -1522,6 +1531,22 @@ class AppModel:
             "others_whose": _whose([r for r in mine if r not in asks], own, me),
             "sure_by_type": dict(Counter(str(r["item_type"]) for r in sure)),
         }
+
+    def _asking(self, rows: list[Row]) -> list[Row]:
+        """The queue's rows that are a question. The queue doesn't carry the question, so the drafts are read."""
+        held: dict[tuple[str, str], Row] = {}
+        for t in ("column_meaning", "mapping"):  # the kinds Gaia writes a question on
+            kind = ITEM_TYPES[t]
+            if ids := [str(r["item_id"]) for r in rows if r["item_type"] == t]:
+                wanted = set(ids)
+                for r in self.g.store.select(kind.table, {"is_current": True}):
+                    if str(r[kind.id_col]) in wanted:
+                        held[t, str(r[kind.id_col])] = r
+        return [
+            r
+            for r in rows
+            if needs_answer(str(r["item_type"]), held.get((str(r["item_type"]), str(r["item_id"])), r))
+        ]
 
     def can_bulk(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
@@ -1837,8 +1862,6 @@ class AppModel:
 
     def _questions(self, ids: Iterable[str] | None = None, *, not_ids: Iterable[str] = ()) -> int:
         """How many questions Gaia asks about these waiting columns, or about all waiting ones but ``not_ids``."""
-        from gaia.domain import questions as q
-
         want, leave = None if ids is None else set(ids), set(not_ids)
         id_col = ITEM_TYPES["column_meaning"].id_col
         rows = [
@@ -1848,9 +1871,7 @@ class AppModel:
             and (want is None or str(r[id_col]) in want)
             and str(r[id_col]) not in leave
         ]
-        # a column sent to someone without a question still asks one thing: what it means
-        plain = sum(1 for r in rows if not q.parts(r)) if want is not None else 0
-        return self.questions_count(rows) + plain
+        return self.questions_count(rows)
 
     def _arrived_to_do(self, add: Callable[..., None]) -> None:
         """Home's line for a connected system whose tables are in Databricks and that Gaia doesn't read (D-218)."""
@@ -2170,14 +2191,18 @@ class AppModel:
         module: str | None = None,
         role: str | None = None,
         min_confidence: float | None = None,
+        below: float | None = None,
         asset_like: str | None = None,
         mine: bool = False,
         assets: set[str] | None = None,
     ) -> list[Row]:
-        """``assets``: the focus lens (D-095), names an item's ``asset`` may have (tables, targets, pipelines)."""
+        """``assets``: the focus lens (D-095), names an item's ``asset`` may have (tables, targets, pipelines).
+        ``below``: only what Gaia is less sure of than this, the least sure first."""
         rows = self.review.queue(
             module=module, role=role, min_confidence=min_confidence, asset_like=asset_like
         )
+        if below is not None:
+            rows = [r for r in reversed(rows) if float(r["confidence"] or 0) < below]
         if assets is not None:
             rows = [r for r in rows if str(r.get("asset") or "") in assets]
         if mine:
@@ -5938,13 +5963,19 @@ class AppModel:
         *,
         role: str | None = None,
         min_confidence: float | None = None,
+        below: float | None = None,
         assets: set[str] | None = None,
     ) -> list[Row]:
         """Items waiting for this user, most confident first, with every field of the proposal."""
         q = [
             r
             for r in self.queue(
-                asset_like=asset_like, mine=mine, role=role, min_confidence=min_confidence, assets=assets
+                asset_like=asset_like,
+                mine=mine,
+                role=role,
+                min_confidence=min_confidence,
+                below=below,
+                assets=assets,
             )
             if r["item_type"] in item_types
         ]

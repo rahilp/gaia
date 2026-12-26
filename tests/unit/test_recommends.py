@@ -93,7 +93,12 @@ def _next(store: Any, col: str, **more: Any) -> None:
 def test_a_question_a_job_took_back_is_asked_again(store: Any) -> None:
     ask = q.UNCLEAR_QUESTION.format(column="cdl_class")
     lines = json.dumps(["seen", q.UNCLEAR_NOTE])
-    gone = {"question_for_owner": None, "evidence_json": '["seen"]', "status": "proposed", "assigned_to": None}
+    gone = {
+        "question_for_owner": None,
+        "evidence_json": '["seen"]',
+        "status": "proposed",
+        "assigned_to": None,
+    }
     for col in ("cdl_class", "answered", "redrafted"):
         _draft(store, col, "CDL Class", ask, evidence_json=lines)
     _next(store, "cdl_class", **gone)

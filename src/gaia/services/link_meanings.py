@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import questions
 from gaia.domain.assets import ColumnProfile
-from gaia.domain.enums import ActorType, Role, SemanticType, Status
+from gaia.domain.enums import ActorType, SemanticType, Status
 from gaia.domain.unfamiliar import CHECK, shares_a_word, words
 from gaia.services import items
 

@@ -189,6 +189,8 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     if own and alone:  # the question itself comes first, then what Gaia recommends and what it has to go on
         guess = f'<b>{e(own)}</b><span class="txt">Gaia recommends: <b>{e(str(r.get("business_name") or "no name"))}</b></span>'
     if f.cause == q.UNCLEAR:
+        if r.get("confidence") is not None and not _held(f, r):
+            guess += f'<span class="txt">Gaia is {e(ui._conf_word(r["confidence"])[0])}</span>'
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
             guess += f'<span class="txt">Unit: {e(str(r["unit"]))}</span>'
@@ -766,7 +768,7 @@ def panel(
         ):
             n = asked.count
             lead = (
-                f"Gaia has {n:,} question{'' if n == 1 else 's'} for you"
+                f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
                 else "Every question about your columns is answered"
                 if done == total

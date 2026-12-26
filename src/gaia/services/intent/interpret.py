@@ -138,7 +138,8 @@ def _best_tables(cat: Catalog, text: str) -> list[tuple[ObjRef, list[str]]]:
 
 
 _HOW_LONG = re.compile(
-    r"\b(how long|long(er|est)|short(er|est)|slow(er|est|ly)?|fast(er|est)?|quick(er|est|ly)?|wait\w*|delay\w*)\b", re.I
+    r"\b(how long|long(er|est)|short(er|est)|slow(er|est|ly)?|fast(er|est)?|quick(er|est|ly)?|wait\w*|delay\w*)\b",
+    re.I,
 )
 _TIMES = {"minute", "hour", "second", "duration", "delay", "wait", "elapsed"}
 
