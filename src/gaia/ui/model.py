@@ -1029,6 +1029,10 @@ READ_ACTIONS = frozenset(
         "access_changes_need",
         "suggest_targets",
         "suggest_protection",
+        "who_to_fix",
+        "who_really_sees",
+        "access_groups",
+        "mask_ways",
         "controls_to_approve",
         "not_in_databricks",
         "can_fix",
@@ -6390,6 +6394,8 @@ class AppModel:
             kept = len(self._kept(self._controls()))
             seen = bool(self._clear_groups())  # without them no mask can be suggested either
             ready = gov.protect_with == "policy_tags" or bool(gov.policy_schema and seen)
+            # only an admin can put it right, so only they are sent back there
+            wrong = ready and gov.protect_with != "policy_tags" and self.is_admin() and any(self.who_to_fix())
             # a check made before the choices of step 1 couldn't suggest a mask: it has to run again
             again = ready and unmasked(self._last_scan()) > 0
             checked = ran("gaia-gov-scan") and not again
@@ -6403,8 +6409,14 @@ class AppModel:
                 Step(
                     "who",
                     "Choose who decides",
-                    ready,
-                    "Ready" if ready else "Say who sees real values" if gov.policy_schema else "Not set yet",
+                    ready and not wrong,
+                    "Check who sees real values"
+                    if wrong
+                    else "Ready"
+                    if ready
+                    else "Say who sees real values"
+                    if gov.policy_schema
+                    else "Not set yet",
                 ),
                 Step(
                     "find",
@@ -6440,7 +6452,8 @@ class AppModel:
         ``schema`` for the mask functions ("" when one is set), whether it exists, and the ``groups`` that see real
         values: the ones that decide on access, else the admins, so nobody new gets to see them. A mask can't see who
         is in a group that exists only in this workspace, like Databricks' own admins, so its people are named
-        instead (D-272); ``unseen``: groups like that which are chosen now."""
+        instead (D-272); ``unseen``: groups like that which are chosen now. A name Databricks doesn't know is never
+        suggested."""
         cfg = self.g.cfg
         out: dict[str, Any] = {"schema": "", "exists": True, "groups": [], "unseen": []}
         if not cfg.governance.policy_schema:
@@ -6457,19 +6470,78 @@ class AppModel:
                 out["exists"] = bool(fits)
         now = self._clear_groups()
         out["unseen"] = self.only_in_this_workspace(now)
-        if not now or out["unseen"]:
+        odd = self.not_in_databricks(now)
+        if odd and (known_ := [x for x in now if x not in odd and x not in out["unseen"]]):
+            out["groups"] = known_
+        elif not now or odd or out["unseen"]:
             held = self.g.store.select("gaia_roles", {"role": ["security", "admin"]})
             by: dict[str, list[str]] = {}
             for role in ("security", "admin"):
                 names = sorted({str(r["principal"]) for r in held if r["role"] == role}, key=str.lower)
                 local = set(self.only_in_this_workspace(names))
                 who = [x for n in names for x in ((self._members(n) or []) if n in local else [n])]
-                by[role] = list(dict.fromkeys(x.lower() if "@" in x else x for x in who if _can_view(x)))
-            kept = [x for x in now if x not in out["unseen"]]
+                who = list(dict.fromkeys(x.lower() if "@" in x else x for x in who if _can_view(x)))
+                gone = self.not_in_databricks(who)
+                by[role] = [x for x in who if x not in gone]
+            kept = [x for x in now if x not in out["unseen"] and x not in odd]
             groups = [x for x in by["security"] if "@" not in x] or [x for x in by["admin"] if "@" not in x]
             people = [x for x in [*by["security"], *by["admin"]] if "@" in x]  # only when there is no group
             out["groups"] = list(dict.fromkeys([*kept, *(groups or people)]))
         return out
+
+    def who_to_fix(self) -> tuple[list[str], list[str]]:
+        """What is wrong with the choices of step 1: the names Databricks doesn't know, among who approves and who
+        sees real values, and the groups a mask can't recognise."""
+        now = self._clear_groups()
+        return self.not_in_databricks([*self.access_approvers(), *now]), self.only_in_this_workspace(now)
+
+    def who_really_sees(self, groups: Iterable[str]) -> str:
+        """Who sees real values under a mask for ``groups``, in the words every step uses."""
+        from gaia.domain.governance import sees_words
+        from gaia.services import governance
+
+        names = [str(x) for x in groups]
+        return sees_words(names, governance.people_exempt(self.g), self.only_in_this_workspace(names))
+
+    def access_groups(self) -> list[str]:
+        """The groups Gaia can offer for an access change: from its own settings and roles, and the ones Databricks
+        lists. Not the ones of this workspace only, which masks and table access don't know."""
+        cfg = self.g.cfg.governance
+        named = [
+            *self._clear_groups(),
+            *(str(r["principal"]) for r in self.g.store.select("gaia_roles")),
+            *(r.group for r in cfg.owner_groups),
+        ]
+        out = [x for x in named if is_group(x)]
+        gone = {*self.only_in_this_workspace(out), *self.not_in_databricks(out)}
+        w: Any = self.g.extras.get("workspace")
+        kept: Any = self.g.extras.get("account_groups", (0.0, []))
+        at, listed = kept
+        if w is not None and (not at or time.monotonic() - at >= 300):
+            try:
+                found = itertools.islice(w.groups.list(attributes="displayName,meta"), 500)
+                listed = [
+                    str(x.display_name)
+                    for x in found
+                    if x.display_name and str(getattr(x.meta, "resource_type", "") or "") == "Group"
+                ]
+            except Exception as e:  # may not list them: what Gaia knows is offered
+                log.warning("couldn't list the groups: %s", scrub_error(e))
+                listed = []
+            self.g.extras["account_groups"] = (time.monotonic(), listed)
+        return sorted(dict.fromkeys(x for x in [*out, *listed] if x not in gone), key=str.lower)
+
+    def mask_ways(self, asset: str, column: str) -> list[str]:
+        """The ways to hide a column that make sense for it: its type, and only an email has a part after the @."""
+        from gaia.domain.governance import strategies_for
+        from gaia.domain.sensitivity import name_category
+
+        rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+        row: Row = next((r for r in rows if str(r["column_name"]).lower() == column.lower()), {})
+        kind, meant = name_category(column), str(row.get("semantic_type") or "")
+        maybe = kind == "email" or meant == "email" or (kind is None and meant in ("", "free_text", "other"))
+        ways = strategies_for(str(row.get("data_type") or "string"))
+        return [x for x in ways if x != "email_domain" or maybe]
 
     def only_in_this_workspace(self, names: Iterable[str]) -> list[str]:
         """The groups among ``names`` that Databricks knows only here. ``is_account_group_member``, which masks and
@@ -6530,6 +6602,7 @@ class AppModel:
                 governance.control_of(r),
                 _loads(r.get("before_json"), {}) or {},
                 name_category(str(r.get("column_name") or "")),
+                self._blind([r]),
             )
             out.append(
                 {
@@ -6538,6 +6611,11 @@ class AppModel:
                     "asset": str(r["asset_id"]),
                     "sees": sees,
                     "kind": str(r["kind"]),
+                    # a person's request has no percentage, and neither has a change to put back
+                    "sure": float(r.get("confidence") or 0)
+                    if str(r["proposed_by"]) == governance.SCANNER
+                    else None,
+                    "by": governance.proposer(r),
                     "summary": str(r.get("summary") or ""),
                     "warnings": [
                         str(w) for w in (_loads(r.get("impact_json"), {}) or {}).get("warnings") or []
@@ -6592,7 +6670,31 @@ class AppModel:
     def _controls(self) -> list[Row]:
         from gaia.services import governance
 
-        return governance.controls(self.g)
+        rows = governance.controls(self.g)
+        blind = self._blind(rows)
+        return [{**r, "summary": self._summary(r, blind)} for r in rows]
+
+    def _blind(self, rows: list[Row]) -> list[str]:
+        """The groups named in these masks and filters that Databricks doesn't recognise in one (D-272)."""
+        named: dict[str, None] = {}
+        for r in rows:
+            if r["kind"] in ("mask", "row_filter"):
+                p = _loads(r.get("params_json"), {}) or {}
+                rules = [str(x.get("group")) for x in p.get("rules") or []]
+                named |= dict.fromkeys(
+                    map(str, [*(p.get("clear_groups") or []), *(p.get("full_access_groups") or []), *rules])
+                )
+        return self.only_in_this_workspace(named)
+
+    def _summary(self, row: Row, blind: list[str]) -> str:
+        """What a mask or filter really shows to whom. The text saved with it can be from before Gaia knew that a
+        group in it isn't recognised."""
+        from gaia.domain.governance import summary
+        from gaia.services import governance
+
+        if row["kind"] not in ("mask", "row_filter"):
+            return str(row.get("summary") or "")
+        return summary(governance.control_of(row), blind)
 
     def _last_scan(self) -> dict[str, Any] | None:
         last = self.last_finished("gaia-gov-scan")
@@ -6640,16 +6742,33 @@ class AppModel:
         ]
 
     def _masked_since(self, rows: list[Row]) -> int:
-        """Columns protected after the last check, which that check couldn't count."""
+        """How many more columns are protected now than when the last check ran: put on less taken off since. One put
+        on and taken off again after it counts for nothing, and one whose removal waits is still protected."""
+        from gaia.services.governance import DRIFT, TABLE
+
         last = self.last_finished("gaia-gov-scan") or {}
-        seen = str(last.get("started_at") or "")
-        return sum(
-            1 if r["operation"] == "apply" else -1
+        seen, ended = str(last.get("started_at") or ""), str(last.get("ended_at") or "")
+        moved = [
+            str(r["control_id"])
             for r in rows
             if r["kind"] in ("mask", "policy_tag")
-            and r["status"] == "published"
-            and str(r.get("published_at") or "") > seen
-        )
+            and any(str(r.get(k) or "") > seen for k in ("proposed_at", "reviewed_at", "published_at"))
+        ]
+        if not moved:
+            return 0
+        then: set[str] = set()
+        now: set[str] = set()
+        for r in sorted(self.g.store.select(TABLE, {"control_id": moved}), key=lambda r: int(r["version"])):
+            cid, at = str(r["control_id"]), str(r.get("published_at") or "")
+            if (r["proposed_by"] == DRIFT and not at) or r["status"] == "drifted":  # found gone by a check
+                now.discard(cid)
+                if r["status"] == "drifted" or str(r["proposed_at"]) <= ended:
+                    then.discard(cid)
+                continue
+            if at:
+                for on in (now, *([then] if at <= seen else [])):
+                    (on.add if r["operation"] == "apply" else on.discard)(cid)
+        return len(now) - len(then)
 
     def masked_by_gaia(self, asset: str) -> dict[str, Row]:
         """Column -> the mask Gaia keeps on it."""
@@ -6676,12 +6795,16 @@ class AppModel:
         from gaia.domain.sensitivity import name_category
         from gaia.services import governance
 
+        blind = self._blind([row])
         return {
             "sees": who_sees(
                 governance.control_of(row),
                 _loads(row.get("before_json"), {}) or {},
                 name_category(str(row.get("column_name") or "")),
+                blind,
             ),
+            "summary": self._summary(row, blind),
+            "evidence": [str(x) for x in _loads(row.get("evidence_json"), []) or []],
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": _loads(row.get("impact_json"), {}) or {},
             "unchecked": governance.unchecked(row),
@@ -6744,6 +6867,8 @@ class AppModel:
         from gaia.services import governance as gov
 
         self._real_groups(kind, values)
+        rules = [r["group"] for r in values.get("rules") or []]
+        self._mask_groups([*(values.get("groups") or []), *(values.get("full_access") or []), *rules])
         if kind == "mask":
             c = gov.mask(self.g, asset, str(values["column"]), str(values["strategy"]), values.get("groups"))
         elif kind == "row_filter":

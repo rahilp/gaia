@@ -234,3 +234,53 @@ def test_an_id_that_links_tables_keeps_a_code_of_its_own() -> None:
     assert gov.default_strategy("ssn", "string", links=True) == "redact"  # says who someone is
     assert gov.default_strategy(None, "varchar(10)", links=True) == "redact"  # no room for the code
     assert gov.default_strategy(None, "bigint", links=True) == "null"
+
+
+def test_every_text_says_who_the_mask_really_shows_it_to() -> None:
+    """A group of this workspace only is never recognised by a mask, and who runs Gaia's jobs always is (D-272)."""
+    c = _mask(clear_groups=["admins"], exempt=["ana@x.example", "0c9f-sp"])
+    masked = "People in admins see"
+    said = gov.summary(c, ["admins"])
+    assert said.startswith("ana@x.example sees real values. Everyone else sees") and masked in said
+    real, other = gov.who_sees(c, {"type": "string"}, None, ["admins"])
+    assert real["who"] == "ana@x.example sees" and masked in other["text"]
+    assert gov.sees_words(["admins"], [], ["admins"]).startswith("Nobody sees real values.")
+    alone = gov.who_sees(_mask(clear_groups=["admins"]), {"type": "string"}, None, ["Admins"])
+    assert [x["who"] for x in alone] == ["Nobody sees", "Everyone sees"]
+    # a group the mask does recognise is said as before
+    assert gov.who_sees(_mask(clear_groups=["hr"]), {"type": "string"})[0]["who"] == "People in hr see"
+
+
+def test_a_row_filter_says_which_groups_it_does_not_recognise() -> None:
+    p = {
+        "column": "SITE",
+        "rules": [{"group": "local", "values": ["A"]}, {"group": "hr", "values": ["B"]}],
+        "full_access_groups": ["admins"],
+    }
+    c = Control(kind="row_filter", asset_id="c.s.t", params=p)
+    said = gov.summary(c, ["admins", "local"])
+    assert said.startswith(
+        "hr see SITE B. Everyone else sees no rows. People in admins and local see no rows too"
+    )
+    full, rest = gov.who_sees(c, {}, None, ["admins", "local"])
+    assert full["who"] == "No group sees" and "local: A" not in rest["text"] and "hr: B" in rest["text"]
+
+
+@pytest.mark.parametrize(
+    ("column", "category", "dtype", "value"),
+    [
+        ("ST_CD", "address", "varchar(2)", "CA"),
+        ("ST_CD", None, "string", "CA"),
+        ("ZIP5", "address", "string", "00501"),
+        ("CTY", "address", "string", "Sampletown"),
+        ("ADDR_LN1", "address", "string", "12 Sample Street"),
+        ("JN_DT", None, "date", "2021-04-12"),
+        ("DOB", "birth_date", "date", "1988-04-12"),
+        ("DOB", "birth_date", "string", "1988-04-12"),
+        ("PLAN_CD", None, "string", "A1"),
+        ("CUST_NO", "account_number", "string", "SAMPLE-1234"),
+        ("CUST_NO", "account_number", "bigint", "12345"),
+    ],
+)
+def test_an_example_looks_like_the_column(column, category, dtype, value) -> None:
+    assert gov.sample_value(category, dtype, column) == value

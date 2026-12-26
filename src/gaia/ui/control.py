@@ -10,7 +10,6 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.domain.config import is_group
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
 from gaia.services.leftout import TAKES_OUT, Seen
@@ -65,6 +64,25 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         *([f"keep the mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
         *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
     ]
+    unknown, _ = m.who_to_fix()
+    if unknown:
+        them = "it" if len(unknown) == 1 else "them"
+        strip(
+            "gov_unknown",
+            f"Databricks has no person or group called {mono(', '.join(unknown))} in this workspace, so nobody can approve "
+            f"or see real values under {'that name' if len(unknown) == 1 else 'those names'}. "
+            + (
+                f"Gaia left {them} out of Who sees real values. "
+                if any(x in unknown for x in gov["sees_values"])
+                else ""
+            )
+            + (
+                f"Take {them} out under Who decides too, or correct the spelling, then choose <b>Save</b>."
+                if any(x in unknown for x in gov["approvers"])
+                else "Check the choice and choose <b>Save</b>."
+            ),
+            "warnstrip",
+        )
     if lost := ours["unseen"]:
         strip(
             "gov_unseen",
@@ -91,7 +109,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         )
     left, right = st.columns([2, 1], gap="medium")
     roles = sorted({str(r["principal"]) for r in m.g.store.select("gaia_roles")}, key=str.lower)
-    seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in ours["unseen"]]
+    seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in (*ours["unseen"], *unknown)]
     with left:
         with st.container(key="panel_gov_who"):
             title("Who decides")
@@ -120,7 +138,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 list(
                     dict.fromkeys(
                         x
-                        for x in [*seen, *ours["groups"], *filter(is_group, roles)]
+                        for x in [*seen, *ours["groups"], *m.access_groups()]
                         if x not in ours["unseen"] and not m.only_in_this_workspace([x])
                     )
                 ),
@@ -131,7 +149,8 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 placeholder="A Databricks account group, or a person's email",
             )
             b.markdown(
-                '<div class="gaia-meta">Everyone else sees masked values.</div>', unsafe_allow_html=True
+                f'<div class="gaia-meta">{e(m.who_really_sees(clear))} Everyone else sees masked values.</div>',
+                unsafe_allow_html=True,
             )
         styles = _styles(cfg) if not tags else dict(cfg.mask_styles)
     with right, st.container(key="panel_side"):
@@ -157,16 +176,18 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         )
         ui._download(
             st,
-            "Get the grant script",
+            "Download the grant script (.sql)",
             lambda: m.download_grant_script(),
             "gaia_grants.sql",
             "text/plain",
             key="gw_grants",
+            icon=":material/download:",
+            help="Saves the file gaia_grants.sql on your computer. Nothing runs until an admin runs it.",
             width="stretch",
         )
         note = st.text_input(
             "Why this change",
-            "First setup" if picks else "",
+            "" if cfg.policy_schema or cfg.clear_groups else "First setup" if picks else "",
             key="gw_note",
             placeholder="Goes in the audit log",
         )
@@ -179,7 +200,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         if clear != (cfg.clear_groups or gov["sees_values"]):
             new["clear_groups"] = clear
         changed = {k: v for k, v in new.items() if v != getattr(cfg, k)}
-        ui._unknown_names(m, [*added, *new.get("clear_groups", [])])
+        ui._unknown_names(m, [x for x in [*added, *new.get("clear_groups", [])] if x not in unknown])
         if need.button(
             "Save",
             type="primary",
@@ -190,8 +211,10 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         ) and _save_who(m, added, gone, changed, note):
             st.toast("Saved.", icon=":material/check_circle:")
             redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
-            if unmasked(gov["scan"]) and schema and clear and m.can_approve_access():
-                ui._start(m, "gaia-gov-scan", "Find what's exposed")  # now it can suggest the masks
+            waits = "clear_groups" in new and any(r["kind"] == "mask" for r in gov["waiting"])
+            if (unmasked(gov["scan"]) or waits) and schema and clear and m.can_approve_access():
+                # now it can suggest the masks, and the ones that wait get the new people
+                ui._start(m, "gaia-gov-scan", "Find what's exposed")
             if changed:
                 ui._reload()
             refresh()
@@ -356,7 +379,12 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
     if skipped := scan.get("skipped"):
         with st.expander(f"Left as they are ({sum(skipped.values())})"):
             for why, n in skipped.items():
-                st.markdown(f"- {e(str(why))} ({n})")
+                which = [str(x) for x in (scan.get("left") or {}).get(why) or []]
+                more = f" and {n - len(which):,} more" if len(which) < n else ""
+                st.markdown(
+                    f"- {e(str(why))} ({n})" + (f": {mono(', '.join(which))}{more}" if which else ""),
+                    unsafe_allow_html=True,
+                )
     if errors:
         reasons: dict[str, list[str]] = {}
         for x in errors:
@@ -429,21 +457,21 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
             panel_head("outside", "Changed outside Gaia")
             for r in outside:
                 _outside(m, r)
+    # an approved change to something in place is in both lists: one row says both
+    kept = {str(r["control_id"]) for r in gov["in_place"]}
+    going = {str(r["control_id"]) for r in gov["applying"]}
+
+    def state(r: dict[str, Any]) -> tuple[str, str]:
+        if not (change := r.get("change_waiting")):
+            return "In place", "hi"
+        if str(r["control_id"]) in going:
+            return "Being taken off" if change == "remove" else "In place, being changed", "mid"
+        return "In place, removal waiting" if change == "remove" else "In place, change waiting", "mid"
+
     rows = [
         *((r, "Changed", "lo") for r in outside),
-        *((r, "Being applied", "mid") for r in gov["applying"]),
-        *(
-            (r, "In place", "hi")
-            if not r.get("change_waiting")
-            else (
-                r,
-                "In place, removal waiting"
-                if r["change_waiting"] == "remove"
-                else "In place, change waiting",
-                "mid",
-            )
-            for r in gov["in_place"]
-        ),
+        *((r, "Being applied", "mid") for r in gov["applying"] if str(r["control_id"]) not in kept),
+        *((r, *state(r)) for r in gov["in_place"]),
     ]
     with st.container(key="panel_rows_kept"):
         head = panel_head("kept", "Kept in place")
@@ -484,10 +512,33 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
                 if st.button(f"Show {len(shown) - limit} more", key="kept_more", type="tertiary"):
                     st.session_state["kept_shown"] = limit + 50
                     st.rerun()
+    _taken_off(gov["removed"])
     meta(
         "Turning Governance off leaves masks, filters and access as they are. Never delete "
         f"{_schemas_of([r for r, _, _ in rows])}: tables that use them can't be read without it."
     )
+
+
+def _taken_off(rows: list[dict[str, Any]]) -> None:
+    """What people took off again. Gaia doesn't suggest it a second time, so this is where to find it."""
+    if not rows:
+        return
+    with st.expander(f"Taken off ({len(rows):,})", icon=":material/lock_open:"):
+        text(
+            "People approved taking these off, so Gaia doesn't suggest them again. Open one to see who did it and "
+            "why, or to put it back."
+        )
+        for r in sorted(rows, key=lambda r: str(r.get("published_at") or ""), reverse=True):
+            cid = str(r["control_id"])
+            with st.container(key=f"prow_job_off_{cid}", horizontal=True, vertical_alignment="center"):
+                st.markdown(
+                    f'<b>{e(str(r["title"]))}</b><br><span class="gaia-meta">{mono(ui._short(r["asset_id"]))}, approved by '
+                    f"{e(str(r.get('reviewer') or ''))}, off since {e(ui._near(r.get('published_at')))}</span>",
+                    unsafe_allow_html=True,
+                    width="stretch",
+                )
+                if st.button("Open", key=f"off_{cid}"):
+                    ui._open_item("gov_control", cid)
 
 
 def _outside(m: AppModel, r: dict[str, Any]) -> None:
