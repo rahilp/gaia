@@ -14,7 +14,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.reads import row_refs
-from gaia.services.pipelines.draft import load_spec
+from gaia.services.pipelines.draft import load_spec, running_spec
 from gaia.services.pipelines.harvest import HarvestStats, _incident
 from gaia.services.pipelines.release import deployed
 from gaia.services.platform_writes import platform_write
@@ -70,8 +70,11 @@ def _profiled(g: Gaia) -> dict[str, set[str]]:
 def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> PrecheckStats:
     stats = PrecheckStats()
     spec = load_spec(g, pid)
+    # what runs in each environment, not a newer version that waits: a table it adds or leaves out changes nothing yet
+    reads = {env: set(running_spec(g, pid, env).project_ids) for env in deployed(g, pid)}
+    used = used_columns(g, sorted(set().union(*reads.values()) if reads else spec.project_ids))
     known = _profiled(g)
-    for asset, cols in sorted(used_columns(g, spec.project_ids).items()):
+    for asset, cols in sorted(used.items()):
         try:
             now = {c.name.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
         except Exception:
@@ -96,6 +99,9 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
         return stats
     ops = g.pipeline_ops
     for env, ref in deployed(g, pid).items():
+        mine = used_columns(g, sorted(reads[env]))
+        if not any(c in mine.get(a, {}) for a, cols in stats.blocked.items() for c in cols):
+            continue
         if ops is not None:  # always paused and logged, even when the incident is already open (D-131)
             with platform_write(
                 g.store,
@@ -109,14 +115,7 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
                 ops.set_paused(ref, True)
                 w.note(env=env, paused=True)
             stats.paused.append(env)
-    projects = sorted(
-        {
-            p
-            for a, cols in stats.blocked.items()
-            for c in cols
-            if (p := used_columns(g, spec.project_ids)[a][c])
-        }
-    )
+    projects = sorted({p for a, cols in stats.blocked.items() for c in cols if (p := used[a][c])})
     for name in projects:
         with platform_write(
             g.store,

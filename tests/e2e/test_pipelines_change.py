@@ -9,6 +9,7 @@ import pytest
 
 from gaia.domain import Actor, load_config
 from gaia.domain.assets import TableSchema
+from gaia.domain.enums import ActorType
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.jobs.mapping import job_codegen
@@ -214,6 +215,50 @@ def test_hand_edit_is_drift_then_restore_or_keep(ch) -> None:
     drift.keep(g, ev["drift_id"], ENGINEER, note="the hint helps")
     art = _art(g)
     assert art["change_class"] == "drift" and art["status"] == "approved"
+    assert drift.check(g, PID).drifted == []
+
+
+def test_an_approved_version_nobody_released_is_no_hand_edit_and_never_the_repair(ch) -> None:
+    g, _ = ch
+    was = _art(g)
+    ref = release.deployed(g, PID)["dev"]
+    assert ref.code_hash == was["code_hash"]
+    newer = items.loads(was["files_json"], {})
+    name = next(n for n in newer if n.startswith("transformations/"))
+    newer[name] += "\n-- version two\n"
+    row = {
+        **was,
+        "files_json": items.dumps(newer),
+        "code_hash": release.content_hash(newer),
+        "status": "approved",
+    }
+    items.add_version(
+        g.store,
+        "pipeline_artifact",
+        was,
+        row,
+        actor=ENGINEER.name,
+        actor_type=ActorType.USER,
+        action="approve:test",
+    )
+    assert drift.check(g, PID).drifted == [] and not drift.open_events(g, PID)
+    f = next((g.pipeline_ops._dir(ref.platform_id) / "files" / "transformations").rglob("*.sql"))
+    f.write_text(f.read_text() + "\n-- by hand\n")
+    assert drift.check(g, PID).drifted == ["dev"]
+    (ev,) = drift.open_events(g, PID)
+    drift.restore(g, ev["drift_id"], ENGINEER)
+    _, files = g.pipeline_ops.current_spec(release.deployed(g, PID)["dev"])
+    assert not [n for n, text in files.items() if "-- version two" in text or "-- by hand" in text]
+    back = {**was, "status": "approved"}  # for the tests after this one
+    items.add_version(
+        g.store,
+        "pipeline_artifact",
+        _art(g),
+        back,
+        actor=ENGINEER.name,
+        actor_type=ActorType.USER,
+        action="approve:test",
+    )
     assert drift.check(g, PID).drifted == []
 
 
