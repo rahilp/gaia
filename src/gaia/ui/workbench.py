@@ -9,7 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 import streamlit as st
@@ -454,7 +454,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             rule_rows.draw(m.failing_rows(iid), r)
     if here:  # before the evidence: the decision stays in sight without scrolling
         _buttons(m, r, d, text, key, at, advice)
-    reason = str(r.get("rationale") or "")
+    # what spoke for the draft before the rows were counted would argue against the recommendation above
+    against = (advice or {}).get("verdict") == "reject"
+    reason = "" if against else str(r.get("rationale") or "")
     # the facts say the dry run in words
     given = [x for x in _loads(r.get("evidence_json")) if not str(x).startswith("dry run:")]
     why = evidence_words.lines([reason, *given], *(html.unescape(str(x)) for x in d["facts"]))
@@ -576,15 +578,14 @@ def _buttons(
             icon=":material/check:",
             width="stretch",
         )
-        and ui._guard(m.approve, t, iid, edits=better)
+        and (res := ui._guard(m.approve, t, iid, edits=better))
     ):
+        now = ui._approved_words(res, True, _name(d)).replace("with your changes", "as Gaia recommends")
         _decided(
             r,
             key,
             at,
-            lambda: ui._remember(
-                key, f"Approved as Gaia recommends: {_name(d)}.", [(t, iid, int(r["version"]))]
-            ),
+            lambda: ui._remember(key, now, [(t, iid, int(r["version"]))]),
         )
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
@@ -628,11 +629,9 @@ def _buttons(
                 desk.going(m, f"approve_{key}")
                 and approvable_together(t, r, m.g.cfg.review.bulk_approve_min_confidence)
             ),
-        ) and ui._guard(m.approve, t, iid, edits=edits or None):
-            said = "Approved with your changes" if changed else "Approved"
-            _decided(
-                r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
-            )
+        ) and (res := ui._guard(m.approve, t, iid, edits=edits or None)):
+            said = ui._approved_words(res, bool(changed), _name(d))
+            _decided(r, key, at, lambda: ui._remember(key, said, [(t, iid, int(r["version"]))]))
         for other in r.get("others") or []:
             if st.button(
                 f"Use {other['column']}", key=f"{rk}_use_{other['column']}", width="stretch"
@@ -640,7 +639,10 @@ def _buttons(
                 gone = [(t, iid, int(r["version"]))]
                 name = f"Approved with {other['column']}: {_name(d)}."
                 _decided(r, key, at, partial(ui._remember, key, name, gone))
-        with st.popover("Reject", width=116):
+        no: Literal["primary", "secondary"] = (
+            "primary" if (advice or {}).get("verdict") == "reject" else "secondary"
+        )
+        with st.popover("Reject", width=116, type=no):
             reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
             if need.button("Reject it", key=f"{rk}_no", needs=reason) and ui._guard(m.reject, t, iid, reason):
                 _decided(r, key, at, lambda: ui._remember_rejected(key, r, f"Rejected: {_name(d)}."))

@@ -36,6 +36,13 @@ def test_the_table_of_a_new_rule_comes_from_its_words() -> None:
     # two loaded tables that fit as well: the person picks, and Gaia names them
     fits = find("The ship date is never blank", three, rows + copy)
     assert fits.table is None and set(fits.others) == {"c.sales.orders", "c.built.orders"}
+    # a table that fits better is picked, and the ones that nearly fit are named
+    trips = [
+        {"asset_id": f"c.ops.{t}", "column_name": "trip_id", "business_name": "Trip"}
+        for t in ("trips", "fuel", "stops")
+    ]
+    every = find("Every trip has a dispatcher", ["c.ops.fuel", "c.ops.stops", "c.ops.trips"], trips)
+    assert every.table == "c.ops.trips" and set(every.others) == {"c.ops.fuel", "c.ops.stops"}
 
 
 def test_a_label_from_before_a_decision_leaves_the_match_open(monkeypatch: pytest.MonkeyPatch) -> None:

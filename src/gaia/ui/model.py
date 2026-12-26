@@ -1222,6 +1222,10 @@ READ_ACTIONS = frozenset(
         "failing_rows",
         "rule_advice",
         "owner_note",
+        "problem_words",
+        "problems",
+        "late_problems",
+        "owner_name",
         "unchecked_rules",
         "newest_results",
         "last_run",
@@ -2737,6 +2741,7 @@ class AppModel:
         """What Gaia recommends for a waiting rule that rows break: approve it, change it or reject it, and why."""
         from gaia.services.quality import fix
         from gaia.services.quality.advice import recommend
+        from gaia.services.quality.drafting import speaks_against
         from gaia.services.quality.executor import RuleResult
         from gaia.services.quality.rules import spec_from_row
 
@@ -2760,16 +2765,23 @@ class AppModel:
         # the change can name values of the table
         may = not self.read_only() and self.can_view_values(str(row["asset_id"]))
         f = self._kept_a_while(("advice", rule_id, row["version"]), better) if may else None
+        try:
+            against = speaks_against(self.g, row)
+        except Exception as e:  # it still has the counts to go by
+            log.info("nothing said against %s: %s", rule_id, scrub_error(e, 200))
+            against = None
         a = recommend(
             row,
             fix.Fix(fix.CORRECT, f["summary"], f["edits"]) if f else None,
             max_rate=self.g.cfg.quality.max_dryrun_fail_rate,
+            against=against,
         )
         return {"verdict": a.verdict, "says": a.says, "edits": a.edits} if a else None
 
     def owner_note(self, rule_id: str) -> str:
         """The message for whoever can fix the data, with some of the failing rows in it."""
         from gaia.services.quality import origin
+        from gaia.ui.rule_rows import head
 
         c = self.dq_corrections([rule_id]).get(rule_id) or {}
         if not c.get("note"):
@@ -2784,8 +2796,14 @@ class AppModel:
             if seen and seen not in rows:
                 rows.append(seen)
         find = self.failing_query(rule_id) if gone else ""
+        names = last.get("names")
+        rows = [{head(k, names): v for k, v in r.items()} for r in rows]
         return origin.with_rows(
-            str(c["note"]), rows, int(last.get("rows_failed") or 0), hidden=list(gone), query=find
+            str(c["note"]),
+            rows,
+            int(last.get("rows_failed") or 0),
+            hidden=[head(k, names) for k in gone],
+            query=find,
         )
 
     def unchecked_rules(self) -> dict[str, int]:
@@ -3017,9 +3035,18 @@ class AppModel:
                     clear("samples"),
                 )
             )
+        if item_type in ("dq_rule", "dq_correction"):  # so that a person needn't know what DT1 is
+            called = self.column_names(str(asset))
+            detail["names"] = called
+            for which in ("dry_run", "latest"):
+                if detail.get(which):
+                    detail[which] = {**detail[which], "names": called}
         if item_type == "dq_correction" and detail.get("preview") and row.get("column_name"):
             col = str(row["column_name"])
             v = self._display_verdict(sens, asset, col)
+            if other := (_loads(row.get("params_json"), {}) or {}).get("with"):  # a swap shows both columns
+                w = self._display_verdict(sens, asset, str(other))
+                v = v if v.sensitive or not w.sensitive else w
             for p in detail["preview"]:
                 for k in ("was", "now"):
                     if p.get(k) is not None:
@@ -3037,7 +3064,10 @@ class AppModel:
             mine = str(row["column_name"])
             cols = list(detail["rows"][0])
             verdicts = {
-                c.lower(): self._display_verdict(sens, asset, mine if c == "Becomes" else c) for c in cols
+                c.lower(): self._display_verdict(
+                    sens, asset, mine if c == "Becomes" else c.removesuffix(" becomes")
+                )
+                for c in cols
             }
             detail["rows"] = mask_rows(detail["rows"], verdicts, privacy)
             detail["rows_hidden"] = {
@@ -4939,6 +4969,59 @@ class AppModel:
             self.assign_incident(incident_id, self.actor.name)
         set_incident_status(self.g, incident_id, status, self.actor.name, reason)
 
+    def problem_words(self, inc: Row, when: Callable[[datetime], str] | None = None) -> Any:
+        """An open or closed problem in plain words (``problem_words.Said``), also one an earlier version stored."""
+        from gaia.services.quality import problem_words
+
+        aid, key = str(inc["asset_id"]), str(inc.get("rule_id") or "")
+        rules = self.g.store.select("gaia_dq_rules", {"rule_id": key, "is_current": True}) if key else []
+        found = next((r for r in self.quality()["results"] if str(r["rule_id"]) == key), None)
+        if found is None and key:  # the rule was changed or retired since
+            old = self.g.store.select("gaia_dq_results", {"rule_id": key, "run_id": inc.get("run_id")})
+            found = old[0] if old else None
+        col = key.split(":", 2)[2] if key.startswith("stat:") and key.count(":") > 1 else ""
+        return problem_words.say(
+            self.g,
+            inc,
+            table=self.table_names({aid}).get(aid) or aid.rsplit(".", 1)[-1],
+            rule=rules[0] if rules else None,
+            found=found,
+            column=self.column_names(aid).get(col.lower(), col),
+            when=when or problem_words.a_day,
+            me=self.actor.name,
+        )
+
+    def late_problems(self, incidents: list[Row]) -> dict[str, tuple[Row, datetime | None]]:
+        """The open problems that say a table got no new data: incident id -> (problem, when its newest data is from)."""
+        from gaia.services.quality.problem_words import newest
+
+        ids = [str(i["rule_id"]) for i in incidents if i.get("rule_id")]
+        if not ids:
+            return {}
+        rules = self.g.store.select("gaia_dq_rules", {"rule_id": ids, "is_current": True})
+        fresh = {str(r["rule_id"]) for r in rules if r["rule_type"] == "freshness"}
+        found = {str(r["rule_id"]): r for r in self.quality()["results"]}
+        return {
+            str(i["incident_id"]): (i, newest(found.get(str(i["rule_id"]))))
+            for i in incidents
+            if str(i.get("rule_id") or "") in fresh
+        }
+
+    def owner_name(self, asset_id: str) -> str:
+        """Who is down as the owner of a table, "" when that is only the default."""
+        from gaia.services.ownership import owner_for
+
+        own = owner_for(self.g, asset_id)
+        who = own.owner or own.reviewer
+        default = own.domain is None and who.lower() in {"admins", self.g.admin_principal().lower()}
+        return "" if default else who
+
+    def problems(self) -> dict[str, int]:
+        """How many problems wait for someone (``open``) and how many somebody has taken (``taken``)."""
+        from gaia.services.quality.monitor import problem_counts
+
+        return problem_counts(self.g)
+
     def _incident_table(self, incident_id: str) -> str | None:
         rows = self.g.store.select("gaia_dq_incidents", {"incident_id": incident_id})
         return str(rows[0]["asset_id"]) if rows and rows[0].get("asset_id") else None
@@ -5022,7 +5105,7 @@ class AppModel:
     def dq_corrections(self, rule_ids: list[str]) -> dict[str, dict[str, Any]]:
         """For each failing rule: where it started, a note for whoever can fix it there, the corrections that wait
         or are in use, and why there is none (D-209). Values a person may not see are left out."""
-        from gaia.services.quality import correct, origin
+        from gaia.services.quality import correct, origin, problem_words
 
         out: dict[str, dict[str, Any]] = {}
         if not rule_ids or not correct.installed(self.g):
@@ -5037,7 +5120,10 @@ class AppModel:
             str(r["rule_id"]): r
             for r in self.g.store.select("gaia_dq_rules", {"rule_id": rule_ids, "is_current": True})
         }
-        failed_now = {str(r["rule_id"]): int(r["rows_failed"] or 0) for r in self.quality()["results"]}
+        results = {str(r["rule_id"]): r for r in self.quality()["results"]}
+        failed_now = {rid: int(r["rows_failed"] or 0) for rid, r in results.items()}
+        tables = self.table_names({str(r["asset_id"]) for r in (*rows, *found.values(), *rules.values())})
+        columns: dict[str, dict[str, str]] = {}
         for rid in rule_ids:
             mine = []
             for r in rows:
@@ -5054,6 +5140,7 @@ class AppModel:
                     {
                         **shown,
                         "preview": d["preview"],
+                        "swap": correct.swapped(r),
                         "withheld": d.get("values_withheld"),
                         "may": self._may_correct(r),
                     }
@@ -5096,8 +5183,21 @@ class AppModel:
                     why_not = "Gaia can't tell what some of the values should be."
                 detail["facts"] = []
                 o = {**o, "detail_json": items.dumps(detail)} if o else None
-            values = [] if hide else [v for c in mine for v in c["preview"]]
+            values = [] if hide else [v for c in mine if not c["swap"] for v in c["preview"]]
             rule = rules.get(rid) or {}
+            aid = str((o or mine[0])["asset_id"])
+            if aid not in columns:
+                columns[aid] = self.column_names(aid)
+            # what Gaia wrote about the data names the columns as people do
+
+            def called(x: str, names: dict[str, str] = columns[aid]) -> str:
+                return rule_words.with_names(x, names)
+
+            why_not = called(why_not)
+            detail["facts"] = [called(str(x)) for x in detail.get("facts") or []]
+            for c in mine:
+                c.update({k: called(str(c.get(k) or "")) for k in ("title", "summary", "rationale")})
+                c["names"] = columns[aid]
             said = rule_words.said(rule) if rule else rid
             home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
             out[rid] = {
@@ -5114,6 +5214,11 @@ class AppModel:
                     o,
                     said,
                     values,
+                    table=f"{tables[aid]} ({aid})" if tables.get(aid) else aid,
+                    late=problem_words.late(tables.get(aid) or aid, results.get(rid), problem_words.a_day)
+                    if rule.get("rule_type") == "freshness"
+                    else "",
+                    expected=problem_words.expected(rule) if rule.get("rule_type") == "freshness" else "",
                     advice=why_not if guess and why_not != correct._CANT["column_comparison"] else "",
                 )
                 if o
@@ -6670,20 +6775,26 @@ class AppModel:
         made = made_tables(self.g)
         meanings = self.g.store.select("gaia_column_meanings", {"is_current": True})
         got = find(text, self.assets(), meanings, {*made.built, *made.own})
+
+        def said(tables: list[str]) -> str:
+            some = [x.split(".", 1)[-1] for x in tables[:2]] + (
+                [f"{len(tables) - 2} more"] if len(tables) > 2 else []
+            )
+            return ", ".join(some[:-1]) + (" and " if len(some) > 1 else "") + some[-1]
+
         if got.table is None:
             if got.others:
-                names = " and ".join(x.split(".", 1)[-1] for x in got.others[:2])
-                more = f" and {len(got.others) - 2} more" if len(got.others) > 2 else ""
                 return {
                     "table": None,
-                    "why": f"Your sentence fits {names}{more} as well. Pick the one you mean.",
+                    "why": f"Your sentence fits {said(got.others)} equally well. Pick the one you mean.",
                 }
             return {"table": None, "why": "No table has columns that your sentence names. Pick the table."}
         has = " and ".join(
             [", ".join(got.columns[:-1]), got.columns[-1]] if len(got.columns) > 1 else got.columns
         )
         why = f"it has {has}" if has else "its name is in your sentence"
-        return {"table": got.table, "why": f"Gaia picked this table because {why}."}
+        near = f" It fits {said(got.others)} nearly as well." if got.others else ""
+        return {"table": got.table, "why": f"Gaia picked this table because {why}.{near}"}
 
     def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
         """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""

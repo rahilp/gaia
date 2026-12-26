@@ -120,7 +120,7 @@ class KPIDifferencesResponse(BaseModel):
 
 
 class IncidentExplanation(BaseModel):
-    """Output of ``dq_incident_explain.v1``."""
+    """Output of ``dq_incident_explain.v2``."""
 
     summary: str
     likely_cause: str
