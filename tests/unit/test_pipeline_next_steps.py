@@ -125,6 +125,10 @@ def test_a_built_table_without_a_pipeline_is_named(g: Any) -> None:
     m = AppModel(g, ADMIN)
     assert m.outside_pipelines() == {"new": ["stores"], "newer": ["loads"], "retired": []}
     assert (m.pipeline_of("a") or {})["pipeline_id"] == "pl:x" and m.pipeline_of("b") is None
+    # what the last draft said is over for a table that loads now, and for code approved since
+    not_yet = ["the mapping's code isn't approved yet"]
+    said = {"orders": not_yet, "stores": not_yet, "drafts": not_yet, "Sales": ["nothing to build"]}
+    assert m.not_ready(said) == {"drafts": not_yet, "Sales": ["nothing to build"]}
     g.store.update("gaia_pipelines", {"status": "retired"}, {"pipeline_id": "pl:x"})
     got = m.outside_pipelines()
     assert got["new"] == ["stores"] and sorted(got["retired"]) == ["loads", "orders"]
