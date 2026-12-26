@@ -210,6 +210,7 @@ def _banner() -> None:
     m = SimpleNamespace(
         g=SimpleNamespace(cfg=SimpleNamespace(review=SimpleNamespace(bulk_approve_min_confidence=0.9))),
         can_bulk=lambda: True,
+        role_tables=lambda: [],
     )
     screens._sure_banner(m, st.session_state["rows"], "k", None)
 
