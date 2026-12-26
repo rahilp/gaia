@@ -525,7 +525,7 @@ def test_rules_that_were_turned_down_leave_nothing_to_answer(g, page):
     assert (s["open"], s["unclear"], s["off"]) == (0, 0, True)
     page.run()
     assert "nobody has to answer" in _says(page) and "Are these two records" not in _says(page)
-    assert "to answer</" not in _says(page) and "Same" not in [b.label for b in page.button]
+    assert ">Nothing to answer<" in _says(page) and "Same" not in [b.label for b in page.button]
 
 
 def test_taking_back_an_answer_says_what_the_pair_goes_back_to(g, page, monkeypatch):
