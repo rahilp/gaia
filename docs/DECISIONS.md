@@ -503,3 +503,51 @@ Undo restores the status a draft waited with, so a question comes back with its 
 
 ### D-310 A filter that says which rows count leaves them out of the new table (2026-12-26)
 It does so whichever source it reads, also a table that is joined with a left join. An evidence line marks it, so there is no migration. A filter without that mark goes on narrowing the joined table (D-198), and says that the main rows stay. An approved filter never changes by itself: when the purpose needs the rows out, a second filter goes to review. A join's own filter applies before one row is picked from the joined table; joins stored earlier keep their order. Values picked from several rows all follow the same row of the main table, unless the words of a column name a kind.
+
+### D-311 Drafted rules and problems follow the newest check (2026-12-26)
+A correction a person turned down stays down when only today's usual range moved. A KPI's percentage is multiplied by 100 only when its formula doesn't do so itself, and its unit follows a changed formula unless a person gives one. Gaia never takes back or replaces a drafted rule that someone was asked about, and each full check says how many drafts it took back. An open problem shows the newest check's numbers, and a check without a count never reads as zero. A typed rule considers every column Gaia knows, whatever happened to its meaning. A value that a sentence says rows must have is not read as which rows the rule is about.
+
+### D-312 Mask styles, and what Ask Gaia may say (2026-12-26)
+A general mask style applies to new masks only; one in place changes only when someone proposes it, and a change that shows more says so. Ask Gaia never reports that something was done, and says who sees data only in the words of the help. Dates and codes are hidden from questions. "Not found" from Databricks can mean no access, so the grants are always offered.
+
+### D-313 What is approved, tested and shown is what runs in each environment (2026-12-26)
+What is approved, tested and shown is what runs, per environment. A version goes to production only after a recorded, finished run of the same code in dev; a test without writing or a kept hand edit doesn't count. Every deploy, check and export uses the settings of the version it acts on, not a newer draft's. The check before a run looks only at tables the running code reads, and a problem in dev doesn't stop production. Rows a streaming table keeps aside stay there until a person rebuilds the table, and Gaia says so before approval. A merged pull request is deployed only once its checks and schedule are decided.
+
+### D-314 The code folder holds exactly the approved version, and a release says what leaves (2026-12-26)
+What runs is exactly the approved version. Before each run Gaia removes files it wrote for earlier versions, leaves and reports all others, and compares the folder with the approved code. A table taken out is never dropped. The release window shows it first, with its rows and readers, and counts the values that change. A check that half or more of today's rows fail is shown before approval. Changes to only Gaia's labels or comments wait for the next real change.
+
+### D-315 A rebuild shows what it loses first (2026-12-26)
+A rebuild shows what it loses before anyone can ask for it: the rows of the table, and those kept aside, that its source no longer gives, compared by key or by whole rows, and masked. If nothing is lost, Gaia says so. If it can't compare, it says that and recommends no rebuild without a copy. A rebuild always includes the table that keeps the failing rows aside. When a meaning is retired or its approval undone, Gaia takes back only the column tags it set itself; tags that others set or changed stay.
+
+### D-316 Rows left out are counted on today's data (2026-12-26)
+Rows that a filter, join, check or release leaves out are counted on today's data when someone looks, never taken from when the code was written. A changed filter is measured again before it is approved. A release also lists the rows in production that the new version won't make. Joins may follow where a built table's column came from, and an existing join is never dropped without a word.
+
+### D-317 Blanks, open columns and filters on joined tables (2026-12-26)
+When several source rows become one, a blank is a value like any other, and open columns take the row that the approved columns take. A row filter keeps its id for life. A filter on a joined table says how many main rows have no match there and what happens to them: 'leave out' keeps them, 'only' leaves them out, and a person can change it while the filter waits. Approved filters never change by themselves. Totals in floating point are the same within 1e-11; everything else must be equal. Only the draft on screen can be approved.
+
+### D-318 A mapping proposal goes on when one part fails (2026-12-26)
+A mapping proposal never stops because one read of the data fails. The column or part becomes a question or a named problem with the reason, and the run says it finished in part. A page says a pipeline loads a table only when the version running in production does. When a column's source changes, its catalog text follows the new source's approved meaning, or goes to review. A date taken from one of several dates, whose name doesn't say which, is a question.
+
+### D-319 A role for some tables stops at those tables (2026-12-26)
+A role for some tables stops at those tables everywhere. Mappings, pipelines and systems need the role on all tables they read, or on the table they fill. Jobs run on those tables only, and jobs that look at every table are refused with the reason. Publishing what people approved stays open. When an admin changes who sees real values, Gaia proposes the change at once for every mask that follows that setting, and says who still sees what until it is approved. Masks where somebody chose the people stay as they are and are listed. Closing a window forgets what wasn't saved. Questions go only to people who can answer. A page outside someone's role says so.
+
+### D-320 Setup steps say done only when they are (2026-12-26)
+Keep in sync is open only while an outside change waits. The short table name of an area resolves to the one place it fits, and the owners step is done when every table is covered. Autopilot starts no job that is queued or running on the platform. Modules come with a suggested schema.
+
+### D-321 Pages that wait for a job, and unsaved picks (2026-12-26)
+A page that waits for a job takes its end from Gaia's own record as well as from the platform, which can list a run as busy for minutes after it ended. It looks at most every 10 seconds, and only for runs younger than 10 minutes, so a long run lets the warehouse sleep. Picks in Settings, Tables that were not saved are forgotten on leaving, as in every other section. A request to take a mask off always shows what Gaia knows about the column beside the person's reason.
+
+### D-322 What a person typed belongs to one item and version (2026-12-26)
+What a person types belongs to one item and version: it is kept when they leave the page, and after Undo the draft is Gaia's again while their words stay in the boxes. A decision is said, with Undo, on the page the item was opened from. A filter rule shows the rows it leaves out in the D-254 window before its formula is approved; a rule Gaia can't try says so. An item decided meanwhile says who decided and when, and nothing is saved.
+
+### D-323 What is open is named in the address without a step in the history (2026-12-26)
+The first table or item someone opens is named in the address by replacing the browser's history entry (`layout.name_address`). `st.query_params` adds a Back step that shows nothing, and `st.switch_page(query_params=…)` leaves the new page's parameters on the page before. This extends D-263.
+
+### D-324 Groups of matches and changed formulas are shown before they count (2026-12-26)
+Before matches are written, a person can page through every group of records that becomes one, with IDs masked as elsewhere, why they joined and which details differ. A changed KPI formula shows today's number under the old and new formula before it is saved, and can be undone. While a change waits, the certified version counts as the official one everywhere. A definition names official KPIs that write out the same condition, but does not link them, because a change to the definition does not reach them.
+
+### D-325 A KPI from words tries the tables that fit (2026-12-26)
+When the table for a KPI can't answer a person's words, Gaia tries the other fitting tables before it asks, and says which one it used. A table the person chose to keep is never swapped. What the AI quotes in a question is shown only if the person typed it or it is a column name.
+
+### D-326 Gaia checks its own drafts before it recommends them (2026-12-26)
+Gaia checks its own drafts in code before recommending them. One share decides whether the rule or the rows are wrong. Words must match the SQL, and rules that disagree name each other with one recommended. A limit needs a reason other than today's rows: its meaning, a comment, a business rule or a key. A KPI says which rows it counts.
