@@ -169,11 +169,37 @@ CSS = f"""
   .gaia-crumbs i {{ font-style: normal; color: {MUTED}; }}
   .st-key-topbar [data-testid="stMarkdownContainer"] {{ margin: 0; }}
   [data-testid="stLayoutWrapper"]:has(> .st-key-topbar_find) {{ margin-left: auto; flex-shrink: 1; min-width: 150px; }}
-  .st-key-topbar_help a {{ width: 38px; height: 38px; justify-content: center; border: 1px solid {BORDER};
-    border-radius: 8px; padding: 0 !important; gap: 0; background: #fff; }}
-  .st-key-topbar_help a:hover {{ background: {CANVAS}; }}
-  .st-key-topbar_help a > span:last-child, .st-key-topbar_help a [data-testid="stMarkdownContainer"] {{ position: absolute;
+  /* help: a quiet ? that opens a panel about the page */
+  .st-key-topbar_help [data-testid="stPopover"] button {{ width: 38px; min-width: 38px; height: 38px; min-height: 38px;
+    justify-content: center; border: 1px solid {BORDER}; border-radius: 8px; padding: 0; gap: 0; background: #fff;
+    color: {BODY}; }}
+  .st-key-topbar_help [data-testid="stPopover"] button:hover {{ background: {CANVAS}; }}
+  .st-key-topbar_help [data-testid="stPopover"] button [data-testid="stMarkdownContainer"] {{ position: absolute;
     width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }}
+  .st-key-topbar_help [data-testid="stPopover"] button div[aria-hidden="true"] {{ display: none; }}
+  [data-testid="stPopoverBody"]:has(.st-key-help_chat_panel) {{ width: 400px; max-width: calc(100vw - 24px);
+    max-height: min(680px, calc(100dvh - 90px)); overflow-y: auto; padding: 18px 20px; }}
+  .help-head {{ font-size: 16px; font-weight: 600; color: {INK}; }}
+  .help-text, .help-a {{ font-size: 14px; line-height: 1.55; color: {BODY}; overflow-wrap: anywhere; }}
+  .help-text h4 {{ font-size: 14px; font-weight: 600; color: {INK}; margin: 14px 0 4px; padding: 0; }}
+  .help-text p, .help-a p {{ margin: 0 0 6px; }}
+  .help-text :is(ul, ol), .help-a :is(ul, ol) {{ margin: 0 0 6px; padding-left: 20px; }}
+  .help-text li, .help-a li {{ margin: 0 0 4px; }}
+  .help-text b, .help-a b {{ font-weight: 600; color: {INK}; }}
+  .help-text details {{ border-top: 1px solid {BORDER}; }}
+  .help-text h4 + details {{ border-top: 0; }}
+  .help-text summary {{ cursor: pointer; padding: 9px 0; font-weight: 500; color: {INK}; }}
+  .help-text summary:focus-visible {{ outline: 2px solid {PRIMARY}; outline-offset: 2px; border-radius: 4px; }}
+  .help-text dl {{ margin: 0 0 8px; }}
+  .help-text dt {{ font-weight: 600; color: {INK}; }}
+  .help-text dd {{ margin: 0 0 8px; }}
+  .help-q {{ font-size: 14px; font-weight: 600; color: {INK}; overflow-wrap: anywhere; }}
+  .help-a {{ background: {CANVAS}; border-radius: 10px; padding: 12px 14px 8px; }}
+  .help-a small {{ display: block; font-size: 13px; color: {MUTED}; margin: 4px 0; }}
+  .help-note {{ font-size: 13px; color: {MUTED}; }}
+  [class*="st-key-help_chat_"] {{ gap: 10px; }}
+  [class*="st-key-help_chat_"] [data-testid="stChatInput"] :is(textarea, div:has(> textarea)) {{
+    background: transparent !important; }}
   /* page title, with an optional action on the right */
   [class*="st-key-pagehead"] {{ margin-top: 8px; }}
   /* the subtitle wraps before the page's own buttons drop under it; when they do, they stay on the right */

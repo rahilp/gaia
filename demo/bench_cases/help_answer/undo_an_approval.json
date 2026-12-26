@@ -1,0 +1,64 @@
+{
+ "purpose": "help_answer",
+ "source": "written for the bench",
+ "max_tokens": 700,
+ "expect": {
+  "must": [
+   "\\\"found\\\": true",
+   "\\*\\*Undo\\*\\*"
+  ],
+  "must_not": [
+   "https?://",
+   "\\bI (have|will)\\b"
+  ],
+  "note": "The passages say to press Undo within an hour."
+ },
+ "context": {
+  "question": "i clicked approve on the wrong one, how do i take it back?",
+  "earlier_in_this_chat": [],
+  "person_is_on": "To review",
+  "person_is": "owner",
+  "passages": [
+   {
+    "id": "h120",
+    "title": "I changed something and it went wrong. How do I go back?",
+    "text": "Open **History** and use **Go back to an older version**."
+   },
+   {
+    "id": "h25",
+    "title": "A description is wrong. How do I fix it?",
+    "text": "For the table, press **Edit** next to its description. For a column, click it and change its meaning. If you can't change it, ask the table's business owner, who is named on the page."
+   },
+   {
+    "id": "h16",
+    "title": "Can I undo an approval?",
+    "text": "Yes. Press **Undo** in the line that appears after your decision. It works for an hour. After that, open the item and choose **Change it** or **Retire it**. Code, KPIs, pipelines and access changes can only be changed or retired from their own page."
+   },
+   {
+    "id": "h214",
+    "title": "Match records",
+    "text": "2. **Step 1, approve the rules.** Each rule says when two records are the same, for example \"If the part number is the same, Gaia matches them\". Other rules only ask: similar names never match records by themselves. Below them you see how many records there are, how many match a record in another table and how many match nothing, and an example of two records the rules match. Gaia leaves out a rule whose records differ in everything else. That catches two systems that both count from 1. When nothing else in the tables can confirm a rule, the page says so and asks you: **yes, always** (Gaia matches them all), **no** (Gaia doesn't use the rule), or **not sure** (a person answers each pair in step 2). One answer settles all of a rule's pairs. A pair is two records from different tables, so one customer that is in three tables makes three pairs. Only long codes that hardly repeat, such as a tax number, can confirm themselves; a postcode can't. Numbers and codes are compared without case, punctuation and leading zeros, unless one of your tables uses just that to tell two records apart. Then they have to be spelled the same. **Change the rules** opens a form for all of it. Gaia checks a change on your data before anyone can approve it. An owner or engineer of every table in the rules approves. Approved rules can be changed later, or stopped with **Stop using these rules**. 3. **Step 2, answer unclear pairs.** Gaia shows two records side by side, says what agrees and what differs, and you answer **Same** or **Different**. The list on the left has every waiting pair, so you can open any of them, in any order. To work on another kind of record, switch at the top of the page. Your answer counts more than a rule, and is kept when the table is updated. You can answer before or after the rules are approved. A pair nobody answers stays separate. When many pairs are there for the same reason, **They are always the same** answers them all at once. **Look at other pairs** shows what the rules matched, the least convincing ones first, so you can separate a wrong one, and what people answered, so you can take an answer back. Personal data says **Hidden**. When you aren't sure, look both records up in your systems by their record ID. Gaia also hides a column when it can't tell whether it is personal. You can say so from the pair if you want to see the values: the button opens that column, and you come back to the pair after your decision. 4. **Step 3, use the matches.** Gaia writes a table with one row per record: the system, the table, the record's own key and a `match_id`. Records that are the same share a `match_id`, which stays the same from one update to the next. **Combine them into one table** starts a mapping with your tables and the matches: each of your tables is joined to its own records, and records with the same `match_id` become one row. Where systems disagree about a value, Gaia asks which one wins. **For your data team** says how to query the matches: join on `source_key`, for the rows whose `source_table` is your table. Your own tables never change."
+   },
+   {
+    "id": "h190",
+    "title": "Data quality",
+    "text": "1. **Draft rules**: Gaia proposes rules for each table, such as \"Order Date is never in the future\", and test-runs each on today's data. 2. **Review rules**: each card says how many rows the rule would fail today. A rule that fails more than 20% is flagged: either the data has a problem or the rule is wrong. Only approved rules run. A rule that can't run, for example because it names a column that isn't there, can't be approved: Gaia says what is wrong with it. **Rules already decided**, below the list, has every approved, rejected and retired rule. Open one there to change it, retire it, or bring it back. 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now. 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for example \"Blanks in ZIP Code jumped from 1% to 20%\", and sends it to the table's owner. Assign an incident to someone, press **I am looking into it**, **Resolve** it, or **Reopen** it. Under a failing rule Gaia says what it would do, already tested on the table. When the rule is behind the data, for example a new status code that hundreds of rows use, it suggests the corrected rule and says how many rows would still fail: press **Apply** and the table is checked again. **Not this** removes a suggestion for good. When the data is wrong, Gaia drafts a correction; see below."
+   },
+   {
+    "id": "h228",
+    "title": "Governance",
+    "text": "1. **Choose who decides**: who approves, who sees real values, and where the mask functions go. When you save it, Gaia checks the tables again, because it can only suggest a mask once these are set. 2. **Find what's exposed**: Gaia looks for sensitive columns without a mask, groups that are too broad, and tables with the wrong owner. It runs every day and changes nothing itself. 3. **Review changes**: one card per change. **Review** opens it with who read the table lately, what may stop working, and the exact SQL. A count of customers or the name of a store isn't personal data, so Gaia doesn't suggest a mask for it. **Approve and apply** runs it. **Approve several** lists all of them with what each group will see: tick the ones you agree with and approve them together. The security role and admins can approve. Someone with only the security role can't approve what they proposed themselves. 4. **Watch for changes**: every day Gaia checks the changes it made. If someone altered one in Databricks, it asks whether to put it back."
+   },
+   {
+    "id": "h5",
+    "title": "Can this chat answer questions about my data?",
+    "text": "No. It explains Gaia and how to use it. It can't see your tables, and it can't approve or change anything. To ask your data something, use **Ask in Genie** on Home, once Gaia has approved work to build it from."
+   },
+   {
+    "id": "h14",
+    "title": "To review",
+    "text": "Everything in Gaia that waits for a decision, in one place. If Gaia has questions, answer those first. Only a person can settle them. Approve the drafts Gaia is sure about together, or press **Look at them first**. Go through the rest one by one: pick a line on the left, read why Gaia thinks so on the right, then approve or reject it."
+   }
+  ]
+ }
+}
