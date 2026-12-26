@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import difflib
 import fnmatch
 import functools
 import hashlib
@@ -343,6 +344,14 @@ def scope_picks(include: list[str]) -> tuple[list[str], list[str]]:
         else:
             other.append(p)
     return picks, other
+
+
+def _where(pattern: str) -> str:
+    """The schema a pattern of tables names, else its catalog, else ""."""
+    parts = [x.strip() for x in pattern.split(".")[:2]]
+    if len(pattern.split(".")) < 2 or any(ch in parts[0] for ch in "*?["):
+        return ""
+    return parts[0] if any(ch in parts[1] for ch in "*?[") else ".".join(parts)
 
 
 def plain_scope(patterns: Iterable[str]) -> set[str]:
@@ -1043,6 +1052,7 @@ READ_ACTIONS = frozenset(
         "failing_query",
         "pipeline_narrows",
         "suggest_landing",
+        "not_there",
         "after_system",
         "grouping_sql",
         "columns_like",
@@ -1115,6 +1125,7 @@ READ_ACTIONS = frozenset(
         "suggest_protection",
         "who_to_fix",
         "who_really_sees",
+        "where_rejected",
         "access_groups",
         "mask_ways",
         "controls_to_approve",
@@ -7763,11 +7774,13 @@ class AppModel:
                 continue
             if not self.can_approve_access(str(r["asset_id"])):
                 continue
+            c, checking = governance.expected(self.g, r)
             sees = who_sees(
-                governance.control_of(r),
+                c,
                 _loads(r.get("before_json"), {}) or {},
                 name_category(str(r.get("column_name") or "")),
                 self._blind([r]),
+                checking,
             )
             out.append(
                 {
@@ -7782,9 +7795,7 @@ class AppModel:
                     else None,
                     "by": governance.proposer(r),
                     "summary": str(r.get("summary") or ""),
-                    "warnings": [
-                        str(w) for w in (_loads(r.get("impact_json"), {}) or {}).get("warnings") or []
-                    ],
+                    "warnings": governance.warnings_of(r),
                 }
             )
         return out
@@ -7817,6 +7828,18 @@ class AppModel:
         two = self.g.cfg.pipelines.promotion_second_person or self.g.cfg.review.two_people
         return two and not self.alone()
 
+    def where_rejected(self, control_id: str, title: str) -> str:
+        """What to say after an access change was turned down: where it is now. One about something that was decided
+        before goes back to how that was."""
+        from gaia.services import governance
+
+        now = items.get_current(self.g.store, "gov_control", control_id) or {}
+        if now.get("status") != "published":
+            return f"Rejected: {title}. It is under Turned down, below the list."
+        if governance.in_place(now):
+            return f"Rejected: {title}. What was in place before stays, under Kept in place in step 4."
+        return f"Rejected: {title}. This was taken off before, so you find it under Taken off in step 4."
+
     def can_propose_access(self) -> bool:
         from gaia.services.governance import PROPOSERS
 
@@ -7827,10 +7850,12 @@ class AppModel:
         return sorted({str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "security"})})
 
     def who_else_approves_access(self) -> list[str]:
-        """Everyone but this person who can approve an access change now."""
+        """Everyone but this person who can approve an access change now. Nobody can sign in under a name Databricks
+        doesn't know, so such a name isn't one of them."""
         me = self.actor.name.lower()
         rows = self.g.store.select("gaia_roles", {"role": ["security", "admin"]})
-        return sorted({str(r["principal"]) for r in rows if str(r["principal"]).lower() != me}, key=str.lower)
+        who = {str(r["principal"]) for r in rows if str(r["principal"]).lower() != me}
+        return sorted(who - set(self.not_in_databricks(who)), key=str.lower)
 
     def _controls(self) -> list[Row]:
         from gaia.services import governance
@@ -7859,7 +7884,8 @@ class AppModel:
 
         if row["kind"] not in ("mask", "row_filter"):
             return str(row.get("summary") or "")
-        return summary(governance.control_of(row), blind)
+        c, checking = governance.expected(self.g, row)
+        return summary(c, blind, checking)
 
     def _last_scan(self) -> dict[str, Any] | None:
         last = self.last_finished("gaia-gov-scan")
@@ -7961,17 +7987,22 @@ class AppModel:
         from gaia.services import governance
 
         blind = self._blind([row])
+        c, checking = governance.expected(self.g, row)
         return {
             "sees": who_sees(
-                governance.control_of(row),
+                c,
                 _loads(row.get("before_json"), {}) or {},
                 name_category(str(row.get("column_name") or "")),
                 blind,
+                checking,
             ),
             "summary": self._summary(row, blind),
             "evidence": [str(x) for x in _loads(row.get("evidence_json"), []) or []],
             "statements": _loads(row.get("statements_json"), []) or [],
-            "impact": _loads(row.get("impact_json"), {}) or {},
+            "impact": {
+                **(_loads(row.get("impact_json"), {}) or {}),
+                "warnings": governance.warnings_of(row),
+            },
             "unchecked": governance.unchecked(row),
             "needs": governance.not_chosen(self.g, governance.control_of(row)),
             "proposer": governance.proposer(row),
@@ -8494,15 +8525,57 @@ class AppModel:
             {p.split(".")[0] for p in include if p not in self.g.cfg.scope.include}
             - {a.split(".")[0] for a in known}
         )
+        needs = new_schemas or [
+            c for c in new_catalogs if not any(s.startswith(c + ".") for s in new_schemas)
+        ]
+        # no script can open what isn't there
+        gone = self.not_there(needs)
         return {
+            "not_there": gone,
             "added": added,
             "anyway": [a for a in added if made.takes_in(self.g.cfg.scope, a)],
             "dropped": dropped,
             "readable": readable,
-            "needs_grants": new_schemas
-            or [c for c in new_catalogs if not any(s.startswith(c + ".") for s in new_schemas)],
-            "new_patterns": [p for p in include if p not in self.g.cfg.scope.include],
+            "needs_grants": [x for x in needs if x not in gone],
+            "new_patterns": [
+                p for p in include if p not in self.g.cfg.scope.include and _where(p) not in gone
+            ],
         }
+
+    def not_there(self, places: Iterable[str]) -> dict[str, str]:
+        """The schemas and catalogs among ``places`` that Databricks says don't exist, each with the name that looks
+        most like it, or "". One Gaia may not see is not among them."""
+        w: Any = self.g.extras.get("workspace")
+        if w is None:
+            return {}
+        from databricks.sdk.errors import NotFound
+
+        kept: Any = self.g.extras.setdefault("places", {})
+        out: dict[str, str] = {}
+        for x in dict.fromkeys(places):
+            at, gone = kept.get(x.lower(), (0.0, False))
+            if not at or time.monotonic() - at >= 60:
+                try:
+                    (w.schemas if "." in x else w.catalogs).get(x)
+                    gone = False
+                except NotFound:
+                    gone = True
+                except Exception as e:  # there, but closed; or it can't be asked
+                    log.info("couldn't look up a schema: %s", scrub_error(e, 200))
+                    gone = False
+                kept[x.lower()] = (time.monotonic(), gone)
+            if gone:
+                out[x] = ""
+        if out:
+            try:
+                known = [n.lower() for n in self.options("schemas")]
+            except Exception:
+                known = []
+            cats = sorted({n.split(".")[0] for n in known})
+            for x in out:
+                near = difflib.get_close_matches(x.lower(), known if "." in x else cats, 1, 0.6)
+                out[x] = near[0] if near else ""
+        return out
 
     def save_scope(self, include: list[str], exclude: list[str], note: str = "") -> dict[str, Any]:
         """Save the scope; schemas Gaia can't read yet are flagged "waiting for grants". The same choice in other
@@ -8514,7 +8587,11 @@ class AppModel:
         spelled = {next(iter(plain_scope([p]))): p for p in old.include}
         include = [spelled.get(next(iter(plain_scope([p]))), p) for p in include]
         self.save_settings("scope", {"include": include, "exclude": exclude}, note)
-        waiting = sorted(set(settings_svc.waiting_for_grants(self.g.store)) | set(preview["needs_grants"]))
+        waiting = sorted(
+            set(settings_svc.waiting_for_grants(self.g.store))
+            | set(preview["needs_grants"])
+            | set(preview["not_there"])  # said again once it is made and Gaia can't read it
+        )
         settings_svc.set_waiting(self.g.store, waiting, self.actor.name)
         return preview
 
@@ -8525,7 +8602,9 @@ class AppModel:
             return []
         known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
         cats = {k.split(".")[0] for k in known}
-        return [w for w in waiting if w not in known and w not in cats and self._chosen(w)]
+        left = [w for w in waiting if w not in known and w not in cats and self._chosen(w)]
+        gone = self.not_there(left)
+        return [w for w in left if w not in gone]
 
     def _chosen(self, where: str) -> bool:
         """Whether any table of this schema or catalog is among the ones Gaia should read now. One that was picked
@@ -9443,8 +9522,8 @@ class AppModel:
 
         return legal_hold_on(self.g)
 
-    def audit_status(self) -> str:
-        """The latest nightly audit check, in a sentence."""
+    def audit_status(self, near: Callable[[Any], str] | None = None) -> str:
+        """The latest nightly audit check, in a sentence. ``near``: says a time in the reader's own time zone."""
         if not self.g.store.table_exists("gaia_audit_log"):
             return "Not checked yet."
         rows = self.g.store.select(
@@ -9456,16 +9535,17 @@ class AppModel:
         if not rows:
             return "Not checked yet."
         r = rows[0]
-        when = str(r.get("event_at") or "")[:10] + " (UTC)"
+        at = r.get("event_at")
+        when = near(at) if near else f"on {str(at or '')[:10]} (UTC)"
         after = _loads(r.get("after_json"), {})
         if r.get("action") == "verify_passed":
             accepted = after.get("acknowledged")
             n_acc = len(accepted) if isinstance(accepted, list) else 0
-            return f"Last check passed on {when}" + (
+            return f"Last check passed {when}" + (
                 f", with {_n(n_acc, 'accepted finding')} still listed." if n_acc else "."
             )
         n = after.get("problems", "some")
-        return f"Last check found {_n(n, 'problem')} on {when}."
+        return f"Last check found {_n(n, 'problem')} {when}."
 
     # -- Audit (auditors and admins, D-144..D-147) ---------------------------------------------------
     def _audit_guard(self, action: str, entity_id: str = "") -> None:

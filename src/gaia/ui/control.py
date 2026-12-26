@@ -74,6 +74,11 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             f"Databricks has no person or group called {mono(', '.join(unknown))} in this workspace, so nobody can approve "
             f"or see real values under {'that name' if len(unknown) == 1 else 'those names'}. "
             + (
+                "Until that is put right, the changes wait for an admin. "
+                if gov["approvers"] and not _deciders(m, gov)
+                else ""
+            )
+            + (
                 f"Gaia left {them} out of Who sees real values. "
                 if any(x in unknown for x in gov["sees_values"])
                 else ""
@@ -172,9 +177,15 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             )
             if schema and schema == ours["schema"] and not ours["exists"]:
                 meta("This schema isn't there yet. Save, then run the grant script: it creates it.")
+        kept = [str(r["asset_id"]) for r in gov["in_place"] if r["kind"] in ("mask", "row_filter")]
+        done = sorted({ui._short(a).rpartition(".")[0] or a.rpartition(".")[0] for a in kept})
         strip(
             "gov_manage",
-            "Gaia needs the Manage permission on each schema it protects. An admin grants it once.",
+            f"Gaia has put changes in place in {mono(', '.join(done[:4]))}{' and more' if len(done) > 4 else ''}, so it "
+            "has the Manage permission there. Run the script only when a change in another schema fails for lack of it."
+            if done
+            else "Gaia needs the Manage permission on each schema it protects. An admin grants it once.",
+            "notestrip" if done else "warnstrip",
         )
         ui._download(
             st,
@@ -223,6 +234,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         meta("Save keeps everything on this step. More choices are in Settings → Modules → Governance.")
 
 
+def _deciders(m: AppModel, gov: dict[str, Any]) -> list[str]:
+    """Who gets the proposals: the people of step 1, without names Databricks doesn't know."""
+    unknown = m.not_in_databricks(gov["approvers"])
+    return [str(x) for x in gov["approvers"] if x not in unknown]
+
+
 def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str, Any], note: str) -> bool:
     if mine := [
         x for x in added if m.is_me(x) and not m.alone()
@@ -245,7 +262,7 @@ def _save_who(m: AppModel, added: list[str], gone: list[str], changed: dict[str,
 
 def _styles(cfg: Any) -> dict[str, str]:
     """How each kind of data is masked, with a made-up value put through the mask."""
-    from gaia.domain.governance import default_strategy, masked_sample, sample_value, strategies_for
+    from gaia.domain.governance import default_strategy, sample_value, short_sample, strategies_for
 
     out = dict(cfg.mask_styles)
     with st.container(key="panel_rows_styles"):
@@ -274,7 +291,7 @@ def _styles(cfg: Any) -> dict[str, str]:
                     label_visibility="collapsed",
                 )
                 c.markdown(
-                    mono(masked_sample(how, sample_value(kind, dtype), dtype) or "(empty)"),
+                    mono(short_sample(how, sample_value(kind, dtype), dtype) or "(empty)"),
                     unsafe_allow_html=True,
                 )
             if how != usual or kind in out:
@@ -336,7 +353,9 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
         )
     left, right = job_and_numbers()
     with left:
-        who = ", ".join(gov["approvers"])
+        who = ", ".join(_deciders(m, gov))
+        if not who and gov["approvers"]:  # step 1 says why
+            who = "you" if m.is_admin() else "an admin"
         job_panel(
             m,
             "gaia-gov-scan",
@@ -344,7 +363,7 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             "Gaia looks for personal data that everyone can read, groups that are too broad, and tables with the "
             "wrong owner. It proposes a fix for each and changes nothing itself.",
             "Check who can see data",
-            f"Proposals go to {who} in Review changes."
+            f"The suggestions wait for {who} under Review changes."
             if who
             else "You'll find the suggestions under Review changes.",
             allowed=m.can_approve_access(),
@@ -408,9 +427,33 @@ def _schemas_of(rows: list[dict[str, Any]]) -> str:
     return f"the schema{'s' if len(names) > 1 else ''} {said}, which hold{'' if len(names) > 1 else 's'} the mask functions"
 
 
+def _where_they_stand(scan: dict[str, Any], stands: dict[str, int], masks: int) -> str:
+    """Where every column with personal data stood after the last check, so that the numbers add up."""
+    parts = [
+        f"{int(n):,} {words}"
+        for n, words in (
+            (scan.get("protected_columns") or 0, "already protected"),
+            (stands.get("waiting", 0), "waiting for a decision"),
+            (stands.get("approved", 0), "approved and on the way"),
+            (stands.get("taken_off", 0), "taken off again by people"),
+            (stands.get("turned_down", 0), "turned down"),
+            (stands.get("cant", 0), "Gaia can't protect, see Left as they are"),
+        )
+        if int(n)
+    ]
+    if len(parts) < 2:
+        return ""
+    said = f"The {int(scan.get('sensitive_columns') or 0):,} columns with personal data at the last check: {', '.join(parts)}."
+    if masks and masks < int(stands.get("waiting", 0)):
+        said += " One mask can cover the same column in dev and in production, so there are fewer masks to decide than columns."
+    return said
+
+
 def _why_numbers(scan: dict[str, Any], waiting: list[dict[str, Any]]) -> str:
     """Why "columns with personal data" and "masks to decide" differ, when they do."""
     masks = [r for r in waiting if r["kind"] in ("mask", "policy_tag")]
+    if stands := scan.get("unmasked_as"):
+        return _where_they_stand(scan, stands, len(masks))
     if not masks or len(masks) == int(scan.get("sensitive_columns") or 0):
         return ""
     asked = sum(1 for r in masks if str(r.get("proposed_by") or "").startswith("user:"))

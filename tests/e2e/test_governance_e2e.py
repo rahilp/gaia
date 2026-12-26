@@ -708,3 +708,88 @@ def test_what_is_left_alone_is_named(g) -> None:
     _, stats, _ = _look(g, {"site_id": "string", "city": "string"})
     ((why, names),) = stats.left.items()
     assert names == ["shop.ops.things.city"] and stats.skipped[why] == 1
+
+
+def test_a_new_proposal_says_who_will_see_it_before_the_check_is_done(g, monkeypatch) -> None:
+    g.cfg.adapter = "databricks"
+    g.cfg.governance.clear_groups = ["admins"]  # a mask can't tell who is in it
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    monkeypatch.setitem(g.extras, "gov_job_principal", "ana@x.example")
+    r = m.propose_control("mask", CUST, {"column": "C_EML", "strategy": "redact"}, "why")
+    assert gov.unchecked(r)
+    c = m.item("gov_control", r["control_id"])["control"]
+    assert c["summary"].startswith("ana@x.example sees real values. Everyone else sees")
+    assert c["sees"][0]["who"] == "ana@x.example sees"
+    assert m.governance()["waiting"][0]["summary"] == c["summary"]
+    # nobody can say yet who runs the jobs
+    monkeypatch.setattr(gov, "_job_principal", lambda g: "")
+    c = m.item("gov_control", r["control_id"])["control"]
+    assert "still checking who sees real values" in c["summary"]
+    assert "Nobody" not in c["summary"] + str(c["sees"]) and c["sees"][1]["who"] == "Everyone else sees"
+
+
+def test_proposals_go_to_someone_who_can_decide(g, monkeypatch) -> None:
+    admin = g.admin_principal()
+    m = AppModel(g, Actor(name=admin))
+    g.store.delete("gaia_roles", {"role": "security"})
+    g.store.insert("gaia_roles", [{"principal": "gone@x.example", "role": "security", "scope_pattern": "*"}])
+    _knows(monkeypatch, g, {admin}, {"hr": "Group"})
+    g.cfg.governance.clear_groups = ["hr"]
+    find = _words(_page(g, m, 1))
+    assert "wait for you under Review changes" in find and "gone@x.example" not in find
+    assert "the changes wait for an admin" in _words(_page(g, m, 0))
+    assert "gone@x.example" not in m.who_else_approves_access()
+
+
+def test_the_numbers_of_the_last_check_add_up(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "test data")
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    m.approve("gov_control", cid)
+    stats = gov.scan(g)
+    assert stats.unmasked_as["turned_down"] == 1 and stats.unmasked_as["taken_off"] == 1
+    assert sum(stats.unmasked_as.values()) + stats.protected_columns == stats.sensitive_columns
+    job_scan(g)
+    said = _words(_page(g, m, 1))
+    assert "1 taken off again by people, 1 turned down" in said
+
+
+def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "no")
+    assert "Turned down" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    m.reject("gov_control", cid, "keep it")
+    assert "under Kept in place in step 4" in m.where_rejected(cid, "Mask C_EML")
+    m.propose_control_removal(cid, "not needed")
+    m.approve("gov_control", cid)
+    m.propose_control_again(cid, "again")
+    m.reject("gov_control", cid, "no")
+    assert "Taken off in step 4" in m.where_rejected(cid, "Mask C_EML")
+
+
+def test_old_warnings_are_shown_in_plain_words(g) -> None:
+    job_scan(g)
+    row = _row(g, "mask", "C_EML")
+    old = {"warnings": ["Time travel, clones and Delta Sharing stop working on the table.", "Another."]}
+    assert gov.warnings_of({**row, "impact_json": json.dumps(old)}) == [gov.STOPS, "Another."]
+    m = AppModel(g, SEC)
+    assert gov.STOPS in m.item("gov_control", row["control_id"])["control"]["impact"]["warnings"]
+
+
+def test_what_every_change_says_is_said_once() -> None:
+    from gaia.ui.workbench import _same_ending
+
+    a, b, tail = (
+        "Everyone else sees [hidden].",
+        "Everyone else sees an empty value.",
+        "People in admins do too.",
+    )
+    assert _same_ending([f"{a} {tail}", f"{b} {tail}"]) == ([a, b], tail)
+    assert _same_ending([a, a]) == ([a, a], "") and _same_ending([f"{a} {tail}"]) == ([f"{a} {tail}"], "")

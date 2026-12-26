@@ -384,12 +384,26 @@ def read_state(g: Gaia, asset_id: str, *, grants: bool = False) -> TableState:
 
 
 # -- what it changes for people ----------------------------------------------------------------------------
+STOPS = (
+    "Everyday reports and queries keep running. Three special uses of the table stop: looking at it as it was on an "
+    "earlier date (time travel), copying it with CLONE, and sharing it with another company through Delta Sharing. If "
+    "nobody uses these, nothing stops for you."
+)
+_OLD_WARNINGS = {"Time travel, clones and Delta Sharing stop working on the table.": STOPS}
+
+
+def warnings_of(row: Row) -> list[str]:
+    """What to know before approving ``row``, also for one that was saved in older words."""
+    said = (items.loads(row.get("impact_json"), {}) or {}).get("warnings") or []
+    return [_OLD_WARNINGS.get(str(w), str(w)) for w in said]
+
+
 def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
     """{readers, readers_total, days, warnings}: who queried the table lately and what may stop working."""
     warn: list[str] = []
     applying = c.operation == "apply"
     if c.kind in ("mask", "row_filter") and applying:
-        warn.append("Time travel, clones and Delta Sharing stop working on the table.")
+        warn.append(STOPS)
         warn.append("Copies of the data in other tables aren't covered.")
         if st.policies is None:
             warn.append(
@@ -578,6 +592,18 @@ def unchecked(row: Row) -> bool:
     return row["status"] in _PENDING and not items.loads(row.get("statements_json"), [])
 
 
+def expected(g: Gaia, row: Row) -> tuple[Control, bool]:
+    """The control as it will be once the job has checked it: the job adds whoever runs Gaia's jobs, who then sees
+    real values too. True when Gaia can't tell yet who that is."""
+    c = control_of(row)
+    if c.kind not in ("mask", "row_filter") or c.operation != "apply" or not unchecked(row):
+        return c, False
+    if c.params.get("exempt") or not g.cfg.governance.exempt_gaia_jobs:
+        return c, False
+    c = c.model_copy(update={"params": {**c.params, "exempt": people_exempt(g)}})
+    return c, not _job_principal(g)
+
+
 def check_requests(g: Gaia, stats: ApplyStats) -> None:
     """Requests made in the app: read the table, then add the statements, or say why it can't be done."""
     for row in g.store.select(TABLE, {"is_current": True, "status": list(_PENDING)}):
@@ -732,6 +758,8 @@ class ScanStats:
     drifted: list[str] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)  # why -> columns or tables left as they are
     left: dict[str, list[str]] = field(default_factory=dict)  # why -> which ones, the first MAX_LEFT
+    # where each column with personal data and no mask stands: waiting, approved, taken_off, turned_down, cant
+    unmasked_as: dict[str, int] = field(default_factory=dict)
     inherited_access: list[dict[str, str]] = field(default_factory=list)  # broad access GAIA can't change
     errors: list[str] = field(default_factory=list)
 
@@ -821,7 +849,8 @@ def _scan_table(
         return
     from_sources = pipeline_masks.from_sources(g, built) if built else {}
 
-    def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
+    def draft(c: Control, why: str, evidence: list[str], confidence: float) -> str:
+        """Propose it unless that was done or decided before. Returns where it stands now, as in ``unmasked_as``."""
         row = current.get(c.control_id())
         if row is not None:
             moved = c.kind == "mask" and row["status"] in _PENDING and row["proposed_by"] == SCANNER
@@ -838,24 +867,24 @@ def _scan_table(
                 row["status"] in (*_PENDING, *_WAITS, Status.APPROVED.value, Status.DRIFTED.value)
                 and not moved
             ):
-                return
+                return "approved" if row["status"] == Status.APPROVED.value else "waiting"
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
-                return
+                return "approved"
             if (
                 row["status"] == Status.PUBLISHED.value
                 and row["operation"] == "remove"
                 and c.operation == "apply"
             ):
-                return  # people took it off on purpose
+                return "taken_off"  # people took it off on purpose
         no = rejected.get(c.control_id(), ())
         if c.fingerprint() in no or (
             _idea(c) in no and not (row and row["status"] == Status.PUBLISHED.value)
         ):
-            return
+            return "turned_down"
         c, at, others = placed(g, c, states) if c.params.get("pipeline") else (c, st, [])
         if blocked := _problem_anywhere(g, c, at, others):
             _skip(stats, blocked, _place(c))
-            return
+            return "cant"
         current[c.control_id()] = _write(
             g,
             c,
@@ -871,6 +900,7 @@ def _scan_table(
             others=others,
         )
         stats.proposed += 1
+        return "waiting"
 
     open_columns = 0
     n_sensitive = 0
@@ -955,7 +985,9 @@ def _scan_table(
             why = f"{name} may hold {kind}, and everyone who can read the table sees them."
             evidence.append(unsure)
         if cfg.protect_with == "policy_tags":
-            draft(policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence)
+            stands = draft(
+                policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence
+            )
         else:
             if joined is None:
                 # the same table in another schema, like the one in dev: one of them can't be told apart from the other
@@ -982,7 +1014,8 @@ def _scan_table(
                     if name.lower() in joined
                     else "It tells records apart and joins tables, so the same value always becomes the same code"
                 )
-            draft(c, why, evidence, confidence)
+            stands = draft(c, why, evidence, confidence)
+        stats.unmasked_as[stands] = stats.unmasked_as.get(stands, 0) + 1
     stats.sensitive_columns += n_sensitive
     for row in list(current.values()):  # Gaia's own waiting drafts it wouldn't make any more
         if (

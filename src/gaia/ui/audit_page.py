@@ -920,7 +920,14 @@ def _integrity(m: AppModel) -> None:
     n = int(seals.get("count") or 0)
     hold = {True: "On", False: "Off"}.get(d.get("legal_hold"), "Not known")  # type: ignore[arg-type]
     cells = [
-        ("Seals", f"{n:,}", f"to {ui._near(seals['to_at'])}" if seals.get("to_at") else ""),
+        (
+            "Seals",
+            f"{n:,}",
+            f"to {ui._near(seals['to_at'])}"
+            + (f", {seals['empty']} without entries" if seals.get("empty") and n > 1 else "")
+            if seals.get("to_at")
+            else "",
+        ),
         ("Open findings", f"{len(found):,}", ""),
         ("Unconfirmed changes", f"{len(loose):,}", ""),
         ("Legal hold", hold, "nothing is deleted" if d.get("legal_hold") else ""),
@@ -1002,8 +1009,15 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row], seals: Row) -> No
     elif last.get("passed") and not found and sealed <= 0:
         key, icon = "warnstrip_log", "schedule"
         says = "No entry is sealed yet, so Gaia can't tell whether the log was changed. Seals start a few hours after an entry is written."
-        if seals.get("to_at"):  # this check ran first, then wrote the first seal
-            says = f"Gaia sealed the log for the first time, up to {ui._near(seals['to_at'])}. The next check compares it with that seal."
+        if seals.get("to_at"):  # this check ran first, then wrote the seal
+            upto, n = ui._near(seals["to_at"]), int(seals.get("count") or 1)
+            before = n - int(seals.get("empty") or 0) - 1  # seals before this one that hold entries
+            if n > int(seals.get("empty") or 0) and before <= 0:
+                says = f"Gaia sealed entries of the log for the first time, up to {upto}. The next check compares them with that seal."
+                if n > 1:
+                    says += f" The {'seal' if n == 2 else f'{n - 1} seals'} before it held no entries, because none were old enough."
+            elif before > 0:
+                says = f"The log is sealed up to {upto}. The last check found nothing to compare yet, and the next one compares it with the seals."
         if accepted:
             says = f"The last check found nothing new, apart from {apart}. {says}"
     elif last.get("passed") and not found:

@@ -6008,7 +6008,7 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         reason = st.text_input("Why is it wrong?", key="reason")
         if need.button("Reject it", needs=reason) and _guard(m.reject, "gov_control", item_id, reason):
             _run().clear()
-            _done(f"Rejected: {row.get('title')}.")
+            _done(m.where_rejected(item_id, str(row.get("title") or "")))
     st.caption(
         c["needs"]
         if c["needs"]
@@ -6028,7 +6028,8 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
         by = f" by {row['reviewer']}, {_near(row.get('reviewed_at'))}"
     st.markdown(f"**{label}**{by}")
     if row.get("review_note"):
-        st.caption(str(row["review_note"]))
+        note = str(row["review_note"])
+        st.caption(note[:1].upper() + note[1:])
     if status == "approved":
         _job_step(
             m,
@@ -6220,7 +6221,9 @@ def governance_screen() -> None:
     m = _model()
     head = _header(
         "Governance",
-        "Control who can see sensitive data. Gaia suggests changes, and nothing changes until someone approves them.",
+        "Control who can see sensitive data. Gaia suggests changes, and nothing changes until someone approves them. "
+        "A mask hides a column's real values: people you don't choose see something else instead, such as [hidden]. The "
+        "data in the table stays as it is.",
     )
     _from_goal("Governance", "governance")
     gov = m.governance()
@@ -6445,8 +6448,9 @@ def _pick(
 ) -> str:
     """A dropdown of names read from the workspace. A name it doesn't list is typed in a box of its own: a
     dropdown that takes new names puts "Add: adm" above the match, and Return picks that. It falls back to a text
-    box when nothing can be listed. ``blank`` labels an empty choice. ``aside``: words for a box to tick under the
-    dropdown instead of a choice in it, which is gone as soon as someone types."""
+    box when nothing can be listed. ``blank`` labels an empty choice. ``aside``: words for a box to tick above the
+    dropdown, whose open list would cover one below it, instead of a choice in it, which is gone as soon as someone
+    types."""
     where = where or st
     try:
         opts = _option_list(kind, arg)
@@ -6455,13 +6459,10 @@ def _pick(
     if not opts:
         return str(where.text_input(label, current, key=key, help=help)).strip()
     first = [""] if blank is not None else []
-    if aside:
-        box = where.container()
-        if where.checkbox(aside, key=f"{key}_aside"):
-            return str(
-                box.text_input(label, key=f"{key}_typed", placeholder="The exact name or email address")
-            ).strip()
-        where = box
+    if aside and where.checkbox(aside, key=f"{key}_aside"):
+        return str(
+            where.text_input(label, key=f"{key}_typed", placeholder="The exact name or email address")
+        ).strip()
     other = [] if aside else [OTHER_NAME]
     choices = list(dict.fromkeys([*first, *([current] if current else []), *other, *opts]))
     start = current if current in choices else choices[0] if first else opts[0]
@@ -6911,6 +6912,32 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
             _commit_scope(m, inc, exc, p, note)
 
 
+def _not_there(m: Any, inc: list[str], gone: dict[str, str] | None = None) -> None:
+    """Say which chosen schemas don't exist, with the name that was probably meant and a button to take it."""
+    from gaia.ui.model import _where
+
+    if gone is None:  # what is saved: only names without tables have to be looked up
+        known = {".".join(str(r["asset_id"]).lower().split(".")[:2]) for r in m.g.store.select("gaia_assets")}
+        known |= {k.split(".")[0] for k in known}
+        gone = m.not_there(w for w in map(_where, inc) if w and w.lower() not in known)
+    for x, near in gone.items():
+        what = "schema" if "." in x else "catalog"
+        st.warning(
+            f"**There is no {what} called {_plain(x)} in Databricks**, so Gaia finds no tables there. "
+            + (f"Did you mean {_plain(near)}?" if near else "Check the spelling.")
+        )
+        if near:
+            st.button(f"Use {near} instead", key=f"scope_use_{x}", on_click=_sc_instead, args=(x, near))
+
+
+def _sc_instead(wrong: str, right: str) -> None:
+    from gaia.ui.model import _where
+
+    ss = st.session_state
+    lines = [right + p[len(wrong) :] if _where(p) == wrong else p for p in _lines(ss.get("scope_adv") or "")]
+    ss["scope_adv"] = "\n".join(dict.fromkeys(lines))
+
+
 def _scope_changed(cfg: Any, inc: list[str], exc: list[str]) -> bool:
     from gaia.ui.model import plain_scope
 
@@ -6935,7 +6962,11 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             f"{new} of those coming in {'is' if new == 1 else 'are'} new since Gaia last looked. "
             f"{'It joins' if new == 1 else 'They join'} at the next run even without this change."
         )
-    if not p["readable"]:
+    if p["not_there"]:
+        _not_there(m, inc, p["not_there"])
+    elif p["added"] and not p["needs_grants"]:
+        st.caption("When you save, Gaia starts to find and describe the new tables at once.")
+    if not p["readable"] and not p["not_there"]:
         st.caption("Gaia can't list the new tables yet, so this count may be short.")
     if p["needs_grants"]:
         st.info(
