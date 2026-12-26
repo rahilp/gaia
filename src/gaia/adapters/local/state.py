@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from gaia.adapters.base import ById, Row
+from gaia.adapters.base import NTH, ById, Row, without_nth
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -197,6 +197,7 @@ class SQLiteStateStore:
         order_by: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        newest_per: Sequence[str] = (),
     ) -> list[Row]:
         """Rows with ``since <= column < until`` (either bound optional). Times are compared as instants
         (stored ISO text varies in form), with an exact check after SQLite's millisecond-precision filter."""
@@ -216,6 +217,12 @@ class SQLiteStateStore:
         if conds:
             clause = (clause + " AND " if clause else " WHERE ") + " AND ".join(conds)
         sql = f"SELECT * FROM {table}{clause}"
+        if newest_per:  # only the latest row by ``column`` of each
+            by = ", ".join(_ident(c) for c in newest_per)
+            sql = (
+                f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {by} ORDER BY {column} DESC) AS {NTH} "
+                f"FROM {table}{clause}) AS numbered WHERE {NTH} = 1"
+            )
         if order_by:
             for part in order_by.split(","):
                 bits = part.strip().split()
@@ -224,7 +231,7 @@ class SQLiteStateStore:
                     raise ValueError(order_by)
             sql += f" ORDER BY {order_by}"
         with self._lock:
-            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+            rows = without_nth([dict(r) for r in self._conn.execute(sql, params).fetchall()])
         if lo or hi:
             rows = [
                 r

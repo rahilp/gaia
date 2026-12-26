@@ -680,7 +680,7 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                             chip(f"{bad[a]} rule{'' if bad[a] == 1 else 's'}", "lo")
                             if bad[a]
                             else chip("None", "hi"),
-                            e(ui._near(by[a][0].get("evaluated_at"))),
+                            e(ui._near(max(str(r.get("evaluated_at") or "") for r in by[a]))),
                         )
                         for a in sorted(by, key=lambda a: (scores.get(a, 1.0), a))
                     ],

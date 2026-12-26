@@ -12,7 +12,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any
 
-from gaia.adapters.base import ById, Row
+from gaia.adapters.base import NTH, ById, Row, without_nth
 from gaia.adapters.databricks.sql import SqlRunner, plain_ident, quote_name, split_statements
 from gaia.domain.evidence import ARCHIVE_INFIX
 
@@ -305,6 +305,7 @@ class DeltaStateStore:
         order_by: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        newest_per: Sequence[str] = (),
     ) -> list[Row]:
         """Rows with ``since <= column < until`` (either bound optional), compared as timestamps."""
         plain_ident(column)
@@ -320,6 +321,12 @@ class DeltaStateStore:
         if conds:
             clause = (clause + " AND " if clause else " WHERE ") + " AND ".join(conds)
         sql = f"SELECT * FROM {self.qualified(table)}{clause}"
+        if newest_per:  # only the latest row by ``column`` of each
+            by = ", ".join(plain_ident(c) for c in newest_per)
+            sql = (
+                f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {by} ORDER BY {column} DESC) AS {NTH} "
+                f"FROM {self.qualified(table)}{clause}) AS numbered WHERE {NTH} = 1"
+            )
         if order_by:
             for part in order_by.split(","):
                 bits = part.strip().split()
@@ -331,7 +338,7 @@ class DeltaStateStore:
             sql += f" LIMIT {int(limit)}"
         if offset:
             sql += f" OFFSET {int(offset)}"
-        return self.runner.query(sql, params or None)
+        return without_nth(self.runner.query(sql, params or None))
 
     def update(self, table: str, values: Row, where: Row) -> int:
         params: dict[str, Any] = {}

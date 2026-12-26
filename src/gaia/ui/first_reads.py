@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
@@ -17,6 +18,7 @@ from gaia.services.snapshot import Read, read
 NOW = {"is_current": True}
 NEWEST = "started_at DESC"
 OPEN = ["open", "acknowledged"]
+NEWEST_RESULTS: dict[str, Any] = {"column": "evaluated_at", "newest_per": ("asset_id", "rule_id")}
 
 
 def month_start() -> str:
@@ -69,7 +71,7 @@ def home(installed: Iterable[str]) -> list[Read]:
             read("gaia_dq_incidents", {"status": OPEN}),
             read("gaia_dq_incidents", order_by="opened_at DESC"),
             read("gaia_dq_scores", order_by="scored_at"),
-            read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
+            ("select_window", "gaia_dq_results", None, NEWEST_RESULTS),
             last_run("gaia-dq-draft"),
             last_run("gaia-dq-run"),
             read("gaia_dq_corrected", order_by="asset_id"),
@@ -134,7 +136,7 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
         ],
         "Data quality": [
             read("gaia_dq_rules", NOW),
-            read("gaia_dq_results", order_by="evaluated_at DESC", limit=1),
+            ("select_window", "gaia_dq_results", None, NEWEST_RESULTS),
             read("gaia_dq_scores", order_by="scored_at"),
             read("gaia_dq_incidents", order_by="opened_at DESC"),
             last_run("gaia-dq-run"),

@@ -4060,15 +4060,31 @@ class AppModel:
 
     def quality(self) -> dict[str, Any]:
         s = self.g.store
-        latest = s.select("gaia_dq_results", order_by="evaluated_at DESC", limit=1)
-        results = s.select("gaia_dq_results", {"run_id": latest[0]["run_id"]}) if latest else []
         return {
             "trend": self.quality_trend(),
             "results": sorted(
-                results, key=lambda r: (bool(r["passed"]), str(r["asset_id"]), str(r["rule_id"]))
+                self.newest_results(),
+                key=lambda r: (bool(r["passed"]), str(r["asset_id"]), str(r["rule_id"])),
             ),
             "incidents": s.select("gaia_dq_incidents", order_by="opened_at DESC"),
         }
+
+    def newest_results(self) -> list[Row]:
+        """The latest result of every check in use, whichever run it came from: a pipeline or one table's check
+        runs a few rules, and says nothing about the others. A result of an earlier wording of a rule isn't one."""
+        s = self.g.store
+        win: Any = s  # both stores and the page's copy read this way
+        got: list[Row] = win.select_window("gaia_dq_results", **first_reads.NEWEST_RESULTS)
+        in_use = {
+            str(r["rule_id"]): int(r["version"])
+            for r in s.select("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]})
+        }
+        return [
+            r
+            for r in got
+            if (rid := str(r["rule_id"])).startswith("stat:")
+            or in_use.get(rid) == int(r.get("rule_version") or 0)
+        ]
 
     def decided_rules(self) -> list[Row]:
         """Every quality rule that was approved, rejected or retired, by table: what a person looks up later. Each
@@ -4105,11 +4121,8 @@ class AppModel:
         return out
 
     def failing_rules(self) -> int:
-        """Rules that failed in the last check, whether or not a problem was opened for them."""
-        s = self.g.store
-        latest = s.select("gaia_dq_results", order_by="evaluated_at DESC", limit=1)
-        rows = s.select("gaia_dq_results", {"run_id": latest[0]["run_id"]}) if latest else []
-        return len(self._left_to_fix(rows))
+        """Rules that failed when they were last checked, whether or not a problem was opened for them."""
+        return len(self._left_to_fix(self.newest_results()))
 
     def _left_to_fix(self, results: list[Row]) -> list[Row]:
         """The rules that fail, without those whose every failing row an approved correction puts right."""

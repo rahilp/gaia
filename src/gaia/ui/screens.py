@@ -1178,6 +1178,8 @@ ITEM_STATUS = {
     "published": "Published",
     "rejected": "Rejected",
     "drifted": "Changed outside Gaia",
+    "paused": "On hold: Gaia doesn't read this table now",
+    "paused_owner": "On hold: Gaia doesn't read this table now",
     "superseded": "Replaced by a newer version",
     "retired": "Retired",
 }

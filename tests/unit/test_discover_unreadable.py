@@ -47,6 +47,44 @@ def test_one_unreadable_table_does_not_stop_the_others(gaia_local) -> None:
     assert g.store.select("gaia_assets", {"asset_id": bad})[0]["in_scope"]
 
 
+def test_drafts_wait_only_while_gaia_reads_their_table(gaia_local) -> None:
+    """A table that was taken out left 88 drafts to review, in every count. They wait again when it is back."""
+    from gaia.services import items
+
+    g = gaia_local
+    install(g, "core")
+    gone, stays = discover(g).new[:2]
+    for asset, col in ((gone, "A"), (gone, "B"), (stays, "C")):
+        items.add_version(
+            g.store,
+            "column_meaning",
+            None,
+            {
+                "meaning_id": f"{asset}:{col}",
+                "asset_id": asset,
+                "column_name": col,
+                "business_name": col,
+                "status": "needs_owner" if col == "B" else "proposed",
+            },
+            actor="gaia:test",
+            actor_type="service",
+            action="propose",
+        )
+
+    def waiting() -> list[str]:
+        return sorted(str(r["title"]) for r in g.store.select(items.QUEUE_VIEW))
+
+    assert waiting() == ["A", "B", "C"]
+    keep = g.cfg.scope.exclude
+    g.cfg.scope.exclude = [*keep, gone]
+    assert discover(g).removed == [gone]
+    assert waiting() == ["C"]
+    g.cfg.scope.exclude = keep
+    discover(g)
+    assert waiting() == ["A", "B", "C"]
+    assert items.get_current(g.store, "column_meaning", f"{gone}:B")["status"] == "needs_owner"
+
+
 def test_no_readable_table_is_a_failure(gaia_local) -> None:
     install(gaia_local, "core")
 

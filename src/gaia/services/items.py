@@ -307,6 +307,44 @@ def refresh_queue_view(store: StateStore, modules: list[str]) -> None:
     store.create_or_replace_view(QUEUE_VIEW, queue_view_sql(store, modules))
 
 
+# What describes one table only, so it has nobody to ask once Gaia no longer reads that table
+ON_ONE_TABLE = (
+    "column_meaning",
+    "table_meaning",
+    "table_description",
+    "table_key",
+    "dq_rule",
+    "dq_correction",
+    "gov_control",
+)
+PAUSE = {
+    Status.PROPOSED.value: Status.PAUSED.value,
+    Status.NEEDS_OWNER.value: Status.PAUSED_OWNER.value,
+}
+
+
+def follow_scope(store: StateStore, inside: Collection[str]) -> None:
+    """Drafts on tables that left what Gaia reads stop waiting for a person, and wait again when the table is
+    back. Nothing is decided and nothing is lost: an approved item stays approved."""
+    again = {v: k for k, v in PAUSE.items()}
+    for name in ON_ONE_TABLE:
+        t = ITEM_TYPES[name]
+        if not store.table_exists(t.table):
+            continue
+        move: dict[str, list[str]] = {}
+        for r in store.select(t.table, {"is_current": True, "status": [*PAUSE, *again]}):
+            old = str(r["status"])
+            if (old in PAUSE) != (str(r["asset_id"]) in inside):
+                move.setdefault(old, []).append(str(r[t.id_col]))
+        for old, ids in move.items():
+            for start in range(0, len(ids), 200):
+                store.update(
+                    t.table,
+                    {"status": (PAUSE | again)[old]},
+                    {"is_current": True, "status": old, t.id_col: ids[start : start + 200]},
+                )
+
+
 def installed_modules(store: StateStore) -> list[str]:
     if not store.table_exists("gaia_install"):
         return []
