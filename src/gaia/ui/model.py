@@ -1051,6 +1051,13 @@ READ_ACTIONS = frozenset(
     {
         "failing_query",
         "pipeline_narrows",
+        "rows_by_code",
+        "rows_back",
+        "open_copies",
+        "running_tables",
+        "leaves_production",
+        "not_ready",
+        "loads_until_released",
         "suggest_landing",
         "not_there",
         "after_system",
@@ -3393,6 +3400,48 @@ class AppModel:
             if str(r.get("project_id")) in projects and r["status"] in DONE and leftout.takes_out(t, r)
         ]
 
+    def rows_by_code(self, pid: str) -> list[tuple[str, str, list[leftout.Seen]]]:
+        """What the code itself leaves out of each table of this pipeline, today: rows that repeat a key. For each:
+        the table, the version of the mapping's code, and the rows."""
+        from gaia.services.pipelines.draft import load_spec
+
+        out = []
+        datasets = [d for d in load_spec(self.g, pid).datasets if d.target and d.kind != "files"]
+        rows = self.g.store.select("gaia_map_artifacts") if datasets else []
+        for d in datasets:
+            arts = [a for a in rows if str(a.get("target_object") or "").lower() == str(d.target).lower()]
+            # the version the pipeline loads: a newer one can wait
+            made = str(d.properties.get("gaia.mapping_version") or "")
+            art = next((a for a in arts if (str(a["version"]) == made if made else a["is_current"])), None)
+            if art is None:
+                continue
+            seen = []
+            for part in leftout.by_code(self.g, art, keys_too=d.kind == "merge_task"):
+                if d.kind == "streaming_table" and "rows not used" in part.why.lower():
+                    continue  # it adds each row it reads, repeats too
+                try:
+                    seen.append(self._left_out(part, "map_artifact", str(art["artifact_id"])))
+                except leftout.CantShow as e:
+                    seen.append(leftout.Seen(f"{part.why}. {e}", 0, None))
+            if seen:
+                out.append((str(d.target), str(art["version"]), seen))
+        return out
+
+    def open_copies(self, pid: str) -> list[Row]:
+        """The waiting questions about exact copies in the sources of this pipeline's tables: until one is answered,
+        the table counts those rows more than once."""
+        s = self.g.store
+        row = items.get_current(s, "pipeline", pid) or {}
+        projects = items.loads(row.get("project_ids_json"), []) or []
+        if not projects or not s.table_exists("gaia_map_filters"):
+            return []
+        names = {str(p["project_id"]): str(p["name"]) for p in self.mapping_projects()}
+        return [
+            {**r, "fills": str(r.get("target_entity") or names.get(str(r["project_id"])) or "")}
+            for r in s.select("gaia_map_filters", {"is_current": True, "status": list(items.WAITING)})
+            if str(r["project_id"]) in projects and is_copies(r)
+        ]
+
     def rows_left_out(self, item_type: str, item_id: str) -> list[leftout.Seen]:
         """The rows an approved item leaves out of today's data, to look at again (D-260)."""
         row = self.review.get(item_type, item_id)
@@ -3502,31 +3551,51 @@ class AppModel:
     def set_aside(self, pid: str) -> list[str]:
         """The tables of this pipeline that keep failing rows until someone deletes them."""
         from gaia.services.pipelines import governance as pg
-        from gaia.services.pipelines.draft import load_spec
+        from gaia.services.pipelines.draft import running_spec
         from gaia.services.pipelines.release import deployed
 
-        spec = load_spec(self.g, pid)
-        out = [t for env in deployed(self.g, pid) for t in pg.quarantine_tables(self.g, spec, env)]
+        out = [
+            t
+            for env in deployed(self.g, pid)
+            for t in pg.quarantine_tables(self.g, running_spec(self.g, pid, env), env)
+        ]
         return list(dict.fromkeys(t.fq_name for t in out if t.streaming))
 
     def rows_aside(self, pid: str, env: str) -> list[dict[str, Any]]:
         """The rows this pipeline's checks set aside, for a person to look at: the table they are in, the first
-        rows with personal data masked, and how many failed each check, in the check's own words."""
+        rows with personal data masked, and how many failed each check, in the check's own words. Read from the
+        version that runs there, whatever waits."""
         from gaia.services.pipelines import governance as pg
-        from gaia.services.pipelines.draft import load_spec
+        from gaia.services.pipelines.draft import running_spec
+
+        spec = running_spec(self.g, pid, env)
+        tables = pg.quarantine_tables(self.g, spec, env)
+        return self._aside_seen(pid, spec, [(t, pg.rows_aside(self.g, t)) for t in tables])
+
+    def rows_back(self, pid: str) -> list[dict[str, Any]]:
+        """The rows production keeps aside now that the newest version would load, because a check changed or is
+        gone. Like ``rows_aside``."""
+        from gaia.services.pipelines import governance as pg
+        from gaia.services.pipelines.draft import load_spec, running_spec
+        from gaia.services.pipelines.release import deployed
+
+        if "prod" not in deployed(self.g, pid):
+            return []
+        now = running_spec(self.g, pid, "prod")
+        return self._aside_seen(pid, now, pg.rows_back(self.g, now, load_spec(self.g, pid)))
+
+    def _aside_seen(self, pid: str, spec: Any, tables: list[tuple[Any, leftout.Part]]) -> list[Row]:
+        from gaia.services.pipelines import governance as pg
 
         words = {
-            str(r["expectation_name"]): str(r.get("description") or r["expectation_name"]).rstrip(".")
-            for r in self.g.store.select(
-                "gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True}
-            )
+            x.name: str(x.description or x.name).rstrip(".") for d in spec.datasets for x in d.expectations
         }
         out = []
-        for t in pg.quarantine_tables(self.g, load_spec(self.g, pid), env):
+        for t, part in tables:
             if not self._there(t.fq_name):
                 continue
             try:
-                seen = self._left_out(pg.rows_aside(self.g, t), "pipeline", pid)
+                seen = self._left_out(part, "pipeline", pid)
                 failed = pg.aside_by_check(self.g, t) if seen.total else {}
             except leftout.CantShow as e:
                 # its own words are about an approval, and nothing is approved here
@@ -4479,6 +4548,56 @@ class AppModel:
             None,
         )
 
+    def leaves_production(self) -> dict[str, list[tuple[str, str, str]]]:
+        """Pipeline id -> the tables that run in production and that its newest version, not released yet, doesn't
+        have: (table, mapping project's id, its name)."""
+        from gaia.services.pipelines.draft import running_spec
+
+        names: dict[str, str] = {}
+        out: dict[str, list[tuple[str, str, str]]] = {}
+        for p in self.pipelines():
+            ref = (items.loads(p.get("deployed_json"), {}) or {}).get("prod") or {}
+            if p["status"] == "retired" or not ref.get("code_hash") or ref["code_hash"] == p["code_hash"]:
+                continue
+            pid = str(p["pipeline_id"])
+            spec, now = running_spec(self.g, pid, "prod"), items.loads(p.get("project_ids_json"), []) or []
+            for d in spec.published():
+                project = str(d.properties.get("gaia.mapping_project") or "")
+                if project and project not in now:
+                    names = names or {str(x["project_id"]): str(x["name"]) for x in self.mapping_projects()}
+                    out.setdefault(pid, []).append((d.name, project, names.get(project, d.name)))
+        return out
+
+    def not_ready(self, waiting: dict[str, list[str]]) -> dict[str, list[str]]:
+        """What the last draft left out, without what was settled since: a project that is archived, that a pipeline
+        loads now, or whose code was approved after all."""
+        arts = {
+            str(a["project_id"]): str(a["status"])
+            for a in self.g.store.select("gaia_map_artifacts", {"is_current": True})
+        }
+        ids = {str(p["name"]): p for p in self.mapping_projects()}
+        out = {}
+        for name, why in waiting.items():
+            if (p := ids.get(name)) is not None:
+                pid = str(p["project_id"])
+                if (p.get("status") or "active") != "active" or self.pipeline_of(pid) is not None:
+                    continue
+                if arts.get(pid) in DONE:
+                    why = [x for x in why if "approved yet" not in str(x) and "after its code" not in str(x)]
+                if not why:
+                    continue
+            out[name] = why
+        return out
+
+    def loads_until_released(self, project_id: str) -> Row | None:
+        """The pipeline that loads this project's table: the newest version of it, or the one in production."""
+        if (p := self.pipeline_of(project_id)) is not None:
+            return p if p["status"] != "retired" else None
+        if "pipelines" not in self.installed():
+            return None
+        pid = next((k for k, v in self.leaves_production().items() if project_id in {x[1] for x in v}), None)
+        return next((p for p in self.pipelines() if str(p["pipeline_id"]) == pid), None)
+
     def outside_pipelines(self) -> dict[str, list[str]]:
         """Mapping projects with code whose newest approved version no pipeline loads: ``new`` ones are in no
         pipeline yet and can go in, ``newer`` ones keep their approved code while newer code waits, and the pipeline
@@ -4515,7 +4634,7 @@ class AppModel:
     def pipeline(self, pid: str) -> dict[str, Any]:
         """Everything the Pipelines screen shows for one pipeline."""
         from gaia.services.pipelines import drift, release, requests
-        from gaia.services.pipelines.draft import mapping_moved, out_of_step
+        from gaia.services.pipelines.draft import NOT_READ, mapping_moved, out_of_step
 
         s = self.g.store
         row = items.get_current(s, "pipeline", pid) or {}
@@ -4542,7 +4661,11 @@ class AppModel:
             if art
             else art,
             "expectations": s.select("gaia_pipeline_expectations", cur, order_by="dataset"),
-            "sources": s.select("gaia_pipeline_sources", cur, order_by="asset_id"),
+            "sources": [
+                r
+                for r in s.select("gaia_pipeline_sources", cur, order_by="asset_id")
+                if not (r["status"] == "retired" and r.get("review_note") == NOT_READ)
+            ],
             "datasets": s.select(
                 "gaia_pipeline_datasets",
                 # the code's version: saving a schedule gives the pipeline a newer one, with the same tables
@@ -4763,6 +4886,17 @@ class AppModel:
 
         return open_ask(self.g, pid)
 
+    def running_tables(self, pid: str, env: str) -> list[Row]:
+        """The tables of the version that runs there, which can differ from the newest one: name, and whether a
+        rebuild keeps everything."""
+        from gaia.services.pipelines.draft import running_spec
+
+        return [
+            {"dataset": d.name, "resettable": d.resettable()}
+            for d in running_spec(self.g, pid, env).published()
+            if d.layer not in ("validation", "quarantine")
+        ]
+
     def approve_refresh_history(self, pid: str, datasets: list[str], note: str = "") -> None:
         """The business owner's half of a full refresh that loses history."""
         from gaia.services.pipelines.release import approve_full_refresh
@@ -4773,9 +4907,9 @@ class AppModel:
         """The rows a rebuild of these tables can't bring back, to look at before anyone accepts losing them
         (D-274). ``rows`` None: Gaia can't tell which ones, and ``why`` says why. Raises when they can't be read."""
         from gaia.services.pipelines import release
-        from gaia.services.pipelines.draft import load_spec
+        from gaia.services.pipelines.draft import running_spec
 
-        spec = release.for_env(self.g, load_spec(self.g, pid), env)
+        spec = release.for_env(self.g, running_spec(self.g, pid, env), env)
         out = []
         for name in datasets:
             d = spec.dataset(name)

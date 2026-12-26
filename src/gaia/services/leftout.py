@@ -278,6 +278,21 @@ def _code(g: Gaia, row: Row) -> list[Part]:
     return of_plan(plan)
 
 
+BY_CODE = ("rows not used, because", "which is required")  # a repeat of a key, a blank the table refuses
+
+
+def by_code(g: Gaia, art: Row, *, keys_too: bool = False) -> list[Part]:
+    """What a mapping's code leaves out besides its filters and joins: repeats of a key and blanks that are refused.
+    Every reason, also one that left nothing out when the code was written: today can be different. ``keys_too``:
+    also rows without a key, which in a pipeline are up to its checks, and in a SQL job are not."""
+    words = (*BY_CODE, NO_KEY) if keys_too else BY_CODE
+    return [
+        Part(str(p["why"]), str(p["sql"]), p.get("asset"), str(art["project_id"]))
+        for p in _report(art).get("left_out") or []
+        if p.get("sql") and any(w in str(p["why"]).lower() for w in words)
+    ]
+
+
 NO_KEY = "which identifies a row of"
 
 
