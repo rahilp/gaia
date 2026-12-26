@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -83,13 +84,20 @@ def test_a_changed_rule_is_tried_again_when_it_is_approved(g, admin) -> None:
 def test_a_business_rule_uses_only_columns_that_exist(g, admin) -> None:
     for column, says in (
         (f"{TABLE}.NOPE", "no column NOPE"),
-        ("mbr_mstr.MBR_ID", "with its table"),
+        ("nowhere.MBR_ID", "with its table"),
         ("gaia_demo.crm.nothing.MBR_ID", "doesn't know the table"),
     ):
         with pytest.raises(ValueError, match=says):
             admin.propose_business_rule(
                 "Known member", "A known member", "definition", "{x} = 'A'", [{"name": "x", "column": column}]
             )
+
+
+def test_a_column_is_taken_the_way_gaia_writes_it(g, admin) -> None:
+    row = admin.propose_business_rule(
+        "Known member", "A known member", "validation", "{x} <> ''", [{"name": "x", "column": "crm.mbr_mstr.MBR_ID"}]
+    )  # fmt: skip
+    assert json.loads(row["inputs_json"])[0]["column"] == f"{TABLE}.MBR_ID"
 
 
 def test_rules_export_import_and_dqx(g, admin) -> None:

@@ -52,7 +52,8 @@ def describe(r: dict[str, Any]) -> dict[str, Any]:
         cols = e(", ".join(columns_of(r)))
         d["mono"] = " · ".join(x for x in (cols, e(table)) if x)
         if r.get("kind") == "primary":
-            d["name"] = f"{cols} identifies each row"
+            d["name"] = f"Key of {e(str(r.get('table_label') or table))}: {cols}"
+            d["mono"] = e(table)
     elif t == "dq_rule":
         kind = str(r.get("rule_type") or "")
         col = str(r.get("column_name") or "")
@@ -95,7 +96,7 @@ def _heads(types: set[str]) -> tuple[str, str, str]:
     if types == {"dq_rule"}:
         return "Rule", "What must be true", "If it fails"
     if types <= set(MEANING_TYPES):
-        return "Meaning", "Draft description", "Flags" if "column_meaning" in types else ""
+        return "What it is about", "Draft description", "Flags" if "column_meaning" in types else ""
     return "Item", "What Gaia drafted", ""
 
 
@@ -429,6 +430,7 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     here = may and t in INLINE_APPROVE
     text = d["text"]
+    called = _name_field(m, r, key) if here and t in ("column_meaning", "table_meaning") else None
     if text is not None and here:
         field = f"{key}_text_{t}_{iid}_{r['version']}"
         typed = st.session_state.setdefault("_typed", {})  # kept while another draft is open (D-227)
@@ -452,12 +454,17 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             st.code(condition, language="sql", wrap_lines=True)
         if rows_break_it(r):  # before the buttons: nobody decides on rows they haven't seen
             rule_rows.draw(m.failing_rows(iid), r)
+    if t == "table_key":
+        ui.key_rows(m, r, key)
     if here:  # before the evidence: the decision stays in sight without scrolling
-        _buttons(m, r, d, text, key, at, advice)
+        _buttons(m, r, d, text, key, at, advice, called)
     reason = str(r.get("rationale") or "")
     # the facts say the dry run in words
     given = [x for x in _loads(r.get("evidence_json")) if not str(x).startswith("dry run:")]
-    why = evidence_words.lines([reason, *given], *(html.unescape(str(x)) for x in d["facts"]))
+    if t == "table_description":
+        given = evidence_words.table_lines(given)
+    said_above = [html.unescape(re.sub(r"<[^>]+>", " ", str(d["body"] or "")))] if t == "table_key" else []
+    why = evidence_words.lines([reason, *given], *(html.unescape(str(x)) for x in d["facts"]), *said_above)
     if why:
         st.markdown(
             _bullets(ui.why_title(t, r), [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
@@ -465,6 +472,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
         why_op = f"<br>{e(str(op['reason']))}" if op.get("reason") else ""
+        if op["verdict"] != "agree":
+            why_op += f"<br>{e(ui.doubt_says(op, r.get('confidence')))}"
         st.markdown(_note(f"<b>{words}</b>{why_op}", icon, op["verdict"] == "agree"), unsafe_allow_html=True)
     if said := PERSONAL.get(str(r.get("pii") or "")):
         hide = (
@@ -498,6 +507,40 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         ):
             with st.popover("Ask someone else", type="tertiary"):
                 _ask(m, r, d, key, at)
+
+
+def _name_field(m: AppModel, r: dict[str, Any], key: str) -> str:
+    """The name, to change right here, with Gaia's other guess and a word about tables that have it already."""
+    t, iid, was = str(r["item_type"]), str(r["item_id"]), str(r.get("business_name") or "")
+    field = f"{key}_name_{t}_{iid}_{r['version']}"
+    typed = st.session_state.setdefault("_typed", {})
+
+    def use(name: str) -> None:
+        st.session_state[field] = typed[field] = name
+
+    name = st.text_input("Name", typed.get(field, was), key=field, max_chars=120)
+    typed[field] = name
+    if t == "table_meaning":
+        others, better = m.tables_called(str(r["asset_id"]), name)
+        if others:
+            st.markdown(
+                f'<div class="gaia-meta">{e(", ".join(ui._short(o) for o in others[:3]))} '
+                f"{'has' if len(others) == 1 else 'have'} this name too, so people can't tell them apart.</div>",
+                unsafe_allow_html=True,
+            )
+            st.button(f"Use “{better}”", key=f"{field}_better", on_click=use, args=(better,))
+        return name
+    other = next(
+        (
+            x
+            for a in _loads(r.get("alternatives_json"))
+            if isinstance(a, dict) and (x := str(a.get("business_name") or "")) and x.lower() != name.lower()
+        ),
+        "",
+    )
+    if other and name == was and r.get("status") == "needs_owner":
+        st.button(f"Use “{other}”", key=f"{field}_other", on_click=use, args=(other,))
+    return name
 
 
 def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -> None:
@@ -546,11 +589,16 @@ def _buttons(
     key: str,
     at: int,
     advice: dict[str, Any] | None = None,
+    called: str | None = None,
 ) -> None:
-    """``advice``: what Gaia recommends for a rule that rows break. Its button is the coloured one."""
+    """``advice``: what Gaia recommends for a rule that rows break. Its button is the coloured one. ``called``: the
+    name as it stands in its box."""
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
+    if called is not None and called.strip() != str(r.get("business_name") or "").strip():
+        changed = True
+        edits["business_name"] = called.strip()
     unanswered = False
     rk = f"{key}_{t}_{iid}_{r['version']}"  # so a second click on a draft that is decided does nothing
     problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-257)
@@ -623,7 +671,8 @@ def _buttons(
             icon=":material/check:",
             width="stretch",
             disabled=unanswered
-            or (text is not None and not text.strip())
+            or (text is not None and not text.strip() and (t != "table_meaning" or bool(d["text"])))
+            or (called is not None and not called.strip())
             or (  # already being approved with the others
                 desk.going(m, f"approve_{key}")
                 and approvable_together(t, r, m.g.cfg.review.bulk_approve_min_confidence)

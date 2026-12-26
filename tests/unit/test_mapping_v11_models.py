@@ -85,7 +85,7 @@ def test_business_rule_inputs_and_expansion() -> None:
     assert r.problems() == []
     assert expand(r.expression_sql or "", {"status": "m.MBR_STS_CD"}) == "(m.MBR_STS_CD) IN ('A', 'F')"
     bad = r.model_copy(update={"inputs": []})
-    assert "not declared: status" in bad.problems()[0]
+    assert "which column {status} in the SQL" in bad.problems()[0]
     with pytest.raises(ValueError, match="no column bound"):
         expand("{x} > 1", {})
 

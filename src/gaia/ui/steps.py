@@ -491,6 +491,26 @@ def meanings_publish(m: AppModel) -> None:
         genie_card(m)
 
 
+def not_there_yet(m: AppModel) -> str:
+    """What was approved and isn't in the catalog, so nobody reads that the two are the same. "" when they are."""
+    got = m.to_catalog()
+    new, failed = len(got["waiting"]), len(got["failed"])
+    if not new and not failed:
+        return ""
+    is_, it = ("is", "it") if new == 1 else ("are", "them")
+    said = f"{new} approved {'item' if new == 1 else 'items'} {is_} not in the catalog yet." if new else ""
+    if new and m.g.cfg.publish.mode == "auto_on_approve":
+        said += f" Gaia is adding {it}."
+    if failed:
+        said += (
+            f" {failed} could not be published."
+            if new
+            else f"{failed} approved {'item' if failed == 1 else 'items'} could not be published."
+        )
+    where = "Publish to the catalog shows why." if failed else f"You see {it} under Publish to the catalog."
+    return f"What Gaia published is unchanged. {said} {where}"
+
+
 def meanings_sync(m: AppModel) -> None:
     changes = m.outside_changes()
     left, right = st.columns([2, 1], gap="medium")
@@ -499,7 +519,7 @@ def meanings_sync(m: AppModel) -> None:
             with st.container(key="panel_nochange"):
                 if m.last_finished("gaia-core-drift"):
                     title("Nothing has changed outside Gaia")
-                    text("What people see in the catalog is what was approved here.")
+                    text(not_there_yet(m) or "What people see in the catalog is what was approved here.")
                 else:
                     title("Not checked yet")
                     text(

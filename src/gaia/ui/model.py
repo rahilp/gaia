@@ -34,7 +34,8 @@ from gaia.domain.config import check_viewer, is_group
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
-from gaia.domain.keys import missing_part
+from gaia.domain.keys import broken_key, missing_part
+from gaia.domain.nested import ref_of
 from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
 from gaia.domain.scrub import (
@@ -62,9 +63,11 @@ from gaia.services.masking import (
     mask_top_values,
 )
 from gaia.services.ownership import Ownership, domain_for, owner_for
+from gaia.services.profiling import profile_from_rows
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together, formula_author
 from gaia.services.roles import everywhere
+from gaia.services.rule_inputs import Worked
 from gaia.ui import first_reads
 from gaia.ui.target_form import TARGET_TYPES, yaml_from_rows  # noqa: F401  (TARGET_TYPES: re-exported)
 
@@ -1051,6 +1054,9 @@ READ_ACTIONS = frozenset(
         "history_lost",
         "after_note",
         "rule_matches",
+        "rule_sql",
+        "key_rows",
+        "tables_called",
         "matches_of",
         "answers_given",
         "asked",
@@ -1285,7 +1291,9 @@ READ_ACTIONS = frozenset(
         "queue",
         "read_only",
         "recent_runs",
+        "name_draft",
         "reviewers",
+        "role_holders",
         "roles",
         "rule_approvals",
         "rule_tables",
@@ -2558,6 +2566,10 @@ class AppModel:
         elif item_type == "source_system":
             detail["system"] = self._system_detail(row)
         elif item_type == "table_key":
+            from gaia.services.table_keys import REMOVED
+
+            if row["status"] not in items.WAITING:  # it was approved again since
+                detail["evidence"] = [x for x in detail["evidence"] if x != REMOVED]
             detail["key"] = {
                 "kind": row.get("kind"),
                 "columns": _loads(row.get("columns_json"), []) or [],
@@ -2732,6 +2744,53 @@ class AppModel:
         d: dict[str, Any] = {"row": row, "asset": row["asset_id"], "dry_run": got}
         self._guard_values("dq_rule", rule_id, d)
         return {**d["dry_run"], "withheld": d.get("values_withheld") or ""}
+
+    def key_rows(self, key_id: str) -> list[dict[str, Any]]:
+        """The rows that keep a primary key from being approved, found as a quality rule finds them and hidden like
+        there: ``title``, the ``rule`` and what it ``got``."""
+        from gaia.domain.keys import checks_of, columns_of
+        from gaia.services.quality.can_run import RuleCantRun, try_rule
+
+        row = self.review.get("table_key", key_id)
+        if self.read_only() or row.get("kind") != "primary":
+            return []
+        cols, checks, asset = columns_of(row), checks_of(row), str(row["asset_id"])
+        asked: list[tuple[str, Row]] = []
+        if checks.get("repeated_rows"):
+            rule: Row = {"rule_type": "unique", "column_name": cols[0]}
+            if len(cols) > 1:
+                rule = {"rule_type": "unique_combination", "params_json": json.dumps({"columns": cols})}
+            asked.append(("Values that more than one row has", rule))
+        if checks.get("blank_rows"):
+            asked += [
+                (f"Rows without a value in {c}", {"rule_type": "not_null", "column_name": c}) for c in cols
+            ]
+        out = []
+        for n, (title, rule) in enumerate(asked):
+            rule |= {"rule_id": f"{asset}:key_{n}", "version": row["version"], "asset_id": asset}
+
+            def read(rule: Row = rule) -> Row | None:
+                try:
+                    res = try_rule(self.g, rule)
+                except (RuleCantRun, ValueError) as e:
+                    log.info("no rows for the key %s: %s", key_id, scrub_error(e, 200))
+                    return None
+                return {
+                    "rows_checked": res.rows_checked,
+                    "rows_failed": res.rows_failed,
+                    "samples": res.samples,
+                    "when": items.now(),
+                }
+
+            if not self.can_view_values(asset):
+                return [{"title": title, "rule": rule, "got": {"withheld": VALUES_WITHHELD}}]
+            got = self._kept_a_while(("key", key_id, row["version"], n), read)
+            if got and got["samples"]:
+                detail: dict[str, Any] = {"row": rule, "asset": asset, "dry_run": got}
+                self._guard_values("table_key", key_id, detail, like="dq_rule")
+                seen = {**detail["dry_run"], "withheld": detail.get("values_withheld") or ""}
+                out.append({"title": title, "rule": rule, "got": seen})
+        return out
 
     def rule_advice(self, rule_id: str) -> dict[str, Any] | None:
         """What Gaia recommends for a waiting rule that rows break: approve it, change it or reject it, and why."""
@@ -3258,11 +3317,12 @@ class AppModel:
             key_v = True
         return key_v, col_v
 
-    def _guard_values(self, item_type: str, item_id: str, detail: dict[str, Any]) -> None:
+    def _guard_values(self, item_type: str, item_id: str, detail: dict[str, Any], *, like: str = "") -> None:
+        """``like``: the item type whose values these are shown as."""
         from gaia.services import masking_window
 
         mask = masking_window.refresh(self.g)
-        views = self._value_views(item_type, detail)
+        views = self._value_views(like or item_type, detail)
         if not views:
             return
         version = detail["row"].get("version")
@@ -3667,6 +3727,16 @@ class AppModel:
 
         row = self.review.get("business_rule", rule_id)
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
+        if edits.get("expression_sql") and "inputs_json" not in edits:  # a column typed into the SQL
+            had = _loads(row.get("inputs_json"), []) or []
+            names = {str(i["name"]): i.get("column") for i in had}
+            got = self.rule_sql(str(edits["expression_sql"]), known=names)
+            used = {x.name for x in got.inputs}
+            if not got.problem and all(x.sure for x in got.inputs) and used - set(names):
+                more = [{"name": x.name, "term": x.term, "column": x.column} for x in got.inputs]
+                kept = [i for i in had if str(i["name"]) in used]
+                new = [i for i in more if i["name"] not in names]
+                edits |= {"expression_sql": got.sql, "inputs_json": items.dumps([*kept, *new])}
         if (
             "statement" not in edits
             or "expression_sql" in edits
@@ -4145,6 +4215,9 @@ class AppModel:
         it was turned down (D-262). The guess is part of the description, so approving that settles it, unless the key
         itself still waits."""
         guess = [str(c) for c in _loads((row or {}).get("key_columns_json"), []) or []]
+        if guess:  # a text drafted before may name a column that the counts say can't be it
+            prof = self.g.store.select("gaia_profiles", {"asset_id": asset_id})
+            guess = [] if broken_key(guess, profile_from_rows(AssetRef.parse(asset_id), prof)) else guess
         agreed = (row or {}).get("status") in ("approved", "published")
         if self.g.store.table_exists("gaia_table_keys"):
             found = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
@@ -4156,6 +4229,11 @@ class AppModel:
                 return "", []
             agreed = agreed and not mine
         return ("Key" if agreed else "Suggested key", guess) if guess else ("", [])
+
+    def name_draft(self, asset_id: str) -> Row | None:
+        """The name Gaia suggests for a table while it waits for a person."""
+        row = items.get_current(self.g.store, "table_meaning", asset_id)
+        return row if row and row["status"] in WAITING and row.get("business_name") else None
 
     def table_description(self, asset_id: str) -> dict[str, Any]:
         """The table's current description, and what approving or publishing it does to the table comment."""
@@ -7123,6 +7201,13 @@ class AppModel:
             if r.get("business_name")
         }
 
+    def tables_called(self, asset_id: str, name: str) -> tuple[list[str], str]:
+        """The other tables that have this name, and the name with what tells this one apart."""
+        from gaia.services.meanings import distinct_name, same_name
+
+        others = same_name(self.g, asset_id, name)
+        return others, distinct_name(asset_id, name.strip(), others)
+
     def approve_confident(
         self,
         item_type: str,
@@ -7271,11 +7356,7 @@ class AppModel:
             c = self.item_counts("column_meaning")
             stage = self.to_catalog()
             live, ready, stuck = (len(stage[x]) for x in ("published", "waiting", "failed"))
-            drift = (
-                len(s.select("gaia_drift_events", {"status": "open"}))
-                if s.table_exists("gaia_drift_events")
-                else 0
-            )
+            drift = len(self.outside_changes())  # what the step's page lists, so the two agree
             open_ = sum(
                 self.item_counts(t)["waiting"]
                 for t in ("column_meaning", "table_meaning", "table_description", "table_key")
@@ -10035,6 +10116,11 @@ class AppModel:
         out |= {str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "owner"})}
         return sorted(out, key=str.lower)
 
+    def role_holders(self) -> list[str]:
+        """Everyone who was given a role that lets them decide something, to suggest when someone is asked."""
+        rows = self.g.store.select("gaia_roles")
+        return sorted({str(r["principal"]) for r in rows if r["role"] != "viewer"}, key=str.lower)
+
     def add_role(self, principal: str, role: str, scope: str = "*", reason: str = "") -> None:
         from gaia.services import roles
 
@@ -10291,6 +10377,18 @@ class AppModel:
             return []
         return names_for(self.g.store, used_by, item_id)
 
+    def rule_sql(self, sql: str, table: str = "", known: dict[str, Any] | None = None) -> Worked:
+        """The columns a typed rule reads, worked out from its SQL. ``known``: what the person has picked."""
+        from gaia.services.rule_inputs import work_out
+
+        mine = set(self.assets())
+        columns = {
+            f"{r['asset_id']}.{ref_of(str(r['column_name']))}": r.get("business_name")
+            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
+            if r["asset_id"] in mine and r["status"] not in ("rejected", "retired")
+        }
+        return work_out(sql, columns, table=table, known=known)
+
     def propose_business_rule(
         self,
         name: str,
@@ -10312,22 +10410,28 @@ class AppModel:
             )
         if not name.strip():
             raise ValueError("Give the rule a name.")
+        terms: dict[str, str | None] = {}
+        known: dict[str, Any] = {}
         for i in inputs:
-            if said := self._no_such_column(str(i.get("column") or "").strip()):
+            if not (named := str(i.get("name") or "").strip()):
+                continue
+            column = self._whole_column(str(i.get("column") or "").strip())
+            if said := self._no_such_column(column):
                 raise ValueError(said)
+            terms[named], known[named] = str(i.get("term") or "").strip() or None, column
+        got = self.rule_sql(expression_sql, known=known) if expression_sql.strip() else None
+        if got and got.problem:
+            raise ValueError(got.problem)
+        if got and (open_ := [x.name for x in got.inputs if not x.sure]):
+            raise ValueError(f"Say which column {' and '.join(open_)} is.")
         rule = BusinessRule(
             name=name.strip(),
             statement=statement.strip(),
             rule_type=rule_type,
-            expression_sql=expression_sql.strip() or None,
+            expression_sql=got.sql if got else None,
             inputs=[
-                RuleInput(
-                    name=str(i["name"]).strip(),
-                    term=str(i.get("term") or "").strip() or None,
-                    column=str(i.get("column") or "").strip() or None,
-                )
-                for i in inputs
-                if str(i.get("name") or "").strip()
+                RuleInput(name=x.name, term=terms.get(x.name) or x.term, column=x.column)
+                for x in (got.inputs if got else [])
             ],
             owner=owner.strip() or None,
             origin="typed",
@@ -10343,6 +10447,17 @@ class AppModel:
             evidence=["typed by a person"],
             assigned_to=reviewer_for(self.g, asset) if asset and not rule.owner else None,
         )
+
+    def _whole_column(self, column: str) -> str:
+        """``schema.table.column``, as Gaia writes a column on every page, with its catalog when only one table fits."""
+        from gaia.domain.nested import parts_of
+
+        parts = parts_of(column)
+        if not 1 < len(parts) < 4:
+            return column
+        table = ".".join(parts[:-1]).lower()
+        fits = [a for a in self.assets() if a.lower().endswith("." + table)]
+        return f"{fits[0]}.{ref_of(parts[-1])}" if len(fits) == 1 else column
 
     def _no_such_column(self, column: str) -> str:
         """Why a column someone typed can't be used, or nothing."""

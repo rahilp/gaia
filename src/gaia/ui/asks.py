@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from gaia.domain.keys import missing_part
+from gaia.domain.keys import checks_of, data_problem, missing_part
 from gaia.domain.rule_words import share
 from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
@@ -118,6 +118,33 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
 CATALOG = "A comment someone else wrote there stays. The data doesn't change."
 
 
+def _key_waits(r: Mapping[str, Any], cols: str, table: str) -> Ask:
+    later = "It leaves this list and changes nothing. Gaia suggests it again once a check finds that the data allows it."
+    if r.get("kind") == "primary":
+        return Ask(
+            f"{cols} can't be the key of {table} yet. Set it aside until the data is fixed?",
+            "Gaia recommends setting it aside. A key has a value of its own in every row, and here some rows have none "
+            "or share one. Show the rows to whoever loads this table.",
+            later,
+            f"For when {cols} was never meant to be different in every row. Gaia doesn't suggest a key for this table "
+            "again.",
+            "Set aside for now",
+        )
+    ref = _short(r.get("ref_asset"))
+    return Ask(
+        f"{cols} in {table} can't be linked to {ref} yet. Set the link aside?",
+        "Gaia recommends setting it aside. "
+        + (
+            "You can still join the two tables without it."
+            if checks_of(dict(r)).get("joinable")
+            else f"The reason below says what has to change first. Reject it if {cols} has nothing to do with {ref}."
+        ),
+        later,
+        "No link is added, and Gaia doesn't suggest it again.",
+        "Set aside for now",
+    )
+
+
 def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     table = str(r.get("table_label") or _short(r.get("asset_id") or r.get("asset")) or "this table")
     name = str(r.get("business_name") or r.get("name") or "")
@@ -154,6 +181,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         )
     if t == "table_key":
         cols = ", ".join(_list(r.get("columns_json")))
+        if data_problem(dict(r)):  # there is no Approve: what the two buttons do is about waiting
+            return _key_waits(r, cols, table)
         if r.get("kind") == "primary":
             return Ask(
                 f"Is {cols} what tells one row of {table} from another?",

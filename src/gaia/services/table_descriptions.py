@@ -13,8 +13,9 @@ from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
-from gaia.domain.assets import AssetRef, TableProfile
+from gaia.domain.assets import AssetRef, TableProfile, TableSchema
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.keys import broken_key
 from gaia.domain.meanings import TableDescriptionResponse
 from gaia.domain.review import Actor, route_proposal
 from gaia.domain.unfamiliar import shares_a_word
@@ -55,17 +56,25 @@ def current(g: Gaia, asset_id: str) -> Row | None:
     return items.get_current(g.store, ITEM, asset_id) if installed(g) else None
 
 
-def _known_key(g: Gaia, asset_id: str) -> list[str]:
-    """The key Gaia found that the data bears out, before it is in the catalog."""
+def _known_key(g: Gaia, asset_id: str, schema: TableSchema) -> list[str]:
+    """The key Gaia found that the data bears out, before it is in the catalog. A table nobody looked for a key in
+    is counted now: keys are drafted after descriptions, and the text says what one row is."""
     from gaia.domain.keys import approval_problem, columns_of
-    from gaia.services.table_keys import pk_id
+    from gaia.services.table_keys import find_primary, pk_id
 
     row = (
         items.get_current(g.store, "table_key", pk_id(asset_id))
         if g.store.table_exists("gaia_table_keys")
         else None
     )
-    if row is None or row["status"] in (Status.REJECTED.value, Status.RETIRED.value) or approval_problem(row):
+    if row is None:
+        found = find_primary(g, asset_id, schema)
+        if found is None or found[0].get("by_value"):
+            return []
+        c = found[0]
+        clean = c["rows"] and not c["blank_rows"] and not c["repeated_rows"]
+        return [str(x) for x in c["columns"]] if clean else []
+    if row["status"] in (Status.REJECTED.value, Status.RETIRED.value) or approval_problem(row):
         return []
     return columns_of(row)
 
@@ -91,7 +100,7 @@ def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:
         else None
     )
     try:
-        keys = list(g.collector.primary_key(asset)) or _known_key(g, asset_id)
+        keys = list(g.collector.primary_key(asset)) or _known_key(g, asset_id, schema)
     except Exception:  # keys are a hint; a catalog without constraints still gets a description
         keys = []
     try:
@@ -118,18 +127,16 @@ def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:
             entry["null_pct"] = prof.null_pct
             entry["unique_ratio"] = round(prof.unique_ratio, 4)
         cols.append(entry)
+    if broken_key(keys, profile):  # Unity Catalog doesn't check a declared key against the rows
+        keys = []
     if not keys and profile:
-        # no declared key: identifiers that are (nearly) unique; gaps and repeats become caveats below
+        # no declared key: an identifier with a value of its own in every row
         keys = [
             c["name"]
             for c in sorted(cols, key=lambda c: -float(c.get("unique_ratio") or 0))
-            if float(c.get("unique_ratio") or 0) >= 0.95
-            and (
-                c.get("semantic_type") == "identifier"
-                or (c.get("semantic_type") is None and not c.get("null_pct"))
-            )
+            if c.get("semantic_type") in ("identifier", None) and not broken_key([str(c["name"])], profile)
         ][:1]
-    notes = _quality_notes(g, asset_id, keys, cols)
+    notes = _quality_notes(g, asset_id, keys, cols, profile)
     if stacked(profile):
         notes.insert(
             0,
@@ -169,8 +176,16 @@ _ONE_ROW = re.compile(r"\b(?:one|a|each) row (?:per|for each|is one) ([^.;(]+)",
 _TOGETHER = re.compile(r",| and | per |\b(combination|pair)", re.I)
 
 
-def grain_doubt(text: str, keys: list[str], several_systems: bool) -> str | None:
-    """Why "one row per customer" can't be right, going by the table's key and the systems it is made from."""
+_ID_WORDS = re.compile(r"[\s_]+(id|identifier|no|num|nbr|number|key|code|cd)$", re.I)
+# where the words after the thing itself begin: "customer | in the ERP"
+_ABOUT_IT = re.compile(r"[,(]| (?:in|from|of|with|by|on|at|who|that|which|per|and|for|as) ", re.I)
+
+
+def grain_doubt(
+    text: str, keys: list[str], several_systems: bool, repeats: dict[str, str] | None = None
+) -> str | None:
+    """Why "one row per customer" can't be right, going by the table's key, the systems it is made from and
+    ``repeats``: what an identifier is called, and how often its values come back."""
     said = _ONE_ROW.search(text)
     if said is None:
         return None
@@ -179,22 +194,88 @@ def grain_doubt(text: str, keys: list[str], several_systems: bool) -> str | None
     named = [k for k in keys if shares_a_word(k, said[1])]
     if named and len(named) < len(keys) and not _TOGETHER.search(said[1]):
         return f"The rows are told apart by {', '.join(keys)} together, not by one of them"
+    thing = _ABOUT_IT.split(said[1].strip(), maxsplit=1)[0].split()
+    for label, why in (repeats or {}).items():
+        if thing and _ID_WORDS.sub("", label).replace("_", " ").lower() == thing[-1].lower():
+            return f"{why}, so one {thing[-1].lower()} can have several rows"
     return None
 
 
-def _quality_notes(g: Gaia, asset_id: str, keys: list[str], cols: list[dict[str, Any]]) -> list[str]:
-    """Known caveats a reader should see: gaps or repeats in the keys, and open quality incidents."""
+def _repeats(cols: list[dict[str, Any]], profile: TableProfile | None) -> dict[str, str]:
+    """The identifiers whose values come back in many rows, by name and by business name."""
+    out: dict[str, str] = {}
+    for c in cols:
+        p = profile.column(str(c["name"])) if profile else None
+        if (
+            p is None or not p.distinct_count or p.unique_ratio >= 0.95
+        ):  # below that it's a fault, not the grain
+            continue
+        if c.get("semantic_type") not in ("identifier", "foreign_key", None):
+            continue
+        if not _ID_WORDS.search(str(c["name"])) and c.get("semantic_type") is None:
+            continue
+        label = str(c.get("business_name") or c["name"])
+        why = f"{label} has {p.distinct_count:,} different values in {p.row_count - p.null_count:,} rows"
+        out |= {str(c["name"]): why, label: why}
+    return out
+
+
+_BY_KEY = re.compile(
+    r",?\s+(?:and\s+)?(?:(?:is|are|uniquely)\s+)*(?:identified|keyed)\s+(?:uniquely\s+)?by\s+(.+?)"
+    r"(?=,\s+(?:with|which|that|where|holding|covering|including|from|and (?:holds|has))\b|[.;]?\s*$)",
+    re.I,
+)
+_TODAY_ONLY = re.compile(
+    r"\d\s?(?:%|percent)|\b(?:columns?|definitions?|meanings?)\b[^.]*\b(?:still|are|is)\b[^.]*\bdrafts?\b",
+    re.I,
+)
+
+
+def lasting(text: str, cols: list[dict[str, Any]], profile: TableProfile | None) -> str:
+    """The description without what the profile contradicts or what is only true today: "identified by" a column with
+    blanks or repeats, a share of the rows, or that the meanings are drafts. It goes in the catalog, and stays."""
+
+    def named(words: str) -> list[str]:
+        low = words.lower()
+        return [
+            str(c["name"])
+            for c in cols
+            if any(
+                x and re.search(rf"(?<!\w){re.escape(str(x).lower())}(?!\w)", low)
+                for x in (c["name"], c.get("business_name"))
+            )
+        ]
+
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if _TODAY_ONLY.search(sentence):
+            continue
+        m = _BY_KEY.search(sentence)
+        if m and broken_key(named(m[1]), profile):
+            sentence = sentence[: m.start()] + sentence[m.end() :]
+            if len(sentence.split()) < 4:  # "Each row." is left of "Each row is identified by ..."
+                continue
+        out.append(sentence)
+    return " ".join(out).strip() or text
+
+
+def _quality_notes(
+    g: Gaia, asset_id: str, keys: list[str], cols: list[dict[str, Any]], profile: TableProfile | None
+) -> list[str]:
+    """Known caveats a reader should see: what looks like the key and isn't, and open quality incidents. No numbers:
+    the text stays in the catalog when the next load changes them."""
     notes: list[str] = []
     by = {str(c["name"]).lower(): c for c in cols}
     if len(keys) > 1:
         notes.append(f"one row is one combination of {', '.join(keys)}, not one of each")
-    for k in keys:
-        c = by.get(k.lower()) or {}
-        label = c.get("business_name") or k
-        if float(c.get("null_pct") or 0) > 0:
-            notes.append(f"{float(c['null_pct']):.1%} of rows have no {label}")
-        if c.get("unique_ratio") is not None and float(c["unique_ratio"]) < 0.999:
-            notes.append(f"{label} repeats in some rows")
+    looks = [str(c["name"]) for c in cols if c.get("semantic_type") == "identifier"] if not keys else []
+    for k in sorted(looks, key=lambda k: -float(by[k.lower()].get("unique_ratio") or 0))[:2]:
+        p = profile.column(k) if profile else None
+        label = by[k.lower()].get("business_name") or k
+        if p and p.null_count:
+            notes.append(f"some rows have no {label}, so it doesn't identify every row")
+        elif p and p.distinct_count < p.row_count:
+            notes.append(f"{label} repeats in some rows, so it doesn't identify a row")
     if g.store.table_exists("gaia_dq_incidents"):
         for i in g.store.select("gaia_dq_incidents", {"asset_id": asset_id, "status": "open"})[:3]:
             if i.get("summary"):
@@ -229,6 +310,24 @@ def should_draft(row: Row | None, *, force: bool) -> bool:
     return force
 
 
+def _first_look(g: Gaia, asset_id: str) -> None:
+    """A table built since the last run has no profile yet. A person asked for its description, so Gaia looks at it
+    now instead of saying that it can't."""
+    from gaia.services.discovery import profile_assets
+
+    got = profile_assets(g, [asset_id], force=True)
+    if not got.profiled:
+        why = (
+            got.errors[0].split(": ", 1)[-1].rstrip(".")
+            if got.errors
+            else "it isn't one of the chosen tables"
+        )
+        raise ValueError(
+            f"Gaia hasn't looked at the data of this table yet, and couldn't just now: {why}. "
+            "Try again, or write the description yourself."
+        )
+
+
 def draft_description(
     g: Gaia,
     gateway: Gateway,
@@ -248,13 +347,20 @@ def draft_description(
         stats.skipped += 1
         return None
     if not g.store.select("gaia_profiles", {"asset_id": asset_id}, limit=1):  # a guess from names (D-210)
-        if regenerate:
-            raise ValueError(
-                "Gaia couldn't read this table, so it can't describe it. You can write one yourself."
-            )
-        stats.skipped += 1
-        return None
+        if not regenerate:
+            stats.skipped += 1
+            return None
+        _first_look(g, asset_id)
     context = description_context(g, asset_id)
+    profile = profile_from_rows(
+        AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
+    )
+    repeats = _repeats(context["columns"], profile)
+
+    def doubt_of(r: TableDescriptionResponse) -> str | None:
+        said = (grain_doubt(t, context["keys"], stacked(profile), repeats) for t in (r.grain, r.description))
+        return next((d for d in said if d), None)
+
     prompt = render(PURPOSE, context, manifest_extra=profile_evidence(g, [asset_id]))
     try:
         resp = gateway.complete_json(PURPOSE, prompt, TableDescriptionResponse)
@@ -269,17 +375,27 @@ def draft_description(
         if regenerate:
             raise
         return None
+    if doubt := doubt_of(resp):  # the counts say what one row isn't: asked once more, with that
+        again = render(
+            PURPOSE,
+            {**context, "wrong_in_last_answer": doubt},
+            manifest_extra=profile_evidence(g, [asset_id]),
+        )
+        try:
+            better = gateway.complete_json(PURPOSE, again, TableDescriptionResponse)
+            stats.llm_calls += 1
+            if doubt_of(better) is None:
+                resp, prompt, doubt = better, again, None
+        except (BudgetExceeded, AIFailed) as e:
+            log.info("no second answer for %s: %s", asset_id, e)
+    resp = resp.model_copy(
+        update={"description": lasting(_clean(resp.description), context["columns"], profile)}
+    )
     known = {c.name.lower(): c.name for c in g.collector.describe(AssetRef.parse(asset_id)).columns}
     keys = [known[k.lower()] for k in resp.key_columns if k.lower() in known]  # never invent columns
+    if broken_key(keys, profile):
+        keys = list(context["keys"])
     conf = round(float(resp.confidence), 2)
-    prof = profile_from_rows(
-        AssetRef.parse(asset_id),
-        g.store.select("gaia_profiles", {"asset_id": asset_id, "column_name": "_source_system"}),
-    )
-    doubt = next(
-        (d for t in (resp.grain, resp.description) if (d := grain_doubt(t, context["keys"], stacked(prof)))),
-        None,
-    )
     if doubt:  # below "approve all", wherever an admin has set it
         conf = min(conf, 0.6, round(max(0.0, g.cfg.review.bulk_approve_min_confidence - 0.01), 2))
     routing = _routing(g, conf)
