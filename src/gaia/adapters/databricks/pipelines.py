@@ -7,6 +7,7 @@ Verified against the Pipelines and Jobs REST APIs and databricks-sdk 0.178 (2026
 from __future__ import annotations
 
 import base64
+import logging
 import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -161,7 +162,7 @@ class DatabricksPipelineOps:
         from databricks.sdk.service.workspace import ExportFormat
 
         data = self.w.workspace.export(path, format=ExportFormat.SOURCE).content or ""
-        return base64.b64decode(data).decode()
+        return base64.b64decode(data).decode(errors="replace")  # somebody's picture is no reason to stop
 
     def _clear(
         self, spec: PipelineSpec, folder: str, files: dict[str, str], earlier: Collection[str]
@@ -475,6 +476,8 @@ class DatabricksPipelineOps:
     def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]:
         """What's deployed now: GAIA's spec copy plus every file under the pipeline's root folder. A file in
         ``transformations/`` that the pipeline's settings leave out doesn't run, so it isn't there."""
+        from databricks.sdk.errors import DatabricksError
+
         runs: list[str] | None = None  # None: the whole folder
         if ref.platform_id.startswith("job:"):
             job = self.w.jobs.get(int(ref.platform_id[4:]))
@@ -490,8 +493,14 @@ class DatabricksPipelineOps:
                 runs = [x[len(root) + 1 :] for x in named]
         files: dict[str, str] = {}
         for path, o in self._walk(root):
-            if runs is None or path in runs or not path.startswith("transformations/"):
+            if runs is not None and path not in runs and path.startswith("transformations/"):
+                continue
+            try:
                 files[path] = self._text(str(o.path))
+            except DatabricksError:
+                if path.startswith(("transformations/", "governance/", "tasks/", ".gaia/")):
+                    raise
+                logging.getLogger(__name__).info("couldn't read %s, which is not part of the pipeline", path)
         spec = PipelineSpec.model_validate_json(files.pop(".gaia/spec.json", "{}"))
         return spec, files
 

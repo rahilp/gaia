@@ -422,12 +422,21 @@ def _before_checks(g: Gaia, art: Row) -> str:
     return " UNION ALL ".join(rows)
 
 
-def rows_gone(g: Gaia, running: Any, new: Any, prod: Any) -> list[Part]:
+COMPARE = (
+    "Ask someone who sees the real values to compare production with dev in Databricks before the release."
+)
+
+
+def rows_gone(g: Gaia, running: Any, new: Any, prod: Any) -> list[Part | Seen]:
     """The rows that are in production's tables now and that the version ``new`` of a pipeline doesn't make from today's
     data: another filter, join or check leaves them out, or their source no longer has them. Only for a table each load
-    makes again as a whole; the others keep the rows they have. ``prod``: ``running`` with production's names."""
+    makes again as a whole; the others keep the rows they have. ``prod``: ``running`` with production's names. A ``Seen``
+    without rows stands for a table that Gaia can't compare."""
+    from gaia.services.pipelines.hidden import CantCompare, Hidden
+
     after = {d.name: d for d in new.datasets}
-    out = []
+    out: list[Part | Seen] = []
+    masks = Hidden(g, prod.catalog)
     for d in running.datasets:
         n = after.get(d.name)
         if n is None or not n.target or n.kind not in ("materialized_view", "auto_cdc_snapshot"):
@@ -461,11 +470,22 @@ def rows_gone(g: Gaia, running: Any, new: Any, prod: Any) -> list[Part]:
         ]
         on = " AND ".join(f"p.{_q(c)} <=> n.{_q(c)}" for c in same)
         now = " WHERE p.`__END_AT` IS NULL" if n.scd_type == 2 and "__end_at" in there else ""
+        sql = (
+            f"SELECT p.* FROM {g.engine.table_name(table)} AS p LEFT ANTI JOIN (\nSELECT * FROM (\n"
+            f"{_before_checks(g, art)}\n) m{' WHERE ' + ' AND '.join(tests) if tests else ''}\n) n ON {on}{now}"
+        )
+        masks.coded(table, d)
+        try:
+            masks.stops(sql, same)
+        except CantCompare as e:
+            out.append(
+                Seen(f"Gaia can't say which rows of {d.name} leave production: {e}. {COMPARE}", 0, None)
+            )
+            continue
         out.append(
             Part(
                 f"Rows of {d.name} that are in production now and won't be after this release",
-                f"SELECT p.* FROM {g.engine.table_name(table)} AS p LEFT ANTI JOIN (\nSELECT * FROM (\n"
-                f"{_before_checks(g, art)}\n) m{' WHERE ' + ' AND '.join(tests) if tests else ''}\n) n ON {on}{now}",
+                sql,
                 None,
                 str(art["project_id"]),
             )
