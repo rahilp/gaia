@@ -137,7 +137,7 @@ def test_a_typed_value_is_checked_first_and_what_is_left_counts_down(world, monk
     made = m.propose_correction(rid, "replace", {"map": {"904": "104"}})
     assert "10 rows fail the rule now. With this correction 2 still would" in made["evidence_json"]
     at = _app(m, monkeypatch, _item_screen, ("dq_correction", made["correction_id"]))
-    assert "Written by a person" in _words(at) and "Sure, 100%" not in _words(at)
+    assert "Written by a person" in _words(at) and "100% confident" not in _words(at)
     assert m.failing_rules() == 1
     next(b for b in at.button if b.label == "Approve").click().run()  # its page asks nothing more
     assert at.session_state["fix_first"] == made["correction_id"]
@@ -152,7 +152,7 @@ def test_a_typed_value_is_checked_first_and_what_is_left_counts_down(world, monk
         at
     )
     said = _words(at)
-    assert "<span>2 of 100</span>" in said and "10 rows fail in the table as it was loaded" in said
+    assert ">2 of 100</span>" in said and "10 rows fail in the table as it was loaded" in said
     # after it, the same count, and the words are about what is left
     job_run(m.g)
     got = m.dq_corrections([rid])[rid]
