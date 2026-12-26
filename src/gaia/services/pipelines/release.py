@@ -436,7 +436,7 @@ def _run_update(
             entity_id=pid,
             op=op,
             target=_target(spec, env),
-            intended={"datasets": full_refresh, "history_lost": history_lost or []}
+            intended={"datasets": spec.with_asides(full_refresh), "history_lost": history_lost or []}
             if full_refresh is not None
             else None,
             approval_ref=approval_ref,

@@ -113,12 +113,21 @@ def platform_write(
         items.log_end(store, ends, f"{op} on {entity_type} {entity_id}")
 
 
-def earlier_writes(store: StateStore, op: str, entity_type: str, target: str) -> list[dict[str, Any]]:
-    """What the audit log says of the writes to one object, oldest first: the attempt's ``entity_id``, ``at``,
+def earlier_writes(
+    store: StateStore, op: str, entity_type: str, target: str = "", *, entity_id: str = ""
+) -> list[dict[str, Any]]:
+    """What the audit log says of the writes to one object, or for one item, oldest first: the attempt's ``entity_id``, ``at``,
     ``before``, ``target`` and ``intended``, and its ``outcome`` (done or failed; None when it was never recorded)."""
     log = [
         (r, items.loads(r.get("after_json"), {}) or {})
-        for r in store.select("gaia_audit_log", {"entity_type": entity_type, "action": PREFIX + op})
+        for r in store.select(
+            "gaia_audit_log",
+            {
+                "entity_type": entity_type,
+                "action": PREFIX + op,
+                **({"entity_id": entity_id} if entity_id else {}),
+            },
+        )
     ]
     ends = {str(a.get("attempt")): r["outcome"] for r, a in log if r.get("outcome") in ("done", "failed")}
     return [
@@ -132,7 +141,7 @@ def earlier_writes(store: StateStore, op: str, entity_type: str, target: str) ->
         }
         for r, a in sorted(log, key=lambda x: str(x[0].get("event_at")))
         if r.get("outcome") == "attempt"
-        and str((a.get("target") or {}).get("object") or "").lower() == target.lower()
+        and (not target or str((a.get("target") or {}).get("object") or "").lower() == target.lower())
     ]
 
 

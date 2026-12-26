@@ -279,6 +279,7 @@ PLATFORM = {
     "pause_pipeline_job": "Paused a pipeline",
     "resume_pipeline_job": "Started a paused pipeline again",
     "set_column_tags": "Tagged columns in the catalog",
+    "take_back_column_tags": "Took Gaia's own tags off a column",
     "restore_metric_view": "Put a KPI back in the catalog",
     "rebuild_metric_view": "Wrote a KPI to the catalog again",
     "drop_metric_view": "Took a KPI out of the catalog",
