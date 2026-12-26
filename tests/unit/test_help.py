@@ -14,7 +14,7 @@ from gaia.services import help as svc
 from gaia.services.help_content import GENERAL, PAGES, WORDS
 from gaia.ui import help_panel, screens, settings_page
 
-SRC = Path(svc.__file__).parents[1]
+SRC = Path(__file__).parents[2] / "src" / "gaia"
 GUIDE = screens._guide()
 
 
