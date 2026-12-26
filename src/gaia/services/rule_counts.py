@@ -32,6 +32,7 @@ BLANK_AS_ZERO = (
     "{column} is blank in {blank:,} of {rows:,} rows and never 0, so the SQL counts a blank as 0. "
     "Without that the rule would match no row"
 )
+ONE_VALUE = "It works out one value for all rows together, so it can't say which rows count."
 NO_COLUMN = "An input of the formula has no column yet, so it can't run."
 EXAMPLES = 5  # rows of each side
 MORE_COLUMNS = 4  # columns the formula doesn't read, shown with the examples
@@ -62,6 +63,9 @@ class Counted:
 
 class CantUse(ValueError):
     """Why a formula can't be used, in words that hold no data."""
+
+
+CantCount = CantUse  # for whoever only wants its rows
 
 
 @dataclass
@@ -297,9 +301,7 @@ def count(g: Gaia, row: Row, *, examples: bool = False) -> Counted | None:
         table = got.src.base
         if _over_all_rows(got.tree):
             if says_which:
-                raise CantUse(
-                    "It works out one value for all rows together, so it can't say which rows count."
-                )
+                raise CantUse(ONE_VALUE)
             got.ask(g, f"SELECT {got.value} AS v FROM {got.src.sql}")
             return Counted(table=table)
         if any(c.name.lower() in sqlsafe.MANY_ROWS for c in got.tree.find_all(exp.Anonymous)):
@@ -322,6 +324,33 @@ def count(g: Gaia, row: Row, *, examples: bool = False) -> Counted | None:
         except Exception as e:  # the count is what decides; the rows only help to read it
             log.info("no rows shown for rule %s: %s", row.get("rule_id"), scrub_error(e))
     return out
+
+
+def left_out(g: Gaia, row: Row) -> tuple[str, str] | None:
+    """(the table, the query for its rows that the rule doesn't count). A condition that is blank for a row doesn't
+    count it either. None for a rule that doesn't say which rows count. Raises ``CantCount``."""
+    refs = _refs(row)
+    if not row.get("expression_sql") or not refs or row.get("rule_type") not in SAYS_WHICH_ROWS:
+        return None
+    if any(len(p) < 4 for p in refs.values()):
+        raise CantUse(NO_COLUMN)
+    try:
+        got = _Tried(g, str(row["expression_sql"]), refs, str(row.get("asset_id") or ""))
+        if row["rule_type"] == "classification" and not got.condition:
+            return None  # a CASE that names groups
+        if _over_all_rows(got.tree):
+            raise CantUse(ONE_VALUE)
+    except CantUse:
+        raise
+    except Exception as e:
+        raise CantUse(_said(plain_error(e))) from e
+    if got.tree.find(exp.Window) is None:
+        return got.src.base, (f"SELECT gaia_r0.* FROM {got.src.sql} WHERE NOT COALESCE(({got.value}), FALSE)")
+    # a WHERE takes no window function, so it is worked out beside the row first
+    return got.src.base, (
+        f"SELECT gaia_q.gaia_row.* FROM (SELECT struct(gaia_r0.*) AS gaia_row, {got.value} AS gaia_v "
+        f"FROM {got.src.sql}) AS gaia_q WHERE NOT COALESCE(gaia_q.gaia_v, FALSE)"
+    )
 
 
 def _condition_counts(g: Gaia, got: _Tried) -> Counted:

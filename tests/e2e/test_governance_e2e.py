@@ -625,6 +625,9 @@ def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkey
     assert not who.done and who.status == "Check who sees real values"
     at = _page(g, m, 0)
     assert "gone@x.example" in _words(at) and "Databricks has no person or group" in _words(at)
+    approve = next(x for x in at.multiselect if x.key == "gw_approvers")
+    assert approve.value == [admin] and "gone@x.example" not in approve.options
+    assert "approves access changes instead, and filled that in" in _words(at)
     note = next(x for x in at.text_input if x.key == "gw_note")
     assert note.value == ""  # it was set up before
     clear = next(x for x in at.multiselect if x.key == "gw_clear")
@@ -909,3 +912,52 @@ def test_a_change_made_outside_gaia_is_said_in_words(g) -> None:
     assert "Now: C_EML has no mask, so everyone who can read the table sees its values." in said
     assert not any("{" in x for x in said)
     assert any("undone outside Gaia" in t["title"] for t in admin.needs_you(admin.command()))
+
+
+def test_taking_a_mask_off_shows_what_gaia_knows_beside_the_reason(g) -> None:
+    from gaia.ui import asks
+
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    assert "People may see less" in asks.ask_for("gov_control", _row(g, "mask", "C_EML")).approve
+    m.approve("gov_control", cid)
+    assert m.item("gov_control", cid)["control"]["impact"]["warnings"] == [
+        w for w in m.item("gov_control", cid)["control"]["impact"]["warnings"] if "recommends" not in w
+    ]
+    AppModel(g, ENGINEER).propose_control_removal(cid, "a test")
+    row = _row(g, "mask", "C_EML")
+    said = m.item("gov_control", cid)["control"]["impact"]
+    assert said["warnings"][0].startswith(
+        "This column holds email addresses. Gaia recommends keeping the mask"
+    )
+    assert "days" in said
+    ask = asks.ask_for("gov_control", row)
+    assert "see the real values again" in ask.question and "stays in place" in ask.reject
+    assert "see less" not in ask.approve
+    assert "recommends keeping the mask" in _words(_page(g, m, 2))
+
+
+def test_a_mask_in_place_says_so_where_its_removal_is_asked_for(g) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import screens as ui
+
+        ss = st.session_state
+        d = ss["m"].item("gov_control", ss["cid"])
+        ui._decided_control(ss["m"], ss["cid"], d["row"], d["control"])
+
+    at = AppTest.from_function(page, default_timeout=60)
+    at.session_state["m"], at.session_state["cid"] = m, cid
+    at.run()
+    assert not at.exception, at.exception
+    assert "The mask is in place now. It stays until somebody approves taking it off" in _words(at)
+    assert "Nothing changes yet" not in _words(at)

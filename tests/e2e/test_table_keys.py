@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from test_core_e2e import ENGINEER, run_core
@@ -285,6 +286,11 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
     said = " ".join(x.value for x in at.markdown)
     assert "Gaia recommends approving these" in said and "erp.loc" in said
     assert "rows has its own value, and none is blank" in said
+    if others := re.search(
+        r"([\\d,]+) other drafts? it is sure about", said
+    ):  # by name too, not only counted
+        names = said.split("**The other draft", 1)[1].split("</ul>")[0]
+        assert names.count("<li><b>") == int(others[1].replace(",", ""))
     assert "a load that leaves a key blank fails" in " ".join(x.value for x in at.info)
     assert _key(core, pk_id(LOC))["status"] == "proposed"  # seeing them isn't a yes
     next(b for b in at.button if b.key == "t_keys_ok").click().run()

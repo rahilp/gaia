@@ -42,8 +42,15 @@ def ready(g: Gaia) -> bool:
     return bool(g.store.table_exists(TABLE))
 
 
+# Goes up when Gaia looks for the start of a problem, or for its correction, in another way: what an earlier version
+# found is then looked at again, also while the data stays the same.
+METHOD = 2
+
+
 def signature(res: RuleResult, done: Sequence[str], stats: Mapping[str, float]) -> str:
-    text = items.dumps([res.version, res.rows_failed, res.rows_checked, stats.get("row_count"), list(done)])
+    text = items.dumps(
+        [METHOD, res.version, res.rows_failed, res.rows_checked, stats.get("row_count"), list(done)]
+    )
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 

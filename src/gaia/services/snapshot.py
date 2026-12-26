@@ -311,6 +311,9 @@ class SnapshotStore:
         """Fetch these now, side by side: for a page, or a decision, that knows what it reads next."""
         page = _PAGE.get() or _action()
         if page is not None and not items.in_transaction():
+            reads = list(reads)
+            for r in reads:  # so the next drawing asks for these first, and not for each part of them
+                page.asked.setdefault(_key(*r), r)
             self._fetch(page, reads)
 
     def _fetch(self, page: _Page, reads: Iterable[Read]) -> None:

@@ -419,6 +419,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
     if trouble:
         problems.append(trouble)
         return Measured(checks, rounds)
+    if m.apart:  # "600 records match this way" counted the pairs that are kept apart too
+        left = {int(x["rule"]): int(x["n"] or 0) for x in g.engine.sql(m.rule_records(rounds, overrides))}
+        for i, row in enumerate(rules):
+            if "records" in row:
+                row["records"] = left.get(i, 0)
     c = g.engine.sql(m.group_counts(rounds, overrides))[0]
     checks["groups"] = {
         k: int(c[k] or 0) for k in ("things", "largest", "across", "records_across", "repeats")

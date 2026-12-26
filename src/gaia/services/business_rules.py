@@ -394,6 +394,91 @@ def library(store: StateStore) -> list[Row]:
     return [{**r, "uses": counts.get(str(r["rule_id"]), 0), "pending": pending_half(r)} for r in rows]
 
 
+def _read(sql: str) -> Any:
+    """SQL as a tree in which a condition is written one way: without the table's name, the column first, and ``IN``
+    with one value as ``=``. None when it can't be read."""
+    import sqlglot
+    from sqlglot import exp
+
+    def plain(n: Any) -> Any:
+        if isinstance(n, exp.Paren):
+            return n.this
+        if isinstance(n, exp.Column):
+            return exp.column(n.name.lower())
+        if isinstance(n, exp.In) and len(n.expressions) == 1:
+            return exp.EQ(this=n.this, expression=n.expressions[0])
+        if isinstance(n, exp.In) and n.expressions:
+            return exp.In(this=n.this, expressions=sorted(n.expressions, key=lambda x: x.sql()))
+        if isinstance(n, exp.EQ | exp.NEQ) and isinstance(n.this, exp.Literal):
+            return type(n)(this=n.expression, expression=n.this)
+        return n
+
+    try:
+        tree: Any = sqlglot.parse_one(sql, dialect="databricks")
+    except Exception:
+        return None
+    for n in reversed(list(tree.walk())):  # what is inside comes before what holds it
+        new = plain(n)
+        if new is not n and n is tree:
+            tree = new
+        elif new is not n:
+            n.replace(new)
+    return tree
+
+
+def _parts(condition: Any) -> frozenset[str]:
+    """What has to hold together, however it is ordered."""
+    from sqlglot import exp
+
+    return frozenset(
+        x.sql() for x in (condition.flatten() if isinstance(condition, exp.And) else [condition])
+    )
+
+
+def _conditions(sql: str) -> list[frozenset[str]]:
+    """What the rows have to meet to be counted, for each FILTER, CASE and COUNT_IF of a formula."""
+    from sqlglot import exp
+
+    tree = _read(sql)
+    if tree is None:
+        return []
+    return [_parts(x.this) for x in tree.find_all(exp.Where, exp.If, exp.CountIf)]
+
+
+def same_condition(store: StateStore, rules: list[Row]) -> dict[str, list[str]]:
+    """Rule -> the official KPIs of its table whose own formula has the rule's condition written out. They don't use
+    the rule, so a change to it doesn't reach them, and a reader has to know both."""
+    if not store.table_exists("gaia_kpis"):
+        return {}
+    kpis: dict[str, list[tuple[str, list[frozenset[str]]]]] = {}
+    for now in store.select("gaia_kpis", {"is_current": True}):
+        # with a change that waits, the certified version is still the one in use
+        k = now if now["status"] in APPROVED else items.standing_version(store, "kpi", now)
+        if k is not None and not refs(str(k["expression_sql"])):
+            table = str(k["source_asset"]).lower()
+            kpis.setdefault(table, []).append((str(k["name"]), _conditions(str(k["expression_sql"]))))
+    out: dict[str, list[str]] = {}
+    for r in rules:
+        model = _model(r)
+        columns = {i.name: i.column for i in model.inputs if i.column}
+        tables = {c.rsplit(".", 1)[0].lower() for c in columns.values()}
+        if r["status"] not in APPROVED or not model.expression_sql or len(tables) != 1:
+            continue
+        mine = kpis.get(tables.pop(), [])
+        if not mine or len(columns) != len(model.inputs):
+            continue
+        try:
+            sql = expand(model.expression_sql, {n: _bare(c) for n, c in columns.items()})
+        except ValueError:
+            continue
+        if (tree := _read(sql)) is None:
+            continue
+        whole = _parts(tree)
+        if names := sorted(n for n, has in mine if any(whole <= x for x in has)):
+            out[str(r["rule_id"])] = names
+    return out
+
+
 # --- using rules ---------------------------------------------------------------------------------------
 def expand_refs(store: StateStore, sql: str, bind: Any, pins: dict[str, int] | None = None) -> str:
     """Replace every ``RULE('id')`` with the rule's SQL. ``bind(column_ref)`` turns an input's

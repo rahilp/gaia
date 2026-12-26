@@ -99,3 +99,11 @@ def test_the_unseen_button_over_a_step_stays_unseen_while_gaia_works() -> None:
     shown = theme.busy_css()
     at = shown.index("opacity: 0.72")
     assert "wizgo_" in shown[at:] and shown[at:].count("opacity: 0; }") == 1
+
+
+def test_a_list_of_tables_keeps_its_height_when_it_loses_the_focus() -> None:
+    """It shrank between pressing and releasing the button below it, so the first click on that button did nothing."""
+    assert (
+        '.stMultiSelect [data-testid="stMultiSelectTagsContainer"] input { min-width: 48px !important; }'
+        in CSS
+    )

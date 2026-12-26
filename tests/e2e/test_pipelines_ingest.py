@@ -130,6 +130,19 @@ def test_landing_pipeline_loads_each_file_once(ig):
     rows = g.engine.sql("SELECT _source_file, _rescued_data FROM curated.partner_visits_bronze")
     assert len(rows) == 2 * per_file and len({r["_source_file"] for r in rows}) == 2
 
+    # a rebuild reads the files that are still in the folder: the rows of the others are shown first
+    from gaia.services.pipelines import rebuild
+
+    (loss,) = rebuild.losses(g, spec, [d.name], "dev")
+    assert loss.why_not == "" and g.engine.sql(loss.parts[0].sql) == []
+    gone = min(partner_dir(g.extras["data"]).glob("partner_visits_*.csv"))
+    kept = gone.read_text()
+    gone.unlink()
+    (loss,) = rebuild.losses(g, spec, [d.name], "dev")
+    lost = g.engine.sql(loss.parts[0].sql)
+    assert len(lost) == per_file and {r["_source_file"].rsplit("/", 1)[1] for r in lost} == {gone.name}
+    gone.write_text(kept)
+
 
 def test_redraft_keeps_unchanged_source_rows(ig):
     g, _ = ig

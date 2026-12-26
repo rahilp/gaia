@@ -16,7 +16,7 @@ from gaia.domain import rule_words
 from gaia.services import items
 from gaia.services.meanings import NOT_READ
 from gaia.services.review import could_not_run
-from gaia.ui import desk, need, redraw
+from gaia.ui import desk, layout, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -125,8 +125,9 @@ def tables() -> None:
         lens_banner(m, 0, 0, "", "asset")
     if want:
         ss["asset_pick"] = want
-    _back_and_forth(assets)
+    first = _back_and_forth(assets)
     aid = str(ss["asset_pick"])
+    layout.name_address("asset", {"table": aid} if first else None)
     ui._crumb(ui._short(aid))
     names, scores = m.table_names(), m.table_scores()
     left, right = st.columns([1, 3.35], gap="medium")
@@ -136,9 +137,10 @@ def tables() -> None:
         _one_table(m, aid, names.get(aid, ""), scores.get(aid))
 
 
-def _back_and_forth(assets: list[str]) -> None:
+def _back_and_forth(assets: list[str]) -> bool:
     """The browser's Back goes to the table someone looked at before, not to the page before Tables (D-263). The
-    address names the table from the second one on: naming the first would add a step Back can't get past."""
+    address names the table from the second one on: naming the first here would add a step Back can't get past.
+    Returns whether this is such a first one, which the browser then names by itself."""
     ss = st.session_state
     said, now = st.query_params.get("table"), ss.get("asset_pick")
     chosen = now in assets and now != ss.get("_table_drawn")  # in the list or the search, just now
@@ -152,6 +154,7 @@ def _back_and_forth(assets: list[str]) -> None:
     if now != (said or ss["_table_first"] or now):
         st.query_params["table"] = ss["_table_url"] = now
     ss["_table_drawn"] = now
+    return not said and ss.get("_page_drawn") != "asset"
 
 
 def told_apart(assets: list[str], names: dict[str, str]) -> dict[str, str]:
@@ -252,6 +255,12 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         # its name isn't approved yet: the technical one stands there, so say where to give it one
         if draft := None if name else m.name_draft(aid):
             _name_waits(m, aid, draft)
+        elif (
+            name
+            and m.can_describe(aid)
+            and st.button("Change the name", key=f"name_change_{aid}", type="tertiary")
+        ):
+            ui._open_item("table_meaning", aid)
         ui._description_panel(m, aid)
     rows = info.get("row_count_est")
     done = sum(1 for c in cols if c.get("status") in ("approved", "published"))
@@ -457,9 +466,10 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
             f"rule_{aid}",
         )
         for x in [i for i in a["incidents"] if i.get("status") not in ("resolved", "dismissed")]:
+            said = m.problem_words(x, ui._near)  # an earlier version stored its own words with it
             st.markdown(
                 f'<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>'
-                f"{e(str(x.get('summary') or ''))}</b><br>{e(str(x.get('suggested_action') or ''))}</div></div>",
+                f"{e(said.title)}</b><br>{e(said.todo)}</div></div>",
                 unsafe_allow_html=True,
             )
 
@@ -481,6 +491,18 @@ RUN_CHIP = {
     "running": ("Running", "mid"),
     "cancelled": ("Cancelled", ""),
 }
+
+
+NOT_ALL = ("Not all done", "lo")
+
+
+def run_chip(r: dict[str, Any]) -> tuple[str, str]:
+    """How a run ended: (words, color). One that couldn't do part of its work isn't only finished."""
+    from gaia.services.job_state import unfinished
+
+    if unfinished(r)[0]:
+        return NOT_ALL
+    return RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
 
 
 def took(r: dict[str, Any]) -> str:
@@ -644,10 +666,10 @@ def run_result(r: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
 @st.dialog("A run", width="large")
 def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
     """What one run did, how long it took, who asked for it, and what went wrong."""
-    from gaia.services.job_state import when
+    from gaia.services.job_state import unfinished, when
     from gaia.ui import job_status
 
-    word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+    word, cls = run_chip(r)
     st.markdown(
         f"<b>{e(ui.JOB_TITLES.get(str(r['job']), str(r['job'])))}</b> {chip(word, cls)}",
         unsafe_allow_html=True,
@@ -672,7 +694,9 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         with st.expander("The full error"):
             st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
     did, got = run_result(r), items.loads(r.get("stats_json"), {})
-    wrong = [str(x) for x in (got.get("errors") or [])] if isinstance(got, dict) else []
+    n, wrong = unfinished(r)
+    if not n and isinstance(got, dict):  # a run that failed wrote down what went wrong too
+        wrong = [str(x) for x in got.get("errors") or []]
     if did:
         st.markdown(
             html_table(["What it did", "How many"], [[e(a), e(b)] for a, b, _ in did]), unsafe_allow_html=True
@@ -687,11 +711,17 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         st.markdown("It is still running. What it did shows here when it is done.")
     if wrong:
         st.markdown(f"**{len(wrong)} thing{'' if len(wrong) == 1 else 's'} couldn't be done**")
+        if str(r["job"]) == "gaia-pipe-act":
+            st.markdown(
+                "Put this right first. Then ask for it again on the Pipelines page, where you approved it."
+            )
+        else:
+            st.markdown("Put this right first. Then run the job again. It only does what is left.")
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
 def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
-    from gaia.services.job_state import when
+    from gaia.services.job_state import unfinished, when
     from gaia.ui import job_status
 
     ss = st.session_state
@@ -703,7 +733,7 @@ def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
             return
         n = len(rows) if ss.get("runs_all") else 8
         for i, r in enumerate(rows[:n]):
-            word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+            word, cls = run_chip(r)
             line = ", ".join(x for x in (job_status.clock(when(r.get("started_at"))), took(r)) if x)
             with st.container(key=f"prow_run_{i}"):
                 st.markdown(
@@ -711,7 +741,7 @@ def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
                     f'<span class="gaia-meta">{e(line)}</span></div>{chip(word, cls)}</div>',
                     unsafe_allow_html=True,
                 )
-                failed = "What went wrong" if r.get("error") else "Details"
+                failed = "What went wrong" if r.get("error") or unfinished(r)[0] else "Details"
                 if st.button(failed, type="tertiary", key=f"run_open_{i}"):
                     _run_dialog(m, r)
         if len(rows) > n:
@@ -867,17 +897,21 @@ def glossary() -> None:
             )
             _draw_foot("gl", len(shown), TERMS_PAGE)
     if right is not None:
-        with right.container(key="panel_side"), st.form("term", border=False, clear_on_submit=False):
+        with right.container(key="panel_side"):
             st.markdown('<div class="panel-title">Add or change a term</div>', unsafe_allow_html=True)
             n = int(st.session_state.get("gl_saved", 0))  # a saved term leaves an empty form for the next one
-            term = st.text_input("Term", key=f"gl_term_{n}")
-            definition = st.text_area("Definition", height=90, key=f"gl_definition_{n}")
-            syn = st.text_input(
-                "Synonyms (optional)", placeholder="another name; an old name", key=f"gl_syn_{n}"
+            # not a form: what is typed in one never leaves the browser before it is sent, so it can't be kept
+            term = ui._typed_in(st.text_input, "Term", key=f"gl_term_{n}")
+            definition = ui._typed_in(st.text_area, "Definition", height=90, key=f"gl_definition_{n}")
+            syn = ui._typed_in(
+                st.text_input,
+                "Synonyms (optional)",
+                placeholder="another name; an old name",
+                key=f"gl_syn_{n}",
             )
-            owner = st.text_input("Owner (optional)", key=f"gl_owner_{n}")
+            owner = ui._typed_in(st.text_input, "Owner (optional)", key=f"gl_owner_{n}")
             if (
-                st.form_submit_button("Save term", type="primary", width="stretch")
+                st.button("Save term", key="gl_save", type="primary", width="stretch")
                 and ui._guard(m.save_term, term, definition, syn, owner) is not None
             ):
                 st.session_state["gl_saved"] = n + 1
@@ -970,6 +1004,9 @@ def rules() -> None:
                 fresh |= {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
                 every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
+                box, sent = st.session_state.pop("br_sent", ("", ""))
+                if box and st.session_state.get(box, sent) == sent:  # they are here: it is for the next ones
+                    ui._start_again(box)
             elif said:
                 why = " ".join(
                     x.rstrip(".") + "." for x in res.skipped[:2]
@@ -1018,8 +1055,10 @@ def rules() -> None:
                     else "No business rules yet. Write one, or let Gaia draft them from code, notes or query history."
                 )
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
+        alike = m.rules_written_out(shown[start:end])
         for r in shown[start:end]:
-            _rule_row(m, r, str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
+            new = str(r["rule_id"]) in fresh and r["status"] in ui.WAITING
+            _rule_row(m, r, new, alike.get(str(r["rule_id"])))
         if again := st.session_state.pop("br_reopen", None):  # the statement was just approved: on to the SQL
             for r in every:
                 if str(r["rule_id"]) == again:
@@ -1030,13 +1069,15 @@ def rules() -> None:
         _draft_rules(m, goal)
 
 
-def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
+def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False, alike: list[str] | None = None) -> None:
     rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
     live = r["status"] in (
         "approved",
         "published",
     )  # a rule nobody approved can't be used, so nothing is said
     used = f"Used in {uses} place{'' if uses == 1 else 's'}" if uses else "Not used yet" if live else ""
+    if alike:  # they don't follow the rule, so "Not used yet" alone would hide that they have to match it
+        used += f"<br>{ui.same_condition_said(alike)}"
     kind = ui.RULE_TYPE.get(str(r["rule_type"]), str(r["rule_type"])).split(" (")[0]
     with st.container(
         key=f"prow_rule_{rid}",
@@ -1073,9 +1114,9 @@ def _write_rule_dialog(m: AppModel) -> None:
     if how == "With SQL":
         ui._write_business_rule(m)
         return
-    words = st.text_area(
+    words = ui._typed_in(
+        st.text_area,
         "What is the rule?",
-        value=st.session_state.get("br_said", ""),
         key="br_words",
         height=110,
         placeholder="An order is large when its total is 1,000 or more.",
@@ -1093,6 +1134,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         disabled=desk.going(m, "business_rules"),
     ):
         st.session_state["br_said"] = words
+        st.session_state["br_sent"] = ("br_words", words)
         desk.start(
             m,
             "business_rules",
@@ -1109,7 +1151,8 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             "stored procedure or workshop notes. Gaia drafts the rules it finds, and people approve every one.</div>",
             unsafe_allow_html=True,
         )
-        text = st.text_area(
+        text = ui._typed_in(
+            st.text_area,
             "Paste it here",
             height=130,
             key="br_text",
@@ -1136,6 +1179,7 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
         if go:
             same = text.strip() == str(goal.get("text") or "")[:2000].strip()
             ref = goal.get("origin_ref") if same else None
+            st.session_state["br_sent"] = ("br_text", text)
             desk.start(
                 m,
                 "business_rules",

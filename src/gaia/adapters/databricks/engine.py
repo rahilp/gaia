@@ -29,6 +29,10 @@ _NO_ROWS = {
 }  # fmt: skip
 
 
+# "CREATE OR REPLACE TABLE" empties the table, so what was found in it before says nothing about it now
+_SAME_ROWS = _NO_ROWS - {"CREATE TABLE", "CREATE OR REPLACE TABLE", "REPLACE TABLE"}
+
+
 class NotLoaded(RuntimeError):
     """A table was made anew and could not be filled. Says what is in it now."""
 
@@ -191,6 +195,19 @@ class DatabricksEngine:
             return False
         me = str(self.runner.query("SELECT current_user() AS me")[0]["me"]).lower()
         return any(str(r.get("userName") or me).lower() == me for r in added)
+
+    def data_version(self, asset: AssetRef) -> str | None:
+        """The table's latest commit that changed what is in it, None when Databricks doesn't say: a view, or a
+        table whose history this principal may not read. A new comment, such as Gaia writes, isn't a load."""
+        try:
+            rows = self.runner.query(f"DESCRIBE HISTORY {self.table_name(asset)} LIMIT 25")
+        except Exception as e:
+            log.info("couldn't read the history of %s: %s", asset.asset_id, e)
+            return None
+        for r in rows:
+            if str(r.get("operation") or "").upper() not in _SAME_ROWS:
+                return f"{r.get('version')} {r.get('timestamp')}"  # a table made anew counts from 0 again
+        return None
 
     def _last_commit(self, name: str) -> dict[str, Any] | None:
         """The table's latest Delta commit (version, operation, metrics); None when it can't be read."""

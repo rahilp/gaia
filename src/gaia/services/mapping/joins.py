@@ -13,17 +13,21 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.keys import GROUPING_NAME, checks_of, columns_of, generic_key, key_name
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.review import route_proposal
+from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, query_usage
+from gaia.services.mapping import origins
 from gaia.services.mapping.matched import SOURCE_KEY, edge, matched
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import JOIN_TYPES, checked
 from gaia.services.masking import Sensitivity
+from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q, profile_from_rows
 from gaia.services.sqlsafe import text_literal
 
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
+WROTE = "{who} said to join them this way"
 VALUES_CONFIDENCE = 0.6  # for a link only the values show, like the relationship itself (D-213)
 KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
 _PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -44,6 +48,7 @@ class AppliedFix:
     summary: str = ""
     rows_before: int = 0
     lost_matches: int = 0
+    copies: bool = False  # the repeats are exact copies, so it makes no difference which row is kept
 
 
 @dataclass
@@ -72,6 +77,7 @@ class JoinEdge:
     fix: AppliedFix | None = None
     unfixed: str = ""  # why Gaia couldn't fix it
     tried: list[dict[str, str]] = field(default_factory=list)
+    by_person: bool = False  # somebody said to join them this way: it goes before anything Gaia finds
     left_sql: str | None = None  # to a match table: the left key as it is written there, over {t} (D-232)
 
     @property
@@ -290,6 +296,13 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
             e.extra_keys += [(a, str(b)) for a, b in pairs[1:]]
             e.by_value = bool(checks_of(r).get("by_value")) and r["status"] not in APPROVED
             e.evidence += [str(x) for x in (items.loads(r.get("evidence_json"), []) or [])[:2]]
+    # a table Gaia built holds the keys its columns were made from, whatever it calls them
+    for link in origins.links(g, project.sources):
+        if any((a.lower(), b.lower()) in _linked(found, link.left, link.right) for a, b in link.pairs):
+            continue
+        e = add(link.left, link.pairs[0][0], link.right, link.pairs[0][1])
+        e.extra_keys += link.pairs[1:]
+        e.evidence.append(link.said)
     # same key-like column name on both sides, when nothing else links the pair
     linked = {frozenset((k[0], k[2])) for k in found}
     for i, a in enumerate(project.sources):
@@ -303,6 +316,19 @@ def candidate_edges(g: Gaia, project: Project) -> list[JoinEdge]:
                 if twin and key_name(col) and not generic_key(col) and not GROUPING_NAME.search(col):
                     e = add(a, col, b, twin)
                     e.evidence.append(f"both tables have a {col} key column")
+    for r in current_joins(g, project):  # one a person added or changed is how these two join
+        by, live = str(r.get("proposed_by") or ""), r["status"] in (*APPROVED, *items.WAITING)
+        left, right = srcs.get(str(r["left_asset"]).lower()), srcs.get(str(r["right_asset"]).lower())
+        keys = [(str(x), str(y)) for x, y in items.loads(r.get("keys_json"), []) or []]
+        if not (by.startswith("user:") and live and left and right and keys):
+            continue
+        if _left_sql(str(r["condition_sql"])):
+            continue
+        ends = {left.lower(), right.lower()}
+        found = {k: e for k, e in found.items() if {k[0], k[2]} != ends}
+        e = add(left, keys[0][0], right, keys[0][1])
+        e.extra_keys, e.by_person = keys[1:], True
+        e.evidence.append(WROTE.format(who=by.removeprefix("user:")))
     if (match := matched(g, project)) is not None:
         # the match table holds rows of every table it matched: only its own rows and key join a list to it
         found = {k: e for k, e in found.items() if match.table.lower() not in (k[0], k[2])}
@@ -500,7 +526,14 @@ def measure(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None = None) -> None
 
 def _flip(e: JoinEdge) -> JoinEdge:
     return JoinEdge(
-        e.right_asset, e.right_column, e.left_asset, e.left_column, e.query_count, list(e.evidence)
+        e.right_asset,
+        e.right_column,
+        e.left_asset,
+        e.left_column,
+        e.query_count,
+        list(e.evidence),
+        extra_keys=[(b, a) for a, b in e.extra_keys],
+        by_person=e.by_person,
     )
 
 
@@ -527,7 +560,8 @@ def plan(g: Gaia, project: Project, driving: str) -> tuple[list[JoinEdge], list[
         best = max(
             options,
             key=lambda o: (
-                (o.match_rate or 0)
+                2 * o.by_person
+                + (o.match_rate or 0)
                 + 0.1 * (o.query_count > 0)
                 + 0.05 * (o.cardinality in ("many_to_one", "one_to_one"))
                 - 0.3 * o.fan_out
@@ -544,10 +578,17 @@ def plan(g: Gaia, project: Project, driving: str) -> tuple[list[JoinEdge], list[
 
 
 def write_joins(
-    g: Gaia, project: Project, edges: list[JoinEdge], owner: str, stats: Any, *, replace: bool = False
+    g: Gaia,
+    project: Project,
+    edges: list[JoinEdge],
+    owner: str,
+    stats: Any,
+    *,
+    replace: bool = False,
+    by_whom: str = "",
 ) -> list[dict[str, Any]]:
     """Propose the planned joins. A live proposal with the same condition is kept, unless Gaia now has a fix
-    for a join that was waiting blocked, or ``replace``."""
+    for a join that was waiting blocked, or ``replace``. ``by_whom``: the person who asked for it."""
     aliases = project.aliases()
     rv = g.cfg.review
     rows = []
@@ -587,7 +628,7 @@ def write_joins(
             close_alternative_gap=rv.close_alternative_gap,
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
-        by = e.fix.by if e.fix else "rule:join-plan"
+        by = e.fix.by if e.fix else by_whom or "rule:join-plan"
         lt, rt = AssetRef.parse(e.left_asset).table, AssetRef.parse(e.right_asset).table
         ev = [
             *e.evidence[:3],
@@ -611,6 +652,10 @@ def write_joins(
                 f"without the fix, {e.left_rows:,} {lt} rows become {e.fix.rows_before:,}; "
                 f"with it they stay {e.left_join_rows:,}"
             )
+            if e.fix.copies:
+                ev.append(
+                    f"the repeated {rt} rows are exact copies, so it makes no difference which one is kept"
+                )
             if e.fix.lost_matches:
                 ev.append(f"{e.fix.lost_matches:,} {lt} rows no longer find a match")
         elif e.matched_rows < e.left_rows:
@@ -651,6 +696,7 @@ def write_joins(
                     "summary": e.fix.summary if e.fix else None,
                     "by": e.fix.by if e.fix else None,
                     "rows_before": e.fix.rows_before if e.fix else None,
+                    "copies": bool(e.fix and e.fix.copies),
                     "unfixed": e.unfixed or None,
                     "tried": e.tried,
                 }
@@ -682,8 +728,12 @@ def _write(g: Gaia, cur: dict[str, Any] | None, row: dict[str, Any], by: str, ca
             "map_join",
             cur,
             row,
-            actor=by,
-            actor_type=ActorType.AI if by.startswith("ai:") else ActorType.SERVICE,
+            actor=by.removeprefix("user:"),
+            actor_type=ActorType.AI
+            if by.startswith("ai:")
+            else ActorType.USER
+            if by.startswith("user:")
+            else ActorType.SERVICE,
             action="propose:join",
         )
 
@@ -703,9 +753,65 @@ def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:
     ]
 
 
-def drop_unplanned(g: Gaia, project: Project, planned: list[dict[str, Any]]) -> None:
+def add_join(
+    g: Gaia, project: Project, left: str, right: str, keys: list[tuple[str, str]], actor: str
+) -> dict[str, Any]:
+    """A join a person asks for, measured and put up for approval. ``left``: the table whose rows are kept."""
+    known = {a.lower(): a for a in project.sources}
+    if left.lower() not in known or right.lower() not in known or left.lower() == right.lower():
+        raise ValueError("Choose two different source tables of this project.")
+    left, right = known[left.lower()], known[right.lower()]
+    schemas = SchemaCache(g)
+    for asset, side in ((left, 0), (right, 1)):
+        there = {c.lower() for c in schemas.columns(asset) or {}}
+        if gone := [k[side] for k in keys if k[side].lower() not in there]:
+            raise ValueError(f"{AssetRef.parse(asset).table} has no column {gone[0]}.")
+    if not keys:
+        raise ValueError("Choose the column of each table that holds the same key.")
+    ends = {left.lower(), right.lower()}
+    for r in current_joins(g, project):
+        if ends == {str(r["left_asset"]).lower(), str(r["right_asset"]).lower()} and r["status"] in (
+            *APPROVED,
+            *items.WAITING,
+        ):
+            raise ValueError(
+                f"{AssetRef.parse(left).table} and {AssetRef.parse(right).table} are joined already. Change that join instead."
+            )
+    e = JoinEdge(left, keys[0][0], right, keys[0][1], extra_keys=list(keys[1:]))
+    e.evidence.append(WROTE.format(who=actor))
+    aliases = project.aliases()
+    try:
+        measure_edge(g, e, aliases, composite=False)
+    except Exception as ex:
+        raise ValueError(f"That join doesn't run: {scrub_error(str(ex).splitlines()[0], 200)}") from ex
+    if not e.matched_rows:
+        raise ValueError(
+            f"No row of {AssetRef.parse(left).table} finds a match that way, so the join would bring nothing in. "
+            "Choose other columns."
+        )
+    (row,) = write_joins(g, project, [e], reviewer_for(g, left), None, replace=True, by_whom=f"user:{actor}")
+    return row
+
+
+def out_of_reach(sources: list[str], joins: list[dict[str, Any]], main: str) -> list[str]:
+    """The source tables no live join leads to from the main one: nothing can be read from them (rejected joins and
+    those Gaia took back don't count)."""
+    live = [j for j in joins if j["status"] in (*APPROVED, *items.WAITING)]
+    seen = {main.lower()}
+    while (
+        more := {str(j["right_asset"]).lower() for j in live if str(j["left_asset"]).lower() in seen} - seen
+    ):
+        seen |= more
+    return [a for a in sources if a.lower() not in seen]
+
+
+def drop_unplanned(
+    g: Gaia, project: Project, planned: list[dict[str, Any]], unjoined: list[str] | None = None
+) -> None:
     """Take back the drafted joins the new plan no longer has, such as the same two tables the other way round:
-    a person would be asked about a join that nothing uses (D-222). What a person decided or wrote stays."""
+    a person would be asked about a join that nothing uses (D-222). What a person decided or wrote stays, and so does a join of a table the new plan can't reach
+    (``unjoined``): it is the only one there is, and taking it back would lose that table without a word."""
+    alone = {a.lower() for a in unjoined or []}
     branch = project.item_prefix if project.branch else None
     keep = {str(r["join_id"]) for r in planned}
     for r in current_joins(g, project):
@@ -715,6 +821,7 @@ def drop_unplanned(g: Gaia, project: Project, planned: list[dict[str, Any]]) -> 
             and r.get("branch_id") == branch
             and r["status"] in items.WAITING
             and by.startswith(("rule:", "ai:"))
+            and not alone & {str(r["left_asset"]).lower(), str(r["right_asset"]).lower()}
         ):
             items.set_status(
                 g.store,

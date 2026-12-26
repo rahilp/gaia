@@ -39,7 +39,9 @@ FIRST: dict[str, tuple[str, str, str]] = {
 def page() -> None:
     m = ui._model()
     head = ui._header(
-        "Jobs", "What Gaia is doing now, what it does by itself and when, and what waits for you."
+        "Jobs",
+        "What Gaia is doing now, what it does by itself and when, and what waits for you. This page is for an "
+        "engineer. If that isn't you, start from Home.",
     )
     if m.is_admin() and head.button("Change schedules", key="jobs_schedules", icon=":material/schedule:"):
         st.session_state["set_page"] = "schedules"

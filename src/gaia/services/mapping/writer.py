@@ -24,6 +24,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import name_category
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping import texts
 from gaia.services.mapping.grain import rolled_up_refs
 from gaia.services.mapping.project import load_project, source_meanings
 from gaia.services.mapping.reads import shown_refs
@@ -137,6 +138,7 @@ def flow_back_meanings(
         return meanings(asset).get(col) or {}
 
     sens = Sensitivity(g)
+    moved = texts.moved(g, project)
     for c in project.model.columns:
         ms = maps.get(c.name.lower(), [])
         filled = [m for m in ms if items.loads(m["source_refs_json"], [])]
@@ -179,6 +181,8 @@ def flow_back_meanings(
             )
         if not ms:
             ev.append("no mapping: written as NULL")
+        stale = moved.get(c.name.lower())
+        ask = stale is not None and stale.now is None
         cur = next(
             (
                 r
@@ -194,23 +198,26 @@ def flow_back_meanings(
             "column_name": c.name,
             "data_type": c.type,
             "business_name": bname,
-            "description": c.description or src_meaning.get("description") or bname,
+            "description": (stale.now if stale else None)
+            or c.description
+            or src_meaning.get("description")
+            or bname,
             "semantic_type": stype or "other",
             "unit": src_meaning.get("unit"),
             "pii": pii,
             "alternatives_json": "[]",
-            "question_for_owner": None,
-            "status": Status.APPROVED.value,
-            "confidence": 1.0,
+            "question_for_owner": stale.question() if stale and ask else None,
+            "status": Status.PROPOSED.value if ask else Status.APPROVED.value,
+            "confidence": 0.4 if ask else 1.0,
             "evidence_json": items.dumps(ev),
             "rationale": "From the approved mapping and target model.",
             "proposed_by": f"mapping:{project.name}",
             "proposed_at": items.now(),
             "assigned_role": Role.ENGINEER.value,
             "assigned_to": None,
-            "reviewer": WRITER,
-            "reviewed_at": items.now(),
-            "review_note": follows,
+            "reviewer": None if ask else WRITER,
+            "reviewed_at": None if ask else items.now(),
+            "review_note": None if ask else follows,
             "published_at": None,
             "published_hash": None,
             "publish_error": None,
@@ -219,6 +226,7 @@ def flow_back_meanings(
             cur is not None
             and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
             and not str(cur.get("proposed_by") or "").startswith("mapping:")
+            and (stale is None or cur["description"] != stale.was)
         ):
             continue  # a person approved this text, and building the table again doesn't change it
         if (
@@ -227,8 +235,11 @@ def flow_back_meanings(
             and cur["business_name"] == row["business_name"]
             and cur["description"] == row["description"]
             and cur["pii"] == row["pii"]
+            and not ask
         ):
             continue
+        if ask and cur is not None and cur["question_for_owner"] == row["question_for_owner"]:
+            continue  # asked already, by the build before this one
         written.append(
             items.add_version(
                 g.store,

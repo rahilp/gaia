@@ -87,6 +87,8 @@ def test_how_long_is_said_in_words() -> None:
 
     assert "usually takes about 5 minutes, so it should be done around" in said(RUNNING, 300)
     assert "taking longer" in said(RUNNING, 300, ago=9)
+    stuck = said(RUNNING, 300, ago=37)
+    assert "going for about 37 minutes" in stuck and "cancel it" in stuck and "more to do" not in stuck
     assert said(QUEUED, 300) == "Once it starts, it usually takes about 5 minutes."
     assert "can't say how long" in said(RUNNING, None)
     assert [job_status.lasts(x) for x in (20, 60, 7200)] == [

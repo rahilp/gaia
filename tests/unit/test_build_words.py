@@ -42,7 +42,7 @@ def test_evidence_is_said_in_words_and_once() -> None:
         "It holds the pickup date.",
     )
     assert got == [
-        "Its name matches the new column's name.",
+        "Its name fits the new column's name or description.",
         "It fits best of the 5 closest source columns.",
         "Gaia tried it on 1,000 rows, and it was filled in all of them.",
     ]
@@ -295,7 +295,10 @@ def test_a_pipelines_filters_and_joins_come_from_the_mappings_it_loads(monkeypat
     spec = SimpleNamespace(datasets=[SimpleNamespace(target="c.s.cust"), SimpleNamespace(target=None)])
     monkeypatch.setattr(draft, "load_spec", lambda g, pid: spec)
     got = AppModel.pipeline_narrows.__wrapped__(
-        SimpleNamespace(g=SimpleNamespace(store=store), _only_blanks=lambda _r: None), "p"
+        SimpleNamespace(
+            g=SimpleNamespace(store=store), _only_blanks=lambda _r: None, _takes_from=lambda _r: None
+        ),
+        "p",
     )
     assert [r["item_id"] for r in got] == ["f1", "j1"]
 

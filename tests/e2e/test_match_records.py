@@ -22,6 +22,7 @@ from gaia.services import items
 from gaia.services.job_state import RUNNING, JobState
 from gaia.services.matching import sets, writer
 from gaia.services.review import PermissionDenied
+from gaia.ui.matches import _goes_back
 from gaia.ui.model import AppModel
 
 pytestmark = pytest.mark.spark
@@ -230,6 +231,15 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert after["T3"] == after["102"] and {k: after[k] for k in ("T1", "T2", "T4")} == {k: ids[k] for k in ("T1", "T2", "T4")}  # fmt: skip
     assert m.matches()["sets"][0]["undelivered"] == 0
 
+    # Taken back: one more unclear pair again, and step 3 says what happens to the two records
+    unclear = m.matches()["sets"][0]["unclear"]
+    m.decide_match(p["pair_id"], "open")
+    s = m.matches()["sets"][0]
+    assert s["unclear"] == unclear + 1
+    said = _goes_back(m, sid, s["in_use"]["written_at"])
+    assert "1 answer you took back no longer counts" in said and "separate IDs again" in said
+    m.decide_match(p["pair_id"], "same")
+
     # "Different" beats a rule people approved, and taking it back brings the rule's answer back
     joined = {str(x["left_rid"]): x for x in m.match_pairs(sid, "joined")}
     assert joined
@@ -339,7 +349,10 @@ def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
     assert len(set(_table(g, target).values())) == n + 1
     assert m.matches()["sets"][0]["undelivered"] == 0
     m.decide_match(x["pair_id"], "open")  # taking it back isn't in the table either
-    assert m.matches()["sets"][0]["undelivered"] == 1
+    s = m.matches()["sets"][0]
+    assert s["undelivered"] == 1
+    written = s["in_use"]["written_at"]
+    assert "1 pair you had separated will share one ID again" in _goes_back(m, sid, written)
     job_match(g, target=sid)
     assert len(set(_table(g, target).values())) == n
     assert m.matches()["sets"][0]["undelivered"] == 0
@@ -1045,3 +1058,88 @@ columns:
         "gaia_mappings", {"source_refs_json": only}, {"target_column": "part_key", "is_current": True}
     )
     assert not isinstance(build_plan(g, project), list)
+
+
+def _in_table(g, target: str) -> set[frozenset[str]]:
+    """The records that share a match ID in the table, by their record ID."""
+    by: dict[str, set[str]] = {}
+    for r in g.engine.sql(f"SELECT * FROM {g.engine.table_name(AssetRef.parse(target))}"):
+        by.setdefault(r["match_id"], set()).add(r["record_id"])
+    return {frozenset(x) for x in by.values() if len(x) > 1}
+
+
+def test_every_group_is_shown_before_anything_is_written(g, page):
+    """Only totals and 20 example pairs could be seen before records became one."""
+    m = AppModel(g, ADMIN)
+    (s,) = m.matches()["sets"]
+    sid, target = s["row"]["set_id"], s["row"]["target_object"]
+    got = m.match_groups(sid, 20)
+    assert not g.engine.table_exists(AssetRef.parse(target))
+    assert got["total"] == 2 and all(len(x["records"]) == 2 for x in got["groups"])
+    one = next(x for x in got["groups"] if {r["key"] for r in x["records"]} == {"T1", "100"})
+    assert {f["name"]: f["verdict"] for f in one["fields"]} == {
+        "Part number": "same", "Description": "different", "Contact email": "same",
+    }  # fmt: skip
+    assert one["rules"] == ["Part number"] and not one["by_person"]
+    assert "einkauf" not in json.dumps(got) and "SKF" not in json.dumps(got).upper()
+    # a page at a time gives the same groups, each once
+    pages = [m.match_groups(sid, 1, n)["groups"] for n in range(3)]
+    assert [len(x) for x in pages] == [1, 1, 0]
+    shown = {frozenset(r["rid"] for r in x["records"]) for p in pages for x in p}
+    assert shown == {frozenset(r["rid"] for r in x["records"]) for x in got["groups"]}
+
+    _press(page, "Show every group")
+    assert not page.exception, page.exception
+    assert "Group 1 to 2 of 2" in _says(page) and "2 records become one" in _says(page)
+
+    # and they are what the table then has, also after people answered
+    m.approve("match_set", sid)
+    job_match(g, target=sid)
+    assert _in_table(g, target) == shown
+    (p,) = m.match_pairs(sid, "open")
+    m.decide_match(p["pair_id"], "same")
+    m.decide_match(m.match_pairs(sid, "joined")[0]["pair_id"], "different")
+    now = m.match_groups(sid, 20)
+    assert now["total"] == 2 and [x["by_person"] for x in now["groups"]].count(True) == 1
+    job_match(g, target=sid)
+    assert _in_table(g, target) == {frozenset(r["rid"] for r in x["records"]) for x in now["groups"]}
+
+
+def test_ids_that_are_private_stay_hidden_in_the_groups(g, monkeypatch):
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    sid = m.matches()["sets"][0]["row"]["set_id"]
+    monkeypatch.setattr(AppModel, "can_view_values", lambda self, asset=None: False)
+    got = m.match_groups(sid, 20)
+    assert got["total"] == 2 and not any(r["key"] for x in got["groups"] for r in x["records"])
+
+
+def test_what_a_rule_matches_adds_up_with_the_total(g):
+    """The rule said 600 records match this way, and the total under it said 580: the pairs people keep apart."""
+    m, sid, _target = _published(g)
+    checks = m.matches()["sets"][0]["checks"]
+    assert checks["rules"][0]["records"] == checks["groups"]["records_across"] == 4
+    m.decide_match(m.match_pairs(sid, "joined")[0]["pair_id"], "different")
+    job_match(g, target=sid)
+    checks = m.matches()["sets"][0]["checks"]
+    assert checks["rules"][0]["records"] == checks["groups"]["records_across"] == 2
+
+
+def test_the_table_page_says_what_gaia_built_it_from(g, monkeypatch):
+    """Databricks' log says nothing yet about a table Gaia just wrote, and the page said None found."""
+    from gaia.domain import Lineage
+
+    m, _sid, target = _published(g)
+    made = m.asset_lineage(target)
+    assert made["upstream"] == [ERP, WERK] and made["downstream"] == [] == made["kpis"]
+    assert m.asset_lineage(WERK)["downstream"] == [target]
+    # what Databricks says too is listed once, and a log Gaia can't read hides nothing it knows itself
+    m.g.extras.pop("asset_lineage", None)
+    monkeypatch.setattr(
+        g.collector, "tables_beside", lambda a: Lineage(upstream_tables=[WERK.upper()]), raising=False
+    )
+    assert m.asset_lineage(target)["upstream"] == [WERK.upper(), ERP]
+    m.g.extras.pop("asset_lineage", None)
+    monkeypatch.setattr(g.collector, "tables_beside", lambda a: Lineage(unread=True), raising=False)
+    got = m.asset_lineage(target)
+    assert got["unread"] and got["upstream"] == [ERP, WERK]

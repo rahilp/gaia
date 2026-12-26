@@ -655,3 +655,27 @@ def test_typing_on_fast_does_not_lose_the_suggestion(g) -> None:
     at.text_input("sf_lands").input("mine.raw_parcels").run()
     at.text_input("sf_name").input("Another").run()
     assert at.text_input("sf_lands").value == "mine.raw_parcels"
+
+
+def test_choosing_tables_says_which_systems_are_being_connected(g) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import journey
+
+        journey.not_here(st.session_state["m"])
+
+    def said() -> str:
+        at = AppTest.from_function(page, default_timeout=60)
+        at.session_state["m"] = AppModel(g, ANA)
+        at.run()
+        assert not at.exception, at.exception
+        return " ".join(str(x.value) for x in at.markdown)
+
+    assert "Being connected" not in said()
+    sid = connect.draft(g, ask(), ANA)["system_id"]
+    assert "(waiting)" in said()
+    ReviewService(g.store).approve("source_system", sid, BEN)
+    assert "Being connected" in said() and "(ready to create)" in said()

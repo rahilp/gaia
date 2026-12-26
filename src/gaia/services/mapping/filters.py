@@ -16,7 +16,7 @@ from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import readable_question, scrub_error
 from gaia.llm.gateway import AIFailed, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
@@ -759,6 +759,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
                 "data_type": str(typ),
                 "business_name": m.get("business_name"),
                 "description": m.get("description"),
+                "empty_share": round(p.null_pct, 3) if p else None,
                 "top_values": prompt_top_values(
                     [v.model_dump() for v in p.top_values[:10]],
                     sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,
@@ -807,8 +808,9 @@ def filter_from_words(
         )
         sql = (resp.filter_sql or "").strip()
         if not sql:
+            asks = readable_question(resp.question or "", words, *(str(c["name"]) for c in ctx["columns"]))
             raise ValueError(
-                f"Gaia couldn't turn that into a filter. {resp.question or 'Say which rows to leave out.'}"
+                f"Gaia couldn't turn that into a filter. {asks or 'Say which rows to leave out.'}"
             )
         try:
             _, total, removed = measure(g, project, aid, sql)

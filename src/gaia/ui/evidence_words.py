@@ -23,9 +23,9 @@ def _meaning(m: re.Match[str]) -> str:
 def _name(m: re.Match[str]) -> str:
     n = float(m[1])
     if n >= SAME_NAME:
-        return "Its name matches the new column's name."
+        return "Its name fits the new column's name or description."
     if n >= LIKE_NAME:
-        return "Its name agrees with the new column's name only in part."
+        return "Its name fits the new column's name or description only in part."
     return "Its name differs from the new column's name."
 
 

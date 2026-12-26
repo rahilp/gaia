@@ -117,8 +117,8 @@ def _key_columns(g: Gaia, schema: TableSchema, asset: AssetRef) -> list[str]:
 
 def rows_changed(
     g: Gaia, schema: TableSchema, asset: AssetRef, inner: str, new: Mapping[str, str]
-) -> list[dict[str, Any]]:
-    """Some of the rows a correction changes: what leads to each row, the value as it was loaded (under the
+) -> tuple[list[dict[str, Any]], int]:
+    """Some of the rows a correction changes, and how many it changes in all: what leads to each row, the value as it was loaded (under the
     column's own name) and ``Becomes``; ``<column> becomes`` for each when it changes two. ``new``: what each
     column becomes. Hidden values are hidden here already."""
     to = {c: "Becomes" if len(new) == 1 else f"{c} becomes" for c in new}
@@ -126,12 +126,15 @@ def rows_changed(
     shown = ", ".join([*(_q(c) for c in new), *(f"{x} AS {_q(to[c])}" for c, x in new.items())])
     differs = " OR ".join(f"NOT (CAST({_q(c)} AS STRING) <=> CAST({x} AS STRING))" for c, x in new.items())
     rows = g.engine.sql(
-        f"SELECT {beside}{shown} FROM {inner} WHERE {differs} LIMIT {g.cfg.quality.sample_rows}"
+        f"SELECT {beside}{shown}, COUNT(*) OVER () AS _gaia_total FROM {inner} WHERE {differs} "
+        f"LIMIT {g.cfg.quality.sample_rows}"
     )
     verdicts = Sensitivity(g).for_schema(schema)
     for c, name in to.items():
         verdicts[name.lower()] = verdicts.get(c.lower(), Verdict(True, ("unknown",)))
-    return mask_rows([dict(r) for r in rows], verdicts, g.cfg.privacy)
+    total = int(rows[0]["_gaia_total"]) if rows else 0
+    some = [{k: v for k, v in r.items() if k != "_gaia_total"} for r in rows]
+    return mask_rows(some, verdicts, g.cfg.privacy), total
 
 
 def _beside(g: Gaia, schema: TableSchema, asset: AssetRef, own: set[str]) -> list[str]:

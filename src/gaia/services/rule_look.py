@@ -251,6 +251,14 @@ def open_question(g: Gaia, row: Row) -> Look | None:
     )
 
 
+def asked(g: Gaia, row: Row) -> bool:
+    """Whether the second look asked something about this rule as it reads now, answered or not."""
+    if not ready(g.store):
+        return False
+    mine = {"item_type": ITEM_TYPE, "item_id": str(row["rule_id"]), "draft_hash": rule_hash(row)}
+    return any(r.get("verdict") != AGREE for r in g.store.select(TABLE, mine))
+
+
 def answer(g: Gaia, row: Row, yes: bool, actor: str) -> Row:
     """A person answers what the second look asked. Yes: the rule gets the recommended formula and waits for its
     approval as before. No: the formula stays, and the question isn't asked again."""

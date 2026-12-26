@@ -63,7 +63,7 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
     n = len(loads(r["landing_json"], []))
     how = "Your data team" if r["connector"] == TEAM else m.connector_name(str(r["connector"]))
     what = str(r["system"] or "")
-    if what.lower() in (str(r["name"]).lower(), how.lower()):  # said already beside it
+    if what.lower() == str(r["name"]).lower() or what.lower() in how.lower():  # said already beside it
         what = ""
     with st.container(key=f"prow_job_src_{sid}", horizontal=True, vertical_alignment="center"):
         st.markdown(

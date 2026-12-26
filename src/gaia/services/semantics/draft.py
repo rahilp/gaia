@@ -9,7 +9,7 @@ from typing import Any
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import KPIDraftResponse
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import readable_question, scrub_error
 from gaia.llm.gateway import Gateway
 from gaia.llm.templates import render
 from gaia.services.container import Gaia
@@ -21,6 +21,10 @@ from gaia.services.semantics.sql import check_measure, measure_columns
 log = logging.getLogger(__name__)
 PURPOSE = "kpi_draft"
 MAX_TRIES = 3
+
+
+class NotOnThisTable(ValueError):
+    """The table can't answer what the person asks for; the text says what Gaia needs to know."""
 
 
 @ai_lineage.scoped
@@ -46,8 +50,9 @@ def kpi_from_words(
         prompt = render(PURPOSE, {**ctx, "name": name, "request": words, "already_tried": tried})
         resp = gateway.complete_json(PURPOSE, prompt, KPIDraftResponse)
         if not (resp.expression_sql or "").strip():
-            raise ValueError(
-                f"Gaia couldn't turn that into a KPI. {resp.question or 'Say which columns it comes from.'}"
+            asks = readable_question(resp.question or "", name, words, *known)
+            raise NotOnThisTable(
+                f"Gaia couldn't turn that into a KPI. {asks or 'Say which columns it comes from.'}"
             )
         try:
             sql = check_measure(g, asset_id, str(resp.expression_sql))

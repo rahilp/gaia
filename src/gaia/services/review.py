@@ -34,6 +34,27 @@ class ReplacedNow(KeyError):
         )
 
 
+DECIDED = (Status.APPROVED, Status.PUBLISHED, Status.REJECTED, Status.RETIRED)
+
+
+class AlreadyDecided(ValueError):
+    """The item was decided in the meantime, by someone else or in another tab. ``did``, ``by`` and ``at`` say
+    what happened to it, so the page can say it in the person's own time."""
+
+    as_written = True  # it names the person who decided
+
+    def __init__(self, row: Row) -> None:
+        status = Status(row["status"])
+        self.did = "approved" if status == Status.PUBLISHED else status.value
+        self.by, self.at = str(row.get("reviewer") or ""), row.get("reviewed_at")
+        self.decided = status in DECIDED
+        super().__init__(
+            f"This was already {self.did}{f' by {self.by}' if self.by else ''}, so nothing was saved."
+            if self.decided
+            else "This doesn't wait for a decision any more, so nothing was saved."
+        )
+
+
 # Approving these creates or certifies something on the platform, so each needs its own decision.
 NO_BULK = {
     "map_artifact",
@@ -271,6 +292,10 @@ class ReviewService:
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
+        # tries a mapping whose SQL didn't run once more, and gives the new result to keep; raises when it still doesn't
+        self.mapping_retry: Callable[[Row], Row] | None = None
+        # what a row filter with a changed condition leaves out; raises when it can't run
+        self.filter_edit: Callable[[Row], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
         # raises when the formula of a business rule can't run, so nobody approves it
@@ -391,6 +416,10 @@ class ReviewService:
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
+        if item_type == "map_filter" and self.filter_edit is not None:
+            sql = str(edits.get("filter_sql") or "").strip()
+            if sql and sql != str(row.get("filter_sql") or "").strip():
+                return {**edits, **self.filter_edit({**row, **edits})}
         if item_type != "mapping" or self.mapping_edit is None:
             return edits
         was = str(row.get("transform_expr") or "")
@@ -512,7 +541,7 @@ class ReviewService:
     ) -> Row:
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
-            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+            raise AlreadyDecided(row)
         alone = self.alone(self._roles_ok(actor, row, item_type, "approve")[2])
         if item_type in SECURITY_ITEMS:
             exceptions += self._check_control(row, actor, item_type, edits, on_behalf, alone)
@@ -613,6 +642,8 @@ class ReviewService:
                 )
             return self.propose_formula(row, actor, self._formula_works(row, edits or {}), note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
+        if item_type == "mapping" and self.mapping_retry is not None:
+            stamp |= self.mapping_retry(merged)
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
             # agreed, the approver if they hold the owner role, else the assigned owner); D-134 amends D-100.
@@ -1128,6 +1159,8 @@ class ReviewService:
     ) -> Row:
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
+        if Status(row["status"]) in DECIDED:
+            raise AlreadyDecided(row)
         with audit_context.bind(reason=reason.strip()):
             result = items.set_status(
                 self.store,
@@ -1405,7 +1438,7 @@ class ReviewService:
         item_type = "column_meaning"
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
-            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+            raise AlreadyDecided(row)
         said = questions.ANSWERS.get(cause, {}).get(choice)
         part = next((p for p in questions.parts(row) if p.cause == cause), None)
         if said is None or part is None:

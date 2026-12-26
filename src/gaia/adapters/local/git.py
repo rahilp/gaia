@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
+from collections.abc import Collection
 from pathlib import Path
 
 
@@ -14,7 +15,16 @@ class LocalGitOps:
         (root / "branches").mkdir(parents=True, exist_ok=True)
         (root / "prs").mkdir(parents=True, exist_ok=True)
 
-    def open_pull_request(self, branch: str, base: str, files: dict[str, str], title: str, body: str) -> str:
+    def open_pull_request(
+        self,
+        branch: str,
+        base: str,
+        files: dict[str, str],
+        title: str,
+        body: str,
+        *,
+        delete: Collection[str] = (),
+    ) -> str:
         if branch == base:
             raise ValueError("GAIA never pushes to the release branch")
         d = self.root / "branches" / branch.replace("/", "__")
@@ -23,6 +33,8 @@ class LocalGitOps:
             p = d / path
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text)
+        for path in delete:
+            (d / path).unlink(missing_ok=True)
         n = len(list((self.root / "prs").glob("*.json"))) + 1
         pr = {"number": n, "branch": branch, "base": base, "title": title, "body": body, "state": "open"}
         (self.root / "prs" / f"{n}.json").write_text(json.dumps(pr))

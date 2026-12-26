@@ -678,3 +678,85 @@ def test_a_table_description_can_be_approved_again_after_an_undo(g: Any) -> None
     _retire(g.store, "table_description", out)
     publish.withdraw_retired(g)
     assert (g.publisher.get_table_comment(asset) or "") == before
+
+
+# --- the tags Gaia set itself ------------------------------------------------------------------------------
+ZIP = (AssetRef.parse(MBR), "ZIP")
+
+
+def _tagged(g: Any, **more: Any) -> dict[str, Any]:
+    g.cfg.publish.write_tags = True
+    row = items.set_fields(
+        g.store,
+        "column_meaning",
+        _approved(g),
+        {"semantic_type": "postal_code", "pii": "possible", **more},
+        actor="t",
+        action="edit",
+    )
+    publish.publish_column_meaning(g, row, PublishStats())
+    return items.get_current(g.store, "column_meaning", row["meaning_id"]) or {}
+
+
+def test_retiring_a_meaning_takes_back_only_the_tags_gaia_set(g: Any) -> None:
+    g.publisher.set_column_tags(*ZIP, {"team": "crm", "gaia_semantic_type": "zip"})  # somebody else's
+    row = _tagged(g)
+    assert g.publisher.get_column_tags(*ZIP) == {
+        "team": "crm",
+        "gaia_semantic_type": "postal_code",
+        "gaia_pii": "possible",
+    }
+    _retire(g.store, "column_meaning", row)
+    for _ in range(3):  # every run after it leaves it like that
+        publish.withdraw_retired(g)
+        assert g.publisher.get_column_tags(*ZIP) == {"team": "crm", "gaia_semantic_type": "zip"}
+    assert _log(g.store, row["meaning_id"], "platform:take_back_column_tags") == ["attempt", "done"]
+
+
+def test_a_tag_somebody_changed_or_set_themselves_stays_when_the_meaning_is_retired(g: Any) -> None:
+    row = _tagged(g, semantic_type=None)
+    g.publisher.set_column_tags(*ZIP, {"gaia_pii": "none", "gaia_semantic_type": "zip"})
+    _retire(g.store, "column_meaning", row)
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP) == {"gaia_pii": "none", "gaia_semantic_type": "zip"}
+
+
+def test_tags_stay_when_the_meaning_is_decided_on_again_just_before_they_are_taken_back(g: Any) -> None:
+    row = _retire(g.store, "column_meaning", _tagged(g))
+    g.publisher.after["get_column_tags"] = once(
+        lambda: _next(g.store, "column_meaning", row, "reopen", status="proposed", review_note=None)
+    )
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP)["gaia_pii"] == "possible"
+
+
+def test_tags_that_could_not_be_taken_back_are_taken_back_by_the_next_run(g: Any) -> None:
+    row = _retire(g.store, "column_meaning", _tagged(g))
+    with mock.patch.object(LocalPublisher, "unset_column_tags", side_effect=RuntimeError("no APPLY TAG")):
+        stats = publish.withdraw_retired(g)
+    assert any("no APPLY TAG" in e for e in stats.errors)
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP) == {}
+    outcomes = _log(g.store, row["meaning_id"], "platform:take_back_column_tags")
+    assert sorted(outcomes) == ["attempt", "attempt", "done", "failed"]
+
+
+def test_an_undone_approval_gives_the_column_the_tags_of_the_version_before(g: Any) -> None:
+    row = _tagged(g)
+    new = {"status": "approved", "pii": "likely", "description": "New", "published_hash": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", row, "approve", **new), PublishStats())
+    assert g.publisher.get_column_tags(*ZIP)["gaia_pii"] == "likely"
+    _undo(g.store, "column_meaning", items.get_current(g.store, "column_meaning", row["meaning_id"]) or {})
+    for _ in range(2):
+        publish.withdraw_retired(g)
+        assert g.publisher.get_column_tags(*ZIP) == {
+            "gaia_semantic_type": "postal_code",
+            "gaia_pii": "possible",
+        }
+
+
+def test_a_version_that_leaves_a_tag_empty_takes_gaias_old_one_off(g: Any) -> None:
+    row = _tagged(g)
+    new = {"status": "approved", "pii": None, "description": "New", "published_hash": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", row, "approve", **new), PublishStats())
+    assert g.publisher.get_column_tags(*ZIP) == {"gaia_semantic_type": "postal_code"}

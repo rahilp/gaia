@@ -58,8 +58,13 @@ def _rule(may: bool, half: str) -> None:
         rule_type="filter",
         version=1,
     )
-    m: Any = SimpleNamespace(rule_approvals=lambda r: ap, alone=lambda: True, rule_uses=lambda i: [])
-    screens._rule_today = lambda m, r: None  # type: ignore[assignment]
+    m: Any = SimpleNamespace(
+        rule_approvals=lambda r: ap,
+        alone=lambda: True,
+        rule_uses=lambda i: [],
+        rules_written_out=lambda rs: {},
+    )
+    screens._rule_today = lambda m, r, reopen=False: None  # type: ignore[assignment]
     screens._rule_card(m, r)
 
 

@@ -5,7 +5,7 @@ The contract test suite in ``tests/contract`` runs against every implementation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -215,6 +215,8 @@ class Publisher(Protocol):
 
     def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None: ...
 
+    def unset_column_tags(self, asset: AssetRef, column: str, tags: list[str]) -> None: ...
+
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
 
     # Primary and foreign keys (D-166): informational constraints, never RELY
@@ -280,11 +282,20 @@ class Runtime(Protocol):
 class PipelineOps(Protocol):
     """Pipelines module (spec 12.11). Called only after the matching approval is recorded."""
 
-    def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef: ...
+    def deploy(
+        self, spec: PipelineSpec, files: dict[str, str], env: str, *, earlier: Collection[str] = ()
+    ) -> DeployedRef:
+        """``earlier``: the files of every version of this pipeline. Those that ``files`` doesn't have are deleted,
+        when Gaia wrote them. Any other file is left alone, doesn't run, and is named in the ref's ``others``."""
+        ...
 
     def validate(self, ref: DeployedRef) -> ValidationResult: ...  # validate-only update
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str: ...
+
+    def files(self, path: str) -> list[str]:
+        """The files in a volume folder and its folders, by their path below it. Raises when it can't be read."""
+        ...
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus: ...
 
@@ -342,7 +353,14 @@ class GitOps(Protocol):
     never a push to the release branch."""
 
     def open_pull_request(
-        self, branch: str, base: str, files: dict[str, str], title: str, body: str
+        self,
+        branch: str,
+        base: str,
+        files: dict[str, str],
+        title: str,
+        body: str,
+        *,
+        delete: Collection[str] = (),
     ) -> str: ...  # the pull request URL
 
     def pull_request_state(self, url: str) -> tuple[str, str | None]: ...  # (open|merged|closed, merge sha)

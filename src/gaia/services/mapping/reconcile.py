@@ -117,6 +117,12 @@ def spec(
         and (maps.get(c.name.lower()) or {}).get("transform_type") != "default"  # COALESCE changes nulls
         and _default(c) is not False  # a default that can't be used stops the code (target.finish)
     ]
+    # in a summary, an amount taken over as it is stands once for several source rows: compared row by row, not added
+    once = [
+        c.name
+        for c in model.columns
+        if agg_exprs and c.name in sample and c.type.split("(")[0] in AMOUNT and c.name != period
+    ]
     raw: dict[str, tuple[str, str]] = {}
     for c in model.columns:
         k, held = c.name.lower(), maps.get(c.name.lower()) or {}
@@ -148,6 +154,8 @@ def spec(
     per = "date_trunc('MONTH', CAST(gaia_period AS TIMESTAMP))" if period else "CAST(NULL AS TIMESTAMP)"
     sums = ", ".join(f"SUM(CAST(a{i} AS DOUBLE)) AS a{i}" for i in range(len(amounts)))
     out: dict[str, Any] = {"period": period, "amounts": amounts, "sample": sample, "keys": list(keys)}
+    if once:
+        out["not_added"] = once
     if amounts:
         out["source_sql"] = f"SELECT {per} AS period, {sums} FROM ({inner}) s{one} GROUP BY 1"
         if rn:
@@ -256,5 +264,7 @@ def check(g: Gaia, rec: dict[str, Any], view: str, rejected: int) -> dict[str, A
             "columns": rec["sample"],
             "mismatches": mism,
         }
+        if rec.get("not_added"):
+            out["not_added"] = rec["not_added"]
         out["ok"] &= not mism and not r["unmatched"]
     return out

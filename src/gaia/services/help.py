@@ -27,14 +27,22 @@ LONGEST = 900  # characters in one passage of the guide
 KNOWN = 0.5  # share of what was asked that the written help has to cover before it answers by itself
 
 SAME_WORDS = {  # what people call it -> what Gaia calls it
-    "colleague": "user role",
-    "coworker": "user role",
+    "colleague": "user role person",
+    "coworker": "user role person",
+    "invite": "add person",
+    "mobile": "phone",
+    "iphone": "phone",
+    "android": "phone",
+    "tablet": "phone",
+    "price": "cost",
+    "pricing": "cost",
+    "bill": "cost",
     "access": "role users",
     "permission": "role",
     "money": "cost budget tokens",
     "spending": "cost budget tokens",
     "spend": "cost budget tokens",
-    "expensive": "cost budget tokens",
+    "expensive": "cost bill",
     "back": "undo reopen",
     "mistake": "undo reopen",
     "wrong": "undo reopen reject",
@@ -78,6 +86,11 @@ NO_PAGE_ANSWER = "Why is a page missing from my menu?"
 PHRASES = (  # what people say -> what to look for as well
     (re.compile(r"\b(?:take|took|taken|taking)\b.{0,30}\bback\b|\brevert"), "undo"),
     (re.compile(r"\bnothing\b.{0,20}\bhappen"), "job failed"),
+    (re.compile(r"\b(?:log|sign)(?:ging|ing)? ?(?:out|off)\b|\blogout\b"), "sign out databricks"),
+    (
+        re.compile(r"\bwrong (?:button|one|thing)\b|\bby (?:mistake|accident)\b|\baccidentally\b"),
+        "undo approval mistake",
+    ),
 )
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _NUMBER = re.compile(r"\d[\d.,]*")
@@ -171,6 +184,18 @@ def _step_text(s: Step) -> str:
     return " ".join(s.do) + (" An engineer or admin does this step." if s.staff else "")
 
 
+def _lines(block: str) -> str:
+    """A paragraph of the guide on one line, a list with a line for each point, and a table as a list: the chat draws
+    no tables."""
+    rows = [x.strip() for x in block.strip().split("\n")]
+    if len(rows) > 2 and rows[0].startswith("|") and re.fullmatch(r"[|:\-\s]+", rows[1]):
+        cells = [
+            [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip("|"))] for r in rows[2:]
+        ]
+        return "\n".join(f"- {c[0]}: {'; '.join(x for x in c[1:] if x)}" for c in cells)
+    return "\n".join(" ".join(x.split()) for x in re.split(r"\n(?=\s*(?:[-*]|\d+[.)])\s)", block.strip()))
+
+
 def _guide_parts(guide: str) -> list[tuple[str, str, str]]:
     """The guide in pieces a model can read a few of: (part, title, text)."""
     out: list[tuple[str, str, str]] = []
@@ -180,7 +205,7 @@ def _guide_parts(guide: str) -> list[tuple[str, str, str]]:
             title, _, body = sub.partition("\n") if i else (head, "", sub)
             piece = ""
             for block in re.split(r"\n\s*\n", body):
-                block = " ".join(block.split())
+                block = _lines(block)
                 if piece and len(piece) + len(block) > LONGEST:
                     out.append((head.strip(), title.strip(), piece))
                     piece = ""
@@ -238,6 +263,8 @@ def find(question: str, page: str = "", guide: str = "", limit: int = SENT) -> l
             score *= 1.5 if defines and p.title.startswith("What is: ") else 1.0
             # the page someone is on, and an answer written for the question, before a page of the guide
             score *= (1.35 if page and p.page == page else 1.0) * (1.25 if p.question else 1.0)
+            # "Can I undo it?" on another page is about something else than what this person means
+            score *= 0.7 if p.question and page in PAGES and p.page and p.page != page else 1.0
             if lost and p.title == NO_PAGE_ANSWER:
                 score, covers = math.inf, whole
             scored.append((score, covers / whole, i, p))
@@ -398,6 +425,8 @@ def ask(
     """Answer one question. Never raises: without a usable answer from the model the written help answers."""
     if (known := exact(question, guide)) is not None:
         return known
+    if not _words(question) and page in PAGES and not earlier:  # "what is this?": the page says it best
+        return written(question, page, guide)
     if of_their_data(question) and (known := exact(GENERAL_ABOUT, guide)) is not None:
         return known
     if len(_words(question)) > 1 and not find(question, page, guide):  # not about Gaia: no model is asked

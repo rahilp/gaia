@@ -382,6 +382,14 @@ class DatabricksPublisher:
             f"ALTER TABLE {self._name(asset)} ALTER COLUMN {quote_name(column)} SET TAGS ({pairs})"
         )
 
+    def unset_column_tags(self, asset: AssetRef, column: str, tags: list[str]) -> None:
+        if not tags:
+            return
+        names = ", ".join(string_literal(t) for t in tags)
+        self.runner.execute(
+            f"ALTER TABLE {self._name(asset)} ALTER COLUMN {quote_name(column)} UNSET TAGS ({names})"
+        )
+
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
         try:
             rows = self.runner.query(

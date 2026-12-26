@@ -29,8 +29,9 @@ from gaia.services.business_rules import propose_rule, rule_id_for
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, history
 from gaia.services.masking import Sensitivity, prompt_top_values
+from gaia.services.rule_check import NOT_SURE, check, doubts, names_of, with_flag
 from gaia.services.rule_counts import Counted, count
-from gaia.services.rule_look import MOST, keep, links_for_prompt, look, sure_at_most
+from gaia.services.rule_look import AGREE, MOST, keep, links_for_prompt, look, sure_at_most
 
 log = logging.getLogger(__name__)
 PURPOSE = "business_rules"
@@ -298,6 +299,38 @@ def sql_for(
     return out
 
 
+def _look_again(
+    g: Gaia, rule: BusinessRule, sure: float, got: Counted | None = None
+) -> tuple[list[str], bool]:
+    """Checks a draft before anyone is asked about it: (what a person should know, whether it can't be sure). A
+    check that names a yes or no column and never reads it is corrected where the data shows that this is meant. ``got``: the rows it matches, when they were counted."""
+    row: dict[str, Any] = {
+        "rule_id": rule_id_for(rule.name),
+        "name": rule.name,
+        "statement": rule.statement,
+        "rule_type": rule.rule_type,
+        "expression_sql": rule.expression_sql,
+        "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+        "origin": rule.origin,
+        "status": "proposed",
+        "confidence": sure,
+        "proposed_at": str(items.now()),
+    }
+    said = []
+    if better := with_flag(g, row):
+        rule.expression_sql, new = better
+        rule.inputs = [*rule.inputs, RuleInput(**new)]
+        row |= {
+            "expression_sql": rule.expression_sql,
+            "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+        }
+        got = None
+        said.append(f"The words are about {new['term']}, so the SQL compares it with the condition")
+    found = check(g, row, lambda r: got if got and r["rule_id"] == row["rule_id"] else count(g, r))
+    # another rule can change or go, so what it says against this one is worked out when someone looks
+    return [*said, *found.doubts, *([found.broken] if found.broken else [])], found.any
+
+
 def _not_in_code(origin: str, text: str, rule: BusinessRule) -> str:
     """Says so when the pasted code reads other tables than the ones the rule was written for."""
     if origin != "existing_code":
@@ -453,12 +486,23 @@ def draft_rules(
         if got is not None and got.error:
             ev.insert(0, f"The formula can't run: {got.error}")
             sure = min(sure, 0.3)
+        ran = rule.expression_sql
+        seen, doubted = _look_again(g, rule, sure, got)
+        if doubted:
+            sure = min(sure, NOT_SURE)
+        if rule.expression_sql != ran:
+            got = count(g, _row_of(rule, asset), examples=True)
         found = None
         if looked < MOST:
             looked += 1
             source = snippet["sql"] if snippet else (d.source_excerpt or "") if origin != "typed" else ""
             found = look(g, gateway, _row_of(rule, asset), got, columns, source=source)
             sure = min(sure, sure_at_most(found))
+        if found is not None and found.verdict != AGREE:  # its question is about the words and the SQL too
+            names = names_of(g, [asset.lower()] if asset else [])
+            asked = doubts(_row_of(rule, asset), names)
+            seen = [x for x in seen if x not in asked]
+        ev = [*seen, *ev]
         look_call = getattr(gateway, "last_call", None)
         with ai_lineage.drafted_by(call):
             row = propose_rule(

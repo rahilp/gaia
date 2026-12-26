@@ -215,6 +215,45 @@ def test_a_second_look_that_counts_the_same_rows_asks_nothing(world) -> None:  #
     assert m.rule_question(row) is None and row["confidence"] == 0.95
 
 
+def test_words_and_sql_that_differ_are_said_once(world) -> None:  # noqa: F811
+    m, stops, _ = _start(world)
+    d = _drafted("Busy pickup", "The truck no of a pickup is over 5.", "{kind} = 'PICKUP'", stops, "kind")
+    m.g.llm_backend = Says(business_rules=[{"rules": [d]}], rule_second_look=[{"verdict": "agree"}])
+    (rid,) = m.draft_business_rules("typed", d["statement"]).proposed
+    row = items.get_current(m.g.store, "business_rule", rid)
+    assert "the SQL never looks at it" in " ".join(m.rule_doubts(row)["why"])  # nobody asked about it
+    assert "the SQL never looks at it" in row["evidence_json"] and row["confidence"] <= 0.6
+
+    m.g.store.delete("gaia_business_rules", {"rule_id": rid})
+    m.g.store.delete("gaia_second_opinions", {"item_id": rid})
+    asks = {
+        "verdict": "unsure",
+        "question": "Does the number of the truck count?",
+        "leaves_out": "The number.",
+    }
+    m.g.llm_backend = Says(business_rules=[{"rules": [d]}], rule_second_look=[asks])
+    (rid,) = m.draft_business_rules("typed", d["statement"]).proposed
+    row = items.get_current(m.g.store, "business_rule", rid)
+    assert m.rule_question(row) is not None and m.rule_doubts(row) is None
+    assert "the SQL never looks at it" not in row["evidence_json"]
+    m.answer_rule_question(rid, False)  # settled: the same point doesn't come back in other words
+    assert m.rule_question(row) is None and m.rule_doubts(row) is None
+
+
+def test_the_rows_a_filter_over_two_tables_leaves_out(world) -> None:  # noqa: F811
+    m, stops, trucks = _start(world)
+    _link(m, stops, trucks, "truck_no", "approved")
+    row = _row("{kind} = 'PICKUP' AND {age} = 'OLD'", stops, "kind", f"{trucks}.age", kind="filter")
+    asset, sql = rule_counts.left_out(m.g, row) or ("", "")
+    rows = m.g.engine.sql(sql)
+    assert asset == stops and len(rows) == 180 and "gaia_v" not in rows[0] and "age" not in rows[0]
+    over = "{truck_no} >= AVG({truck_no}) OVER (PARTITION BY {kind})"
+    _, sql = rule_counts.left_out(m.g, _row(over, stops, "truck_no", "kind", kind="filter")) or ("", "")
+    rows = m.g.engine.sql(sql)
+    assert len(rows) == 200 - rule_counts.count(m.g, _row(over, stops, "truck_no", "kind")).matching  # type: ignore[union-attr]
+    assert set(rows[0]) == {"stop_id", "kind", "truck_no", "arrived_at", "planned_at"}
+
+
 def test_example_rows_are_masked(world) -> None:  # noqa: F811
     m, stops, _ = _start(world)
     m.g.store.update("gaia_column_meanings", {"pii": "likely"}, {"asset_id": stops, "column_name": "stop_id"})

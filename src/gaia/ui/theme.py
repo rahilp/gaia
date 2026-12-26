@@ -218,6 +218,7 @@ CSS = f"""
   .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p,
   .stLinkButton a p {{ white-space: nowrap; font-size: 14px; }}
   .stLinkButton a {{ background: #FFFFFF; }}
+  .stLinkButton a[data-testid="stBaseLinkButton-primary"] {{ background: {GRADIENT}; border: none; color: #fff; }}
   .stButton button[data-testid="stBaseButton-tertiary"] {{ min-height: 32px; padding: 0 8px; color: {PRIMARY};
     font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-tertiary"]:hover {{ color: #8F1444; }}
@@ -344,7 +345,7 @@ CSS = f"""
   /* it opens from the dark menu and took its dark background, with dark words on it */
   /* a window opened from a popover lies over it, but a popover opened inside the window stays in sight */
   body:has([data-testid="stDialog"]):not(:has([data-testid="stDialog"] [data-testid="stPopoverButton"][aria-expanded="true"]))
-    [data-testid="stPopoverBody"] {{ visibility: hidden; }}
+    :is([data-testid="stPopoverBody"], [data-testid="stPopoverBody"] *) {{ visibility: hidden !important; }}
   [data-testid="stPopoverBody"]:has(.gaia-user) {{ background: #FFFFFF; color: {INK}; }}
   .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
   .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
@@ -468,6 +469,9 @@ CSS = f"""
   [class*="st-key-small_pexp_"] button {{ padding-inline: 12px !important; }}
   .stMultiSelect [data-tag] {{ background: {SURFACE} !important; color: {INK} !important; }}
   .stMultiSelect [data-tag] * {{ color: {INK} !important; }}
+  /* Streamlit gives the typing space more room while it has the focus. On a full row it then moved to a row of its own
+     and back, so pressing a button below moved that button away before the click was done, and nothing happened */
+  .stMultiSelect [data-testid="stMultiSelectTagsContainer"] input {{ min-width: 48px !important; }}
   .stMultiSelect [data-testid="stMultiSelectTagsContainer"], .stMultiSelect div:has(> [data-testid="stMultiSelectTagsContainer"]),
   .stTimeInput div:has(> input), .stTimeInput input, .stTimeInput [role="group"] {{ background: #fff !important; }}
   /* settings: one list of sections, one form */
@@ -509,6 +513,8 @@ CSS = f"""
   .factline {{ display: flex; flex-wrap: wrap; gap: 4px 28px; }}
   /* what was just decided, with its Undo, stays in sight while the page is scrolled */
   [data-testid="stLayoutWrapper"]:has(> [class*="st-key-okstrip_"]) {{ position: sticky; top: 72px; z-index: 80; }}
+  /* this one stands inside a form, and would cover the fields below it */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-okstrip_nkpi) {{ position: static; }}
   [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; margin: 0; }}
   [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
   [class*="st-key-okstrip_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}
@@ -1008,12 +1014,21 @@ def review_css() -> str:
     color: {BODY}; vertical-align: middle; }}
   .gt td:first-child b {{ white-space: nowrap; }}
   [class*="st-key-small_open_"] {{ padding: 12px 16px 16px; border-top: 1px solid {BORDER}; }}
+  .st-key-panel_rows_hist .gt table {{ table-layout: fixed; min-width: 520px; }}
+  .st-key-panel_rows_hist .gt :is(th, td) {{ overflow-wrap: anywhere; padding-left: 12px !important; padding-right: 12px !important; }}
+  .st-key-panel_rows_hist .gt th:nth-child(-n+2) {{ width: 16%; }}
   .st-key-panel_rows_terms .gt table {{ table-layout: fixed; min-width: 520px; }}
   .st-key-panel_rows_terms .gt :is(th, td) {{ overflow-wrap: anywhere; }}
   .st-key-panel_rows_terms .gt td:first-child b {{ white-space: normal; }}
   .st-key-panel_rows_terms .gt th:first-child {{ width: 25%; }}
   .st-key-panel_rows_terms .gt th:nth-child(3) {{ width: 21%; }}
   .st-key-panel_rows_terms .gt th:nth-child(4) {{ width: 15%; }}
+  /* beside the panel with the button this table has some 600 px on a small laptop: names wrap, so nothing is cut off */
+  .st-key-panel_rows_scores .gt td:first-child {{ overflow-wrap: anywhere; }}
+  .st-key-panel_rows_scores .gt td:first-child :is(b, code) {{ white-space: normal; }}
+  .st-key-panel_rows_scores .gt td:nth-child(n+3) {{ white-space: nowrap; }}
+  .st-key-panel_rows_scores .gt .bar {{ min-width: 120px; }}
+  @container page (max-width: 1200px) {{ .st-key-panel_rows_scores .gt :is(th, td) {{ padding-left: 10px !important; padding-right: 10px !important; }} }}
   .gt td b {{ font-weight: 600; color: {INK}; }}
   .gt .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
   [class*="st-key-panel_rows_"] .stTabs [role="tablist"] {{ padding: 4px 8px 0; margin-bottom: 0; }}
@@ -1084,7 +1099,8 @@ def review_css() -> str:
     [data-testid="stTooltipIcon"] button::after {{ content: ""; position: absolute; inset: -9px; }}
   }}
   .st-key-panel_set_area, [class*="st-key-panel_rows_asked_"], [class*="st-key-okstrip_"],
-  [class*="st-key-pick_"], .st-key-panel_rows_audit {{ scroll-margin-top: 76px; }}
+  [class*="st-key-pick_"], .st-key-notestrip_grants, .st-key-panel_rows_audit,
+  .st-key-decided_rules {{ scroll-margin-top: 76px; }}
   [data-testid="stLayoutWrapper"]:has(> [class*="st-key-script_"]) {{ display: none; }}
   [data-testid="stButtonGroup"] button:focus-visible {{ outline: 2px solid {PRIMARY} !important; outline-offset: -3px; }}
 {CODE_CSS}

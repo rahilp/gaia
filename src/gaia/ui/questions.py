@@ -484,7 +484,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
         codes = codes_unsaid(seen, str(r.get("description") or ""))
         _edit(m, r, name, key, rk, act, codes)
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
-        _reject(m, r, name, key, rk, act)
+        _reject(m, r, name, key, rk, act, "Answer" if _lacks(r, seen) else "Edit")
     elif doing == (iid, "ask"):
         with st.container(key=f"qform_{rk}"):
             who, ask, send = ui.ask_form(m, f"{rk}_ask", [str(r["asset_id"])], "")
@@ -504,23 +504,27 @@ def _not_said(means: Sequence[tuple[str, str]], description: str) -> list[str]:
 def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
-    # Streamlit forgets a field that isn't drawn, so what was typed is kept for when they come back (D-258)
-    typed: dict[str, str] = st.session_state.setdefault(f"qtyped_{r['meaning_id']}_{v}", {})
+    # what was typed is kept for when they come back (D-258)
+    yours = ui._yours("column_meaning", r["meaning_id"], v)
+    boxes = [f"{rk}_{x}_{v}" for x in ("bn", "ds", "un", *(f"code_{c}" for c in codes))]
+    told_blank = f"{rk}_blank_{v}"
 
     def close() -> None:
-        typed.clear()
+        ui._start_again(*boxes, told_blank)
         act("")
 
     with st.container(key=f"qform_{rk}"):
         new = {
-            "business_name": st.text_input(
+            "business_name": ui._typed_in(
+                st.text_input,
                 "What is this column called?",
-                typed.get("business_name", old["business_name"]),
+                yours.get("business_name", old["business_name"]),
                 key=f"{rk}_bn_{v}",
             ),
-            "description": st.text_area(
+            "description": ui._typed_in(
+                st.text_area,
                 "What does it hold?",
-                typed.get("description", old["description"]),
+                yours.get("description", old["description"]),
                 key=f"{rk}_ds_{v}",
                 height=90,
                 max_chars=1000,
@@ -528,8 +532,11 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
             "unit": old["unit"],
         }
         if old["unit"]:
-            new["unit"] = st.text_input(
-                "Unit (leave empty if it has none)", typed.get("unit", old["unit"]), key=f"{rk}_un_{v}"
+            new["unit"] = ui._typed_in(
+                st.text_input,
+                "Unit (leave empty if it has none)",
+                yours.get("unit", old["unit"]),
+                key=f"{rk}_un_{v}",
             )
         new = {x: str(y).strip() for x, y in new.items()}
         maybe = {c: w for c, w in q.code_guesses(r).items() if c in codes}
@@ -542,17 +549,16 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
         means = [
             (
                 c,
-                st.text_input(
+                ui._typed_in(
+                    st.text_input,
                     f"What does {c} mean?",
-                    typed.get(c, maybe.get(c, "")),
+                    "" if yours else maybe.get(c, ""),  # the person's own words say it already
                     key=f"{rk}_code_{c}_{v}",
                     max_chars=120,
                 ).strip(),
             )
             for c in codes
         ]
-        typed.update(new)
-        typed.update(means)
         if told := "; ".join(f"{c} = {said}" for c, said in means if said):
             new["description"] = f"{new['description'].rstrip('. ')}. {told}."
         with st.container(horizontal=True, key=f"small_{rk}_edit"):
@@ -567,9 +573,9 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
         if (
             save
             and (blank := _not_said(means, new["description"]))
-            and typed.get("_blank") != "|".join(blank)
+            and st.session_state.get(told_blank) != "|".join(blank)
         ):
-            typed["_blank"] = "|".join(blank)
+            st.session_state[told_blank] = "|".join(blank)
             st.warning(
                 f"You left out what {_and(blank)} {'means' if len(blank) == 1 else 'mean'}. Write it above, or press "
                 "Save and approve again to go on without it.",
@@ -588,12 +594,14 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
                 _said(key, f"{said}: {name}.", [(str(r["meaning_id"]), int(v))], True)
 
 
-def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None:
+def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, better: str) -> None:
+    """``better``: the button on the same row for someone who knows what the column holds."""
     with st.container(key=f"qform_{rk}"):
-        why = st.text_input(
+        why = ui._typed_in(
+            st.text_input,
             "Why is this guess wrong?",
             key=f"{rk}_why",
-            help="The column is left without a meaning. If you know what it holds, use Edit instead.",
+            help=f"The column is left without a meaning. If you know what it holds, press {better} instead.",
         )
         with st.container(horizontal=True, key=f"small_{rk}_reject"):
             go = need.button("Reject it", key=f"{rk}_reject", type="primary", needs=why)
@@ -708,7 +716,8 @@ def _answers(m: AppModel, key: str, k: str, f: q.Family, chosen: list[str], ever
             if out is not None:
                 _said(key, out.say("Approved Gaia’s guess for"), out.done, True)
         with st.popover("I have a list of what they mean"):
-            text = st.text_area(
+            text = ui._typed_in(
+                st.text_area,
                 "Paste it here, one column on each line",
                 key=f"{k}_dict",
                 height=160,
@@ -780,8 +789,8 @@ def panel(
     one_by_one = bool(st.session_state.get(f"{key}_qlist"))
     if st.session_state.pop(
         f"{key}_told", False
-    ):  # on a phone what the answer did is said above, out of sight
-        bring_into_view(f"okstrip_{key}", phone_only=True)
+    ):  # the form that was answered is gone, so the page moved up and what the answer did is out of sight
+        bring_into_view(f"okstrip_{key}")
     with st.container(key=f"panel_rows_asked_{key}"):
         with st.container(
             key=f"panelhead_asked_{key}",
@@ -790,29 +799,46 @@ def panel(
             horizontal_alignment="distribute",
         ):
             n = asked.count
-            owed = (
-                0
-                if n
-                else sum(
-                    r.get("item_type") == "column_meaning" and r["status"] == "needs_owner" for r in rows
-                )
+            owed = 0 if n else sum(r.get("item_type") == "column_meaning" for r in rows)
+            waits = (
+                f". {owed:,} column meaning{' still waits' if owed == 1 else 's still wait'} for a decision below"
+                if owed
+                else ""
             )
+            guesses = sum(
+                r.get("item_type") == "column_meaning" and r["status"] != "needs_owner" and ui.a_guess(r)
+                for r in rows
+            )
+            it = "one column meaning" if guesses == 1 else f"{guesses:,} column meanings"
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
-                else f"Gaia has no more questions, and {owed:,} column{' still waits' if owed == 1 else 's still wait'} "
-                "for a decision"
-                if owed
-                else "Every question about your columns is answered"
+                else f"Gaia has no more questions, but it isn't sure about {it}{waits}"
+                if guesses
+                else f"Every question about your columns is answered{waits}"
                 if done == total
+                else f"Gaia has no more questions{waits}"
+                if owed
                 else "No question about a column is waiting for you"
             )
-            left = " What you leave open stays a draft." if n else ""
+            asks = (
+                "Gaia read your tables and needs you where the data alone doesn’t settle something. "
+                if n
+                else ""
+            )
+            left = (
+                " Each answer is saved as you give it, so you can stop and come back. What you leave open stays a draft."
+                if n
+                else ""
+            )
+            if guesses:
+                left += (
+                    f" Gaia is less than {ui.GUESS:.0%} sure about {it} it doesn't ask about. Its best guess stands "
+                    "in each draft below, for you to approve or change."
+                )
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
-                '<div class="panel-sub">Gaia read your tables and needs you where the data alone doesn’t settle '
-                f"something. Answered for {done:,} of {total:,} columns. Each "
-                f"answer is saved as you give it, so you can stop and come back.{left}</div>",
+                f'<div class="panel-sub">{asks}Answered for {done:,} of {total:,} columns.{left}</div>',
                 unsafe_allow_html=True,
                 width="content",
             )

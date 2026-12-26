@@ -7,6 +7,7 @@ pauses, pull requests) runs in the job, as the app has no rights on pipelines or
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
@@ -16,6 +17,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.job_state import when
 from gaia.services.review import ReviewService
 
 TABLE = "gaia_pipeline_requests"
@@ -223,6 +225,20 @@ def recent(g: Gaia, pid: str, limit: int = 20) -> list[dict[str, Any]]:
     return g.store.select(TABLE, {"pipeline_id": pid}, order_by="requested_at DESC", limit=limit)
 
 
+def not_done(g: Gaia, days: int = 14) -> list[dict[str, Any]]:
+    """The approved actions that couldn't be carried out and that nobody has asked for again since, newest first."""
+    if not g.store.table_exists(TABLE):
+        return []
+    since = items.now() - timedelta(days=days)
+    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in g.store.select(TABLE, order_by="requested_at DESC", limit=200):
+        if r["kind"] != ASK:
+            newest.setdefault((str(r["pipeline_id"]), str(r["kind"])), r)
+    return [
+        r for r in newest.values() if r["status"] == "failed" and (when(r["requested_at"]) or since) > since
+    ]
+
+
 def _run(g: Gaia, r: dict[str, Any]) -> str:
     from gaia.services.pipelines import drift, precheck, release
 
@@ -234,7 +250,7 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
         if left := undecided(g, pid):  # it may have been reopened since the request, or asked before D-227
             raise release.ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
-        return out.pr_url or "; ".join(out.messages) or out.action
+        return out.pr_url or " ".join(out.messages) or out.action
     if kind == "connect":
         from gaia.services.pipelines.connect import create
 
@@ -253,12 +269,13 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
         return "; ".join(out.messages)
     if kind == "restore":
         drift.restore(g, str(p["drift_id"]), actor)
-        return "approved code redeployed"
+        return "The approved code is back."
     if kind == "keep":
         drift.keep(g, str(p["drift_id"]), actor, note=str(p.get("note") or ""))
-        return "the edit is now the approved code"
+        return "The edit is the approved code now."
     envs = precheck.unpause(g, pid, actor=actor.name)
-    return "resumed in " + (", ".join(envs) or "no environment")
+    where = " and ".join("production" if x == "prod" else x for x in envs)
+    return f"It runs again in {where}." if where else "It wasn't paused anywhere."
 
 
 def carry_out(g: Gaia, pid: str = "") -> ActStats:

@@ -405,8 +405,10 @@ def test_an_approved_key_opens_from_its_table(g, admin) -> None:
     k = next(
         r for r in admin.waiting(["table_key"]) if r.get("kind") != "foreign" and r["status"] == "proposed"
     )
-    assert admin.table_description(k["asset_id"])["key_id"] is None
+    seen = admin.table_description(k["asset_id"])
+    assert seen["key_id"] is None and seen["key_waits"] == k["key_id"]
     admin.approve("table_key", k["key_id"])
+    assert admin.table_description(k["asset_id"])["key_waits"] is None
     assert admin.table_description(k["asset_id"])["key_id"] == k["key_id"]
     admin.retire_item("table_key", admin.table_description(k["asset_id"])["key_id"], "Not the key.")
     assert admin.table_description(k["asset_id"])["key_id"] is None

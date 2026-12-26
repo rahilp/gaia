@@ -100,6 +100,9 @@ def test_the_card_shows_the_rows_and_a_recommendation_before_anyone_approves(wor
     silly = _wait(m, t, "custom_sql", "", {"row_condition": "refund > 0"}, "Every sale has a refund")
     for x in (wrong, fine, bad, usual, silly):
         _drafted(m, x, 0.95)
+    _drafted(
+        m, usual, 0.95, origin="baseline"
+    )  # a limit the model only took from today's values is never widened
 
     # Approve all: only what no row breaks
     row = items.get_current(m.g.store, "dq_rule", bad)
