@@ -119,6 +119,21 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   audit row whose version never landed). Find the cause, then **Accept…** in Audit → Is the log intact?. To skip rows from
   before a known clean point, set Settings → Audit and logs → "Check items against the audit log from" (D-116;
   needs a note, is announced on the webhook and listed in the next check).
+- **A change with no recorded outcome (D-116, D-292).** On Databricks every change is an `attempt` row, the
+  change, then a `done` or `failed` row. A job that is cancelled, times out or reaches a workspace limit in
+  between leaves an attempt with neither, and after an hour the nightly check looks at what became of it.
+  Where the item itself shows it, the check passes and says so in a notice, every night for a week:
+  `change_settled` ("It landed: version 1 holds what it wrote", "It didn't land: version 2 isn't in
+  gaia_dq_rules, and version 1 is still the current one") or `platform_write_settled` (the same comment was
+  written again and recorded). Nothing needs doing: a job that didn't finish does the rest on its next run.
+  Where the item doesn't show it, the finding is `change_unconfirmed` or `platform_write_unconfirmed` and the
+  check fails: look at the item it names (Audit → Changes, filter by the item's id) or at the object on the
+  platform, then **Accept…** with a reason. One case needs more than that. `change_unconfirmed` together with
+  `audit_without_item` for the same item means half of a save landed: the version before it was ended and the
+  new one never went in, so the item has no current version and the app doesn't list it. As an admin, make
+  the earlier version the current one again, `UPDATE <catalog>.<schema>.<item table> SET is_current = true
+  WHERE <id column> = '<id>' AND version = <the earlier version>`. The statement shows in the table's Delta
+  history, and the next check settles both findings by itself.
 - **Items changed behind the log (D-196).** `item_changed` is a notice: an item version's row no longer holds
   what its audit rows recorded for the columns it names (a status, a formula, who reviewed it). It doesn't fail
   the check. Either someone wrote the item table directly, or a change didn't leave its audit row. Look at the
@@ -258,7 +273,8 @@ setup jobs from the app.
    the nightly `gaia-core-audit-verify` job purges older rows (never the latest per column or observation, never
    under a legal hold). Core setup also masks any history snapshot still unmasked.
 4. **New verify findings.** `platform_write_unconfirmed`: GAIA started a write to the platform and recorded no
-   outcome; check the named object, then accept it in Audit → Is the log intact? (**Accept…**), with a reason. `history_protection_off`: a full refresh couldn't
+   outcome; check the named object, then accept it in Audit → Is the log intact? (**Accept…**), with a reason
+   (a comment that was written again is settled by the check itself, D-292). `history_protection_off`: a full refresh couldn't
    re-protect a pipeline's history tables; redeploy the approved code at once (Pipelines → Deploy; a successful
    redeploy or re-protect to that pipeline and environment clears it).
 5. **Incidents.** Resolving or dismissing an incident now needs a reason (Quality → the incident → Resolve or
