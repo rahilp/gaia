@@ -47,7 +47,7 @@ def test_evidence_is_said_in_words_and_once() -> None:
         "Gaia tried it on 1,000 rows, and it was filled in all of them.",
     ]
     assert evidence_words.lines(["sample of 1 rows: 0.0% null, type string"], "") == [
-        "Gaia tried it on 1 row, and it was filled in."
+        "Gaia tried it on your data, and it works."
     ]
     old = "Already a Unity Catalog table: the staging view reads it directly."
     assert len(evidence_words.lines([old, old], None)) == 1 and evidence_words.lines([old], old) == []

@@ -42,11 +42,9 @@ def _sample(m: re.Match[str]) -> str:
     n, empty = int(m[1].replace(",", "")), float(m[2])
     cast = " Gaia converts it to the new column's type." if m[3] else ""
     if n == 1:  # a count over all rows gives one
-        return "Gaia tried it on your data, and it works." + cast
+        return f"Gaia tried it on your data, and {'the answer was empty' if empty else 'it works'}.{cast}"
     if not n:
         return "Gaia tried it, but there were no rows to try it on." + cast
-    if n == 1:
-        return f"Gaia tried it on 1 row, and it was {'empty' if empty else 'filled in'}.{cast}"
     if empty >= 100:
         said = "it was empty in all of them"
     elif empty:

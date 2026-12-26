@@ -139,7 +139,9 @@ def _beside(g: Gaia, schema: TableSchema, asset: AssetRef, own: set[str]) -> lis
     }
     if any(k.lower() not in hidden for k in key):
         return key
-    known = profile_from_rows(asset, g.store.select("gaia_profiles", {"asset_id": asset.asset_id}))
+    kept = g.store.table_exists("gaia_profiles")
+    rows = g.store.select("gaia_profiles", {"asset_id": asset.asset_id}) if kept else []
+    known = profile_from_rows(asset, rows)
     differ = {c.column_name.lower(): c.distinct_count for c in known.columns} if known else {}
     rest = [c.name for c in schema.columns if c.name.lower() not in own | {k.lower() for k in key}]
     seen = sorted((c for c in rest if c.lower() not in hidden), key=lambda c: -differ.get(c.lower(), 0))
