@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 
@@ -78,3 +79,20 @@ def store():
         apply_migrations(s, m)
     refresh_queue_view(s, ["core", "quality", "mapping", "semantics", "pipelines"])
     return s
+
+
+@pytest.fixture(autouse=True)
+def _pages_as_they_were(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A page written in a unit test puts its own functions in place of the app's. The next test gets the real ones."""
+    if "unit" not in request.path.parts:
+        yield
+        return
+    was = {
+        n: dict(vars(m)) for n, m in list(sys.modules.items()) if n.startswith("gaia.ui.") and m is not None
+    }
+    yield
+    for name, before in was.items():
+        now = vars(sys.modules[name]) if name in sys.modules else {}
+        for k, v in before.items():
+            if callable(v) and now.get(k) is not v:
+                now[k] = v
