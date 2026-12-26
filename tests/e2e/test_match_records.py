@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -1093,6 +1094,11 @@ def test_every_group_is_shown_before_anything_is_written(g, page):
     assert shown == {frozenset(r["rid"] for r in x["records"]) for x in got["groups"]}
 
     _press(page, "Show every group")
+    for _ in range(120):  # Gaia puts them together in the background, and the page looks again by itself
+        if "putting the groups together" not in _says(page):
+            break
+        time.sleep(1)
+        page.run()
     assert not page.exception, page.exception
     assert "Group 1 to 2 of 2" in _says(page) and "2 records become one" in _says(page)
 
