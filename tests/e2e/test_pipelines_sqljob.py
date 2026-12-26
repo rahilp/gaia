@@ -110,6 +110,27 @@ def test_sql_job_merges_after_approval_and_leaves_other_columns(sj) -> None:
     assert rows[("US01", "K00001")]["legacy_flag"] == "keep-me"
 
 
+def test_an_append_adds_a_row_once_however_often_it_runs(sj) -> None:
+    """D-279: every run read the sources whole and inserted all of it again."""
+    g, _, pid, _ = sj
+    ref = release.deployed(g, pid)["dev"]
+    path = g.pipeline_ops._dir(ref.platform_id) / "spec.json"
+    was = path.read_text()
+    spec = json.loads(was)
+    spec["datasets"][0]["properties"]["gaia.write_mode"] = "append"
+    path.write_text(json.dumps(spec))
+    table = g.engine.table_name(AssetRef.parse(EXISTING))
+
+    def count() -> int:
+        return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"])
+
+    before = count()
+    for _ in range(2):
+        assert g.pipeline_ops.update_status(ref, g.pipeline_ops.start_update(ref)).state == "COMPLETED"
+    assert count() == before and _rows(g)[("US01", "K00001")]["legacy_flag"] == "keep-me"
+    path.write_text(was)
+
+
 def test_blocking_check_stops_the_write(sj) -> None:
     g, _, pid, _ = sj
     ref = release.deployed(g, pid)["dev"]

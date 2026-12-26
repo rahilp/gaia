@@ -407,3 +407,9 @@ A decision, role change or settings save keeps what it read itself for at most f
 
 ### D-278 Narrow pages, touch and keyboard (2026-12-25)
 Narrow pages stack table rows by the page's own width. What shows on hover always shows on a touch screen. A popover opened by keyboard takes the focus and gives it back. A pipeline check is shown as the condition a row passes, in words; the SQL that runs is unchanged.
+
+### D-279 A SQL job adds a row once (2026-12-25)
+Tables that existed before Gaia, and every table when the pipeline style is `sql_job`, load through SQL jobs. Each run reads the sources whole, and append mode was a plain `INSERT`, so every run added all rows again. An append is now a `MERGE` that only inserts keys the table doesn't have. Without a business key Gaia can't tell which rows are there, so it doesn't draft the job and says to choose one. Jobs drafted before get new code to approve at the next draft.
+
+### D-280 Building says each thing once (2026-12-25)
+Mapping, Pipelines and KPIs say each thing once, in words and not scores, and a step gets a tick only when it is really done. Before a release Gaia shows full table names, cost, how to undo and today's failing rows. A grouped count can't be lost by approving or rejecting it. Sources that are in the catalog already, with nothing unclear, are confirmed together in one click, never by themselves. A waiting source doesn't stop a release; a rejected one that the code still loads does.

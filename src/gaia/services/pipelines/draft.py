@@ -467,6 +467,13 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
         if t.mode not in ("merge", "append"):
             extra["problems"].append(f"{t.project.name}: write mode {t.mode} isn't supported by SQL jobs")
             continue
+        if not t.plan.business_keys:  # every run reads the sources whole, so it would add every row again
+            extra["problems"].append(
+                f"{t.project.name}: {t.plan.target_object} has no business key, so a run can't tell which rows "
+                "are there already and would add all of them again. Choose the columns that tell its rows apart "
+                "in the mapping, then draft the pipeline again"
+            )
+            continue
         exps, ds_rules, _ = expectations(g, t)
         blocking = [e.model_copy(update={"action": "fail"}) for e in exps if e.action != "warn"]
         extra["expectations"] += len(blocking)
@@ -477,7 +484,7 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
                 name=t.project.model.target,
                 layer="silver",
                 kind="merge_task",
-                sql=t.plan.code_sql,
+                sql=t.plan.code_sql.replace(f"'{BATCH}'", BATCH_SQL),
                 keys=t.plan.business_keys,
                 expectations=blocking,
                 target=t.plan.target_object,
