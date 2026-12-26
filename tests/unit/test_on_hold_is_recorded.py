@@ -19,7 +19,9 @@ from test_cut_off_changes import LAG, CutOff, Limit, NoTx, T, _approve, _change,
 from gaia.domain.enums import Status
 from gaia.domain.review import TRANSITIONS, InvalidTransition, check_transition
 from gaia.jobs.core import job_setup
-from gaia.services import audit_chain, items
+from gaia.services import audit_chain, audit_view, items
+from gaia.services.audit_view import AuditFilters
+from gaia.ui import audit_page
 
 TABLE = "gaia_demo.crm.mbr_mstr"  # the table ``proposed_meaning`` drafts for
 DISCOVER = "gaia:discover"
@@ -92,6 +94,28 @@ def test_it_waits_again_where_it_waited_when_the_table_is_back(g) -> None:
     before = len(g.store.select("gaia_audit_log"))
     items.follow_scope(g.store, {TABLE})  # nothing to move: nothing is written
     assert len(g.store.select("gaia_audit_log")) == before
+
+
+@pytest.mark.parametrize("store_kind", ["with transactions", "without"])
+def test_the_audit_page_says_it_in_words(g, store_kind) -> None:
+    """ "Paused owner: a meaning" and "Asked the business owner about a meaning" would say the wrong thing."""
+    _ask_owner(g.store, proposed_meaning(g.store, col="CITY"))
+    proposed_meaning(g.store, col="ZIP")
+    store = g.store if store_kind == "with transactions" else NoTx(g.store)
+    items.follow_scope(store, NOWHERE)
+    items.follow_scope(store, {TABLE})
+
+    rows = audit_view.rows_all(g.store, "changes", AuditFilters(actor=DISCOVER))
+    said = sorted({audit_page.said(r) for r in rows})
+    if store_kind == "with transactions":
+        assert said == ["Put on hold: a meaning", "Took off hold: a meaning"]
+    else:
+        assert said == [
+            "Put on hold: a meaning",
+            "Put on hold: a meaning (started)",
+            "Took off hold: a meaning",
+            "Took off hold: a meaning (started)",
+        ]
 
 
 def test_a_draft_put_on_hold_before_this_change_is_listed_until_its_table_is_back(g) -> None:
