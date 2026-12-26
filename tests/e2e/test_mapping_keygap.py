@@ -310,7 +310,6 @@ def test_an_approved_grouping_goes_when_the_key_changes(kg):
         "aggregation_id": aggregation_id(p),
         "project_id": p.project_id,
         "target_entity": p.entity,
-        "driving_asset": HDR,
         "group_by_json": json.dumps(made["group_by"]),
         "status": "approved",
         "version": 1,

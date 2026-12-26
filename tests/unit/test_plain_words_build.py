@@ -135,7 +135,7 @@ def test_a_build_that_was_cut_off_isnt_being_built() -> None:
     def stopped(minutes: int, busy: bool, status: str = "approved") -> bool:
         m = SimpleNamespace(job_state=lambda job: SimpleNamespace(busy=busy))
         at = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
-        return AppModel.build_stopped(m, {"status": status, "reviewed_at": at})  # type: ignore[arg-type]
+        return AppModel.build_stopped.__wrapped__(m, {"status": status, "reviewed_at": at})  # type: ignore[arg-type]
 
     assert stopped(10, busy=False)
     assert not stopped(10, busy=True) and not stopped(1, busy=False) and not stopped(10, False, "published")
