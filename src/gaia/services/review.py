@@ -382,6 +382,8 @@ class ReviewService:
         """How this decision is given (D-134): an admin deciding where the owner is needed is a flagged
         override; an approval agreed outside GAIA carries who, how and the evidence."""
         _, need, roles = self._roles_ok(actor, row, item_type, "approve")
+        if str(row.get("assigned_to") or "").lower() in {p.lower() for p in actor.principals}:
+            roles = {*roles, Role.OWNER}  # it was theirs to decide: nobody was passed over
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:

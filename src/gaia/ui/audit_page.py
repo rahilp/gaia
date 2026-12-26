@@ -148,6 +148,7 @@ VERB = {
     "edit": "Changed",
     "change": "Changed",
     "archive": "Archived",
+    "restore": "Took back out of the archive:",
     "start": "Started",
     "auto_start": "Started",
     "auto_retry": "Ran again:",

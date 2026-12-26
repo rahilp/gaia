@@ -555,7 +555,20 @@ def _open_item(item_type: str, item_id: str, back: tuple[str, str] | None = None
     ss["item_back"] = (item_id, *back) if back else None
     # the page it was opened from, to come back to after the decision (D-222)
     ss["item_from"] = next((n for n, p in _pages().items() if p.title == ss.get("_at")), None)
+    # the filters of To review hold for the items that come after this one too
+    ss["item_list"] = ss.get("_queue_fits") if ss["item_from"] == "Review queue" else None
     st.switch_page(_pages()["Review item"])
+
+
+def _next_item(m: AppModel, item_type: str, item_id: str) -> tuple[str, str] | None:
+    """The next one to decide: among the items that fit the filters of the list this one was opened from."""
+    fits = st.session_state.get("item_list")
+    if fits is None or (item_type, item_id) not in fits:
+        return m.next_waiting(item_type, item_id)
+    left = {(str(r["item_type"]), str(r["item_id"])) for r in m.queue()}
+    at = fits.index((item_type, item_id))
+    after = [x for x in [*fits[at + 1 :], *fits[:at]] if x in left]
+    return next((x for x in after if x[0] == item_type), None)
 
 
 def _item_back(item_id: str) -> tuple[str, str] | None:
@@ -645,9 +658,10 @@ LIGHT = {
 
 def home() -> None:
     from gaia.ui import journey
-    from gaia.ui.intent import goal_page
+    from gaia.ui.intent import goal_page, said_strip
 
     m = _model()
+    said_strip(m)
     if goal_page(m):
         return
     with contextlib.suppress(Exception):  # never breaks Home
@@ -943,7 +957,13 @@ def _home_totals(c: dict[str, Any]) -> None:
         failing = int(c.get("failing_rules") or 0)
         n, word = (failing, "rule") if failing and not problems else (problems, "problem")
         what = "failing" if word == "rule" else "to look at"
-        cells.insert(2, ("Data quality", f"{n:,}", f"{word}{'' if n == 1 else 's'} {what}", ""))
+        # the page counts the failing rules, so both are said where they differ
+        more = (
+            f", {failing:,} rule{'' if failing == 1 else 's'} failing"
+            if word == "problem" and failing
+            else ""
+        )
+        cells.insert(2, ("Data quality", f"{n:,}", f"{word}{'' if n == 1 else 's'} {what}{more}", ""))
     st.html(
         f'<div class="home-totals" style="grid-template-columns:repeat({len(cells)},minmax(0,1fr))">'
         + "".join(
@@ -1026,6 +1046,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 kind = t["ctx"].get("kind")  # and on their own kind, not on the first one there is
                 if at := next((k for k, (_, types) in QUEUE_GROUPS.items() if kind in types), None):
                     st.session_state["queue_type"] = at
+            if t["screen"] == "Run":
+                handoff.go("Run", {"job": t["ctx"].get("job"), "failed": True, "quiet": True}, _pages())
             if t["screen"] == "Match records":
                 from gaia.ui import matches
 
@@ -1475,6 +1497,9 @@ def review_queue() -> None:
     fits = m.queue(mine=mine, role=role, min_confidence=min_conf, below=below, assets=only)
     counts = Counter(r["item_type"] for r in fits)
     _undo_strip(m, "item")  # what was just decided on an item's own page
+    st.session_state["_queue_fits"] = (
+        [(str(r["item_type"]), str(r["item_id"])) for r in fits] if who or conf or only else None
+    )
     if who or conf or mine != m.decides():
         _filters_on(m, len(fits), len(m.queue(assets=only)))
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
@@ -2162,7 +2187,7 @@ def _on_behalf_form(item_id: str, owner: str | None) -> dict[str, str] | bool | 
     """Someone agreed outside Gaia (D-134): who, how, and where the evidence is. None when unchecked; False while
     a required field is missing (the approve buttons stay disabled)."""
     if not st.toggle(
-        f"{owner} agreed outside Gaia" if owner else "I'm recording someone else's decision",
+        f"{owner} agreed outside Gaia" if owner else "Someone else agreed to this, outside Gaia",
         key=f"ob_{item_id}",
         help="Record a decision made by email, chat or in a meeting. It's listed with the approval exceptions.",
     ):
@@ -2222,6 +2247,8 @@ def review_item() -> None:
     ro = m.read_only()
     if (said := address.opened(_URLS["Review item"], _item_address)) and said.get("type") in ITEM_TYPES:
         st.session_state["item"] = (said["type"], said.get("id", ""))  # a reload, a bookmark or Back
+        if "item_from" not in st.session_state and not ro:  # after a reload the list is still where it was
+            st.session_state["item_from"] = "Review queue"
     current = st.session_state.get("item")
     address.update()
     if not current:
@@ -2257,7 +2284,7 @@ def review_item() -> None:
 
 def _open_by_id(current: tuple[str, str] | None) -> None:
     """For someone holding an id from the audit log or an export; last on the page, folded away."""
-    with st.expander("Open an item by its id"):
+    with st.expander("Look up an item by the id from the audit log"):
         t = st.selectbox(
             "Kind",
             list(ITEM_TYPES),
@@ -2320,6 +2347,15 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
     word = "an" if kind[:1].lower() in "aeiou" else "a"
     said = f"{word} {kind if kind.isupper() else kind[:1].lower() + kind[1:]}"
     return str(name), f"{where}, {said}" if where else said[:1].upper() + said[1:]
+
+
+ITEM_HEAD = {  # over what an item says, once it is decided
+    "approved": "What was approved",
+    "published": "What was approved",
+    "drifted": "What was approved",
+    "rejected": "What was rejected",
+    "retired": "What was in use before",
+}
 
 
 def _another_opened() -> None:
@@ -2407,7 +2443,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
             st.switch_page(_pages()[came])
         if (
             not ro
-            and (nxt := m.next_waiting(item_type, item_id))
+            and (nxt := _next_item(m, item_type, item_id))
             and right.button("Next item", key="item_next")
         ):
             st.session_state["item"] = nxt
@@ -2429,7 +2465,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
             head = st.container(
                 horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
             )
-            head.markdown('<div class="panel-title">Proposal</div>', unsafe_allow_html=True, width="content")
+            says = "Proposal" if waiting else ITEM_HEAD.get(str(row["status"]), "This version")
+            head.markdown(f'<div class="panel-title">{says}</div>', unsafe_allow_html=True, width="content")
             if inline:
                 head.markdown(
                     '<div class="gaia-meta">Changes are kept as a new version</div>',
@@ -2780,8 +2817,8 @@ def _item_details(
             (f"Changed by {by}. " if by else "Databricks doesn't say who changed it. ")
             + (
                 "Approve puts back what was approved in Gaia. If it should stay away, approve it, then retire it."
-                if gone
-                else "Approve keeps what is in Databricks now. Reject puts back what was approved in Gaia."
+                if gone and item_type != "column_meaning"
+                else "The two buttons under Your decision say what happens to each."
             )
         )
 
@@ -2805,7 +2842,7 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
             name = "Asked for at first"  # someone changed the rule since
         rows.append((name, rest) if sep and len(name) <= 24 else ("", str(ev)))
     if d.get("samples"):
-        shown = "  ".join(str(x.get("value") or "") for x in d["samples"][:8])
+        shown = " · ".join(str(x.get("value") or "") for x in d["samples"][:8])
         rows.append(("Examples", f"\0{shown}"))
     if (op := d.get("second_opinion")) and str(op.get("verdict")) in SECOND_OPINION:
         words = SECOND_OPINION[str(op["verdict"])][0].removeprefix("A second model ").capitalize()
@@ -2895,7 +2932,7 @@ def _after_decision(
         for k in ("item", "item_from", "item_back"):
             st.session_state.pop(k, None)
         st.switch_page(_pages()[home])
-    nxt = m.next_waiting(item_type, item_id)
+    nxt = _next_item(m, item_type, item_id)
     _run().clear()
     if back := _item_back(item_id):
         st.session_state.pop("item", None)
@@ -2927,7 +2964,7 @@ def _rule_next(m: AppModel, rule_id: str) -> str:
         return "Your changes are saved. The words changed, so the business owner approves them first."
     if _item_back(rule_id) or st.session_state.get("item_from") not in (None, "Review queue", "Review item"):
         return ""
-    go_on = " Next item opens the next one." if m.next_waiting("business_rule", rule_id) else ""
+    go_on = " Next item opens the next one." if _next_item(m, "business_rule", rule_id) else ""
     if row["status"] == "rejected":
         return f"Rejected. Your reason is kept. To change the rule instead, reopen it here.{go_on}"
     return f"Approved. KPIs, mappings and quality rules can use this rule now.{go_on}"
@@ -2975,7 +3012,7 @@ def _decide(
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
-            f'<div class="gaia-meta">{html.escape(_group_name(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
+            f'<div class="gaia-meta">{html.escape("You" if m.is_me(str(who)) else evidence_words.person(_group_name(who)))} {"own" if m.is_me(str(who)) else "owns" if own.owner or "@" in str(who) else "own"} this'
             + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
             + ".</div>",
             unsafe_allow_html=True,
@@ -3059,6 +3096,16 @@ def _decide(
     yes = _count_words(str(shown["grouping_sql"])) if shown.get("grouping_sql") and not changed else "Approve"
     if shown.get("recommends") and not changed:
         yes = f"Use {shown['recommends']}"
+    outside = asks.keep_or_put_back(ask)
+    other = (
+        asks.other_name(row)
+        if item_type == "column_meaning" and not (inline or {}).get("business_name")
+        else ""
+    )
+    if outside:
+        yes = outside.yes
+    elif other:
+        yes = f"Use “{row['business_name']}”"
     foot = st.container(key="decide_buttons")
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
@@ -3090,7 +3137,7 @@ def _decide(
         _after_decision(m, item_type, item_id, f"Approved as Gaia recommends: {name}.", _undoable(res, row))
     if (
         foot.button(
-            "Save and approve" if changed else yes,
+            "Save and approve" if changed and not other else yes,
             type="secondary"
             if not changed and (better or (advice or {}).get("verdict") == "reject")
             else "primary",
@@ -3113,11 +3160,33 @@ def _decide(
     ):
         st.session_state.get("ref_unsaved", {}).pop(item_id, None)
         _after_decision(m, item_type, item_id, _approved_words(res, changed, name), _undoable(res, row))
-    for other in shown.get("others") or [] if not changed else []:
+    if (
+        other
+        and foot.button(
+            f"Use “{other}”",
+            key=f"item_name2_{item_id}_{row['version']}",
+            icon=":material/check:",
+            width="stretch",
+            disabled=on_behalf is False or inline is None,
+        )
+        and (
+            res := _guard(
+                m.approve,
+                item_type,
+                item_id,
+                note=note or None,
+                edits={**(inline or {}), "business_name": other},
+                on_behalf=on_behalf or None,
+            )
+        )
+        is not None
+    ):
+        _after_decision(m, item_type, item_id, f"Approved with the name {other}.", _undoable(res, row))
+    for use in shown.get("others") or [] if not changed else []:
         if (
             foot.button(
-                f"Use {other['column']}",
-                key=f"item_use_{other['column']}_{item_id}_{row['version']}",
+                f"Use {use['column']}",
+                key=f"item_use_{use['column']}_{item_id}_{row['version']}",
                 width="stretch",
                 disabled=on_behalf is False,
             )
@@ -3127,14 +3196,14 @@ def _decide(
                     item_type,
                     item_id,
                     note=note or None,
-                    edits={"transform_expr": other["sql"]},
+                    edits={"transform_expr": use["sql"]},
                     on_behalf=on_behalf or None,
                 )
             )
             is not None
         ):
             _after_decision(
-                m, item_type, item_id, f"Approved with {other['column']}: {name}.", _undoable(res, row)
+                m, item_type, item_id, f"Approved with {use['column']}: {name}.", _undoable(res, row)
             )
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
@@ -3161,6 +3230,16 @@ def _decide(
                 is not None
             ):
                 _after_decision(m, item_type, item_id, _approved_words(res, True, name), _undoable(res, row))
+    if outside:  # an answer, not a mistake to explain
+        if (
+            foot.button(outside.no, key=f"item_no_{item_id}_{row['version']}", width="stretch")
+            and _guard(m.reject, item_type, item_id, f"{outside.no}.") is not None
+        ):
+            _after_decision(
+                m, item_type, item_id, f"What was approved goes back to Databricks: {name}.", None
+            )
+        _ask_someone(m, d2, item_type, item_id, row, own, note)
+        return
     with a.popover("Reject"):
         reason = st.text_input("Why is it wrong?", reject_reason(advice), key="reason")
         if (
@@ -3193,7 +3272,7 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
         index=0 if first and people and people[0] == first else None,
         key=f"{key}_who",
         accept_new_options=True,
-        placeholder="A Databricks user or group",
+        placeholder="Pick or type a name or email" if people else "Type a name or email",
         help="Business owners and their helpers. You can type someone else. They need access to this app.",
     )
     ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
@@ -4170,6 +4249,8 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
         return '<span class="gaia-chip mid">Needs your answer</span>'
     if r["item_type"] == "gov_control" and by_a_person("gov_control", r):
         return f'<span class="gaia-chip">{access_from(r)}</span>'
+    if str(r.get("proposed_by") or "").startswith("drift:"):  # nobody drafted it, so nobody is sure of it
+        return '<span class="gaia-chip mid">Changed outside Gaia</span>'
     if needs_answer(str(r["item_type"]), r):
         sure_of = "" if r.get("confidence") is None else f", {_conf_word(r['confidence'])[0]}"
         return f'<span class="gaia-chip mid">Needs your answer{sure_of}</span>'
@@ -4206,6 +4287,8 @@ def alone_why(item_type: str, r: dict[str, Any], sure: float = 0.9) -> str:
         or _doubted(r)
     ):
         return ""
+    if str(r.get("proposed_by") or "").startswith("drift:"):
+        return ""
     says = "Decide this one by itself: "
     if str(r.get("proposed_by") or "").startswith("user:"):
         return says + "a person wrote it, so the percentage isn’t Gaia’s."
@@ -4241,6 +4324,8 @@ def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
 
 def why_title(item_type: str, r: dict[str, Any]) -> str:
     """Over the reasons for a draft: Gaia's own, or a person's."""
+    if str(r.get("proposed_by") or "").startswith("drift:"):
+        return "What happened"
     if by_a_person(item_type, r) and not evidence_words.by_gaia(r):
         return "Who wrote it and why"
     return "Why Gaia thinks so"
@@ -4696,7 +4781,30 @@ def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
         "text": text,
         "decided": decided,
         "at": st.session_state.get("_step_at"),
+        "since": time.monotonic(),
     }
+
+
+STRIP_SECONDS = 120.0  # how long the line about a decision stays on a page that is open
+
+
+def _drop_told() -> None:
+    """Another page opens: what a decision did was said on the page before (an item's own page and its list are
+    one place)."""
+    ss = st.session_state
+    if ss.get("_at") == TITLES.get("Review item", "Review item"):
+        return
+    ss.pop("goal_said", None)
+    for k in [str(k) for k in ss if str(k).endswith("_undo")]:
+        if isinstance(ss[k], dict) and ss[k].get("told"):
+            del ss[k]
+
+
+def _strip_is_old(key: str, last: dict[str, Any]) -> bool:
+    """Said long enough ago, and nobody has just pressed one of its buttons."""
+    pressed = any(st.session_state.get(f"{key}_{b}_go") for b in ("undo", "back", "open"))
+    since = last.get("since")
+    return bool(last.get("told") and not pressed and since and time.monotonic() - since > STRIP_SECONDS)
 
 
 def _said_on_the_step_before(module: str, idx: int) -> None:
@@ -4716,6 +4824,8 @@ def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> 
 def _how_to_retire(decided: list[tuple[str, str, int]]) -> str:
     if all(d[0] == "kpi" for d in decided):  # certified ones are in the list on the same page
         return "press Retire next to it in the list"
+    if all(d[0] == "business_rule" for d in decided):
+        return "open the rule under Definitions and retire it"
     return "open it from the table and retire it"
 
 
@@ -4725,6 +4835,9 @@ def _undo_strip(m: AppModel, key: str) -> None:
 
     last = st.session_state.get(f"{key}_undo")
     if not last:
+        return
+    if _strip_is_old(key, last):
+        del st.session_state[f"{key}_undo"]
         return
     if not last.get("told"):  # said here only: the strip stays in sight, and a toast would cover the filters
         last["told"] = True
@@ -4771,14 +4884,12 @@ def _undo_strip(m: AppModel, key: str) -> None:
                     _recheck_due(t)
                 n, kept = res["undone"] + len(keys_), res["kept"]
                 _run().clear()
+                back = "Undone. It waits for your decision again." if n == 1 else f"{n:,} undone. " * bool(n)
                 if kept:
-                    st.session_state[f"{key}_undo"] = {
-                        "text": (f"{n:,} undone. " if n else "")
-                        + (f"{len(kept):,} stayed as they are. " if len(kept) > 1 else "")
-                        + kept[0],
-                        "decided": [],
-                    }
-                _done("Undone. It's back in the list." if n == 1 else f"{n:,} undone.")
+                    back += (f" {len(kept):,} stayed as they are. " if len(kept) > 1 else " ") + kept[0]
+                # said where the decision was said, in place of it: a toast alone is easy to miss
+                _remember(key, " ".join(back.split()), [])
+                st.rerun()
 
 
 def _gaia_approved_strip(m: AppModel, key: str) -> None:
@@ -7107,6 +7218,26 @@ HOW_IT_WORKS = (
 )
 
 
+WORDS = (  # the words Gaia's pages use that not everyone knows
+    ("Catalog", "where Databricks keeps your tables and what is written about them (Unity Catalog)."),
+    ("Column meaning", "a clear name and one or two sentences for what a column holds."),
+    ("Draft", "something Gaia wrote that nobody has approved yet. It changes nothing."),
+    ("Genie", "the place in Databricks where people ask questions about the data in plain words."),
+    ("Glossary", "your company's own terms and what each one means."),
+    ("KPI", "a number your company steers by, with one agreed way to calculate it."),
+    ("Lineage", "which tables a table is made from, and which tables and reports use it."),
+    ("Mapping", "how the columns of your tables fill the columns of a new, combined table."),
+    ("Mask", "hide the values of a column from people who aren't allowed to see them."),
+    ("Module", "a part of Gaia that an admin can turn on or off, such as Data quality."),
+    ("Pipeline", "a job that builds a table from others and keeps it up to date."),
+    (
+        "Quality rule",
+        "something that must be true for every row, which Gaia checks. A rule that fails has rows that break it.",
+    ),
+    ("Quarantine", "a separate table for rows that broke a rule, so they don't end up in the numbers."),
+)
+
+
 SAME_WORDS = {  # what people call it -> what the guide calls it
     "colleague": "user role",
     "access": "role users",
@@ -7212,19 +7343,21 @@ def help_screen() -> None:
     came = str(st.session_state.get("_came_from") or "")
     _, *guide = re.split(r"^## ", _guide(), flags=re.M)
     about = _part_about(guide, came)
-    if about:  # first, and open: it is what the person was looking at when they asked
-        head, _, rest = about.partition("\n")
-        with (
-            st.container(key="panel_rows_about"),
-            st.expander(f"**{head.strip()}**: about the page you came from", expanded=True),
-        ):
-            st.markdown(rest)
     for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
         with col, st.container(key=f"panel_how_{i}", height="stretch"):
             st.markdown(
                 f'<div class="panel-title">{i}. {title}</div><div class="panel-text">{text}</div>',
                 unsafe_allow_html=True,
             )
+    if about:  # open: it is what the person was looking at when they asked
+        head, _, rest = about.partition("\n")
+        with (
+            st.container(key="panel_rows_about"),
+            st.expander(f"**{head.strip()}**: about the page you came from", expanded=True),
+        ):
+            st.markdown(rest)
+    with st.container(key="panel_rows_words"), st.expander("What the words mean"):
+        st.markdown("\n".join(f"- **{word}**: {means}" for word, means in WORDS))
     text = _guide()
     body = text.split("\n", 1)[1] if text.startswith("# ") else text  # the page header replaces the H1
     intro, *parts = re.split(r"^## ", body, flags=re.M)
@@ -7697,6 +7830,7 @@ def _page(m: AppModel) -> None:
 
         go_settings(str(section))
     if st.session_state.get("_at") != page.title:  # coming back to Home shows Home, not the open goal
+        _drop_told()
         st.session_state["_came_from"] = st.session_state.get("_at")
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)

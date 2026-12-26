@@ -145,16 +145,39 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         r"\b(ValidationError|KeyError|TypeError|AttributeError|IndexError|AssertionError|ZeroDivisionError|"
         r"NotImplementedError)\b",
         "The job stopped on a fault that running it again won't fix.",
-        "An engineer opens Jobs to read the full error.",
+        "Show the full error, on the Jobs page, to an engineer.",
         False,
     ),
 )
 _UNKNOWN = Diagnosis(
     "unknown",
     "The job stopped on an error Gaia doesn't recognise.",
-    "Open Jobs to see what went wrong, or run it again.",
+    "Run it again. If it fails again, show the full error, on the Jobs page, to an engineer.",
     True,
 )
+_AUDIT = re.compile(r"Audit check failed: (\d+) problem")
+
+
+def _audit_found(text: str) -> Diagnosis | None:
+    """The check of the audit log ends as failed when it finds something. The job worked: a person settles what it
+    found on the Audit page."""
+    if not (hit := _AUDIT.search(text)):
+        return None
+    n, rest = int(hit[1]), text[hit.end() :]
+    first = (
+        "Gaia started a change and has no record of how it ended."
+        if "no outcome was recorded" in rest.split("See Audit")[0]
+        else ""
+    )
+    return Diagnosis(
+        "audit",
+        f"The check worked, and it found {n} problem{'' if n == 1 else 's'} in the audit log."
+        + (f" {'The first one: ' if n > 1 else ''}{first}" if first else ""),
+        "Look at it in Audit, under “Is the log intact?”, and accept it there if it is fine."
+        if n == 1
+        else "Look at them in Audit, under “Is the log intact?”, and accept the ones that are fine.",
+        False,
+    )
 
 
 def diagnose(error: str | None) -> Diagnosis:
@@ -162,6 +185,8 @@ def diagnose(error: str | None) -> Diagnosis:
     on the latest line wins (a traceback ends with the error that stopped the job); on one line, the more
     specific cause, which is listed first."""
     text = str(error or "")
+    if (found := _audit_found(text)) is not None:
+        return found
     best: tuple[int, Diagnosis] | None = None
     for kind, pattern, cause, next_step, retry in _KNOWN:
         hits = list(re.finditer(pattern, text, re.IGNORECASE))
@@ -517,7 +542,7 @@ def notes(g: Gaia) -> dict[str, Note]:
         d = diagnose(run.get("error"))
         note = Note(job, run_id, "new", d.cause, d.next_step, d.kind, tries, at=_when(run.get("started_at")))
         if mine is not None:
-            if mine.get("cause"):
+            if mine.get("cause") and mine.get("source") == "model":  # Gaia's own words come from this version
                 note.cause, note.next_step = str(mine["cause"]), str(mine.get("next_step") or "")
                 note.kind, note.source = str(mine.get("kind") or d.kind), str(mine.get("source") or "rules")
             if mine["action"] == GAVE_UP:

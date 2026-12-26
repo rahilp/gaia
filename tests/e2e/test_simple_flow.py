@@ -331,10 +331,31 @@ def test_a_failure_that_a_second_run_cant_fix_isnt_retried(core) -> None:
     core.runtime.triggered.clear()
     assert m.start_due_drafts() == [] and core.runtime.triggered == []
     (ask,) = _asked(m)
-    assert ask["title"] == "Check for outside changes failed"
+    assert ask["title"] == "The job “Check for outside changes” failed"
     assert "isn't allowed" in ask["detail"] and "Settings → Grants" in ask["detail"]
     assert m.start_due_drafts() == []
     assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1  # recorded once
+
+
+def test_a_failed_check_of_the_audit_log_isnt_about_meanings(core, monkeypatch) -> None:
+    """Only an admin is asked, in words, and nobody any more once a later check passed or all was accepted."""
+    from gaia.services import audit_view
+
+    admin = Actor(name="gaia-admin@insightglobal.example")
+    error = "Traceback ...\nRuntimeError: Audit check failed: 1 problem. See Audit"
+    _run_row(core, "gaia-core-audit-verify", "failed", error=error)
+    m = AppModel(core, admin)
+    seen: dict[str, Any] = {"last_verify": None, "open_findings": [{"id": "f"}]}
+    monkeypatch.setattr(audit_view, "integrity", lambda *_a, **_k: seen)
+
+    def said(who: AppModel) -> list[str]:
+        return [t["title"] for t in who.needs_you(who.command()) if "audit log" in t["title"]]
+
+    assert said(m) == ["The check of the audit log found something"]
+    assert next(x for x in m.command()["modules"] if x["key"] == "core")["failed_jobs"] == []
+    assert said(AppModel(core, ENGINEER)) == []
+    seen["last_verify"] = {"at": "9999", "passed": True}
+    assert said(m) == []
 
 
 def test_gaia_stops_after_two_tries(core) -> None:

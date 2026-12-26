@@ -164,4 +164,6 @@ def path(m: AppModel, c: dict[str, Any]) -> None:
                 )
                 # not a link: that would load the whole app again and lose the focus and the filters
                 if s["screen"] in menu and s["state"] != "off" and st.button(s["title"], key=f"wayto_{i}"):
+                    if s["key"] == "data":  # its own first step, not where Meanings would open
+                        ui._open_step(s["screen"], "core", "scope")
                     st.switch_page(ui._pages()[s["screen"]])

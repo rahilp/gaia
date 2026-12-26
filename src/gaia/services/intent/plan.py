@@ -28,6 +28,13 @@ _PLAIN = (
 PLAIN = frozenset(_PLAIN.split())
 
 
+_QUESTION = re.compile(
+    r"\?\s*$|^\W*(?:/\w+\s+)?(?:why|what|which|who|whose|how|where|when|is|are|do|does|did|has|have)\b"
+    r"|\b(?:find out|figure out|tell me|show me|want to know|need to know|why)\b",
+    re.I,
+)
+
+
 @dataclass(frozen=True)
 class Action:
     screen: str
@@ -71,6 +78,13 @@ class Plan:
     @property
     def complete(self) -> bool:
         return all(s.done or s.state == "optional" for s in self.steps)
+
+    @property
+    def is_question(self) -> bool:
+        """The person wants to know something about their data. No list of steps answers that, however done it is."""
+        return self.goal.goal_type == GoalType.EXPLAIN or (
+            self.goal.goal_type == GoalType.KPI and bool(_QUESTION.search(self.goal.text))
+        )
 
     def next_step(self) -> PlanStep | None:
         return next((s for s in self.steps if s.state in ("ready", "needs")), None)

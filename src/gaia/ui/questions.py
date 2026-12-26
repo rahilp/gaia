@@ -790,9 +790,19 @@ def panel(
             horizontal_alignment="distribute",
         ):
             n = asked.count
+            owed = (
+                0
+                if n
+                else sum(
+                    r.get("item_type") == "column_meaning" and r["status"] == "needs_owner" for r in rows
+                )
+            )
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
+                else f"Gaia has no more questions, and {owed:,} column{' still waits' if owed == 1 else 's still wait'} "
+                "for a decision"
+                if owed
                 else "Every question about your columns is answered"
                 if done == total
                 else "No question about a column is waiting for you"

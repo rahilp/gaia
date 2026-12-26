@@ -4,6 +4,7 @@ guessing what Approve means."""
 
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
@@ -39,6 +40,48 @@ class Ask:
     reject: str  # what happens after Reject
     yes: str = "Approve"  # what the two buttons say
     no: str = "Reject"
+
+
+KEEP, PUT_BACK = "Keep their change", "Put back the approved text"
+CHANGED_OUTSIDE = (
+    "This text was changed in Databricks, outside Gaia. Keep that change, or put back the approved text?"
+)
+REMOVED_OUTSIDE = "This text was removed in Databricks, outside Gaia. Put it back?"
+
+
+def changed_outside(r: Mapping[str, Any]) -> bool:
+    """The draft is what someone wrote in Databricks over what was approved, not something Gaia drafted."""
+    return str(r.get("proposed_by") or "").startswith("drift:")
+
+
+def keep_or_put_back(ask: Ask | None) -> Ask | None:
+    """The question whether a change made outside stays, whose two buttons are both answers."""
+    return ask if ask is not None and ask.yes == KEEP else None
+
+
+def approved_text(r: Mapping[str, Any]) -> str:
+    """What was approved before the change outside, as the check that found it noted it."""
+    for x in _list(r.get("evidence_json")):
+        if x.startswith("approved value: "):
+            try:
+                return str(ast.literal_eval(x.removeprefix("approved value: ")))
+            except (ValueError, SyntaxError):
+                return ""
+    return ""
+
+
+def other_name(r: Mapping[str, Any]) -> str:
+    """The other name Gaia can't choose between, where that is what it asks: each name then has its own button."""
+    if r.get("status") != "needs_owner" or str(r.get("question_for_owner") or "").strip():
+        return ""
+    name = str(r.get("business_name") or "")
+    raw = r.get("alternatives_json")
+    try:
+        others = json.loads(raw) if isinstance(raw, str) else raw or []
+    except ValueError:
+        return ""
+    names = [str(a.get("business_name") or "") for a in others if isinstance(a, dict)]
+    return next((x for x in names if x and x.lower() != name.lower()), "") if name else ""
 
 
 def _short(asset: Any) -> str:
@@ -93,12 +136,21 @@ def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
 
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
     """``question``: what Gaia itself asks about this draft, when it has something to ask. Its own open question
-    ("What do these codes stand for?") is what the person answers. One Gaia made up from its other guess ("Should
-    this be called A or B?") has no yes or no, so it explains the draft's own question instead."""
+    ("What do these codes stand for?") is what the person answers. "Should this be called A or B?" has a button for
+    each name. Anything else Gaia made up explains the draft's own question instead."""
     ask = _ask(item_type, r)
     # "Where does it come from?" was asked before the grouping filled it
     if ask is None or not question or r.get("grouping_sql"):
         return ask
+    if item_type == "column_meaning" and (other := other_name(r)):
+        return Ask(
+            question,
+            "Gaia can't settle this from the data. The buttons below choose the name. Change the description too if "
+            "it is wrong.",
+            f"The column gets the name you choose, “{r.get('business_name')}” or “{other}”, with this description.",
+            ask.reject,
+            "Either name",
+        )
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
     if r.get("recommends"):
@@ -128,15 +180,25 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return _rule(r, table)
     if t == "column_meaning":
         col = r.get("column_name")
+        if changed_outside(r):
+            gone = not str(r.get("description") or "").strip()
+            was = approved_text(r)
+            return Ask(
+                REMOVED_OUTSIDE if gone else CHANGED_OUTSIDE,
+                (f"The approved text is: “{was}”" if was else "People see this text in the catalog.")
+                + ("" if gone else " The text below is what is in Databricks now."),
+                "What you see below becomes the approved text, and stays in Databricks.",
+                "Gaia writes the approved text to Databricks again.",
+                KEEP,
+                PUT_BACK,
+            )
         return Ask(
             f"Is “{name}” what {col} means, and is the description right?"
             if name
             else f"Does the description say what {col} holds?",
             "People see this text in the catalog, and Gaia uses it to write rules, mappings and KPIs.",
             f"The name and description go on the column in the catalog. {CATALOG}",
-            "Gaia puts the approved description back."
-            if by.startswith("drift:")
-            else "Nothing is written. Gaia drafts a new meaning when the table changes or someone asks it to.",
+            "Nothing is written. Gaia drafts a new meaning when the table changes or someone asks it to.",
         )
     if t == "table_meaning":
         return Ask(
@@ -286,12 +348,21 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The recommended formula becomes the official one for everyone.",
             "Gaia stops asking, unless it finds a new way people calculate it.",
         )
-    if t == "kpi" and str(r.get("proposed_by") or "").startswith("drift:"):
+    if t == "kpi" and changed_outside(r) and "the measure was removed" in _list(r.get("evidence_json")):
+        return Ask(
+            f"{name or 'This KPI'} isn't in its metric view any more, and Gaia didn't take it out. Put it back?",
+            "Reports that use the metric view can't show it now.",
+            "Gaia puts it back. If it should stay away, approve this, then retire the KPI.",
+            "The official version stays as it is in Gaia, and it is written to the metric view again.",
+        )
+    if t == "kpi" and changed_outside(r):
         return Ask(
             f"Someone changed {name or 'this KPI'} in the metric view, outside Gaia. Should that change stay?",
             "Until you decide, reports use what is in the metric view now.",
             "What is in the metric view now becomes the official version.",
             "Gaia puts back the version that was official.",
+            KEEP,
+            "Put back the official version",
         )
     if t == "kpi":
         return Ask(
@@ -304,8 +375,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         if not r.get("statement_approved_by"):
             return Ask(
                 "Does this sentence say the rule your business follows?",
-                "First the business agrees on the words. Then an engineer checks the SQL.",
-                "The words are agreed. Where the rule has SQL, an engineer approves that next.",
+                "This approves the words. The SQL is a second approval, after this one.",
+                "The words are agreed. Where the rule has SQL, that is approved next.",
                 "This version isn't used. One that was approved before stays in use.",
             )
         return Ask(

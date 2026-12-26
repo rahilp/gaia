@@ -14,7 +14,7 @@ from gaia.services.ownership import reviewer_for
 from gaia.services.publish import comment_text, put_back_texts, replaced_by_gaia, text_hash
 
 DRIFT = "gaia:drift"
-DRIFT_QUESTION = "Someone changed this outside GAIA. Keep their change or restore the approved one?"
+DRIFT_QUESTION = "Someone changed this outside Gaia. Keep their change or restore the approved one?"
 
 
 @dataclass
