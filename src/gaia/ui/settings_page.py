@@ -925,7 +925,10 @@ MODULES = {
     "semantics": ("KPIs", "One official way to calculate each KPI"),
     "governance": (
         "Governance",
-        "Changes who can see tables, after an admin or the security team approves. Needs the Manage permission.",
+        (
+            "Changes who can see tables, after an admin or security approver approves. Needs the "
+            "Manage permission."
+        ),
     ),
 }
 BUSY_STATES = {*module_setup.BUSY, module_setup.WAITING}
@@ -944,7 +947,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         pending = set()
     if "core" in pending:  # it goes first, which only the Updates page does
         pending = set()
-        strip("core_first", "An update of Gaia is ready. Start it on the <b>Updates</b> page.", "notestrip")
+        strip("core_first", "An update is available. Start it on the <b>Updates</b> page.", "notestrip")
     m.modules_ahead()
     todo: list[tuple[str, str, bool, str, str]] = []
     ready = True
@@ -967,7 +970,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             elif mod in on:
                 line += f" · version {rows[mod].get('version')}"
                 if mod == "quality" and not d.cfg.quality.corrected_schema:
-                    line += " · Say below where corrected copies go, and Gaia can fix bad values too"
+                    line += " · To correct bad values too, set where corrected copies go below"
             elif mod not in on and run.get("state") == "started" and run.get("action") == "install":
                 line += f" · Asked to turn it on {ui._near(run['at'])}. Its job hasn't finished"
             elif run.get("state") in NOT_ON:
@@ -989,8 +992,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 todo.append((mod, "uninstall", purge, confirm, why))
     if d.first:
         meta(
-            "If one of these schemas isn't there yet, a Databricks admin makes it with the script in Settings, under "
-            "<b>Grants</b>."
+            "If a schema doesn't exist yet, a Databricks admin creates it with the script in "
+            "Settings, under <b>Grants</b>."
         )
     if going:  # the page and the menu follow by themselves
         job_status.watch(m, going)
@@ -1006,15 +1009,13 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         _pipeline_fields(d)
     with st.expander("Governance"):
         _governance_fields(d)
-    with st.expander("Set when Gaia was installed"):
-        meta(
-            "Gaia needs these to find its own tables, so they can't change here. Changing them means a new install."
-        )
+    with st.expander("Set at installation"):
+        meta("Gaia uses these to find its own tables. Changing them requires a new installation.")
         lines([(k, mono(v)) for k, v in s["deploy_only"].items()])
 
     def carry_out(note: str) -> bool:
         if not ready:
-            st.error("Type the module's name in the box under its switch to turn it off.")
+            st.error("To turn the module off, type its name in the box under its switch.")
             return False
         first = {"mapping": 0, "pipelines": 1}  # Pipelines builds on Mapping
         order = sorted(todo, key=lambda t: first.get(t[0], 2) * (1 if t[1] == "install" else -1))
@@ -1061,9 +1062,9 @@ def _where_first(d: Draft, mod: str) -> None:
         return
     like = _place_for(d, name)
     with st.container(key=f"g-inset-first-{mod}"):
-        got = ui._pick(label, "schemas", like, f"first_{mod}", blank="Pick a schema or type a new name")
+        got = ui._pick(label, "schemas", like, f"first_{mod}", blank="Choose a schema or enter a new name")
         if got == like:
-            meta("Gaia suggests this one. It is apart from the tables Gaia reads.")
+            meta("Suggested because it is separate from the tables Gaia reads.")
     d.first[mod, field] = got
 
 
@@ -1085,7 +1086,8 @@ def _no_place(mods: list[str], d: Draft) -> str:
     if not without:
         return ""
     return (
-        f"Say where Gaia may write first: {', '.join(f'{FIRST[m][1]} ({MODULES[m][0]})' for m in without)}."
+        "Choose where Gaia may write first: "
+        f"{', '.join(f'{FIRST[m][1]} ({MODULES[m][0]})' for m in without)}."
     )
 
 
@@ -1095,7 +1097,7 @@ def _module_said(mod: str, action: str, out: Any) -> str:
     if action != "install":
         return f"{label} is being turned off."
     if out == module_setup.WAITING:
-        return f"{label} turns on by itself when {MODULES[module_setup.NEEDS[mod]][0]} is ready."
+        return f"{label} turns on automatically when {MODULES[module_setup.NEEDS[mod]][0]} is ready."
     return f"{label} is being turned on."
 
 
@@ -1118,20 +1120,16 @@ def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:
                 )
             )
         meta(
-            f"The jobs of {e(label)} stop and its screens go away. "
+            f"The jobs of {e(label)} stop and its screens are removed. "
             + (
                 "Its tables are copied to an archive, then deleted. This can't be undone."
                 if purge
-                else "Its tables stay, so turning it on again picks up where you left off."
+                else "Its tables stay, so you can turn it on again and continue."
             )
-            + (
-                " Masks, row filters and access already in place stay as they are."
-                if mod == "governance"
-                else ""
-            )
+            + (" Existing masks, row filters and access stay in place." if mod == "governance" else "")
             + (" A legal hold is on, so its tables can't be deleted." if hold else "")
         )
-        why = st.text_input("Why", key=f"why_{mod}", placeholder="Goes in the audit log") if purge else ""
+        why = st.text_input("Why", key=f"why_{mod}", placeholder="Saved in the audit log") if purge else ""
         typed = st.text_input(f'Type "{f"purge {label}" if purge else label}" to confirm', key=f"conf_{mod}")
         said = typed.strip().lower()
         confirm = (
@@ -1171,7 +1169,7 @@ def _quality_fields(d: Draft) -> None:
                 float(q.anomaly_z),
                 0.5,
                 key="ql_z",
-                help="A z-score. Lower warns more often.",
+                help="A z-score. Lower values warn more often.",
             )
         ),
         score_weights=ui._weights("What counts in the health score", dict(q.score_weights), "qw"),
@@ -1182,15 +1180,14 @@ def _quality_fields(d: Draft) -> None:
             "Suggest a fix for each failing rule",
             q.suggest_fixes,
             "ql_fix",
-            "After a check, Gaia works out whether the rule is behind the data or the data is wrong, and "
-            "tests its suggestion on the table. No model call.",
+            "After a check, tests whether the rule or the data is wrong and suggests a fix. No model call.",
         ),
         draft_corrections=switch(
             "Draft corrections for bad data",
             q.draft_corrections,
             "ql_correct",
-            "After a check, Gaia drafts what bad values should be and looks for where they started. A person "
-            "approves each correction. Gaia never changes the loaded table or its source.",
+            "After a check, drafts corrected values and traces where the bad ones started. A person "
+            "approves each correction. The loaded table and its source never change.",
         ),
         corrected_schema=ui._pick(
             "Put corrected tables in",
@@ -1198,8 +1195,10 @@ def _quality_fields(d: Draft) -> None:
             q.corrected_schema,
             "ql_corrected",
             blank="Not set",
-            help="A schema where Gaia may create views. Everyone who can read it will see the corrected tables, "
-            "also people who can't read the originals.",
+            help=(
+                "A schema where Gaia may create views. Everyone who can read it sees the corrected "
+                "tables, including people who can't read the originals."
+            ),
         ),
     )
 
@@ -1294,7 +1293,7 @@ def _kpi_fields(d: Draft) -> None:
         "Read KPI definitions from BI tools",
         sem.aibi_dashboards or pb.enabled or tb.enabled,
         "sem_bi",
-        "Gaia compares the KPIs in your reports with the ones in query history.",
+        "Compares the KPIs in your reports with those in query history.",
     )
     aibi, on = False, {"powerbi": False, "tableau": False}
     if bi:
@@ -1336,7 +1335,7 @@ def _kpi_fields(d: Draft) -> None:
         }
     d.put("semantics", aibi_dashboards=aibi, powerbi=power, tableau=tableau)
     if bi:
-        meta("Names in your BI tools that differ from the table's name in the catalog:")
+        meta("Names in your BI tools that differ from the catalog name:")
         d.put("semantics", bi_table_map=ui._bi_map(sem.bi_table_map))
 
 
@@ -1408,7 +1407,7 @@ def _pipeline_fields(d: Draft) -> None:
             key="pl_sched",
             accept_new_options=True,
             format_func=lambda x: ui.SCHEDULES.get(x, f"Custom (Quartz): {x}"),
-            help="Pick one, or type a Quartz cron expression.",
+            help="Choose one, or enter a Quartz cron expression.",
         ),
         timezone=b.selectbox("Time zone", zones, 0, key="pl_tz"),
         error_action=a.selectbox(
@@ -1466,17 +1465,15 @@ def _pipeline_fields(d: Draft) -> None:
             "A second engineer releases to production",
             bool(p.promotion_second_person),
             "pl_2p",
-            "Whoever approved the code can't release it. Turning this off needs a reason.",
+            "Whoever approved the code can't release it. Turning this off requires a reason.",
         ),
     )
 
 
 def _governance_fields(d: Draft) -> None:
     g, m = d.cfg.governance, d.m
-    meta(
-        "Nothing here changes a table. Each change is a proposal that someone with the security role approves."
-    )
-    modes = {"masks": "A mask on each column", "policy_tags": "A tag that our own access policies look for"}
+    meta("Changes here don't alter any table. Each one becomes a proposal for a security approver.")
+    modes = {"masks": "A mask on each column", "policy_tags": "A tag that existing access policies use"}
     mode = st.radio(
         "Protect sensitive columns with",
         list(modes),
@@ -1494,8 +1491,10 @@ def _governance_fields(d: Draft) -> None:
             g.policy_schema,
             "gs_schema",
             blank="Not set",
-            help="A schema only for these functions, not Gaia's own. Never delete it: tables that use the "
-            "functions can't be read without them.",
+            help=(
+                "A schema only for these functions, separate from Gaia's own. Never delete it: tables "
+                "that use the functions can't be read without them."
+            ),
         ),
     )
     a, b = st.columns(2)
@@ -1507,7 +1506,7 @@ def _governance_fields(d: Draft) -> None:
                 "Its value",
                 g.policy_tag_value,
                 key="gs_val",
-                help="Empty: the kind of data, like email or ssn.",
+                help="Leave empty to use the kind of data, such as email or ssn.",
             ).strip(),
         )
     d.put(
@@ -1518,7 +1517,10 @@ def _governance_fields(d: Draft) -> None:
                 ", ".join(g.clear_groups),
                 key="gs_clear",
                 placeholder=d.cfg.privacy.data_viewer_group,
-                help="Databricks account groups, or people by email. Separate with commas. Empty: the group on the Privacy page.",
+                help=(
+                    "Databricks account groups or people's emails, separated by commas. Leave empty to use "
+                    "the group on the Privacy page."
+                ),
             )
         ),
         broad_groups=ui._groups(
@@ -1526,7 +1528,7 @@ def _governance_fields(d: Draft) -> None:
                 "Groups too broad for sensitive tables",
                 ", ".join(g.broad_groups),
                 key="gs_broad",
-                help="Gaia proposes taking their access away when a table has sensitive columns without a mask.",
+                help="Gaia proposes removing their access when a table has unmasked sensitive columns.",
             )
         ),
     )
@@ -3041,7 +3043,7 @@ ALL_KEYS += ("mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_", "sch_", "
 Drawer = Callable[[AppModel, dict[str, Any], Draft], None]
 PAGES: dict[str, tuple[str, str, Drawer]] = {
     "tables": ("Tables", "The tables Gaia reads. Reading doesn't change them.", _tables),
-    "modules": ("Modules", "Turn on what you want help with. Meanings always stays on.", _modules),
+    "modules": ("Modules", "Turn modules on or off. Meanings is always on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
     "alerts": ("Alerts", "Where Gaia sends notifications.", _alerts),
     "roles": (

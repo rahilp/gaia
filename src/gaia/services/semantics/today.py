@@ -248,14 +248,22 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
 
 
 COPIES_NEXT = {
-    "use": "The correction that drops them is approved. Now this table's KPIs have to use the corrected data",
-    "approve": "The correction that drops them is ready. Approve it, and this table's KPIs can use the corrected data",
-    "again": "Someone turned down the correction that drops them. Open it to bring it back",
-    "rule": "Approve the rule that says the ID of this table is unique first. Gaia then drafts the correction that drops "
-    "the copies",
-    "run": "Gaia drafts the correction that drops them when it next checks this table",
-    "draft": "The table first needs a rule that says its ID is unique. Gaia then drafts the correction that drops the "
-    "copies",
+    "use": (
+        "The correction that drops them is approved. This table's KPIs now need to use the corrected data"
+    ),
+    "approve": (
+        "The correction that drops them is ready. Approve it so this table's KPIs can use the corrected data"
+    ),
+    "again": "The correction that drops them was rejected. Open it to bring it back",
+    "rule": (
+        "First approve the rule that says this table's ID is unique. The correction that drops "
+        "the copies is drafted next"
+    ),
+    "run": "The correction that drops them is drafted at the next check of this table",
+    "draft": (
+        "The table first needs a rule that says its ID is unique. The correction that drops the "
+        "copies is drafted next"
+    ),
 }
 
 

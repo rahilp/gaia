@@ -334,7 +334,7 @@ def test_a_failure_that_a_second_run_cant_fix_isnt_retried(core) -> None:
     assert m.start_due_drafts() == [] and core.runtime.triggered == []
     (ask,) = _asked(m)
     assert ask["title"] == "The job “Check for outside changes” failed"
-    assert "isn't allowed" in ask["detail"] and "Settings → Grants" in ask["detail"]
+    assert "lacks a permission" in ask["detail"] and "Settings → Grants" in ask["detail"]
     assert m.start_due_drafts() == []
     assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1  # recorded once
 

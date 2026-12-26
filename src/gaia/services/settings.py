@@ -126,8 +126,8 @@ def check(cfg: GaiaConfig, store: StateStore, section: str, values: dict[str, An
         v = str(values.get(field, "") or "").strip() if sec == section else ""
         if v and not SECRET_REF.match(v):
             msg = (
-                "Enter a secret reference like {{secrets/gaia/teams_webhook}}, not the webhook itself. "
-                "Store the URL in a Databricks secret scope first."
+                "Enter a secret reference like {{secrets/gaia/teams_webhook}} instead of the webhook "
+                "URL. Store the URL in a Databricks secret scope first."
             )
             raise SettingsError(msg, {field: msg})
     current = saved(store)
@@ -154,23 +154,23 @@ def _write(store: StateStore, section: str, values: dict[str, Any], actor: str, 
 
 # Sections whose changes need a reason in the audit log (D-106).
 NOTE_REQUIRED = {
-    "audit": "Say why you're changing audit settings. It goes in the audit log.",
-    "schedules": "Say why you're changing Gaia's job schedules. It goes in the audit log.",
-    "governance": "Say why you're changing who may see data. It goes in the audit log.",
+    "audit": "Enter why you're changing audit settings. It is saved in the audit log.",
+    "schedules": "Enter why you're changing Gaia's job schedules. It is saved in the audit log.",
+    "governance": "Enter why you're changing who may see data. It is saved in the audit log.",
 }
 # Single fields whose change needs a reason: (section, field) -> (the value that needs one, message).
 FIELD_NOTE_REQUIRED: dict[tuple[str, str], tuple[Any, str]] = {
     ("pipelines", "promotion_second_person"): (
         False,
-        "Say why one engineer may promote their own code. It goes in the audit log.",
+        "Enter why one engineer may promote their own code. It is saved in the audit log.",
     ),
     ("review", "two_people"): (
         False,
-        "Say why an admin may give both approvals. It goes in the audit log.",
+        "Enter why an admin may give both approvals. It is saved in the audit log.",
     ),
     ("review", "auto_approve"): (
         True,
-        "Say why Gaia may approve column meanings without a person. It goes in the audit log.",
+        ("Enter why Gaia may approve column meanings without a person. It is saved in the audit log."),
     ),
 }
 

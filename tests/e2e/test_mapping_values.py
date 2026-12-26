@@ -330,7 +330,7 @@ def test_a_filter_that_takes_something_out_keeps_the_rows_without_a_match(small)
     with look.value.agreed():
         m.approve("map_filter", row["filter_id"])
     assert _left(small, "no match") == 980
-    with pytest.raises(ValueError, match="still waits"):  # approved: it never changes by itself
+    with pytest.raises(ValueError, match="waiting for review"):  # approved: it never changes by itself
         m.set_no_match(row["filter_id"], False)
     assert not propose(small, ["no match"]).errors
     kept = items.get_current(small.store, "map_filter", row["filter_id"])

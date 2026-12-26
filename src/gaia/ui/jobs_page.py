@@ -52,8 +52,8 @@ def page() -> None:
         st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
     if scope := m.role_tables():
         st.info(
-            f"Your role is for {' and '.join(scope)}. A job you start works on those tables only. The jobs without a "
-            "button look at every table, so an engineer or admin of every table starts them."
+            f"Your role is for {' and '.join(scope)}, so jobs you start work on those tables only. "
+            "Jobs without a button read every table and need an engineer or admin of every table."
         )
     jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
     ui._run()["job_states"] = {(k, ()): s for k, s in m.job_states([j.job for j in jobs]).items()}
@@ -131,7 +131,7 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
     if s.busy:
         says += f". {job_status.how_long(m, s, (row or {}).get('params') or ({'asset': about} if about else None))}"
     if s.state == FAILED:
-        says = f"Since {job_status.clock(s.at)}. It probably stopped; Cancel clears it"
+        says = f"Since {job_status.clock(s.at)}. It has probably stopped. Cancel clears it"
     with st.container(
         key=f"prow_now_{i}", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
     ):
@@ -145,9 +145,9 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
             return
         with st.container(key=f"small_now_{i}", width="content").popover("Cancel"):
             st.markdown(
-                "Takes it out of the queue. Nothing has run yet."
+                "Removes it from the queue. Nothing has run yet."
                 if row is None
-                else "Stops this run. Work it already saved stays. Run it again later to finish."
+                else "Stops this run. Saved work stays. Run it again later to finish."
             )
             rid = s.run_id if row is None else str(row["run_id"])
             if st.button("Cancel the run", key=f"cancel_{rid}", type="primary"):
@@ -165,7 +165,7 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
                         if n_
                         else "Marked cancelled. If it still runs in Databricks, stop it under Jobs & Pipelines."
                         if m.g.cfg.adapter == "databricks"
-                        else "Cleared: it had already stopped."
+                        else "Cleared. It had already stopped."
                     )
 
 
@@ -212,9 +212,10 @@ def _job_row(m: AppModel, j: Any, waiting: dict[str, int], *, on: bool) -> None:
             horizontal_alignment="distribute",
         ):
             st.markdown(
-                f'<div class="rowjob wide"><div><b>{e(j.label)}</b><span>{e(j.what)}</span></div>'
-                f"<div><b>{'By itself' if alone not in ('', job_status.OFF) else 'Only when you press'}</b>{e(alone)}</div>"
-                f"<div>{job_status.chip(s)}<br>{e(says)}"
+                (
+                    '<div class="rowjob '
+                    f'wide"><div><b>{e(j.label)}</b><span>{e(j.what)}</span></div><div><b>{"Automatic" if alone not in ("", job_status.OFF) else "Manual"}</b>{e(alone)}</div><div>{job_status.chip(s)}<br>{e(says)}'
+                )
                 + (f"<br>{e(took)}" if (took := job_status.how_long(m, s)) else "")
                 + (f"<br><b>{e(needs)}</b>" if needs else "")
                 + "</div></div>",

@@ -22,8 +22,8 @@ def setup(m: AppModel, steps: list[dict[str, Any]]) -> None:
     left = sum(1 for s in steps if not s["done"])
     ui._header(
         "Get started",
-        "Gaia reads your tables and drafts what every column means, so people can agree on it. It needs a few "
-        f"decisions from you first, and never changes your data. {left} of {len(steps)} steps left.",
+        "A few decisions are needed before AI drafts your column meanings. Your data is never "
+        f"changed. {left} of {len(steps)} steps left.",
     )
     with st.container(key="panel_rows_setup"):
         for i, s in enumerate(steps):
@@ -95,9 +95,7 @@ def back(m: AppModel) -> None:
     with st.container(
         key="notestrip_setup", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
-        st.markdown(
-            f"You're setting Gaia up: {done} of {len(steps)} steps done. Save here, then go back to the list."
-        )
+        st.markdown(f"Setup: {done} of {len(steps)} steps done. Save here, then return to the list.")
         if st.button("Back to Get started", key="setup_back"):
             st.switch_page(ui._pages()["Home"])
 
@@ -117,10 +115,12 @@ def not_here(m: AppModel) -> None:
         st.markdown(
             '<div class="need-title">Don\'t see your data?</div><div class="gaia-meta">'
             + (
-                "If it is still in Salesforce, a database or another system, Gaia drafts how to bring it in."
+                "If it is in Salesforce, a database or another system, Gaia drafts how to load it."
                 if ready
-                else "Gaia can draft how to bring it in from Salesforce, a database or another system. That needs "
-                "Mapping and Pipelines turned on."
+                else (
+                    "Gaia can draft how to load it from Salesforce, a database or another system. This needs "
+                    "Mapping and Pipelines turned on."
+                )
             )
             + "</div>",
             unsafe_allow_html=True,
@@ -176,11 +176,11 @@ def path(m: AppModel, c: dict[str, Any]) -> None:
     sub = (
         f"Step {at + 1} of {len(stages)}: {stages[at]['title']}"
         if at is not None
-        else "Every step you use is done"
+        else "All steps in use are done"
     )
     with st.container(key="panel_rows_way"):
         st.html(
-            f'<div class="stand-head"><div class="panel-title">Your way through<span>{e(sub)}</span></div></div>'
+            f'<div class="stand-head"><div class="panel-title">Setup progress<span>{e(sub)}</span></div></div>'
         )
         for i, s in enumerate(stages):
             mark = '<span class="gmi">check</span>' if s["state"] == "done" else str(i + 1)

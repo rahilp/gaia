@@ -398,9 +398,9 @@ def find_foreign(
             if how == VALUES or c["orphan_rows"] == c["rows"]:
                 return
             c["problem"] = (
-                f"{c['orphan_rows']:,} of {c['rows']:,} rows with a value in {', '.join(cols)} ({share:.0%}) have no "
-                f"match in {AssetRef.parse(parent).table}, so this isn't a safe link. Check whether rows are missing "
-                "there, or whether the values are written differently."
+                f"{c['orphan_rows']:,} of {c['rows']:,} rows with a value in {', '.join(cols)} "
+                f"({share:.0%}) have no match in {AssetRef.parse(parent).table}, so this link isn't safe. "
+                "Check whether rows are missing there, or whether the values are written differently."
             )
         elif same_key:
             # Both keys are the same columns: point from the table whose rows are all found in the other.

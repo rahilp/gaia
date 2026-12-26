@@ -247,7 +247,7 @@ def test_the_review_screen_says_what_the_second_model_thought(g, monkeypatch) ->
     assert rows and {r["second_opinion"]["verdict"] for r in rows} == {"agree"}
     at = _app(g, monkeypatch)
     assert "A second model checked the column meanings and agrees." in _words(at)
-    sure = re.search(r"Gaia is sure about ([\d,]+) drafts", _words(at))
+    sure = re.search(r"High confidence: ([\d,]+) drafts", _words(at))
     assert sure, _words(at)[:400]
     doubted = rows[0]
     g.store.update(
@@ -258,7 +258,7 @@ def test_the_review_screen_says_what_the_second_model_thought(g, monkeypatch) ->
     at = _app(g, monkeypatch)
     words = _words(at)
     n = int(sure.group(1).replace(",", "")) - 1
-    assert f"Gaia is sure about {n:,} drafts" in words  # the doubted one left the banner
+    assert f"High confidence: {n:,} drafts" in words  # the doubted one left the banner
     assert "Second model disagrees" in words and "A second model checked the column meanings" in words
 
 
@@ -273,7 +273,7 @@ def test_what_gaia_approved_is_said_on_the_review_screen_with_one_undo(g, monkey
     where = (AssetRef.parse(one["asset_id"]), one["column_name"])
     assert one["status"] == "published" and g.publisher.get_column_comment(*where)
     at = _app(g, monkeypatch)
-    said = f"Gaia approved {len(done):,} column meanings by itself this week"
+    said = f"{len(done):,} column meanings approved automatically this week"
     assert said in _words(at)
     next(b for b in at.button if b.key == "t_auto_undo").click().run()
     assert not at.exception, at.exception

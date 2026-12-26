@@ -21,8 +21,8 @@ e = html.escape
 
 
 OUT_WORDS = (
-    "If you approve, these rows won't be in the result. They stay in the table they come from. "
-    "If one of them should count, close this and change it first."
+    "If you approve, these rows won't be in the result. They stay in the source table. To "
+    "keep any of them, close this and change it first."
 )
 
 
@@ -35,8 +35,8 @@ FAIL_WORDS = (
 def blank_words(main: str) -> str:
     """For a filter on a joined table that keeps every main row."""
     return (
-        f"If you approve, every row of {e(main)} stays in the new table. What comes from the rows below is left blank. "
-        "To leave the rows out of the new table too, close this and add a filter for that."
+        f"If you approve, every row of {e(main)} stays in the new table, and values from the rows "
+        "below are left blank. To leave the rows out too, close this and add a filter."
     )
 
 
@@ -54,7 +54,7 @@ def waiting() -> None:
         look(*held)
 
 
-@st.dialog("Look at these rows first", width="large")
+@st.dialog("Review these rows first", width="large")
 def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     blanks = bool(x.parts) and all(p.blanks for p in x.parts)
     if x.parts:
@@ -79,9 +79,9 @@ def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwarg
 
 @st.dialog("Rows that will be deleted", width="large")
 def _deleted(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-    st.markdown("These failed a check and were set aside. Deleting them can't be undone.")
+    st.markdown("These rows failed a check and were set aside. Deleting them can't be undone.")
     rows_of(x.parts)
-    _go(x, "Delete these rows", "Gaia deletes them after the next load.", fn, args, kwargs)
+    _go(x, "Delete these rows", "The rows will be deleted after the next load.", fn, args, kwargs)
 
 
 @st.dialog("Rows this leaves out", width="large")
@@ -90,7 +90,7 @@ def again(parts: list[Seen]) -> None:
     if any(p.total or p.rows is None for p in parts):
         rows_of(parts)
     else:
-        st.markdown("It leaves out no row of today's data.")
+        st.markdown("It leaves out no rows of current data.")
 
 
 def rows_of(parts: list[Seen], key: str = "all") -> None:
@@ -121,10 +121,10 @@ def rows_of(parts: list[Seen], key: str = "all") -> None:
 def all_rows(query: str, key: str) -> None:
     """Masked rows can look alike, and only the first ones are listed: the query shows them all, and to each
     person only what their own access in Databricks allows (D-260)."""
-    with st.container(key=key), st.expander("Query for all of them with their real values"):
+    with st.container(key=key), st.expander("Query for all rows with real values"):
         st.markdown(
-            '<div class="gaia-meta">Run this in the SQL editor in Databricks. You see what your own access '
-            "there allows.</div>",
+            '<div class="gaia-meta">Run this in the Databricks SQL editor. Results depend on your '
+            "own access.</div>",
             unsafe_allow_html=True,
         )
         st.code(query, language="sql", wrap_lines=True)
@@ -134,10 +134,10 @@ def regroup(x: NotGrouped, fn: Callable[..., Any], args: tuple[Any, ...], kwargs
     _regroup(x, fn, args, kwargs)
 
 
-@st.dialog("This doesn't fit how the rows are grouped", width="large")
+@st.dialog("This doesn't match how the rows are grouped", width="large")
 def _regroup(x: NotGrouped, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     regroup_words(x.fix)
-    _go(x, "Save it and change the grouping", "Saved, and the grouping changed with it.", fn, args, kwargs)
+    _go(x, "Save it and change the grouping", "Saved. The grouping was changed too.", fn, args, kwargs)
 
 
 def regroup_words(fix: Regroup) -> None:
@@ -145,13 +145,13 @@ def regroup_words(fix: Regroup) -> None:
     names = [c.column for c in fix.changes]
     one = len(names) == 1
     st.markdown(
-        f"Each row of {e(fix.entity)} is made from a group of source rows. A column has to be the same in all rows "
-        f"of a group, or be worked out over them. {e(' and '.join(names))} {'is' if one else 'are'} neither, so "
-        "Gaia couldn't write the code."
+        f"Each row of {e(fix.entity)} combines a group of source rows. A column has to be the "
+        f"same in all rows of a group, or be calculated over them. {e(' and '.join(names))} "
+        f"{'is' if one else 'are'} neither, so the code couldn't be written."
     )
     said = []
     for c in fix.changes:
-        what = f"group the rows by {c.column} too" if c.group else f"work out {c.column} over each group"
+        what = f"group the rows by {c.column} too" if c.group else f"calculate {c.column} over each group"
         if c.group and c.was:
             what = f"group the rows by the new {c.column}, in place of the old one"
         said.append(f"<div><b>Gaia suggests to {e(what)}:</b><br><code>{e(c.sql)}</code></div>")

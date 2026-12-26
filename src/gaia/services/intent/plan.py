@@ -310,7 +310,7 @@ class _Planner:
                 "scope",
                 "Add to Gaia's scope",
                 "ready",
-                f"Gaia doesn't look at {names} yet. An admin adds it to the scope.",
+                f"{names} isn't in Gaia's scope yet. An admin adds it.",
                 "Admins",
                 (ADMIN,),
                 Action("Settings", "Open scope settings", {"section": "scope", "include": pats}),
@@ -320,7 +320,7 @@ class _Planner:
                 "scope",
                 "Choose tables",
                 "needs",
-                "Mention the tables or schemas this is about with @, or pick them under What it covers.",
+                "Mention the tables or schemas with @, or choose them under What it covers.",
                 "You",
                 (ENGINEER, OWNER, ADMIN, "viewer"),
             )
@@ -481,7 +481,7 @@ class _Planner:
                     "corrected_schema",
                     "Choose where the corrected copy goes",
                     "ready",
-                    "Gaia never changes the loaded table, so it needs a schema for the corrected copies.",
+                    "The loaded table never changes, so corrected copies need a schema.",
                     "Admins",
                     (ADMIN,),
                     Action("Settings", "Choose the schema", {"section": "modules"}),
@@ -497,9 +497,9 @@ class _Planner:
                 "waiting" if waiting else "done" if used or clean else "ready" if checked else "needs",
                 f"{waiting} corrections waiting, {used} in use"
                 if rows
-                else "Every check passes, so nothing needs correcting"
+                else "Every check passes, so there is nothing to correct"
                 if clean
-                else "Gaia drafts corrections after a check fails, and you can write your own"
+                else "Corrections are drafted after a check fails, and you can write your own"
                 if checked
                 else "Corrections come after the first check",
                 "Owners and engineers",
@@ -630,7 +630,7 @@ class _Planner:
                 "Let Gaia read the tables that arrive",
                 "done" if read else "ready" if landed or got else "needs",
                 f"Gaia reads {lands}" if read else f"{got} of {want} tables have arrived" if want
-                else "You see here when the tables arrive",
+                else "Tables are listed here when they arrive",
                 "Admins",
                 (ADMIN,),
                 Action("Settings", "Add the tables", {"section": "scope", "include": [f"{lands}.*"] if lands else []}),
@@ -671,9 +671,9 @@ class _Planner:
                 "Find what your systems have in common",
                 "done" if sets or none else "waiting" if self._running("gaia-map-match") else "ready",
                 ", ".join(str(r["name"]) for r in sets[:4]) if sets
-                else "The rules Gaia drafted were turned down" if none and any(r.get("set_id") for r in looked)
-                else "Gaia looked and found nothing to match. You can add something it missed on Match records" if none
-                else "Gaia looks for things more than one table lists",
+                else "The drafted rules were rejected" if none and any(r.get("set_id") for r in looked)
+                else "Nothing to match was found. You can add something on Match records" if none
+                else "Looks for things that more than one table lists",
                 "Engineers",
                 action=Action("Match records", "Look for matches"),
                 uses_ai=True,
@@ -682,7 +682,7 @@ class _Planner:
                 "match_rules",
                 "Agree when two records are the same",
                 "waiting" if waiting else "done" if sets else "optional" if none else "needs",
-                f"{len(waiting)} set{'' if len(waiting) == 1 else 's'} of rules waiting" if waiting else "Gaia tries every rule on your data first",
+                f"{len(waiting)} set{'' if len(waiting) == 1 else 's'} of rules waiting" if waiting else "Each rule is tested on your data first",
                 "Owners and engineers",
                 (ENGINEER, OWNER),
                 Action("Match records", "Review the rules", {**one, "match_step": 0}),
@@ -723,7 +723,7 @@ class _Planner:
                 "gov_find",
                 "Choose what to protect",
                 "done" if rows else "ready",
-                f"{len(rows)} change{'' if len(rows) == 1 else 's'} suggested or asked for" if rows else "Gaia finds sensitive columns people can see, and you can ask for a change yourself",
+                f"{len(rows)} change{'' if len(rows) == 1 else 's'} suggested or asked for" if rows else "Gaia lists sensitive columns people can see. You can also ask for a change",
                 "Engineers",
                 action=Action("Governance", "See what's exposed", {"step": "find"}),
             ),
@@ -784,7 +784,7 @@ class _Planner:
                     "project",
                     "Describe the table you need",
                     "ready" if self.t else "needs",
-                    "No mapping project uses these tables yet. Gaia can draft the target table for you.",
+                    "No mapping project uses these tables yet. Gaia can draft the target table.",
                     "Engineers",
                     action=Action(
                         "Mapping workbench",
@@ -909,7 +909,7 @@ class _Planner:
                 "pipe_release",
                 "Release to production",
                 "done" if pl and pl["_prod"] else "optional",
-                "Released" if pl and pl["_prod"] else "Promotion is its own approval: a pull request or a Gaia deploy, as set up",
+                "Released" if pl and pl["_prod"] else "Promotion needs its own approval, by pull request or Gaia deploy",
                 "Engineers",
                 action=Action("Pipelines", "Release", {**open_pl, "step": "release"}),
             ),
@@ -1004,7 +1004,7 @@ class _Planner:
                     "compare",
                     "Compare KPI versions",
                     "optional",
-                    "The KPI library lists every version of a KPI Gaia found, side by side, with what differs.",
+                    "The KPI library compares every version of a KPI that was found.",
                     "Anyone",
                     (ENGINEER, OWNER, ADMIN, "viewer"),
                     Action("KPI library", "See differences", {"step": "certify"}),
@@ -1080,8 +1080,8 @@ def build_plan(g: Any, cat: Catalog, goal: Goal, facts: Facts | None = None) -> 
     warnings = []
     if len(f.tables) > MAX_PLAN_ASSETS:
         warnings.append(
-            f"This goal covers {len(f.tables)} tables. Steps act on the first {MAX_PLAN_ASSETS}; "
-            "narrow it to a schema or domain to see every table."
+            f"This goal covers {len(f.tables)} tables. Steps act on the first {MAX_PLAN_ASSETS}. "
+            "Narrow it to a schema or domain to see every table."
         )
     if goal.unknown:
         warnings.append(

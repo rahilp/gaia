@@ -379,8 +379,8 @@ def _first_look(g: Gaia, asset_id: str) -> None:
             else "it isn't one of the chosen tables"
         )
         raise ValueError(
-            f"Gaia hasn't looked at the data of this table yet, and couldn't just now: {why}. "
-            "Try again, or write the description yourself."
+            f"This table's data hasn't been read yet, and couldn't be just now: {why}. Try again, or "
+            "write the description yourself."
         )
 
 

@@ -80,7 +80,7 @@ def test_a_draft_that_changed_since_is_not_approved(page: Any, monkeypatch: Any)
     _press("k", "mapping", "a", 1, "city approved.")
     _decide_pressed(m, {"mappings": [now]}, [], "k")
     assert page.asked == [] and page.state["k_pressed"] == [] and page.told == []
-    assert said and said[0].startswith("city changed while you were looking")
+    assert said and said[0].startswith("city changed while you were viewing it")
     _press("k", "mapping", "a", 2, "city approved.")
     with pytest.raises(Again):
         _decide_pressed(m, {"mappings": [now]}, [], "k")

@@ -172,7 +172,7 @@ def decide(
         raise ValueError(f"unknown answer {answer}")
     row = next(iter(g.store.select(PAIRS, {"pair_id": pid})), None)
     if row is None:
-        raise KeyError("This pair isn't there any more. The data or the rules have changed.")
+        raise KeyError("This pair is no longer available, because the data or the rules changed.")
     if not may_decide(review, actor, [str(row["left_asset"]), str(row["right_asset"])]):
         raise access.deny(
             g.store,
@@ -310,7 +310,7 @@ def check_target(g: Gaia, target: str, set_id: str) -> None:
     try:
         ref = AssetRef.parse(target)
     except ValueError as e:
-        raise ValueError("Name the table as catalog.schema.table.") from e
+        raise ValueError("Enter the table as catalog.schema.table.") from e
     others = {
         str(r["target_object"]).lower()
         for r in g.store.select(TABLE)
@@ -323,7 +323,7 @@ def check_target(g: Gaia, target: str, set_id: str) -> None:
     # A run that stopped right after writing left the table and this record of it, but no date on the rules.
     mine = mine or _wrote(g, set_id, target)
     if target.lower() in others or (not mine and g.engine.table_exists(ref)):
-        raise ValueError(f"{target} exists already. Choose a name that isn't used.")
+        raise ValueError(f"{target} already exists. Choose another name.")
 
 
 def _wrote(g: Gaia, set_id: str, target: str) -> bool:

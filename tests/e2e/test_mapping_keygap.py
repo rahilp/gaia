@@ -297,7 +297,7 @@ def test_a_table_that_is_there_comes_with_its_key_and_its_project(kg):
         "is_current": True,
     }
     assert m.name_taken("gaia_demo.erp2.nothing_here") is None
-    assert "Gaia didn't build it" in str(m.name_taken(ADDR))
+    assert "was not built by Gaia" in str(m.name_taken(ADDR))
     kg.store.insert("gaia_map_artifacts", [done])
     try:
         assert HDR in m.existing_tables() and "project gap" in m.about_existing(HDR)[0]
@@ -363,7 +363,7 @@ def test_columns_that_are_blank_in_the_source_can_be_made_optional(kg, monkeypat
     now = load_project(kg, "gap").model
     assert next(c for c in now.columns if c.name == col).required is False
     assert [c.name for c in now.business_keys] == [c.name for c in p.model.business_keys]
-    with pytest.raises(ValueError, match="changed already"):
+    with pytest.raises(ValueError, match="already changed"):
         m.fix_target(p.project_id, key=True)
 
 

@@ -83,7 +83,10 @@ PAGES: dict[str, Page] = {
         "What needs your attention, and your progress through each stage.",
         do=(
             "Start with the first line under **Waiting for you**. Its button opens the right page.",
-            "**Your way through** shows every stage from bringing data in to running it. Press a stage to open it.",
+            (
+                "**Setup progress** shows every stage from loading data to running it. Select a stage to "
+                "open it."
+            ),
             (
                 "Or type a goal, such as “check the quality of our orders”, and press **Plan it**. Gaia "
                 "writes the steps, and nothing runs until you press a button."

@@ -199,14 +199,14 @@ def _publish(g: Any, row: dict[str, Any], dies: bool = True) -> dict[str, Any]:
 def test_no_mode_writes_to_a_table_gaia_did_not_build(m: Any, mode: str) -> None:
     _publish(m, _artifact(m, mode))
     (out,) = m.store.select("gaia_map_artifacts")
-    assert m.engine.calls == [] and "Gaia didn't build it" in out["publish_error"]
+    assert m.engine.calls == [] and "was not built by Gaia" in out["publish_error"]
     m.existing = T.upper()  # the person chose to load it
     if mode in ("merge", "append"):
         _publish(m, out)
         assert m.engine.calls == [mode]
         # and that doesn't make it Gaia's to replace
         m.store.update("gaia_map_artifacts", {"published_at": items.now()}, {"artifact_id": "p:a"})
-        assert "didn't build it" in str(target.not_ours(m, T, "table", "p"))
+        assert "was not built by Gaia" in str(target.not_ours(m, T, "table", "p"))
 
 
 @pytest.mark.parametrize("mode", ["table", "view", "merge", "append"])
@@ -428,4 +428,4 @@ def test_a_failed_write_that_left_nothing_is_no_claim(m: Any) -> None:
         ),
     ):  # fmt: skip
         raise RuntimeError("no")
-    assert "didn't build it" in str(target.not_ours(m, T, "table", "p"))
+    assert "was not built by Gaia" in str(target.not_ours(m, T, "table", "p"))

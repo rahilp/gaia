@@ -302,9 +302,9 @@ def test_a_run_that_waits_for_a_place_isnt_called_running(g, monkeypatch) -> Non
     m: Any = SimpleNamespace(
         actor=SimpleNamespace(name="a"), usual_run=lambda *a: 60.0, active_jobs=lambda: []
     )
-    assert "Waiting" in job_status.chip(s) and "waits for a free place" in job_status.sentence(m, s)
+    assert "Waiting" in job_status.chip(s) and "waiting for capacity" in job_status.sentence(m, s)
     assert job_status.how_long(m, s) == "Once it starts, it usually takes about 1 minute."
-    assert "waiting for a free place" in job_status.why_off(s)
+    assert "Waiting for capacity" in job_status.why_off(s)
     record(g, job, "running", NOW + timedelta(minutes=7), rid="r2", pid="8")
     s = job_state.state(g, job, fresh=True)
     assert not s.waits and s.began == NOW + timedelta(minutes=7) and "Running" in job_status.chip(s)
@@ -384,7 +384,7 @@ def test_news_never_draws_the_page_again_by_itself(monkeypatch) -> None:
     assert mod.pressed == [1] and len(mod.draws) == 2
     mod.shown = True
     at.run()
-    assert "There is news on this page." in [x.value for x in at.markdown] and len(mod.draws) == 3
+    assert "This page has been updated." in [x.value for x in at.markdown] and len(mod.draws) == 3
     at.button(key=next(b.key for b in at.button if b.label == "Show it")).click().run()
     assert len(mod.draws) == 4  # drawn again, once somebody (or the browser, when nobody is busy) asks for it
     # while a draft this person asked for is being written, nothing offers to draw the page

@@ -31,7 +31,7 @@ def test_a_card_that_adds_to_the_key_asks_just_that_and_alone() -> None:
     }
     assert missing_part(row) == "COMPANY_CODE"
     ask = asks.ask_for("map_branch", row)
-    assert ask and ask.question == "Should COMPANY_CODE be part of what identifies a row in accounts?"
+    assert ask and ask.question == "Should COMPANY_CODE be part of the key of accounts?"
     assert not approvable_together("map_branch", row, 0.9)
     assert approvable_together("map_branch", {**row, "rationale": "They fit."}, 0.9)
 

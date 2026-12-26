@@ -56,14 +56,12 @@ def recommend(
         return Advice(REJECT, f"{against[:1].upper()}{against[1:]}.")
     if kind == "freshness":
         if "past data" in str(row.get("rationale") or ""):
-            return Advice(
-                REJECT, "The newest rows are so old that nobody seems to add to this table any more."
-            )
+            return Advice(REJECT, "The newest rows are so old that the table may no longer be loaded.")
         return Advice(
             APPROVE, "The newest rows are older than they should be, which is what the rule is for."
         )
     if seen == 1 and (kind == "row_count_change" or "dataset_sql" in str(row.get("params_json") or "")):
-        return Advice(APPROVE, "The table fails it today, so there is something to look at.")
+        return Advice(APPROVE, "The table fails it today.")
     if fix is not None and fix.edits:
         return Advice(CHANGE, str(fix.summary), dict(fix.edits))
     rate = bad / seen

@@ -120,7 +120,7 @@ def test_the_card_shows_the_rows_and_a_recommendation_before_anyone_approves(wor
 
     at = _app(m, monkeypatch, _review_screen)
     said = _words(at)
-    assert "Gaia is sure about one quality rule" in said and "Rows break 4 other rules today" in said
+    assert "High confidence: one quality rule" in said and "rows break 4 other rules today" in said
     assert "rows break it" in said and "3 rows break it" in said
     assert "Gaia recommends" in said and _tables(at)  # the first one is one that rows break, with its rows
     # the recommended change is one click, and the sentence keeps its words
@@ -141,7 +141,7 @@ def test_a_persons_words_and_the_rows_are_there_before_a_change_is_saved(world, 
     said = _words(at)
     assert "Written by a person" in said and "100% confident" not in said and "Who wrote it and why" in said
     next(x for x in at.text_input if x.label == "Condition (SQL)").set_value("amount >= 30").run()
-    box = next(x for x in at.text_input if x.label == "What the rule says now")
+    box = next(x for x in at.text_input if x.label == "Rule description")
     assert box.value == "A sale is at least 30"  # their own words with the new number
     box.set_value("Nobody buys for less than 30").run()
     next(b for b in at.button if b.label == "Save and approve").click().run()
@@ -156,13 +156,13 @@ def test_a_persons_words_and_the_rows_are_there_before_a_change_is_saved(world, 
     assert "2.0% of rows would break it (4 of 200)" in _words(at)
     assert any("sale_no" in d.columns and len(d) == 4 for d in _tables(at))
     assert items.get_current(m.g.store, "dq_rule", rid)["version"] == row["version"]  # nothing saved yet
-    box = next(x for x in at.text_input if x.label == "What the rule says now")
+    box = next(x for x in at.text_input if x.label == "Rule description")
     assert box.value == "Nobody buys for less than 40"
     next(b for b in at.button if b.label == "Save change").click().run()
     assert not at.exception, at.exception
     now = items.get_current(m.g.store, "dq_rule", rid)
-    assert now["description"] == "Nobody buys for less than 40" and "The rule is approved" in (
-        m.after_note or "The rule is approved"
+    assert now["description"] == "Nobody buys for less than 40" and "Rule approved" in (
+        m.after_note or "Rule approved"
     )
 
     # History says what changed, the page what the last check found
@@ -234,7 +234,7 @@ def test_rules_without_a_result_are_counted_and_the_rest_of_the_list_is_reached(
         steps.quality_fix(screens._model())
 
     said = _words(_app(m, monkeypatch, fix))
-    assert "Every rule checked so far passes" in said and "Every rule passes" not in said
+    assert "All rules checked so far pass" in said and "All rules pass" not in said
     assert "1 approved rule hasn’t been checked yet" in said
 
     # one table is done, and the person was on another step in between
@@ -242,10 +242,10 @@ def test_rules_without_a_result_are_counted_and_the_rest_of_the_list_is_reached(
     at = _app(m, monkeypatch, _review_screen)
     at.session_state["_kept_fields"] = {"rq_table": a}
     at.run()
-    assert "Nothing is waiting in sales.sold" in _words(at)
+    assert "Nothing else is waiting in sales.sold" in _words(at)
     at.button(key="rq_everything").click().run()
     assert not at.exception, at.exception
-    assert "Nothing is waiting in" not in _words(at) and "1 waiting" in _words(at)
+    assert "Nothing else is waiting in" not in _words(at) and "1 waiting" in _words(at)
 
 
 def test_a_sentence_finds_its_table_and_a_rule_that_is_there_is_opened(world, monkeypatch) -> None:  # noqa: F811
@@ -269,7 +269,7 @@ def test_a_sentence_finds_its_table_and_a_rule_that_is_there_is_opened(world, mo
 
     at = _app(m, monkeypatch, draft)
     at.text_input(key="own_words").set_value("The refund is never more than the amount").run()
-    assert at.session_state["own_t"] == a and "Gaia picked this table because" in _words(at)
+    assert at.session_state["own_t"] == a and "Selected because" in _words(at)
     at.text_input(key="own_words").set_value("The hire date is never in the future").run()
     assert at.session_state["own_t"] == b  # a new sentence is about another table
 

@@ -276,7 +276,7 @@ per act; the clicks below still confirm the app shows it.
 | Team goals and **Focus on this** | 2 | 2 |
 | Masking off with a reason and a time limit, the banner, then **Turn masking back on** | 11 | 2 |
 | Audit → **Download everything**: every source plus `manifest.json` with sha256 | 11 | 2 |
-| A table comment someone else wrote (needs the optional comment in 2.3): **Tables** → `erp.loc` → **Description** card. **Now** and **After publishing** both show the customer's comment: "The table has a comment Gaia didn't write, so Gaia keeps it." Accept the draft; it stays in Gaia. | 4 | 2 |
+| A table comment someone else wrote (needs the optional comment in 2.3): **Tables** → `erp.loc` → **Description** card. **Now** and **After publishing** both show the customer's comment: "The table has a comment Gaia didn't write, so it is kept." Accept the draft; it stays in Gaia. | 4 | 2 |
 
 ---
 
@@ -305,7 +305,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 
 **Clicks**
 1. Open **Home**.
-2. Point at the card at the top (**N things need you**), then **Your way through**, then open **Numbers and activity**.
+2. Point at the card at the top (**N items need attention**), then **Setup progress**, then open **Numbers and activity**.
 
 **Say**
 > "Crunchy Fit has three source systems and a second ERP from an acquisition. The column names are
@@ -314,7 +314,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 > in their catalog yet. Every one of these is waiting for a person."
 
 **They see**
-- The headline "*N* things need you", with one line and one button for each.
+- The headline "*N* items need attention", with one line and one button for each.
 - Under **Numbers and activity**, gauges: **Data health**, **Meanings approved** (0%), **Decisions** with a bar per module, **AI budget
   this month**.
 - One tile per module saying where it stands.
@@ -400,7 +400,7 @@ meanings, which you edit before anything exists.
 **They see**
 - `crm.mbr_mstr`: business owner *Priya Shah, VP Member Experience*, about 2,000 rows.
 - Table names: Members, Member Addresses, Transactions, Transaction Details, Locations, Customers.
-- Column cards like **Email** · `C_EML · crm.mbr_mstr` · **Sure** · "Personal data: Likely".
+- Column cards like **Email** · `C_EML · crm.mbr_mstr` · **95% confident** · "Personal data: Likely".
 
 **Wow.** `C_EML` becomes *Email*, flagged as personal data, with "aliased as email in 6 queries" as the
 evidence. GAIA learns from how people already use the data.
@@ -423,7 +423,7 @@ evidence. GAIA learns from how people already use the data.
 approve a table description that becomes the Unity Catalog table comment.
 
 **Clicks**
-1. **Meanings → Review meanings**. Press **Approve all *N*** beside **Gaia is sure about …**. Point at
+1. **Meanings → Review meanings**. Press **Approve all *N*** beside **High confidence: …**. Point at
    "Its confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
 2. Find **Line Order Date** (`DT1 · pos.txn_dtl`). Press **Details**.
 3. On **Review item**, walk down: **Proposal**, **Why**, then open **Evidence** for the masked samples.
@@ -654,7 +654,7 @@ incident.
 
 **Clicks**
 1. **Data quality → Review rules**. Show a card: the rule in plain words, its kind, severity, and
-   "Passes on today's data" or how many rows would fail.
+   "Passes on current data" or how many rows would fail.
 2. Show the `pos.txn_hdr` rules and their dry-run failures: duplicates, future dates, negative amounts,
    refunds over the amount, orphan locations, ship before order.
 3. Approve "Each Transaction ID appears once." Point at "Would fail 0.5% of rows today (40 of 8,040)".

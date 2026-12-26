@@ -416,7 +416,7 @@ def draft_rules(
         stats.errors.append(
             "The AI budget is used up. Write the rule yourself."
             if isinstance(e, BudgetExceeded)
-            else "Gaia's AI didn't give an answer it could use. Try again, or write the rule yourself."
+            else "The AI gave no usable answer. Try again, or write the rule yourself."
         )
         return stats
     if dropped := getattr(gateway, "last_dropped", 0):

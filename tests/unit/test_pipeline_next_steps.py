@@ -73,7 +73,7 @@ def test_what_one_press_does_is_said() -> None:
     row = {"approvals_needed_json": '["owner", "engineer"]', "status": "needs_owner"}
     ask = asks.ask_for("pipeline_artifact", row)
     assert ask is not None and "engineer is asked" in ask.approve
-    assert "approves the code too" in asks.in_one(ask, row).approve
+    assert "also approves the code" in asks.in_one(ask, row).approve
     later = {**row, "approvals_needed_json": '["engineer"]'}
     two = asks.ask_for("pipeline_artifact", later)
     assert two is not None and asks.in_one(two, later) == two

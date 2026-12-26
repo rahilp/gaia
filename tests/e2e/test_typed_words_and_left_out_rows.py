@@ -38,8 +38,8 @@ def test_a_note_and_a_reason_stay_with_the_item_they_were_typed_for(g) -> None: 
     at = _open(g, "Review item", {"item": ("column_meaning", str(_meaning(g, "city")["meaning_id"]))})
     said = {
         "Note (optional)": "Only for city",
-        "Why is it wrong?": "City is wrong",
-        "What do you want to know? (optional)": "Which city?",
+        "Reason for rejecting": "City is wrong",
+        "Your question (optional)": "Which city?",
     }
     for label, words in said.items():
         _box(at, label).set_value(words)
@@ -107,7 +107,7 @@ def test_undo_after_changing_a_draft_keeps_the_persons_words_in_the_box(g) -> No
     _press(at, "Undo")
     now = _meaning(g, "city")
     assert now["status"] == "proposed" and now["description"] == row["description"]  # the draft is Gaia's
-    assert "What you wrote is still filled in." in _words(at)
+    assert "Your text is still filled in." in _words(at)
     at.session_state["item"] = ("column_meaning", str(row["meaning_id"]))
     at.run()
     assert _box(at, "Description").value == "The city the member lives in."
@@ -124,7 +124,7 @@ def test_a_decision_can_be_undone_on_the_page_the_item_was_opened_from(g) -> Non
     assert "Approved: City." in _words(at)
     _press(at, "Undo")
     assert _meaning(g, "city")["status"] == "proposed"
-    assert "Undone. It waits for your decision again." in _words(at)
+    assert "Undone. It is waiting for your decision again." in _words(at)
 
 
 def _old_page(iid: str) -> None:
@@ -149,7 +149,7 @@ def test_something_decided_in_another_tab_says_who_and_when(g) -> None:  # noqa:
     _press(at, "Approve")
     assert not at.error
     (said,) = [x.value for x in at.info]
-    assert said.startswith(f"{ENGINEER} already approved this, ") and "Nothing was saved now." in said
+    assert said.startswith(f"{ENGINEER} already approved this, ") and "Your decision was not saved." in said
     at.run()
     assert not at.info  # said once
     m = AppModel(g, Actor(name=g.admin_principal()))
@@ -163,10 +163,10 @@ def test_after_the_last_question_every_waiting_meaning_is_counted(g) -> None:  #
     _draft(g, "unsure")
     said = _words(_open(g, "Review queue"))
     assert (
-        "Every question about your columns is answered. 4 column meanings still wait for a decision below"
+        "All questions about your columns are answered. 4 column meanings still wait for a decision below"
         in said
     )
-    assert "needs you where the data" not in said
+    assert "the data doesn’t settle" not in said
 
 
 # Rows -------------------------------------------------------------------------------------------------------

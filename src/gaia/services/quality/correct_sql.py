@@ -90,7 +90,7 @@ def is_scalar(data_type: str) -> bool:
 def column_of(schema: TableSchema, name: str | None) -> ColumnSchema:
     c = schema.column(str(name or ""))
     if c is None:
-        raise NotCorrectable(f"The column {name} isn't in the table any more.")
+        raise NotCorrectable(f"The column {name} is no longer in the table.")
     return c
 
 

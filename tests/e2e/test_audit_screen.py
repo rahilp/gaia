@@ -142,7 +142,7 @@ def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path
     at.button(key="btn_gaia-core-audit-verify").click().run()
     assert screens._gaia().runtime.triggered[-1] == ("gaia-core-audit-verify", None)
     at.button(key="ack_go").click().run()  # no reason yet: it says so, and accepts nothing
-    assert any("Say why first" in w.value for w in at.warning) and not at.toast
+    assert any("Enter a reason first" in w.value for w in at.warning) and not at.toast
     at.text_area(key="ack_reason").input("Deleted by a test; ticket 7").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
@@ -294,7 +294,7 @@ def test_a_page_that_is_not_in_someones_gaia_says_why(app_env) -> None:
     eng = "data-engineers@crunchyfit.example"
     assert "Only an admin can" in said("Settings", eng) and "Go to Home" in said("Settings", eng)
     assert "Go to Audit" in said("Settings", AUDITOR)
-    assert "is turned off in this Gaia. An admin can" in said("Governance", eng)
+    assert "is turned off. An admin can" in said("Governance", eng)
     assert "You can turn it on" in said("Governance", app_env.admin_principal())
 
 

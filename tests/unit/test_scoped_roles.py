@@ -203,7 +203,7 @@ def test_a_role_for_some_tables_stops_at_their_mappings_and_pipelines(work, who)
             no()
     with pytest.raises(PermissionError, match=r"lands in main\.raw"):
         m.draft_system({"name": "Zed", "lands_in": "main.raw"})
-    with pytest.raises(PermissionError, match="can't tell which tables"):
+    with pytest.raises(PermissionError, match="tables this pipeline uses are unknown"):
         m.request_pipeline_action("pl:gone", "unpause")
     assert (
         not work.started

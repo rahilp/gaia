@@ -77,7 +77,7 @@ def test_only_security_or_an_admin_approves(g) -> None:
         with pytest.raises(PermissionError):
             AppModel(g, who).approve("gov_control", cid)
     m = AppModel(g, SEC)
-    with pytest.raises(ValueError, match="exactly as shown"):
+    with pytest.raises(ValueError, match="can't be edited here"):
         m.approve("gov_control", cid, edits={"summary": "x"})
     with pytest.raises(ValueError):
         m.approve("gov_control", cid, on_behalf={"acting_for": "CISO", "evidence_ref": "mail"})
@@ -211,7 +211,7 @@ def test_proposals_need_a_role_a_reason_and_a_group(g) -> None:
     with pytest.raises(PermissionError):
         AppModel(g, VIEWER).propose_control("owner", CUST, {"group": "x"}, "why")
     m = AppModel(g, ENGINEER)
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter a reason"):
         m.propose_control("owner", CUST, {"group": "x"}, " ")
     with pytest.raises(ValueError, match="groups only"):
         m.propose_control("grant", CUST, {"group": "ana@x.example", "privilege": "SELECT"}, "why")
@@ -406,8 +406,9 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
         at.session_state["wizard_governance"] = 1
         at.run()
         said = " ".join(m.value for m in at.markdown)
-        assert not at.exception and "couldn't check 1 table, so this page can't say yet" in said.replace(
-            "&#x27;", "'"
+        assert (
+            not at.exception
+            and "couldn't check 1 table, so what is exposed isn't known yet" in said.replace("&#x27;", "'")
         )
         assert "cannot be resolved" in said and "stacktrace" not in said
     finally:
@@ -586,7 +587,7 @@ def test_step_four_shows_a_removal_that_waits_to_be_applied(g) -> None:
     gov_ = m.governance()
     assert len(gov_["applying"]) == len(gov_["in_place"]) == 1
     at = _page(g, m, 3)
-    assert "Being taken off" in _words(at) and [b.key for b in at.button].count(f"kept_{cid}") == 1
+    assert "Being removed" in _words(at) and [b.key for b in at.button].count(f"kept_{cid}") == 1
 
 
 def test_a_mask_taken_off_is_listed_and_can_be_put_back(g) -> None:
@@ -624,7 +625,7 @@ def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkey
     who = m.steps("governance")[0]
     assert not who.done and who.status == "Check who sees real values"
     at = _page(g, m, 0)
-    assert "gone@x.example" in _words(at) and "Databricks has no person or group" in _words(at)
+    assert "gone@x.example" in _words(at) and "was not found as a person or group" in _words(at)
     approve = next(x for x in at.multiselect if x.key == "gw_approvers")
     assert approve.value == [admin] and "gone@x.example" not in approve.options
     assert "approves access changes instead, and filled that in" in _words(at)
@@ -708,7 +709,7 @@ def test_a_mask_that_says_something_old_is_never_approved(g) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
     cid = _row(g, "mask", "C_EML")["control_id"]
     g.cfg.governance.clear_groups = ["hr"]
-    with pytest.raises(ValueError, match="Look at it again"):
+    with pytest.raises(ValueError, match="Review it again"):
         admin.approve("gov_control", cid)
     assert "hr" in _row(g, "mask", "C_EML")["summary"] and "c_eml" not in _live(g).masks
     admin.approve("gov_control", cid)
@@ -820,7 +821,7 @@ def test_the_numbers_of_the_last_check_add_up(g) -> None:
     assert sum(stats.unmasked_as.values()) + stats.protected_columns == stats.sensitive_columns
     job_scan(g)
     said = _words(_page(g, m, 1))
-    assert "1 taken off again by people, 1 turned down" in said
+    assert "1 removed again by people, 1 turned down" in said
 
 
 def test_after_a_no_the_page_says_where_the_change_is(g) -> None:

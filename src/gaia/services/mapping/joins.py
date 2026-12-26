@@ -138,8 +138,8 @@ def chosen_reason(row: dict[str, Any], jt: str) -> str:
     lt, rt = (AssetRef.parse(str(row[k])).table for k in ("left_asset", "right_asset"))
     if jt == "left":
         return (
-            f"Left join: keep every {lt} row and bring in {rt}. One with no match gets blanks in the columns "
-            f"from {rt}."
+            f"Left join: keep every {lt} row and add {rt}. Rows without a match have blanks in the "
+            f"columns from {rt}."
         )
     imp = items.loads(row.get("row_impact_json"), {}) or {}
     n = int(imp.get("left_rows") or 0)
@@ -151,7 +151,7 @@ def chosen_reason(row: dict[str, Any], jt: str) -> str:
         if imp.get("left_rows") is not None
         else ""
     )
-    return f"Inner join: keep only {lt} rows that have a match in {rt}.{tail}"
+    return f"Inner join: keep only {lt} rows with a match in {rt}.{tail}"
 
 
 def typed_edits(row: dict[str, Any], edits: dict[str, Any]) -> dict[str, Any]:
@@ -172,24 +172,35 @@ def _choices(lt: str, rt: str, n: int, k: int, measured: bool) -> tuple[str, str
     """(left, inner, why Gaia recommends left) in plain words. ``n``: main rows; ``k``: those with no match."""
     if not measured:
         return (
-            f"Left: keep every {lt} row. One with no match in {rt} gets blanks in the columns from {rt}.",
-            f"Inner: keep only {lt} rows that have a match in {rt}. The others are left out of the new table.",
-            f"Gaia recommends left, so no {lt} row is left out without anyone deciding it.",
+            f"Left: keep every {lt} row. Rows without a match in {rt} have blanks in its columns.",
+            (f"Inner: keep only {lt} rows with a match in {rt}. The others are left out of the new table."),
+            f"Gaia recommends left, so no {lt} row is dropped by default.",
         )
     if k:
         return (
-            f"Left: keep all {n:,} {lt} rows. The {k:,} with no match in {rt} get blanks in the columns from {rt}.",
-            f"Inner: keep only the {n - k:,} {lt} rows that have a match in {rt}. The other {k:,} are left out "
-            "of the new table.",
-            f"Gaia recommends left, so no {lt} row is left out without anyone deciding it. Choose inner if a "
-            f"{lt} row with no match in {rt} doesn't belong in the new table.",
+            (
+                f"Left: keep all {n:,} {lt} rows. The {k:,} without a match in {rt} have blanks in its "
+                "columns."
+            ),
+            (
+                f"Inner: keep only the {n - k:,} {lt} rows with a match in {rt}. The other {k:,} are left "
+                "out of the new table."
+            ),
+            (
+                f"Gaia recommends left, so no {lt} row is dropped by default. Choose inner if a {lt} row "
+                f"without a match in {rt} doesn't belong in the new table."
+            ),
         )
     return (
-        f"Left: keep all {n:,} {lt} rows. Every one has a match in {rt} today.",
-        f"Inner: keep only {lt} rows that have a match in {rt}. Today that is all {n:,}, but a row that arrives "
-        "later without a match would be left out.",
-        "Gaia recommends left. Both keep the same rows today, and left also keeps a row that arrives later "
-        "without a match.",
+        f"Left: keep all {n:,} {lt} rows. All have a match in {rt} today.",
+        (
+            f"Inner: keep only {lt} rows with a match in {rt}. Today that is all {n:,}, but later "
+            "rows without a match would be left out."
+        ),
+        (
+            "Gaia recommends left. Both keep the same rows today, and left also keeps later rows "
+            "without a match."
+        ),
     )
 
 
@@ -210,9 +221,10 @@ def advice(row: dict[str, Any], *, narrowed_by: list[str] | None = None) -> dict
         note = (
             f"A row filter also narrows {rt} before this join"
             + (f" ({what})" if what else "")
-            + f". The counts "
-            f"here were taken without it, so more {lt} rows can be without a match. The check on the generated "
-            "code counts them exactly."
+            + (
+                f". These counts exclude that filter, so more {lt} rows can be without a match. The check "
+                "on the generated code counts them exactly."
+            )
         )
     return {
         "recommended": RECOMMENDED,

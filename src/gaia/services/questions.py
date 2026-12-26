@@ -168,7 +168,7 @@ def pass_on(
     review: ReviewService, actor: Actor, ids: Iterable[str], to: str, question: str | None = None
 ) -> Outcome:
     if not to.strip():
-        raise ValueError("Pick who should answer.")
+        raise ValueError("Choose who should answer.")
 
     def do(row: Row) -> None:
         review.reassign(

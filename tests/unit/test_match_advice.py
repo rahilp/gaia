@@ -54,7 +54,7 @@ def test_a_rule_whose_pairs_differ_is_for_a_person() -> None:
 def test_a_change_that_changes_nothing_is_said() -> None:
     s = _set()
     assert matches._nothing_new(s) == ""
-    assert "in use already" in matches._nothing_new({**s, "in_use": _used(s["plan"])})
+    assert "already in use" in matches._nothing_new({**s, "in_use": _used(s["plan"])})
     careful = _used(matches._with_a_person(s))
     assert "already ask a person" in matches._nothing_new({**s, "in_use": careful})
     row = {**s["row"], "status": "published"}
@@ -94,7 +94,7 @@ def test_the_top_and_the_rule_give_the_same_advice(monkeypatch) -> None:
     said = " ".join(x.value for x in at.markdown)
     assert matches.ASK_FIRST in said and "Approve the rules" not in said
     assert "Gaia recommends <b>Ask a person</b> for this rule" in said
-    assert "not on what says who they are (customer name)" in said
+    assert "not on what identifies them (customer name)" in said
 
 
 def _list() -> None:

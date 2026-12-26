@@ -174,7 +174,7 @@ def test_a_source_name_stays_as_it_is_and_lands_under_a_plain_one(g, source, lan
 
 def test_a_name_with_no_plain_letters_needs_one(g) -> None:
     row = {"database": "O", "schema": "S", "table": "顧客"}
-    assert "type the name it should have" in problems(g, ask(tables=[row]))
+    assert "enter its name in Databricks" in problems(g, ask(tables=[row]))
     assert connect.plan(g, ask(tables=[{**row, "lands_as": "customers"}])).landing == [f"{LANDS}.customers"]
 
 
@@ -191,7 +191,7 @@ def test_every_problem_is_told_at_once(g) -> None:
             ],
         ),
     )
-    for part in ("Name the connection", "say which database", "both land as t", "only grows", "deleted-row"):
+    for part in ("Enter the connection", "say which database", "both land as t", "only grows", "deleted-row"):
         assert part in said, said
 
 
@@ -284,7 +284,7 @@ def test_the_draft_uses_only_fields_databricks_knows(g, cid) -> None:
         _same(body, JobSettings.from_dict(body).as_dict())
     assert p.files["README.md"] and p.steps
     if cid != "mounted":
-        assert any("Gaia never sees it" in s["what"] for s in p.steps)
+        assert any("The login stays in Databricks" in s["what"] for s in p.steps)
     if log:
         gateway, load = r["pipelines"].values()
         assert gateway["gateway_definition"]["connection_name"] == "claims_db"
@@ -301,7 +301,7 @@ def test_a_system_without_a_connector_goes_to_the_team_and_says_so(g, said) -> N
         list(files) == ["HANDOFF.md"] and said in files["HANDOFF.md"] and "CUST\\|MAST" in files["HANDOFF.md"]
     )
     ReviewService(g.store).approve("source_system", row["system_id"], BEN)
-    with pytest.raises(ReleaseError, match="nothing for Gaia to create"):
+    with pytest.raises(ReleaseError, match="nothing to create here"):
         requests.request(g, row["system_id"], "connect", ANA)
 
 

@@ -199,7 +199,7 @@ def test_fail_closed_when_log_cannot_be_written(g, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(g.store, "insert", insert)
     d = _model(g, ENGINEER, "s1").item("column_meaning", m["meaning_id"])
-    assert d["samples"] == [] and "Couldn't record" in d["values_withheld"]
+    assert d["samples"] == [] and "could not be recorded" in d["values_withheld"]
 
 
 def test_unknown_column_fails_closed_in_the_app(g) -> None:

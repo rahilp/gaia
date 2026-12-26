@@ -39,7 +39,7 @@ def test_masking_on_by_default(g) -> None:
 
 
 def test_turn_off_needs_reason_and_limit(g) -> None:
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         masking_window.turn_off(g, ADMIN, reason=" ")
     with pytest.raises(ValueError, match="at most"):
         masking_window.turn_off(g, ADMIN, reason="r", hours=10_000)

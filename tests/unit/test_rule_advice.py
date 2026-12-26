@@ -101,7 +101,7 @@ def test_hidden_values_are_called_hidden_and_the_same_line_comes_once() -> None:
     assert says.startswith("5 of the 6 rows") and "ID is hidden because it looks like personal data." in says
     shape = {"samples": [{"V": "999-99"}], "rows_failed": 1, "hidden": {"V": "unchecked"}}
     assert lines(shape, {**rule, "rule_type": "pattern"}) == [{"V": "Hidden, written like 999-99"}]
-    assert why_hidden({"V": "unchecked"}) == "Gaia can't tell whether V is personal, so it is hidden."
+    assert why_hidden({"V": "unchecked"}) == "It isn't known whether V is personal, so it is hidden."
     twice = {"samples": [{"V": None, "n": 4}], "rows_failed": 3}
     assert lines(twice, {"rule_type": "unique", "column_name": "V"}) == [
         {"V": "(blank)", "Rows with this value": "4"}

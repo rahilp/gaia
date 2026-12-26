@@ -185,7 +185,7 @@ def test_a_column_nothing_fills_is_asked_about_in_those_words():
 
     row = {"target_entity": "t", "target_column": "email", "transform_type": "unmapped", "status": "proposed"}
     said = asks.ask_for("mapping", row)
-    assert said is not None and "Should it stay empty?" in said.question
+    assert said is not None and "Leave it empty?" in said.question
     assert _how(row, "") == "No source found yet" and _how({**row, "status": "approved"}, "") == "Stays empty"
 
 

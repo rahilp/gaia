@@ -151,7 +151,7 @@ def test_modules_install_and_remove_with_confirmation(g, admin) -> None:
         admin.module_action("mapping", "uninstall", confirm="yes")
     with pytest.raises(ValueError, match='type "purge mapping"'):
         admin.module_action("mapping", "uninstall", purge=True, confirm="mapping")
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping")
     admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping", reason="test cleanup")
     assert g.runtime.triggered[-1] == (
@@ -469,7 +469,7 @@ def test_modules_come_with_a_place_to_write_and_one_message_when_it_is_missing(a
     for x in boxes.values():
         x.set_value("")
     at.button(key="save_modules").click().run()
-    said = [x.value for x in at.markdown if "Say where Gaia may write first" in x.value]
+    said = [x.value for x in at.markdown if "Choose where Gaia may write first" in x.value]
     assert len(said) == 1 and "Mapping" in said[0] and "Pipelines" in said[0]
     assert not at.error and not any("install Mapping first" in x.value for x in at.markdown)
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
@@ -580,7 +580,7 @@ def test_a_module_turns_off_only_after_its_name_is_typed(app_env, monkeypatch) -
     calls = _spy(monkeypatch, "trigger_job")
     at.toggle(key="mod_quality").set_value(False).run()
     at.button(key="save_modules").click().run()
-    assert any("Type the module's name" in e.value for e in at.error)
+    assert any("type its name in the box" in e.value for e in at.error)
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "uninstall"})
     at.text_input(key="conf_quality").input("quality").run()
     at.button(key="save_modules").click().run()
@@ -612,7 +612,7 @@ def test_scope_picker_ticks_a_schema_and_saves_it(app_env) -> None:
     first = str(one.key).rsplit(".", 1)[1]
     one.check().run()
     assert f"gaia_demo.crm.{first}" in at.session_state["scope_inc"].split("\n")
-    assert any("Tables dropping out" in str(mt.label) for mt in at.metric)
+    assert any("Tables being removed" in str(mt.label) for mt in at.metric)
     at.button(key="scope_save").click().run()
     assert not at.exception, at.exception
     assert f"gaia_demo.crm.{first}" in _live().cfg.scope.include
@@ -961,7 +961,7 @@ def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None
     at.button(key="scope_pat_add").click().run()
     assert not at.exception, at.exception
     said = next(w.value for w in at.warning if "no schema called" in w.value)
-    assert "the name is wrong, or Gaia has no access" in said and "Did you mean" in said
+    assert "The name is wrong, or Gaia has no access" in said and "Did you mean" in said
     assert not any("can't read" in i.value for i in at.info)
     # Databricks also says "not found" for a schema Gaia may not see: the grants are there, for this schema only
     assert any("The name is right" in x.label for x in at.expander)
@@ -1037,7 +1037,7 @@ def test_going_back_says_what_the_button_does(app_env) -> None:
     at.button(key="hist_revert").click().run()
     assert not at.exception, at.exception
     assert at.button(key="hist_revert").label == "Set Days of query history to 40"
-    assert "You went back from this version already" in _see(at)
+    assert "You already went back from this version" in _see(at)
 
 
 def test_a_module_that_is_changing_makes_the_page_watch(app_env, monkeypatch) -> None:

@@ -73,11 +73,11 @@ def check(
         try:
             return try_rule(g, row)
         except RuleCantRun as e:
-            raise RuleCantRun(f"This rule can't run, so it isn't approved. {e}") from e
+            raise RuleCantRun(f"This rule can't run, so it wasn't approved. {e}") from e
     try:
         _compiled(g, row, describe or g.collector.describe)
     except RuleCompileError as e:
-        raise RuleCantRun(f"This rule can't run, so it isn't approved. {_sentence(str(e))}") from e
+        raise RuleCantRun(f"This rule can't run, so it wasn't approved. {_sentence(str(e))}") from e
     except Exception as e:  # the table can't be read at the moment: that says nothing about the rule
         log.warning("couldn't look at the table of %s: %s", row.get("rule_id"), scrub_error(e, 200))
     return None

@@ -19,9 +19,9 @@ SURE = {"status": "proposed", "assigned_role": "engineer", "confidence": 0.95, "
         ("column_meaning", {}, ""),  # approved together with the others
         ("column_meaning", {"confidence": 0.8}, ""),  # its percentage already says it
         ("column_meaning", {"question_for_owner": "What is it?"}, ""),  # its chip already says it
-        ("column_meaning", {"assigned_role": "owner"}, "sent to the person who owns the data"),
+        ("column_meaning", {"assigned_role": "owner"}, "sent to the data owner"),
         ("column_meaning", {"proposed_by": "user:ana"}, "a person wrote it"),
-        ("mapping", {"assigned_role": "owner"}, "sent to the person who owns the data"),
+        ("mapping", {"assigned_role": "owner"}, "sent to the data owner"),
     ],
 )
 def test_a_sure_draft_says_why_it_is_decided_alone(kind: str, more: dict[str, Any], says: str) -> None:

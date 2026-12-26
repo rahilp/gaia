@@ -285,7 +285,7 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
     assert not at.exception, at.exception
     said = " ".join(x.value for x in at.markdown)
     assert "Gaia recommends approving these" in said and "erp.loc" in said
-    assert "rows has its own value, and none is blank" in said
+    assert "rows have a unique value, and none is blank" in said
     if others := re.search(
         r"([\\d,]+) other drafts? it is sure about", said
     ):  # by name too, not only counted

@@ -149,7 +149,7 @@ def test_new_words_get_new_sql(g, admin, monkeypatch) -> None:
     )
     out = admin.approve("business_rule", row["rule_id"], edits={"statement": "Status A or F counts."})
     assert out["expression_sql"] == "{status} IN ('A', 'F')" and not business_rules.sql_behind(out)
-    assert "Gaia wrote the SQL again" in admin.after_note
+    assert "The SQL was rewritten" in admin.after_note
     # an approved rule changed from its form, which sends the SQL box along unchanged
     done = admin.approve("business_rule", row["rule_id"])
     assert done["status"] == "approved"
@@ -379,7 +379,7 @@ def test_evidence_reads_as_words() -> None:
     said = evidence_words.said
     assert said("inherited from a.b.c (1:1 lineage)") == "Taken from a.b.c, which this column is made from."
     assert said("source status: published, version 1") == "That meaning was approved."
-    assert said("drafted with the meanings of 1 columns") == "Gaia read the meanings of 1 column first."
+    assert said("drafted with the meanings of 1 columns") == "Based on the meanings of 1 column."
     assert (
         said("distinct_count 9 with unique_ratio 1.0")
         == "9 different values, and 100% of the rows have their own value"
@@ -427,7 +427,7 @@ def test_keep_in_sync_counts_what_waits_and_what_is_not_published(g, admin) -> N
     before = {k: len(v) for k, v in admin.to_catalog().items()}
     g.store.update("gaia_column_meanings", {"status": "approved"}, {"meaning_id": iid, "is_current": True})
     said = steps.not_there_yet(admin)
-    assert said.startswith("What Gaia published is unchanged. ") and "in the catalog yet" in said
+    assert said.startswith("Published work is unchanged. ") and "in the catalog yet" in said
     assert f"{before['waiting'] + 1} approved item" in said
     g.store.update("gaia_column_meanings", {"status": "published"}, {"meaning_id": iid, "is_current": True})
     if not before["waiting"] and not before["failed"]:

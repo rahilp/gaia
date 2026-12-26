@@ -52,7 +52,7 @@ def draft_target_call(
 
     ctx = context(g, sources, goal, table=table, one_row_is=one_row_is)
     if not any(s["columns"] for s in ctx["sources"]):
-        raise ValueError("Gaia hasn't described these tables' columns yet. Run Meanings first.")
+        raise ValueError("These tables' columns have no meanings yet. Run Meanings first.")
     gateway = g.gateway(run_id=None, module="mapping")
     out: TargetDraftResponse = gateway.complete_json(
         "target_draft", templates.render("target_draft", ctx), TargetDraftResponse, max_tokens=3000
@@ -83,7 +83,7 @@ def draft_target_call(
             }
         )
     if not cols:
-        raise ValueError("Gaia's draft had no columns it could trace to these sources. Add them by hand.")
+        raise ValueError("The AI draft had no columns that trace to these sources. Add them by hand.")
     notes, added = measured(g, sources, cols, read)
     model = TargetModel.model_validate(
         {

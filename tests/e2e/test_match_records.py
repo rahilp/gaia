@@ -485,7 +485,7 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
 
     next(b for b in page.button if b.label == "Approve the rules").click().run()
     # Then the pair. Gaia says its guess, neither button stands out, and saying whether a hidden column is personal is optional.
-    assert _main(page) == [] and "Look both records up in your systems" in _says(page)
+    assert _main(page) == [] and "Look up both records in your systems" in _says(page)
     assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
     assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
     assert "Gaia’s best guess: <b>" in _says(page)
@@ -503,7 +503,7 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     seen = len(g.store.select("gaia_access_log"))
     next(b for b in page.button if b.label == "Same").click().run()
     assert len(g.store.select("gaia_access_log")) == seen  # the answered pair isn't read once more
-    assert m.match_pairs(sid, "same") and "Gaia is writing the matches" in _says(page)
+    assert m.match_pairs(sid, "same") and "Writing the matches" in _says(page)
     assert "are in one table only" not in _says(page)
     job_match(g, target=sid)
     page.run()
@@ -550,7 +550,7 @@ def test_a_button_elsewhere_opens_the_step_it_names(g, page):
     sid = page.session_state["match_set"]
     page.session_state[f"wizard_match_{sid}"] = 2
     page.run()
-    assert "Nothing to use yet" in _says(page)
+    assert "No matches yet" in _says(page)
     page.session_state["_handoff"] = {
         "screen": "Match records",
         "kw": {"match_set": sid, "match_step": 1, "quiet": True},
@@ -580,7 +580,7 @@ def test_rules_that_were_turned_down_leave_nothing_to_answer(g, page):
     (s,) = m.matches()["sets"]
     assert (s["open"], s["unclear"], s["off"]) == (0, 0, True)
     page.run()
-    assert "nobody has to answer" in _says(page) and "Are these two records" not in _says(page)
+    assert "no answers are needed" in _says(page) and "Are these two records" not in _says(page)
     assert ">Nothing to answer<" in _says(page) and "Same" not in [b.label for b in page.button]
 
 
@@ -594,7 +594,7 @@ def test_taking_back_an_answer_says_what_the_pair_goes_back_to(g, page, monkeypa
     pair = m.match_pairs(sid, "joined")[0]["pair_id"]
     matches._answer(m, pair, "different")
     matches._answer(m, pair, "open", again=True)
-    assert said[-1] == "The answer is taken back. The rules match these two again."
+    assert said[-1] == "Answer removed. The rules match these two again."
     assert pair in {p["pair_id"] for p in m.match_pairs(sid, "joined")}
 
 
@@ -689,7 +689,7 @@ def test_a_no_leaves_the_rule_out_and_a_contradicted_rule_offers_no_yes(g, page)
     sid = page.session_state["match_set"]
     _doubt(g, sid, off=True)
     page.run()
-    assert len(page.radio[0].options) == 2 and "differ in most other things" in _says(page)
+    assert len(page.radio[0].options) == 2 and "differ in most other details" in _says(page)
     page.radio[0].set_value("no").run()
     _press(page, "Save my answer")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
@@ -747,8 +747,8 @@ def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypa
     assert _main(page) == ["Check the rules now"] and "checked yet" in _says(page)
     monkeypatch.setattr(AppModel, "job_state", lambda self, job, params=None: JobState(job, RUNNING))
     page.run()
-    assert _main(page) == [] and "Gaia is trying the rules on your data" in _says(page)
-    assert "already running" not in _says(page) and "Press" not in _says(page)
+    assert _main(page) == [] and "The rules are being tested on your data" in _says(page)
+    assert "Already running" not in _says(page) and "Press" not in _says(page)
 
 
 def test_any_pair_can_be_opened_from_the_list(g, page):

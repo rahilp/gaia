@@ -125,7 +125,7 @@ def test_undo_is_only_for_your_own_fresh_decision(g, admin) -> None:
         {"reviewed_at": items.now() - timedelta(hours=2)},
         {"meaning_id": d["meaning_id"]},
     )
-    assert "a while ago" in admin.undo_decisions([key])["kept"][0]
+    assert "The time to undo this has passed" in admin.undo_decisions([key])["kept"][0]
     assert _live(g, d)
 
 

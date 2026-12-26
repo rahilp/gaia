@@ -98,7 +98,7 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         r"DELTA_CONCURRENT|Max retries exceeded|RemoteDisconnected|warehouse .{0,40}(starting|stopped)|"
         r"DEADLINE_EXCEEDED|SERVICE_UNAVAILABLE|database is locked",
         "Databricks was busy or briefly out of reach.",
-        "Nothing is needed from you unless it keeps happening.",
+        "No action is needed unless it keeps happening.",
         True,
     ),
     (
@@ -112,15 +112,15 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         "model",
         r"ENDPOINT_NOT_FOUND|serving endpoint .{0,60}(not found|does not exist)|chat_endpoint is not set|"
         r"rate limit of 0|models? .{0,30}not (available|enabled)",
-        "The AI model Gaia is set to use can't be reached.",
-        "An admin picks a model that answers in Settings → Models and budget, then runs the job again.",
+        "The AI model in Settings can't be reached.",
+        ("An admin chooses a working model in Settings → Models and budget, then runs the job again."),
         False,
     ),
     (
         "permission",
         r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES|does not have (the )?[A-Z_ ]*"
         r"(privilege|permission)|not authorized|\b403\b|Forbidden|PermissionDenied|USE (CATALOG|SCHEMA)",
-        "Gaia isn't allowed to do something this job needs.",
+        "Gaia lacks a permission this job needs.",
         "An admin runs the grants in Settings → Grants, then runs the job again.",
         False,
     ),
@@ -128,15 +128,15 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         "missing",
         r"TABLE_OR_VIEW_NOT_FOUND|SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG|RESOURCE_DOES_NOT_EXIST|"
         r"cannot be found|doesn't exist|does not exist|UNRESOLVED_COLUMN|no such (table|column)",
-        "A table or column this job reads is gone or was renamed.",
-        "Check the tables in Settings → Tables. Gaia picks the change up the next time it finds tables.",
+        "A table or column this job reads was removed or renamed.",
+        ("Check the tables in Settings → Tables. The change is picked up the next time Gaia finds tables."),
         False,
     ),
     (
         "cancelled",
         r"\bcancel+ed\b|\bCANCELED\b|\bCANCELLED\b",
         "The run was cancelled.",
-        "Run it again from Jobs when you want it.",
+        "Run it again from Jobs.",
         False,
     ),
     (  # the same input gives the same error: a second run only spends compute and model calls
@@ -151,7 +151,7 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
 )
 _UNKNOWN = Diagnosis(
     "unknown",
-    "The job stopped on an error Gaia doesn't recognise.",
+    "The job stopped on an unrecognized error.",
     "Run it again. If it fails again, show the full error, on the Jobs page, to an engineer.",
     True,
 )
@@ -171,11 +171,11 @@ def _audit_found(text: str) -> Diagnosis | None:
     )
     return Diagnosis(
         "audit",
-        f"The check worked, and it found {n} problem{'' if n == 1 else 's'} in the audit log."
+        f"The check ran and found {n} problem{'' if n == 1 else 's'} in the audit log."
         + (f" {'The first one: ' if n > 1 else ''}{first}" if first else ""),
-        "Look at it in Audit, under “Is the log intact?”, and accept it there if it is fine."
+        "Review it in Audit, under “Is the log intact?”, and accept it if it is expected."
         if n == 1
-        else "Look at them in Audit, under “Is the log intact?”, and accept the ones that are fine.",
+        else "Review them in Audit, under “Is the log intact?”, and accept the ones that are expected.",
         False,
     )
 

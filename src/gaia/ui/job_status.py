@@ -128,7 +128,7 @@ def sentence(m: AppModel, s: JobState) -> str:
     elif who:
         out += f", started by {who}"
     if s.state == RUNNING and s.waits:
-        out += ". It waits for a free place in Databricks and starts by itself"
+        out += ". It is waiting for capacity in Databricks and starts automatically"
     return out
 
 
@@ -149,7 +149,7 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
         params = next((r.get("params") for r in m.active_jobs() or [] if r["job"] == job), None)
     took = m.usual_run(job, params)
     if took is None:
-        return "No run like this has finished yet, so Gaia can't say how long it takes." if s.busy else ""
+        return "No earlier run to estimate the time from." if s.busy else ""
     if not s.busy:
         return f"Usually takes {lasts(took)}."
     if s.waits:
@@ -164,7 +164,7 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
             "without saying so. If nothing moves, cancel it under Jobs and start it again."
         )
     if done <= t:
-        return f"It usually takes {lasts(took)}. This run is taking longer, which happens when there is more to do."
+        return f"It usually takes {lasts(took)}. This run is taking longer than usual."
     return f"It usually takes {lasts(took)}, so it should be done around {done.astimezone(zone()):%H:%M}."
 
 
@@ -172,12 +172,12 @@ def why_off(s: JobState) -> str:
     """Why the button can't be pressed."""
     if s.through:
         name = ui.JOB_TITLES.get(s.through, s.through)
-        return f"{name} is {'waiting to start' if s.waits else 'running'}, and it does this too."
+        return f"{name} is {'waiting to start' if s.waits else 'running'}, and it includes this."
     if s.state == QUEUED:
-        return "It's already queued and starts by itself. Pressing again would only run it twice."
+        return "Already queued. It starts automatically."
     if s.waits:
-        return "It's waiting for a free place and starts by itself. Pressing again would only run it twice."
-    return "It's already running. You can start it again when it's done."
+        return "Waiting for capacity. It starts automatically."
+    return "Already running. You can start it again when it's done."
 
 
 def line(m: AppModel, job: str, where: Any = None, params: Params = None) -> JobState:
@@ -196,8 +196,8 @@ def busy_note(s: JobState, params: Params = None) -> None:
     be left."""
     if s.busy:
         st.markdown(
-            f'<div class="gaia-meta"><span class="cc-spin"></span> {e(why_off(s))} {e(how_long(ui._model(), s, params))} '
-            "You can leave this page. Gaia keeps going.</div>",
+            f'<div class="gaia-meta"><span class="cc-spin"></span> {e(why_off(s))} '
+            f"{e(how_long(ui._model(), s, params))} You can leave this page.</div>",
             unsafe_allow_html=True,
         )
 
@@ -224,12 +224,13 @@ def went_wrong(m: AppModel, s: JobState) -> None:
                 full = full[at:]
     else:
         st.markdown(
-            f'<div class="gaia-meta">{e(s.detail) if s.detail == NEVER_BEGAN else "It stopped before Gaia could record why. You can start it again."}</div>',
+            "<div "
+            f'class="gaia-meta">{e(s.detail) if s.detail == NEVER_BEGAN else "It stopped before a reason was recorded. You can start it again."}</div>',
             unsafe_allow_html=True,
         )
         full = "" if s.detail == NEVER_BEGAN else s.detail
     if full:
-        with st.expander("What the check wrote" if full.startswith("Audit check") else "The full error"):
+        with st.expander("Output of the check" if full.startswith("Audit check") else "The full error"):
             st.code(ui._err(full)[-1500:], language=None, wrap_lines=True)
 
 
@@ -257,10 +258,10 @@ def button(
 def started(run_id: str | None, label: str) -> None:
     """After a press: say it, and draw the page again so its button is off."""
     if not run_id:
-        st.warning(f"Couldn't start {label}: the job isn't deployed, or the app isn't allowed to run it.")
+        st.warning(f"{label} did not start: the job isn't deployed, or the app isn't allowed to run it.")
         return
     ui._run().pop("job_states", None)
-    ui._done(f"Started: {label}. It runs in the background, so you can leave this page.")
+    ui._done(f"Started: {label}. You can leave this page.")
 
 
 def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
@@ -276,7 +277,7 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     def look() -> None:
         # the platform doesn't say when a run that waits begins, so the page looks at Gaia's own record now and then
         news = m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS)
-        if news and redraw.when_free(key, "There is news on this page.", wait=desk.asked(m)):
+        if news and redraw.when_free(key, "This page has been updated.", wait=desk.asked(m)):
             ui._run().clear()
             st.rerun()
 

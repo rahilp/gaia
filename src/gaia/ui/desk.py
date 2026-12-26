@@ -108,7 +108,7 @@ def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float],
             w.error = plain_error(x)
         except Exception as x:
             log.warning("%s failed: %s", key, scrub_error(x, 300))
-            w.error = f"That didn't work: {plain_error(x)}"
+            w.error = f"Failed: {plain_error(x)}"
         finally:
             w.ended = time.time()
 
@@ -179,15 +179,15 @@ def _watch(w: Work) -> None:
     @st.fragment(run_every=LOOK)
     def look() -> None:
         if not w.going:
-            if redraw.when_free(w.key, "Gaia is done with this." if w.error is None else "This didn't work."):
+            if redraw.when_free(w.key, "Done." if w.error is None else "Failed."):
                 st.rerun()
             return
         st.progress(w.part, text=w.says) if w.part is not None else st.markdown(
             f'<div class="gaia-meta"><span class="cc-spin"></span> {w.says}</div>', unsafe_allow_html=True
         )
         st.markdown(
-            '<div class="gaia-meta">You can leave this page. Gaia keeps going, and the result is here when '
-            "you come back.</div>",
+            '<div class="gaia-meta">You can leave this page. The result will be here when you come '
+            "back.</div>",
             unsafe_allow_html=True,
         )
 
@@ -202,6 +202,6 @@ def tell(m: AppModel, here: str) -> None:
         w.told = True
         where = w.page or "the page where you asked"
         if w.error is None:
-            st.toast(f"Gaia finished what you asked for. It's on {where}.", icon=":material/check_circle:")
+            st.toast(f"Your request is done. See {where}.", icon=":material/check_circle:")
         else:
-            st.toast(f"Something you asked for didn't work. See {where}.", icon=":material/error:")
+            st.toast(f"Your request failed. See {where}.", icon=":material/error:")

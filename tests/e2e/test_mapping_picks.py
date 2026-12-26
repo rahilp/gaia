@@ -327,7 +327,7 @@ def test_a_part_of_a_name_finds_the_one_table(pk):
     assert m.find_table("cust_addr") == ADDR and m.find_table(" main.new.table ") == "main.new.table"
     with pytest.raises(ValueError, match="tables have “gaia_demo” in their name"):
         m.find_table("gaia_demo")
-    with pytest.raises(ValueError, match="knows no table with"):
+    with pytest.raises(ValueError, match="No table has"):
         m.find_table("zzz_nothing")
 
 

@@ -107,7 +107,7 @@ def test_a_rule_from_words_is_tested_and_waits_for_review(g, eng) -> None:
         eng.draft_rule(CUST, "OPEN_DT is never in the future")
     with pytest.raises(ValueError, match="couldn't turn that into a rule"):
         eng.draft_rule(CUST, "make it nice")
-    with pytest.raises(ValueError, match="Say what must be true"):
+    with pytest.raises(ValueError, match="Enter what must be true"):
         eng.draft_rule(CUST, "  ")
     with pytest.raises(PermissionError):
         AppModel(g, NOBODY).draft_rule(CUST, "OPEN_DT is never blank")
@@ -261,10 +261,10 @@ def test_a_goal_opens_on_its_own_page_and_goes_back(app) -> None:
     next(b for b in at.button if b.label == "Plan it").click().run()
     assert not at.exception, at.exception
     page = _text(at)
-    assert "The plan" in page and "Your way through" not in page
+    assert "The plan" in page and "Setup progress" not in page
     at.button(key="intent_back").click().run()
     assert not at.exception, at.exception
-    assert "Your way through" in _text(at)
+    assert "Setup progress" in _text(at)
 
 
 def test_only_a_narrow_page_moves_the_panel_under_the_list() -> None:

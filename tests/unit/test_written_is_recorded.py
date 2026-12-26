@@ -156,7 +156,7 @@ def test_the_log_says_why_a_version_that_is_history_was_marked_published(g: Any)
         assert [(r["outcome"], r["reason"]) for r in log] == [(None, items.WRITTEN_BEFORE)]
         return
     assert [r["outcome"] for r in log] == ["attempt", "failed", "attempt", "done"]
-    assert "Someone else just changed this one" in json.loads(log[1]["after_json"])["error"]
+    assert "Someone else just changed this" in json.loads(log[1]["after_json"])["error"]
     assert log[0]["reason"] is None and log[2]["reason"] == items.WRITTEN_BEFORE
 
 

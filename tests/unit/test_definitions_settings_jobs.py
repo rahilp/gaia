@@ -195,7 +195,7 @@ def test_ticking_and_unticking_changes_nothing(built: Any, monkeypatch: Any) -> 
     assert at.checkbox(key=built_row).value is True  # in without a pattern
     for key in ("sc_cat_shop", "sc_one_shop.raw.returns", built_row):
         at.checkbox(key=key).set_value(not at.checkbox(key=key).value).run()
-        assert any("coming in" in x.label for x in at.metric), key
+        assert any("being added" in x.label for x in at.metric), key
         at.checkbox(key=key).set_value(not at.checkbox(key=key).value).run()
         assert not at.exception, at.exception
         assert not at.metric, key  # nothing to save
@@ -256,7 +256,7 @@ def _button(at: AppTest, label: str) -> Any:
 def test_the_page_stays_on_the_rule_after_each_approval(g: Any, monkeypatch: Any) -> None:
     rid, other = _rule(g), _rule(g, "Other rule")
     at = _page(g, monkeypatch, "Review item", item=("business_rule", rid))
-    _button(at, "Approve the words").click().run()
+    _button(at, "Approve the wording").click().run()
     assert not at.exception, at.exception
     assert at.session_state["item"] == ("business_rule", rid)
     assert "check the formula" in at.success[0].value

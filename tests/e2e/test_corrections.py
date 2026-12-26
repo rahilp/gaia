@@ -179,7 +179,7 @@ def test_no_place_for_it_means_no_approval_and_someone_elses_table_is_never_take
     rid = rule(m, t, "accepted_values", "st code", {"values": ["CA", "N-Y"]})
     job_run(m.g)
     (d,) = drafts(m, rid)
-    with pytest.raises(ValueError, match="Pick where corrected tables go"):
+    with pytest.raises(ValueError, match="Choose where corrected tables go"):
         m.approve("dq_correction", d["correction_id"])
     with pytest.raises(PermissionError):
         AppModel(m.g, VIEWER).approve("dq_correction", d["correction_id"])
@@ -249,7 +249,7 @@ def test_a_pattern_is_met_by_writing_the_same_value_differently(
     ("regex", "values", "says"),
     [
         (r"^\d{4}-\d{2}-\d{2}$", ["2024-03-05", "03/04/2024", "05/06/2024"], "whether the day or the month"),
-        (r"^\d{5}$", ["02139", "2139"], "Zeros in front may have been lost"),
+        (r"^\d{5}$", ["02139", "2139"], "Leading zeros may have been lost"),
         (r"^\d+$", ["15", "1.5", "-5", "(12)", "5-"], "doesn't make right"),
     ],
 )
@@ -370,7 +370,7 @@ def test_a_column_gaia_cant_judge_waits_for_a_person_and_is_then_corrected(world
     profile_assets(m.g, [t])
     rid = rule(m, t, "accepted_values", "wohnort", {"values": ["Köln", "Bonn"]}, judged=False)
     job_run(m.g)
-    assert drafts(m, rid) == [] and "can't tell whether this column holds personal data" in why(m, rid)
+    assert drafts(m, rid) == [] and "unknown whether this column holds personal data" in why(m, rid)
     assert m.correction_options(rid)["values"] == []
     kept = json.dumps(m.g.store.select(origin.TABLE), default=str)
     assert "köln" not in kept
@@ -401,7 +401,7 @@ def test_the_next_load_can_bring_anything(world) -> None:
     publish_pending(m.g)
     assert world.rows("SELECT * FROM fixed.t_n_t") == [{"other": 1, "_gaia_original": {}}]
     assert (
-        "isn't in the table any more"
+        "is no longer in the table"
         in items.get_current(m.g.store, "dq_correction", d["correction_id"])["publish_error"]
     )
 

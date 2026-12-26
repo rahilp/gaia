@@ -44,8 +44,8 @@ PART_OF = {
 # Jobs whose platform run goes on with another job's step: their own record ends before the run does.
 MORE_STEPS = ("gaia-core-discover", "gaia-core-profile", "gaia-dq-run")
 NARROWS = ("asset", "project", "pipeline")  # parameters that make a run cover less than everything
-NEVER_BEGAN = "It was asked for, but it never started. Start it again, or look at the job in Databricks."
-STOPPED = "The run stopped before it could say how it went."
+NEVER_BEGAN = "It was requested but never started. Start it again, or look at the job in Databricks."
+STOPPED = "The run stopped before it could report a result."
 
 
 COUNTS_DATA = (

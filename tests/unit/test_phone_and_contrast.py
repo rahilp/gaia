@@ -91,7 +91,7 @@ def test_a_popover_opened_from_the_keyboard_takes_the_focus_and_gives_it_back() 
 def test_checks_read_as_words_and_approving_them_says_what_happens() -> None:
     assert control.check_words is screens.check_words
     assert (
-        "trying the checks" in screens.BUSY["approve_checks"] and "minute" in screens.BUSY["approve_checks"]
+        "Testing the checks" in screens.BUSY["approve_checks"] and "minute" in screens.BUSY["approve_checks"]
     )
 
 

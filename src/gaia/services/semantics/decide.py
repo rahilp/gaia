@@ -529,7 +529,7 @@ def fix_kpi(
     if current is None:
         raise ValueError(f"no KPI {kpi}")
     if current["status"] in items.WAITING:
-        raise ValueError("This KPI is waiting for review. Approve or reject it there first.")
+        raise ValueError("This KPI is waiting for review. Approve or reject it first.")
     if current["status"] in (Status.REJECTED.value, Status.RETIRED.value):
         raise ValueError("This KPI was removed. Reopen it first.")
     rv._require(actor, current, "kpi", action="approve")
@@ -699,7 +699,7 @@ def define_kpi(
     if not definition.strip():
         raise ValueError("say what the KPI means in plain words")
     if not g.store.select("gaia_assets", {"asset_id": source_asset}):
-        raise ValueError(f"{source_asset} isn't a table Gaia knows; pick one from the list")
+        raise ValueError(f"{source_asset} isn't a table Gaia knows. Choose one from the list")
     kid = kpi_id(source_asset, name)
     _new_name(g, source_asset, name)
     current = items.get_current(g.store, "kpi", kid)

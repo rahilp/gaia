@@ -146,7 +146,7 @@ def test_full_refresh_of_history_needs_the_owner_too(ch) -> None:
     assert not spec.dataset("erp2_account_ch").resettable()
     with pytest.raises(PermissionError):
         release.full_refresh(g, PID, ["erp2_account_ch"], OWNER)  # owners don't run refreshes
-    with pytest.raises(release.ReleaseError, match="loses older history"):
+    with pytest.raises(release.ReleaseError, match="Older history is lost"):
         release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
     with pytest.raises(PermissionError):  # an engineer can't stand in for the owner
         release.approve_full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)

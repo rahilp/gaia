@@ -65,12 +65,14 @@ def require_no_legal_hold(g: Gaia, what: str) -> None:
     file_cfg: Any = g.extras.get("file_cfg") or g.cfg
     if file_cfg.audit.legal_hold:
         raise LegalHoldError(
-            f"A legal hold is on in gaia.yaml, so Gaia won't {what}. An admin must remove it from the config file."
+            f"A legal hold is on in gaia.yaml, so Gaia won't {what}. An admin must remove it from the "
+            "config file."
         )
     app = _app_hold(g)
     if app is None:
         raise LegalHoldUnknown(
-            f"Couldn't check the legal hold, so Gaia won't {what}. Try again once Gaia's tables can be read."
+            f"The legal hold couldn't be checked, so Gaia won't {what}. Try again once Gaia's tables "
+            "can be read."
         )
     if app:
         raise LegalHoldError(
@@ -188,7 +190,7 @@ def drop_archive(g: Gaia, name: str, *, actor: str, reason: str, now: datetime |
     """Delete an archive: only after the retention period and without a legal hold."""
     stamp = archived_at(name)
     if not reason.strip():
-        raise ValueError("Say why the archive is being deleted. It goes in the audit log.")
+        raise ValueError("Enter why the archive is being deleted. It is saved in the audit log.")
     require_no_legal_hold(g, f"delete the archive {name}")
     keep_until = stamp + timedelta(days=RETENTION_DAYS)
     if (now or items.now()) < keep_until:

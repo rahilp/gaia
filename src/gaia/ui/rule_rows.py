@@ -67,7 +67,8 @@ def why_hidden(hidden: Mapping[str, str], names: Mapping[str, str] | None = None
     if unsure := [c for c, why in hidden.items() if why != "personal"]:
         it = "it is" if len(unsure) == 1 else "they are"
         out.append(
-            f"Gaia can't tell whether {_names(unsure)} {'is' if len(unsure) == 1 else 'are'} personal, so {it} hidden."
+            f"It isn't known whether {_names(unsure)} {'is' if len(unsure) == 1 else 'are'} personal, "
+            f"so {it} hidden."
         )
     return " ".join(out)
 
@@ -86,7 +87,9 @@ def caption(got: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
         x
         for x in (
             said,
-            "Some look the same here and differ only in what is hidden." if alike and hidden else "",
+            "Some rows look the same here because the values that differ are hidden."
+            if alike and hidden
+            else "",
             why_hidden(hidden, got.get("names")),
         )
         if x

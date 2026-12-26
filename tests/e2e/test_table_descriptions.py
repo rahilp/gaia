@@ -239,7 +239,7 @@ def test_a_table_that_cannot_be_looked_at_says_so(core, monkeypatch) -> None:
     monkeypatch.setattr(discovery, "profile_table", no)
     core.store.delete("gaia_profiles", {"asset_id": MBR})
     with pytest.raises(
-        ValueError, match=r"hasn't looked at the data of this table yet, and couldn't just now: .*DENIED"
+        ValueError, match=r"This table's data hasn't been read yet, and couldn't be just now: .*DENIED"
     ):
         AppModel(core, ENGINEER).regenerate_description(MBR)
 

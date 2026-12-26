@@ -180,7 +180,7 @@ def test_keeping_an_edit_never_replaces_a_version_that_waits(g: Any) -> None:
     _edit(g, "prod")
     drift.check(g, PID)
     (ev,) = drift.open_events(g, PID)
-    with pytest.raises(release.ReleaseError, match="waits for a decision"):
+    with pytest.raises(release.ReleaseError, match="waiting for a decision"):
         drift.keep(g, ev["drift_id"], ADMIN)
     ReviewService(g.store).reject("pipeline_artifact", CODE, ADMIN, reason="no")
     drift.keep(g, ev["drift_id"], ADMIN)

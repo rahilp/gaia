@@ -78,8 +78,8 @@ APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
 OFF = (Status.REJECTED.value, Status.RETIRED.value)
 
 NO_SCHEMA = (
-    "Pick where corrected tables go first: Settings → Modules → Data quality. Gaia never changes the loaded "
-    "table, so it needs a place for the corrected one."
+    "Choose where corrected tables go first: Settings → Modules → Data quality. The loaded "
+    "table never changes."
 )
 
 
@@ -176,10 +176,11 @@ def _bad_values(g: Gaia, source: str, col: str, fail: str) -> list[tuple[str, in
     return [(str(r["v"]), int(r["n"])) for r in rows if r["v"] is not None]
 
 
-PERSONAL_WHY = "The column holds personal data, so Gaia doesn't look at its values one by one."
+PERSONAL_WHY = "The column holds personal data, so its values aren't examined one by one."
 UNCHECKED_WHY = (  # D-210: nothing shows that the column isn't personal, so a person has to say
-    "Gaia can't tell whether this column holds personal data, so it doesn't look at its values one by one. If it "
-    "isn't personal, approve the column's meaning with personal data set to No."
+    "It is unknown whether this column holds personal data, so its values aren't examined "
+    "one by one. If it isn't personal, approve the column's meaning with personal data set "
+    "to No."
 )
 
 
@@ -205,7 +206,7 @@ class _Case:
     def col(self) -> ColumnSchema:
         c = self.schema.column(str(self.spec.column))
         if c is None:
-            raise NotCorrectable("The rule's column isn't in the table any more.")
+            raise NotCorrectable("The rule's column is no longer in the table.")
         return c
 
     def sensitive(self, c: ColumnSchema | None = None) -> bool:
@@ -261,11 +262,13 @@ def _spellings(case: _Case, allowed: Sequence[str]) -> Found:
 def _match_all(case: _Case, vals: list[tuple[str, int]] | None, to: dict[str, str | None]) -> Found:
     if vals is None:
         return None, Unsure(
-            f"More than {MAX_VALUES} different values fail, so this looks like a problem in how the column is "
-            "loaded and not like single mistakes."
+            f"More than {MAX_VALUES} different values fail, so the problem is probably in how the "
+            "column is loaded."
         )
     if not _plain(case.g, [v for v, _ in vals]):
-        return None, Unsure("Some of the values look like personal data, so Gaia doesn't work with them.")
+        return None, Unsure(
+            "Some of the values look like personal data, so no correction is drafted for them."
+        )
     counts = dict(vals)
     pairs: dict[str, str | None] = {v: t for v, t in to.items() if t is not None}
     pairs |= {v: None for v in counts if v not in pairs and v.strip().casefold() in NOTHING}
@@ -279,15 +282,17 @@ def _match_all(case: _Case, vals: list[tuple[str, int]] | None, to: dict[str, st
             "a value the rule accepts."
         )
         if case.new_codes & {str(r["value"]) for r in rest}:
-            why += " Common ones may be new codes, which is Gaia's other suggestion for this rule."
+            why += " Common ones may be new codes, which is the other suggestion for this rule."
     left = Unsure(why, rest) if why else None
     if not pairs:
         return None, left
     reason = (
-        "Each of these is the same as exactly one accepted value once capitals, spaces, dashes and leading zeros "
-        "are set aside."
+        (
+            "Each of these matches exactly one accepted value once capitals, spaces, dashes and "
+            "leading zeros are ignored."
+        )
         if any(t for t in pairs.values())
-        else "These are ways to write that nothing is known."
+        else "These all mean that the value is unknown."
     )
     return _replace(case, pairs, counts, reason, 0.95), left
 
@@ -320,8 +325,9 @@ def _referential(case: _Case) -> Found:
     to = {str(r["v"]): (str(r["k"]) if int(r["hits"]) == 1 else None) for r in rows}
     if vals and not any(to.values()) and not any(v.strip().casefold() in NOTHING for v, _ in vals):
         return None, Unsure(
-            f"{_n(len(vals), 'value')} in {case.col.name} {'is' if len(vals) == 1 else 'are'} missing from "
-            f"{ref.table}. Either the rows there are missing or these values are wrong, and the data doesn't say which."
+            f"{_n(len(vals), 'value')} in {case.col.name} {'is' if len(vals) == 1 else 'are'} missing "
+            f"from {ref.table}. The data doesn't show whether rows are missing there or these values "
+            "are wrong."
         )
     return _match_all(case, vals, to)
 
@@ -412,8 +418,8 @@ def _pattern(case: _Case) -> Found:
         case.fix("tidy", {"steps": steps, "guard": case.guard()}),
         f"Correct {case.col.name} in {case.asset.table}",
         f"{words} in values that break the rule. {_n(done[best], 'row')}.",
-        "Only the way the value is written changes. Gaia keeps the change where the result obeys the rule, and "
-        "leaves every other value as it was loaded.",
+        "Only the format of the value changes, and only where the result follows the rule. Every "
+        "other value stays as loaded.",
         0.95 if not steps[-1].startswith("date:") or steps[-1].startswith("date:ymd") else 0.85,
     )
     return draft, Unsure(why) if total > done[best] else None
@@ -434,8 +440,9 @@ def _pattern_why(case: _Case, pipes: list[list[str]], done: list[int], orders: l
         )[0]["n"]
         if short:
             return (
-                f"{_n(int(short), 'row has', 'rows have')} fewer than {width} digits. Zeros in front may have been "
-                "lost when the data was loaded, or digits may be missing. If it is the zeros, use Correct it yourself."
+                f"{_n(int(short), 'row has', 'rows have')} fewer than {width} digits. Leading zeros may "
+                "have been lost in loading, or digits may be missing. If it is the zeros, use Correct it "
+                "yourself."
             )
     return f"{_n(left, 'row holds a value', 'rows hold values')} that writing differently doesn't make right."
 
@@ -463,8 +470,8 @@ def _not_null(case: _Case) -> Found:
     """A blank is filled only from a column that always goes with the same value, beyond what chance explains."""
     g, col = case.g, case.col
     nothing = Unsure(
-        f"Nothing else in the table shows what {col.name} should be in these rows. Whoever loads the table can "
-        "say whether the value was lost on the way or never entered."
+        f"Nothing else in the table shows what {col.name} should be in these rows. Whoever loads "
+        "the table can say whether the value was lost or never entered."
     )
     if not is_scalar(col.data_type) or col.data_type.lower().startswith(("float", "double")):
         return None, nothing
@@ -512,8 +519,9 @@ def _not_null(case: _Case) -> Found:
         case.fix("fill", {"from": c.name, "blank_text": blank}),
         f"Fill in {col.name} in {case.asset.table}",
         f"Fill blanks in {col.name} from other rows with the same {c.name}. {_n(fills, 'row')}.",
-        f"Rows with the same {c.name} always have the same {col.name}, with no exception in the table "
-        f"({_n(agree, 'repeat')}). A blank whose {c.name} has no such row, or more than one answer, stays blank.",
+        f"Rows with the same {c.name} always have the same {col.name} ({_n(agree, 'repeat')}, no "
+        f"exceptions). A blank stays blank if its {c.name} has no such row, or more than one "
+        "answer.",
         0.85,
     ), (
         Unsure(f"{_n(left, 'more blank')} in {col.name} can't be worked out from the other rows.")
@@ -551,7 +559,7 @@ def _unique(case: _Case) -> Found:
         Correction("drop_copies", None, {"key": keys}),
         f"Drop exact copies in {case.asset.table}",
         f"Keep one of rows that are the same in every column. {_n(copies, 'copy', 'copies')} dropped.",
-        f"These rows share the same {named} and nothing in them differs, so no information is lost.",
+        f"These rows share the same {named} and are identical in every column, so no information is lost.",
         0.95,
     ), why
 
@@ -583,8 +591,8 @@ def _comparison(case: _Case) -> Found:
     good = part(case.res.rows_checked - n, case.res.rows_checked)
     holds = f"The rule holds in {good} of the rows, so it looks right and the rows look wrong."
     many = (
-        f"{share:.0%} of the rows break this rule, too many to be mistakes, so the rule itself is probably wrong. "
-        "Look at some rows, then change or retire the rule."
+        f"{share:.0%} of the rows break this rule, so the rule itself is probably wrong. Look at "
+        "some rows, then change or retire the rule."
     )
     a, b = _as_number(left), _as_number(right)
     if a is None or b is None:

@@ -168,11 +168,11 @@ def test_a_table_that_does_not_fit_is_said_before_anything_is_calculated(fake):
     at.selectbox(key="nkpi_asset").set_value(FUEL).run()  # as the KPI before it left it
     at.text_input(key="nkpi_name").set_value("Revenue per load").run()
     at.text_area(key="nkpi_words").set_value("Total revenue divided by the number of loads").run()
-    assert "Gaia finds nothing about revenue" in _say(at) and "sales.loads" in _say(at)
+    assert "has nothing about revenue" in _say(at) and "sales.loads" in _say(at)
     _press(at, "Draft it")
     assert fake.drafted == []
     next(b for b in at.button if b.label.startswith("Use ")).click().run()
-    assert at.selectbox(key="nkpi_asset").value == LOADS and "Gaia finds nothing" not in _say(at)
+    assert at.selectbox(key="nkpi_asset").value == LOADS and "has nothing about" not in _say(at)
     _press(at, "Draft it")
     assert fake.drafted == [("Revenue per load", LOADS)]
     assert at.text_area(key="nkpi_sql").value == "SUM(revenue)" and "<b>12 USD</b>" in _say(at)
@@ -263,7 +263,7 @@ def test_a_formula_changed_by_hand_offers_new_words_for_its_meaning(fake):
     at.text_area(key="nkpi_words").set_value("All revenue of loads").run()
     _press(at, "Draft it")
     at.text_area(key="nkpi_sql").set_value("AVG(weight)").run()
-    assert any("still describe the one before" in w.value for w in at.warning)
+    assert any("still describes the previous one" in w.value for w in at.warning)
     _press(at, "Use these words")
     assert at.text_area(key="nkpi_def").value == "The average of gallons."
     assert not any("still describe" in w.value for w in at.warning)

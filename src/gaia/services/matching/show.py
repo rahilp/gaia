@@ -95,7 +95,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
     for side in SIDES:
         s = _source(plan, str(pair[f"{side}_asset"]))
         if s is None:
-            raise KeyError("The rules don't use this table any more.")
+            raise KeyError("The rules no longer use this table.")
         used = {c.lower() for c in [*s.key, *(c for f in plan.fields for c in f.columns.get(s.asset) or [])]}
         more = [
             c
@@ -108,7 +108,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
         got = g.engine.sql(m.show(s, str(pair[f"{side}_rid"]), more))[0]
         n = int(got["n"] or 0)
         if not n:
-            raise KeyError("One of these records isn't in its table any more.")
+            raise KeyError("One of these records is no longer in its table.")
 
         def hidden(cols: list[str], asset: str = s.asset) -> bool | str:
             """By the whole column, and by the name of the field that is read inside it."""

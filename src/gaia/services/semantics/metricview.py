@@ -31,8 +31,10 @@ SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YA
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 GAIA_MARK = "certified in gaia"  # in the comment of every metric view Gaia makes
 DRIFT = "gaia:drift"
-DRIFT_QUESTION = "Someone changed this KPI in the metric view outside Gaia. Keep their change or restore it?"
-GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
+DRIFT_QUESTION = (
+    "This KPI was changed in the metric view, outside Gaia. Keep the change or restore the approved version?"
+)
+GONE_QUESTION = "This KPI was removed from its metric view outside Gaia. Put it back?"
 STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
 log = logging.getLogger(__name__)
 _CERT = re.compile(r"(?:\s*Unit: [^\n]{1,40}\.)?\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")

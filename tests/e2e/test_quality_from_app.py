@@ -85,7 +85,7 @@ def test_a_business_rule_uses_only_columns_that_exist(g, admin) -> None:
     for column, says in (
         (f"{TABLE}.NOPE", "no column NOPE"),
         ("nowhere.MBR_ID", "with its table"),
-        ("gaia_demo.crm.nothing.MBR_ID", "doesn't know the table"),
+        ("gaia_demo.crm.nothing.MBR_ID", "was not found"),
     ):
         with pytest.raises(ValueError, match=says):
             admin.propose_business_rule(

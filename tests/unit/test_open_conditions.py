@@ -56,7 +56,7 @@ def test_a_drafted_filter_settles_only_the_line_it_was_asked_for() -> None:
     assert not at.exception
     draft = next(b for b in at.button if b.label == "Write the filter")
     draft.click().run()
-    fine = next(b for b in at.button if b.label == "It's fine as it is")
+    fine = next(b for b in at.button if b.label == "No filter needed")
     fine.click().run()
     time.sleep(2)
     at.run()

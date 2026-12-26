@@ -145,19 +145,19 @@ def test_each_join_choice_is_explained_with_the_rows_it_keeps() -> None:
     adv = joins.advice(row)
     assert adv["recommended"] == "left" and list(adv["choices"]) == ["left", "inner"]
     assert adv["choices"]["left"] == (
-        "Left: keep all 100 m rows. The 20 with no match in a get blanks in the columns from a."
+        "Left: keep all 100 m rows. The 20 without a match in a have blanks in its columns."
     )
     assert adv["choices"]["inner"] == (
-        "Inner: keep only the 80 m rows that have a match in a. The other 20 are left out of the new table."
+        "Inner: keep only the 80 m rows with a match in a. The other 20 are left out of the new table."
     )
-    assert adv["why"].startswith("Gaia recommends left, so no m row is left out without anyone deciding it.")
+    assert adv["why"].startswith("Gaia recommends left, so no m row is dropped by default.")
     assert "has to be the main table" in adv["other_table"] and adv["note"] == ""
 
     all_match = joins.advice(
         {**row, "row_impact_json": json.dumps({"left_rows": 100, "dropped_by_inner": 0})}
     )
     assert "Both keep the same rows today" in all_match["why"]
-    assert "a row that arrives later without a match would be left out" in all_match["choices"]["inner"]
+    assert "later rows without a match would be left out" in all_match["choices"]["inner"]
 
     unmeasured = joins.advice({**row, "row_impact_json": None})
     assert unmeasured["choices"]["left"].startswith("Left: keep every m row.")
@@ -180,7 +180,7 @@ def test_a_reviewer_cannot_approve_or_keep_a_join_type_gaia_does_not_build(
     assert done["status"] == "approved" and done["join_type"] == "inner"
     # the stored reason follows the type that was picked, with the rows it leaves out
     assert done["rationale"] == (
-        "Inner join: keep only m rows that have a match in a. 20 of 100 have none today and are left out."
+        "Inner join: keep only m rows with a match in a. 20 of 100 have none today and are left out."
     )
     with pytest.raises(ValueError, match="can't build a full join"):
         rv.change("map_join", j["join_id"], ADMIN, edits={"join_type": "full"})

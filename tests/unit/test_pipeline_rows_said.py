@@ -88,10 +88,12 @@ def test_problems_of_every_pipeline_show_under_their_names(monkeypatch: Any) -> 
     one = {"incident_id": "i", "status": "open", "summary": "The run failed", "kind": "x", "opened_at": "1"}
     m: Any = None
     control._problems(m, [("Sales", {"incidents": []}), ("Operations", {"incidents": [one]})])
-    assert "Operations" in said and "**The run failed**" in said and "**Nothing needs you**" not in said
+    assert "Operations" in said and "**The run failed**" in said and "**Nothing needs attention**" not in said
     said.clear()
     control._problems(m, [("Sales", {"incidents": []}), ("Operations", {"incidents": []})])
-    assert "**Nothing needs you**" in said and any("All 2 pipelines have no open problem" in x for x in said)
+    assert "**Nothing needs attention**" in said and any(
+        "All 2 pipelines have no open problem" in x for x in said
+    )
 
 
 @pytest.mark.parametrize(("rows", "words"), [([{}], "13 rows of orders"), (None, "Rows of orders")])

@@ -15,7 +15,7 @@ Until Gaia has read its first tables, an admin's **Home** shows one list, **Get 
 **Can wait** don't hold anything up. Once the tables are read, the list makes way for what is described here.
 
 Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
-"You're all caught up", there's nothing to do. **Your way through** shows the whole path, from bringing data in to
+"Nothing needs attention", there's nothing to do. **Setup progress** shows the whole path, from bringing data in to
 numbers people agree on, and which step you're on; press a step to open it. **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
@@ -59,7 +59,7 @@ Only then does Home show the job, with what went wrong and what to do in plain w
 full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
 can turn either behaviour off in Settings → Schedules.
 
-**A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
+**A second model checks high-confidence drafts.** The high-confidence drafts are the ones people approve
 together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
 banner over the list says so. When it disagrees or can't tell, the draft is left out of *Approve all*, carries a
 "Second model disagrees" or "Second model wasn't sure" flag, and says why when you open it. To make the check more independent, an admin can pick a different
@@ -363,7 +363,7 @@ confidence, or **Assigned to me**.
 Some decisions leave rows out of a table: a filter, a join that keeps only matches, code that keeps one row per key, a
 pipeline check that sets failing rows aside, a business rule that says which rows count, or a correction that drops
 copies. For a business rule this comes when its formula is approved, after its words. Before you approve one, Gaia opens
-**Look at these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
+**Review these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
 masked. Nothing happens until you press **Leave these rows out and approve**. When nothing would be left out today,
 there is no window. These decisions are never part of **Approve all**.
 
@@ -946,7 +946,7 @@ Audit page, **Download everything** and the evidence pack. Each is recorded in t
   Home → Numbers and activity for a failed publish job.
 - **A button says the job couldn't start.** The module's job isn't deployed or the app isn't allowed to run
   it. Whoever installed Gaia runs `make upgrade` once.
-- **"Gaia can't reach its data right now".** Databricks isn't answering: the SQL warehouse can't start, or the
+- **"Gaia's data is unavailable".** Databricks isn't answering: the SQL warehouse can't start, or the
   account reached its usage limit. Nothing you saved is lost. Press **Try again** later, or ask whoever manages
   Databricks. An account at its limit also refuses new jobs, and Gaia says so when you start one.
 - **I don't see a screen.** It belongs to a module that isn't installed, or your role can't use it.

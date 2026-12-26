@@ -61,7 +61,7 @@ def test_who_knows_the_data_is_done_when_every_table_has_someone(chosen: Any) ->
     job_discover(chosen)
     m = admin(chosen)
     people = {s["key"]: s for s in m.journey(m.command())}["people"]
-    assert people["state"] == "done" and people["line"] == "2 areas with someone to ask"
+    assert people["state"] == "done" and people["line"] == "2 areas with a contact"
     m.save_ownership([area("Nowhere", "main.later.*")])
     m = admin(chosen)
     people = {s["key"]: s for s in m.journey(m.command())}["people"]
@@ -109,7 +109,7 @@ def test_nobody_is_told_of_an_outside_change_before_there_is_one(gaia_local: Any
         return next(s for s in m.steps("core") if s.key == "sync")
 
     m = admin(g)
-    assert sync(m).done and sync(m).status == "Gaia checks this by itself"
+    assert sync(m).done and sync(m).status == "Checked automatically"
     assert not [x for x in m.needs_you(m.command()) if "outside Gaia" in x["title"]]
     row = g.store.select("gaia_column_meanings", {"is_current": True, "status": "published"})[0]
     ref = AssetRef.parse(row["asset_id"])
@@ -131,7 +131,7 @@ def test_caught_up_still_says_what_gaia_can_do_next(gaia_local: Any, monkeypatch
 
     class Row:
         def button(self, label: str, **_: Any) -> bool:
-            return label == "Pick what you want help with"
+            return label == "Choose modules"
 
     monkeypatch.setattr(
         screens.st, "container", lambda *a, **k: Row() if k.get("key") == "caught_go" else real(*a, **k)

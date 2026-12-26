@@ -150,11 +150,13 @@ def turn_off(
     one person's word is all Gaia has for it (D-227)."""
     store: StateStore = g.store
     if not _file_cfg(g).privacy.allow_masking_off or not g.cfg.privacy.allow_masking_off:
-        raise ValueError("Masking can't be turned off on this install (privacy.allow_masking_off is false).")
+        raise ValueError(
+            "Masking can't be turned off in this installation (privacy.allow_masking_off is false)."
+        )
     if not (reason or "").strip():
-        raise ValueError("Say why masking is being turned off. It goes in the audit log.")
+        raise ValueError("Enter why masking is being turned off. It is saved in the audit log.")
     if not _has(store):
-        raise ValueError("Finish setup first (core migration 0013): masking windows can't be recorded yet.")
+        raise ValueError("Finish setup first (core migration 0013). Masking windows can't be recorded yet.")
     top = int(g.cfg.privacy.masking_off_max_hours)
     h = float(hours) if hours is not None else float(min(24, top))
     if not 0 < h <= top:

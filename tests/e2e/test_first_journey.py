@@ -86,7 +86,7 @@ def _now(g: Any, row: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize("edits", [None, {"business_name": "Player"}, {"pii": ""}])
 def test_a_bare_approval_never_says_a_hidden_column_is_not_personal(g: Any, edits: Any) -> None:
     row = _ask(g)
-    with pytest.raises(ValueError, match="Say whether this column is personal"):
+    with pytest.raises(ValueError, match="First say whether this column is personal"):
         ReviewService(g.store).approve("column_meaning", row["meaning_id"], OWNER, edits=edits)
     assert _now(g, row)["status"] == "needs_owner"
 
@@ -181,8 +181,8 @@ def test_home_counts_what_the_menu_and_to_review_count(g: Any) -> None:
 def test_home_does_not_say_caught_up_before_any_table_was_read(g: Any, monkeypatch: Any) -> None:
     at = _app(g, monkeypatch, "Home", OWNER)
     shown = " ".join(str(x.value) for x in at.markdown) + " ".join(str(x.value) for x in at.title)
-    assert "caught up" not in shown and "Nothing is waiting for you" not in shown
-    assert "Gaia hasn't read any tables yet" in shown.replace("&#x27;", "'").replace("&#39;", "'")
+    assert "Nothing needs attention" not in shown and "Nothing is waiting for you" not in shown
+    assert "No tables read yet" in shown.replace("&#x27;", "'").replace("&#39;", "'")
 
 
 def test_while_gaia_reads_the_tables_the_pages_say_so(g: Any, monkeypatch: Any) -> None:
@@ -200,7 +200,7 @@ def test_while_gaia_reads_the_tables_the_pages_say_so(g: Any, monkeypatch: Any) 
     home = " ".join(str(x.value) for x in _app(g, monkeypatch, "Home", OWNER).markdown)
     assert "find KPIs" in home and "kpis" not in home
     queue = _app(g, monkeypatch, "Review queue", OWNER)
-    assert any("Gaia is reading your tables now" in x.value for x in queue.info) and not queue.success
+    assert any("Your tables are being read" in x.value for x in queue.info) and not queue.success
 
 
 # -- Mapping and Pipelines together ------------------------------------------------------------------------
@@ -265,7 +265,7 @@ def test_each_module_is_named_in_what_the_page_says() -> None:
 
     assert _module_said("mapping", "install", "run-1") == "Mapping is being turned on."
     assert _module_said("pipelines", "install", "waiting") == (
-        "Pipelines turns on by itself when Mapping is ready."
+        "Pipelines turns on automatically when Mapping is ready."
     )
     assert _module_said("semantics", "uninstall", "run-2") == "KPIs is being turned off."
 
@@ -295,7 +295,7 @@ def test_half_finished_mappings_are_not_offered_for_approval(g: Any, monkeypatch
         read_only=lambda: False,
     )
     workbench.mapping_review(m, "p", "k")
-    assert "still working out" in said[0] and not drawn
+    assert "being drafted" in said[0] and not drawn
     state["status"] = "approved"  # proposing again leaves what was approved in sight
     workbench.mapping_review(m, "p", "k")
     assert drawn == ["table"]

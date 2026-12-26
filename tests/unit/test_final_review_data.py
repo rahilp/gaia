@@ -279,5 +279,5 @@ def test_the_checks_say_how_many_drafts_they_took_back() -> None:
     from gaia.ui.steps import took_back
 
     assert took_back({}) == took_back({"taken_back": 0}) == ""
-    assert took_back({"taken_back": 1}).endswith("took back 1 drafted rule that no longer fits your data.")
-    assert took_back({"taken_back": 3}).endswith("took back 3 drafted rules that no longer fit your data.")
+    assert took_back({"taken_back": 1}).endswith("withdrew 1 drafted rule that no longer fits your data.")
+    assert took_back({"taken_back": 3}).endswith("withdrew 3 drafted rules that no longer fit your data.")

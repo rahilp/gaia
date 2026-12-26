@@ -123,7 +123,7 @@ def test_a_question_about_time_finds_the_table_that_holds_it() -> None:
     goal = interpret(None, cat, "Find out which clinics keep our patients there the longest", use_model=False)
     assert goal.goal_type is GoalType.KPI
     assert [o.label for o in goal.objects] == ["ops.clinics", "ops.patients", "ops.visits"]
-    assert "It added ops.visits, because that table has “Held Minutes” for ops.clinics." in goal.guess
+    assert "Added ops.visits, because that table has “Held Minutes” for ops.clinics." in goal.guess
     goal = interpret(None, cat, "Describe clinics and patients", use_model=False)
     assert len(goal.objects) == 2  # nothing about time
 

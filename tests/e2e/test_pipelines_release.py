@@ -154,7 +154,7 @@ def test_the_reviewer_asks_another_engineer_and_nothing_deploys(rel, monkeypatch
     ask = requests.open_ask(g, pid)
     assert ask and ask["note"] == "sprint 12" and ask["requested_by"] == ADMIN.name and not sent
     assert not requests.pending(g, pid)  # the job that carries out requests never sees it
-    with pytest.raises(ValueError, match="already asked"):
+    with pytest.raises(ValueError, match="Already requested"):
         requests.ask_release(g, pid, ADMIN)
     assert "prod" not in release.deployed(g, pid)
     with pytest.raises(release.ReleaseError, match="isn't deployed"):

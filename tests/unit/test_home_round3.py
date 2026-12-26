@@ -25,7 +25,7 @@ AUDIT_ERROR = (
 def test_a_check_that_finds_something_in_the_audit_log_is_said_in_words() -> None:
     found = diagnose(AUDIT_ERROR)
     assert found.kind == "audit" and not found.retry
-    assert found.cause.startswith("The check worked, and it found 1 problem in the audit log.")
+    assert found.cause.startswith("The check ran and found 1 problem in the audit log.")
     assert "Audit" in found.next_step and "Traceback" not in found.cause + found.next_step
 
 

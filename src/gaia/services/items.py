@@ -683,7 +683,7 @@ class ChangedMeanwhile(ValueError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Someone else just changed this one, so nothing was saved. Open it again to see it now."
+            "Someone else just changed this, so nothing was saved. Open it again to see the current version."
         )
 
 

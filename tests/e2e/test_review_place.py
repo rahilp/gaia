@@ -64,7 +64,7 @@ def test_a_reload_of_to_review_keeps_the_filters(g) -> None:
     assert _address(at) == {"sure": "-90"}
     again = _open(g, "Review queue", **_address(at))  # a new session, as after a reload
     assert again.selectbox(key="queue_conf").value == -90
-    assert "1 of 4 waiting drafts fit your filters" in _words(again)
+    assert "1 of 4 waiting drafts match your filters" in _words(again)
     again.button(key="queue_clear").click().run()
     assert not again.exception, again.exception
     assert again.selectbox(key="queue_conf").value == 0 and _address(again) == {}
