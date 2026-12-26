@@ -46,6 +46,33 @@ def g(store) -> Any:
             "Approved the wording of a business rule",
         ),
         ({"action": "status:proposed", "entity_type": "dq_rule"}, "Sent back to review: a quality rule"),
+        ({"action": "status:paused", "entity_type": "column_meaning"}, "Put on hold: a meaning"),
+        ({"action": "status:paused_owner", "entity_type": "dq_rule"}, "Put on hold: a quality rule"),
+        (
+            {
+                "action": "status:proposed",
+                "entity_type": "dq_rule",
+                "before": {"status": "paused", "version": 1},
+            },
+            "Took off hold: a quality rule",
+        ),
+        (
+            {
+                "action": "status:needs_owner",
+                "entity_type": "column_meaning",
+                "outcome": "attempt",
+                "before": json.dumps({"status": "paused_owner", "version": 2}),
+            },
+            "Took off hold: a meaning (started)",
+        ),
+        (
+            {
+                "action": "status:needs_owner",
+                "entity_type": "column_meaning",
+                "before": {"status": "proposed"},
+            },
+            "Asked the business owner about a meaning",
+        ),
         ({"action": "withdraw", "entity_type": "gov_control"}, "Withdrew an access change"),
         (
             {
