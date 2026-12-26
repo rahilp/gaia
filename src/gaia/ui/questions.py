@@ -178,14 +178,15 @@ def _seen(m: AppModel, drawn: tuple[Any, ...]) -> dict[str, str]:
 def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     guess = f"<b>{e(str(r.get('business_name') or ''))}</b>" if r.get("business_name") else ""
     alone = whole.detail == ALONE
+    other = m.values_in(r)
     if (
         alone and f.cause != q.UNCLEAR
     ):  # what this one asks is said beside it: the box holds several questions
         ask = "Is this personal data?" if f.cause == q.HIDDEN else f"Does {f.detail} mean “no value” here?"
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(ask)}</b></span>'
     own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "") if f.cause == q.UNCLEAR else ""
-    if own and alone:  # the question itself comes first, then what Gaia has to go on
-        guess = f'<b>{e(own)}</b><span class="txt">Gaia’s guess: {e(str(r.get("business_name") or "no name"))}.</span>'
+    if own and alone:  # the question itself comes first, then what Gaia recommends and what it has to go on
+        guess = f'<b>{e(own)}</b><span class="txt">Gaia recommends: <b>{e(str(r.get("business_name") or "no name"))}</b></span>'
     if f.cause == q.UNCLEAR:
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
@@ -213,12 +214,15 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
             )
         if own and not alone:
             guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
+    if f.cause != q.UNCLEAR or _held(f, r):  # its buttons ask the personal question first
+        guess += _recommended(q.HIDDEN if f.cause == q.UNCLEAR else f.cause, f.detail, r, seen)
+    if alone:
+        guess += f'<span class="txt"><i>{e(_why_asked(f.cause, own, other))}</i></span>'
     if f.cause == q.BLANK:
         many = next((x for x in q._evidence(r) if ", not a real blank" in x), "")
         if many:  # "8,255 of 336,776 rows hold NA"
             guess += f'<span class="txt">{e(many.split(", not a real blank", 1)[0])}</span>'
     used = m.rests_on(r)
-    other = m.values_in(r)
     says = f"Its values are in {ui._short(other)}" if other else CHIPS.get(used, "") if used else ""
     chip = f' <span class="gaia-chip mid">{e(says)}</span>' if says else ""
     if _held(f, r):
@@ -227,6 +231,49 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     return (
         f'<div class="row3 qrow"><div><span class="mono">{e(_label(whole, r))}</span>{chip}</div>'
         f"<div>{guess}</div><div class='txt'>{seen}</div></div>"
+    )
+
+
+def _recommended(cause: str, detail: str, r: Any, seen: str) -> str:
+    """What Gaia would answer to a question with two answers, and why (HTML). It never answers by itself."""
+    if cause == q.HIDDEN:
+        name = str(r.get("business_name") or r["column_name"])
+        what, why = (
+            ("Personal", "it may say something about a person, and hiding it is the safe choice")
+            if q.likely_personal(r)
+            else ("Not personal", f"“{name}” reads as something about a thing, not about a person")
+        )
+    else:
+        blank = {x.strip("'\"“”‘’ ") for x in detail.split(",")}
+        shown = [html.unescape(v).strip() for v in seen.split(", ") if v.strip() and "<" not in v]
+        rest = [v for v in shown if v not in blank]
+        size = {len(x) for x in blank}
+        # NA among AL and US is one more code, NA among names or numbers is a gap
+        codes = len(rest) > 1 and all(_CODE.fullmatch(v) and v.isalpha() and len(v) in size for v in rest)
+        what, why = (
+            ("Real value", "the other values are codes of the same length, so this can be one of them")
+            if codes
+            else ("No value", "people usually write this where nothing was filled in")
+        )
+    return f'<span class="txt">Gaia recommends: <b>{e(what)}</b>, because {e(why)}.</span>'
+
+
+def _why_asked(cause: str, own: str, other: str) -> str:
+    """Why this question needs a person, for the ones that stand alone: a group says it above its columns."""
+    if cause == q.HIDDEN:
+        return "Gaia asks because the name and the values don't settle it. Until someone answers, the values stay hidden."
+    if cause == q.BLANK:
+        return "Gaia asks because this text can also be a real value, and it decides which rows count as filled in."
+    if own and other and q.asks_what_it_links_to(own):
+        return (
+            f"Gaia found the answer after it wrote this question: the values are in {ui._short(other)}. "
+            "It only needs your approval."
+        )
+    if own:
+        return "Gaia asks because no comment, query or approved meaning confirms its answer."
+    return (
+        "Gaia asks because only the column's name and its values back this meaning. No comment, query or approved "
+        "meaning confirms it."
     )
 
 
@@ -427,7 +474,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 )
     if doing == (iid, "edit") and f.cause == q.UNCLEAR and not _held(f, r):
         codes = codes_unsaid(seen, str(r.get("description") or ""))
-        _edit(m, r, name, key, rk, act, codes, alone=whole.detail == ALONE)
+        _edit(m, r, name, key, rk, act, codes)
     elif doing == (iid, "reject") and f.cause == q.UNCLEAR and not _held(f, r):
         _reject(m, r, name, key, rk, act)
     elif doing == (iid, "ask"):
@@ -440,9 +487,7 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 _said(key, f"Sent to {who}: {name}. It waits for them now.", [], False)
 
 
-def _edit(
-    m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = (), *, alone: bool
-) -> None:
+def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
     # Streamlit forgets a field that isn't drawn, so what was typed is kept for when they come back (D-258)
@@ -453,8 +498,6 @@ def _edit(
         act("")
 
     with st.container(key=f"qform_{rk}"):
-        if not alone and (own := next((p.text for p in q.parts(r) if p.cause == q.OWN), "")):
-            st.markdown(f'<div class="gaia-meta">Gaia also asks: {e(own)}</div>', unsafe_allow_html=True)
         new = {
             "business_name": st.text_input(
                 "What is this column called?",

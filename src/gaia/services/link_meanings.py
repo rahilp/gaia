@@ -14,8 +14,10 @@ from dataclasses import dataclass
 
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import questions
-from gaia.domain.enums import ActorType, SemanticType, Status
-from gaia.domain.unfamiliar import CHECK, shares_a_word
+from gaia.domain.assets import ColumnProfile
+from gaia.domain.enums import ActorType, Role, SemanticType, Status
+from gaia.domain.review import route_proposal
+from gaia.domain.unfamiliar import CHECK, shares_a_word, unclear_name, words
 from gaia.services import items
 
 BY = "rule:link"
@@ -138,6 +140,76 @@ def follow_links(store: StateStore, asset_ids: list[str] | None = None) -> int:
         }
         done += _write(store, row, new, "propose:link")
     return done + _check_keys(store, wanted)
+
+
+def _singular(text: str) -> str:
+    return " ".join(
+        w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words(text)
+    )
+
+
+def _profile(store: StateStore, asset: str, col: str) -> ColumnProfile | None:
+    rows = store.select("gaia_profiles", {"asset_id": asset, "column_name": col})
+    last = max(rows, key=lambda r: str(r.get("profiled_at") or ""), default=None)
+    return ColumnProfile.model_validate(items.loads(last["profile_json"], {})) if last else None
+
+
+def settle_questions(
+    store: StateStore, asset_ids: list[str] | None = None, thresholds: dict[str, float] | None = None
+) -> int:
+    """Take back the questions Gaia can answer itself by now: what a column refers to once the values lead to one
+    table, and what a name means that Gaia has learned to read. The draft still waits for a person. Returns how
+    many drafts changed."""
+    from gaia.services.second_opinion import untouched
+
+    found = targets(store)
+    wanted = {a.lower() for a in asset_ids} if asset_ids else None
+    done = 0
+    for row in store.select("gaia_column_meanings", {"is_current": True, "status": list(WAITING)}):
+        asset, col = str(row["asset_id"]), str(row["column_name"])
+        if (wanted is not None and asset.lower() not in wanted) or not untouched(row):
+            continue
+        if not str(row.get("proposed_by") or "").startswith("ai:"):
+            continue
+        asks = {p.cause: p.text for p in questions.parts(row)}
+        lines = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+        question = row.get("question_for_owner")
+        if questions.UNCLEAR in asks and not unclear_name(col):
+            question = questions.without({**row, "question_for_owner": question}, questions.UNCLEAR)
+            lines = [x for x in lines if x != questions.UNCLEAR_NOTE]
+        to = found.get((asset.lower(), col.lower()), [])
+        if len(to) == 1 and questions.asks_what_it_links_to(asks.get(questions.OWN, "")):
+            t = to[0]
+            # "Load ID" is about the table loads: one of them, or all of them
+            said = {**row, "business_name": _singular(str(row.get("business_name") or ""))}
+            if not contradicts(said, [_singular(n) for n in _name(store, t.asset)]):
+                now = {**row, "question_for_owner": question, "evidence_json": items.dumps(lines)}
+                question = questions.without(now, questions.OWN)
+                lines.insert(0, _share(t, col, f"{'.'.join(t.asset.split('.')[-2:])}.{t.column}"))
+        elif (
+            questions.HIDDEN not in asks
+            and questions.asks_what_values_mean(asks.get(questions.OWN, ""))
+            and questions.values_say(_profile(store, asset, col))
+        ):
+            now = {**row, "question_for_owner": question, "evidence_json": items.dumps(lines)}
+            question = questions.without(now, questions.OWN)
+            lines.append(questions.VALUES_SAY)
+        if question == row.get("question_for_owner"):
+            continue
+        others = [
+            float(a.get("confidence") or 0) for a in items.loads(row.get("alternatives_json"), []) or []
+        ]
+        to_whom = route_proposal(float(row.get("confidence") or 0), others, question, **(thresholds or {}))
+        new = {
+            **row,
+            "question_for_owner": question,
+            "evidence_json": items.dumps(lines),
+            "status": to_whom.status.value,
+            "assigned_role": to_whom.assigned_role.value,
+            "assigned_to": row.get("assigned_to") if to_whom.assigned_role == Role.OWNER else None,
+        }
+        done += _write(store, row, new, "propose:settled")
+    return done
 
 
 def _check_keys(store: StateStore, wanted: set[str] | None) -> int:

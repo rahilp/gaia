@@ -16,6 +16,11 @@ STOP = {
     "table", "tables", "data", "make", "sure", "build", "clean", "every", "each", "is", "are", "be", "it",
     "new", "into", "that", "this", "these", "those", "what", "why", "how", "when", "do", "does", "has", "have",
 }  # fmt: skip
+# How often, not what: "each month" isn't about the tables that have a column called Month (D-272)
+WHEN = {
+    "hour", "hourly", "day", "daily", "night", "nightly", "week", "weekly", "month", "monthly", "quarter",
+    "quarterly", "year", "yearly", "today", "yesterday", "date", "time",
+}  # fmt: skip
 
 
 DOTTED = re.compile(r"^[A-Za-z_]\w+\.[A-Za-z_]\w+(\.[A-Za-z_]\w+)?$")
@@ -114,6 +119,6 @@ def candidates_in_text(text: str, cat: Catalog) -> list[str]:
         two = f"{w} {words[i + 1]}" if i + 1 < len(words) else ""
         if two and norm(two) in known:
             out.append(two)
-        elif norm(w) in known:
+        elif w not in WHEN and norm(w) in known:
             out.append(w)
     return list(dict.fromkeys(out))

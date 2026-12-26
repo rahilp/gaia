@@ -278,11 +278,13 @@ def goal_page(m: AppModel) -> bool:
         _actions(m, goal, head)
     left, right = st.columns([3, 2], gap="medium")
     with right:
-        _reading(goal)
+        _reading(cat, goal)
     with left:
         if plan is None:
             st.info(goal.clarification or "Pick the kind of goal on the right.")
         else:
+            if goal.guess:
+                st.info(_md_escape(goal.guess) + " If that is wrong, change it on the right.")
             _plan_card(m, plan)
     return True
 
@@ -294,7 +296,23 @@ def _progress(plan: Plan) -> str:
     return f"{plan.done} of {plan.counted} steps done{skip}."
 
 
-def _reading(goal: Goal) -> None:
+MAX_CHOICES = 500
+
+
+def _could_cover(cat: Catalog, goal: Goal) -> list[ObjRef]:
+    """What a person can add to the goal: what it covers now, then what is nearest to that."""
+    mine = [t for o in goal.objects for t in cat.tables_of(o)]
+    schemas, catalogs = {t.rsplit(".", 1)[0] for t in mine}, {t.split(".")[0] for t in mine}
+
+    def far(o: ObjRef) -> int:
+        at = o.group if o.kind == "table" else o.id
+        return 0 if at in schemas else 1 if at.split(".")[0] in catalogs else 2
+
+    rest = [o for o in cat.objects if o.in_scope and o not in goal.objects]
+    return [*goal.objects, *sorted(rest, key=far)[:MAX_CHOICES]]
+
+
+def _reading(cat: Catalog, goal: Goal) -> None:
     """How Gaia read the goal. A change here changes the plan at once."""
     note = st.session_state.pop("_intent_note", None)
     gone = st.session_state.pop("_intent_gone", [])
@@ -313,28 +331,31 @@ def _reading(goal: Goal) -> None:
         )
         if pick is not None and pick != goal.goal_type:
             goal.goal_type = pick
-            goal.clarification = None
+            goal.clarification, goal.guess = None, ""
             st.rerun()
         kept = st.multiselect(
             "What it covers",
-            goal.objects,
+            _could_cover(cat, goal),
             default=goal.objects,
             format_func=_obj_label,
             key=f"intent_objs_{gid}_{len(goal.objects)}_{hash(tuple(o.ref for o in goal.objects))}",
         )
         if [o.ref for o in kept] != [o.ref for o in goal.objects]:
-            goal.objects = list(kept)
+            goal.objects, goal.guess = list(kept), ""
             st.rerun()
         for name, options in list(goal.ambiguous.items()):
+            now = next((i for i, o in enumerate(options) if o in goal.objects), None)  # Gaia's best guess
             choice = st.radio(
                 f"Which “{name}”?",
                 options,
-                index=None,
+                index=now,
                 format_func=_obj_label,
                 horizontal=True,
                 key=f"intent_amb_{name}",
             )
-            if choice is not None:
+            if choice is not None and choice not in goal.objects:
+                goal.objects = [o for o in goal.objects if o not in options]
+                goal.guess = ""
                 (goal.objects if choice.in_scope else goal.out_of_scope).append(choice)
                 del goal.ambiguous[name]
                 st.rerun()

@@ -277,7 +277,9 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
         for i, r in enumerate(plan.rules)
     }
     pairs_of = Counter(int(p["rule"]) for p in joined)
-    facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())} if pairs_of else {}
+    # A rule a person is asked about gets a recommendation, which rests on what its values look like (D-272).
+    asked = any(r.outcome == "ask" and all(x.how == "exact" for x in r.parts) for r in plan.rules)
+    facts = {(int(r["f"]), int(r["src"])): r for r in g.engine.sql(m.facts())} if pairs_of or asked else {}
     warnings: list[str] = []
     tell = {
         i for i, r in enumerate(plan.rules) if r.outcome == "same" and pairs_of[i] and telling(plan, r, facts)
@@ -304,6 +306,11 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
     rules = []
     for i, r in enumerate(plan.rules):
         row = {"rule": r.label(), "outcome": r.outcome}
+        if r.outcome == "ask" and asked:
+            own = {names.index(p.field) for p in r.parts}
+            row["counted"] = any(
+                running(x) and float(x["lettered"] or 0) < 0.1 for (j, _), x in facts.items() if j in own
+            )
         if r.outcome == "same":
             f = found.get(i, {})
             comparable, ok = agree[i]

@@ -81,7 +81,11 @@ def test_home_says_what_is_assigned_and_counts_it_once(core) -> None:
     n = before + 2
     assert (todo[0]["title"], todo[0]["button"]) == (f"Review {n} column meanings", "Review")
     assert todo[0]["detail"] == "Assigned to you." and todo[0]["ctx"]["mine"]
-    assert any(t["title"].startswith(f"Review {total - n:,} ") for t in todo[1:])
+    rest = next(t for t in todo[1:] if t["title"].startswith(f"Review {total - n:,} "))
+    menu = AppModel(core, ENGINEER).waiting_counts()[
+        "Column meanings"
+    ]  # D-272: the two numbers are said to agree
+    assert rest["detail"].endswith(f"With the {n:,} listed above, that makes the {menu:,} in the menu.")
 
     in_group = Actor(name="sam@crunchyfit.example", groups=[ENGINEER.name])
     assert lines(ENGINEER.name, in_group)[0]["detail"] == f"Assigned to {ENGINEER.name}, a group you're in."

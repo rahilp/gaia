@@ -82,3 +82,37 @@ def test_markup_in_a_goal_is_shown_as_text(gaia_local, tmp_path, monkeypatch, cf
         assert "<img src=x" not in _text(at)
     finally:
         screens._gaia.clear()
+
+
+@pytest.mark.spark
+def test_a_goal_gaia_is_not_sure_about_still_gets_a_plan(gaia_local, tmp_path, monkeypatch, cfg) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.factory import build_local
+    from gaia.ui import screens
+
+    state = tmp_path / "state.db"
+    data = gaia_local.engine.data_dir
+    g = build_local(cfg, data, state)
+    job_setup(g, "core")
+    job_discover(g)
+    monkeypatch.setenv("GAIA_CONFIG", str(ROOT / "demo" / "gaia.local.yaml"))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(data))
+    monkeypatch.setenv("GAIA_STATE", str(state))
+    monkeypatch.setenv("GAIA_MENTION_INPUT", "off")  # drive the plain fallback box
+    screens._gaia.clear()
+    try:
+        at = AppTest.from_function(_home, default_timeout=180).run()
+        # D-272: it used to ask what kind of goal this is, with no plan
+        at.text_input(key="intent_text").input("Which members give the most each month")
+        next(b for b in at.button if b.label == "Plan it").click().run()
+        assert not at.exception, at.exception
+        assert "The plan" in _text(at) and "Gaia’s best guess is" in " ".join(i.value for i in at.info)
+        kind = next(x for x in at.selectbox if x.label == "Kind of goal")
+        assert kind.value is not None and len(next(x for x in at.multiselect).options) > 1
+        assert not [r for r in at.radio if "month" in r.label]
+        kind.select("quality" if kind.value != "quality" else "describe").run()  # easy to change
+        assert not at.exception, at.exception
+        assert "The plan" in _text(at) and not [i for i in at.info if "best guess" in i.value]
+    finally:
+        screens._gaia.clear()

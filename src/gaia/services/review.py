@@ -41,7 +41,6 @@ NO_BULK = {
     "kpi_candidate",
     "business_rule",
     "ref_table",
-    "table_key",
     "gov_control",
     "dq_correction",
     "source_system",
@@ -120,6 +119,8 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and not asks_if_personal(item_type, row)
         and not (item_type == "dq_rule" and could_not_run(row))
         and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
+        # the review queue's own rows don't carry a key's columns; approving checks them again either way
+        and not (item_type == "table_key" and row.get("columns_json") and keys.approval_problem(row))
     )
 
 
@@ -1484,6 +1485,9 @@ class ReviewService:
         if item_type != "pipeline_expectation" and leftout.takes_out(item_type, row):
             # the Pipelines page shows the rows of every check it approves together (AppModel.bulk_approve)
             res.skipped[iid] = "it leaves rows out, so someone looks at them first"
+            return False
+        if item_type == "table_key" and (problem := keys.approval_problem(row)):
+            res.skipped[iid] = problem
             return False
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"

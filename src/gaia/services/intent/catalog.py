@@ -20,8 +20,6 @@ def norm(s: str) -> str:
 @dataclass
 class Catalog:
     objects: list[ObjRef] = field(default_factory=list)
-    # approved column business names per table, for the model and for matching plain words (D-094 #4)
-    business_names: dict[str, list[str]] = field(default_factory=dict)
     # every column's name for the model: the approved one, or else the column's own (names, never values)
     column_names: dict[str, list[str]] = field(default_factory=dict)
     domain_tables: dict[str, list[str]] = field(default_factory=dict)
@@ -151,7 +149,6 @@ def build_catalog(g: Any) -> Catalog:
             objs[i] = ObjRef(o.kind, o.id, o.label, o.group, (*o.aliases, *biz[o.id]), o.in_scope)
     return Catalog(
         objects=objs,
-        business_names={k: sorted(set(v)) for k, v in biz.items()},
         column_names={k: sorted(set(v)) for k, v in named.items()},
         domain_tables=dict(domain_tables),
         project_assets=project_assets,
