@@ -6022,8 +6022,7 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
     with st.container(key="notestrip_grants", horizontal=True, vertical_alignment="center"):
         st.markdown(
             f"**Gaia can't read {', '.join(waiting)} yet.** Someone who manages it in Databricks runs the script below. "
-            "Then press Try again. If Gaia still has to look, that starts the job Find and describe tables, which also "
-            "drafts what the tables it can now read mean.",
+            "Then press Try again.",
             width="stretch",
         )
         if st.button("Try again", key="scope_try"):

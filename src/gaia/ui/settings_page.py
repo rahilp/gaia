@@ -828,6 +828,7 @@ def _alerts(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 
 # Tables -----------------------------------------------------------------------------------------------------
 def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
+    busy = False
     if s["waiting_grants"] and (job := job_status.state(m, "gaia-core-discover")).busy:
         strip(
             "scope_looking",
@@ -837,7 +838,13 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "notestrip",
         )
         job_status.watch(m, {"gaia-core-discover": None})
+        busy = True
     ui._scope_waiting(m, s["waiting_grants"])
+    if s["waiting_grants"] and not busy:
+        meta(
+            "When Gaia has to look at the tables again, Try again starts the job <b>Find and describe tables</b>. It "
+            "also drafts what the tables it can now read mean. This page then says that it runs, and when it's done."
+        )
     if st.session_state.pop("_scope_from_goal", False):
         strip("scope_goal", "Your goal's tables are ticked below. Nothing is saved yet.", "notestrip")
     inc, exc = ui._scope_picker(m, d.cfg, None)

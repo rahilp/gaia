@@ -7249,8 +7249,7 @@ class AppModel:
             return []
         known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
         cats = {k.split(".")[0] for k in known}
-        scope = self.g.cfg.scope
-        return [w for w in waiting if w not in known and w not in cats and _still_chosen(w, scope)]
+        return [w for w in waiting if w not in known and w not in cats]
 
     def check_scope_grants(self) -> list[str]:
         """A waiting schema passes once Gaia's jobs have discovered a table in it. Returns what still waits."""
@@ -9072,21 +9071,6 @@ class AppModel:
             source="app",
             keep=self._keep_an_admin,
         )
-
-
-def _still_chosen(place: str, scope: Any) -> bool:
-    """Whether the chosen tables still take in something of a catalog or schema: it may have been unticked since."""
-    want = [*place.lower().split("."), "*"][:2]
-
-    def covers(pattern: str, *, whole: bool = False) -> bool:
-        cat, sch, *rest = [*pattern.strip().lower().split("."), "*", "*"][:3]
-        if whole and rest != ["*"]:
-            return False
-        return fnmatch.fnmatch(want[0], cat) and (
-            fnmatch.fnmatch(want[1], sch) or (want[1] == "*" and not whole)
-        )
-
-    return any(covers(p) for p in scope.include) and not any(covers(p, whole=True) for p in scope.exclude)
 
 
 def _same_name(a: Any, b: Any) -> bool:

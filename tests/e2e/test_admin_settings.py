@@ -818,14 +818,17 @@ def test_gaias_own_address_is_filled_in_and_saved_with_one_press(app_env, monkey
     assert "“not an email” is not an email address." in _see(at)
 
 
-def test_a_schema_that_was_unticked_no_longer_asks_for_access(g, admin) -> None:
-    svc.set_waiting(g.store, ["gaia_demo.raw", "elsewhere"], "a")
-    assert admin.settings()["waiting_grants"] == []
-    keep = list(g.cfg.scope.include)
-    admin.save_settings("scope", {"include": [*keep, "gaia_demo.raw.x", "elsewhere.*"], "exclude": []}, "t")
-    assert admin.settings()["waiting_grants"] == ["elsewhere", "gaia_demo.raw"]
-    admin.save_settings("scope", {"include": [*keep, "elsewhere.*"], "exclude": ["elsewhere.*.*"]}, "t")
-    assert admin.settings()["waiting_grants"] == []
+def test_try_again_says_which_job_looks_and_that_it_runs(app_env, monkeypatch) -> None:
+    svc.set_waiting(app_env.store, ["gaia_demo.locked"], "a")
+    monkeypatch.setattr(AppModel, "closed_schemas", lambda self: [])
+    monkeypatch.setattr(AppModel, "_still_waiting", lambda self: ["gaia_demo.locked"])
+    calls = _spy(monkeypatch, "trigger_job")
+    at = _settings_app(app_env)
+    assert "Try again starts the job <b>Find and describe tables</b>" in _see(at)
+    at.button(key="scope_try").click().run()
+    assert not at.exception, at.exception
+    assert [c[0] for c in calls] == ["gaia-core-discover"]
+    assert "looks again by itself when it's done" in _see(at)
 
 
 def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
