@@ -551,3 +551,21 @@ When the table for a KPI can't answer a person's words, Gaia tries the other fit
 
 ### D-326 Gaia checks its own drafts before it recommends them (2026-12-26)
 Gaia checks its own drafts in code before recommending them. One share decides whether the rule or the rows are wrong. Words must match the SQL, and rules that disagree name each other with one recommended. A limit needs a reason other than today's rows: its meaning, a comment, a business rule or a key. A KPI says which rows it counts.
+
+### D-327 A rule from words is tried and read twice before approval (2026-12-26)
+A business rule's formula is tried read-only on the tables before anyone can approve it. An error goes back to the AI once, then approval waits. Columns of several tables need an approved link. A second AI call compares words, formula and masked rows of both sides; its doubt becomes one question with a recommended answer and lowers the confidence. Drafted meanings and descriptions are checked against the profile and known key, and hold no load dates or Gaia work state.
+
+### D-328 Corrections have their own short job (2026-12-26)
+Corrections have their own short job, and publishing does them first, because a taken-back correction must not stay in use behind a long run. Until the copy is rewritten, the page names what it still holds and who reads it. A try belongs to a table version and is repeated after a load. A swap needs typical differences, not only possible ones. A mapping shows the changed rows before the choice, and its new code still needs approval.
+
+### D-329 A release names the edits it replaces, and hidden values are never compared (2026-12-26)
+A release refuses to replace a production edit its window didn't name. A comparison that depends on a column masked for Gaia, or on a table with a row filter, isn't made, and Gaia says so. An approved rebuild unlocks a protected table for that run only.
+
+### D-330 Rows of a built table follow what it was made from (2026-12-26)
+Rows of a table Gaia builds are shown only to someone with a value role on every table each of its mappings reads, or on the table it fills. A column stays masked if any approved version ever read a personal one, even after a correction.
+
+### D-331 Filters that ask for nothing there (2026-12-26)
+A filter that asks only for nothing there ('only receipts without a return') keeps main rows without a match, although it says 'only'. A table drafted to add a value up gets the row filters that count in the first project, as drafts.
+
+### D-332 Opposite rules with rows in between (2026-12-26)
+Two opposite rules with rows in between get a note, never a reject. Gaia says nothing about a formula it can't read fully.
