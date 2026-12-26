@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 from typing import Literal, overload
 
 import streamlit as st
@@ -40,3 +42,21 @@ def button_row(key: str, *, right: bool = False) -> DeltaGenerator | tuple[Delta
         for s in ("l", "r")
     )
     return left, end
+
+
+def run_script(key: str, body: str) -> None:
+    """Run a script in the browser. Its element is hidden, or it would leave a gap in the page."""
+    with st.container(key=f"script_{key}"):
+        st.html(f"<script>{body}</script>", unsafe_allow_javascript=True)
+
+
+def bring_into_view(key: str, *, phone_only: bool = False) -> None:
+    """Scroll to the container ``key`` when the click that changed it left it out of sight."""
+    # the time makes each one new to the browser, which runs a script once
+    run_script(
+        f"view_{key}",
+        f"/* {time.time()} */ if ({json.dumps(not phone_only)} || window.innerWidth <= 768) setTimeout(() => {{"
+        f"const el = document.querySelector({json.dumps('.st-key-' + key)}); if (!el) return;"
+        "const at = el.getBoundingClientRect(); if (at.top >= 60 && at.bottom <= window.innerHeight) return;"
+        "el.scrollIntoView({block: 'start', behavior: 'smooth'}); }, 250);",
+    )

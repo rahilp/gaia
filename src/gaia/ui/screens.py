@@ -39,7 +39,18 @@ from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
 from gaia.services.semantics.brief import without_ids
-from gaia.ui import asks, brand, desk, evidence_words, first_reads, leaving, need, redraw, shell
+from gaia.ui import (
+    asks,
+    brand,
+    check_words,
+    desk,
+    evidence_words,
+    first_reads,
+    leaving,
+    need,
+    redraw,
+    shell,
+)
 from gaia.ui.layout import button_row
 from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
 from gaia.ui.session import (
@@ -391,6 +402,7 @@ BUSY = {
     "define_kpi": "Checking the calculation on the table…",
     "cancel_job": "Cancelling…",
     "approve": "Approving…",
+    "approve_checks": "Gaia is trying the checks on today’s rows, then approving them. This can take a minute or two…",
     "approve_confident": "Approving the confident items…",
     "bulk_approve": "Approving the confident items…",
     "reject": "Rejecting…",
@@ -3845,7 +3857,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
     elif t == "pipeline_expectation":
         title = e(str(r.get("description") or r.get("expectation_name") or ""))
         sub = [_raw(r.get("expectation_name")), e(str(r.get("dataset") or ""))]
-        body = f"<code>{e(str(r.get('expectation_sql') or ''))}</code>"
+        body = e(check_words.said(str(r.get("expectation_sql") or "")))
         meta.append(
             f"When a row fails: {e(PIPE_ACTION.get(str(r.get('action')), str(r.get('action') or '')))}"
         )

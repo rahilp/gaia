@@ -22,7 +22,7 @@ from gaia.ui import job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
-from gaia.ui.layout import button_row
+from gaia.ui.layout import bring_into_view, button_row
 from gaia.ui.model import AppModel
 from gaia.ui.steps import lines, meta, text, title
 
@@ -1898,6 +1898,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         tools = panel_head("areas", f"{n} area{'' if n == 1 else 's'}" if n else "No areas yet")
         if tools.button("Add an area", key="own_add"):
             ss["own_open"] = n
+            ss["own_show"] = True
             ss.pop("own_start", None)
         if areas:
             with st.container(key="thead_areas"):
@@ -1923,6 +1924,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     col.markdown(x, unsafe_allow_html=True)
                 if c[4].button("Edit", key=f"own_edit_{i}"):
                     ss["own_open"] = i
+                    ss["own_show"] = True
         if not areas:
             with st.container(key="prow_areas_none"):
                 st.markdown(
@@ -1930,6 +1932,8 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 )
     if (shown := ss.get("own_open")) is not None:
         _area_form(m, areas, min(int(shown), n))
+        if ss.pop("own_show", False):  # it opens under the list, often out of sight
+            bring_into_view("panel_set_area")
     if out := o["uncovered"]:
         schemas = sorted({x.rsplit(".", 1)[0] for x in out})
         where = ", ".join(mono(x.split(".")[-1]) for x in schemas[:4]) + (
@@ -1946,6 +1950,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 name = x.rsplit(".", 1)[-1].replace("_", " ").capitalize()
                 if st.button(f"Add {name}", key=f"own_start_{x}", help=f"Starts an area with {x}.*"):
                     ss["own_open"] = n
+                    ss["own_show"] = True
                     ss["own_start"] = {"name": name, "tables": [f"{x}.*"], "stewards": [m.actor.name]}
                     st.rerun()
         with st.expander("Show them" if len(out) > 1 else "Show it"):

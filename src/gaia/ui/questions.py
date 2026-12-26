@@ -21,6 +21,7 @@ from gaia.domain.unfamiliar import CHECK, shares_a_word
 from gaia.services.link_meanings import FIRST_GUESS, shown_by
 from gaia.ui import asks, need
 from gaia.ui import screens as ui
+from gaia.ui.layout import bring_into_view
 from gaia.ui.model import AppModel
 
 
@@ -583,6 +584,7 @@ def _reject(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any) -> None
 def _said(key: str, text: str, decided: list[tuple[str, int]], undo: bool) -> None:
     """Say what the answer did on the next draw; approvals can be undone from the same strip (D-177)."""
     ui._remember(key, text, [("column_meaning", i, v) for i, v in decided] if undo else [])
+    st.session_state[f"{key}_told"] = True
     ui._run().clear()
     st.rerun()
 
@@ -751,6 +753,10 @@ def panel(
     if not total:
         return rows
     one_by_one = bool(st.session_state.get(f"{key}_qlist"))
+    if st.session_state.pop(
+        f"{key}_told", False
+    ):  # on a phone what the answer did is said above, out of sight
+        bring_into_view(f"okstrip_{key}", phone_only=True)
     with st.container(key=f"panel_rows_asked_{key}"):
         with st.container(
             key=f"panelhead_asked_{key}",

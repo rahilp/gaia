@@ -963,7 +963,8 @@ def _failing(m: AppModel, rows: list[dict[str, Any]], checked: bool, problems: b
                 key=f"prow_job_fail_{r['rule_id']}", horizontal=True, vertical_alignment="center"
             ):
                 st.markdown(
-                    f'<div class="failrow"><span>{e(what)}</span>{mono(ui._short(r["asset_id"]))}<span>{how}</span></div>',
+                    f'<div class="failrow"><span>{e(what)}</span>{mono(ui._short(r["asset_id"]))}'
+                    f"<span{' class=counted' if counted else ''}>{how}</span></div>",
                     unsafe_allow_html=True,
                     width="stretch",
                 )
