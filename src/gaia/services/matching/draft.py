@@ -67,6 +67,7 @@ COLUMNS_FULL = 60
 COMPARED = 30  # columns of a table whose values are compared with the other tables'
 MAX_TABLES = 12  # in one set of rules
 LINED_UP = 0.95
+MAY_LIST = " may list them too."
 LINED_UP_SAYS = "These tables already use the same IDs, so there is nothing to match."
 SETTLED = 1.5  # values a thing has in a field on average; with more, the field is about what happened to it
 TRIES = 3  # runs that ask again by themselves about what went wrong; after that a person has to
@@ -602,9 +603,19 @@ def give_way(g: Gaia, row: Row, thing: Row) -> bool:
     ):
         return False
     tables = items.loads(thing["tables_json"], [])
-    mentions = frozenset(str(t["table"]).lower() for t in tables if not t.get("list", True))
     plan, t = sets.plan_of(row), Tables(g, SchemaCache(g))
     entries = {str(x["table"]): x for x in tables}
+    known = {a.lower() for a in entries}
+    # the draft may still hold a table that the last look no longer says lists them, such as the trips of a truck
+    events = {
+        s.asset.lower()
+        for s in plan.sources
+        if s.asset.lower() not in known
+        and len(s.key) == 1
+        and (ratio := t.ratio(s.asset, s.key[0])) is not None
+        and ratio < 0.9
+    }
+    mentions = frozenset(events | {str(x["table"]).lower() for x in tables if not x.get("list", True)})
     sources = []
     for s in plan.sources:  # a draft from before Gaia told a list from the rows about its things
         same = {c for f in plan.fields if f.kind == "id" for c in f.columns.get(s.asset, [])}
@@ -896,7 +907,11 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
     """Find the things and draft rules for the new ones. Asked again only when tables or columns changed, or
     when someone asks for it (``force``)."""
     schemas = SchemaCache(g)
-    aids = [a for a in tables_in_scope(g) if schemas.columns(a)]
+    from gaia.services.made_tables import made_tables
+
+    # a table Gaia built from these records would match them with their own result
+    made = made_tables(g).built
+    aids = [a for a in tables_in_scope(g) if a.lower() not in made and schemas.columns(a)]
     rows = g.store.select(sets.THINGS)
     before = [r for r in rows if r["name"]]
     marks = [r for r in rows if not r["name"]]  # what the last look says about no thing in particular
@@ -949,11 +964,16 @@ def discover(g: Gaia, gateway: Gateway, stats: MatchStats, *, force: bool = Fals
         was = {x["table"].lower() for x in items.loads(old["tables_json"], [])} if old else set()
         new = {x["table"].lower() for x in t["tables"]} - was
         if old and old.get("set_id"):
-            if new:
+            lists = {x["table"].lower() for x in t["tables"] if x.get("list", True)}
+            told = str(old["reason"] or "").partition(MAY_LIST)
+            more = sorted((new | (set(told[0].split(", ")) if told[1] else set())) & lists)
+            if more:
                 row["reason"] = (
-                    f"{', '.join(sorted(new))} may list them too. To include {'it' if len(new) == 1 else 'them'}, "
-                    f"change the rules and add the table{'' if len(new) == 1 else 's'}."
+                    f"{', '.join(more)}{MAY_LIST} To include {'it' if len(more) == 1 else 'them'}, "
+                    f"change the rules and add the table{'' if len(more) == 1 else 's'}."
                 )
+            elif told[1]:  # what it named isn't one of them any more
+                row["reason"] = ""
         elif not old or new or force or old["outcome"] in (LATER, FAILED):
             row["outcome"], row["reason"] = LATER, ""
             fresh.append(row)
@@ -1147,8 +1167,31 @@ def to_combine(g: Gaia, row: Row, plan: MatchPlan) -> list[str]:
     t, tables = Tables(g, SchemaCache(g)), thing_of(kept)["tables"]
     lists = [x["table"] for x in tables if is_list(t, x)]
     only_refer = {x["table"] for x in tables} - set(lists)
-    out = list(dict.fromkeys([*(a for a in used if a not in only_refer), *lists]))
+    # another list of the same kind of thing whose records nobody matched has no place in it
+    with_ids = [
+        x["table"] for x in tables
+        if x["table"] in lists and x["table"] not in used and _uses_ids_of(g, plan, x["table"], x.get("by") or [])
+    ]  # fmt: skip
+    out = [*(a for a in used if a not in only_refer), *with_ids]
     return out if len(out) > 1 else used
+
+
+def _uses_ids_of(g: Gaia, plan: MatchPlan, asset: str, by: list[str]) -> bool:
+    """Whether a table has the IDs of one of the matched tables, so that it was left out of the match for that."""
+    if not by:
+        return False
+    for s in plan.sources:
+        two = MatchPlan(
+            sources=[s, MatchSource(asset=asset, key=by[:4])],
+            fields=[MatchField(name="id", kind="id", columns={s.asset: s.key, asset: by[:4]})],
+            rules=[MatchRule(parts=[RulePart(field="id")], outcome="same")],
+        )
+        try:
+            if len(drop_lined_up(g, two)[0].sources) == 1:
+                return True
+        except Exception as e:  # a table that can't be read says nothing about its IDs
+            log.info("no look at the IDs of %s: %s", asset, scrub_error(e, 200))
+    return False
 
 
 def start_by_hand(g: Gaia, review: ReviewService, actor: Actor, thing_id: str) -> str:

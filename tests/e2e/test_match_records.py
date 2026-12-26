@@ -834,7 +834,80 @@ def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):
     more = plan.model_copy(
         update={"sources": [*plan.sources, plan.sources[0].model_copy(update={"asset": READINGS})]}
     )
-    assert to_combine(g, row, more) == [WERK, ERP, SITES]
+    assert to_combine(g, row, more) == [WERK, ERP]  # nobody matched the sites, and they share no ID
+
+
+def test_a_list_left_out_for_its_ids_is_combined_too(g):
+    """Two lists with the same IDs need no matching, but the one table has both."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching.draft import to_combine
+
+    plan = MatchPlan(
+        sources=[MatchSource(asset=SITES, key=["site"]), MatchSource(asset=WERK, key=["teilenr"])],
+        fields=[MatchField(name="Name", kind="name", columns={SITES: ["label"], WERK: ["bezeichnung"]})],
+        rules=[MatchRule(parts=[RulePart(field="Name")], outcome="same")],
+    )
+    told = [
+        {"table": t, "system": "x", "by": [by], "list": True}
+        for t, by in ((SITES, "site"), (WERK, "teilenr"), (LAGER, "ort"), (ERP, "Item No."))
+    ]
+    thing = {
+        "thing_id": "t-places", "name": "places", "description": "", "outcome": "drafted", "reason": "",
+        "tables_json": json.dumps(told), "set_id": "s-places", "inputs_hash": "x", "added_by": None, "tries": 0,
+        "updated_at": items.now(),
+    }  # fmt: skip
+    g.store.insert(sets.THINGS, [thing])
+    assert to_combine(g, {"thing_id": "t-places"}, plan) == [SITES, WERK, LAGER]
+
+
+def test_a_draft_with_tables_that_no_longer_list_them_goes_away(g):
+    """Trucks, and the trips they made: the last look said trips lists no trucks, so the old draft kept waiting."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft
+
+    both = (TRAILERS, TRIPS)
+    plan = MatchPlan(
+        sources=[MatchSource(asset=a, key=["trailer_id"]) for a in both],
+        fields=[MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both})],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="ask")],
+    )
+    thing = {
+        "thing_id": "t-tr", "name": "trailers", "description": "", "outcome": draft.DRAFTED, "reason": "",
+        "tables_json": json.dumps([{"table": TRAILERS, "system": "", "by": ["trailer_id"], "list": True}]),
+        "set_id": "s-tr", "inputs_hash": "x", "added_by": None, "tries": 0, "updated_at": items.now(),
+    }  # fmt: skip
+    g.store.insert(sets.THINGS, [thing])
+    row = {
+        "set_id": "s-tr", "thing_id": "t-tr", "asset_id": TRAILERS, "name": "trailers", "description": "",
+        "plan_json": plan.model_dump_json(), "target_object": "gaia_demo.curated.trailers", "status": "needs_owner",
+        "confidence": 0.5, "proposed_by": "ai:fake:match_plan", "proposed_at": items.now(),
+    }  # fmt: skip
+    row = items.add_version(g.store, sets.ITEM, None, row, actor="ai:x", actor_type="ai", action="propose:ai")
+    assert draft.give_way(g, row, thing)
+    assert items.get_current(g.store, sets.ITEM, "s-tr")["status"] == "retired"
+
+
+def test_a_table_gaia_built_is_not_offered_to_be_matched(g, monkeypatch):
+    """A table built from these customers would match them with their own result."""
+    from types import SimpleNamespace
+
+    from gaia.services import made_tables
+    from gaia.services.matching import draft
+
+    job_match(g)
+    (thing,) = [t for t in g.store.select(sets.THINGS) if t["set_id"]]
+    old = f"{SITES}{draft.MAY_LIST} To include it, change the rules and add the table."
+    g.store.update(sets.THINGS, {"reason": old}, {"thing_id": thing["thing_id"]})
+    asked: list[list[str]] = []
+    real = draft.find_things
+    monkeypatch.setattr(
+        draft, "find_things", lambda g, gw, aids, s: (asked.append(aids), real(g, gw, aids, s))[1]
+    )
+    monkeypatch.setattr(made_tables, "made_tables", lambda g: SimpleNamespace(built={SITES.lower(): SITES}))
+    job_match(g, force=True)
+    assert asked and SITES not in asked[0] and WERK in asked[0]
+    now = next(t for t in g.store.select(sets.THINGS) if t["thing_id"] == thing["thing_id"])
+    assert now["reason"] == ""  # what the news named isn't one of them any more
 
 
 def test_one_table_is_built_on_the_match_id(g):
