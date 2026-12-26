@@ -1040,7 +1040,7 @@ class ReviewService:
             draft = before
         if item_type == "table_key":  # what the publisher needs to take off again what it put there
             draft = {**draft, **{k: row.get(k) for k in ("constraint_name", "not_null_set_json")}}
-        back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        back = self._waited_as(item_type, item_id, row, draft)
         return items.add_version(
             self.store,
             item_type,
@@ -1059,6 +1059,18 @@ class ReviewService:
             actor_type=ActorType.USER,
             action="undo",
         )
+
+    def _waited_as(self, item_type: str, item_id: str, row: Row, draft: Row) -> Status:
+        """How a decided draft waited: a question that Gaia couldn't settle comes back as that question."""
+        waiting = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        if draft["status"] in waiting:  # approved with edits, so the draft is a version of its own
+            return Status(draft["status"])
+        log = self.store.select("gaia_audit_log", {"entity_type": item_type, "entity_id": item_id})
+        for r in sorted(log, key=lambda r: str(r.get("event_at")), reverse=True):
+            before = items.loads(r.get("before_json"), {}) or {}
+            if str(before.get("version")) == str(draft["version"]) and before.get("status") in waiting:
+                return Status(before["status"])
+        return Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
 
     def reject(
         self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None

@@ -670,6 +670,69 @@ def test_new_people_reach_the_waiting_masks_and_a_no_stays_a_no(g) -> None:
     assert _row(g, "mask", "FST_NM")["status"] == "rejected"
 
 
+def test_waiting_masks_follow_step_one_the_moment_it_is_saved(g) -> None:
+    """No check has to run in between: what waits says and does what was chosen last, and is approved like that."""
+    job_scan(g)
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    own = admin.propose_control(
+        "mask", CUST, {"column": "LST_NM", "strategy": "redact", "groups": ["it"]}, "only these people"
+    )
+    admin.approve("gov_control", _row(g, "mask", "FST_NM")["control_id"])
+    there = json.loads(_row(g, "mask", "FST_NM")["params_json"])
+    ops, g.governance_ops = g.governance_ops, _OnlyWrites(g.governance_ops)  # the app can't read tables
+    new = {"clear_groups": ["hr"], "policy_schema": "gaia_demo.elsewhere", "mask_styles": {"email": "redact"}}
+    admin.save_settings("governance", new, "another team")
+    g.governance_ops = ops
+    row = _row(g, "mask", "C_EML")
+    p = json.loads(row["params_json"])
+    assert p["clear_groups"] == ["hr"] and p["function"].startswith("gaia_demo.elsewhere.")
+    assert p["strategy"] == "redact" and row["proposed_by"] == gov.SCANNER
+    sql = row["statements_json"]
+    assert "is_account_group_member('hr')" in sql and "elsewhere" in sql and "member-care" not in sql
+    assert "People in hr see real values" in admin._summary(row, [])
+    kept = json.loads(items.get_current(g.store, "gov_control", own["control_id"])["params_json"])
+    assert kept["clear_groups"] == ["it"] and kept["function"].startswith("gaia_demo.elsewhere.")
+    # a mask that is on a table isn't touched: Gaia proposes that change at its next check
+    assert json.loads(_row(g, "mask", "FST_NM")["params_json"]) == there
+    admin.approve("gov_control", row["control_id"])
+    assert _row(g, "mask", "C_EML")["status"] == "published"  # not back to review: the table is as it was
+    assert "elsewhere" in _live(g).masks["c_eml"].function
+
+
+def test_a_mask_that_says_something_old_is_never_approved(g) -> None:
+    """Settings that changed another way, such as with a new install file, count as well."""
+    job_scan(g)
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    g.cfg.governance.clear_groups = ["hr"]
+    with pytest.raises(ValueError, match="Look at it again"):
+        admin.approve("gov_control", cid)
+    assert "hr" in _row(g, "mask", "C_EML")["summary"] and "c_eml" not in _live(g).masks
+    admin.approve("gov_control", cid)
+    assert _row(g, "mask", "C_EML")["status"] == "published"
+
+
+def test_a_request_not_checked_yet_follows_step_one_too(g) -> None:
+    g.cfg.adapter = "databricks"
+    asked = AppModel(g, ENGINEER).propose_control(
+        "mask", CUST, {"column": "C_EML", "strategy": "redact"}, "x"
+    )
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    where = {"clear_groups": ["hr"], "policy_schema": "gaia_demo.policies"}
+    admin.save_settings("governance", where, "another team")
+    row = items.get_current(g.store, "gov_control", asked["control_id"])
+    assert json.loads(row["params_json"])["clear_groups"] == ["hr"] and gov.unchecked(row)
+    job_apply(g)
+    assert "is_account_group_member('hr')" in _row(g, "mask", "C_EML")["statements_json"]
+
+
+class _OnlyWrites:
+    """The platform as the app has it: it can word the SQL and nothing else."""
+
+    def __init__(self, ops) -> None:
+        self.statements = ops.statements
+
+
 def test_a_change_a_person_asked_for_has_no_percentage(g) -> None:
     from gaia.ui import screens
 

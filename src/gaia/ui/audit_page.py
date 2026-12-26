@@ -392,6 +392,8 @@ def said(r: Row) -> str:
         return f"Asked Gaia to draft {NOUNS_MANY.get(kind, 'drafts')}" + end
     if head in ("propose", "regenerate", "draft"):
         return f"Suggested {noun}" + end
+    if head == "follow_settings":  # a waiting mask or filter, after step 1 of Governance was saved
+        return f"Updated {noun} to the choices in Governance, step 1" + end
     if head == "approve" and tail:
         return f"Approved {noun} ({humanize(tail).lower()})" + end
     if head == "answer" and tail:  # answer:blank:no_value (D-217)

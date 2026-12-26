@@ -1562,13 +1562,15 @@ def _official(
             "source_asset": cand["source_asset"],
             "expression_sql": variant_sql(by[v]["expression"], list(by[v]["filters"])),
         }
-        unit = st.text_input(
-            "Unit",
-            m.kpi_unit(counted),
-            key=f"u_{cid}_{v}",
-            placeholder="minutes, USD, %, orders",
-            help="What the number is counted in.",
-        )
+        unit = None
+        if m.keeps_units():
+            unit = st.text_input(
+                "Unit",
+                m.kpi_unit(counted),
+                key=f"u_{cid}_{v}",
+                placeholder="minutes, USD, %, orders",
+                help="What the number is counted in.",
+            )
         if name.strip():
             choices.append(
                 KPIChoice(name=name.strip(), variant=v, definition=definition.strip() or None, unit=unit)
@@ -1746,7 +1748,7 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True)
     here = st.container() if say else None
     if w is not None and w.going:
         if here is not None:
-            with here:
+            with here, st.container(key=f"working_{key}"):
                 desk.show(m, work)
         return {
             k: v for (k, sql), v in kept.items() if (k, sql) in of
@@ -1881,7 +1883,7 @@ def _kpi_row(
 
 
 NEW_KPI_SEEN = (
-    "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked", "nkpi_copies", "nkpi_wrote",
+    "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked", "nkpi_copies", "nkpi_wrote",
     "nkpi_unit_was", "nkpi_unit_of",
 )  # fmt: skip
 NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims")
@@ -1889,12 +1891,10 @@ NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_unit", "nk
 
 def _by_hand(m: AppModel) -> None:
     """Leaving the page drops what is in its fields, so a copy brings it back until the KPI is added (D-229)."""
-    ss = st.session_state
-    for k, v in (ss.get("nkpi_kept") or {}).items():
-        if k not in ss:
-            ss[k] = v
+    if st.session_state.pop("nkpi_added", False):
+        ui._keep_no_more(*NEW_KPI)
+    ui._keep(*NEW_KPI)
     _new_kpi(m)
-    ss["nkpi_kept"] = {} if ss.pop("nkpi_added", False) else {k: ss[k] for k in NEW_KPI if ss.get(k)}
 
 
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
@@ -2018,9 +2018,14 @@ def _new_kpi(m: AppModel) -> None:
             said = m.kpi_unit({"source_asset": asset, "expression_sql": sql})
             ss["nkpi_unit"] = ss["nkpi_unit_was"] = said or ss.get("nkpi_unit") or ""
         ss["nkpi_unit_of"] = now
-    unit = st.text_input(
-        "Unit", key="nkpi_unit", placeholder="minutes, USD, %, orders", help="What the number is counted in."
-    )
+    unit = str(ss.get("nkpi_unit") or "")
+    if m.keeps_units():
+        unit = st.text_input(
+            "Unit",
+            key="nkpi_unit",
+            placeholder="minutes, USD, %, orders",
+            help="What the number is counted in.",
+        )
     if value is not None and of == sql:
         meta(f"Today this comes to <b>{e(_number(value, name, sql, units.clean(unit)))}</b>.")
         if (twice := ss.get("nkpi_copies") or ("", ""))[0] == sql:

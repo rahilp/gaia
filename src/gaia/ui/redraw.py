@@ -26,6 +26,11 @@ def forget(keys: Iterable[str] = (), *, prefixes: tuple[str, ...] = ()) -> None:
     ss[_WAITING] = {**was, **{k: ss[k] for k in known if k in which}}
 
 
+def waiting() -> set[str]:
+    """The fields that are about to start again."""
+    return set(st.session_state.get(_WAITING) or ())
+
+
 def drawn(page: Callable[[], None]) -> None:
     """Draw ``page``, and once more if forgotten fields in it still show something else."""
     ss = st.session_state

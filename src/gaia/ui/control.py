@@ -269,7 +269,7 @@ def _styles(cfg: Any) -> dict[str, str]:
         panel_head(
             "styles",
             "How each kind of data is masked",
-            "For new proposals. The examples are made up, not your data.",
+            "For what Gaia suggests from now on, and for its masks that still wait. The examples are made up, not your data.",
         )
         st.markdown(
             '<div class="rowm head"><span>Kind of data</span><span>What others see</span><span>Example</span></div>',

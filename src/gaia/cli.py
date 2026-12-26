@@ -514,6 +514,14 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
             return 0
         if args.cmd == "approve":
             edits = dict(kv.split("=", 1) for kv in args.set) or None
+            if args.type == "gov_control":
+                from gaia.services import governance
+
+                if governance.follow_choices(g, governance.APPLIER, args.item_ids):
+                    raise SystemExit(
+                        "Settings changed since this was proposed, so it was brought up to date and nothing was "
+                        "approved. Look at it again with gaia queue, then approve it."
+                    )
             for iid in args.item_ids:
                 rv.approve(args.type, iid, actor, note=args.note, edits=edits)
                 _print({"item_id": iid, "status": rv.get(args.type, iid)["status"]})

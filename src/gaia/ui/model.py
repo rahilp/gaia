@@ -839,7 +839,7 @@ def _apply_controls_here(g: Gaia) -> None:
     job_apply(g)
 
 
-VALUES_WITHHELD = "Sample values are hidden: seeing them needs the data_viewer, engineer, owner or admin role for this table."
+VALUES_WITHHELD = f"Sample values are hidden. Only {access.WHO_SEES} can see them."
 WHOLE_FORMULA = "(formula)"  # stands for columns Gaia can't name
 VALUES_UNLOGGED = "Couldn't record this view, so its values are hidden. An admin may need to finish setup."
 
@@ -881,9 +881,7 @@ ONE_COLUMN_RULES = (
     "referential",
 )
 HISTORY_COLS = ("version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note")
-CODE_WITHHELD = (
-    "Code values are hidden: the quoted values in it need the data_viewer, engineer, owner or admin role."
-)
+CODE_WITHHELD = f"The values between quotes are hidden. Only {access.WHO_SEES} can see them."
 
 
 @dataclass
@@ -1244,6 +1242,7 @@ READ_ACTIONS = frozenset(
         "kpis_today",
         "kpis_about",
         "kpi_unit",
+        "keeps_units",
         "kpi_waits",
         "kpi_copies_next",
         "kpi_table_key",
@@ -2001,8 +2000,8 @@ class AppModel:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data. Each one says what other people will see.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         own = mine["by_type"].get("business_rule", 0)
-        if n := self.item_counts("business_rule")["waiting"] - own:
-            more = f" With the {own:,} listed above, that makes the {n + own:,} on its page." if own else ""
+        if n := max(0, self._rules_to_decide() - own):
+            more = f" With the {own:,} listed above, that makes {n + own:,} for you to decide." if own else ""
             add(2, "Review " + _n(n, "business rule"), "Approve its words first, then its SQL." + more, "Business rules",
                 "Review", module=None)  # fmt: skip
         if states.get("quality", "off") != "off":
@@ -2120,6 +2119,14 @@ class AppModel:
             and str(r[id_col]) not in leave
         ]
         return self.questions_count(rows)
+
+    def _rules_to_decide(self) -> int:
+        """How many business rules wait for a decision this person can take: the words, the SQL, or either."""
+        kind = ITEM_TYPES["business_rule"]
+        if self.read_only() or not self.g.store.table_exists(kind.table):
+            return 0
+        rows = self.g.store.select(kind.table, {"is_current": True, "status": list(WAITING)})
+        return sum(1 for r in rows if self.rule_approvals(r)["can_approve"])
 
     def _arrived_to_do(self, add: Callable[..., None]) -> None:
         """Home's line for a connected system whose tables are in Databricks and that Gaia doesn't read (D-218)."""
@@ -3002,6 +3009,10 @@ class AppModel:
             return "no number. Check the formula before you approve."
         return say(v, str(row.get("name") or ""), sql, self.kpi_unit(row))
 
+    def keeps_units(self) -> bool:
+        """Whether a KPI's unit can be saved: not before the update that adds it to Gaia's tables has run."""
+        return bool(items.existing(self.g.store, "gaia_kpis", {"unit": ""}))
+
     def kpi_unit(self, row: Row) -> str:
         """What a KPI's number is counted in: as it was approved, else as its formula and its columns say."""
         from gaia.services.semantics import units
@@ -3016,7 +3027,7 @@ class AppModel:
         from gaia.services import masking_window
 
         if not self.can_view_values(asset):
-            return f"hidden. Seeing it needs the {access.VALUES_REQUIRED} role."
+            return f"hidden. Only {access.WHO_SEES} can see it."
         private = self._kpi_private(asset, sql)
         if not private or not masking_window.refresh(self.g).on:
             return ""
@@ -3939,6 +3950,12 @@ class AppModel:
         from gaia.services import governance
 
         row = self.review.get("gov_control", control_id)
+        if governance.behind(self.g, row):  # what this person looked at isn't what would be put in place
+            governance.follow_choices(self.g, governance.APPLIER, [control_id])
+            raise ValueError(
+                "The choices of the step Choose who decides changed, so this change was brought up to date and "
+                "nothing was approved. Look at it again, then approve it."
+            )
         if why := governance.not_chosen(self.g, governance.control_of(row)):
             raise ValueError(why)
 
@@ -6042,8 +6059,8 @@ class AppModel:
                 raise self._deny(
                     "export_values",
                     access.VALUES_REQUIRED,
-                    f"This file holds values from {a or 'customer tables'}: downloading it needs "
-                    f"the {access.VALUES_REQUIRED} role.",
+                    f"This file holds values from {a or 'customer tables'}: only "
+                    f"{access.WHO_SEES} can download it.",
                     entity_type=entity_type,
                     entity_id=entity_id,
                 )
@@ -7335,7 +7352,7 @@ class AppModel:
             raise self._deny(
                 "view_values",
                 access.VALUES_REQUIRED,
-                f"Seeing the results needs the {access.VALUES_REQUIRED} role on {asset}.",
+                f"The results on {asset} are hidden. Only {access.WHO_SEES} can see them.",
                 entity_type="kpi_candidate",
                 entity_id=str(cand["candidate_id"]),
             )
@@ -7365,7 +7382,7 @@ class AppModel:
         why_none = None
         if not self.can_view_values(asset):
             numbers = None
-            why_none = f"The results are hidden: seeing them needs the {access.VALUES_REQUIRED} role."
+            why_none = f"The results are hidden. Only {access.WHO_SEES} can see them."
         if numbers is not None:
             mask = masking_window.refresh(self.g)
             sens = Sensitivity(self.g, describe=False)
@@ -8687,7 +8704,19 @@ class AppModel:
 
             sender: Any = self.g.extras.get("sender")
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
+        self._masks_follow(section)
         return True
+
+    def _masks_follow(self, section: str) -> None:
+        """The masks that wait say and do what is chosen now, from the moment it is saved."""
+        from gaia.services import governance
+
+        if section not in ("governance", "privacy") or not self.g.store.table_exists(governance.TABLE):
+            return
+        try:
+            governance.follow_choices(self.g, self.actor.name)
+        except Exception as e:  # the choices are saved; approval brings a mask up to date by itself
+            log.warning("couldn't bring the waiting masks up to date: %s", scrub_error(e))
 
     def save_settings_all(self, changes: dict[str, dict[str, Any]], note: str = "") -> list[str]:
         """One Save of a Settings page (D-176): every section is checked first, then each is saved."""
@@ -8911,6 +8940,7 @@ class AppModel:
         self._admin("reset_settings")
         settings_svc.reset(self.g.store, section, self.actor.name, keys, note)
         self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
+        self._masks_follow(section)
         return True
 
     @property
@@ -8967,6 +8997,7 @@ class AppModel:
         if not version:
             return self.reset_settings(section, None, note)
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
+        self._masks_follow(section)
         return True
 
     def scope_catalog(self) -> dict[str, Any]:

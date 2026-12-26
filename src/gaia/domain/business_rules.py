@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
 import sqlglot
 from pydantic import BaseModel, Field, field_validator
@@ -23,6 +24,16 @@ _BLANK_VALUE = re.compile(
 )
 _BRACED = re.compile(r"\{([^{}]*)\}")
 _INPUT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def readable(sql: Any, inputs: Any) -> str:
+    """The SQL of a rule for people to read: ``{amt}`` is the column it stands for, or its name when none is set."""
+    try:
+        got = json.loads(inputs) if isinstance(inputs, str) else inputs or []
+    except ValueError:
+        got = []
+    columns = {str(i.get("name")): str(i.get("column") or "").rpartition(".")[2] for i in got or []}
+    return _INPUT.sub(lambda x: columns.get(x[1]) or x[1], str(sql or ""))
 
 
 class RuleInput(BaseModel):

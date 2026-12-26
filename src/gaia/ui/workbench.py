@@ -38,6 +38,13 @@ def _loads(v: Any) -> list[Any]:
     return out if isinstance(out, list) else []
 
 
+def rule_columns(r: dict[str, Any]) -> list[str]:
+    """The columns of a quality rule about more than one, as its settings name them."""
+    p = _settings(r)
+    named = [p.get("left") or r.get("column_name"), p.get("right")] if p.get("right") else p.get("columns")
+    return [str(x) for x in named or [] if x]
+
+
 def describe(r: dict[str, Any]) -> dict[str, Any]:
     """One waiting draft as the list shows it. ``name``, ``mono`` and ``body`` are HTML; ``text`` is what a
     person may reword right here (None: nothing)."""
@@ -58,7 +65,9 @@ def describe(r: dict[str, Any]) -> dict[str, Any]:
     elif t == "dq_rule":
         kind = str(r.get("rule_type") or "")
         col = str(r.get("column_name") or "")
-        about = str(r.get("column_label") or col or r.get("table_label") or table)
+        several = [] if col and kind != "column_comparison" else rule_columns(r)
+        listed = " and ".join(x for x in (", ".join(several[:-1]), several[-1]) if x) if several else ""
+        about = listed or str(r.get("column_label") or col or r.get("table_label") or table)
         d["name"] = e(f"{ui.RULE_KIND.get(kind, kind.replace('_', ' ').capitalize())}: {about}")
         d["mono"] = " · ".join(e(x) for x in (col, table) if x)
         d["body"] = title
@@ -364,6 +373,9 @@ def _name(d: dict[str, Any]) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", d["name"]))
 
 
+FOLD = re.compile(r'<details class="fold".*?</details>', re.S)  # in the side panel, where it has room
+
+
 def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, key: str) -> None:
     def pick(rid: str, i: int) -> None:
         st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = rid, i
@@ -379,7 +391,7 @@ def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, ke
         with st.container(key=f"pick_{'on_' if i == cur else ''}{key}_{i}"):
             st.markdown(
                 f'<div class="row3"><div><b>{d["name"]}</b><span class="mono">{d["mono"]}</span></div>'
-                f'<div class="txt">{e(d["text"]) if d["text"] else d["body"]}</div><div>{_tag(r)}</div></div>',
+                f'<div class="txt">{e(d["text"]) if d["text"] else FOLD.sub("", d["body"])}</div><div>{_tag(r)}</div></div>',
                 unsafe_allow_html=True,
             )
             st.button(f"Open {_name(d)}", key=f"{key}_pick_{i}", on_click=pick, args=(rid, i))
@@ -650,7 +662,9 @@ def _buttons(
             at,
             lambda: ui._remember(key, now, [(t, iid, int(r["version"]))]),
         )
-    with st.container(key=f"decide2_{key}", horizontal=True):
+    # one under the other when the answer is a name: side by side they were cut off after "Use"
+    names = "names_" if other or r.get("others") else ""
+    with st.container(key=f"decide2_{names}{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
             if m.can_run_jobs() and st.button(
                 "Fix it for me",
@@ -699,9 +713,12 @@ def _buttons(
             ),
         ) and (res := ui._guard(m.approve, t, iid, edits=edits or None)):
             said = ui._approved_words(res, bool(changed), _name(d))
-            half = t == "business_rule" and m.review.get(t, iid)["status"] in ("proposed", "needs_owner")
-            if half:
+            left = m.review.get(t, iid) if t == "business_rule" else {}
+            half = left.get("status") in WAITING
+            if half and m.rule_approvals(left)["can_approve"]:
                 said = f"The words are approved. Next, its SQL waits in this list: {_name(d)}."
+            elif half:
+                said = f"The words are approved. An engineer checks its SQL next: {_name(d)}."
             _decided(
                 r,
                 key,

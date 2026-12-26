@@ -24,7 +24,7 @@ from gaia.services.quality.drafting import AlreadyThere, Asks
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.services.quality.problem_words import plain
 from gaia.services.semantics.today import outside_words
-from gaia.ui import desk, handoff, job_status, leaving, need, rule_rows
+from gaia.ui import desk, job_status, leaving, need, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -639,6 +639,9 @@ def quality_draft(m: AppModel, goal: dict[str, Any]) -> None:
 
 def _own_rule(m: AppModel) -> None:
     ss = st.session_state
+    if ss.get("own_made") and "own_words" not in ss:  # back on the page, and that sentence is a rule by now
+        ui._keep_no_more("own_words", "own_t")
+    ui._keep("own_words", "own_t")
     with st.container(key="panel_ownrule"):
         title("Write your own rule")
         a, b = st.columns([2, 3])
@@ -1097,7 +1100,8 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             "Assign to",
             people,
             index=0 if inc.get("assignee") else None,
-            key=f"inc_who_{iid}",
+            # one list per answer: the old one would still hold the name from before, and read as a new choice
+            key=f"inc_who_{iid}_{zlib.crc32(str(inc.get('assignee') or '').encode())}",
             accept_new_options=True,
             placeholder="A Databricks user or group",
         )
@@ -1184,7 +1188,7 @@ def _failing(
             if rest:
                 text(f"<b>{rest}</b> What they find is added to this list.")
             text(
-                "Rows in your tables break these rules. When the data shows what a value should be, Gaia drafts a "
+                "Rows in these tables break these rules. When the data shows what a value should be, Gaia drafts a "
                 "correction for you to approve. For the rest, correct the values yourself or send the message to the "
                 "table's owner. If the rows are fine and the rule is wrong, open the rule under See rows and change it. "
                 "The most serious come first."
@@ -1479,8 +1483,29 @@ def corrected_home(m: AppModel, asset: str, key: str) -> bool:
         "one needs a place." + ("" if m.is_admin() else " An admin chooses it in Settings, under Modules."),
     )
     if m.is_admin() and bar.button("Choose it", key=f"nohome_go_{key}"):
-        handoff.go("Settings", {"section": "modules", "quiet": True}, ui._pages())
+        _choose_home(m)
     return False
+
+
+@st.dialog("Where corrected tables go", width="medium")
+def _choose_home(m: AppModel) -> None:
+    """The one setting a correction waits for, chosen where it is missing (D-268)."""
+    text(
+        "Gaia makes a corrected copy of each table here. Your own tables stay as they are. Everyone who can read this "
+        "schema sees the corrected tables, also people who can't read the originals."
+    )
+    home = ui._pick("Put corrected tables in", "schemas", "", "nohome_schema", blank="Not set")
+    if need.button("Save", type="primary", key="nohome_save", needs=home, say="Choose a schema first.") and (
+        ui._guard(
+            m.save_settings, "quality", {"corrected_schema": home}, "Chosen while approving a correction"
+        )
+        is not None
+    ):
+        st.toast(
+            f"Saved. Corrected tables go to {home}. You can approve the correction now.",
+            icon=":material/check_circle:",
+        )
+        ui._reload()
 
 
 def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: Sequence[str] = ()) -> None:
