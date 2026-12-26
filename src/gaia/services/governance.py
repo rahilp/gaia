@@ -1281,11 +1281,13 @@ def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
             return
         blocked = _problem_anywhere(g, c, st, others)
         changed = seen != live or now != approved
+    if not items.unchanged(g.store, ITEM, row):
+        # Decided or asked for differently since this run read it: nothing runs, and nothing of this version
+        # goes back to review either. What the person left is checked on its own (D-283).
+        stats.decided += 1
+        return
     if changed or blocked:
         _back_to_review(g, row, c, st, blocked, stats, others)
-        return
-    if not items.unchanged(g.store, ITEM, row):
-        stats.decided += 1  # decided or asked for differently since this run read it: nothing runs (D-283)
         return
     with platform_write(
         g.store,

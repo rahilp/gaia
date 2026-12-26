@@ -74,6 +74,31 @@ def test_a_change_replaced_while_gaia_reads_the_table_is_not_run(g, monkeypatch)
     assert items.history(g.store, "gov_control", row["control_id"])[0]["publish_error"] is None
 
 
+def test_a_change_replaced_while_gaia_reads_a_table_that_changed_isnt_sent_back_to_review(
+    g, monkeypatch
+) -> None:
+    row = _approved(g)
+    g.governance_ops.platform.set_governance(
+        CUST, {"owner": "somebody-else"}, actor="x"
+    )  # since the approval
+    placed, did = gov.placed, []
+
+    def slow(*a: Any, **k: Any) -> Any:
+        out = placed(*a, **k)
+        if not did:
+            did.append(_asked_differently(g, row))  # while the job reads the table
+        return out
+
+    monkeypatch.setattr(gov, "placed", slow)
+    stats = gov.apply_approved(g)
+    assert (stats.applied, stats.decided, stats.back_to_review) == (0, 1, 0)
+    assert (stats.failed, stats.errors) == (0, [])
+    assert _live(g).owner == "somebody-else"
+    # the person's own request is what waits, not a second one that Gaia made from the old version
+    assert _versions(g, row["control_id"]) == [(1, "approved", False), (2, "proposed", True)]
+    assert items.history(g.store, "gov_control", row["control_id"])[0]["publish_error"] is None
+
+
 def test_a_change_replaced_while_gaia_runs_it_keeps_the_record_that_it_is_on_the_table(
     g, monkeypatch
 ) -> None:
