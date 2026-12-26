@@ -96,7 +96,9 @@ def _set_text(text: str) -> None:
     )  # the editor takes the new text
 
 
-def _examples(cat: Catalog, builds: bool, open_: dict[str, int] | None = None) -> list[str]:
+def _examples(
+    cat: Catalog, builds: bool, open_: dict[str, int] | None = None, quality: bool = True
+) -> list[str]:
     """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do.
     ``open_``: this person's tables and how many columns of each have no approved meaning. The examples are about
     those, with the most work first."""
@@ -110,7 +112,7 @@ def _examples(cat: Catalog, builds: bool, open_: dict[str, int] | None = None) -
     out: list[str] = []
     if schemas:
         out.append(f"Document what the tables in @{schemas[0].label} mean")
-    if tables:
+    if tables and quality:
         out.append(f"Check data quality on @{tables[0].label}")
     if not builds:
         return out
@@ -151,7 +153,7 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        ex = _examples(cat, m.can_run_jobs(), m.undescribed())
+        ex = _examples(cat, m.can_run_jobs(), m.undescribed(), "quality" in m.installed())
         if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):

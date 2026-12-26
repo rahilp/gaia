@@ -1168,6 +1168,11 @@ JOB_TITLES = {
     "gaia-semantics-setup": "Set up KPIs",
     "gaia-pipelines-setup": "Set up Pipelines",
     "gaia-governance-setup": "Set up Governance",
+    "gaia-quality-teardown": "Turn off Data quality",
+    "gaia-mapping-teardown": "Turn off Mapping",
+    "gaia-semantics-teardown": "Turn off KPIs",
+    "gaia-pipelines-teardown": "Turn off Pipelines",
+    "gaia-governance-teardown": "Turn off Governance",
     "gaia-pipe-checks": "Pipeline checks",
     "gaia-pipe-precheck": "Pipeline source check",
     "gaia-dq-monitor": "Watch for sudden changes",
@@ -2371,6 +2376,7 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
         "gov_control": row.get("title"),
         "dq_correction": row.get("title"),
         "source_system": row.get("name"),
+        "pipeline_artifact": f"Code of the {str(row.get('pipeline_id') or '').removeprefix('pl:')} pipeline",
         "match_set": f"Match {row.get('name')}",
         "mapping": row.get("target_column"),
     }.get(item_type)
@@ -2582,12 +2588,13 @@ def _history(d: dict[str, Any]) -> None:
         _df(
             [
                 {
+                    # who and when first: the table is wider than the page, and what changed is the widest
                     "Status": ITEM_STATUS.get(str(r.get("status")), str(r.get("status") or "")),
-                    "What changed": _changed(d, r.get("version")),
-                    "Suggested by": _who_words(r.get("proposed_by")),
-                    "Suggested": _near(r.get("proposed_at")),
                     "Decided by": _who_words(r.get("reviewer")),
                     "Decided": _near(r.get("reviewed_at")),
+                    "Suggested by": _who_words(r.get("proposed_by")),
+                    "Suggested": _near(r.get("proposed_at")),
+                    "What changed": _changed(d, r.get("version")),
                     "Note": evidence_words.note(r.get("review_note")),
                 }
                 for r in d["history"]
@@ -3344,19 +3351,35 @@ def _count_words(sql: str) -> str:
 def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple[str, str, bool]:
     """Whom to ask and what, the same everywhere (D-258): (who, the question, whether Send was pressed). Never the
     person themselves. Someone who couldn't answer is said before it is sent."""
-    people = [p for p in dict.fromkeys([first, *m.reviewers(), *m.role_holders()]) if p and not m.is_me(p)]
+    known = m.answerers()
+    own = (
+        first
+        if first in known
+        else next((o for a in assets if (o := str(m.owner_of(a).reviewer or "")) in known), "")
+    )
+    people = [p for p in dict.fromkeys([own, *known]) if p]
+    if not people:
+        st.markdown(
+            "Gaia knows nobody else who could answer this. You can decide it yourself, or type somebody's address below."
+        )
     who = st.selectbox(
         "Who decides",
         people,
-        index=0 if first and people and people[0] == first else None,
+        index=0 if own else None,
         key=f"{key}_who",
         accept_new_options=True,
         placeholder="Pick or type a name or email" if people else "Type an email address or a group",
-        help="Business owners and their helpers. You can type someone else. They need access to this app.",
+        help="Everyone with a role in Gaia who can answer. You can type someone else. They need access to this app.",
     )
+    if who and str(who) not in people:  # part of a name and Enter adds it as a new one
+        near = [p for p in people if str(who).strip().lower() in p.lower()]
+        who = near[0] if len(near) == 1 else who
+        if len(near) == 1:
+            st.caption(f"This goes to {who}.")
     ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
     # what an admin asks someone, that person may decide; from anyone else it takes a role on the table
     out = bool(who) and m.shut_out(str(who))
+    reads = bool(who) and not out and not m.can_answer(str(who))
     lacks = m.cannot_decide(str(who), assets) if who and not out and not m.is_admin() else []
     if out:
         st.warning(
@@ -3364,13 +3387,18 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
             + ("Give them one first" if m.is_admin() else "An admin gives them one")
             + " in Settings, under Users and roles. Viewer is enough to read the question and answer it."
         )
+    elif reads:
+        st.warning(
+            f"{who} is an auditor. Auditors read the audit log only, so they would never see this question. Pick "
+            "someone else."
+        )
     elif lacks:
         where = _short(lacks[0]) if len(lacks) == 1 else f"{len(lacks):,} of these tables"
         st.warning(
             f"Gaia finds no role for {who} on {where}. They can write you an answer, and then it comes back to "
             "you to decide."
         )
-    send = st.button("Send", key=f"{key}_send", type="primary", disabled=not who)
+    send = st.button("Send", key=f"{key}_send", type="primary", disabled=not who or reads)
     return str(who or ""), ask.strip(), send
 
 
@@ -5164,12 +5192,13 @@ def _approved_many(key: str, result: Any) -> None:
     out, version = result
     ok = [(t, str(i)) for t, res in out.items() for i in res.approved]
     skipped = sum(len(res.skipped) for res in out.values())
+    why = next((str(x) for res in out.values() for x in res.skipped.values()), "").rstrip(".") + "."
     word = (
         (PLURAL[next(iter(out))] if len(ok) != 1 else SINGULAR[next(iter(out))])
         if len(out) == 1
         else "drafts"
     )
-    text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped." if skipped else "")
+    text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped: {why}" if skipped else "")
     _remember(key, text, [(t, i, version[t, i]) for t, i in ok if (t, i) in version])
     for x in ("showsure", "page", "at", "sel"):  # the list starts at its top again
         st.session_state.pop(f"{key}_{x}", None)
@@ -5252,6 +5281,10 @@ def _sure_banner(
     sure = [r for r in rows if approvable_together(str(r["item_type"]), r, thr) and not _doubted(r)]
     if within is not None:
         sure = [r for r in sure if str(r["item_id"]) in within[0]]
+    others = 0
+    if scope := m.role_tables():  # a role for some tables: the button counts only what it approves
+        may = [r for r in sure if m.review.may(m.actor, r, str(r["item_type"]), "approve")]
+        sure, others = may, len(sure) - len(may)
     if not sure:
         return rows, False
     meanings = [r for r in sure if r["item_type"] == "column_meaning"]
@@ -5264,6 +5297,11 @@ def _sure_banner(
         if checked
         else ""
     )
+    if others:
+        second += (
+            f" It is also sure about {others:,} that someone else approves, because your role is for "
+            f"{html.escape(' and '.join(scope))}."
+        )
     types = list(dict.fromkeys(str(r["item_type"]) for r in sure))
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
@@ -6438,8 +6476,16 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
 
         c = st.columns(2)
         if kind == "mask":
-            open_first = sorted(types, key=lambda n: n.lower() in masked)
-            col = c[0].selectbox("Column", open_first, format_func=said, key="gv_col")
+            open_first = sorted(types, key=lambda n: (n.lower() in masked, name_category(n) is None))
+            # none picked beforehand: Send would mask whatever happens to be first
+            col = c[0].selectbox(
+                "Column",
+                open_first,
+                index=None,
+                format_func=said,
+                key="gv_col",
+                placeholder="Choose a column",
+            )
             values = {
                 "column": col,
                 "strategy": c[1].selectbox(
@@ -6541,7 +6587,12 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
             else:
                 values["value"] = c[1].text_input(f"Value of {cfg.policy_tag_key}", key="gv_tval")
         why = st.text_input("Why", key="gv_reason", help="The approver reads this.")
-        if need.button("Send for approval", type="primary", key="gv_send", needs=why):
+        if need.button(
+            "Send for approval",
+            type="primary",
+            key="gv_send",
+            needs=why and (kind != "mask" or values["column"]),
+        ):
             out = _guard(m.propose_control, kind, asset, values, why)
             if out is not None:
                 _run().clear()
@@ -7342,6 +7393,11 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             more = [f"- and {len(rows) - 200:,} more"] if len(rows) > 200 else []
             with st.container(height=260 if len(rows) > 10 else "content"):
                 st.markdown("\n".join([*(f"- `{x}`" for x in rows[:200]), *more]))
+    if p["dropped"]:
+        st.caption(
+            "Drafts about the tables that drop out are put on hold and come back when you choose the tables again. "
+            "Masks that are on them stay, but Gaia doesn't check them any more."
+        )
     if new := len(p["anyway"]):
         st.caption(
             f"{new} of those coming in {'is' if new == 1 else 'are'} new since Gaia last looked. "
@@ -7806,6 +7862,38 @@ def _drawn(name: str) -> Any:
     return page
 
 
+def _closed(m: AppModel, name: str) -> Any:
+    def page() -> None:
+        closed_page(m, name)
+
+    return page
+
+
+def closed_page(m: AppModel, name: str) -> None:
+    """For someone who opens the address of a page that isn't in their Gaia: it exists, so say why it is closed."""
+    from gaia.ui.model import MODULE_SCREENS
+
+    title = TITLES.get(name, name)
+    _header(title)
+    off = MODULE_SCREENS.get(name) if not m.read_only() else None
+    if off and off not in m.installed():
+        said = f"{title} is turned off in this Gaia. " + (
+            "You can turn it on in Settings, under Modules."
+            if m.is_admin()
+            else "An admin can turn it on in Settings, under Modules."
+        )
+    else:
+        said = (
+            "Your role doesn't open this page. "
+            + ("Only an admin can. " if name == "Settings" else "")
+            + "If you need it, ask an admin to change your role in Settings, under Users and roles."
+        )
+    st.info(said, icon=":material/lock:")
+    home = "Audit" if m.read_only() else "Home"
+    if st.button(f"Go to {home}", key="closed_home", type="primary"):
+        st.switch_page(_pages()[home])
+
+
 def render(name: str) -> None:
     """One screen on its own (tests use this through AppTest)."""
     _run().clear()
@@ -8003,6 +8091,14 @@ def _page(m: AppModel) -> None:
         for name, icon in pages:
             # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
             if name not in visible and name != "Audit":
+                nav.setdefault(group, []).append(  # not in ``known``: nothing in the app links to it
+                    st.Page(
+                        _closed(m, name),
+                        title=TITLES.get(name, name),
+                        url_path=_URLS[name],
+                        visibility="hidden",
+                    )
+                )
                 continue
             hidden = name not in menu
             known[name] = st.Page(

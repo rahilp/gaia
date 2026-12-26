@@ -24,7 +24,7 @@ from gaia.services.quality.drafting import AlreadyThere, Asks
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.services.quality.problem_words import plain
 from gaia.services.semantics.today import outside_words
-from gaia.ui import desk, job_status, leaving, need, rule_rows
+from gaia.ui import desk, job_status, leaving, need, redraw, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -1498,7 +1498,7 @@ def corrected_home(m: AppModel, asset: str, key: str) -> bool:
     return False
 
 
-@st.dialog("Where corrected tables go", width="medium")
+@st.dialog("Where corrected tables go", width="medium", on_dismiss=redraw.closed("nohome_schema"))
 def _choose_home(m: AppModel) -> None:
     """The one setting a correction waits for, chosen where it is missing (D-268)."""
     text(
@@ -1773,7 +1773,7 @@ OWN = {
 KEEP, BLANK = "Leave as it is", "(blank)"
 
 
-@st.dialog("Correct it yourself", width="large")
+@st.dialog("Correct it yourself", width="large", on_dismiss=redraw.closed("own_correction", "own_"))
 def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
     st.markdown(f"**{e(what)}**")
     held = st.session_state.get("own_correction") or {}

@@ -742,6 +742,57 @@ def follow_choices(g: Gaia, actor: str, control_ids: Iterable[str] | None = None
     return sum(saved)
 
 
+def follow_in_place(g: Gaia, actor: str) -> list[Row]:
+    """Who sees real values was changed: propose it at once for every mask on a table that follows that choice. Until
+    each is approved, the table still shows real values to the people it did before. Returns the proposals."""
+    now = [check_viewer(x) for x in clear_groups(g)]
+    out: list[Row] = []
+    if not now:
+        return out
+    rows = g.store.select(TABLE, {"is_current": True, "status": Status.PUBLISHED.value, "kind": "mask"})
+    for row in rows:
+        old = control_of(row)
+        was = list(old.params.get("clear_groups") or [])
+        if not in_place(row) or old.params.get("groups_from") != "settings" or set(was) == set(now):
+            continue
+        c = old.model_copy(update={"params": {**old.params, "clear_groups": now}})
+        st: TableState | None = None
+        others: list[tuple[Control, TableState]] = []
+        try:
+            if not deferred(g):  # else the apply job reads the table and adds the statements
+                c, st, others = placed(g, c)
+                if _problem_anywhere(g, c, st, others):
+                    continue  # the next check of the tables says what is wrong
+            gone, new = [x for x in was if x not in now], [x for x in now if x not in was]
+            says = [
+                *([f"{' and '.join(gone)} still {_sees(gone)} real values here until then"] if gone else []),
+                *([f"{' and '.join(new)} {_sees(new)} them after it"] if new else []),
+            ]
+            out.append(
+                _write(
+                    g,
+                    c,
+                    st,
+                    actor=actor,
+                    actor_type=ActorType.USER,
+                    proposed_by=SCANNER,
+                    rationale="Your settings changed who sees real values.",
+                    evidence=[f"Now: {gov.summary(old)}", *says],
+                    confidence=0.9,
+                    action="follow_settings",
+                    previous=row,
+                    others=others,
+                )
+            )
+        except Exception as e:  # the daily check proposes it again
+            log.warning("couldn't propose the new people for %s: %s", row["title"], scrub_error(e))
+    return out
+
+
+def _sees(who: list[str]) -> str:
+    return "sees" if len(who) == 1 else "see"
+
+
 def behind(g: Gaia, row: Row) -> bool:
     """Whether a waiting change still says something else than the choices of step 1."""
     if row["status"] not in _PENDING:
@@ -1370,13 +1421,37 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
                 if c.params.get("pipeline")
                 else "Someone changed this outside Gaia. Approve to put it back, reject to accept the change."
             ),
-            evidence=[f"Approved: {gov.summary(c)}", f"The table now: {items.dumps(live)}"],
+            evidence=[f"Approved: {gov.summary(c)}", f"Now: {_now_words(c, live)}"],
             confidence=1.0,
             action="drift_proposal",
             previous=row,
             others=others,
         )
     return out
+
+
+def _now_words(c: Control, live: dict[str, Any]) -> str:
+    """What someone outside Gaia left on the table, in a sentence."""
+    if c.kind == "mask":
+        if not (now := live.get("mask")):
+            return f"{c.column_name} has no mask, so everyone who can read the table sees its values."
+        name = str((now or {}).get("function") or "") if isinstance(now, dict) else ""
+        return f"{c.column_name} has another mask{f', {name}' if name else ''}."
+    if c.kind == "row_filter":
+        return (
+            "The table has another row filter."
+            if live.get("filter")
+            else "The table has no row filter, so everyone who can read it sees every row."
+        )
+    if c.kind == "owner":
+        return f"{live.get('owner') or 'Nobody'} owns the table."
+    if c.kind == "grant":
+        return (
+            f"{c.params.get('principal')} has this access."
+            if c.operation == "remove"
+            else f"{c.params.get('principal')} doesn't have this access any more."
+        )
+    return f"{c.column_name} doesn't have the tag any more."
 
 
 def _keep(g: Gaia, row: Row) -> None:
