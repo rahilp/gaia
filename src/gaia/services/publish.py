@@ -174,6 +174,8 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 detect_item_drift(g, "column_meaning", row, live)
                 return row
             # resolved below, once the write has succeeded
+    if not items.unchanged(g.store, "column_meaning", row):
+        return row  # decided or replaced since this run read it: nothing is written (D-283)
     obj = f"{row['asset_id']}.{row['column_name']}"
     tags = {"gaia_semantic_type": row.get("semantic_type") or "", "gaia_pii": row.get("pii") or ""}
     tags = {k: v for k, v in tags.items() if v}
@@ -233,15 +235,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 g.store, "gaia_column_meanings", {"published_tags_json": items.dumps(written_tags)}
             )
         )
-    return items.set_status(
-        g.store,
-        "column_meaning",
-        row,
-        Status.PUBLISHED,
-        actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
-        extra=extra,
-    )
+    return items.set_published(g.store, "column_meaning", row, actor=PUBLISHER, extra=extra)
 
 
 KEPT_COLUMN_COMMENT = (
@@ -323,6 +317,8 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
             return {**row, "publish_error": KEPT_COMMENT}
         return row
     before = _comment_before(g, row, plan)
+    if not items.unchanged(g.store, "table_description", row):
+        return row  # decided or replaced since this run read it: nothing is written (D-283)
     if plan["action"] == "write":
         try:
             with platform_write(
@@ -370,13 +366,11 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
                 actor_type=ActorType.SERVICE,
             )
     stats.published += 1
-    return items.set_status(
+    return items.set_published(
         g.store,
         "table_description",
         row,
-        Status.PUBLISHED,
         actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": text_hash(plan["proposed"]),
@@ -490,6 +484,11 @@ def _first_comments(g: Gaia, asset: AssetRef, rows: list[Row], stats: PublishSta
         plain = str(r["meaning_id"]) not in known and (replace or not there or there == text)
         (ready if plain else rest).append((r, text))
     left = [r for r, _ in rest]
+    # decided or replaced since this run read them: nothing is written for those (D-283)
+    still = {
+        str(r["meaning_id"]) for r in items.unchanged_many(g.store, "column_meaning", [r for r, _ in ready])
+    }
+    ready = [x for x in ready if str(x[0]["meaning_id"]) in still]
     if len(ready) < 2:
         return left + [r for r, _ in ready]
     writes = [
@@ -535,13 +534,11 @@ def _first_comments(g: Gaia, asset: AssetRef, rows: list[Row], stats: PublishSta
     if landed:
         try:
             stats.published += len(
-                items.set_status_many(
+                items.set_published_many(
                     g.store,
                     "column_meaning",
-                    [(r, None) for r, _ in landed],
-                    Status.PUBLISHED,
+                    [r for r, _ in landed],
                     actor=PUBLISHER,
-                    actor_type=ActorType.SERVICE,
                     extra={"published_at": items.now(), "publish_error": None},
                     each={str(r["meaning_id"]): {"published_hash": text_hash(text)} for r, text in landed},
                 )

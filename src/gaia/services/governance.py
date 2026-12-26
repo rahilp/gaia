@@ -1337,6 +1337,11 @@ def _apply(g: Gaia, row: Row, stats: ApplyStats) -> None:
             return
         blocked = _problem_anywhere(g, c, st, others)
         changed = seen != live or now != approved
+    if not items.unchanged(g.store, ITEM, row):
+        # Decided or asked for differently since this run read it: nothing runs, and nothing of this version
+        # goes back to review either. What the person left is checked on its own (D-283).
+        stats.decided += 1
+        return
     if changed or blocked:
         _back_to_review(g, row, c, st, blocked, stats, others)
         return
@@ -1414,13 +1419,11 @@ def _published(g: Gaia, row: Row, c: Control, st: TableState, stats: ApplyStats)
     for h in items.history(g.store, ITEM, str(row["control_id"])):
         if h["status"] == Status.PUBLISHED.value and int(h["version"]) != int(row["version"]):
             items.set_status(g.store, ITEM, h, Status.SUPERSEDED, actor=APPLIER, actor_type=ActorType.SERVICE)
-    items.set_status(
+    items.set_published(
         g.store,
         ITEM,
         row,
-        Status.PUBLISHED,
         actor=APPLIER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": text_hash(str(row["statements_json"])),

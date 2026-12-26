@@ -420,14 +420,22 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     kpis = view_kpis(g, str(row["source_asset"]), including=row)
     live = live_measures(g, view) or {}
     for k in kpis:
-        published = [h for h in items.history(g.store, "kpi", k["kpi_id"]) if h.get("published_hash")]
+        hist = items.history(g.store, "kpi", k["kpi_id"])
+        published = [h for h in hist if h.get("published_hash")]
         if not published:
             continue
         mine = live.get(measure_name(str(k["name"])))
-        if mine is None and published[-1]["status"] == Status.RETIRED.value:
-            continue  # Gaia took it out itself when it was retired, and now it is wanted again (D-261)
+        # Retired since it was last written: Gaia took it out itself, and now it is wanted again (D-261). The
+        # retired version is a later one when the KPI was retired while Gaia was still writing it (D-283).
+        last = int(published[-1]["version"])
+        if mine is None and any(
+            h["status"] == Status.RETIRED.value and int(h["version"]) >= last for h in hist
+        ):
+            continue
         if entry_hash(mine) == published[-1]["published_hash"] or _reviewed(g, str(k["kpi_id"]), mine):
             continue
+        if entry_hash(mine) == entry_hash(measure_entry(k)):
+            continue  # it says what this version says: a write of Gaia's own that it couldn't record (D-283)
         stats.blocked_by_drift += 1
         current = items.get_current(g.store, "kpi", k["kpi_id"]) or k
         # A version kept in the view while its change waits is the one that drifted, not the waiting change.
@@ -460,6 +468,8 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         _verify_on_staging(g, row, view, text, mname, want)
     except Exception as e:
         return _fail(g, row, stats, scrub_error(e))
+    if not items.unchanged(g.store, "kpi", row):
+        return row  # retired, changed or decided since this run read it: nothing is written (D-283)
     try:
         _replace(g, row, view, text, mname, want)
     except Exception as e:
@@ -494,13 +504,11 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         ],
     )
     stats.published += 1
-    return items.set_status(
+    return items.set_published(
         g.store,
         "kpi",
         row,
-        Status.PUBLISHED,
         actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
         extra={"published_at": items.now(), "published_hash": entry_hash(entry), "publish_error": None},
     )
 

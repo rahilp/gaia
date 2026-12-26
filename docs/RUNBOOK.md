@@ -133,6 +133,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   both, and the next change makes both history. Nothing needs doing, and the notice stays while both rows are
   there. Since D-242 the second save is refused, so a version that turns up twice after the upgrade was written
   outside Gaia: look at the table's Delta history as above.
+- **A version marked published after it was replaced (D-283).** Not a finding. Someone retired, changed or undid
+  the item while a job was writing it to Databricks, and Gaia recorded what it had written on the version it
+  wrote. Audit → Changes shows the reason. See "Upgrading to writes that are always recorded".
 - **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
@@ -390,6 +393,34 @@ Deploy the new code. There is no migration, and no table or setting changes.
   another job for all that time. Run it again.
 - **Versions that are already there twice** are named by the nightly check and left as they are. See "An item
   version that is there twice" under Audit evidence.
+
+## Upgrading to writes that are always recorded (D-283)
+
+Deploy the new code. There is no migration, and no table or setting changes.
+
+- **What changed.** A publish job reads its list once and can reach an item minutes later. It used to write the
+  item to Databricks and mark it published last, and that last step is refused when someone retired, changed or
+  undid the item in between (D-275). The write was then in Databricks with nothing on the item to say so. Now the
+  job looks at the item again right before it writes, and writes nothing when the item is no longer as the job
+  read it. What it does write is always recorded.
+- **How it reads in Audit → Changes.** For an item someone changed in the second or two while Gaia wrote it:
+  the refused step (`status:published` with `outcome = 'failed'`, "Someone else just changed this one, so
+  nothing was saved."), and right after it either "Published ..." on the version that is now history, or
+  "Recorded what Gaia had already written for ..." (`written_before_change`) when a job had marked that version
+  as replaced. Both carry the reason "Gaia had already written this version when the item was changed, so it is
+  recorded as written." Nothing needs doing. What the person decided stays as they left it.
+- **What happens to the write.** The same run takes a description, key or KPI that was retired or undone out of
+  the catalog again, and gives back the table's own comment and the columns Gaia had made required. A new draft
+  that is approved later is written over Gaia's own text. An access change that was replaced by a new request
+  while Gaia ran it stays on the table and is recorded as in force, until the new request is decided. A mapped
+  table that was built while its code was replaced is recorded as built by Gaia, so the next approved code can
+  replace it.
+- **Job runs** no longer count this case as failed with "Someone else just changed this one", and no publish
+  error is put on the item for it.
+- **KPIs.** A measure in the metric view that already says what the version being published says is no longer
+  reported as changed outside Gaia, also after a run that stopped between the write and its record. A question
+  about an outside edit by "unknown" that Gaia asked before the upgrade, right after someone retired or changed
+  that KPI, may have been about Gaia's own write. It is answered like any other.
 
 ## Upgrading to fix suggestions (D-189)
 

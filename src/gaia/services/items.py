@@ -964,6 +964,107 @@ def set_fields(
     return {**row, **changed}
 
 
+def unchanged(store: StateStore, item_type: str, row: Row) -> bool:
+    """Whether the item is still as ``row`` was read: that version is the current one, with that status.
+
+    A job looks again with this right before it writes an approved item to the platform (D-283). It reads its
+    list once and may reach an item minutes later, after someone retired it or took the approval back."""
+    return bool(unchanged_many(store, item_type, [row]))
+
+
+def unchanged_many(store: StateStore, item_type: str, rows: Sequence[Row]) -> list[Row]:
+    """The ones of ``rows`` that are still as they were read (``unchanged``), found in one read."""
+    if not rows:
+        return []
+    t = ITEM_TYPES[item_type]
+    ids = [r[t.id_col] for r in rows]
+    there = store.select(t.table, {t.id_col: ids if len(ids) > 1 else ids[0], "is_current": True})
+    now = {(str(r[t.id_col]), int(r["version"])): r["status"] for r in there}
+    return [r for r in rows if now.get((str(r[t.id_col]), int(r["version"]))) == r["status"]]
+
+
+WRITTEN_BEFORE = (
+    "Gaia had already written this version when the item was changed, so it is recorded as written."
+)
+
+
+def set_published(store: StateStore, item_type: str, row: Row, *, actor: str, extra: Row) -> Row:
+    """Mark the version a job has just written to the platform as published, with what it wrote (``extra``).
+
+    The write is done, so its record is always kept (D-283). Someone may have decided or replaced the item
+    while the job wrote. That stands: the item stays as they left it, and the version that was written says
+    that it was, as history, the way it would if the write had ended a moment earlier. Without the record
+    Gaia took its own write for someone else's the next time it looked: it reported a change made outside
+    Gaia, kept "a comment Gaia didn't write", and left in the catalog what an undone approval takes away."""
+    try:
+        return set_status(
+            store, item_type, row, Status.PUBLISHED, actor=actor, actor_type=ActorType.SERVICE, extra=extra
+        )
+    except ChangedMeanwhile:
+        return _written_before(store, item_type, row, actor, extra)
+
+
+def set_published_many(
+    store: StateStore,
+    item_type: str,
+    rows: Sequence[Row],
+    *,
+    actor: str,
+    extra: Row,
+    each: dict[str, Row] | None = None,
+) -> list[Row]:
+    """``set_published`` for many items written together, in the few statements of ``set_status_many``."""
+    t = ITEM_TYPES[item_type]
+    own = {str(r[t.id_col]): {**extra, **(each or {}).get(str(r[t.id_col]), {})} for r in rows}
+    if transactional(store):
+        return [set_published(store, item_type, r, actor=actor, extra=own[str(r[t.id_col])]) for r in rows]
+    done = set_status_many(
+        store,
+        item_type,
+        [(r, None) for r in rows],
+        Status.PUBLISHED,
+        actor=actor,
+        actor_type=ActorType.SERVICE,
+        extra=extra,
+        each=each,
+    )
+    landed = {str(d[t.id_col]) for d in done}
+    for r in rows:
+        if str(r[t.id_col]) not in landed:
+            done.append(_written_before(store, item_type, r, actor, own[str(r[t.id_col])]))
+    return done
+
+
+def _written_before(store: StateStore, item_type: str, row: Row, actor: str, extra: Row) -> Row:
+    """The record of a write whose item was decided or replaced while the job wrote (``set_published``)."""
+    t = ITEM_TYPES[item_type]
+    key = {t.id_col: row[t.id_col], "version": row["version"]}
+    with audit_context.bind(reason=WRITTEN_BEFORE):
+        for _ in range(3):
+            there = store.select(t.table, key, limit=1)
+            if not there:  # no such version: nothing can hold the record
+                raise ChangedMeanwhile
+            now = there[0]
+            if now["status"] == Status.PUBLISHED.value:
+                return now  # another run wrote the same version and recorded it
+            if now["status"] != row["status"]:
+                # A job marked this version as replaced: the status says so, and the fields what was written.
+                return set_fields(store, item_type, now, extra, actor=actor, action="written_before_change")
+            try:  # a newer version replaced it, and nobody decided on this one: published, as history
+                return set_status(
+                    store,
+                    item_type,
+                    now,
+                    Status.PUBLISHED,
+                    actor=actor,
+                    actor_type=ActorType.SERVICE,
+                    extra=extra,
+                )
+            except ChangedMeanwhile:
+                continue  # changed again between the read and the write: look once more
+    raise ChangedMeanwhile
+
+
 def _lineage_of(t: ItemType, previous: Row | None) -> ai_lineage.Lineage:
     return ai_lineage.Lineage(
         ai_lineage.current(),
