@@ -443,8 +443,10 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     assert _main(page) == [] and "Schraube M8 verzinkt" in _says(page)
 
     # With nothing left to answer it moves on to the table, and says so while it isn't there
+    seen = len(g.store.select("gaia_access_log"))
     next(b for b in page.button if b.label == "Same").click().run()
-    assert "Gaia is writing the matches" in _says(page)
+    assert len(g.store.select("gaia_access_log")) == seen  # the answered pair isn't read once more
+    assert m.match_pairs(sid, "same") and "Gaia is writing the matches" in _says(page)
     assert "are in one table only" not in _says(page)
     job_match(g, target=sid)
     page.run()

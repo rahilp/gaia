@@ -53,6 +53,7 @@ NARROW = frozenset(
         "project_id",
         "job",
         "section",
+        "pair_id",
     }
     | {t.id_col for t in items.ITEM_TYPES.values()}
 )
