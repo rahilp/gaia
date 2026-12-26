@@ -515,7 +515,8 @@ def test_reopening_says_where_the_kpi_waits() -> None:
 def test_a_table_says_which_official_kpis_are_calculated_from_it(fg) -> None:
     m = AppModel(fg, ADMIN)
     # a change waits: the certified version is still the one in use
-    rv(fg).change("kpi", GROSS, FINANCE, edits={"expression_sql": "SUM(AMT + 1)"}, note="try")
+    if current(fg, GROSS)["status"] == "published":  # run alone; a test above leaves one waiting
+        rv(fg).change("kpi", GROSS, FINANCE, edits={"expression_sql": "SUM(AMT + 1)"}, note="try")
     assert current(fg, GROSS)["status"] in ("proposed", "needs_owner")
     got = m.asset_lineage(TXN)["kpis"]
     assert {"Gross revenue", "Net revenue"} <= set(got)
