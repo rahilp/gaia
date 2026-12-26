@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -12,6 +13,7 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain import rule_words
+from gaia.services import items
 from gaia.services.meanings import NOT_READ
 from gaia.services.review import could_not_run
 from gaia.ui import desk, need
@@ -442,6 +444,96 @@ def took(r: dict[str, Any]) -> str:
     )
 
 
+# What a job's own counts say, in words; one it doesn't know reads as its name
+RUN_SAYS = {
+    "new": "New tables",
+    "changed": "Tables whose columns changed",
+    "removed": "Tables no longer included",
+    "unchanged": "The same as before",
+    "profiled": "Tables read",
+    "skipped": "Skipped, nothing new in them",
+    "kept_existing": "Text someone else wrote, left alone",
+    "blocked_by_drift": "Waiting because someone changed it outside Gaia",
+    "withdrawn": "Taken out of the catalog",
+    "fixes_found": "Fixes found",
+    "failed": "Couldn't be done",
+    "drifted": "Changed outside Gaia",
+    "llm_calls": "Calls to the AI model",
+    "ai_failed": "Calls to the AI model that failed",
+    "pending_ai": "Left for the next run",
+    "assets": "Tables",
+    "things": "Kinds of records looked at",
+    "sensitive_columns": "Columns with personal data",
+}
+
+
+def run_result(r: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """What a run did: (what, how many, the tables by name). Counts and table names only, never a data value."""
+    out: list[tuple[str, str, list[str]]] = []
+    got = items.loads(r.get("stats_json"), {})
+    for k, v in (got if isinstance(got, dict) else {}).items():
+        if k in ("errors", "samples", "messages") or v in (None, 0, False, [], {}, ""):
+            continue
+        says = RUN_SAYS.get(k) or k.replace("_", " ").capitalize()
+        if v is True:
+            out.append((says, "Yes", []))
+        elif isinstance(v, int | float):
+            out.append((says, f"{v:,}", []))
+        elif isinstance(v, list | dict):
+            names = [x for x in v if isinstance(x, str) and re.fullmatch(r"[\w$-]+(\.[\w$ -]+){2}", x)]
+            out.append((says, f"{len(v):,}", names))
+    return out
+
+
+@st.dialog("A run", width="large")
+def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
+    """What one run did, how long it took, who asked for it, and what went wrong."""
+    from gaia.services.job_state import when
+    from gaia.ui import job_status
+
+    word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+    st.markdown(
+        f"<b>{e(ui.JOB_TITLES.get(str(r['job']), str(r['job'])))}</b> {chip(word, cls)}",
+        unsafe_allow_html=True,
+    )
+    by = str(r.get("requested_by") or "")
+    asked = items.loads(r.get("parameters_json"), {}) or {}
+    about = str(asked.get("asset") or asked.get("asset_flag") or "")
+    facts = [
+        ("Started", job_status.clock(when(r.get("started_at")))),
+        ("Ended", job_status.clock(when(r.get("ended_at")))),
+        ("Time", took(r).removeprefix("took ")),
+        ("Asked for by", "you" if by and m.is_me(by) else by or "Its schedule, or the step before it"),
+        ("Only for", about.replace(",", ", ")),
+    ]
+    st.html(
+        "<div class='gaia-facts'>"
+        + "".join(f"<div><span>{e(k)}</span><b>{e(v)}</b></div>" for k, v in facts if v)
+        + "</div>"
+    )
+    if r.get("error"):
+        st.markdown(ui.md_plain(ui.why_failed(r)))
+        with st.expander("The full error"):
+            st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
+    did, got = run_result(r), items.loads(r.get("stats_json"), {})
+    wrong = [str(x) for x in (got.get("errors") or [])] if isinstance(got, dict) else []
+    if did:
+        st.markdown(
+            html_table(["What it did", "How many"], [[e(a), e(b)] for a, b, _ in did]), unsafe_allow_html=True
+        )
+        for says, _, names in did:
+            if names:
+                with st.expander(f"{says}: {len(names)} by name", expanded=len(names) <= 10):
+                    st.markdown("\n".join(f"- `{x}`" for x in names[:200]))
+    elif str(r["status"]).lower() == "succeeded" and not wrong:
+        st.markdown("It found nothing to do.")
+    elif str(r["status"]).lower() == "running":
+        st.markdown("It is still running. What it did shows here when it is done.")
+    if wrong:
+        st.markdown(f"**{len(wrong)} thing{'' if len(wrong) == 1 else 's'} couldn't be done**")
+        st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
+
+
 def _recent(m: AppModel) -> None:
     from gaia.services.job_state import when
     from gaia.ui import job_status
@@ -464,10 +556,9 @@ def _recent(m: AppModel) -> None:
                     f'<span class="gaia-meta">{e(line)}</span></div>{chip(word, cls)}</div>',
                     unsafe_allow_html=True,
                 )
-                if r.get("error"):
-                    with st.popover("What went wrong", type="tertiary", key=f"small_err_{i}"):
-                        st.markdown(ui.md_plain(ui.why_failed(r)))
-                        st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
+                failed = "What went wrong" if r.get("error") else "Details"
+                if st.button(failed, type="tertiary", key=f"run_open_{i}"):
+                    _run_dialog(m, r)
         if len(rows) > n:
             _more(f"Show {len(rows) - n} more", "runs_more", lambda: ss.update(runs_all=True))
 
@@ -523,6 +614,17 @@ def _segments(where: Any, options: list[str], key: str) -> str:
     )
 
 
+def _chosen(show: str, words: str) -> tuple[str, list[str]]:
+    """What the filters hold, read before they are drawn: the title beside them counts what they leave."""
+    ss = st.session_state
+    return str(ss.get(show) or "All"), str(ss.get(words) or "").strip().lower().split()
+
+
+def _counted(shown: int, every: int, one: str) -> str:
+    said = f"{every:,} {one}{'' if every == 1 else 's'}"
+    return said if shown == every else f"{shown:,} of {said}"
+
+
 def _filter(where: Any, key: str) -> str:
     return (
         str(
@@ -554,9 +656,8 @@ def glossary() -> None:
     ui._definitions_switch(m, "Glossary")
     left, right = st.columns([2.1, 1], gap="medium") if edit else (st.container(), None)
     with left.container(key="panel_rows_terms"):
-        tools = panel_head("terms", f"{len(rows):,} term{'' if len(rows) == 1 else 's'}")
-        kind = FROM.get(_segments(tools, list(FROM), "gl_kind"))
-        words = _filter(tools, "gl_q").split()
+        picked, words = _chosen("gl_kind", "gl_q")
+        kind = FROM.get(picked)
         shown = [
             r
             for r in rows
@@ -569,6 +670,9 @@ def glossary() -> None:
                 for w in words
             )
         ]
+        tools = panel_head("terms", _counted(len(shown), len(rows), "term"))
+        _segments(tools, list(FROM), "gl_kind")
+        _filter(tools, "gl_q")
         if not shown:
             with st.container(key="prow_terms_none"):
                 st.markdown(
@@ -626,8 +730,11 @@ def _term_actions(m: AppModel, head: Any, rows: list[dict[str, Any]]) -> None:
             st.caption(
                 "Only terms that people added. Column meanings and KPIs are retired on their own pages."
             )
-            pick = st.selectbox("Term", own, key="gl_remove")
-            if st.button("Remove term") and ui._guard(m.delete_term, pick) is not None:
+            pick = st.selectbox("Term", own, index=None, placeholder="Choose a term", key="gl_remove")
+            if (
+                need.button("Remove term", needs=pick, say="Choose a term first.")
+                and ui._guard(m.delete_term, pick) is not None
+            ):
                 ui._run().clear()
                 ui._done("Term removed.")
     with head.popover("Import a CSV"):
@@ -690,10 +797,12 @@ def rules() -> None:
                 if st.button("Change the words", key="br_again"):
                     _write_rule_dialog(m)
     with st.container(key="panel_rows_rules"):
-        tools = panel_head("rules", f"{len(every):,} business rule{'' if len(every) == 1 else 's'} in all")
-        show = _segments(tools, ["All", "Waiting", "Approved"], "br_show")
-        words = _filter(tools, "br_q").split()
-        want = {"Waiting": ("proposed", "needs_owner"), "Approved": ("approved", "published")}.get(show)
+        show, words = _chosen("br_show", "br_q")
+        want = {
+            "Waiting": ("proposed", "needs_owner"),
+            "Approved": ("approved", "published"),
+            "Rejected or retired": ("rejected", "retired"),
+        }.get(show)
         shown = [
             r
             for r in every
@@ -706,10 +815,15 @@ def rules() -> None:
                 for w in words
             )
         ]
+        tools = panel_head("rules", _counted(len(shown), len(every), "business rule"))
+        _segments(tools, ["All", "Waiting", "Approved", "Rejected or retired"], "br_show")
+        _filter(tools, "br_q")
         if not shown:
             with st.container(key="prow_rules_none"):
                 st.markdown(
-                    "Nothing matches."
+                    "No rule is rejected or retired."
+                    if show == "Rejected or retired" and not words
+                    else "Nothing matches."
                     if every
                     else "No business rules yet. Write one, or let Gaia draft them from code, notes or query history."
                 )
@@ -728,7 +842,11 @@ def rules() -> None:
 
 def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
     rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
-    used = f"Used in {uses} place{'' if uses == 1 else 's'}" if uses else "Not used yet"
+    live = r["status"] in (
+        "approved",
+        "published",
+    )  # a rule nobody approved can't be used, so nothing is said
+    used = f"Used in {uses} place{'' if uses == 1 else 's'}" if uses else "Not used yet" if live else ""
     kind = ui.RULE_TYPE.get(str(r["rule_type"]), str(r["rule_type"])).split(" (")[0]
     with st.container(
         key=f"prow_rule_{rid}",

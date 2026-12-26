@@ -150,13 +150,11 @@ def discover(g: Gaia) -> DiscoverStats:
     stats = DiscoverStats()
     seen: set[str] = set()
     existing = {r["asset_id"].lower(): r for r in g.store.select("gaia_assets")}
-    from gaia.services.quality.correct import made_views
+    from gaia.services.made_tables import made_tables
 
     failed: Exception | None = None
-    ours = made_views(g)  # corrected copies of tables that are already here (D-209)
-    for asset in g.collector.list_assets(g.cfg.scope):
-        if asset.asset_id.lower() in ours:
-            continue
+    # tables built for people stay in; corrected (D-209) and pipeline copies stay out
+    for asset in made_tables(g).list(g, g.cfg.scope):
         try:
             schema = g.collector.describe(asset)
         except Exception as e:  # one table that can't be read never stops the others (D-232)

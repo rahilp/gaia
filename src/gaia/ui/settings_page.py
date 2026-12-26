@@ -6,9 +6,11 @@ import datetime as dt
 import html
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
+from zoneinfo import available_timezones
 
 import pandas as pd
 import streamlit as st
@@ -67,6 +69,11 @@ def _needs_note(changes: dict[str, dict[str, Any]]) -> bool:
     )
 
 
+def _zones(*first: str) -> list[str]:
+    """Every time zone there is, the likely ones first, so nobody has to type one."""
+    return list(dict.fromkeys([*first, *ui.TIMEZONES, *sorted(z for z in available_timezones() if "/" in z)]))
+
+
 def _forget(*prefixes: str) -> None:
     """Draw the fields again from what is saved, on the next run (a widget's own value can't change now)."""
     redraw.forget(prefixes=prefixes)
@@ -95,6 +102,9 @@ def save_bar(
     ss = st.session_state
     changes = d.changes()
     dirty = bool(changes or d.secrets or also)
+    wrong = list(ui._run().get("set_out_of_range") or [])
+    for i, msg in enumerate(wrong):
+        strip(f"range_{slug}{i}", e(msg))
     ss["_set_unsaved"] = ss.get("set_page") if dirty else None
     need = must_note or _needs_note(changes)
     for i, msg in enumerate(ss.get(f"errs_{slug}", []) if dirty else []):
@@ -112,6 +122,8 @@ def save_bar(
         st.markdown(f'<div class="gaia-meta">{NEXT_RUN}</div>', unsafe_allow_html=True)
     if go and not dirty:
         st.toast("Nothing has changed.")
+    elif go and wrong:
+        st.toast("Nothing was saved yet. A number is out of range.")
     elif go and need and not note:
         ss[f"errs_{slug}"] = ["Say why you're making this change. It goes in the audit log."]
         st.rerun()
@@ -189,7 +201,13 @@ def pct(
 def whole(
     where: Any, label: str, now: Any, key: str, low: int, high: int | None, step: int = 1, **kw: Any
 ) -> int:
-    return int(where.number_input(label, low, high, int(now), step, key=key, **kw))
+    """A whole number. The box takes any, and Save says which one is out of range: a box with limits keeps the old
+    value without telling Gaia, and Save then said that nothing had changed."""
+    got = int(where.number_input(label, value=int(now), step=step, key=key, **kw))
+    if got < low or (high is not None and got > high):
+        most = f"between {low:,} and {high:,}" if high is not None else f"{low:,} or more"
+        ui._run().setdefault("set_out_of_range", []).append(f"{label} has to be {most}, not {got:,}.")
+    return got
 
 
 def webhook(d: Draft, section: str, label: str, says: str, key: str, name: str) -> str:
@@ -1204,7 +1222,7 @@ def _pipeline_fields(d: Draft) -> None:
         ),
     )
     times = list(dict.fromkeys([p.schedule, *ui.SCHEDULES]))
-    zones = list(dict.fromkeys([p.timezone, *ui.TIMEZONES]))
+    zones = _zones(p.timezone)
     actions = list(ui.PIPE_ACTION)
     styles = {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}
     d.put(
@@ -1218,7 +1236,7 @@ def _pipeline_fields(d: Draft) -> None:
             format_func=lambda x: ui.SCHEDULES.get(x, f"Custom (Quartz): {x}"),
             help="Pick one, or type a Quartz cron expression.",
         ),
-        timezone=b.selectbox("Time zone", zones, 0, key="pl_tz", accept_new_options=True),
+        timezone=b.selectbox("Time zone", zones, 0, key="pl_tz"),
         error_action=a.selectbox(
             "When a row breaks an error rule",
             actions,
@@ -1495,8 +1513,7 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         if r["module_on"] and values[r["job"]]["paused"] and (why := NEEDED.get(r["job"])):
             st.warning(f"**{r['label']}** is off. {why}")
     here = job_status.zone().key
-    options = list(dict.fromkeys([zone, here, *ui.TIMEZONES]))
-    picked = st.selectbox("Time zone", options, 0, key="sch_tz", accept_new_options=True, width=300)
+    picked = st.selectbox("Time zone", _zones(zone, here), 0, key="sch_tz", width=300)
     if here != picked:
         meta(f"The times under At are in this time zone. The next runs are shown in yours, {e(here)}.")
     _also_starts(m)
@@ -1690,7 +1707,11 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     ss = st.session_state
     u = m.users()
     admins, held = u["admins"], u["people"]
-    n = len(admins)
+    n, groups = len(admins), u["admin_groups"]
+    said = f"{n} admin{'' if n == 1 else 's'}: {_few(admins)}" if n else ""
+    if groups:  # a group isn't one admin, and Gaia can't say how many it is
+        one = f"Everyone in {_few(groups)} is {'also ' if n else ''}an admin"
+        said += (". " if said else "") + one + ", and Gaia can't see who that is"
     if n > FEW:
         strip(
             "many_admins",
@@ -1703,9 +1724,7 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     )
     grid = [3, 3.8, 1.2]
     with st.container(key="panel_rows_people"):
-        tools = panel_head(
-            "people", "People and groups", f"{n} admin{'' if n == 1 else 's'}: {e(_few(admins))}"
-        )
+        tools = panel_head("people", "People and groups", e(said))
         if tools.button("Add someone", key="people_add", type="primary"):
             _person(m, "", [])
         find = ""
@@ -1842,14 +1861,19 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         want.append((extra, tables.strip()))
         if not m.matches_a_table(tables.strip()):
             st.warning(f"Gaia looks after no table that matches {tables.strip()} yet.")
+    via: dict[str, list[str]] = {}
     for v in next((x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []):
+        roles_there = via.setdefault(str(v["from"]), [])
+        if (label := ROLES[Role(v["role"])][0].lower()) not in roles_there:
+            roles_there.append(label)
+    if via:  # said once, however many roles come from elsewhere
+        where = "; ".join(f"{' and '.join(names)} through {source}" for source, names in via.items())
+        areas = [x.endswith("Business owners") for x in via]
+        fix = ([] if all(areas) else ["change the group's roles, or who is in the group"]) + (
+            ["edit the area under **Business owners**"] if any(areas) else []
+        )
         st.info(
-            f"Also {ROLES[Role(v['role'])][0].lower()} through {v['from']}. Taking roles away here doesn't "
-            + (
-                "change that. Edit the area under **Business owners**."
-                if str(v["from"]).endswith("Business owners")
-                else "change that. Change the group's roles, or who is in the group."
-            )
+            f"Also {where}. Taking roles away here doesn't change that. To change it, {', and '.join(fix)}."
         )
     before = {(r["role"], r["scope"]) for r in held}
     changed = set(want) != before and not (extra and not tables.strip())
@@ -1941,9 +1965,10 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             bring_into_view("panel_set_area")
     if out := o["uncovered"]:
         schemas = sorted({x.rsplit(".", 1)[0] for x in out})
-        where = ", ".join(mono(x.split(".")[-1]) for x in schemas[:4]) + (
-            " and more" if len(schemas) > 4 else ""
-        )
+        short = Counter(x.split(".")[-1] for x in schemas)  # two catalogs can have a schema of the same name
+        where = ", ".join(
+            mono(x if short[x.split(".")[-1]] > 1 else x.split(".")[-1]) for x in schemas[:4]
+        ) + (" and more" if len(schemas) > 4 else "")
         one = len(out) == 1
         strip(
             "no_owner",
@@ -1953,6 +1978,8 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         with st.container(horizontal=True, key="own_starts"):
             for x in schemas[:STARTS]:
                 name = x.rsplit(".", 1)[-1].replace("_", " ").capitalize()
+                if short[x.split(".")[-1]] > 1:
+                    name += f" in {x.split('.')[0]}"
                 if st.button(f"Add {name}", key=f"own_start_{x}", help=f"Starts an area with {x}.*"):
                     ss["own_open"] = n
                     ss["own_show"] = True

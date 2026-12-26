@@ -726,12 +726,25 @@ class ReviewService:
     ) -> Row:
         """Business rules need two approvals by two people: the owner's statement, then an engineer's SQL
         (spec 10.9; D-134 amends D-078)."""
-        if edits:
-            raise ValueError("Edit a business rule before it's approved by rejecting it with what to change.")
         roles = self.roles_for(actor, row.get("asset_id"))
-        result = business_rules.approve_half(
-            self.store, row, actor, roles, note, on_behalf=on_behalf, alone=self.alone(roles)
-        )
+        if edits:
+            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable)
+            if bad:
+                raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
+            result = business_rules.edit_waiting(
+                self.store,
+                row,
+                checked_edits("business_rule", edits),
+                actor,
+                roles,
+                note,
+                on_behalf=on_behalf,
+                alone=self.alone(roles),
+            )
+        else:
+            result = business_rules.approve_half(
+                self.store, row, actor, roles, note, on_behalf=on_behalf, alone=self.alone(roles)
+            )
         if result["status"] == Status.APPROVED.value:
             if int(result["version"]) > 1:
                 business_rules.apply_rule_change(self.store, result, actor.name)

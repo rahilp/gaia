@@ -147,11 +147,10 @@ def _search(pages: dict[str, Any]) -> None:
 
 
 def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
-    """Open what was picked, if it is still there."""
-    hit = next((h for h in _index(m) if h.ref == ref), None)
-    if hit is None:
-        st.toast("That isn't here any more. Search again.")
-        return
+    """Open what was picked, if it is still there. An item opens by its id, also when a decision since the search
+    took it off the list."""
+    from gaia.ui.screens import _open_item
+
     ss = st.session_state
     item = {
         "column": "column_meaning",
@@ -160,6 +159,20 @@ def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
         "rule": "business_rule",
         "filter": "map_filter",
     }
+    kind, _, id_ = ref.partition(":")
+    if kind in item:
+        if "Review item" not in pages:
+            return
+        try:
+            m.review.get(item[kind], id_)
+        except KeyError:
+            st.toast("That isn't here any more. Search again.")
+            return
+        _open_item(item[kind], id_)
+    hit = next((h for h in _index(m) if h.ref == ref), None)
+    if hit is None:
+        st.toast("That isn't here any more. Search again.")
+        return
     if hit.kind == "table":
         ss["asset_open"] = ss["asset_pick"] = hit.id
         st.switch_page(pages["Asset"])
@@ -167,6 +180,3 @@ def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
         ss["glossary_find"] = hit.label
         if "Glossary" in pages:
             st.switch_page(pages["Glossary"])
-    elif "Review item" in pages:
-        ss["item"] = (item[hit.kind], hit.id)
-        st.switch_page(pages["Review item"])

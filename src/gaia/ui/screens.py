@@ -1889,7 +1889,12 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         if change is not None:
             with change:
                 st.caption(
-                    "Saving makes a new approved version and publishes it again. The old one stays in History."
+                    (
+                        "Saving makes a new version. Its words and then its SQL are approved again. The version "
+                        "approved before stays in use until then."
+                        if item_type == "business_rule"
+                        else "Saving makes a new approved version and publishes it again. The old one stays in History."
+                    )
                     + (
                         " If you change the formula, someone else approves it first, and this one stays in use until "
                         "then."
@@ -2260,6 +2265,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
             f'<div class="panel-title">{"Your decision" if waiting and not ro else "Decision"}</div>',
             unsafe_allow_html=True,
         )
+        if (told := st.session_state.pop("decision_said", None)) and told[0] == item_id:
+            st.success(told[1])
         if ro:
             _read_only_item(row, d)
         elif waiting:
@@ -2538,6 +2545,11 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     _forget_undo()
     if item_type == "dq_correction":  # its rule comes first in Fix what fails, so what came of it is in sight
         st.session_state["fix_first"] = item_id
+    if item_type == "business_rule" and (said := _rule_next(m, item_id)):
+        # two approvals on one page: another rule in its place would take the click meant for the SQL
+        st.session_state["decision_said"] = (item_id, said)
+        _run().clear()
+        st.rerun()
     home = st.session_state.get("item_from")
     if home in _pages() and home not in ("Review queue", "Review item", "Home"):
         _run().clear()
@@ -2560,6 +2572,26 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     if "Review queue" in _pages():
         st.switch_page(_pages()["Review queue"])
     st.rerun()
+
+
+def _rule_next(m: AppModel, rule_id: str) -> str:
+    """What to say on a business rule's own page after a decision, or nothing when it goes back to another page."""
+    row = m.review.get("business_rule", rule_id)
+    ap = m.rule_approvals(row)
+    if ap["pending"] and row["status"] in ("proposed", "needs_owner"):
+        if ap["pending"] == "sql":
+            return "The words are approved. " + (
+                "Next, check the SQL and approve it here."
+                if ap["can_approve"]
+                else "Someone else approves the SQL next."
+            )
+        return "Your changes are saved. The words changed, so the business owner approves them first."
+    if _item_back(rule_id) or st.session_state.get("item_from") not in (None, "Review queue", "Review item"):
+        return ""
+    go_on = " Next item opens the next one." if m.next_waiting("business_rule", rule_id) else ""
+    if row["status"] == "rejected":
+        return f"Rejected. Your reason is kept. To change the rule instead, reopen it here.{go_on}"
+    return f"Approved. KPIs, mappings and quality rules can use this rule now.{go_on}"
 
 
 def _decide(
@@ -2675,6 +2707,8 @@ def _decide(
     foot = st.container(key="decide_buttons")
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
+    if item_type == "business_rule":
+        yes = "Approve the SQL" if row.get("statement_approved_by") else "Approve the statement"
     if (
         foot.button(
             "Save and approve" if changed else yes,
@@ -3116,7 +3150,9 @@ RULE_ORIGIN = {
 }
 
 
-def _rule_halves(r: dict[str, Any]) -> str:
+def _rule_halves(r: dict[str, Any], yours: str | None = None) -> str:
+    """``yours``: the half this person can approve now."""
+
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
             return f"✅ {label} approved by {who}, {_near(when)}"
@@ -3128,9 +3164,14 @@ def _rule_halves(r: dict[str, Any]) -> str:
                 "Statement",
                 r.get("statement_approved_by"),
                 r.get("statement_approved_at"),
-                "the business owner",
+                "you" if yours == "statement" else "the business owner",
             ),
-            half("SQL", r.get("sql_approved_by"), r.get("sql_approved_at"), "an engineer"),
+            half(
+                "SQL",
+                r.get("sql_approved_by"),
+                r.get("sql_approved_at"),
+                "you" if yours == "sql" else "an engineer",
+            ),
         ]
     )
 
@@ -3143,7 +3184,11 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
     st.markdown(
         f"**{r['name']}** · {status} · "
-        + (f"used in {r['uses']} place{'s' if r['uses'] != 1 else ''}" if r["uses"] else "not used yet")
+        + (
+            f"used in {r['uses']} place{'s' if r['uses'] != 1 else ''}"
+            if r["uses"]
+            else "no KPI, mapping or quality rule uses it yet"
+        )
     )
     st.markdown(f"> {r['statement']}")
     if r.get("expression_sql"):
@@ -3173,7 +3218,8 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             st.toast(f"{r['name']} waits for a decision again.", icon=":material/check_circle:")
             st.rerun()
     else:
-        st.markdown(_rule_halves(r))
+        ap = m.rule_approvals(r)
+        st.markdown(_rule_halves(r, ap["pending"] if ap["can_approve"] else None))
     uses = m.rule_uses(rid)
     if uses:
         st.markdown("**Used by**")
@@ -3237,6 +3283,9 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 if st.form_submit_button("Save as a new version", type="primary"):
                     edits = {"statement": stmt, "expression_sql": sql}
                     if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
+                        _run().clear()
+                        st.session_state["br_reopen"] = rid
+                        st.toast("Saved as a new version. Its words are approved first, then its SQL.")
                         st.rerun()
 
 
@@ -5548,6 +5597,10 @@ def _option_list(kind: str, arg: str = "") -> list[str]:
     return _model().options(kind, arg)
 
 
+OTHER_NAME = "\0other"
+OTHER_SAYS = "Another name, not in this list…"
+
+
 def _pick(
     label: str,
     kind: str,
@@ -5559,8 +5612,9 @@ def _pick(
     help: str | None = None,
     where: Any = None,
 ) -> str:
-    """A dropdown of names read from the workspace. You can still type a name it doesn't list, and it
-    falls back to a text box when nothing can be listed. ``blank`` labels an empty choice."""
+    """A dropdown of names read from the workspace. A name it doesn't list is typed in a box of its own: a
+    dropdown that takes new names puts "Add: adm" above the match, and Return picks that. It falls back to a text
+    box when nothing can be listed. ``blank`` labels an empty choice."""
     where = where or st
     try:
         opts = _option_list(kind, arg)
@@ -5568,16 +5622,19 @@ def _pick(
         opts = []
     if not opts:
         return str(where.text_input(label, current, key=key, help=help)).strip()
-    choices = list(dict.fromkeys(([""] if blank is not None else []) + ([current] if current else []) + opts))
+    first = [""] if blank is not None else []
+    choices = list(dict.fromkeys([*first, *([current] if current else []), OTHER_NAME, *opts]))
+    start = current if current in choices else choices[0] if first else opts[0]
     picked = where.selectbox(
         label,
         choices,
-        index=choices.index(current) if current in choices else 0,
+        index=choices.index(start),
         key=key,
         help=help,
-        accept_new_options=True,
-        format_func=lambda x: x or (blank or ""),
+        format_func=lambda x: OTHER_SAYS if x == OTHER_NAME else x or (blank or ""),
     )
+    if picked == OTHER_NAME:
+        picked = where.text_input(f"{label}: the name", key=f"{key}_typed", placeholder="The exact name")
     return str(picked or "").strip()
 
 
@@ -5656,7 +5713,16 @@ SECRET_HELP = (
 )
 
 
-_SCOPE_KEYS = ("scope_sel", "scope_adv", "scope_exc", "scope_text", "scope_tree", "scope_inc")
+_SCOPE_KEYS = (
+    "scope_sel",
+    "scope_under",
+    "scope_built",
+    "scope_adv",
+    "scope_exc",
+    "scope_text",
+    "scope_tree",
+    "scope_inc",
+)
 
 
 def _in_tree(tree: dict[str, dict[str, list[str]]], pick: str) -> bool:
@@ -5671,12 +5737,15 @@ def _in_tree(tree: dict[str, dict[str, list[str]]], pick: str) -> bool:
 
 def _sc_toggle(pattern: str, key: str) -> None:
     sel: set[str] = st.session_state["scope_sel"]
+    under: dict[str, set[str]] = st.session_state.setdefault("scope_under", {})
     if st.session_state.get(key):
         prefix = pattern[:-1]  # "cat." or "cat.schema.": a whole catalog or schema replaces its own picks
-        sel -= {p for p in sel if p.startswith(prefix)}
+        under[pattern] = {p for p in sel if p.startswith(prefix)}
+        sel -= under[pattern]
         sel.add(pattern)
     else:
         sel.discard(pattern)
+        sel |= under.pop(pattern, set())  # ticked by mistake: what was picked inside it comes back
 
 
 def _sc_tables(cat: str, sch: str, key: str) -> None:
@@ -5692,6 +5761,13 @@ def _sc_one(cat: str, sch: str, t: str, key: str) -> None:
         sel.add(one)
     else:
         sel.discard(one)
+
+
+def _sc_built(aid: str, key: str) -> None:
+    """A table Gaia built is in without a pattern, so taking it out means naming it under Left out."""
+    ss = st.session_state
+    out = [p for p in _lines(ss.get("scope_exc") or "") if p.lower() != aid]
+    ss["scope_exc"] = "\n".join(out if ss.get(key) else [*out, aid])
 
 
 def _sc_pattern() -> None:
@@ -5736,9 +5812,13 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
     total = sum(len(ts) for schemas in tree.values() for ts in schemas.values())
     known = {str(r["asset_id"]).lower(): r for r in m.g.store.select("gaia_assets")}
     names = {k.lower(): v for k, v in m.table_names().items()}
+    if "scope_built" not in ss:
+        ss["scope_built"] = m.built_tables()
+    built: list[str] = ss["scope_built"]
+    taken = [*inc, *built]  # what Gaia built comes in by itself
 
     with st.container(key="panel_rows_scope"):
-        tools = panel_head("scope", f"{tables_in(tree, inc, exc)} of {total} tables chosen")
+        tools = panel_head("scope", f"{tables_in(tree, taken, exc)} of {total} tables chosen")
         q = str(
             tools.text_input(
                 "Find a table",
@@ -5755,6 +5835,7 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
             "", key="scope_refresh", icon=":material/refresh:", help="Read the list of tables again"
         ):
             ss.pop("scope_tree", None)
+            ss.pop("scope_built", None)
             st.rerun()
         if not tree:
             with st.container(key="prow_scope_none"):
@@ -5797,11 +5878,11 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
             if whole:
                 continue
             for i, (sch, ts) in enumerate(shown.items()):
-                n = tables_in({cat: {sch: ts}}, inc, exc)
+                n = tables_in({cat: {sch: ts}}, taken, exc)
                 with st.container(key=f"pflat_{cat}_{sch}"):
                     opened = bool(q) or (i == 0 and len(tree) == 1)
                     with st.expander(f"**{sch}** :small[{n} of {len(ts)} tables]", expanded=opened):
-                        _scope_schema(cat, sch, ts, q, known, names)
+                        _scope_schema(cat, sch, ts, q, known, names, set(built), exc)
         if tree and not found:
             with st.container(key="prow_scope_nomatch"):
                 st.markdown("No table matches.")
@@ -5827,8 +5908,17 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
 
 
 def _scope_schema(
-    cat: str, sch: str, ts: list[str], q: str, known: dict[str, Any], names: dict[str, str]
+    cat: str,
+    sch: str,
+    ts: list[str],
+    q: str,
+    known: dict[str, Any],
+    names: dict[str, str],
+    built: set[str],
+    exc: list[str],
 ) -> None:
+    from gaia.domain.assets import Scope
+
     ss = st.session_state
     sel: set[str] = ss["scope_sel"]
 
@@ -5847,30 +5937,41 @@ def _scope_schema(
     k = f"sc_sch_{cat}.{sch}"
     every = f"{cat}.{sch}.*" in sel
     row(f"Everything in {sch}", "New tables join on their own", k, every, _sc_toggle, (f"{cat}.{sch}.*", k))
-    if len(ts) > TICK_TABLES:
-        if every:
-            return
+    made = [t for t in ts if f"{cat}.{sch}.{t}" in built]
+    if len(ts) > TICK_TABLES and every:
+        ts = made
+    elif len(ts) > TICK_TABLES:
         kt = f"sc_tbl_{cat}.{sch}"
         ss[kt] = [t for t in ts if f"{cat}.{sch}.{t}" in sel]
         st.multiselect(
             f"Tables in {sch}",
-            ts,
+            [t for t in ts if t not in made or t in ss[kt]],
             key=kt,
             on_change=_sc_tables,
             args=(cat, sch, kt),
             placeholder="Or pick single tables",
             label_visibility="collapsed",
         )
-        return
+        ts = made
     for t in ts:
         aid = f"{cat}.{sch}.{t}"
         name = names.get(aid, "")
         if q and not (q in cat or q in sch or q in f"{t} {name}".lower()):
             continue
         n = (known.get(aid) or {}).get("row_count_est")
-        note = ", ".join(x for x in (name, f"about {int(n):,} rows" if n not in (None, "") else "") if x)
+        out = Scope(include=[aid], exclude=exc).matches(aid) is False
+        mine = "Gaia built it" if aid in built else ""
+        note = ", ".join(
+            x for x in (name, f"about {int(n):,} rows" if n not in (None, "") else "", mine) if x
+        )
         key = f"sc_one_{aid}"
-        row(f"`{t}`", note, key, every or aid in sel, _sc_one, (cat, sch, t, key), every)
+        if aid in built:
+            named = aid in {p.lower() for p in exc}
+            row(f"`{t}`", note, key, not out, _sc_built, (aid, key), out and not named)
+        elif out:
+            row(f"`{t}`", "Under Left out", key, False, _sc_one, (cat, sch, t, key), True)
+        else:
+            row(f"`{t}`", note, key, every or aid in sel, _sc_one, (cat, sch, t, key), every)
 
 
 def grant_reach(m: Any, patterns: list[str] | None = None, exclude: list[str] | None = None) -> None:
@@ -5956,7 +6057,9 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
 
 
 def _scope_changed(cfg: Any, inc: list[str], exc: list[str]) -> bool:
-    return sorted(set(inc)) != sorted(set(cfg.scope.include)) or exc != list(cfg.scope.exclude)
+    from gaia.ui.model import plain_scope
+
+    return plain_scope(inc) != plain_scope(cfg.scope.include) or set(exc) != set(cfg.scope.exclude)
 
 
 def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, Any] | None, str]:
@@ -5968,9 +6071,15 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
         return None, ""
     for label, rows in (("Tables coming in", p["added"]), ("Tables dropping out", p["dropped"])):
         st.metric(label, len(rows))
-        if rows:
-            with st.expander("Show"):
-                st.write("\n".join(f"- {x}" for x in rows[:200]))
+        if rows:  # by name, without a click: this is what the person is about to approve
+            more = [f"- and {len(rows) - 200:,} more"] if len(rows) > 200 else []
+            with st.container(height=260 if len(rows) > 10 else "content"):
+                st.markdown("\n".join([*(f"- `{x}`" for x in rows[:200]), *more]))
+    if new := len(p["anyway"]):
+        st.caption(
+            f"{new} of those coming in {'is' if new == 1 else 'are'} new since Gaia last looked. "
+            f"{'It joins' if new == 1 else 'They join'} at the next run even without this change."
+        )
     if not p["readable"]:
         st.caption("Gaia can't list the new tables yet, so this count may be short.")
     if p["needs_grants"]:
@@ -6006,6 +6115,7 @@ def _commit_scope(m: Any, inc: list[str], exc: list[str], p: dict[str, Any], not
         with contextlib.suppress(Exception):  # the scope is saved either way; the nightly run picks it up
             if m.start_job("gaia-core-discover", again=True):
                 st.toast("Gaia is finding and describing the new tables.", icon=":material/auto_awesome:")
+    st.toast("Saved which tables to include.", icon=":material/check_circle:")
     _reload()
 
 

@@ -131,6 +131,9 @@ VERB = {
     "reject": "Rejected",
     "withdraw": "Withdrew",
     "undo": "Undid a decision on",
+    "retire": "Retired",
+    "reopen": "Opened again for a decision:",
+    "reset": "Went back to the installed version of",
     "keep_after_reject": "Kept what was in place, after a rejected change:",
     "restore_after_reject": "Went back to the version before, after a rejected change:",
     "restore_after_drift": "Went back to the version before, after an outside change:",
@@ -294,6 +297,7 @@ FIRST_HALF = {
     "rule_sql": "Approved the SQL of",
     "pipeline_impact": "Accepted the impact of",
 }
+REFUSED = {"open_app": "opening Gaia, without a role"}
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 
@@ -328,7 +332,10 @@ def said(r: Row) -> str:
             return TAKEN_OFF[tail] + end
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
     if head == "denied":
-        return f"Was refused: {humanize(tail).lower()}"
+        what = REFUSED.get(tail) or humanize(tail).lower()
+        if tail.endswith("_same_person"):  # the reason is in the name of the step
+            what = humanize(tail.removesuffix("_same_person")).lower() + ", because someone else has to"
+        return f"Was refused: {what}"
     if (
         head == "status"
         and tail == "proposed"
@@ -386,6 +393,12 @@ def item(r: Row) -> str:
     x = str(r.get("entity_id") or r.get("asset_id") or "")
     if x == "*":
         return "Everything in reach"
+    if r.get("entity_type") == "settings":
+        from gaia.ui.settings_page import SECTION
+
+        said_ = "Tables waiting for access" if x == "_scope_grants" else SECTION.get(x)
+        if said_:
+            return f'<span title="{e(x, quote=True)}">{e(said_)}</span>'
     return f'<span class="mono clip" title="{e(x, quote=True)}">{e(str(r.get("_name") or x))}</span>'
 
 
@@ -622,27 +635,37 @@ def _filters(m: AppModel, src: str) -> Row:
     else:
         words = list(ACTIONS)
         now = actions.get(src, "")
+        # it takes only what it lists: with new names allowed, "Add: role" came before "Role given or taken away"
         got = d.selectbox(
             "Action",
-            ["Any", *words, *([now] if now and now not in words else [])],
-            index=0 if not now else words.index(now) + 1 if now in words else len(words) + 1,
+            ["Any", *words],
+            index=words.index(now) + 1 if now in words else 0,
             key=f"audit_action_{src}",
-            accept_new_options=True,
-            help="Pick one, or type an action's name from the download, such as setup or platform:*.",
+            help="To look for an action by its name in the download, open More filters.",
         )
         action = "" if got in (None, "Any") else str(got)
-    actions[src] = action.strip()
     mods = ["core", *[x for x in m.installed() if x != "core"]]
     module = _choice(g, "Module", mods, f.get("module", ""), "audit_module", lambda x: ui.MODULE_LABEL.get(x, humanize(x)))  # fmt: skip
     item_id = h.text_input("Item", f.get("item_id", ""), key="audit_item", placeholder="Name or id")
     kinds = [*ui.ITEM_TYPES, *ui.AUDIT_ENTITY_TYPES]
     more = [f.get(k) for k in ("item_type", "channel", "outcome")]
     row = st.container(horizontal=True, key="audit_more_row", vertical_alignment="center")
-    n = sum(bool(x) for x in more)
+    typed = src not in ACTION_NAME and actions.get(src, "") not in ("", *ACTIONS)
+    n = sum(bool(x) for x in (*more, typed))
     with row.popover(f"More filters ({n})" if n else "More filters", icon=":material/tune:"):
         kind = _choice(st, "Kind of item", kinds, more[0] or "", "audit_type", lambda x: ui.KIND_LABEL.get(x, humanize(x)))  # fmt: skip
         channel = _choice(st, "How", ui.AUDIT_CHANNELS, more[1] or "", "audit_channel", lambda x: CHANNEL_WORD.get(x, x))  # fmt: skip
         outcome = _choice(st, "Result", ui.AUDIT_OUTCOMES, more[2] or "", "audit_outcome", humanize)
+        if src not in ACTION_NAME:
+            exact = st.text_input(
+                "Action's name in the download",
+                "" if now in ACTIONS else now,
+                key=f"audit_exact_{src}",
+                placeholder="e.g. setup or platform:*",
+                help="Used instead of the Action filter.",
+            )
+            action = exact.strip() or action
+    actions[src] = action.strip()
     row.button("Clear", key="audit_clear", type="tertiary", on_click=_clear)
     out = {
         "since": since if isinstance(since, dt.date) else None,
