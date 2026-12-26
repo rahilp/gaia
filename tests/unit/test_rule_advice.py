@@ -116,7 +116,7 @@ def test_what_a_person_wrote_has_no_percentage_whatever_kind_it_is() -> None:
     assert screens.by_a_person("map_filter", {"proposed_by": "user:a@x.example", "confidence": None})
     put_back = {"proposed_by": "user:a@x.example", "confidence": 0.8, "origin": "ai"}
     assert not screens.by_a_person("dq_rule", put_back)  # Gaia's draft, to decide on again
-    assert not screens.by_a_person("gov_control", mine)
+    assert screens.by_a_person("gov_control", mine)  # an access change someone asked for is theirs
     assert screens.why_title("dq_rule", put_back) == "Why Gaia thinks so"
 
 
