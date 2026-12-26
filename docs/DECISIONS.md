@@ -497,3 +497,6 @@ Saving step 1 rebuilds the waiting masks and row filters from the table as it wa
 
 ### D-309 Undo gives a draft back as it was, and typed text survives leaving a page (2026-12-26)
 Undo restores the status a draft waited with, so a question comes back with its answers. What a person typed in a form is held until it is saved or cleared.
+
+### D-310 A filter that says which rows count leaves them out of the new table (2026-12-26)
+It does so whichever source it reads, also a table that is joined with a left join. An evidence line marks it, so there is no migration. A filter without that mark goes on narrowing the joined table (D-198), and says that the main rows stay. An approved filter never changes by itself: when the purpose needs the rows out, a second filter goes to review. A join's own filter applies before one row is picked from the joined table; joins stored earlier keep their order. Values picked from several rows all follow the same row of the main table, unless the words of a column name a kind.
