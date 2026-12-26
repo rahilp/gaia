@@ -21,7 +21,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.review import ReviewService, kpi_owner, same_formula
+from gaia.services.review import AlreadyDecided, ReviewService, kpi_owner, same_formula
 from gaia.services.semantics import units
 from gaia.services.semantics.discover import slug
 from gaia.services.semantics.sql import (
@@ -334,7 +334,7 @@ def certify(
         # Approved earlier without a version being chosen (D-065): finish it, with the same permission check.
         # The same check when nothing Gaia found is chosen: the candidate then stays as it is.
         if cand["status"] not in (*items.WAITING, Status.APPROVED.value):
-            raise ValueError(f"kpi_candidate {candidate_id} is {cand['status']}, not awaiting review")
+            raise AlreadyDecided(cand)
         rv._require(actor, cand, "kpi_candidate", action="approve")
         approval = rv._approval(actor, cand, "kpi_candidate", "certify", on_behalf)
     else:
