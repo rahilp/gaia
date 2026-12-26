@@ -16,8 +16,7 @@ from gaia.adapters.base import Row, StateStore
 from gaia.domain import questions
 from gaia.domain.assets import ColumnProfile
 from gaia.domain.enums import ActorType, Role, SemanticType, Status
-from gaia.domain.review import route_proposal
-from gaia.domain.unfamiliar import CHECK, shares_a_word, unclear_name, words
+from gaia.domain.unfamiliar import CHECK, shares_a_word, words
 from gaia.services import items
 
 BY = "rule:link"
@@ -154,12 +153,11 @@ def _profile(store: StateStore, asset: str, col: str) -> ColumnProfile | None:
     return ColumnProfile.model_validate(items.loads(last["profile_json"], {})) if last else None
 
 
-def settle_questions(
-    store: StateStore, asset_ids: list[str] | None = None, thresholds: dict[str, float] | None = None
-) -> int:
-    """Take back the questions Gaia can answer itself by now: what a column refers to once the values lead to one
-    table, and what a name means that Gaia has learned to read. The draft still waits for a person. Returns how
-    many drafts changed."""
+def settle_questions(store: StateStore, asset_ids: list[str] | None = None) -> int:
+    """Put what Gaia can say by now beside its open questions: what a column refers to once the values lead to one
+    table, and values that are plain words. The question stays until a person answers it, however sure Gaia is by
+    then: one that went away by itself left a draft nobody was asked about. A question an older version took back is
+    asked again. Returns how many drafts changed."""
     from gaia.services.second_opinion import untouched
 
     found = targets(store)
@@ -171,45 +169,60 @@ def settle_questions(
             continue
         if not str(row.get("proposed_by") or "").startswith("ai:"):
             continue
-        asks = {p.cause: p.text for p in questions.parts(row)}
-        lines = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
-        question = row.get("question_for_owner")
-        if questions.UNCLEAR in asks and not unclear_name(col):
-            question = questions.without({**row, "question_for_owner": question}, questions.UNCLEAR)
-            lines = [x for x in lines if x != questions.UNCLEAR_NOTE]
+        new = {**row, **(_dropped(store, row) or {})}
+        lines = [str(x) for x in items.loads(new.get("evidence_json"), []) or []]
+        asks = {p.cause: p.text for p in questions.parts(new)}
         to = found.get((asset.lower(), col.lower()), [])
         if len(to) == 1 and questions.asks_what_it_links_to(asks.get(questions.OWN, "")):
             t = to[0]
             # "Load ID" is about the table loads: one of them, or all of them
             said = {**row, "business_name": _singular(str(row.get("business_name") or ""))}
-            if not contradicts(said, [_singular(n) for n in _name(store, t.asset)]):
-                now = {**row, "question_for_owner": question, "evidence_json": items.dumps(lines)}
-                question = questions.without(now, questions.OWN)
-                lines.insert(0, _share(t, col, f"{'.'.join(t.asset.split('.')[-2:])}.{t.column}"))
+            says = _share(t, col, f"{'.'.join(t.asset.split('.')[-2:])}.{t.column}")
+            if not any(_is_share(x) for x in lines) and not contradicts(
+                said, [_singular(n) for n in _name(store, t.asset)]
+            ):
+                lines.insert(0, says)
         elif (
             questions.HIDDEN not in asks
+            and questions.VALUES_SAY not in lines
             and questions.asks_what_values_mean(asks.get(questions.OWN, ""))
             and questions.values_say(_profile(store, asset, col))
         ):
-            now = {**row, "question_for_owner": question, "evidence_json": items.dumps(lines)}
-            question = questions.without(now, questions.OWN)
             lines.append(questions.VALUES_SAY)
-        if question == row.get("question_for_owner"):
+        new["evidence_json"] = items.dumps(lines)
+        if new["question_for_owner"] == row.get("question_for_owner") and lines == [
+            str(x) for x in items.loads(row.get("evidence_json"), []) or []
+        ]:
             continue
-        others = [
-            float(a.get("confidence") or 0) for a in items.loads(row.get("alternatives_json"), []) or []
-        ]
-        to_whom = route_proposal(float(row.get("confidence") or 0), others, question, **(thresholds or {}))
-        new = {
-            **row,
-            "question_for_owner": question,
-            "evidence_json": items.dumps(lines),
-            "status": to_whom.status.value,
-            "assigned_role": to_whom.assigned_role.value,
-            "assigned_to": row.get("assigned_to") if to_whom.assigned_role == Role.OWNER else None,
-        }
         done += _write(store, row, new, "propose:settled")
     return done
+
+
+def _dropped(store: StateStore, row: Row) -> Row | None:
+    """The question of this draft that a job took away without an answer, and whom it was for. Only where the
+    draft is the same one: one drafted anew asks what it needs to."""
+    if str(row.get("question_for_owner") or "").strip() or int(row.get("version") or 1) < 2:
+        return None
+    if questions.answered(row):
+        return None
+    was = max(
+        (
+            h
+            for h in items.history(store, "column_meaning", str(row["meaning_id"]))
+            if int(h["version"]) < int(row["version"])
+        ),
+        key=lambda h: int(h["version"]),
+        default=None,
+    )
+    if (
+        was is None
+        or was.get("status") not in WAITING
+        or not str(was.get("question_for_owner") or "").strip()
+        or any(str(was.get(k) or "") != str(row.get(k) or "") for k in ("proposed_by", "proposed_at"))
+    ):
+        return None
+    fields = ("question_for_owner", "evidence_json", "status", "assigned_role", "assigned_to")
+    return {k: was.get(k) for k in fields}
 
 
 def _check_keys(store: StateStore, wanted: set[str] | None) -> int:

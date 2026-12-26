@@ -730,17 +730,7 @@ def infer_meanings(
         stats.links_followed = follow_links(
             g.store, asset_ids
         )  # a guess the links contradict gives way (D-221)
-        rv = g.cfg.review
-        settle_questions(
-            g.store,
-            asset_ids,
-            {
-                "high_confidence": rv.high_confidence,
-                "owner_threshold": rv.owner_threshold,
-                "close_alternative_gap": rv.close_alternative_gap,
-                "bulk_approve_min_confidence": rv.bulk_approve_min_confidence,
-            },
-        )
+        settle_questions(g.store, asset_ids)
     except Exception as e:
         log.exception("comparing the drafts with the links failed")
         stats.errors.append(f"links: {e}")
