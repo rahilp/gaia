@@ -207,10 +207,12 @@ def test_the_built_table_takes_only_what_both_systems_call_a_column(ug):
         assert g.store.select("gaia_column_meanings", where)
         g.store.update("gaia_column_meanings", values, where)
 
+    said = next(c.description for c in project.model.columns if c.name == "customer_name") or ""
     call("region", "erp", business_name="Sales Territory")
     call("region", "erp2", business_name="Ship Region")
     for system in ("erp", "erp2"):
-        call("customer_name", system, business_name="Account Name")
+        # the name goes with the text it was written for, so the table's own column has to say the same
+        call("customer_name", system, business_name="Account Name", description=said)
     call("region", "erp", pii="likely")
     call("region", "erp2", pii="none")
     target = AssetRef.parse("gaia_demo.curated.named")

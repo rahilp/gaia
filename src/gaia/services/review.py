@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys, matching, questions, rule_words
+from gaia.domain import audit_context, keys, matching, own_words, questions, rule_words
 from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
@@ -143,6 +143,17 @@ def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
     return {
         "question_for_owner": questions.without(row, questions.HIDDEN),
         "evidence_json": items.dumps([*(items.loads(row.get("evidence_json"), []) or []), said]),
+    }
+
+
+def _own_words(item_type: str, row: Row, edits: Row, actor: Actor) -> Row:
+    """The reasons for a text a person has just replaced go with it. The answers people gave stay."""
+    if not own_words.rewritten(item_type, row, edits):
+        return {}
+    given = list(questions.answered(row).values()) if item_type == "column_meaning" else []
+    return {
+        "evidence_json": items.dumps([own_words.WROTE.format(who=actor.name), *given]),
+        "rationale": None,
     }
 
 
@@ -597,8 +608,9 @@ class ReviewService:
                 new["description"] = rule_words.after_edit(
                     self.labelled(row), self.labelled(new), kept="description" in edits
                 )
+            new.update(_own_words(item_type, row, edits, actor))
             if asked:
-                new.update(_personal_answered(row, edits, actor))
+                new.update(_personal_answered(new, edits, actor))
             new.update(stamp)
             new.update(
                 status=Status.APPROVED.value,
@@ -746,7 +758,8 @@ class ReviewService:
         (spec 10.9; D-134 amends D-078)."""
         roles = self.roles_for(actor, row.get("asset_id"))
         if edits:
-            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable)
+            # its inputs change only with SQL that Gaia wrote again for new words
+            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable) - {"inputs_json"}
             if bad:
                 raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
             result = business_rules.edit_waiting(
@@ -903,6 +916,7 @@ class ReviewService:
             actor,
             {
                 **edits,
+                **_own_words(item_type, row, edits, actor),
                 "status": Status.APPROVED.value,
                 "proposed_by": f"user:{actor.name}",
                 "proposed_at": items.now(),

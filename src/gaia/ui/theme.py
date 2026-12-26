@@ -941,6 +941,13 @@ def review_css() -> str:
   .gt th, .gt td {{ border: 0 !important; border-top: 1px solid {BORDER} !important; padding: 11px 16px !important; font-size: 13px;
     color: {BODY}; vertical-align: middle; }}
   .gt td:first-child b {{ white-space: nowrap; }}
+  [class*="st-key-small_open_"] {{ padding: 12px 16px 16px; border-top: 1px solid {BORDER}; }}
+  .st-key-panel_rows_terms .gt table {{ table-layout: fixed; min-width: 520px; }}
+  .st-key-panel_rows_terms .gt :is(th, td) {{ overflow-wrap: anywhere; }}
+  .st-key-panel_rows_terms .gt td:first-child b {{ white-space: normal; }}
+  .st-key-panel_rows_terms .gt th:first-child {{ width: 25%; }}
+  .st-key-panel_rows_terms .gt th:nth-child(3) {{ width: 21%; }}
+  .st-key-panel_rows_terms .gt th:nth-child(4) {{ width: 15%; }}
   .gt td b {{ font-weight: 600; color: {INK}; }}
   .gt .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
   [class*="st-key-panel_rows_"] .stTabs [role="tablist"] {{ padding: 4px 8px 0; margin-bottom: 0; }}

@@ -206,12 +206,17 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
         if lacks := _lacks(r, seen):
             open_ = codes_unsaid(seen, str(r.get("description") or ""))
+            # a row that asks something else first has other buttons, and Answer comes after that
             maybe = "; ".join(f"{c} = {w}" for c, w in q.code_guesses(r).items() if c in open_)
+            press = ""
+            if f.cause == q.UNCLEAR and not _held(f, r):
+                press = (
+                    f' Choose <b class="in">Answer</b> to {"correct and approve" if maybe else "write"} it.'
+                )
             guess += (
-                f'<span class="txt">From the letters alone, Gaia would say {e(maybe)}. Choose '
-                '<b class="in">Answer</b> to correct and approve it.</span>'
+                f'<span class="txt">From the letters alone, Gaia would say {e(maybe)}.{press}</span>'
                 if maybe
-                else f'<span class="txt">This guess {e(lacks)}. Choose <b class="in">Answer</b> to write it.</span>'
+                else f'<span class="txt">This guess {e(lacks)}.{press}</span>'
             )
         if own and not alone:
             guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
@@ -381,7 +386,7 @@ def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
     with fold:
         st.markdown(
             '<div class="gaia-meta">Compare each guess with the values next to it. Approve it if it is right. '
-            "Choose <b>Answer</b> or <b>Edit</b> to write what the column really holds. "
+            "If it isn’t, press the button next to it to write what the column really holds. "
             "<b>Reject</b> leaves the column without a meaning.</div>",
             unsafe_allow_html=True,
         )
