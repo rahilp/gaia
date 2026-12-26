@@ -142,6 +142,19 @@ resources:
           environment_key: default
       environments: *env
 
+    gaia_dq_corrections:
+      name: gaia-dq-corrections               # the app starts it when a correction is approved or taken back
+      permissions:
+        - { level: CAN_MANAGE_RUN, service_principal_name: "${var.app_principal}" }
+      max_concurrent_runs: 1
+      queue: { enabled: true }                # one that is taken back during a run gets a run of its own
+      parameters: *jobparams
+      tasks:
+        - task_key: corrections
+          python_wheel_task: { package_name: gaia, entry_point: quality_corrections, parameters: *params }
+          environment_key: default
+      environments: *env
+
 targets:
   dev:
     default: true

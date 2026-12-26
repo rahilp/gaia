@@ -1,4 +1,4 @@
-"""Quality jobs (spec 9): ``gaia-dq-draft``, ``gaia-dq-run``, ``gaia-dq-monitor``. Each runs in ``gaia_runs``."""
+"""Quality jobs (spec 9): ``gaia-dq-draft``, ``gaia-dq-run``, ``gaia-dq-monitor``, ``gaia-dq-corrections``. Each runs in ``gaia_runs``."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import Any
 
 from gaia.jobs.core import _build, entry, job_scope, run_job
 from gaia.services.container import Gaia
+from gaia.services.publish import CORRECT_JOB, publish_corrections
 from gaia.services.quality.drafting import draft_rules
 from gaia.services.quality.monitor import monitor
 from gaia.services.quality.rules import runnable_rules
@@ -27,6 +28,11 @@ def job_monitor(g: Gaia, *, dq_run_id: str | None = None, sender: Any = None) ->
     )
 
 
+def job_corrections(g: Gaia) -> Any:
+    """Corrections someone approved or took back, right after it, without waiting for ``gaia-core-publish``."""
+    return run_job(g, "quality", CORRECT_JOB, lambda _rid: publish_corrections(g))
+
+
 @entry
 def draft_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
@@ -37,6 +43,12 @@ def draft_main(argv: list[str] | None = None) -> None:
 def run_main(argv: list[str] | None = None) -> None:
     g, a = _build(argv)
     print(job_run(g, assets=job_scope(a)[0]))
+
+
+@entry
+def corrections_main(argv: list[str] | None = None) -> None:
+    g, _ = _build(argv)
+    print(job_corrections(g))
 
 
 @entry

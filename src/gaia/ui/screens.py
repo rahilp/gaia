@@ -14,7 +14,7 @@ import re
 import time
 import zlib
 from collections import Counter
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
@@ -428,6 +428,8 @@ def _df(rows: list[dict[str, Any]], cols: list[str] | None = None) -> pd.DataFra
 
 
 BUSY = {
+    "try_rule_again": "Trying the rule on the table as it is now…",
+    "mapping_on_corrected": "Getting the rows that change…",
     "approve_code_and": "Looking for rows the checks leave out…",
     "draft_target": "Gaia is drafting the target from your sources…",
     "regenerate_description": "Gaia is drafting a description of the table…",
@@ -2677,6 +2679,11 @@ def _sentence_for(m: AppModel, row: dict[str, Any], edits: dict[str, Any], key: 
     return {**edits, "description": said.strip() or words}
 
 
+def tried_when(r: Mapping[str, Any]) -> str:
+    """When a rule's numbers were counted: they are about the table as it was then, not about today's."""
+    return f"when Gaia tried it, {_near(r['dryrun_at'])}" if r.get("dryrun_at") else "when Gaia tried it"
+
+
 def _found_words(dr: dict[str, Any], would: bool = True) -> str:
     """ "0.2% of rows would break it (3 of 1,200)"."""
     bad, seen = int(dr.get("rows_failed") or 0), int(dr.get("rows_checked") or 0)
@@ -2700,7 +2707,7 @@ def _tried_words(m: AppModel, item_id: str, row: dict[str, Any], edits: dict[str
 
 
 def _rule_found(m: AppModel, item_id: str, row: dict[str, Any], d: dict[str, Any]) -> None:
-    """What a rule finds: its last check once it is in use, and the try on today's data before that."""
+    """What a rule finds: its last check once it is in use, and what Gaia found when it tried it before that."""
     from gaia.ui import rule_rows
 
     dr, last = d["dry_run"], d.get("latest") or {}
@@ -2711,7 +2718,7 @@ def _rule_found(m: AppModel, item_id: str, row: dict[str, Any], d: dict[str, Any
             + ("Change it, or retire it." if used else "Change it first.")
         )
         return
-    if used and last and not last.get("error"):
+    if (used or row["status"] not in WAITING) and last and not last.get("error"):
         old = " That was before the rule was changed." if last.get("earlier") else ""
         whole = row.get("rule_type") in ("freshness", "row_count_change")
         said = ("passed" if last["passed"] else "failed") if whole else _found_words(last, would=False)
@@ -2722,11 +2729,22 @@ def _rule_found(m: AppModel, item_id: str, row: dict[str, Any], d: dict[str, Any
         st.markdown("**Last check:** none yet. The next check, normally once a day, includes this rule.")
     if dr["fail_rate"] is None:
         if not used:
-            st.markdown("**Tried on today's data:** not yet")
+            st.markdown("**When Gaia tried it:** not yet")
         return
-    st.markdown(
-        f"**{'When Gaia tried it' if used else 'Tried on today' + chr(39) + 's data'}:** {_found_words(dr)}"
-    )
+    at = f", {_near(dr['when'])}" if dr.get("when") else ""
+    st.markdown(f"**When Gaia tried it{at}:** {_found_words(dr)}")
+    if dr.get("stale"):
+        with st.container(key="notestrip_tried", horizontal=True, vertical_alignment="center"):
+            st.markdown(
+                "The table was loaded again since then, so this may have changed. Gaia tries it again with the next "
+                "daily check.",
+                width="stretch",
+            )
+            if st.button("Try it again now", key=f"try_again_{item_id}") and _guard(
+                m.try_rule_again, item_id
+            ):
+                _run().clear()
+                st.rerun()
     rule_rows.draw(dr, row)
 
 
@@ -2784,9 +2802,11 @@ def _item_details(
         if d.get("rows"):
             from gaia.ui import rule_rows
 
-            rule_rows.changed_rows(
-                d["rows"], d.get("rows_hidden") or {}, sum(p["rows"] for p in d["preview"]), d.get("names")
-            )
+            right = int(row.get("before_failed") or 0) - int(row.get("after_failed") or 0)
+            changed = max(
+                sum(p["rows"] for p in d["preview"]), right
+            )  # the preview may hold only some values
+            rule_rows.changed_rows(d["rows"], d.get("rows_hidden") or {}, changed, d.get("names"))
         corrected_home(m, str(row["asset_id"]), "item")
         if row.get("publish_error"):
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
@@ -4678,13 +4698,13 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if rate is not None and not r.get("dryrun_rows_failed"):
             seen = int(r.get("dryrun_rows_checked") or 0)
             meta.append(
-                f"Passes on today's data ({_many(seen, 'row')} checked)"
+                f"No row broke it {tried_when(r)} ({_many(seen, 'row')} checked)"
                 if seen
                 else "The table has no rows yet"
             )
         elif rate is not None:
             meta.append(
-                f"Would fail {share(int(r.get('dryrun_rows_failed') or 0), int(r.get('dryrun_rows_checked') or 0))} of rows today "
+                f"{share(int(r.get('dryrun_rows_failed') or 0), int(r.get('dryrun_rows_checked') or 0))} of rows broke it {tried_when(r)} "
                 f"({int(r.get('dryrun_rows_failed') or 0):,} of {int(r.get('dryrun_rows_checked') or 0):,})"
             )
     elif t == "mapping":

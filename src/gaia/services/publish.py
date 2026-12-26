@@ -627,8 +627,11 @@ def publish_item(g: Gaia, item_type: str, row: Row) -> Row:
 def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStats:
     """The sweep: every current ``approved`` item that isn't published yet (spec 8.10, every 15 minutes)."""
     stats = PublishStats()
+    # First: what someone took back must not stay in use while hundreds of comments are written
+    if not item_types or "dq_correction" in item_types:
+        publish_corrections(g, stats, sweep=True)
     for item_type, fn in PUBLISHERS.items():
-        if item_types and item_type not in item_types:
+        if item_type == "dq_correction" or (item_types and item_type not in item_types):
             continue
         t = items.ITEM_TYPES[item_type]
         if not g.store.table_exists(t.table):
@@ -642,6 +645,34 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
                 _publish_one(g, item_type, fn, r, stats)
     withdraw_retired(g, stats)
     return stats
+
+
+CORRECT_JOB = "gaia-dq-corrections"
+
+
+def publish_corrections(g: Gaia, stats: PublishStats | None = None, *, sweep: bool = False) -> PublishStats:
+    """Corrections someone approved or took back, and nothing else: the job of their own runs this, so they never
+    wait for a long publish run. ``sweep``: the publish job, which leaves new ones to that job while it is on."""
+    from gaia.services.quality.correct import installed, sync_changed
+
+    stats = stats or PublishStats()
+    if not installed(g):
+        return stats
+    t = items.ITEM_TYPES["dq_correction"]
+    rows = g.store.select(t.table, {"is_current": True, "status": Status.APPROVED.value})
+    if rows and not (sweep and _on_its_way(g)):
+        for r in rows:
+            _publish_one(g, "dq_correction", publish_dq_correction, r, stats)
+    sync_changed(g, stats)
+    return stats
+
+
+def _on_its_way(g: Gaia) -> bool:
+    """The corrections' own job is waiting or running. Two runs that make a table's first corrected copy at the same
+    moment would make two."""
+    look = getattr(g.runtime, "active_runs", None)
+    runs = look() if callable(look) else None
+    return any(str(r.get("name") or "").endswith(CORRECT_JOB) for r in runs or [])
 
 
 COLUMNS_AT_ONCE = 25

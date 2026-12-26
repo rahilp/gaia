@@ -89,7 +89,7 @@ def _tag(r: dict[str, Any]) -> str:
         )
         bad = int(r.get("dryrun_rows_failed") or 0)
         whole = r.get("rule_type") in ("freshness", "row_count_change")
-        breaks = "Broken today" if whole else f"{bad:,} row{' breaks' if bad == 1 else 's break'} it"
+        breaks = "Breaks it" if whole else f"{bad:,} row{' breaks' if bad == 1 else 's break'} it"
         return f'<span class="gaia-chip {cls}">{word}</span>' + (
             f'<span class="gaia-chip lo">{breaks}</span>' if bad else ""
         )

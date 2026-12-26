@@ -42,6 +42,7 @@ Params = dict[str, str] | None
 STARTS_WHEN: dict[str, tuple[str, bool]] = {
     "gaia-core-infer-meanings": ("Part of Find and describe tables", False),
     "gaia-core-publish": ("Also right after an approval", False),
+    "gaia-dq-corrections": ("Right after a correction is approved or taken back", False),
     "gaia-dq-draft": ("When a table is newly described", True),
     "gaia-map-propose": ("When a mapping project is created", False),
     "gaia-map-codegen": ("When every mapping in a project is decided", True),
