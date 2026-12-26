@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 
 from gaia.domain.pipelines import ColumnDef, Dataset, PipelineSpec
+from gaia.services.mapping import sqlchange
 
 # Wider types to the right; moving left within a family narrows the column.
 _FAMILIES = [
@@ -65,6 +66,29 @@ def _targets(spec: PipelineSpec) -> dict[str, Dataset]:
     return {d.name: d for d in spec.published() if d.layer not in ("validation", "quarantine")}
 
 
+def _fills(spec: PipelineSpec, name: str) -> dict[str, str]:
+    """The SQL of every dataset that leads to this table, its own included."""
+    by = {d.name: d for d in spec.datasets}
+    out: dict[str, str] = {}
+    todo = [name]
+    while todo:
+        d = by.get(todo.pop())
+        if d is None or d.name in out:
+            continue
+        out[d.name] = "\nUNION ALL\n".join(x for x in [d.sql, *(f.sql for f in d.flows)] if x)
+        todo += d.upstreams()
+    return out
+
+
+def _formulas(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
+    """How the table is filled now and wasn't before, in words."""
+    a, b = _fills(old, name), _fills(new, name)
+    said = [w for n in b if n in a for w in sqlchange.in_words(a[n], b[n])]
+    if set(a) != set(b):
+        said.append("it is loaded in other steps")
+    return list(dict.fromkeys(said))
+
+
 def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool = True) -> Change:
     if old is None:
         return Change("new", ["first version"])
@@ -90,6 +114,7 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
                 f"{name}: the column that says which row is newer changes from {o.sequence_by or 'none'} "
                 f"to {n.sequence_by or 'none'}"
             )
+        out.reasons += [f"{name}: {x}" for x in _formulas(old, new, name)]
         oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
         nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
         if oc and nc:

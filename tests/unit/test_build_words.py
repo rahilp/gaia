@@ -239,6 +239,15 @@ def test_after_a_release_it_says_when_the_first_run_is_and_offers_it(monkeypatch
     assert len(said) == 1  # it has run, so there is nothing to say
     control._first_run(m, _live(runs=[{"env": "dev"}]), "p")
     assert len(said) == 2
+    ran = [{"env": "prod", "started_at": "2026-12-25T05:00:00Z"}]
+    put = [{"env": "prod", "result": "deployed", "deployed_at": "2026-12-26T04:01:00Z"}]
+    control._first_run(
+        m, _live(runs=ran, deployments=put), "p"
+    )  # new code since: its new table isn't there yet
+    assert "the next run does: " in said[2] and len(buttons) == 3
+    ran[0]["started_at"] = "2026-12-26T05:00:00Z"
+    control._first_run(m, _live(runs=ran, deployments=put), "p")
+    assert len(said) == 3
 
 
 def test_the_window_before_production_names_what_the_mapping_leaves_out(monkeypatch) -> None:

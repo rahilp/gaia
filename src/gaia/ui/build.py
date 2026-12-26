@@ -1025,6 +1025,17 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
         strip("build_blanks", blank)
     left, right = st.columns([2, 1], gap="medium")
     with left:
+        if not old and (diff := m.code_changes(pid)):
+            with st.container(key="panel_build_changes"):
+                title("What changes in the table")
+                meta(
+                    f"Compared with the code that built it {e(ui._near(diff['at']))}. The rows it leaves out are below "
+                    "and show again before you approve."
+                    if diff["said"]
+                    else f"Nothing: this code fills it like the code that built it {e(ui._near(diff['at']))}."
+                )
+                for x in diff["said"]:
+                    text(f"{e(x[:1].upper() + x[1:] if ' ' in x.split('_')[0] else x)}.")
         with st.container(key="panel_rows_compare"):
             panel_head("compare", "The source beside the new table")
             rows = _compared(checks, bool(w.get("grouping")))

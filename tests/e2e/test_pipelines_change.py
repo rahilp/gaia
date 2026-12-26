@@ -117,6 +117,28 @@ def test_business_key_change_is_breaking_and_needs_two_approvals(ch) -> None:
     assert release.deploy_dev(g, PID, timeout_s=60).ok
 
 
+def test_a_draft_is_compared_with_approved_code_and_not_with_a_draft_nobody_approved(ch) -> None:
+    g, rs = ch
+    spec = load_spec(g, PID)
+    first = spec.model_copy(deep=True)
+    d = next(x for x in first.datasets if "cust_hdr.CUST_NAME AS" in (x.sql or ""))
+    d.sql = d.sql.replace("cust_hdr.CUST_NAME AS", "UPPER(cust_hdr.CUST_NAME) AS")
+    assert save(g, first, actor="gaia:pipe-draft")
+    second = first.model_copy(deep=True)
+    second.dataset("erp2_account_ch").comment = "Said better."
+    assert save(g, second, actor="gaia:pipe-draft")
+    art = _art(g)
+    why = items.loads(art["change_reasons_json"], [])
+    assert any("cust_name is filled in another way" in x and "UPPER(cust_hdr.CUST_NAME)" in x for x in why)
+    assert "+" in art["diff_text"] and "UPPER(cust_hdr.CUST_NAME)" in art["diff_text"]
+    assert any(str(x).startswith("Compared with version") for x in items.loads(art["evidence_json"], []))
+    rs.reject("pipeline_artifact", f"{PID}:code", ENGINEER, reason="not now")
+    assert save(g, spec, actor="gaia:pipe-draft")
+    rs.approve("pipeline_artifact", f"{PID}:code", ENGINEER)
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
+    assert items.loads(_art(g)["cost_estimate_json"], {}).get("monthly_estimate") is not None
+
+
 def test_full_refresh_of_history_needs_the_owner_too(ch) -> None:
     g, _ = ch
     spec = load_spec(g, PID)

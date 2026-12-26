@@ -11,10 +11,11 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.config import is_group
+from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
 from gaia.services.leftout import TAKES_OUT, Seen
-from gaia.services.pipelines.draft import LANDING
+from gaia.services.pipelines.draft import COMPARED, LANDING
 from gaia.services.review import approvable_together
 from gaia.ui import asks, check_words, connect, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
@@ -770,6 +771,7 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
                 else "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you "
                 "approve the new version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
             )
+            job_status.watch(m, {"gaia-pipe-draft": None})  # the page moves on when the new version is there
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_pcode"):
         # the names stay as they are: a tab whose name changes sends the person back to the first one
@@ -781,13 +783,21 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             why = [str(x) for x in loads((art or {}).get("change_reasons_json"), [])]
             if art and (says := loads_what(d)):
                 text(f"<b>{e(says)}</b>")
-            text(
-                e("; ".join(x[:1].upper() + x[1:] for x in why) + ".")
-                if why
-                else "No code yet. Draft pipelines first."
-                if not art
-                else "The same tables, with new code."
+            if not why:
+                text("The same tables, with new code." if art else "No code yet. Draft pipelines first.")
+            against = next(
+                (x for x in loads((art or {}).get("evidence_json"), []) if str(x).startswith(COMPARED)), None
             )
+            if against:
+                meta(f"{e(str(against))}.")
+            named = {str(t["dataset"]) for t in d["datasets"]}
+            for x in why:
+                table_, _, what = x.partition(": ")
+                text(
+                    f"<b>{e(table_)}</b>: {e(what)}."
+                    if table_ in named and what
+                    else f"{e(x[:1].upper() + x[1:])}."
+                )
             if code["withheld"]:
                 st.info(code["withheld"], icon=":material/visibility_off:")
             if art:
@@ -1657,15 +1667,31 @@ def _running(m: AppModel, d: dict[str, Any], pid: str, kind: str = "run") -> str
 
 def _first_run(m: AppModel, d: dict[str, Any], pid: str) -> None:
     """After a release: the tables have no rows until something runs, so say when that is and offer it now."""
-    if not d["deployed"].get("prod") or any(r["env"] == "prod" for r in d["runs"]):
+    if not d["deployed"].get("prod"):
+        return
+    ran = max((str(canonical_time(r.get("started_at"))) for r in d["runs"] if r["env"] == "prod"), default="")
+    put = max(
+        (
+            str(canonical_time(r.get("deployed_at")))
+            for r in d.get("deployments") or []
+            if r["env"] == "prod" and r.get("result") == "deployed"
+        ),
+        default="",
+    )
+    if ran and ran >= put:
         return
     if now := _running(m, d, pid):
-        text(f"{e(now)}. The new tables have their rows once it is done.")
+        text(f"{e(now)}. The tables have their new rows once it is done.")
         job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
         return
     at = schedules.next_run({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")})
     when = f": {job_status.clock(at)}" if at else ", which starts on its schedule"
-    text(f"<b>The tables in production are empty until the first run{e(when)}.</b>")
+    text(
+        f"<b>The release loads nothing by itself: the next run does{e(when)}.</b> Until then a new table isn't there "
+        "yet, and the others keep the rows of the version before."
+        if ran
+        else f"<b>The tables in production are empty until the first run{e(when)}.</b>"
+    )
     if m.can_run_jobs() and st.button(
         "Run it now", key=f"firstrun_{pid}", type="primary", disabled=d["paused"]
     ):

@@ -1037,6 +1037,7 @@ READ_ACTIONS = frozenset(
         "code_behind",
         "build_stopped",
         "built_before",
+        "code_changes",
         "two_to_release",
         "can_propose_access",
         "column_types",
@@ -2365,6 +2366,12 @@ class AppModel:
             }
         elif item_type == "map_artifact":
             detail["validation"] = _loads(row.get("validation_report_json"), {}) or {}
+        elif item_type == "pipeline_expectation":
+            from gaia.services.pipelines.draft import WHY
+
+            # the reason was written for the action Gaia drafted, and a person may have chosen another since
+            if why := WHY.get(str(row.get("action"))):
+                detail["row"] = {**detail["row"], "rationale": why}
         elif item_type == "pipeline_artifact":
             detail["code"] = {
                 "files": dict(_loads(row.get("files_json"), {}) or {}),
@@ -6211,6 +6218,41 @@ class AppModel:
             if approvable_together(item_type, r, thr)
         ]
         return self.bulk_approve(item_type, ids, progress=progress)
+
+    def code_changes(self, project: str) -> dict[str, Any] | None:
+        """What approving the newest code changes in the table, in words, compared with the code that built it last:
+        a draft in between that nobody approved doesn't count. None when nothing was built yet, or nothing waits."""
+        from gaia.services.mapping import sqlchange
+
+        s = self.g.store
+        art = next(
+            (
+                a
+                for a in s.select("gaia_map_artifacts", {"project_id": project, "is_current": True})
+                if a["status"] in (*WAITING, "approved")
+            ),
+            None,
+        )
+        if art is None:
+            return None
+        built = [
+            r
+            for r in s.select("gaia_map_artifacts", {"artifact_id": art["artifact_id"]})
+            if r.get("published_at") and int(r["version"]) < int(art["version"])
+        ]
+        if not built:
+            return None
+        was = max(built, key=lambda r: int(r["version"]))
+        a, b = (
+            str((_loads(r.get("validation_report_json"), {}) or {}).get("select_sql") or "")
+            for r in (was, art)
+        )
+        if not a or not b:
+            return None
+        said = [*sqlchange.columns(a, b), *sqlchange.in_words(a, b)]
+        if str(was["target_object"]) != str(art["target_object"]):
+            said.insert(0, f"it goes to {art['target_object']}, and no longer to {was['target_object']}")
+        return {"version": int(was["version"]), "at": was["published_at"], "said": said}
 
     def built_before(self, project: str) -> bool:
         """The table is there already, so new code replaces it."""

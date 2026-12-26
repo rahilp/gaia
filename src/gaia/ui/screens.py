@@ -6531,17 +6531,16 @@ def pipelines_screen() -> None:
     if pls:
         names = {p["pipeline_id"]: f"{control._area(p)}  ({p['name']})" for p in pls}
         if goal["_fresh"] and goal.get("pipeline") in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = goal["pipeline"], True
+            ss["pipe_pick"] = goal["pipeline"]
         if (nxt := ss.pop("pipe_next", None)) in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = nxt, True
-        if fresh := ss.get("pipe_pick") not in names:
-            last = ss.get("pipe_last")
-            ss["pipe_pick"] = last if last in names else pls[0]["pipeline_id"]
-            ss.pop("pipe_chosen", None)
-        # a step opens on a pipeline with something to do there, unless this person picked one
-        if (fresh or ss.get("pipe_step") != step) and not ss.get("pipe_chosen"):
-            ss["pipe_pick"] = control.with_work(m, pls, step, ss["pipe_pick"])
-        ss["pipe_step"] = step
+            ss["pipe_pick"] = nxt
+        if ss.get("pipe_pick") not in names:
+            # the one this person was on, also after a reload. Only the first visit looks for one with work: another
+            # step that changes the pipeline puts "Approve code" under someone's hand for the wrong one
+            was = next(
+                (x for x in (ss.get("pipe_last"), st.query_params.get("pipeline")) if x in names), None
+            )
+            ss["pipe_pick"] = was or control.with_work(m, pls, step, str(pls[0]["pipeline_id"]))
         pid = head.selectbox(
             "Pipeline",
             list(names),
@@ -6549,8 +6548,10 @@ def pipelines_screen() -> None:
             key="pipe_pick",
             width=280,
             label_visibility="collapsed",
-            on_change=lambda: ss.update(pipe_chosen=True),
         )
+        # from the second drawing on: naming it at once would add a step the browser's Back can't get past
+        if ss.get("pipe_last") and pid and st.query_params.get("pipeline") != pid:
+            st.query_params["pipeline"] = pid
         ss["pipe_last"] = pid
     d = m.pipeline(pid) if pid else None
     _wizard(
