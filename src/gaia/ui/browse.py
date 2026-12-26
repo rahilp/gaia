@@ -798,12 +798,6 @@ def _filter(where: Any, key: str) -> str:
     )
 
 
-def _synonyms(raw: Any) -> list[str]:
-    if isinstance(raw, str):
-        raw = raw.split(";") if ";" in raw else raw.split(",")
-    return [str(x).strip() for x in raw or [] if str(x).strip()]
-
-
 def glossary() -> None:
     m = ui._model()
     head = ui._header("Definitions", DEFINITIONS_SUB, leaf="Glossary")
@@ -854,8 +848,8 @@ def glossary() -> None:
                             f'<b title="{e(str(r.get("used_in") or ""))}">{e(str(r["term"]))}</b>',
                             e(str(r.get("definition") or ""))
                             + (
-                                f'<div class="gaia-meta">Also called {e(", ".join(also))}</div>'
-                                if (also := _synonyms(r.get("synonyms")))
+                                f'<div class="gaia-meta">Also called {e(str(r["synonyms"]))}</div>'
+                                if r.get("synonyms")
                                 else ""
                             )
                             + (

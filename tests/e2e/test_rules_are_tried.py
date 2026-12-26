@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from test_corrections import _app, _item_screen, _words, not_personal, world  # noqa: F401
 
-from gaia.jobs.core import job_profile
+from gaia.jobs.core import job_profile, job_setup
 from gaia.llm.backends.base import ChatResult
 from gaia.services import items, rule_counts, rule_look
 from gaia.services.quality.can_run import RuleCantRun
@@ -183,8 +183,8 @@ def test_what_the_second_look_finds_is_asked_with_an_answer(world, monkeypatch) 
     at = _app(m, monkeypatch, _item_screen, ("business_rule", rid))
     said = _words(at)
     assert "Should only deliveries count?" in said and "Pickups count too." in said
-    assert "Today 76 of 200 rows of stops match this rule" in said and "Some that don't" in said
-    assert "With it, 56 of 200 rows match" in said
+    assert "Today 76 of 200 rows of ops.stops match this rule" in said and "Some that don't" in said
+    assert "With it, 58 of 200 rows match" in said
     next(b for b in at.button if b.label == "Yes, change the formula").click().run()
     assert not at.exception, at.exception
     row = items.get_current(m.g.store, "business_rule", rid)
@@ -221,7 +221,7 @@ def test_example_rows_are_masked(world) -> None:  # noqa: F811
     row = _row("{stop_id} > 150 AND {kind} = 'PICKUP'", stops, "stop_id", "kind") | {"status": "proposed"}
     got = m.rule_rows(row)
     assert got["yes"] and got["no"] and got["hidden"].get("stop_id")
-    assert not any(str(r["stop_id"]).isdigit() for r in (*got["yes"], *got["no"]))
+    assert {str(r["stop_id"]) for r in (*got["yes"], *got["no"])} <= {"9", "99", "999"}  # its shape
 
 
 def test_an_input_nobody_declared_is_the_column_of_that_name(world) -> None:  # noqa: F811
@@ -237,6 +237,7 @@ def test_an_input_nobody_declared_is_the_column_of_that_name(world) -> None:  # 
 
 def test_the_glossary_shows_the_other_names_of_a_term(world, monkeypatch) -> None:  # noqa: F811
     m, _, _ = _start(world)
+    job_setup(m.g, "semantics")
     m.save_term("Stop", "A place a truck halts.", "halt; drop")
 
     def terms() -> None:

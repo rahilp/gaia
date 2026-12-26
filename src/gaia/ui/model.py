@@ -10632,7 +10632,14 @@ class AppModel:
 
         if not self.g.store.table_exists(GLOSSARY_VIEW):
             refresh_glossary_view(self.g.store)
-        return self.g.store.select(GLOSSARY_VIEW, order_by="term")
+        rows = self.g.store.select(GLOSSARY_VIEW, order_by="term")
+        also = {
+            str(t["term"]): ", ".join(str(x) for x in items.loads(t.get("synonyms_json"), []) or [])
+            for t in self.g.store.select("gaia_glossary_terms")
+        }  # the view leaves the other names out
+        return [
+            {**r, "synonyms": also.get(str(r["term"]), "")} if r["kind"] == "glossary" else r for r in rows
+        ]
 
     def can_edit_glossary(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
